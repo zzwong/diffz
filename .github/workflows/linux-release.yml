@@ -8,9 +8,7 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
-      - 'crates/**'
       - 'vendor/**'
-      - 'fixtures/**'
       - 'packaging/linux/**'
       - 'scripts/package-linux-rpm.sh'
       - 'scripts/package-linux-tarball.sh'
@@ -27,6 +25,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: linux-release-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   linux:
