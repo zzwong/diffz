@@ -253,6 +253,32 @@ impl GitlabReader {
     pub fn new(executable: PathBuf) -> Self {
         Self { executable }
     }
+    pub fn program(&self) -> &std::path::Path {
+        &self.executable
+    }
+    pub fn get_host_json(&self, host: &str, path: &str, cancel: Cancellation) -> Result<Value> {
+        if path.starts_with('-') || path.starts_with('/') || path.contains("://") {
+            return Err("invalid relative GitLab API endpoint".into());
+        }
+        let mut req = ProcessRequest::new(self.executable.clone()).args([
+            "api",
+            "--hostname",
+            host,
+            "--method",
+            "GET",
+            "--include",
+            path,
+        ]);
+        req.cwd = Some(std::env::temp_dir());
+        req.deadline = std::time::Duration::from_secs(30);
+        let out = Runner::run(req, cancel)?;
+        let resp =
+            decode_http(&out.stdout).map_err(|_| crate::github::incomplete_http("glab", &out))?;
+        if resp.status != 200 {
+            return Err(format!("GitLab read failed with HTTP {}", resp.status).into());
+        }
+        Ok(serde_json::from_slice(&resp.body)?)
+    }
     fn request(
         &self,
         a: &MrAddress,

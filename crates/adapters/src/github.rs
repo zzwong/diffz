@@ -332,6 +332,9 @@ impl GithubReader {
     pub fn new(program: PathBuf) -> Self {
         Self { program }
     }
+    pub fn program(&self) -> &std::path::Path {
+        &self.program
+    }
     fn request(
         &self,
         host: &str,

@@ -44,4 +44,10 @@ CREATE TABLE IF NOT EXISTS outbox (
 );
 CREATE TABLE IF NOT EXISTS hidden_recents (snapshot_id TEXT PRIMARY KEY REFERENCES snapshots(id));
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY NOT NULL, data TEXT NOT NULL);
+-- Stale-while-revalidate Home discovery cache (additive; user_version stays 1).
+CREATE TABLE IF NOT EXISTS home_cache (
+ key TEXT PRIMARY KEY NOT NULL,
+ data TEXT NOT NULL,
+ updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
 PRAGMA user_version = 1;
