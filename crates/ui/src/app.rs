@@ -191,6 +191,8 @@ pub(crate) struct Workbench {
     pub palette_index: usize,
     pub theme_index: usize,
     pub palette_scroll: ScrollHandle,
+    pub showing_home: bool,
+    pub home: crate::home::HomeState,
     _subscriptions: Vec<Subscription>,
 }
 impl Workbench {
@@ -362,6 +364,31 @@ impl Workbench {
         window.on_window_should_close(cx,move |_,cx|weak.update(cx,|app,cx|{
             if app.unsaved()||app.busy{app.status="Close blocked: saves/publication still running. Failed drafts are kept in memory; export before closing.".into();cx.notify();false}else{true}
         }).unwrap_or(true));
+        let home = crate::home::HomeState::new(&services, window, cx);
+        subscriptions.push(cx.subscribe(
+            &home.omnibox_input,
+            |this: &mut Self, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.home.selected = 0;
+                    cx.notify();
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe(
+            &home.starred_filter_input,
+            |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        ));
+        subscriptions.push(
+            cx.subscribe(&home.add_repo_input, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
+        );
         let mut this = Self {
             services,
             registry,
@@ -459,6 +486,8 @@ impl Workbench {
             palette_index: 0,
             theme_index: 0,
             palette_scroll: ScrollHandle::new(),
+            showing_home: false,
+            home,
             _subscriptions: subscriptions,
         };
         if let Some(reference) = this.settings.theme.clone() {
@@ -791,8 +820,20 @@ pub fn launch(services: Arc<dyn WorkbenchServices>, mut options: LaunchOptions) 
                                 view.read(cx).diff_focus.clone().focus(window, cx);
                             }
                             None => view.update(cx, |app, cx| {
-                                app.command(commands::Command::Open, window, cx);
-                                app.refresh_recent(cx);
+                                let recent = app.services.recent().unwrap_or_default();
+                                let last_opened = recent.first().map(|r| r.updated_at);
+                                let now = crate::home_state::now_unix_secs();
+                                if app
+                                    .settings
+                                    .home
+                                    .should_open_home_on_launch(last_opened, now)
+                                {
+                                    app.enter_home(window, cx);
+                                } else if let Some(first) = recent.first() {
+                                    app.open(OpenRequest::Resume(first.id.clone()), false, cx);
+                                } else {
+                                    app.enter_home(window, cx);
+                                }
                             }),
                         }
                         view.update(cx, |app, cx| {

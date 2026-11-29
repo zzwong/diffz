@@ -192,6 +192,100 @@ impl Workbench {
         if self.panel != Panel::None {
             return;
         }
+        if self.showing_home {
+            if self
+                .home
+                .add_repo_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            {
+                if key == "enter" {
+                    self.submit_add_saved_repo(window, cx);
+                    cx.stop_propagation();
+                }
+                return;
+            }
+            if self
+                .home
+                .starred_filter_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            {
+                return;
+            }
+            if self
+                .home
+                .omnibox_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            {
+                let len = self.home_rows(cx).len();
+                match key {
+                    "enter" => {
+                        self.submit_home_omnibox(window, cx);
+                        cx.stop_propagation();
+                    }
+                    "down" if len > 0 => {
+                        self.home.selected = (self.home.selected + 1).min(len - 1);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    "up" if len > 0 => {
+                        self.home.selected = self.home.selected.saturating_sub(1);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    _ => {}
+                }
+                return;
+            }
+            if !mods.modified() {
+                let len = self.home_rows(cx).len();
+                match key {
+                    "/" => {
+                        self.home
+                            .omnibox_input
+                            .read(cx)
+                            .focus_handle(cx)
+                            .focus(window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    "j" | "down" if len > 0 => {
+                        self.home.selected = (self.home.selected + 1).min(len - 1);
+                        cx.stop_propagation();
+                        cx.notify();
+                        return;
+                    }
+                    "k" | "up" if len > 0 => {
+                        self.home.selected = self.home.selected.saturating_sub(1);
+                        cx.stop_propagation();
+                        cx.notify();
+                        return;
+                    }
+                    "enter" => {
+                        self.activate_home_row(self.home.selected, window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    "b" => {
+                        self.command(Command::Files, window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    "r" => {
+                        self.command(Command::Refresh, window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            return;
+        }
         if self.diff_focus.is_focused(window) && mods.alt && matches!(key, "up" | "down") {
             self.expand_context(
                 if key == "up" {

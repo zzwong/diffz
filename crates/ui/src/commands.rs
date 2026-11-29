@@ -1,6 +1,7 @@
 use gpui_kit::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
+    Home,
     Open,
     PasteOpen,
     Recent,
@@ -30,6 +31,7 @@ pub enum Command {
     Cancel,
 }
 pub const COMMANDS: &[(Command, &str, &str)] = &[
+    (Command::Home, "Go to Home", ""),
     (Command::Recent, "Switch recent review", "primary-shift-o"),
     (Command::Open, "Open source", "primary-o"),
     (
@@ -77,6 +79,7 @@ pub const COMMANDS: &[(Command, &str, &str)] = &[
 actions!(
     workbench,
     [
+        Home,
         Open,
         PasteOpen,
         Recent,

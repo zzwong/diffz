@@ -183,123 +183,241 @@ impl Workbench {
             // matches its content width. The absolute inner row uses the wrapper's definite
             // width, and the title can then truncate.
             .child(
-                div().relative().flex_1().min_w_0().h_full().child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full()
-                        .h_flex()
-                        .gap_2()
-                        .pr_2()
-                        .child(
-                            div()
-                                .id("files-hover")
-                                .flex_shrink_0()
-                                .on_hover(cx.listener(|a, hovered: &bool, w, c| {
-                                    let close =
-                                        a.files_peek.hover_button(*hovered, a.files_visible);
-                                    a.files_peek_hovered(close, w, c);
-                                }))
-                                .child(
-                                    // Active only while pinned open: a hover peek
-                                    // is transient, and a click there pins it.
-                                    toolbar_toggle(Button::new("files"), self.files_visible, skin)
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(if self.showing_home {
+                        let last_title = self.active.as_ref().map(|a| a.snapshot.title.clone());
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .h_flex()
+                            .gap_2()
+                            .pr_2()
+                            .child(
+                                toolbar_toggle(
+                                    Button::new("home-rail-toggle"),
+                                    self.home.rail_visible,
+                                    skin,
+                                )
+                                .icon(IconName::PanelLeft)
+                                .toggled(self.home.rail_visible)
+                                .accessibility_label("Toggle Home sidebar")
+                                .tooltip(tip("Toggle sidebar", Command::Files))
+                                .on_click(
+                                    cx.listener(|a, _, w, c| a.command(Command::Files, w, c)),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_md()
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(skin.accent)
+                                    .bg(skin.accent.opacity(0.14))
+                                    .child("Home"),
+                            )
+                            .when_some(last_title, |d, last| {
+                                d.child(
+                                    Button::new("home-return-reader")
+                                        .cursor_pointer()
+                                        .ghost()
+                                        .small()
+                                        .max_w(px(260.))
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .text_ellipsis()
+                                                .child(format!("↩ {last}")),
+                                        )
+                                        .tooltip("Return to active review")
+                                        .on_click(cx.listener(|a, _, w, c| {
+                                            a.showing_home = false;
+                                            a.diff_focus.focus(w, c);
+                                            c.notify();
+                                        })),
+                                )
+                            })
+                            .child(div().flex_1())
+                            .child(
+                                Button::new("open")
+                                    .flex_shrink_0()
+                                    .cursor_pointer()
+                                    .ghost()
+                                    .small()
+                                    .label("Open")
+                                    .tooltip(tip("Open source", Command::Open))
+                                    .on_click(
+                                        cx.listener(|a, _, w, c| a.command(Command::Open, w, c)),
+                                    ),
+                            )
+                            .child(
+                                Button::new("home-refresh")
+                                    .flex_shrink_0()
+                                    .cursor_pointer()
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::RotateCw)
+                                    .label(if self.home.refreshing {
+                                        "Refreshing…"
+                                    } else {
+                                        "Refresh"
+                                    })
+                                    .tooltip(tip("Refresh Home", Command::Refresh))
+                                    .on_click(
+                                        cx.listener(|a, _, w, c| a.command(Command::Refresh, w, c)),
+                                    ),
+                            )
+                    } else {
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .h_flex()
+                            .gap_2()
+                            .pr_2()
+                            .child(
+                                Button::new("reader-home")
+                                    .flex_shrink_0()
+                                    .cursor_pointer()
+                                    .ghost()
+                                    .small()
+                                    .label("← Home")
+                                    .tooltip("Back to Home")
+                                    .on_click(
+                                        cx.listener(|a, _, w, c| a.command(Command::Home, w, c)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("files-hover")
+                                    .flex_shrink_0()
+                                    .on_hover(cx.listener(|a, hovered: &bool, w, c| {
+                                        let close =
+                                            a.files_peek.hover_button(*hovered, a.files_visible);
+                                        a.files_peek_hovered(close, w, c);
+                                    }))
+                                    .child(
+                                        // Active only while pinned open: a hover peek
+                                        // is transient, and a click there pins it.
+                                        toolbar_toggle(
+                                            Button::new("files"),
+                                            self.files_visible,
+                                            skin,
+                                        )
                                         .icon(IconName::PanelLeft)
                                         .toggled(self.files_visible)
                                         .accessibility_label("Toggle file tree")
                                         .tooltip(tip("Toggle file tree", Command::Files))
-                                        .on_click(cx.listener(|a, _, w, c| {
-                                            a.command(Command::Files, w, c)
-                                        })),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .px_2()
-                                .py_0p5()
-                                .rounded_md()
-                                .text_size(px(10.))
-                                .text_color(pill_fg)
-                                .bg(pill_bg)
-                                .child(pill_label),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_ellipsis()
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(title.to_owned()),
-                        )
-                        .when_some(author, |d, author| {
-                            d.child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_size(px(11.))
-                                    .text_color(skin.muted)
-                                    .child(format!("by {author}")),
+                                        .on_click(
+                                            cx.listener(|a, _, w, c| {
+                                                a.command(Command::Files, w, c)
+                                            }),
+                                        ),
+                                    ),
                             )
-                        })
-                        .when_some(decision, |d, decision| {
-                            use diffz_core::review_details::ReviewDecision;
-                            let fg = match decision {
-                                ReviewDecision::Approved => skin.positive,
-                                ReviewDecision::ChangesRequested => skin.negative,
-                            };
-                            d.child(
+                            .child(
                                 div()
-                                    .flex_shrink_0()
                                     .px_2()
                                     .py_0p5()
                                     .rounded_md()
-                                    .border_1()
-                                    .border_color(fg.opacity(0.5))
-                                    .bg(fg.opacity(0.1))
                                     .text_size(px(10.))
-                                    .text_color(fg)
-                                    .child(decision.label()),
+                                    .text_color(pill_fg)
+                                    .bg(pill_bg)
+                                    .child(pill_label),
                             )
-                        })
-                        .when_some(totals, |d, (adds, dels)| {
-                            d.child(
+                            .child(
                                 div()
-                                    .h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_ellipsis()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(title.to_owned()),
+                            )
+                            .when_some(author, |d, author| {
+                                d.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_size(px(11.))
+                                        .text_color(skin.muted)
+                                        .child(format!("by {author}")),
+                                )
+                            })
+                            .when_some(decision, |d, decision| {
+                                use diffz_core::review_details::ReviewDecision;
+                                let fg = match decision {
+                                    ReviewDecision::Approved => skin.positive,
+                                    ReviewDecision::ChangesRequested => skin.negative,
+                                };
+                                d.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px_2()
+                                        .py_0p5()
+                                        .rounded_md()
+                                        .border_1()
+                                        .border_color(fg.opacity(0.5))
+                                        .bg(fg.opacity(0.1))
+                                        .text_size(px(10.))
+                                        .text_color(fg)
+                                        .child(decision.label()),
+                                )
+                            })
+                            .when_some(totals, |d, (adds, dels)| {
+                                d.child(
+                                    div()
+                                        .h_flex()
+                                        .flex_shrink_0()
+                                        .gap_2()
+                                        .text_size(px(11.))
+                                        .child(
+                                            div()
+                                                .text_color(skin.positive)
+                                                .child(format!("+{adds}")),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_color(skin.negative)
+                                                .child(format!("−{dels}")),
+                                        ),
+                                )
+                            })
+                            .child(
+                                Button::new("open")
                                     .flex_shrink_0()
-                                    .gap_2()
-                                    .text_size(px(11.))
-                                    .child(
-                                        div().text_color(skin.positive).child(format!("+{adds}")),
-                                    )
-                                    .child(
-                                        div().text_color(skin.negative).child(format!("−{dels}")),
+                                    .cursor_pointer()
+                                    .ghost()
+                                    .small()
+                                    .label("Open")
+                                    .tooltip(tip("Open source", Command::Open))
+                                    .on_click(
+                                        cx.listener(|a, _, w, c| a.command(Command::Open, w, c)),
                                     ),
                             )
-                        })
-                        .child(
-                            Button::new("open")
-                                .flex_shrink_0()
-                                .cursor_pointer()
-                                .ghost()
-                                .small()
-                                .label("Open")
-                                .tooltip(tip("Open source", Command::Open))
-                                .on_click(cx.listener(|a, _, w, c| a.command(Command::Open, w, c))),
-                        )
-                        .child(
-                            Button::new("preview")
-                                .flex_shrink_0()
-                                .cursor_pointer()
-                                .primary()
-                                .small()
-                                .label("Review")
-                                .tooltip(tip("Review summary and local drafts", Command::Preview))
-                                .on_click(
-                                    cx.listener(|a, _, w, c| a.command(Command::Preview, w, c)),
-                                ),
-                        ),
-                ),
+                            .child(
+                                Button::new("preview")
+                                    .flex_shrink_0()
+                                    .cursor_pointer()
+                                    .primary()
+                                    .small()
+                                    .label("Review")
+                                    .tooltip(tip(
+                                        "Review summary and local drafts",
+                                        Command::Preview,
+                                    ))
+                                    .on_click(
+                                        cx.listener(|a, _, w, c| a.command(Command::Preview, w, c)),
+                                    ),
+                            )
+                    }),
             )
             .into_any_element()
     }
@@ -608,7 +726,18 @@ impl Workbench {
                     .cursor_pointer()
                     .ghost()
                     .small()
-                    .label("Outbox")
+                    .label({
+                        let pending = crate::home_state::pending_outbox_count(&self.outbox);
+                        if pending > 0 {
+                            format!("Outbox ({pending})")
+                        } else {
+                            "Outbox".into()
+                        }
+                    })
+                    .when(
+                        crate::home_state::pending_outbox_count(&self.outbox) > 0,
+                        |b| b.text_color(skin.warning),
+                    )
                     .tooltip("Local submission history")
                     .on_click(cx.listener(|a, _, w, c| {
                         a.return_focus = w.focused(c);
