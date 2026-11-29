@@ -230,11 +230,13 @@ impl Workbench {
                     }
                     "down" if len > 0 => {
                         self.home.selected = (self.home.selected + 1).min(len - 1);
+                        self.maybe_ensure_home_briefing(cx);
                         cx.stop_propagation();
                         cx.notify();
                     }
                     "up" if len > 0 => {
                         self.home.selected = self.home.selected.saturating_sub(1);
+                        self.maybe_ensure_home_briefing(cx);
                         cx.stop_propagation();
                         cx.notify();
                     }
@@ -256,18 +258,25 @@ impl Workbench {
                     }
                     "j" | "down" if len > 0 => {
                         self.home.selected = (self.home.selected + 1).min(len - 1);
+                        self.ensure_home_briefing(cx);
                         cx.stop_propagation();
                         cx.notify();
                         return;
                     }
                     "k" | "up" if len > 0 => {
                         self.home.selected = self.home.selected.saturating_sub(1);
+                        self.ensure_home_briefing(cx);
                         cx.stop_propagation();
                         cx.notify();
                         return;
                     }
                     "enter" => {
                         self.activate_home_row(self.home.selected, window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    "i" => {
+                        self.toggle_home_briefing(window, cx);
                         cx.stop_propagation();
                         return;
                     }
@@ -279,6 +288,12 @@ impl Workbench {
                     "r" => {
                         self.command(Command::Refresh, window, cx);
                         cx.stop_propagation();
+                        return;
+                    }
+                    "," => {
+                        self.home.customize_open = !self.home.customize_open;
+                        cx.stop_propagation();
+                        cx.notify();
                         return;
                     }
                     _ => {}
