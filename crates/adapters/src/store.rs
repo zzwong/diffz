@@ -21,6 +21,31 @@ fn compress(bytes: &[u8]) -> Result<Vec<u8>> {
     encoder.write_all(bytes)?;
     Ok(encoder.finish()?)
 }
+
+/// Extracts the repository root from `git:"/path/to/repo":...` origins produced by `LocalGit`.
+fn local_path_from_origin(origin: &str) -> Option<String> {
+    let rest = origin.strip_prefix("git:")?;
+    let mut chars = rest.char_indices();
+    if !matches!(chars.next(), Some((_, '"'))) {
+        return None;
+    }
+    let mut escaped = false;
+    let mut end_quote = None;
+    for (idx, ch) in chars {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+        } else if ch == '"' {
+            end_quote = Some(idx);
+            break;
+        }
+    }
+    let end = end_quote?;
+    serde_json::from_str::<String>(&rest[..=end]).ok()
+}
 const KEEP_RECENT: usize = 50;
 pub struct Store {
     conn: Mutex<Connection>,
@@ -121,7 +146,8 @@ impl Store {
         tx.execute_batch(
             "DELETE FROM drafts WHERE snapshot_id IN temp.doomed;
              DELETE FROM views WHERE snapshot_id IN temp.doomed;
-             DELETE FROM hidden_recents WHERE snapshot_id IN temp.doomed;",
+             DELETE FROM hidden_recents WHERE snapshot_id IN temp.doomed;
+             DELETE FROM snapshot_meta WHERE snapshot_id IN temp.doomed;",
         )?;
         let removed = tx.execute("DELETE FROM snapshots WHERE id IN temp.doomed", [])?;
         tx.execute_batch("DROP TABLE temp.doomed")?;
@@ -151,6 +177,37 @@ impl Store {
         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute("DELETE FROM snapshot_blame WHERE snapshot_id=?1", [&s.id.0])?;
         tx.execute("INSERT INTO snapshots(id,title,data) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET title=excluded.title,data=excluded.data,updated_at=unixepoch()",params![s.id.0,s.title,data])?;
+        let file_count = s.patch.files.len() as i64;
+        let (provider, repo_slug, pr_number, head_oid, local_path) = match &s.remote {
+            Some(r) => (
+                Some(r.provider.as_str().to_string()),
+                Some(format!("{}/{}", r.repository.owner, r.repository.name)),
+                (r.pr > 0).then_some(r.pr as i64),
+                Some(r.head.clone()),
+                None,
+            ),
+            None => (None, None, None, None, local_path_from_origin(&s.origin)),
+        };
+        tx.execute(
+            "INSERT INTO snapshot_meta(snapshot_id,file_count,provider,repo_slug,pr_number,head_oid,local_path)
+             VALUES(?1,?2,?3,?4,?5,?6,?7)
+             ON CONFLICT(snapshot_id) DO UPDATE SET
+               file_count=excluded.file_count,
+               provider=excluded.provider,
+               repo_slug=excluded.repo_slug,
+               pr_number=excluded.pr_number,
+               head_oid=excluded.head_oid,
+               local_path=excluded.local_path",
+            params![
+                s.id.0,
+                file_count,
+                provider,
+                repo_slug,
+                pr_number,
+                head_oid,
+                local_path
+            ],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -346,12 +403,53 @@ impl Store {
     }
     pub fn recent(&self) -> Result<Vec<RecentSession>> {
         let c = self.db()?;
-        let mut q =
-            c.prepare("SELECT id,title FROM snapshots WHERE id NOT IN (SELECT snapshot_id FROM hidden_recents) ORDER BY updated_at DESC,rowid DESC LIMIT 30")?;
+        let mut q = c.prepare(
+            "SELECT
+                s.id,
+                s.title,
+                s.updated_at,
+                (SELECT COUNT(*) FROM drafts d WHERE d.snapshot_id = s.id AND d.published = 0),
+                v.data,
+                COALESCE(m.file_count, 0),
+                m.provider,
+                m.repo_slug,
+                m.pr_number,
+                m.head_oid,
+                m.local_path
+             FROM snapshots s
+             LEFT JOIN snapshot_meta m ON m.snapshot_id = s.id
+             LEFT JOIN views v ON v.snapshot_id = s.id
+             WHERE s.id NOT IN (SELECT snapshot_id FROM hidden_recents)
+             ORDER BY s.updated_at DESC, s.rowid DESC
+             LIMIT 30",
+        )?;
         Ok(q.query_map([], |r| {
+            let view_raw: Option<String> = r.get(4)?;
+            let reviewed_files = view_raw
+                .and_then(|raw| serde_json::from_str::<SavedView>(&raw).ok())
+                .map_or(0, |view| {
+                    view.preferences.viewed.values().filter(|&&v| v).count()
+                });
+            let draft_count = r.get::<_, i64>(3)?.max(0) as usize;
+            let total_files = r.get::<_, i64>(5)?.max(0) as usize;
+            let provider = r.get::<_, Option<String>>(6)?.map(ProviderId::new);
+            let pr_number = r
+                .get::<_, Option<i64>>(8)?
+                .and_then(|n| u64::try_from(n).ok())
+                .filter(|&n| n > 0);
+            let local_path = r.get::<_, Option<String>>(10)?.map(PathBuf::from);
             Ok(RecentSession {
                 id: SnapshotId(r.get(0)?),
                 title: r.get(1)?,
+                updated_at: r.get(2)?,
+                draft_count,
+                reviewed_files,
+                total_files,
+                provider,
+                repo_slug: r.get(7)?,
+                pr_number,
+                head_oid: r.get(9)?,
+                local_path,
             })
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?)

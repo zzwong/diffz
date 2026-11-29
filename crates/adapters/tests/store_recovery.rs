@@ -98,6 +98,7 @@ fn settings_are_global_and_survive_restart() {
             rich: false,
             rich_inline: false,
             saved_replies: Vec::new(),
+            ..Default::default()
         })
         .unwrap();
     }
