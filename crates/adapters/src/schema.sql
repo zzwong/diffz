@@ -5,6 +5,16 @@ CREATE TABLE IF NOT EXISTS snapshots (
  data TEXT NOT NULL,
  updated_at INTEGER NOT NULL DEFAULT (unixepoch())
 );
+-- Additive metadata for Home's recent/continue list without decompressing snapshot JSON.
+CREATE TABLE IF NOT EXISTS snapshot_meta (
+ snapshot_id TEXT PRIMARY KEY NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE,
+ file_count INTEGER NOT NULL DEFAULT 0,
+ provider TEXT,
+ repo_slug TEXT,
+ pr_number INTEGER,
+ head_oid TEXT,
+ local_path TEXT
+);
 -- Additive schema: older binaries ignore these rows and still read snapshots.
 CREATE TABLE IF NOT EXISTS snapshot_blame (
  snapshot_id TEXT NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE,

@@ -120,6 +120,24 @@ pub struct Opened {
 pub struct RecentSession {
     pub id: SnapshotId,
     pub title: String,
+    #[serde(default)]
+    pub updated_at: i64,
+    #[serde(default)]
+    pub draft_count: usize,
+    #[serde(default)]
+    pub reviewed_files: usize,
+    #[serde(default)]
+    pub total_files: usize,
+    #[serde(default)]
+    pub provider: Option<ProviderId>,
+    #[serde(default)]
+    pub repo_slug: Option<String>,
+    #[serde(default)]
+    pub pr_number: Option<u64>,
+    #[serde(default)]
+    pub head_oid: Option<String>,
+    #[serde(default)]
+    pub local_path: Option<PathBuf>,
 }
 /// An in-memory choice. The request is for later refresh only; opening must go
 /// through its owning SourceChoices handle to preserve provider identity pins.

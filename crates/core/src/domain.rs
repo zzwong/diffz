@@ -631,6 +631,8 @@ pub struct Settings {
     pub rich_inline: bool,
     /// Reusable Markdown snippets for review comments, kept in the local state directory.
     pub saved_replies: Vec<SavedReply>,
+    /// Git Home layout, saved repos, and launch preferences.
+    pub home: crate::home::HomeSettings,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedReply {
@@ -648,6 +650,7 @@ impl Default for Settings {
             rich: true,
             rich_inline: false,
             saved_replies: Vec::new(),
+            home: Default::default(),
         }
     }
 }

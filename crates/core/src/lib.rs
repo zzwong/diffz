@@ -23,6 +23,7 @@ pub mod timing;
 pub mod height_index;
 
 pub mod file_tree;
+pub mod home;
 
 pub mod review_details;
 pub mod scroll;
