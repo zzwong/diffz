@@ -282,4 +282,56 @@ pub trait WorkbenchServices: Send + Sync {
     ) -> Result<Snapshot, ServiceError> {
         Ok(snapshot.clone())
     }
+    fn home_cached(&self) -> Result<crate::home::HomeCache, ServiceError> {
+        Ok(Default::default())
+    }
+    fn home_health(&self, _cancel: Cancellation) -> Vec<crate::home::ProviderHealth> {
+        Vec::new()
+    }
+    fn home_refresh(
+        &self,
+        _include_gitlab: bool,
+        _cancel: Cancellation,
+    ) -> Result<crate::home::HomeCache, ServiceError> {
+        Ok(Default::default())
+    }
+    fn home_repo_prs(
+        &self,
+        _provider: &ProviderId,
+        _slug: &str,
+        _cancel: Cancellation,
+    ) -> Result<Vec<crate::home::RemotePrSummary>, ServiceError> {
+        Ok(Vec::new())
+    }
+    fn home_pr_briefing(
+        &self,
+        _provider: &ProviderId,
+        _slug: &str,
+        _number: u64,
+        _cancel: Cancellation,
+    ) -> Result<crate::home::RemotePrBriefing, ServiceError> {
+        Err("PR briefing is unavailable".into())
+    }
+    fn home_local_summary(
+        &self,
+        path: &std::path::Path,
+        _cancel: Cancellation,
+    ) -> crate::home::LocalRepoSummary {
+        crate::home::LocalRepoSummary {
+            path: path.to_path_buf(),
+            branch: String::new(),
+            dirty_count: 0,
+            staged_count: 0,
+            ahead_count: 0,
+            changed_files: Vec::new(),
+            error: Some("Local Git is unavailable".into()),
+        }
+    }
+    fn home_check_freshness(
+        &self,
+        _sessions: &[RecentSession],
+        _cancel: Cancellation,
+    ) -> Vec<crate::home::UpstreamFreshness> {
+        Vec::new()
+    }
 }

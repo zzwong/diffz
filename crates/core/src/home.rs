@@ -1,7 +1,10 @@
 //! Home preferences, saved repositories, and launch behavior.
-use crate::domain::ProviderId;
+use crate::{
+    domain::{ProviderId, SnapshotId},
+    review_details::ReviewDecision,
+};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
 const MAX_LOCAL_REPOS: usize = 20;
 const SECONDS_PER_DAY: i64 = 86_400;
@@ -168,5 +171,159 @@ impl HomeSettings {
                 last_opened_unix.is_none_or(|t| now_unix.saturating_sub(t) >= SECONDS_PER_DAY)
             }
         }
+    }
+}
+
+/// Which queue bucket a remote pull/merge request belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueBucket {
+    NeedsReview,
+    MyPrs,
+    Mentioned,
+    RepoOpen,
+}
+
+impl QueueBucket {
+    /// Priority rank used when deduplicating a PR appearing in multiple search buckets.
+    pub fn rank(self) -> u8 {
+        match self {
+            Self::NeedsReview => 3,
+            Self::MyPrs => 2,
+            Self::Mentioned => 1,
+            Self::RepoOpen => 0,
+        }
+    }
+}
+
+/// Summary CI/check state for a pull or merge request.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChecksState {
+    Passing,
+    Failing,
+    Pending,
+    #[default]
+    Unknown,
+}
+
+/// Lightweight summary of a remote pull or merge request for Home lists and cache.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemotePrSummary {
+    pub provider: ProviderId,
+    pub repo_slug: String,
+    pub number: u64,
+    pub title: String,
+    pub author: String,
+    pub updated_at: String,
+    pub bucket: QueueBucket,
+    #[serde(default)]
+    pub draft: bool,
+    #[serde(default)]
+    pub checks: ChecksState,
+    #[serde(default)]
+    pub decision: Option<ReviewDecision>,
+    #[serde(default)]
+    pub additions: Option<usize>,
+    #[serde(default)]
+    pub deletions: Option<usize>,
+    #[serde(default)]
+    pub changed_files: Option<usize>,
+    #[serde(default)]
+    pub head_ref: Option<String>,
+    #[serde(default)]
+    pub base_ref: Option<String>,
+    #[serde(default)]
+    pub head_oid: Option<String>,
+    pub address: String,
+}
+
+/// File diffstat entry shown in a Home PR briefing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BriefingFile {
+    pub path: String,
+    pub additions: usize,
+    pub deletions: usize,
+}
+
+/// Detailed PR/MR briefing shown in the right-hand Home pane before opening a diff.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemotePrBriefing {
+    pub summary: RemotePrSummary,
+    pub body_excerpt: String,
+    pub checks_summary: String,
+    pub files: Vec<BriefingFile>,
+}
+
+/// A starred repository discovered from a remote provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StarredRepo {
+    pub provider: ProviderId,
+    pub slug: String,
+    pub description: String,
+    pub language: Option<String>,
+    pub stars: u64,
+    pub default_branch: String,
+}
+
+/// Read-only working-tree summary for a local Git repository.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalRepoSummary {
+    pub path: PathBuf,
+    pub branch: String,
+    pub dirty_count: usize,
+    pub staged_count: usize,
+    pub ahead_count: usize,
+    pub changed_files: Vec<String>,
+    pub error: Option<String>,
+}
+
+/// Availability status for an external CLI tool (`gh`, `glab`, `git`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolStatus {
+    Ready,
+    Unauthenticated,
+    Missing,
+    Offline,
+    Error,
+}
+
+/// Health report for one external CLI tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderHealth {
+    pub tool: String,
+    pub status: ToolStatus,
+    pub detail: String,
+    pub fix_command: Option<String>,
+}
+
+/// Result of checking whether a saved remote snapshot has newer upstream commits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpstreamFreshness {
+    pub snapshot_id: SnapshotId,
+    pub remote_head_oid: String,
+    pub newer_available: bool,
+    pub ahead_commits: Option<u64>,
+}
+
+/// Stale-while-revalidate Home cache persisted in SQLite.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HomeCache {
+    pub synced_at: Option<i64>,
+    pub inbox: Vec<RemotePrSummary>,
+    pub starred: Vec<StarredRepo>,
+    pub repo_prs: BTreeMap<String, Vec<RemotePrSummary>>,
+}
+
+impl HomeCache {
+    /// Canonical lowercase cache key for `(provider, slug)`.
+    pub fn repo_key(provider: &ProviderId, slug: &str) -> String {
+        format!(
+            "{}:{}",
+            provider.as_str().to_ascii_lowercase(),
+            slug.trim().to_ascii_lowercase()
+        )
     }
 }

@@ -368,6 +368,34 @@ impl Store {
         )?;
         Ok(())
     }
+    pub fn home_cache(&self) -> Result<diffz_core::home::HomeCache> {
+        let raw: Option<String> = self
+            .db()?
+            .query_row("SELECT data FROM home_cache WHERE key='default'", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(raw
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default())
+    }
+    pub fn save_home_cache(&self, cache: &diffz_core::home::HomeCache) -> Result<()> {
+        self.db()?.execute(
+            "INSERT INTO home_cache(key,data,updated_at) VALUES('default',?1,unixepoch())
+             ON CONFLICT(key) DO UPDATE SET data=excluded.data,updated_at=unixepoch()",
+            params![serde_json::to_string(cache)?],
+        )?;
+        Ok(())
+    }
+    pub fn save_repo_prs_cache(
+        &self,
+        key: &str,
+        prs: Vec<diffz_core::home::RemotePrSummary>,
+    ) -> Result<()> {
+        let mut cache = self.home_cache()?;
+        cache.repo_prs.insert(key.to_string(), prs);
+        self.save_home_cache(&cache)
+    }
     pub fn opened(&self, id: &SnapshotId) -> Result<Opened> {
         self.show_recent(id)?;
         Ok(Opened {
