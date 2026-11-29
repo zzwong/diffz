@@ -59,7 +59,14 @@ jobs:
           set -euo pipefail
           if command -v apt-get >/dev/null; then
             export DEBIAN_FRONTEND=noninteractive
-            apt-get update
+            if ! apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=2 -o Acquire::http::Timeout=10 update; then
+              for src in /etc/apt/sources.list.d/ubuntu.sources /etc/apt/sources.list; do
+                if [[ -f "$src" ]]; then
+                  sed -i -E 's#http://(archive|security)\.ubuntu\.com/ubuntu#http://azure.archive.ubuntu.com/ubuntu#g' "$src"
+                fi
+              done
+              apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=3 update
+            fi
             apt-get install -y --no-install-recommends \
               rustc gcc libc6-dev python3 fontconfig fonts-dejavu-core fonts-liberation
           else
