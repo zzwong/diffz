@@ -37,6 +37,8 @@ pub struct Services {
     reads: Arc<(Mutex<usize>, Condvar)>,
     gh: Option<PathBuf>,
     glab: Option<PathBuf>,
+    gh_reader: Option<Arc<GithubReader>>,
+    glab_reader: Option<Arc<GitlabReader>>,
 }
 struct Permit<'a>(&'a (Mutex<usize>, Condvar));
 impl Drop for Permit<'_> {
@@ -61,6 +63,13 @@ impl Services {
                 .map_err(|_| "clock is before Unix epoch")?
                 .as_nanos()
         );
+        let gh_path = resolve_program("gh").ok();
+        let glab_path = resolve_program("glab").ok();
+        let gh = gh_path.clone().map(|p| Arc::new(GithubReader::new(p)));
+        let glab = glab_path.clone().map(|p| Arc::new(GitlabReader::new(p)));
+        let entire = resolve_program("entire")
+            .ok()
+            .map(|p| Arc::new(EntireReader::new(p)));
         let mut services = Self {
             store,
             providers: vec![],
@@ -69,17 +78,11 @@ impl Services {
             ids: AtomicU64::new(1),
             nonce,
             reads: Arc::new((Mutex::new(0), Condvar::new())),
-            gh: resolve_program("gh").ok(),
-            glab: resolve_program("glab").ok(),
+            gh: gh_path,
+            glab: glab_path,
+            gh_reader: gh.clone(),
+            glab_reader: glab.clone(),
         };
-        let gh = services.gh.clone().map(|p| Arc::new(GithubReader::new(p)));
-        let glab = services
-            .glab
-            .clone()
-            .map(|p| Arc::new(GitlabReader::new(p)));
-        let entire = resolve_program("entire")
-            .ok()
-            .map(|p| Arc::new(EntireReader::new(p)));
         services.register(Arc::new(GithubProvider::new(gh)), writes);
         services.register(Arc::new(GitlabProvider::new(glab)), gitlab_writes);
         services.register(Arc::new(EntireProvider::new(entire)), false);
@@ -557,6 +560,100 @@ impl WorkbenchServices for Services {
         }
         self.store.put_snapshot(&s)?;
         Ok(s)
+    }
+    fn home_cached(&self) -> std::result::Result<diffz_core::home::HomeCache, ServiceError> {
+        self.store.home_cache().map_err(Into::into)
+    }
+    fn home_health(&self, cancel: Cancellation) -> Vec<diffz_core::home::ProviderHealth> {
+        crate::home::check_health(
+            self.gh.as_deref(),
+            self.glab.as_deref(),
+            self.git.as_ref(),
+            cancel,
+        )
+    }
+    fn home_refresh(
+        &self,
+        include_gitlab: bool,
+        cancel: Cancellation,
+    ) -> std::result::Result<diffz_core::home::HomeCache, ServiceError> {
+        let _permit = self
+            .permit(&cancel)
+            .map_err(|e| ServiceError::from(e.to_string()))?;
+        let (inbox, starred) = crate::home::refresh_github_and_gitlab(
+            self.gh_reader.as_deref(),
+            self.glab_reader.as_deref(),
+            include_gitlab,
+            cancel,
+        )
+        .map_err(|e| ServiceError::from(e.to_string()))?;
+        let mut cache = self.store.home_cache()?;
+        cache.synced_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .map(|d| d.as_secs() as i64);
+        cache.inbox = inbox;
+        cache.starred = starred;
+        self.store.save_home_cache(&cache)?;
+        Ok(cache)
+    }
+    fn home_repo_prs(
+        &self,
+        provider: &ProviderId,
+        slug: &str,
+        cancel: Cancellation,
+    ) -> std::result::Result<Vec<diffz_core::home::RemotePrSummary>, ServiceError> {
+        let _permit = self
+            .permit(&cancel)
+            .map_err(|e| ServiceError::from(e.to_string()))?;
+        let prs = crate::home::fetch_repo_prs(
+            self.gh_reader.as_deref(),
+            self.glab_reader.as_deref(),
+            provider,
+            slug,
+            cancel,
+        )
+        .map_err(|e| ServiceError::from(e.to_string()))?;
+        let key = diffz_core::home::HomeCache::repo_key(provider, slug);
+        let _ = self.store.save_repo_prs_cache(&key, prs.clone());
+        Ok(prs)
+    }
+    fn home_pr_briefing(
+        &self,
+        provider: &ProviderId,
+        slug: &str,
+        number: u64,
+        cancel: Cancellation,
+    ) -> std::result::Result<diffz_core::home::RemotePrBriefing, ServiceError> {
+        let _permit = self
+            .permit(&cancel)
+            .map_err(|e| ServiceError::from(e.to_string()))?;
+        crate::home::fetch_pr_briefing(
+            self.gh_reader.as_deref(),
+            self.glab_reader.as_deref(),
+            provider,
+            slug,
+            number,
+            cancel,
+        )
+        .map_err(|e| ServiceError::from(e.to_string()))
+    }
+    fn home_local_summary(
+        &self,
+        path: &Path,
+        cancel: Cancellation,
+    ) -> diffz_core::home::LocalRepoSummary {
+        crate::home::summarize_local_repo(self.git.as_ref(), path, cancel)
+    }
+    fn home_check_freshness(
+        &self,
+        sessions: &[RecentSession],
+        cancel: Cancellation,
+    ) -> Vec<diffz_core::home::UpstreamFreshness> {
+        let Ok(_permit) = self.permit(&cancel) else {
+            return Vec::new();
+        };
+        crate::home::check_upstream_freshness(self.gh_reader.as_deref(), sessions, cancel)
     }
 }
 const MAX_DETECTED: usize = 4096;

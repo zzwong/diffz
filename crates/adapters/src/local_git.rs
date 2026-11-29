@@ -24,6 +24,16 @@ impl LocalGit {
     pub fn new(program: PathBuf) -> Self {
         Self { program }
     }
+    pub fn program(&self) -> &Path {
+        &self.program
+    }
+    pub fn status_porcelain(&self, root: &Path, cancel: Cancellation) -> Result<Vec<u8>> {
+        self.run(
+            root,
+            vec!["status".into(), "--porcelain=v2".into(), "--branch".into()],
+            cancel,
+        )
+    }
     fn run(&self, root: &Path, args: Vec<OsString>, cancel: Cancellation) -> Result<Vec<u8>> {
         let mut r = ProcessRequest::new(self.program.clone()).args([
             "--no-optional-locks",
