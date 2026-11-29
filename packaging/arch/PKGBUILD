@@ -17,9 +17,9 @@ optdepends=('xdg-utils: open review links in a browser'
             'glab: load GitLab merge requests'
             'vulkan-driver: GPU rendering (choose the driver for your hardware)')
 # A fixed application source snapshot is exported from this checkout.
-_commit=cd77ca20af7ab7ed1c0cf15a91a37e6fe8d8f4ee
+_commit=e6ed81961a9734ed5b7b8aad16f0642b4a5c0770
 source=("$pkgname-$pkgver.tar.gz")
-sha256sums=('664b97e91cb3c107388b1938b60218ece64c63c16537082ab6108ec11e2f2aa5')
+sha256sums=('64bcc69e214759813c5afa94f65b0b7e0ec7c2124aef2fa1dee458c1f3b162ed')
 # Cargo.toml owns LTO and strips symbols, so makepkg's debug option would only
 # compile debuginfo that is discarded; retain makepkg's other build policies.
 options=('!lto' '!debug')
