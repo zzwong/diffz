@@ -56,6 +56,7 @@ impl Workbench {
                 .on_click(cx.listener(move |a, _, _, c| {
                     a.home.nav = target.clone();
                     a.home.selected = 0;
+                    a.maybe_ensure_home_briefing(c);
                     c.notify();
                 }))
         };
@@ -422,6 +423,23 @@ impl Workbench {
             .child(nav)
             .child(scroll_col)
             .child(health_box)
+            .child(
+                div().px_2().pb_2().child(
+                    Button::new("home-rail-customize")
+                        .cursor_pointer()
+                        .ghost()
+                        .small()
+                        .w_full()
+                        .when(self.home.customize_open, |b| {
+                            b.bg(skin.accent.opacity(0.15)).text_color(skin.accent)
+                        })
+                        .label("Customize Home")
+                        .on_click(cx.listener(|a, _, _, c| {
+                            a.home.customize_open = !a.home.customize_open;
+                            c.notify();
+                        })),
+                ),
+            )
             .into_any_element()
     }
 }

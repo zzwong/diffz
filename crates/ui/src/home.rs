@@ -1,12 +1,16 @@
+pub mod briefing;
 pub mod center;
+pub mod customize;
 pub mod rail;
 pub mod state;
 
-use self::state::{HomeNav, HomeRow, build_home_rows, clamp_selection};
+use self::state::{
+    HomeNav, HomeRow, briefing_visible, build_home_rows, clamp_selection, click_opens_directly,
+};
 use crate::app::{Panel, Workbench};
 use diffz_core::{
     domain::{ProviderId, SnapshotId},
-    home::{HomeCache, LocalRepoSummary, ProviderHealth, UpstreamFreshness},
+    home::{HomeCache, LocalRepoSummary, ProviderHealth, RemotePrBriefing, UpstreamFreshness},
     provider::{Cancellation, OpenRequest, WorkbenchServices},
 };
 use gpui_kit::component::{StyledExt, input::InputState};
@@ -29,6 +33,11 @@ pub(crate) struct HomeState {
     pub hydrated_once: bool,
     pub refresh_cancel: Cancellation,
     pub repo_cancel: Cancellation,
+    pub briefing_overlay_open: bool,
+    pub briefings: HashMap<(ProviderId, String, u64), RemotePrBriefing>,
+    pub briefing_loading: Option<(ProviderId, String, u64)>,
+    pub briefing_cancel: Cancellation,
+    pub customize_open: bool,
     pub omnibox_input: Entity<InputState>,
     pub starred_filter_input: Entity<InputState>,
     pub add_repo_input: Entity<InputState>,
@@ -66,6 +75,11 @@ impl HomeState {
             hydrated_once: false,
             refresh_cancel: Cancellation::default(),
             repo_cancel: Cancellation::default(),
+            briefing_overlay_open: false,
+            briefings: HashMap::new(),
+            briefing_loading: None,
+            briefing_cancel: Cancellation::default(),
+            customize_open: false,
             omnibox_input,
             starred_filter_input,
             add_repo_input,
@@ -85,6 +99,7 @@ impl Workbench {
         if !self.home.hydrated_once {
             self.refresh_home_data(false, cx);
         }
+        self.maybe_ensure_home_briefing(cx);
         self.home.focus.focus(window, cx);
         cx.notify();
     }
@@ -116,6 +131,7 @@ impl Workbench {
                             app.status = "Home synced.".into();
                         }
                         app.refresh_freshness(cx);
+                        app.maybe_ensure_home_briefing(cx);
                     }
                     Err(err) => {
                         app.home.offline = true;
@@ -142,6 +158,7 @@ impl Workbench {
             slug: slug.clone(),
         };
         self.home.selected = 0;
+        self.maybe_ensure_home_briefing(cx);
         self.refresh_repo_prs(provider, slug, cx);
         cx.notify();
     }
@@ -166,6 +183,7 @@ impl Workbench {
                     app.home.cache.repo_prs.insert(key, prs);
                     let len = app.home_rows(cx).len();
                     app.home.selected = clamp_selection(app.home.selected, len);
+                    app.maybe_ensure_home_briefing(cx);
                     cx.notify();
                 }
             });
@@ -329,9 +347,93 @@ impl Workbench {
         cx.notify();
     }
 
+    pub(crate) fn select_home_row(
+        &mut self,
+        index: usize,
+        click_count: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.home.selected = index;
+        if click_opens_directly(self.settings.home.show_briefing, click_count) {
+            self.activate_home_row(index, window, cx);
+            return;
+        }
+        if f32::from(window.viewport_size().width) < 1100.0 {
+            self.home.briefing_overlay_open = true;
+        }
+        self.ensure_home_briefing(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_home_briefing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if f32::from(window.viewport_size().width) < 1100.0 {
+            self.home.briefing_overlay_open = !self.home.briefing_overlay_open;
+            if self.home.briefing_overlay_open {
+                self.ensure_home_briefing(cx);
+            }
+        } else {
+            self.settings.home.show_briefing = !self.settings.home.show_briefing;
+            self.save_settings(cx);
+            if self.settings.home.show_briefing {
+                self.ensure_home_briefing(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn maybe_ensure_home_briefing(&mut self, cx: &mut Context<Self>) {
+        if self.settings.home.show_briefing || self.home.briefing_overlay_open {
+            self.ensure_home_briefing(cx);
+        }
+    }
+
+    pub(crate) fn ensure_home_briefing(&mut self, cx: &mut Context<Self>) {
+        let rows = self.home_rows(cx);
+        let selected = clamp_selection(self.home.selected, rows.len());
+        let Some((_, HomeRow::Pr(pr))) = rows.get(selected) else {
+            return;
+        };
+        let key = (pr.provider.clone(), pr.repo_slug.clone(), pr.number);
+        if self.home.briefings.contains_key(&key)
+            || self.home.briefing_loading.as_ref() == Some(&key)
+        {
+            return;
+        }
+        self.home.briefing_cancel.cancel();
+        self.home.briefing_cancel = Cancellation::default();
+        let cancel = self.home.briefing_cancel.clone();
+        let services = self.services.clone();
+        let (provider, slug, number) = key.clone();
+        self.home.briefing_loading = Some(key.clone());
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    services.home_pr_briefing(&provider, &slug, number, cancel)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.home.briefing_loading.as_ref() == Some(&key) {
+                    app.home.briefing_loading = None;
+                }
+                if let Ok(briefing) = result {
+                    app.home.briefings.insert(key, briefing);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn home_view(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let (show_brief, overlay) = briefing_visible(
+            self.settings.home.show_briefing,
+            self.home.briefing_overlay_open,
+            f32::from(window.viewport_size().width),
+        );
         let mut row = div()
             .track_focus(&self.home.focus)
+            .relative()
             .h_flex()
             .items_stretch()
             .flex_1()
@@ -341,6 +443,15 @@ impl Workbench {
             row = row.child(self.home_rail(cx));
         }
         row = row.child(self.home_center(window, cx));
+        if show_brief && !overlay {
+            row = row.child(self.home_briefing(false, window, cx));
+        }
+        if show_brief && overlay {
+            row = row.child(self.home_briefing(true, window, cx));
+        }
+        if self.home.customize_open {
+            row = row.child(self.home_customize_popover(cx));
+        }
         row.into_any_element()
     }
 }

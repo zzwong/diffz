@@ -1,6 +1,6 @@
 use super::state::{
-    HomeNav, HomeRow, build_home_rows, clamp_selection, format_relative_age, needs_github_signin,
-    now_unix_secs, pending_outbox_count,
+    HomeNav, HomeRow, briefing_visible, build_home_rows, clamp_selection, format_relative_age,
+    needs_github_signin, now_unix_secs, pending_outbox_count,
 };
 use crate::app::{Panel, Workbench};
 use diffz_core::{domain::ProviderId, provider::OpenRequest, review_details::ReviewDecision};
@@ -8,7 +8,7 @@ use gpui_kit::component::{Sizable, StyledExt, button::*, input::Input};
 use gpui_kit::{prelude::*, *};
 
 impl Workbench {
-    pub(crate) fn home_center(&self, _window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn home_center(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let skin = self.skin();
         let query = self.home.omnibox_input.read(cx).value().to_string();
         let detected = self.services.detect(query.trim());
@@ -21,6 +21,11 @@ impl Workbench {
             &self.home.local_summaries,
         );
         let now = now_unix_secs();
+        let (brief_on, _) = briefing_visible(
+            self.settings.home.show_briefing,
+            self.home.briefing_overlay_open,
+            f32::from(window.viewport_size().width),
+        );
 
         let toprow = div()
             .h_flex()
@@ -42,7 +47,34 @@ impl Workbench {
                         .text_color(skin.accent)
                         .child(format!("{} · ↵", det.label)),
                 )
-            });
+            })
+            .child(
+                Button::new("home-top-customize")
+                    .cursor_pointer()
+                    .ghost()
+                    .small()
+                    .when(self.home.customize_open, |b| {
+                        b.bg(skin.accent.opacity(0.15)).text_color(skin.accent)
+                    })
+                    .label("Customize")
+                    .tooltip("Customize Home (,)")
+                    .on_click(cx.listener(|a, _, _, c| {
+                        a.home.customize_open = !a.home.customize_open;
+                        c.notify();
+                    })),
+            )
+            .child(
+                Button::new("home-top-briefing")
+                    .cursor_pointer()
+                    .ghost()
+                    .small()
+                    .when(brief_on, |b| {
+                        b.bg(skin.accent.opacity(0.15)).text_color(skin.accent)
+                    })
+                    .label("Briefing (I)")
+                    .tooltip("Toggle PR briefing pane (I)")
+                    .on_click(cx.listener(|a, _, w, c| a.toggle_home_briefing(w, c))),
+            );
 
         let mut content = div()
             .id("home-center-scroll")
@@ -587,8 +619,8 @@ impl Workbench {
                             skin.base.opacity(0.)
                         })
                         .when(selected, |d| d.bg(skin.accent.opacity(0.12)))
-                        .on_click(cx.listener(move |a, _, w, c| {
-                            a.activate_home_row(ix, w, c);
+                        .on_click(cx.listener(move |a, e: &ClickEvent, w, c| {
+                            a.select_home_row(ix, e.click_count(), w, c);
                         }))
                         .child(
                             div()
@@ -655,8 +687,8 @@ impl Workbench {
                             skin.base.opacity(0.)
                         })
                         .when(selected, |d| d.bg(skin.accent.opacity(0.12)))
-                        .on_click(cx.listener(move |a, _, w, c| {
-                            a.activate_home_row(ix, w, c);
+                        .on_click(cx.listener(move |a, e: &ClickEvent, w, c| {
+                            a.select_home_row(ix, e.click_count(), w, c);
                         }))
                         .child(
                             div()
@@ -735,8 +767,8 @@ impl Workbench {
                             skin.base.opacity(0.)
                         })
                         .when(selected, |d| d.bg(skin.accent.opacity(0.12)))
-                        .on_click(cx.listener(move |a, _, w, c| {
-                            a.activate_home_row(ix, w, c);
+                        .on_click(cx.listener(move |a, e: &ClickEvent, w, c| {
+                            a.select_home_row(ix, e.click_count(), w, c);
                         }))
                         .child(
                             div()

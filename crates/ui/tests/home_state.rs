@@ -2,15 +2,16 @@
 use diffz_core::{
     domain::{OperationId, ProviderId, RemoteTarget, RepositoryKey, SnapshotId},
     home::{
-        ChecksState, HomeCache, HomeSettings, LocalRepoSummary, ProviderHealth, QueueBucket,
-        RemotePrSummary, SavedRepo, StarredRepo, ToolStatus,
+        ChecksState, HomeCache, HomeSettings, LaunchBehavior, LocalRepoSummary, ProviderHealth,
+        QueueBucket, RemotePrSummary, SavedRepo, StarredRepo, ToolStatus,
     },
     provider::RecentSession,
     review::{OutboxEntry, OutboxState, PreparedReview, Verdict},
 };
 use diffz_ui::home_state::{
-    HomeNav, HomeRow, build_home_rows, clamp_selection, filter_starred, format_relative_age,
-    inbox_counts, local_repo_count, needs_github_signin, pending_outbox_count,
+    HomeNav, HomeRow, briefing_visible, build_home_rows, clamp_selection, click_opens_directly,
+    filter_starred, format_relative_age, inbox_counts, local_repo_count, needs_github_signin,
+    pending_outbox_count, reset_home_layout_defaults,
 };
 use std::{collections::HashMap, path::PathBuf};
 
@@ -730,4 +731,89 @@ fn relative_age_describes_seconds_minutes_hours_and_days() {
     assert_eq!(format_relative_age(now - 259_200, now), "3d ago");
     // A timestamp ahead of the clock saturates instead of underflowing.
     assert_eq!(format_relative_age(now + 500, now), "just now");
+}
+
+// --------------------------------------------------------------- briefing_visible
+
+#[test]
+fn briefing_visible_uses_show_briefing_on_wide_viewports() {
+    // At or above the breakpoint the pane is not an overlay.
+    assert_eq!(briefing_visible(true, false, 1100.0), (true, false));
+    assert_eq!(briefing_visible(true, true, 1100.0), (true, false));
+    assert_eq!(briefing_visible(false, false, 1100.0), (false, false));
+    assert_eq!(briefing_visible(false, true, 1100.0), (false, false));
+    assert_eq!(briefing_visible(true, false, 1920.0), (true, false));
+    assert_eq!(briefing_visible(false, true, 1920.0), (false, false));
+}
+
+#[test]
+fn briefing_visible_uses_overlay_below_breakpoint() {
+    assert_eq!(briefing_visible(true, false, 1099.9), (false, true));
+    assert_eq!(briefing_visible(true, true, 1099.9), (true, true));
+    assert_eq!(briefing_visible(false, true, 1099.9), (true, true));
+    assert_eq!(briefing_visible(false, false, 640.0), (false, true));
+    assert_eq!(briefing_visible(true, false, 640.0), (false, true));
+}
+
+// --------------------------------------------------------------- click_opens_directly
+
+#[test]
+fn click_opens_directly_without_briefing() {
+    // The briefing is off, so a single click opens the diff.
+    assert!(click_opens_directly(false, 0));
+    assert!(click_opens_directly(false, 1));
+    assert!(click_opens_directly(false, 5));
+}
+
+#[test]
+fn click_opens_directly_with_briefing_needs_double_click() {
+    // The first click previews in the briefing; the second opens the diff.
+    assert!(!click_opens_directly(true, 0));
+    assert!(!click_opens_directly(true, 1));
+    assert!(click_opens_directly(true, 2));
+    assert!(click_opens_directly(true, 3));
+}
+
+// --------------------------------------------------------------- reset_home_layout_defaults
+
+#[test]
+fn reset_home_layout_defaults_restores_toggles_and_launch() {
+    let mut home = HomeSettings {
+        show_saved: false,
+        show_starred: false,
+        show_local: false,
+        show_briefing: false,
+        show_continue_strip: false,
+        show_gitlab: false,
+        launch: LaunchBehavior::ResumeLast,
+        saved_repos: vec![saved(
+            ProviderId::GITHUB,
+            "acme/widgets",
+            Some("/repos/alpha"),
+        )],
+        recent_local_repos: vec![path("/repos/alpha"), path("/repos/beta")],
+    };
+    let expected_saved = home.saved_repos.clone();
+    let expected_recent = home.recent_local_repos.clone();
+
+    reset_home_layout_defaults(&mut home);
+
+    let defaults = HomeSettings::default();
+    assert_eq!(home.show_saved, defaults.show_saved);
+    assert_eq!(home.show_starred, defaults.show_starred);
+    assert_eq!(home.show_local, defaults.show_local);
+    assert_eq!(home.show_briefing, defaults.show_briefing);
+    assert_eq!(home.show_continue_strip, defaults.show_continue_strip);
+    assert_eq!(home.show_gitlab, defaults.show_gitlab);
+    assert!(home.show_saved);
+    assert!(home.show_starred);
+    assert!(home.show_local);
+    assert!(home.show_briefing);
+    assert!(home.show_continue_strip);
+    assert!(home.show_gitlab);
+    assert_eq!(home.launch, LaunchBehavior::AlwaysHome);
+
+    // Repository history is user data and must survive the reset.
+    assert_eq!(home.saved_repos, expected_saved);
+    assert_eq!(home.recent_local_repos, expected_recent);
 }
