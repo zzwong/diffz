@@ -373,8 +373,7 @@ class ReleaseWiringTests(unittest.TestCase):
         paths = re.findall(r"(?m)^      - '([^']+)'$", pull_request)
         for path in (
             ".github/workflows/linux-release.yml", "Cargo.toml", "Cargo.lock",
-            "rust-toolchain.toml", "crates/app/src/main.rs",
-            "vendor/gpui-pre-linux/src/lib.rs", "fixtures/example.patch",
+            "rust-toolchain.toml", "vendor/gpui-pre-linux/src/lib.rs",
             "packaging/linux/rpm/diffz.spec",
             "packaging/linux/io.github.zzwong.Diffz.desktop",
             "scripts/package-linux-rpm.sh", "scripts/package-linux-tarball.sh",
@@ -384,6 +383,11 @@ class ReleaseWiringTests(unittest.TestCase):
         ):
             with self.subTest(path=path):
                 self.assertTrue(any(fnmatchcase(path, pattern) for pattern in paths))
+        self.assertFalse(any(fnmatchcase("crates/core/src/lib.rs", pattern) for pattern in paths))
+        self.assertIn(
+            "cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
+            self.section("concurrency"),
+        )
         self.assertNotIn("pull_request_target", events)
 
     def test_pull_requests_only_run_existing_read_only_fedora_jobs(self):

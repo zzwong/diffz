@@ -1,12 +1,10 @@
 name: Linux code fonts
 
 on:
-  push:
-    branches: ['fix/linux-monospace-font']
   pull_request:
     paths:
       - '.github/workflows/linux-fonts.yml'
-      - 'crates/app/**'
+      - 'crates/app/src/code_font.rs'
       - 'packaging/**'
       - 'scripts/tests/test_code_font.py'
 

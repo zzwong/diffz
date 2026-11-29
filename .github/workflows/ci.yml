@@ -198,8 +198,13 @@ jobs:
         run: python3 scripts/prepare-ci-rust.py
       - name: Cache Cargo registry and dependency artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Check every macOS target with all features
-        run: cargo check --locked --workspace --all-features --all-targets
-      # Same check suite as make check-native, without the optional Kache wrapper.
+      - name: Test every macOS crate with all features (PR)
+        if: ${{ github.event_name == 'pull_request' }}
+        run: cargo test --locked --workspace --all-features
+      - name: Lint every macOS crate with all features (PR)
+        if: ${{ github.event_name == 'pull_request' }}
+        run: cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
+      # Full feature-matrix + release build runs on main pushes and manual runs.
       - name: Run the complete macOS native check suite
+        if: ${{ github.event_name != 'pull_request' }}
         run: RUSTC_WRAPPER= RUSTC_WORKSPACE_WRAPPER= bash scripts/check.sh native
