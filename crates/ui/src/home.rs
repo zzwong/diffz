@@ -1,0 +1,346 @@
+pub mod center;
+pub mod rail;
+pub mod state;
+
+use self::state::{HomeNav, HomeRow, build_home_rows, clamp_selection};
+use crate::app::{Panel, Workbench};
+use diffz_core::{
+    domain::{ProviderId, SnapshotId},
+    home::{HomeCache, LocalRepoSummary, ProviderHealth, UpstreamFreshness},
+    provider::{Cancellation, OpenRequest, WorkbenchServices},
+};
+use gpui_kit::component::{StyledExt, input::InputState};
+use gpui_kit::{prelude::*, *};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
+
+pub(crate) struct HomeState {
+    pub nav: HomeNav,
+    pub rail_visible: bool,
+    pub starred_collapsed: bool,
+    pub add_repo_open: bool,
+    pub welcome_dismissed: bool,
+    pub selected: usize,
+    pub cache: HomeCache,
+    pub health: Vec<ProviderHealth>,
+    pub local_summaries: HashMap<PathBuf, LocalRepoSummary>,
+    pub freshness: HashMap<SnapshotId, UpstreamFreshness>,
+    pub refreshing: bool,
+    pub offline: bool,
+    pub hydrated_once: bool,
+    pub refresh_cancel: Cancellation,
+    pub repo_cancel: Cancellation,
+    pub omnibox_input: Entity<InputState>,
+    pub starred_filter_input: Entity<InputState>,
+    pub add_repo_input: Entity<InputState>,
+    pub focus: FocusHandle,
+}
+
+impl HomeState {
+    pub fn new(
+        services: &Arc<dyn WorkbenchServices>,
+        window: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) -> Self {
+        let cache = services.home_cached().unwrap_or_default();
+        let omnibox_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Paste a PR / MR URL, owner/repo#123, repo path, .patch — or filter")
+        });
+        let starred_filter_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Filter starred…"));
+        let add_repo_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("owner/repo — Enter to save"));
+        Self {
+            nav: HomeNav::Inbox,
+            rail_visible: true,
+            starred_collapsed: false,
+            add_repo_open: false,
+            welcome_dismissed: false,
+            selected: 0,
+            cache,
+            health: Vec::new(),
+            local_summaries: HashMap::new(),
+            freshness: HashMap::new(),
+            refreshing: false,
+            offline: false,
+            hydrated_once: false,
+            refresh_cancel: Cancellation::default(),
+            repo_cancel: Cancellation::default(),
+            omnibox_input,
+            starred_filter_input,
+            add_repo_input,
+            focus: cx.focus_handle(),
+        }
+    }
+}
+
+impl Workbench {
+    pub(crate) fn enter_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.showing_home = true;
+        self.panel = Panel::None;
+        self.refresh_recent(cx);
+        self.refresh_outbox(cx);
+        self.refresh_home_health(cx);
+        self.refresh_local_summaries(cx);
+        if !self.home.hydrated_once {
+            self.refresh_home_data(false, cx);
+        }
+        self.home.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn refresh_home_data(&mut self, manual: bool, cx: &mut Context<Self>) {
+        self.home.refresh_cancel.cancel();
+        self.home.refresh_cancel = Cancellation::default();
+        let cancel = self.home.refresh_cancel.clone();
+        let services = self.services.clone();
+        let include_gitlab = self.settings.home.show_gitlab;
+        self.home.refreshing = true;
+        if manual {
+            self.status = "Refreshing inbox and starred repositories…".into();
+        }
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { services.home_refresh(include_gitlab, cancel) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.home.refreshing = false;
+                match result {
+                    Ok(cache) => {
+                        app.home.cache = cache;
+                        app.home.offline = false;
+                        app.home.hydrated_once = true;
+                        let len = app.home_rows(cx).len();
+                        app.home.selected = clamp_selection(app.home.selected, len);
+                        if !app.home.cache.inbox.is_empty() || !app.home.cache.starred.is_empty() {
+                            app.status = "Home synced.".into();
+                        }
+                        app.refresh_freshness(cx);
+                    }
+                    Err(err) => {
+                        app.home.offline = true;
+                        if manual {
+                            app.status = format!("Refresh failed: {}", err.message);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(crate) fn open_home_repo(
+        &mut self,
+        provider: ProviderId,
+        slug: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.home.nav = HomeNav::Repo {
+            provider: provider.clone(),
+            slug: slug.clone(),
+        };
+        self.home.selected = 0;
+        self.refresh_repo_prs(provider, slug, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn refresh_repo_prs(
+        &mut self,
+        provider: ProviderId,
+        slug: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.home.repo_cancel.cancel();
+        self.home.repo_cancel = Cancellation::default();
+        let cancel = self.home.repo_cancel.clone();
+        let services = self.services.clone();
+        let key = HomeCache::repo_key(&provider, &slug);
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { services.home_repo_prs(&provider, &slug, cancel) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if let Ok(prs) = result {
+                    app.home.cache.repo_prs.insert(key, prs);
+                    let len = app.home_rows(cx).len();
+                    app.home.selected = clamp_selection(app.home.selected, len);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn refresh_home_health(&mut self, cx: &mut Context<Self>) {
+        let services = self.services.clone();
+        let cancel = Cancellation::default();
+        cx.spawn(async move |this, cx| {
+            let health = cx
+                .background_spawn(async move { services.home_health(cancel) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.home.health = health;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn refresh_local_summaries(&mut self, cx: &mut Context<Self>) {
+        let mut paths = self.settings.home.recent_local_repos.clone();
+        for saved in &self.settings.home.saved_repos {
+            if let Some(p) = &saved.local_path
+                && !paths.contains(p)
+            {
+                paths.push(p.clone());
+            }
+        }
+        if paths.is_empty() {
+            return;
+        }
+        let services = self.services.clone();
+        let cancel = Cancellation::default();
+        cx.spawn(async move |this, cx| {
+            let summaries = cx
+                .background_spawn(async move {
+                    paths
+                        .into_iter()
+                        .map(|p| {
+                            let s = services.home_local_summary(&p, cancel.clone());
+                            (p, s)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                for (p, s) in summaries {
+                    app.home.local_summaries.insert(p, s);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn refresh_freshness(&mut self, cx: &mut Context<Self>) {
+        let sessions = self.recent.clone();
+        if sessions.is_empty() {
+            return;
+        }
+        let services = self.services.clone();
+        let cancel = Cancellation::default();
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_spawn(async move { services.home_check_freshness(&sessions, cancel) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                for item in found {
+                    app.home.freshness.insert(item.snapshot_id.clone(), item);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn home_rows(&self, cx: &App) -> Vec<(Option<&'static str>, HomeRow)> {
+        let query = self.home.omnibox_input.read(cx).value().to_string();
+        build_home_rows(
+            &self.home.nav,
+            &query,
+            &self.settings.home,
+            &self.home.cache,
+            &self.recent,
+            &self.home.local_summaries,
+        )
+    }
+
+    pub(crate) fn activate_home_row(
+        &mut self,
+        index: usize,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rows = self.home_rows(cx);
+        let index = clamp_selection(index, rows.len());
+        let Some((_, row)) = rows.get(index).cloned() else {
+            return;
+        };
+        let request = match row {
+            HomeRow::Pr(pr) => OpenRequest::Remote {
+                provider: pr.provider,
+                address: pr.address,
+            },
+            HomeRow::Continue(s) => OpenRequest::Resume(s.id),
+            HomeRow::Local(l) => OpenRequest::LocalWorktree(l.path),
+        };
+        self.open(request, false, cx);
+    }
+
+    pub(crate) fn submit_home_omnibox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.home.omnibox_input.read(cx).value().trim().to_string();
+        if let Some(found) = self.services.detect(&text) {
+            match found.request {
+                request @ OpenRequest::Remote { .. } => {
+                    let services = self.services.clone();
+                    let job = request.clone();
+                    cx.spawn_in(window, async move |this, cx| {
+                        let host = cx
+                            .background_spawn(async move { services.unconfirmed_host(&job) })
+                            .await;
+                        let _ = this.update_in(cx, |this, window, cx| match host {
+                            Some(host) => {
+                                let note = format!("Press Enter to open {host}");
+                                this.prefill_open(text, note, window, cx);
+                            }
+                            None => {
+                                this.open(request, false, cx);
+                            }
+                        });
+                    })
+                    .detach();
+                }
+                request => self.open(request, false, cx),
+            }
+        } else {
+            self.activate_home_row(self.home.selected, window, cx);
+        }
+    }
+
+    pub(crate) fn submit_add_saved_repo(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.home.add_repo_input.read(cx).value().trim().to_string();
+        if let Some(slug) = self
+            .settings
+            .home
+            .add_saved_repo(ProviderId::GITHUB, &text, None)
+        {
+            self.save_settings(cx);
+            self.home.add_repo_open = false;
+            self.home
+                .add_repo_input
+                .update(cx, |input, cx| input.set_value("", _window, cx));
+            self.status = format!("Saved {slug} to Home");
+            self.refresh_repo_prs(ProviderId::GITHUB, slug, cx);
+        } else {
+            self.status = "Use owner/repo, e.g. zzwong/diffz".into();
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn home_view(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let mut row = div()
+            .track_focus(&self.home.focus)
+            .h_flex()
+            .items_stretch()
+            .flex_1()
+            .min_h_0()
+            .min_w_0();
+        if self.home.rail_visible {
+            row = row.child(self.home_rail(cx));
+        }
+        row = row.child(self.home_center(window, cx));
+        row.into_any_element()
+    }
+}

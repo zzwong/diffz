@@ -3,6 +3,8 @@ mod app;
 mod commands;
 mod controls;
 mod file_browser;
+mod home;
+pub use home::state as home_state;
 pub mod native_text;
 mod panels;
 pub mod probe;

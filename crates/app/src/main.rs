@@ -74,7 +74,7 @@ request and comes to the front; otherwise a new window starts in the background.
 exit status says whether the request was taken. --help, --version, --doctor, --inspect,
 and --probe never hand off or detach.
 
-Run with no arguments and diffz shows the Open panel. Repositories are only read:
+Run with no arguments and diffz opens Home. Repositories are only read:
 diffz will not check out, stage, or alter anything in them. All network access
 happens inside gh, glab, entire, or curl. GitHub and GitLab writes additionally need
 an --allow-*-writes flag. Entire Trails are read-only; local drafts can be exported.

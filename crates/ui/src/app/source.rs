@@ -222,6 +222,16 @@ if app.active.is_some(){app.trim_allocator_after_switch(cx);}},
         self.prepared = None;
         self.offered = None;
         self.panel = Panel::None;
+        self.showing_home = false;
+        if let Some(
+            OpenRequest::LocalGit { root, .. }
+            | OpenRequest::LocalIndex(root)
+            | OpenRequest::LocalWorktree(root),
+        ) = &self.last_request
+        {
+            self.settings.home.record_local_repo(root.clone());
+            self.save_settings(cx);
+        }
         self.source_choices = None;
         self.source_choice_index = 0;
         self.search_hits.clear();
@@ -653,6 +663,10 @@ fn handoff_blocker(saving: bool, composing: bool, previewing: bool) -> Option<&'
 fn mode_after_detection(chosen: &SourceMode, found: Option<&OpenRequest>) -> SourceMode {
     match found {
         Some(OpenRequest::Remote { provider, .. }) => SourceMode::Remote(provider.clone()),
+        Some(OpenRequest::LocalWorktree(_)) => match chosen {
+            SourceMode::Compare | SourceMode::Staged | SourceMode::Worktree => chosen.clone(),
+            _ => SourceMode::Worktree,
+        },
         Some(_) => SourceMode::Patch,
         None => chosen.clone(),
     }
@@ -868,6 +882,22 @@ mod tests {
         assert_eq!(
             mode_after_detection(&chosen, Some(&remote)),
             SourceMode::Remote(ProviderId::GITLAB)
+        );
+    }
+    #[test]
+    fn local_worktree_detection_preserves_git_tabs_and_switches_from_remote() {
+        let local = OpenRequest::LocalWorktree("/tmp/repo".into());
+        assert_eq!(
+            mode_after_detection(&SourceMode::Remote(ProviderId::GITHUB), Some(&local)),
+            SourceMode::Worktree
+        );
+        assert_eq!(
+            mode_after_detection(&SourceMode::Compare, Some(&local)),
+            SourceMode::Compare
+        );
+        assert_eq!(
+            mode_after_detection(&SourceMode::Staged, Some(&local)),
+            SourceMode::Staged
         );
     }
 }
