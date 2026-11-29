@@ -10,6 +10,7 @@ impl Workbench {
             self.return_focus = window.focused(cx);
         }
         match command {
+            Command::Home => self.enter_home(window, cx),
             Command::Recent => self.show_recents(window, cx),
             Command::Themes => self.show_themes(window, cx),
             Command::Open => {
@@ -47,7 +48,18 @@ impl Workbench {
                             })
                             .detach();
                         }
-                        _ => self.prefill_open(text, "Press Enter to open this patch file".into(), window, cx),
+                        OpenRequest::LocalWorktree(path) => self.prefill_open(
+                            path.display().to_string(),
+                            "Press Enter to open this local repository".into(),
+                            window,
+                            cx,
+                        ),
+                        _ => self.prefill_open(
+                            text,
+                            "Press Enter to open this patch file".into(),
+                            window,
+                            cx,
+                        ),
                     },
                     None => {
                         self.status = "The clipboard holds no pull request, merge request, compare address, or patch file.".into()
@@ -69,12 +81,16 @@ impl Workbench {
                 self.find_input.read(cx).focus_handle(cx).focus(window, cx);
             }
             Command::Files => {
-                self.files_visible = !self.files_visible;
-                self.reset_files_peek();
-                if !self.files_visible {
-                    self.diff_focus.focus(window, cx);
+                if self.showing_home {
+                    self.home.rail_visible = !self.home.rail_visible;
+                } else {
+                    self.files_visible = !self.files_visible;
+                    self.reset_files_peek();
+                    if !self.files_visible {
+                        self.diff_focus.focus(window, cx);
+                    }
+                    self.schedule_view_save(cx);
                 }
-                self.schedule_view_save(cx);
             }
             Command::Inspector => {
                 self.inspector_visible = !self.inspector_visible;
@@ -159,6 +175,11 @@ impl Workbench {
                     .update(cx, |s, cx| s.set_value(summary, window, cx));
             }
             Command::Refresh => {
+                if self.showing_home {
+                    self.refresh_home_data(true, cx);
+                    cx.notify();
+                    return;
+                }
                 // A refresh of a review resumed from Recents must query the provider,
                 // rather than reuse the local store.
                 let remote = self
@@ -210,23 +231,79 @@ impl Workbench {
                     self.line_context = None;
                     self.selected_draft = None;
                     self.thread_root = None;
-                } else if self.inspector_visible
-                    && (self.overview_hovered || self.overview_focus.contains_focused(window, cx))
-                {
-                    self.inspector_visible = false;
-                    self.overview_hovered = false;
-                } else if self.find_visible {
-                    self.find_visible = false;
-                    if let Some(v) = &self.viewport {
-                        v.borrow_mut().active_search = None;
+                    self.return_focus
+                        .take()
+                        .unwrap_or_else(|| {
+                            if self.showing_home {
+                                self.home.focus.clone()
+                            } else {
+                                self.diff_focus.clone()
+                            }
+                        })
+                        .focus(window, cx);
+                } else if self.showing_home {
+                    if self.home.add_repo_open
+                        || self
+                            .home
+                            .add_repo_input
+                            .read(cx)
+                            .focus_handle(cx)
+                            .is_focused(window)
+                    {
+                        self.home.add_repo_open = false;
+                        self.home.focus.focus(window, cx);
+                    } else if self
+                        .home
+                        .starred_filter_input
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window)
+                    {
+                        self.home
+                            .starred_filter_input
+                            .update(cx, |input, cx| input.set_value("", window, cx));
+                        self.home.focus.focus(window, cx);
+                    } else if self
+                        .home
+                        .omnibox_input
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window)
+                    {
+                        if !self.home.omnibox_input.read(cx).value().is_empty() {
+                            self.home
+                                .omnibox_input
+                                .update(cx, |input, cx| input.set_value("", window, cx));
+                            self.home.selected = 0;
+                        } else {
+                            self.home.focus.focus(window, cx);
+                        }
+                    } else if self.active.is_some() {
+                        self.showing_home = false;
+                        self.diff_focus.focus(window, cx);
+                    } else {
+                        self.home.focus.focus(window, cx);
                     }
-                } else if let Some(v) = &self.viewport {
-                    v.borrow_mut().selection = None;
+                } else {
+                    if self.inspector_visible
+                        && (self.overview_hovered
+                            || self.overview_focus.contains_focused(window, cx))
+                    {
+                        self.inspector_visible = false;
+                        self.overview_hovered = false;
+                    } else if self.find_visible {
+                        self.find_visible = false;
+                        if let Some(v) = &self.viewport {
+                            v.borrow_mut().active_search = None;
+                        }
+                    } else if let Some(v) = &self.viewport {
+                        v.borrow_mut().selection = None;
+                    }
+                    self.return_focus
+                        .take()
+                        .unwrap_or_else(|| self.diff_focus.clone())
+                        .focus(window, cx);
                 }
-                self.return_focus
-                    .take()
-                    .unwrap_or_else(|| self.diff_focus.clone())
-                    .focus(window, cx);
             }
         }
         cx.notify();

@@ -85,87 +85,91 @@ impl Render for Workbench {
             .min_h_0()
             .min_w_0()
             .relative();
-        if self.files_visible {
-            body = body.child(self.files(cx));
-        }
-        body = body.child(source);
-        if self.inspector_visible && !overlay_inspector {
-            body = body.child(self.inspector(cx));
-        }
-        if self.files_visible {
-            body = body.child(self.panel_divider(true, cx));
-        }
-        if self.inspector_visible && !overlay_inspector {
-            body = body.child(self.panel_divider(false, cx));
-        }
-        if overlay_inspector {
-            body = body.child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .right_0()
-                    .w(px(self.overview_width))
-                    .h_flex()
-                    .child(self.inspector(cx))
-                    .child(self.panel_divider(false, cx)),
-            );
-        }
-        if !self.files_visible {
-            // Neither occluding nor clickable: a click or a selection that starts on the
-            // window edge still belongs to the diff underneath.
-            body = body.child(
-                div()
-                    .id("files-peek-edge")
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left_0()
-                    .w(px(FILES_PEEK_EDGE_PX))
-                    .on_hover(cx.listener(|a, hovered: &bool, window, cx| {
-                        a.files_peek_edge(*hovered, window, cx);
-                    }))
-                    .on_mouse_move(cx.listener(|a, _: &MouseMoveEvent, window, cx| {
-                        a.files_peek_edge_moved(window, cx);
-                    })),
-            );
-        }
-        if !self.files_visible && self.files_peek.shown() {
-            // The hover region keeps the settled bounds; only the panel inside moves.
-            let (offset, opacity) = self.files_peek.frame();
-            body = body.child(
-                div()
-                    .id("files-peek")
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left_0()
-                    .w(px(self.files_width))
-                    .occlude()
-                    .on_hover(cx.listener(|a, hovered: &bool, window, cx| {
-                        let close = a.files_peek.hover_panel(*hovered);
-                        a.files_peek_hovered(close, window, cx);
-                    }))
-                    .on_mouse_move(cx.listener(|a, _: &MouseMoveEvent, window, cx| {
-                        a.files_peek_panel_moved(window, cx);
-                    }))
-                    // Occluding the root takes its mouse-exit with it, so the panel
-                    // reports the pointer leaving the window itself.
-                    .on_mouse_exit(cx.listener(|a, _: &MouseExitEvent, window, cx| {
-                        a.files_peek_left(window, cx);
-                    }))
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .left(px(offset))
-                            .w(px(self.files_width))
-                            .opacity(opacity)
-                            .shadow_lg()
-                            .child(self.files(cx)),
-                    ),
-            );
+        if self.showing_home {
+            body = body.child(self.home_view(window, cx));
+        } else {
+            if self.files_visible {
+                body = body.child(self.files(cx));
+            }
+            body = body.child(source);
+            if self.inspector_visible && !overlay_inspector {
+                body = body.child(self.inspector(cx));
+            }
+            if self.files_visible {
+                body = body.child(self.panel_divider(true, cx));
+            }
+            if self.inspector_visible && !overlay_inspector {
+                body = body.child(self.panel_divider(false, cx));
+            }
+            if overlay_inspector {
+                body = body.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right_0()
+                        .w(px(self.overview_width))
+                        .h_flex()
+                        .child(self.inspector(cx))
+                        .child(self.panel_divider(false, cx)),
+                );
+            }
+            if !self.files_visible {
+                // Neither occluding nor clickable: a click or a selection that starts on the
+                // window edge still belongs to the diff underneath.
+                body = body.child(
+                    div()
+                        .id("files-peek-edge")
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left_0()
+                        .w(px(FILES_PEEK_EDGE_PX))
+                        .on_hover(cx.listener(|a, hovered: &bool, window, cx| {
+                            a.files_peek_edge(*hovered, window, cx);
+                        }))
+                        .on_mouse_move(cx.listener(|a, _: &MouseMoveEvent, window, cx| {
+                            a.files_peek_edge_moved(window, cx);
+                        })),
+                );
+            }
+            if !self.files_visible && self.files_peek.shown() {
+                // The hover region keeps the settled bounds; only the panel inside moves.
+                let (offset, opacity) = self.files_peek.frame();
+                body = body.child(
+                    div()
+                        .id("files-peek")
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left_0()
+                        .w(px(self.files_width))
+                        .occlude()
+                        .on_hover(cx.listener(|a, hovered: &bool, window, cx| {
+                            let close = a.files_peek.hover_panel(*hovered);
+                            a.files_peek_hovered(close, window, cx);
+                        }))
+                        .on_mouse_move(cx.listener(|a, _: &MouseMoveEvent, window, cx| {
+                            a.files_peek_panel_moved(window, cx);
+                        }))
+                        // Occluding the root takes its mouse-exit with it, so the panel
+                        // reports the pointer leaving the window itself.
+                        .on_mouse_exit(cx.listener(|a, _: &MouseExitEvent, window, cx| {
+                            a.files_peek_left(window, cx);
+                        }))
+                        .child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .left(px(offset))
+                                .w(px(self.files_width))
+                                .opacity(opacity)
+                                .shadow_lg()
+                                .child(self.files(cx)),
+                        ),
+                );
+            }
         }
         if diffz_core::timing::enabled() && self.active.is_some() {
             body = body.child(
@@ -307,6 +311,7 @@ impl Render for Workbench {
             .capture_key_down(
                 cx.listener(|a, event: &KeyDownEvent, w, c| a.handle_keys(event, w, c)),
             )
+            .on_action(cx.listener(|a, _: &commands::Home, w, c| a.command(Command::Home, w, c)))
             .on_action(
                 cx.listener(|a, _: &commands::Recent, w, c| a.command(Command::Recent, w, c)),
             )
