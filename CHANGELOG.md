@@ -7,8 +7,19 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-11-29
+
 ### Added
 
+- Add a Git Home workspace for navigating pull requests, merge requests, local
+  Git repositories, and recent reviews. Home provides a collapsible rail
+  (`Inbox`, `Continue`, `Needs review`, `My PRs`, `Local Git`, `Saved`,
+  `Starred`, and tool health), a Smart Omnibox that filters locally or opens
+  pasted URLs and paths, read-only `gh`, `glab`, and `git` discovery backed by
+  a stale-while-revalidate SQLite cache with upstream freshness checks, a
+  toggleable right-hand PR Briefing pane (`I`, overlay on narrow windows), a
+  live Customize Home popover (`,`), and `Home` ↔ `Reader` round-trips with
+  configurable launch behavior.
 - Open Entire Trail Changes from a URL, `--trail`, or the Open panel, using
   an authenticated Entire CLI and `curl`. Entire-hosted repositories, GitHub
   mirrors, and older `entire.io` links are recognized. A project Trail opens
@@ -18,18 +29,6 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   bounded session summaries without retaining prompts or fetching transcripts.
   Reviews are read-only, with local drafts and exports. See [Entire setup and
   scope](docs/entire.md).
-
-### Changed
-
-- Upgrade bundled SQLite via rusqlite 0.41.1 (libsqlite3-sys 0.39.1) for
-  RUSTSEC-2026-0459, uninitialized page-cache memory from a mismatched WAL file.
-- Upgrade the patched GPUI stack to 0.3.9 and GPUI Kit to 0.7.3, preserving
-  the existing magnification and idle-frame behavior.
-
-## [0.4.0] - 2026-10-12
-
-### Added
-
 - Experimental, off by default: with `DIFFZ_PINCH_MAGNIFY=1`, a trackpad pinch
   magnifies the whole window like Safari, up to 5x, around the point under your
   fingers. Layout and the code font size stay as they are and text is redrawn
@@ -43,7 +42,6 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the baseline. With `DIFFZ_PROFILE_STEPS=N` set, diffz fills its frame buffers
   after the window opens and steps through N files after the source loads, so
   the script needs no keystrokes.
-
 - Renamed and copied files show where they came from. The toolbar folds the shared
   parts of the two paths, as in `crates/ui/src/{panels.rs → panels/mod.rs}`; the
   tree row appends the old file name dimmed when the name changed, and its tooltip
@@ -55,10 +53,12 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- Upgrade bundled SQLite via rusqlite 0.40.2, refresh thiserror to 2.0.21,
-  and pin the build toolchain to Rust 1.99.0.
-- Update Wasmtime and its Cranelift dependencies to the patched 48.0.5 line.
-
+- Upgrade the patched GPUI stack to 0.3.9 and GPUI Kit to 0.7.3, preserving
+  the existing magnification and idle-frame behavior.
+- Upgrade bundled SQLite via rusqlite 0.41.1 (`libsqlite3-sys` 0.39.1) for
+  RUSTSEC-2026-0459, refresh `thiserror` to 2.0.21, update Wasmtime to 50.0.3
+  and `url` to 2.5.9 for dependency advisories, and pin the build toolchain to
+  Rust 1.99.0.
 - The file tree folds a folder that holds a single changed file into that file's
   row, showing the folder path dimmed before the file name, so such folders no
   longer take a row of their own.
@@ -80,12 +80,17 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Forward one-shot Wayland activation tokens across single-instance CLI
+  handoffs, and reject unsupported handoff acknowledgement protocol versions.
+- Bound inline diff LCS tables on very large lines while preserving prose diff
+  fallbacks, and release copied rich text when leaving its source or file.
+- Preserve gitlinks when custom submodule diff formats are configured, and
+  preserve terminal carriage returns before EOF markers in patch parsing.
 - Local Git snapshots preserve blank context lines rather than treating them
   as malformed hunks.
 - Linux profiling reads current DRM GPU residency counters.
 - Fedora release validation installs the RPM in a clean runtime before
   publication.
-
 - The title-bar pill says "Merged" for a merged pull request or merge request
   instead of "Closed". A review saved before this shows "Closed" until it is
   refreshed.
