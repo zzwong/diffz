@@ -607,6 +607,17 @@ fn signed_in(program: &Path, host: &str, tokens: &[&str]) -> bool {
     request.env_remove = tokens.iter().map(Into::into).collect();
     Runner::run(request, Cancellation::default()).is_ok_and(|out| out.status.success())
 }
+fn expand_home_path(input: &str) -> Option<PathBuf> {
+    if input == "~" {
+        return std::env::var_os("HOME").map(PathBuf::from);
+    }
+    if let Some(rest) = input.strip_prefix("~/") {
+        let home = std::env::var_os("HOME")?;
+        return Some(PathBuf::from(home).join(rest));
+    }
+    Some(PathBuf::from(input))
+}
+
 /// What free text names: a patch file that exists, or an address one provider's own parser
 /// takes, passed on unchanged. Nothing runs and no store is opened. Multi-line and oversized
 /// text is never a source.
@@ -621,6 +632,15 @@ pub fn detect_source(input: &str) -> Option<Detected> {
                 std::path::absolute(input).unwrap_or_else(|_| PathBuf::from(input)),
             ),
             label: "Patch file".into(),
+        });
+    }
+    if let Some(dir) = expand_home_path(input)
+        && dir.is_dir()
+        && dir.join(".git").exists()
+    {
+        return Some(Detected {
+            request: OpenRequest::LocalWorktree(std::path::absolute(&dir).unwrap_or(dir)),
+            label: "Local Git · Working tree".into(),
         });
     }
     // Entire has its own URL routes. An unsupported Entire URL must not fall through to

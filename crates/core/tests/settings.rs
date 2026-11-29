@@ -24,6 +24,7 @@ fn round_trips() {
             title: "Naming".into(),
             body: "Could we use a clearer name?".into(),
         }],
+        ..Default::default()
     };
     let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
     assert_eq!(back, s);
