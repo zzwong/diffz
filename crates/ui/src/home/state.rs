@@ -2,8 +2,8 @@
 use diffz_core::{
     domain::ProviderId,
     home::{
-        HomeCache, HomeSettings, LocalRepoSummary, ProviderHealth, QueueBucket, RemotePrSummary,
-        SavedRepo, StarredRepo, ToolStatus,
+        HomeCache, HomeSettings, LaunchBehavior, LocalRepoSummary, ProviderHealth, QueueBucket,
+        RemotePrSummary, SavedRepo, StarredRepo, ToolStatus,
     },
     provider::RecentSession,
     review::{OutboxEntry, OutboxState},
@@ -292,4 +292,34 @@ pub fn build_home_rows(
         }
     }
     out
+}
+
+/// Returns `(visible, is_overlay)` for the right-hand Home Briefing pane.
+pub fn briefing_visible(
+    show_briefing: bool,
+    overlay_open: bool,
+    viewport_width: f32,
+) -> (bool, bool) {
+    if viewport_width < 1100.0 {
+        (overlay_open, true)
+    } else {
+        (show_briefing, false)
+    }
+}
+
+/// Returns `true` when clicking a Home row should open the diff directly.
+pub fn click_opens_directly(show_briefing: bool, click_count: usize) -> bool {
+    !show_briefing || click_count >= 2
+}
+
+/// Resets Home layout toggles and launch policy to defaults while preserving saved/local repos.
+pub fn reset_home_layout_defaults(home: &mut HomeSettings) {
+    let defaults = HomeSettings::default();
+    home.show_saved = defaults.show_saved;
+    home.show_starred = defaults.show_starred;
+    home.show_local = defaults.show_local;
+    home.show_briefing = defaults.show_briefing;
+    home.show_continue_strip = defaults.show_continue_strip;
+    home.show_gitlab = defaults.show_gitlab;
+    home.launch = LaunchBehavior::AlwaysHome;
 }

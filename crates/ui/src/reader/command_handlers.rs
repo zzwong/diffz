@@ -93,6 +93,10 @@ impl Workbench {
                 }
             }
             Command::Inspector => {
+                if self.showing_home {
+                    self.toggle_home_briefing(window, cx);
+                    return;
+                }
                 self.inspector_visible = !self.inspector_visible;
                 if self.inspector_visible {
                     self.overview_focus.focus(window, cx);
@@ -242,7 +246,10 @@ impl Workbench {
                         })
                         .focus(window, cx);
                 } else if self.showing_home {
-                    if self.home.add_repo_open
+                    if self.home.customize_open {
+                        self.home.customize_open = false;
+                        self.home.focus.focus(window, cx);
+                    } else if self.home.add_repo_open
                         || self
                             .home
                             .add_repo_input
@@ -278,6 +285,9 @@ impl Workbench {
                         } else {
                             self.home.focus.focus(window, cx);
                         }
+                    } else if self.home.briefing_overlay_open {
+                        self.home.briefing_overlay_open = false;
+                        self.home.focus.focus(window, cx);
                     } else if self.active.is_some() {
                         self.showing_home = false;
                         self.diff_focus.focus(window, cx);
