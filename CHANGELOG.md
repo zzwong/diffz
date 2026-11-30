@@ -7,6 +7,12 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Upgrade to patched GPUI 0.3.14 and GPUI Kit 0.11.0, preserving magnification,
+  idle-frame behavior, and activation handoff, and adding Linux variable font
+  weight support.
+
 ## [0.4.0] - 2026-11-29
 
 ### Added

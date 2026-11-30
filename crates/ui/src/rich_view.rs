@@ -115,16 +115,14 @@ impl Workbench {
             .text_color(skin.text)
             // The list handles its own scrolling first (children bubble ahead of parents); here we
             // track the gesture and choose whether a pull at either end turns to another file.
-            .on_scroll_wheel(
-                cx.listener(move |this, event: &ScrollWheelEvent, window, cx| {
-                    this.wheel(
-                        event,
-                        crate::scrolling::ScrollTarget::Rich(wheel_state.clone()),
-                        window,
-                        cx,
-                    )
-                }),
-            )
+            .on_scroll(cx.listener(move |this, event: &ScrollEvent, window, cx| {
+                this.wheel(
+                    event,
+                    crate::scrolling::ScrollTarget::Rich(wheel_state.clone()),
+                    window,
+                    cx,
+                )
+            }))
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
                 if !this.scrollbar_drag {
                     return;

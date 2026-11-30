@@ -236,17 +236,14 @@ pub(crate) fn apply_appearance(
         colors.warning = hex(p.yellow);
         colors.danger = hex(p.red);
         colors.info = hex(p.blue);
-        let config = ThemeConfig {
-            name: name.into(),
-            mode: if p.mode == Mode::Dark {
-                ThemeMode::Dark
-            } else {
-                ThemeMode::Light
-            },
-            is_default: false,
-            colors,
-            ..Default::default()
+        let mut config = ThemeConfig::default();
+        config.name = name.into();
+        config.mode = if p.mode == Mode::Dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
         };
+        config.colors = colors;
         Theme::global_mut(cx).apply_config(&Rc::new(config));
         Theme::change(mode, window, cx);
     } else {

@@ -65,10 +65,10 @@ pub(crate) enum ScrollTarget {
 }
 
 impl Workbench {
-    /// Both views route their `on_scroll_wheel` here.
+    /// Both views route their `on_scroll` here.
     pub(crate) fn wheel(
         &mut self,
-        event: &ScrollWheelEvent,
+        event: &ScrollEvent,
         target: ScrollTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
