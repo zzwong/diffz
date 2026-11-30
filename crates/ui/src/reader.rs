@@ -275,7 +275,7 @@ impl Workbench {
                     cx.notify();
                 }
             }))
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
                 this.wheel(event, crate::scrolling::ScrollTarget::Source, window, cx)
             }))
             .on_mouse_down(

@@ -34,29 +34,26 @@ fs2 = "=0.4.3"
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 libc = "0.2"
 tempfile = "3"
-gpui-kit = "=0.7.3"
+gpui-kit = "=0.11.0"
 
 smol = "2"
 toml = { version = "1.1", default-features = false, features = ["parse", "serde"] }
 unicode-linebreak = "0.1.5"
 
-# Temporary: carries the Vulkan-first GPU init and on-demand path textures that are
-# going upstream to zed-industries/zed. Remove this and the deny.toml allow-git entry
-# once a gpui-pre snapshot ships them.
 [patch.crates-io]
-gpui-pre-wgpu = { git = "https://github.com/zzwong/gpui-pre-wgpu", rev = "389e7f33bed4f6237ccb53f2b4884d996274a453" }
-# Temporary GPUI 0.3.9 port of visual magnification and viewport/accessibility polish.
-# The fork integrates on diffz/main; pin an exact revision for reproducible builds.
-gpui-pre = { git = "https://github.com/zzwong/gpui-pre", rev = "7f8bb39b9e7febfd21d17075934dc9dc0cf5501f" }
-# Temporary: stops the input cursor blink after 5 s idle and in an inactive window (#69),
-# pending longbridge/gpui-kit. Remove it with its deny.toml allow-git entry.
-gpui-base = { git = "https://github.com/zzwong/gpui-base", rev = "6235089ccddd423369749017dabb4f6df8a3c169" }
-# Temporary X11 frame-demand fix (#88) and direct Wayland activation handoff.
-# Published gpui-pre-linux 0.3.9 plus the two recorded patches in patches/.
+# Vulkan-first initialization, Linux variable font weights, and a 1 MiB initial
+# instance buffer. Upstream 0.3.14 replaced eager path intermediate textures with path tiles.
+gpui-pre-wgpu = { git = "https://github.com/zzwong/gpui-pre-wgpu", rev = "6484ffb059a0dc81ff3e2d83bd48a0a09abae9f5" }
+# Visual magnification, viewport/accessibility polish, and activation context.
+gpui-pre = { git = "https://github.com/zzwong/gpui-pre", rev = "58a3c27b57410becdd01d8489aa57ea95391770b" }
+# Stops cursor blinking in inactive windows (#69).
+# Upstream gpui-base 0.11.0 adds CursorBlink::with_idle_timeout.
+gpui-base = { git = "https://github.com/zzwong/gpui-base", rev = "87468a82a8df7794561b8f82e13e8b24c8711bfe" }
+# X11 frame-demand scheduling (#88) and direct Wayland activation handoff.
+# Published gpui-pre-linux 0.3.14 plus the two recorded patches in patches/.
 gpui-pre-linux = { path = "vendor/gpui-pre-linux" }
-# Temporary: stops the idle macOS display link (#76); remove with its deny.toml entry
-# when gpui-pre-macos includes the demand-driven frame source.
-gpui-pre-macos = { git = "https://github.com/zzwong/gpui-pre-macos", rev = "28057de61df9442cb521497a63193e70dc36019f" }
+# Stops the idle macOS display link (#76).
+gpui-pre-macos = { git = "https://github.com/zzwong/gpui-pre-macos", rev = "0231762c142fc0a89c07aed627afb82f1e95d5ef" }
 # The highlight and injection queries diffz uses are newer than the 1.0.0 release.
 # diffz-core's `gleam` feature depends on this patch.
 tree-sitter-gleam = { git = "https://github.com/gleam-lang/tree-sitter-gleam", rev = "c610c282ef73f830d80c1f0999dce8e83f024ef5" }

@@ -778,6 +778,9 @@ pub fn launch(services: Arc<dyn WorkbenchServices>, mut options: LaunchOptions) 
             cx.activate(true);
             crate::theme::configure_typography(cx);
             Theme::change(ThemeMode::Dark, None, cx);
+            Theme::update(cx, |theme| {
+                theme.cursor_blink = theme.cursor_blink.with_idle_timeout(Duration::from_secs(5));
+            });
             cx.set_window_appearance(Some(WindowAppearance::Dark));
             let options_window = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(

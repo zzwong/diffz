@@ -1,17 +1,58 @@
 # GPUI upgrade and patch maintenance
 
-Diffz uses GPUI Kit **0.7.3** with the **0.3.9** GPUI snapshot family,
+Diffz uses GPUI Kit **0.11.0** with the **0.3.14** GPUI snapshot family,
+from Zed revision `f126950f9d3b62666f97437ae5d4ccac2272c4db`.
+Cargo resolves the forks at the exact revisions below.
+
+| Source | Version | Patch retained | Exact revision or source |
+| --- | --- | --- | --- |
+| gpui-kit | 0.11.0 | | Published on crates.io |
+| gpui-pre | 0.3.14 | Visual magnification, live raster/cache retention, viewport/accessibility and overlay mapping, and activation handoff | `58a3c27b57410becdd01d8489aa57ea95391770b` |
+| gpui-pre-wgpu | 0.3.14 | Vulkan-first initialization, Linux variable font weights, and a 1 MiB initial instance buffer | `6484ffb059a0dc81ff3e2d83bd48a0a09abae9f5` |
+| gpui-base | 0.11.0 | Stop cursor blinking in inactive windows | `87468a82a8df7794561b8f82e13e8b24c8711bfe` |
+| gpui-pre-macos | 0.3.14 | Demand-driven display link and idle timeout | `0231762c142fc0a89c07aed627afb82f1e95d5ef` |
+| gpui-pre-linux | 0.3.14 | X11 frame-demand scheduling and direct Wayland activation handoff | Published crate plus `patches/gpui-pre-linux-0.3.14-x11-demand.patch` and `patches/gpui-pre-linux-0.3.14-activation.patch` |
+
+GPUI 0.3.14 uses path tiles in place of eager path intermediate textures.
+Diffz sets a five-second caret blink idle timeout through Kit's theme, which
+propagates the policy to Base and retains it across theme changes.
+The pinned `PlatformWindow` trait exposes `supports_activation_token` and
+`activate_with_token`; the Wayland backend implements both. Startup tokens
+continue to be consumed by the first toplevel window.
+
+### 0.3.14 validation
+
+The Linux source archive matches the crates.io index SHA-256
+`9515d52d8378c5dda95b3b2536d3d05ea2431bc25d1d8bb4cdeb32f21090f4a1`.
+Both patches apply cleanly to that archive and reproduce the Cargo vendor
+tree, with the standalone lockfile omitted and the existing Bazel file retained.
+
+On Linux, formatting, the locked app build, and strict all-feature,
+all-target Clippy passed. The locked all-feature workspace suite passed 690
+tests with four ignored. The vendored Wayland activation suite passed all four
+tests.
+
+The Python suite passed in Debian with the packaging tools and test fonts
+installed (290 passed, one skipped). Running `cargo test --locked -p gpui-pre
+--lib` from the workspace passed 493 tests with two ignored, including the
+magnification and activation regressions. The tests load
+`IBMPlexSans-Regular.ttf` and `Lilex-Regular.ttf` from
+`../../../assets/fonts/` relative to GPUI's `src` directory. The verification
+supplied those fixtures from the Zed revision above in the local Cargo cache.
+The Git sources in the lockfile match the `deny.toml` allowlist. Cargo Deny
+was unavailable locally.
+
+## Historical 0.3.9 upgrade
+
+The October upgrade used GPUI Kit **0.7.3** with the **0.3.9** GPUI snapshot family,
 from Zed revision `93d745668805029476e6d7fbb19652116fed51de`.
 [Kit 0.7.3 release](https://github.com/longbridge/gpui-kit/releases/tag/v0.7.3)
-requires that snapshot. A version-only bump bypasses patches whose package
-versions no longer match, leaving magnification APIs unavailable. This upgrade
-combines application PR #102 and Dependabot #107.
+required that snapshot. A version-only bump bypasses patches whose package
+versions no longer match, leaving magnification APIs unavailable. The upgrade
+combined application PR #102 and Dependabot #107.
 
-## Sources and patches
-
-`Cargo.toml` pins each fork to an exact Git commit; validation is revision-specific. GPUI's integration branch
-is `zzwong/gpui-pre:diffz/main`; GPUI PR #3 integrates the 0.3.9 port. Old
-revisions remain usable by consumers pinned to them.
+GPUI PR #3 integrated the 0.3.9 port on `zzwong/gpui-pre:diffz/main`.
+The historical 0.3.9 pins after activation integration were:
 
 | Source | Patch retained | Exact revision |
 | --- | --- | --- |
@@ -19,7 +60,7 @@ revisions remain usable by consumers pinned to them.
 | gpui-pre-wgpu | Vulkan-first initialization and lazy path textures | `389e7f33bed4f6237ccb53f2b4884d996274a453` |
 | gpui-base | Caret blink timeout and inactive-window behavior | `6235089ccddd423369749017dabb4f6df8a3c169` |
 | gpui-pre-macos | Demand-driven display link and idle timeout | `28057de61df9442cb521497a63193e70dc36019f` |
-| gpui-pre-linux | X11 frame-demand scheduling and direct Wayland activation handoff | Vendored published 0.3.9 plus `patches/gpui-pre-linux-0.3.9-x11-demand.patch` and `patches/gpui-pre-linux-0.3.9-activation.patch` |
+| gpui-pre-linux | X11 frame-demand scheduling and direct Wayland activation handoff | Published 0.3.9 plus the X11 and activation patches from Diffz revision `21159b965cc2ffec22b82b2626183fc9c1979f38` |
 
 The 0.3.9 port preserves upstream display-change notifications and frame-signal
 metadata. Window resize re-clamps magnification and remaps the platform mouse
@@ -27,13 +68,13 @@ position. A GPUI regression exercises both resize and scale-factor callbacks.
 The application adopts Kit's window initialization helper and heading style API.
 Main's Wasmtime 48.0.6 and Rustls 0.23.46 security updates are retained.
 
-The Bazel graph matches Cargo's new snapshot and icon assets. After changing
-`Cargo.lock`, run `python3 scripts/bazel-vendor-linux.py` and repin Crate Universe
-with `CARGO_BAZEL_REPIN=1 scripts/bazel-trial.sh fetch //:all_build`. The generated
-Linux target excludes inactive optional dependencies, including weak `scap?/x11`
-edges that Cargo metadata can retain. Check both build paths after regeneration.
+During the Bazel pilot, the graph was regenerated for the 0.3.9 snapshot and icon
+assets with `python3 scripts/bazel-vendor-linux.py` and
+`CARGO_BAZEL_REPIN=1 scripts/bazel-trial.sh fetch //:all_build`. The generated
+Linux target excluded inactive optional dependencies, including weak `scap?/x11`
+edges that Cargo metadata can retain.
 
-## Activation integration (October 24, 2026)
+### Activation integration (October 24, 2026)
 
 [GPUI PR #4](https://github.com/zzwong/gpui-pre/pull/4) adds default-unsupported
 activation-context APIs and token-safe Debug formatting. The only real override
@@ -41,22 +82,17 @@ is Diffz's vendored Wayland `PlatformWindow`; X11/macOS retain the default and
 ordinary activation. [Activation handoff](activation-handoff.md) documents the
 finite ownership, limits and qualification boundaries.
 
-The source/manifest-only update changes no dependency declarations inside GPUI.
-The Git source in `Cargo.lock` matches the exact reviewed companion commit;
-`--locked` application CI must still validate that graph. The historical
-October 19 results below do **not** qualify the new revision. Direct GPUI/vendor
-tests, isolated backend feature builds and native focus tests remain separate
-from the ordinary workspace CI.
+The activation update changed the GPUI source and its pin. Its dependency
+declarations stayed the same. The October 19 results below apply to the earlier
+magnification revision. Direct GPUI and vendor tests, isolated backend feature
+builds, and native focus tests were tracked separately from workspace CI.
 
 The owner [retired the Bazel pilot](https://github.com/zzwong/diffz/issues/119#issuecomment-6386995653)
 and [closed its trial without merge](https://github.com/zzwong/diffz/pull/150#issuecomment-6386995399).
-The Bazel regeneration guidance elsewhere on this page describes that historical
-pilot, not an activation-patch acceptance gate. Tracked Bazel files are retained
-unchanged and their old GPUI graph is **not qualified for this new pin**. No
-regeneration, further pilot qualification, or tracked-file deletion is part of
-this update. Cargo's exact lockfile and authentic GPUI integration remain required.
+The tracked Bazel graph records the earlier pilot. Cargo and its lockfile were
+the validation path for the activation update.
 
-## October 19, 2026 validation
+### October 19, 2026 validation
 
 Local Linux checks passed:
 
@@ -91,9 +127,9 @@ Logs, source checksums, patch deltas, the standalone GPUI harness and screenshot
 ## Future upgrades
 
 Import a complete matching snapshot family, then port the four fork patches and
-vendored X11 delta before changing Kit. Preserve upstream changes at conflicts
+vendored Linux patches before changing Kit. Preserve upstream changes at conflicts
 rather than replaying old platform code wholesale. Verify exact Git pins remain
-fetchable, regenerate Cargo/Bazel locks and icons, and refresh the Arch source
+fetchable, regenerate the Cargo lockfile, and refresh the Arch source
 commit/checksum after committing application changes. Run Linux tests, macOS
 compilation and rendered input checks before merging. Remove a patch only when
 the chosen upstream snapshot includes its behavior and regression coverage.
@@ -101,5 +137,5 @@ the chosen upstream snapshot includes its behavior and regression coverage.
 Historical 0.3.3 GPUI work branches remain under archive tags:
 `archive/0.3.3-upstream-baseline`, `archive/0.3.3-visual-zoom`,
 `archive/0.3.3-live-pinch-exact-raster`, and `archive/0.3.3-magnification-polish`.
-Earlier 0.3.7 candidate checks and limited Wayland observations are historical;
-they do not qualify this 0.3.9 port.
+Earlier 0.3.7 candidate checks and limited Wayland observations apply to that
+candidate.
