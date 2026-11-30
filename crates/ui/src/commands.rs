@@ -258,43 +258,46 @@ pub fn menus() -> Vec<Menu> {
     ]
 }
 pub fn bind(cx: &mut App) {
-    let primary = if cfg!(target_os = "macos") {
-        "cmd"
-    } else {
-        "ctrl"
-    };
-    let key = |s: &str| s.replace("primary", primary);
+    macro_rules! primary {
+        ($key:literal) => {
+            if cfg!(target_os = "macos") {
+                concat!("cmd-", $key)
+            } else {
+                concat!("ctrl-", $key)
+            }
+        };
+    }
     cx.bind_keys([
-        KeyBinding::new(&key("primary-shift-o"), Recent, Some("Workbench")),
-        KeyBinding::new(&key("primary-o"), Open, Some("Workbench")),
+        KeyBinding::new(primary!("shift-o"), Recent, Some("Workbench")),
+        KeyBinding::new(primary!("o"), Open, Some("Workbench")),
         // A focused text field binds paste in its own, deeper context, so this one applies
         // only outside inputs.
-        KeyBinding::new(&key("primary-v"), PasteOpen, Some("Workbench")),
-        KeyBinding::new(&key("primary-f"), Find, Some("Workbench")),
-        KeyBinding::new(&key("primary-b"), Files, Some("Workbench")),
-        KeyBinding::new(&key("primary-i"), Inspector, Some("Workbench")),
-        KeyBinding::new(&key("primary-k"), Palette, Some("Workbench")),
-        KeyBinding::new(&key("primary-r"), Refresh, Some("Workbench")),
-        KeyBinding::new(&key("primary-enter"), Preview, Some("Workbench")),
+        KeyBinding::new(primary!("v"), PasteOpen, Some("Workbench")),
+        KeyBinding::new(primary!("f"), Find, Some("Workbench")),
+        KeyBinding::new(primary!("b"), Files, Some("Workbench")),
+        KeyBinding::new(primary!("i"), Inspector, Some("Workbench")),
+        KeyBinding::new(primary!("k"), Palette, Some("Workbench")),
+        KeyBinding::new(primary!("r"), Refresh, Some("Workbench")),
+        KeyBinding::new(primary!("enter"), Preview, Some("Workbench")),
         KeyBinding::new("f1", Keys, Some("Workbench")),
         // Shift and slash arrive as the single key "?" on every platform.
         KeyBinding::new("?", Keys, Some("WorkbenchDiff")),
         KeyBinding::new("alt-z", Wrap, Some("WorkbenchDiff")),
-        KeyBinding::new(&key("primary-alt-s"), Split, Some("WorkbenchDiff")),
-        KeyBinding::new(&key("primary-shift-r"), Rich, Some("WorkbenchDiff")),
-        KeyBinding::new(&key("primary-shift-i"), RichInline, Some("WorkbenchDiff")),
+        KeyBinding::new(primary!("alt-s"), Split, Some("WorkbenchDiff")),
+        KeyBinding::new(primary!("shift-r"), Rich, Some("WorkbenchDiff")),
+        KeyBinding::new(primary!("shift-i"), RichInline, Some("WorkbenchDiff")),
         KeyBinding::new("]", NextFile, Some("WorkbenchDiff")),
         KeyBinding::new("[", PreviousFile, Some("WorkbenchDiff")),
         KeyBinding::new("n", NextHunk, Some("WorkbenchDiff")),
         KeyBinding::new("p", PreviousHunk, Some("WorkbenchDiff")),
-        KeyBinding::new(&key("primary-c"), CopySource, Some("WorkbenchDiff")),
+        KeyBinding::new(primary!("c"), CopySource, Some("WorkbenchDiff")),
         KeyBinding::new("c", Comment, Some("WorkbenchDiff")),
         KeyBinding::new("shift-c", CommentFile, Some("WorkbenchDiff")),
-        KeyBinding::new(&key("primary-="), ZoomIn, Some("WorkbenchDiff")),
-        KeyBinding::new(&key("primary-+"), ZoomIn, Some("WorkbenchDiff")),
-        KeyBinding::new(&key("primary--"), ZoomOut, Some("WorkbenchDiff")),
+        KeyBinding::new(primary!("="), ZoomIn, Some("WorkbenchDiff")),
+        KeyBinding::new(primary!("+"), ZoomIn, Some("WorkbenchDiff")),
+        KeyBinding::new(primary!("-"), ZoomOut, Some("WorkbenchDiff")),
         KeyBinding::new("escape", Cancel, Some("Workbench")),
-        KeyBinding::new(&key("primary-q"), Quit, None),
+        KeyBinding::new(primary!("q"), Quit, None),
     ]);
 }
 /// Return the platform-specific shortcut text for `command`, when defined.
