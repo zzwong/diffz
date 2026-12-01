@@ -15,7 +15,7 @@ import unittest
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "scripts" / "bootstrap-kache.py"
 HOST = "x86_64-unknown-linux-gnu"
-VERSION = "0.21.0"
+VERSION = "2.4.0"
 
 
 class BootstrapTests(unittest.TestCase):
@@ -49,7 +49,7 @@ import sys, time
 args = sys.argv[1:]
 record = {"args": args, "cwd": os.getcwd(), "env": {key: os.environ.get(key) for key in (
     "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "CARGO_TARGET_DIR",
-    "CARGO_BUILD_BUILD_DIR", "CARGO_BUILD_TARGET")}}
+    "CARGO_BUILD_BUILD_DIR", "CARGO_BUILD_TARGET", "KACHE_BUILD_SCRIPT_CACHE")}}
 with open(os.environ["FAKE_LOG"], "a") as log:
     log.write(json.dumps(record) + "\\n")
 if args[0] != "install":
@@ -60,6 +60,10 @@ binary.parent.mkdir(parents=True)
 version = os.environ.get("FAKE_VERSION", args[args.index("--version") + 1])
 binary.write_text("#!" + sys.executable + "\\nprint(" + repr("kache " + version) + ")\\n")
 binary.chmod(0o755)
+if not os.environ.get("FAKE_MISSING_ENGINE"):
+    engine = binary.with_name("kache-engine")
+    engine.write_bytes(binary.read_bytes())
+    engine.chmod(0o755)
 if marker := os.environ.get("FAKE_STARTED"):
     Path(marker).touch()
 if gate := os.environ.get("FAKE_GATE"):
@@ -114,7 +118,23 @@ raise SystemExit(int(os.environ.get("FAKE_EXIT", "0")))
         self.assertEqual(Path(record["env"]["CARGO_BUILD_BUILD_DIR"]), stage / "build")
         self.assertFalse(stage.exists())
         self.assertTrue((self.root / "bin" / "kache").is_file())
+        self.assertTrue((self.root / "bin" / "kache-engine").is_file())
         self.assertFalse(Path(self.env["CARGO_TARGET_DIR"]).exists())
+
+    def test_managed_v2_requires_an_owned_engine_before_publication_and_reuse(self):
+        result = self.run_bootstrap(environment={"FAKE_MISSING_ENGINE": "1"})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("kache-engine", result.stderr)
+        self.assertFalse(self.root.exists())
+        self.assert_success(self.run_bootstrap())
+        engine = self.root / "bin" / "kache-engine"
+        engine.unlink()
+        engine.symlink_to("kache")
+        result = self.run_bootstrap()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("refusing symlink", result.stderr)
+        self.assertTrue(engine.is_symlink())
+        self.assertEqual(len(self.records()), 2)
 
     def test_two_worktrees_reuse_tool_after_checkout_target_removal(self):
         first, second = self.base / "checkout-one", self.base / "checkout-two"
@@ -261,6 +281,7 @@ raise SystemExit(int(os.environ.get("FAKE_EXIT", "0")))
             self.assertEqual(record["args"][0], "build")
             self.assertEqual(record["env"]["RUSTC_WRAPPER"], "")
             self.assertEqual(record["env"]["RUSTC_WORKSPACE_WRAPPER"], "")
+            self.assertEqual(record["env"]["KACHE_BUILD_SCRIPT_CACHE"], "0")
         self.assertFalse(Path(self.env["XDG_CACHE_HOME"]).exists())
 
 
