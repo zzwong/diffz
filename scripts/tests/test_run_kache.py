@@ -25,7 +25,8 @@ print(json.dumps({"argv":sys.argv[1:], "cwd":os.getcwd(),
  "config":str(config), "text":config.read_text(),
  "settings":tomllib.loads(config.read_text()),
  "env":{key:os.environ.get(key) for key in
- ("KACHE_HOST_CONFIG","KACHE_RUNTIME_DIR","KACHE_SOCKET_PATH","RUSTC_WRAPPER","RUSTC_WORKSPACE_WRAPPER")}}, default=str))
+ ("KACHE_HOST_CONFIG","KACHE_RUNTIME_DIR","KACHE_SOCKET_PATH","KACHE_BUILD_SCRIPT_CACHE",
+  "RUSTC_WRAPPER","RUSTC_WORKSPACE_WRAPPER")}}, default=str))
 '''
 
 
@@ -85,6 +86,13 @@ class RuntimeTests(unittest.TestCase):
                 self.assertEqual(result["env"]["RUSTC_WORKSPACE_WRAPPER"], "")
                 self.assertEqual(result["env"]["RUSTC_WRAPPER"], str(self.wrapper))
                 self.assertEqual(self.env.get("RUSTC_WORKSPACE_WRAPPER"), inherited)
+
+    def test_build_script_cache_switch_remains_visible_with_ignore_env(self):
+        self.assertIsNone(self.captured()["env"]["KACHE_BUILD_SCRIPT_CACHE"])
+        self.env["KACHE_BUILD_SCRIPT_CACHE"] = "0"
+        result = self.captured()
+        self.assertTrue(result["settings"]["cache"]["ignore_env"])
+        self.assertEqual(result["env"]["KACHE_BUILD_SCRIPT_CACHE"], "0")
 
     def test_custom_config_comments_other_tables_and_source_are_preserved(self):
         original = ('# Keep this policy comment.\n[cache]\nignore_env = true\n'
@@ -287,13 +295,13 @@ print(tomllib.loads(config.read_text())["cache"]["local_max_size"])
             self.env[key] = str(directory)
         self.env.update(PATH=str(rustc.parent) + os.pathsep + "/usr/bin:/bin", RUSTC=str(rustc),
                         RUSTC_WORKSPACE_WRAPPER="", LC_ALL="C")
-        self.config.write_text(self.config.read_text() + '\nauto_gc = false\nclean_incremental = false\n'
+        self.config.write_text(self.config.read_text().replace("auto_gc = true", "auto_gc = false") + '\n'
             + 'local_store = ' + json.dumps(str(self.base / "store")) + '\n')
         self.env.update(KACHE_CONFIG=str(self.config), KACHE_HOST_CONFIG="")
         version = subprocess.run([str(binary), "--version"], env=self.env, cwd=self.checkout,
                                  capture_output=True, text=True, timeout=10)
         self.assertEqual(version.returncode, 0, version.stderr)
-        self.assertEqual(version.stdout.strip(), "kache 0.21.0")
+        self.assertEqual(version.stdout.strip(), "kache 2.4.0")
         crate = self.checkout / "crates/core"
         crate.mkdir(parents=True)
         code = '''
@@ -304,10 +312,11 @@ for cwd in sys.argv[2:]:
     assert result.returncode == 0, result.stderr
     assert result.stdout.startswith("rustc "), result.stdout
 '''
-        socket = self.checkout / "target/kache/runtime/daemon.sock"
+        # Keep the Unix socket short even with macOS's longer temp directory.
+        socket = self.base / "daemon.sock"
         try:
             result = self.invoke(sys.executable, "-c", code, str(rustc), str(self.checkout), str(crate),
-                                 wrapper=binary)
+                                 wrapper=binary, socket=socket)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             events = self.checkout / "target/kache/runtime/events.jsonl"
             records = [json.loads(line) for line in events.read_text().splitlines()]
@@ -315,11 +324,19 @@ for cwd in sys.argv[2:]:
             self.assertTrue(all(row["result"] == "passthrough" for row in records))
             self.assertFalse((crate / "target/kache/runtime").exists())
             self.assertFalse((self.base / "ignored-runtime").exists())
-            self.assertFalse(socket.exists(), "version probes should not start a daemon")
+            status = self.invoke(str(binary), "daemon", "status", "--json", wrapper=binary, socket=socket)
+            self.assertEqual(status.returncode, 0, status.stderr)
+            report = json.loads(status.stdout)
+            self.assertEqual(report["command"], "daemon-status")
+            self.assertTrue(report["success"])
+            self.assertEqual(report["socket"], str(socket))
+            if report["daemon_running"]:
+                self.assertEqual(report["daemon_version"], "2.4.0")
         finally:
-            if socket.exists():
-                stopped = self.invoke(str(binary), "daemon", "stop", wrapper=binary)
-                self.assertEqual(stopped.returncode, 0, stopped.stderr)
+            stopped = self.invoke(str(binary), "daemon", "stop", wrapper=binary, socket=socket)
+            self.assertEqual(stopped.returncode, 0, stopped.stderr)
+            self.assertFalse(socket.exists())
+            self.assertFalse(socket.with_suffix(".ctl").exists())
 
 
 class MakeRuntimeTests(unittest.TestCase):
@@ -352,8 +369,15 @@ class MakeRuntimeTests(unittest.TestCase):
         captured = json.loads(result.stdout.splitlines()[-1])
         self.assertEqual(captured["env"]["RUSTC_WORKSPACE_WRAPPER"], "")
         self.assertEqual(captured["argv"], ["build", "--locked", "-p", "diffz"])
-        self.assertEqual(captured["settings"]["cache"]["runtime_dir"], str(self.checkout / "target/kache/runtime"))
+        self.assertEqual(captured["settings"]["cache"]["runtime_dir"], str(self.checkout / "target/kache/1.2.2"))
         self.assertEqual(captured["env"]["KACHE_SOCKET_PATH"], str(self.checkout / "custom socket"))
+        result = subprocess.run(["make", "--no-print-directory", "build", "KACHE_VERSION=1.2.2",
+            "KACHE_BIN=" + str(self.wrapper)], cwd=self.checkout, env=self.env,
+            capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        captured = json.loads(result.stdout.splitlines()[-1])
+        self.assertEqual(captured["env"]["KACHE_SOCKET_PATH"],
+                         str(self.checkout / "target/kache/1.2.2/daemon.sock"))
         self.config.write_text("invalid TOML")
         cargo.write_text("#!" + sys.executable + "\nimport os\nassert os.environ['RUSTC_WRAPPER']==''\nassert os.environ['RUSTC_WORKSPACE_WRAPPER']==''\n")
         result = subprocess.run(["make", "--no-print-directory", "build-plain", "KACHE_CONFIG=" + str(self.config)],

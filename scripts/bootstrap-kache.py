@@ -17,15 +17,24 @@ def fail(message):
 
 
 def verify_binary(binary, version, *, owned=False):
-    if owned and (binary.is_symlink() or binary.parent.is_symlink()):
-        fail(f"refusing symlink in managed Kache installation: {binary}")
-    if not binary.is_file() or not os.access(binary, os.X_OK):
-        fail(f"Kache executable is missing or not executable: {binary}")
+    executables = [binary]
+    if owned and int(version.split(".", 1)[0]) >= 2:
+        executables.append(binary.with_name("kache-engine"))
+    for executable in executables:
+        if owned and (executable.is_symlink() or executable.parent.is_symlink()):
+            fail(f"refusing symlink in managed Kache installation: {executable}")
+        if not executable.is_file() or not os.access(executable, os.X_OK):
+            fail(f"Kache executable is missing or not executable: {executable}")
+    # In v2 the frontend forwards --version to its engine and the engine checks
+    # the frontend release, so this also validates the pairing for real installs.
     result = subprocess.run(
         [str(binary), "--version"], capture_output=True, text=True, timeout=15
     )
     if result.returncode or result.stdout.strip() != f"kache {version}":
-        fail(f"expected kache {version} at {binary}; existing files were not replaced")
+        message = f"expected kache {version} at {binary}; existing files were not replaced"
+        if result.stderr.strip():
+            message += f"\n{result.stderr.strip()}"
+        fail(message)
 
 
 def validate_install(root, version):

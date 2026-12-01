@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := help
 
-KACHE_VERSION := 0.21.0
+KACHE_VERSION := 2.4.0
 # Executables survive cargo clean and are reusable by worktrees on this host.
 # Lazy expansion keeps plain-Cargo targets independent of Kache setup.
 KACHE_HOST = $(shell rustc -vV 2>/dev/null | sed -n 's/^host: //p')
@@ -11,8 +11,12 @@ KACHE_BIN = $(KACHE_ROOT)/bin/kache
 KACHE_ABS_BIN = $(shell python3 -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "$(KACHE_BIN)")
 # Resolve these quoted paths in Python; Make's abspath splits checkout spaces.
 KACHE_CONFIG := scripts/kache.toml
-KACHE_SOCKET := target/kache/runtime/daemon.sock
-KACHE_ENV = python3 scripts/run-kache.py --bin "$(KACHE_ABS_BIN)" --config "$(KACHE_CONFIG)" --socket "$(KACHE_SOCKET)" --
+KACHE_RUNTIME = target/kache/$(KACHE_VERSION)
+KACHE_SOCKET = $(KACHE_RUNTIME)/daemon.sock
+KACHE_ENV = python3 scripts/run-kache.py --bin "$(KACHE_ABS_BIN)" --config "$(KACHE_CONFIG)" \
+	--default-runtime "$(KACHE_RUNTIME)" --socket "$(KACHE_SOCKET)" --
+# A Cargo target can still contain build-script launchers from a Kache build.
+PLAIN_CARGO_ENV := RUSTC_WRAPPER= RUSTC_WORKSPACE_WRAPPER= KACHE_BUILD_SCRIPT_CACHE=0
 
 # Development builds for `run` and `install-dev`. RELEASE=1 selects the release profile,
 # KACHE=0 builds with regular Cargo, and BIN=FILE makes install-dev skip the build.
@@ -27,7 +31,7 @@ DEV_BIN := target/debug/diffz
 endif
 ifeq ($(KACHE),0)
 DEV_KACHE :=
-DEV_CARGO_ENV := RUSTC_WRAPPER= RUSTC_WORKSPACE_WRAPPER=
+DEV_CARGO_ENV := $(PLAIN_CARGO_ENV)
 else
 DEV_KACHE := kache
 DEV_CARGO_ENV = $(KACHE_ENV)
@@ -77,7 +81,7 @@ build-release: kache
 	$(KACHE_ENV) cargo build --locked --release -p diffz
 
 build-plain:
-	RUSTC_WRAPPER= RUSTC_WORKSPACE_WRAPPER= cargo build --locked -p diffz
+	$(PLAIN_CARGO_ENV) cargo build --locked -p diffz
 
 check: kache
 	$(KACHE_ENV) bash scripts/check.sh core
