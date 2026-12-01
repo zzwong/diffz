@@ -18,6 +18,14 @@ import threading
 import time
 
 
+def fingerprint(root):
+    files = subprocess.check_output(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=root
+    )
+    paths = (os.fsdecode(name) for name in files.split(b"\0") if name)
+    return {p: hashlib.sha256((root / p).read_bytes()).hexdigest() for p in paths if (root / p).is_file()}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--writer", type=Path, required=True)
@@ -41,10 +49,6 @@ def main():
     if writer == reader or args.iterations < 1 or not args.consumer_tag.replace("-", "").isalnum():
         parser.error("Need two different checkouts and positive iterations")
     evidence.mkdir(parents=True, exist_ok=False)
-    def fingerprint(root):
-        files = subprocess.check_output(["git", "ls-files", "--cached", "--others", "--exclude-standard"],
-                                        cwd=root, text=True).splitlines()
-        return {p: hashlib.sha256((root / p).read_bytes()).hexdigest() for p in files if (root / p).is_file()}
     source_hashes = fingerprint(writer)
     if source_hashes != fingerprint(reader):
         raise RuntimeError("Writer/reader source trees differ; prepare identical checkouts first")
