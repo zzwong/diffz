@@ -20,7 +20,7 @@ make uninstall-dev
 make help
 ```
 
-`make build` and `make check` use the optional pinned Kache 0.21.0 workflow;
+`make build` and `make check` use the optional pinned Kache 2.4.0 workflow;
 `make build-plain` uses regular Cargo. The first Kache run includes bootstrap
 and cold-build cost. Its executable lives under
 `$XDG_CACHE_HOME/diffz/tools/kache/<version>/<rust-host>` (or

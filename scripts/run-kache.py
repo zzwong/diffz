@@ -75,7 +75,7 @@ def equivalent(left, right):
     return left == right or isinstance(left, float) and math.isnan(left) and math.isnan(right)
 
 
-def runtime_config(source):
+def runtime_config(source, default_runtime):
     """Change exactly cache.runtime_dir, preserving all other TOML semantics."""
     text = source.read_text(encoding="utf-8")
     try:
@@ -85,7 +85,7 @@ def runtime_config(source):
     cache = parsed.get("cache", {})
     if not isinstance(cache, dict):
         raise ConfigError("Kache cache configuration must be a TOML table.")
-    value = cache.get("runtime_dir", "target/kache/runtime")
+    value = cache.get("runtime_dir", default_runtime)
     if not isinstance(value, str) or not value.strip():
         raise ConfigError("Kache config must define a nonempty string cache.runtime_dir.")
     runtime = str(absolute_path(value))
@@ -132,8 +132,8 @@ def validate_snapshot(path, expected):
         raise ConfigError(f"Generated Kache config has unexpected contents: {path}")
 
 
-def prepare_config(source, checkout):
-    data, ignore_env = runtime_config(source)
+def prepare_config(source, checkout, default_runtime):
+    data, ignore_env = runtime_config(source, default_runtime)
     directory = checkout / "target"
     directory.mkdir(exist_ok=True)
     for name in ("kache", "config"):
@@ -166,6 +166,8 @@ def main():
     parser.add_argument("--bin", required=True)
     parser.add_argument("--config", required=True)
     parser.add_argument("--socket", required=True)
+    parser.add_argument("--default-runtime", default="target/kache/runtime",
+                        help="checkout runtime path when the selected policy omits cache.runtime_dir")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
@@ -173,7 +175,7 @@ def main():
         parser.error("provide a command after --")
     try:
         checkout = Path.cwd()
-        config, ignore_env = prepare_config(absolute_path(args.config), checkout)
+        config, ignore_env = prepare_config(absolute_path(args.config), checkout, args.default_runtime)
         env = os.environ | {
             "KACHE_CONFIG": str(config),
             "KACHE_HOST_CONFIG": "",
@@ -187,6 +189,8 @@ def main():
             # Custom policies may allow this higher-priority override. Keep
             # that precedence, but resolve relative paths before Cargo changes cwd.
             env["KACHE_RUNTIME_DIR"] = str(absolute_path(env["KACHE_RUNTIME_DIR"]))
+        # Keep environment-only controls such as KACHE_BUILD_SCRIPT_CACHE
+        # visible to both the wrapper and existing Cargo build-script launchers.
         os.execvpe(command[0], command, env)
     except (OSError, ConfigError) as error:
         print(f"run-kache: {error}", file=sys.stderr)

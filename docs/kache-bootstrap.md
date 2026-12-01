@@ -1,10 +1,10 @@
 # Reusing the pinned Kache executable
 
-Kache-backed Make commands install the pinned 0.21.0 executable once per local
-host and tool directory. The default directory is:
+Kache-backed Make commands install pinned Kache 2.4.0 once per host and tool
+directory. The default frontend path is
 
 ```text
-$XDG_CACHE_HOME/diffz/tools/kache/0.21.0/<rust-host>/bin/kache
+$XDG_CACHE_HOME/diffz/tools/kache/2.4.0/<rust-host>/bin/kache
 ```
 
 An unset or relative `XDG_CACHE_HOME` uses `~/.cache`. The host is the selected
@@ -18,26 +18,28 @@ use an explicit `KACHE_ROOT` for each such native environment.
 
 ## What is reused
 
-The first `make kache` performs `cargo install --locked --version 0.21.0` and
+The first `make kache` performs `cargo install --locked --version 2.4.0` and
 explicitly targets the selected Rust host. It clears both compiler wrappers and
 gives bootstrap compilation its own temporary target and build directories.
 An inherited `CARGO_BUILD_TARGET` cannot select a different install target.
 Source downloads can still use Cargo's normal registry cache.
 
-Later invocations verify and reuse the executable. A new checkout no longer
-needs another source installation, and `cargo clean` does not remove the tool.
-This avoids repeated wrapper installation; it does not itself speed up rustc
-or establish a compiled-artifact cache hit.
+The tagged release requires Rust 1.95. Diffz pins Rust 1.99.0.
+Keep the `kache` frontend and its companion `kache-engine` in the same
+directory. The frontend's `--version` forwards to the engine and checks that
+the releases agree. Later invocations verify and reuse the pair across
+worktrees and after `cargo clean`. Measure the first install separately from
+compiler and cache timings.
+[Kache 2.4.0 release](https://github.com/kunobi-ninja/kache/releases/tag/v2.4.0) ·
+[Tagged manifest](https://github.com/kunobi-ninja/kache/blob/v2.4.0/Cargo.toml)
 
 The artifact-store policy remains in `scripts/kache.toml`. By default, Make keeps
-runtime and socket under the checkout's `target/kache/runtime`. Before
-starting Cargo, `scripts/run-kache.py` resolves the policy's runtime directory
-against the checkout root and selects an absolute effective config. This keeps
-compiler wrappers invoked from nested package directories on that same runtime.
-Executable reuse does not merge Cargo target directories or incremental outputs.
-Do not point concurrent
-worktrees at one mutable Cargo target directory.
-A target clean and an empty Kache artifact store are different cache conditions.
+runtime and socket under the checkout's `target/kache/<version>`.
+Before starting Cargo, `scripts/run-kache.py` resolves the runtime directory
+against the checkout root and selects an absolute effective config. Compiler
+wrappers invoked from nested packages use the same runtime. Give concurrent
+worktrees separate mutable Cargo targets. An empty target can still restore
+artifacts from a warm Kache store.
 
 ## Runtime configuration
 
@@ -56,10 +58,17 @@ other checkout outputs, and the next Make command prepares them again.
 The launcher rejects invalid TOML, a non-string/empty/NUL-containing runtime setting,
 and unexpected generated-file contents or ownership before starting the requested
 command. Quoted or dotted keys, inline tables and multiline TOML strings are
-supported. A custom policy that omits `cache.runtime_dir` receives the same
-checkout-local `target/kache/runtime` default. Other policy settings retain
-Kache's own meaning and validation.
-The default artifact-store location and its 8 GiB policy are unchanged.
+supported. A Make-selected policy that omits `cache.runtime_dir` uses the
+versioned checkout runtime. Direct launcher calls can choose the same path
+with `--default-runtime`; without that option they use `target/kache/runtime`.
+
+The checked-in policy enables local-only caching and size-based store GC with
+an 8 GiB budget. A free-space floor of zero disables low-disk recovery. Orphaned
+and idle target cleanup, unused-unit pruning, and incremental-directory cleanup
+are disabled. Adaptive incremental compilation within a target stays enabled.
+Cross-worktree target and incremental seeding and hermetic build-script runs
+are disabled during this migration.
+[Tagged configuration reference](https://github.com/kunobi-ninja/kache/blob/v2.4.0/docs/getting-started/configuration.mdx)
 
 For an explicit policy, config and socket paths are resolved against the checkout
 root; absolute paths and spaces are supported. For example:
@@ -103,10 +112,10 @@ Explicit Make overrides remain available:
 
 ```sh
 # A separate native environment or an intentionally checkout-local tool.
-make build KACHE_ROOT=/absolute/project-tool-cache/kache/0.21.0
-make kache KACHE_ROOT=target/kache/0.21.0
+make build KACHE_ROOT=/absolute/project-tool-cache/kache/2.4.0
+make kache KACHE_ROOT=target/kache/tools/2.4.0
 
-# An already installed, exact-version executable. Missing/wrong versions fail.
+# An already installed frontend with its matching engine beside it.
 make build KACHE_BIN='/absolute/preinstalled tools/kache'
 
 # Wrapper-free escape routes; no Kache bootstrap.
@@ -115,10 +124,60 @@ make run KACHE=0 ARGS='--fixture F01'
 make install-dev KACHE=0
 ```
 
-Changing `KACHE_VERSION` also changes the default version namespace. It is an
-experiment override, not qualification of a newer Kache configuration or cache
-format. The migration and its cleanup/correctness policy remain tracked in
-[#116](https://github.com/zzwong/diffz/issues/116).
+The plain-Cargo routes clear both Rust compiler wrappers and set
+`KACHE_BUILD_SCRIPT_CACHE=0` so any existing Kache launchers run the preserved
+scripts when Cargo schedules them. For a negative-control build with compiler
+caching still enabled, run `KACHE_BUILD_SCRIPT_CACHE=0 make build`. The switch
+is environment-only and works with `ignore_env = true`. For a comparison,
+give each lane a separate store and runtime and use two fresh Cargo targets
+per lane. Confirm execution with a fixture-side counter. A repeat in the same
+target can be fresh to Cargo and skip the script in either lane.
+[Upstream build-script behavior](https://github.com/kunobi-ninja/kache/blob/v2.4.0/docs/how-it-works/build-scripts.mdx)
+
+## Daemon, diagnostics, and rollback
+
+Kache 2.4.0 can start a daemon for a local build. The default data endpoint is
+`target/kache/2.4.0/daemon.sock` with a sibling `daemon.ctl` control endpoint.
+Use a short absolute socket path in a private directory via `KACHE_SOCKET`
+if a checkout path exceeds the platform's Unix socket limit.
+
+Run diagnostics with the same policy, runtime and socket as the build. For
+example, from the checkout root with the executable selected by Make, run
+
+```sh
+kache_bin=/absolute/path/to/bin/kache
+kache_cmd() {
+  python3 -B scripts/run-kache.py --bin "$kache_bin" --config scripts/kache.toml \
+    --default-runtime target/kache/2.4.0 --socket target/kache/2.4.0/daemon.sock \
+    -- "$kache_bin" "$@"
+}
+kache_cmd daemon status --json
+kache_cmd doctor --json
+kache_cmd stats --full --json
+kache_cmd daemon stop
+```
+
+The machine-readable command envelope includes `schema_version`, `command`,
+and `success`. A stopped daemon is a successful status query with
+`daemon_running=false`. Doctor findings can accompany exit 0. Argument
+errors exit 2, and command failures exit 1. The launcher preserves the child
+status. For build-script reuse, inspect `build_script_run` events in the
+selected runtime's `events.jsonl`. This is a separate schema from CLI JSON.
+Stats can start a daemon. Restart a scoped daemon when changing its effective
+policy, since an immutable new config snapshot leaves the old file intact.
+[Command reference](https://github.com/kunobi-ninja/kache/blob/v2.4.0/docs/commands/reference.mdx) ·
+[Daemon lifecycle](https://github.com/kunobi-ninja/kache/blob/v2.4.0/docs/daemon/lifecycle.mdx)
+
+Expect cold misses for changed keys, including build-script compilation keys.
+`KACHE_VERSION` selects the default tool and runtime namespaces. For 0.21.0
+comparisons or rollback, use the old checkout's policy and a separate
+absolute `local_store`, runtime/socket and fresh Cargo target. Stop the 2.4.0
+daemon on its own endpoint when retiring that lane. Existing v2 launchers keep
+a copy of their engine in the Cargo profile. Use a fresh target for a downgrade
+or use the plain-Cargo routes to bypass caching in an existing target. To update
+v2 launchers in place, stop builds and programs using that target before running
+`kache doctor --repair-build-scripts <target>` with the new pair. Keep the old
+install and shared cache for rollback. [Upstream build-script launchers](https://github.com/kunobi-ninja/kache/blob/v2.4.0/docs/how-it-works/build-scripts.mdx)
 
 ## Removing owned tool state
 
@@ -156,13 +215,13 @@ probe runs `rustc -vV` from checkout and nested crate directories and requires
 both passthrough events to land in the same runtime:
 
 ```sh
-DIFFZ_TEST_KACHE_BIN=/absolute/path/to/kache-0.21.0 \
+DIFFZ_TEST_KACHE_BIN=/absolute/path/to/bin/kache \
 DIFFZ_TEST_RUSTC=/absolute/toolchain/bin/rustc \
   python3 scripts/tests/test_run_kache.py \
     RuntimeTests.test_real_pinned_wrapper_keeps_nested_crate_events_in_one_runtime -v
 ```
 
-The real probe uses fresh isolated HOME/XDG/store/runtime paths, disables
-automatic cleanup, and compiles no Rust code. It verifies runtime-path behavior;
-the full application, migration, cache performance and daemon lifecycle gates
-remain tracked separately in #116/#117.
+The real probe uses fresh isolated HOME/XDG/store/runtime paths and disables
+automatic cleanup. Its compiler queries can start a local 2.4.0 daemon, which
+the probe stops on its scoped socket. Full application, cache performance and
+daemon lifecycle qualification remain tracked in #116/#117.

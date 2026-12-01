@@ -1,9 +1,20 @@
 # This file is selected explicitly by the root Makefile and defines the cache
 # policy used by its Kache-backed targets.
+# Make supplies the versioned checkout runtime. The default local_store is shared.
 [cache]
 ignore_env = true
 local_only = true
 local_max_size = "8GiB"
-# Make resolves this once against the checkout root before Cargo changes cwd
-# for individual crates. The default local_store stays shareable across worktrees.
-runtime_dir = "target/kache/runtime"
+auto_gc = true
+auto_recover_min_free_bytes = 0
+auto_recover_targets = false
+auto_clean_orphaned_targets = false
+auto_clean_idle_targets_days = 0
+auto_clean_unused_units_days = 0
+clean_incremental = false
+build_script_hermetic = false
+# Keep Cargo and Kache's in-target incremental edit loop. Cross-worktree
+# sharing stays off during the migration.
+adaptive_incremental = true
+seed_new_targets = false
+seed_incremental = false
