@@ -63,7 +63,7 @@ jobs:
       # release as that image, directly in our already prepared Rust environment.
       # A pinned installer with checksum validation avoids source compilation.
       - name: Install cargo-deny
-        uses: step-security/taiki-e-install-action@902be7994b3b54e9eac6fb41c67c1bb0ef9e444b # v2.87.18
+        uses: step-security/taiki-e-install-action@76747d22a7567cc4438546a84f11bdf18e670ab8 # v2.87.32
         with:
           tool: cargo-deny@0.20.2
           fallback: none
