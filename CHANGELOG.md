@@ -9,6 +9,8 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Upgrade `rusqlite` to 0.43.0 (with `libsqlite3-sys` 0.40.0) and `wasmtime`
+  to 51.0.0.
 - Upgrade to patched GPUI 0.3.14 and GPUI Kit 0.11.0, preserving magnification,
   idle-frame behavior, and activation handoff, and adding Linux variable font
   weight support.
