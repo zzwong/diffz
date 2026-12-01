@@ -87,7 +87,7 @@ class GuardTests(unittest.TestCase):
         (self.root / "MODULE.bazel").write_text("ignored")
         (self.root / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.99.0"\n')
         versions = m.locked_crates(self.lock())
-        for failing in (None, "0.137.3"):
+        for failing in (None, "0.138.0"):
             with self.subTest(failing=failing):
                 out = self.root / ("output-" + str(failing)); out.mkdir()
                 work = self.root / ("work-" + str(failing)); work.mkdir()
@@ -108,9 +108,9 @@ class GuardTests(unittest.TestCase):
                             experiment.verify(self.root, work)
                     else:
                         experiment.verify(self.root, work)
-                self.assertEqual(visited, ["0.135.10", "0.137.3"])
+                self.assertEqual(visited, ["0.135.10", "0.138.0"])
                 self.assertTrue(experiment.report["versions"]["0.135.10"]["completed"])
-                self.assertEqual(experiment.report["versions"]["0.137.3"]["completed"], failing is None)
+                self.assertEqual(experiment.report["versions"]["0.138.0"]["completed"], failing is None)
                 self.assertFalse(experiment.report["completed"])
 
     def test_unpack_verified_regular_source(self):
