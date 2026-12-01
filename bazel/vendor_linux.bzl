@@ -15,7 +15,7 @@ def vendor_linux():
         deps = [
             '@@rules_rust++crate+crates__accesskit-0.24.1//:accesskit',
             '@@rules_rust++crate+crates__accesskit_unix-0.22.1//:accesskit_unix',
-            '@@rules_rust++crate+crates__anyhow-1.0.104//:anyhow',
+            '@@rules_rust++crate+crates__anyhow-1.0.105//:anyhow',
             '@@rules_rust++crate+crates__as-raw-xcb-connection-1.0.1//:as_raw_xcb_connection',
             '@@rules_rust++crate+crates__ashpd-0.13.13//:ashpd',
             '@@rules_rust++crate+crates__bytemuck-1.25.2//:bytemuck',
