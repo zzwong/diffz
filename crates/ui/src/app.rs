@@ -140,6 +140,7 @@ pub(crate) struct Workbench {
     pub themes: Vec<ThemeEntry>,
     pub theme_task: Option<Task<()>>,
     pub loading: bool,
+    pub(crate) loading_request: Option<OpenRequest>,
     pub busy: bool,
     pub prepared: Option<PreparedReview>,
     pub verdict: Verdict,
@@ -439,6 +440,7 @@ impl Workbench {
             themes: vec![],
             theme_task: None,
             loading: false,
+            loading_request: None,
             busy: false,
             prepared: None,
             verdict: Verdict::Comment,
@@ -966,3 +968,5 @@ mod performance_tests {
 
 #[cfg(test)]
 mod rich_ownership_test;
+#[cfg(test)]
+mod source_test;

@@ -5,10 +5,26 @@ use crate::app::Workbench;
 use diffz_core::{
     domain::ProviderId, home::ChecksState, provider::OpenRequest, review_details::ReviewDecision,
 };
-use gpui_kit::component::{Sizable, StyledExt, button::*};
+use gpui_kit::component::{Sizable, StyledExt, button::*, spinner::Spinner};
 use gpui_kit::{prelude::*, *};
 
 impl Workbench {
+    fn briefing_open_button(
+        &self,
+        button: Button,
+        request: OpenRequest,
+        label: &'static str,
+        cx: &Context<Self>,
+    ) -> Button {
+        let opening = self.is_opening(&request);
+        button
+            .cursor_pointer()
+            .small()
+            .loading(opening)
+            .label(if opening { "Opening…" } else { label })
+            .on_click(cx.listener(move |app, _, _, cx| app.open(request.clone(), false, cx)))
+    }
+
     pub(crate) fn home_briefing(
         &self,
         overlay: bool,
@@ -261,7 +277,7 @@ impl Workbench {
                         );
 
                     if let Some(session) = saved_session {
-                        let sid = session.id.clone();
+                        let resume = OpenRequest::Resume(session.id.clone());
                         let fresh = self
                             .home
                             .freshness
@@ -299,31 +315,19 @@ impl Workbench {
                                     div()
                                         .h_flex()
                                         .gap_2()
-                                        .child(
-                                            Button::new("briefing-resume-snap")
-                                                .cursor_pointer()
-                                                .ghost()
-                                                .small()
-                                                .label("Resume snapshot")
-                                                .on_click(cx.listener(move |a, _, _, c| {
-                                                    a.open(
-                                                        OpenRequest::Resume(sid.clone()),
-                                                        false,
-                                                        c,
-                                                    );
-                                                })),
-                                        )
+                                        .child(self.briefing_open_button(
+                                            Button::new("briefing-resume-snap").ghost(),
+                                            resume,
+                                            "Resume snapshot",
+                                            cx,
+                                        ))
                                         .when(fresh.is_some(), |d| {
-                                            d.child(
-                                                Button::new("briefing-open-latest")
-                                                    .cursor_pointer()
-                                                    .ghost()
-                                                    .small()
-                                                    .label("Open latest revision")
-                                                    .on_click(cx.listener(move |a, _, _, c| {
-                                                        a.open(latest_req.clone(), false, c);
-                                                    })),
-                                            )
+                                            d.child(self.briefing_open_button(
+                                                Button::new("briefing-open-latest").ghost(),
+                                                latest_req,
+                                                "Open latest revision",
+                                                cx,
+                                            ))
                                         }),
                                 ),
                         );
@@ -387,8 +391,11 @@ impl Workbench {
                     } else if is_loading {
                         body = body.child(
                             div()
+                                .h_flex()
+                                .gap_2()
                                 .text_size(px(12.))
                                 .text_color(skin.muted)
+                                .child(Spinner::new().xsmall().color(skin.muted))
                                 .child("Loading briefing…"),
                         );
                     }
@@ -404,16 +411,12 @@ impl Workbench {
                             .p_3()
                             .border_t_1()
                             .border_color(skin.border)
-                            .child(
-                                Button::new("briefing-open-diff")
-                                    .cursor_pointer()
-                                    .primary()
-                                    .small()
-                                    .label("Open diff ↵")
-                                    .on_click(cx.listener(move |a, _, _, c| {
-                                        a.open(open_req.clone(), false, c);
-                                    })),
-                            )
+                            .child(self.briefing_open_button(
+                                Button::new("briefing-open-diff").primary(),
+                                open_req,
+                                "Open diff ↵",
+                                cx,
+                            ))
                             .child(
                                 Button::new("briefing-copy-ref")
                                     .cursor_pointer()
@@ -432,7 +435,7 @@ impl Workbench {
                     );
                 }
                 Some(HomeRow::Continue(s)) => {
-                    let sid = s.id.clone();
+                    let resume = OpenRequest::Resume(s.id.clone());
                     let age = format_relative_age(s.updated_at, now);
                     let fresh = self.home.freshness.get(&s.id).filter(|f| f.newer_available);
                     body = body
@@ -508,36 +511,25 @@ impl Workbench {
                             .p_3()
                             .border_t_1()
                             .border_color(skin.border)
-                            .child(
-                                Button::new("briefing-resume-continue")
-                                    .cursor_pointer()
-                                    .primary()
-                                    .small()
-                                    .label("Resume where I left off ↵")
-                                    .on_click(cx.listener(move |a, _, _, c| {
-                                        a.open(OpenRequest::Resume(sid.clone()), false, c);
-                                    })),
-                            )
+                            .child(self.briefing_open_button(
+                                Button::new("briefing-resume-continue").primary(),
+                                resume,
+                                "Resume where I left off ↵",
+                                cx,
+                            ))
                             .when(fresh.is_some() && latest_req.is_some(), |d| {
                                 let req = latest_req.unwrap();
-                                d.child(
-                                    Button::new("briefing-continue-open-latest")
-                                        .cursor_pointer()
-                                        .ghost()
-                                        .small()
-                                        .label("Open latest")
-                                        .on_click(cx.listener(move |a, _, _, c| {
-                                            a.open(req.clone(), false, c);
-                                        })),
-                                )
+                                d.child(self.briefing_open_button(
+                                    Button::new("briefing-continue-open-latest").ghost(),
+                                    req,
+                                    "Open latest",
+                                    cx,
+                                ))
                             })
                             .into_any_element(),
                     );
                 }
                 Some(HomeRow::Local(l)) => {
-                    let root_w = l.path.clone();
-                    let root_s = l.path.clone();
-                    let root_c = l.path.clone();
                     let mut files_box = div()
                         .v_flex()
                         .rounded_md()
@@ -600,48 +592,28 @@ impl Workbench {
                             .p_3()
                             .border_t_1()
                             .border_color(skin.border)
-                            .child(
-                                Button::new("briefing-local-wt")
-                                    .cursor_pointer()
-                                    .primary()
-                                    .small()
-                                    .label("Worktree")
-                                    .on_click(cx.listener(move |a, _, _, c| {
-                                        a.open(
-                                            OpenRequest::LocalWorktree(root_w.clone()),
-                                            false,
-                                            c,
-                                        );
-                                    })),
-                            )
-                            .child(
-                                Button::new("briefing-local-st")
-                                    .cursor_pointer()
-                                    .ghost()
-                                    .small()
-                                    .label("Staged")
-                                    .on_click(cx.listener(move |a, _, _, c| {
-                                        a.open(OpenRequest::LocalIndex(root_s.clone()), false, c);
-                                    })),
-                            )
-                            .child(
-                                Button::new("briefing-local-cmp")
-                                    .cursor_pointer()
-                                    .ghost()
-                                    .small()
-                                    .label("main..HEAD")
-                                    .on_click(cx.listener(move |a, _, _, c| {
-                                        a.open(
-                                            OpenRequest::LocalGit {
-                                                root: root_c.clone(),
-                                                base: "main".into(),
-                                                head: "HEAD".into(),
-                                            },
-                                            false,
-                                            c,
-                                        );
-                                    })),
-                            )
+                            .child(self.briefing_open_button(
+                                Button::new("briefing-local-wt").primary(),
+                                OpenRequest::LocalWorktree(l.path.clone()),
+                                "Worktree",
+                                cx,
+                            ))
+                            .child(self.briefing_open_button(
+                                Button::new("briefing-local-st").ghost(),
+                                OpenRequest::LocalIndex(l.path.clone()),
+                                "Staged",
+                                cx,
+                            ))
+                            .child(self.briefing_open_button(
+                                Button::new("briefing-local-cmp").ghost(),
+                                OpenRequest::LocalGit {
+                                    root: l.path.clone(),
+                                    base: "main".into(),
+                                    head: "HEAD".into(),
+                                },
+                                "main..HEAD",
+                                cx,
+                            ))
                             .into_any_element(),
                     );
                 }

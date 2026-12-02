@@ -4,7 +4,7 @@ use super::state::{
 };
 use crate::app::{Panel, Workbench};
 use diffz_core::{domain::ProviderId, provider::OpenRequest, review_details::ReviewDecision};
-use gpui_kit::component::{Sizable, StyledExt, button::*, input::Input};
+use gpui_kit::component::{Sizable, StyledExt, button::*, input::Input, spinner::Spinner};
 use gpui_kit::{prelude::*, *};
 
 impl Workbench {
@@ -818,10 +818,41 @@ impl Workbench {
                         )
                 }
             };
-            content = content.child(row_el);
+            content = content.child(row_el.when(
+                self.loading && self.is_opening(&row.open_request()),
+                |row| {
+                    row.child(
+                        div()
+                            .h_flex()
+                            .flex_shrink_0()
+                            .gap_1()
+                            .px_1p5()
+                            .rounded_md()
+                            .bg(skin.accent.opacity(0.10))
+                            .text_size(px(11.))
+                            .text_color(skin.accent)
+                            .child(Spinner::new().xsmall().color(skin.accent))
+                            .child("Opening…"),
+                    )
+                },
+            ));
         }
 
-        if rows.is_empty() && !needs_github_signin(&self.home.health) {
+        if rows.is_empty()
+            && let Some(label) = self.home.empty_loading_label()
+        {
+            content = content.child(
+                div()
+                    .h_flex()
+                    .justify_center()
+                    .gap_2()
+                    .py_6()
+                    .text_size(px(12.))
+                    .text_color(skin.muted)
+                    .child(Spinner::new().xsmall().color(skin.muted))
+                    .child(label),
+            );
+        } else if rows.is_empty() && !needs_github_signin(&self.home.health) {
             let empty_msg = match self.home.nav {
                 HomeNav::Continue => "No saved reviews yet — anything you open waits for you here.",
                 HomeNav::LocalGit => "No recent local repositories yet. Paste a repo path above.",
@@ -844,6 +875,40 @@ impl Workbench {
             .p_3()
             .gap_3()
             .child(toprow)
+            .when(self.loading, |center| {
+                let status = self
+                    .loading_request
+                    .as_ref()
+                    .map_or_else(|| "Opening…".into(), Self::opening_status);
+                center.child(
+                    div()
+                        .h_flex()
+                        .gap_2()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(skin.border)
+                        .bg(skin.accent.opacity(0.06))
+                        .text_size(px(12.))
+                        .text_color(skin.muted)
+                        .child(Spinner::new().xsmall().color(skin.accent))
+                        .child(div().flex_1().min_w_0().text_ellipsis().child(status))
+                        .child(
+                            Button::new("home-cancel-open")
+                                .flex_shrink_0()
+                                .cursor_pointer()
+                                .ghost()
+                                .xsmall()
+                                .label("Cancel")
+                                .on_click(cx.listener(|app, _, _, cx| {
+                                    app.cancel_source_selection();
+                                    app.maybe_ensure_home_briefing(cx);
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
             .child(content)
             .into_any_element()
     }

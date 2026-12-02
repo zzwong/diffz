@@ -84,6 +84,26 @@ impl Workbench {
         self.status = note;
         cx.notify();
     }
+    pub(crate) fn is_opening(&self, request: &OpenRequest) -> bool {
+        self.loading && self.loading_request.as_ref() == Some(request)
+    }
+
+    pub(crate) fn opening_status(request: &OpenRequest) -> String {
+        match request {
+            OpenRequest::Remote { address, .. } => format!("Opening {address}…"),
+            OpenRequest::LocalGit { .. }
+            | OpenRequest::LocalIndex(_)
+            | OpenRequest::LocalWorktree(_) => "Opening local repository…".into(),
+            OpenRequest::Resume(_) => "Resuming saved review…".into(),
+            OpenRequest::Patch(path) => format!(
+                "Opening {}…",
+                path.file_name()
+                    .map_or_else(|| "patch".into(), |name| name.to_string_lossy())
+            ),
+            OpenRequest::Fixture(id) => format!("Opening fixture {id}…"),
+        }
+    }
+
     pub(super) fn open_pending(
         &mut self,
         request: OpenRequest,
@@ -91,10 +111,17 @@ impl Workbench {
         pending: Option<(Cancellation, Task<Result<Opened, ServiceError>>)>,
         cx: &mut Context<Self>,
     ) {
+        if !refresh && self.is_opening(&request) {
+            return;
+        }
         if self.unsaved() || self.busy {
             self.status = "Save your outstanding changes before the source switches.".into();
             cx.notify();
             return;
+        }
+        if self.showing_home {
+            self.home.briefing_cancel.cancel();
+            self.home.briefing_loading = None;
         }
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
         self.cancel_allocator_trim();
@@ -112,29 +139,76 @@ impl Workbench {
         let services = self.services.clone();
         let job = request.clone();
         self.loading = true;
-        self.status = "Loading source; your snapshot and position carry over.".into();
-        cx.spawn(async move|this,cx|{
+        self.status = Self::opening_status(&request);
+        self.loading_request = Some(request.clone());
+        cx.spawn(async move |this, cx| {
             let result = match pending {
                 Some(task) => task.await,
                 None => cx.background_spawn(async move { services.open(job, cancel) }).await,
             };
             diffz_core::timing::mark("snapshot opened");
-            let _=this.update(cx,|app,cx|{if app.open_generation!=generation{return}app.loading=false;match result{
-                Ok(opened)=>{if refresh&&app.active.as_ref().is_some_and(|a|a.snapshot.id!=opened.snapshot.id){app.offered=Some(opened);app.status="New revision available. The snapshot on screen has not changed.".into();
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
-if app.active.is_some(){app.trim_allocator_after_switch(cx);}}
-                    else if refresh{let mut refreshed=opened.snapshot;let blame=std::mem::take(&mut refreshed.overview.blame);let snapshot=Arc::new(refreshed);if let Some(a)=&mut app.active{a.snapshot=snapshot.clone();a.blame=blame;}
-if let Some(v)=&app.viewport{v.borrow_mut().snapshot=snapshot;}
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
-if app.active.is_some(){app.trim_allocator_after_switch(cx);}
-// The release list is read again, so indexes into the old one no longer hold.
-app.release_filter=None;app.release_notes.clear();app.filter_files(cx);app.load_releases(cx);app.mark_releases();app.fetch_blame(cx);
-app.status="Source unchanged; comment list and review state refreshed without moving the view.".into();}
-                    else{app.last_request=Some(request);app.install(opened,cx);}},Err(e)=>{app.status=e.message;app.source_choices=e.choices;app.source_choice_index=0;if app.source_choices.is_some(){app.panel=Panel::Open;app.reveal_source_choice();}
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
-if app.active.is_some(){app.trim_allocator_after_switch(cx);}},
-            }cx.notify();});
-        }).detach();
+            let _ = this.update(cx, |app, cx| {
+                if app.open_generation != generation {
+                    return;
+                }
+                app.loading = false;
+                app.loading_request = None;
+                match result {
+                    Ok(opened) if refresh => {
+                        if app.active.as_ref().is_some_and(|a| a.snapshot.id != opened.snapshot.id) {
+                            app.offered = Some(opened);
+                            app.status = "New revision available. The snapshot on screen has not changed.".into();
+                            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+                            if app.active.is_some() {
+                                app.trim_allocator_after_switch(cx);
+                            }
+                        } else {
+                            let mut refreshed = opened.snapshot;
+                            let blame = std::mem::take(&mut refreshed.overview.blame);
+                            let snapshot = Arc::new(refreshed);
+                            if let Some(a) = &mut app.active {
+                                a.snapshot = snapshot.clone();
+                                a.blame = blame;
+                            }
+                            if let Some(v) = &app.viewport {
+                                v.borrow_mut().snapshot = snapshot;
+                            }
+                            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+                            if app.active.is_some() {
+                                app.trim_allocator_after_switch(cx);
+                            }
+                            // The release list is read again, so indexes into the old one no longer hold.
+                            app.release_filter = None;
+                            app.release_notes.clear();
+                            app.filter_files(cx);
+                            app.load_releases(cx);
+                            app.mark_releases();
+                            app.fetch_blame(cx);
+                            app.status = "Source unchanged; comment list and review state refreshed without moving the view.".into();
+                        }
+                    }
+                    Ok(opened) => {
+                        app.last_request = Some(request);
+                        app.install(opened, cx);
+                    }
+                    Err(e) => {
+                        app.status = e.message;
+                        app.source_choices = e.choices;
+                        app.source_choice_index = 0;
+                        if app.source_choices.is_some() {
+                            app.panel = Panel::Open;
+                            app.reveal_source_choice();
+                        }
+                        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+                        if app.active.is_some() {
+                            app.trim_allocator_after_switch(cx);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
     /// Every user-facing panel transition invalidates an outstanding source
@@ -160,7 +234,11 @@ if app.active.is_some(){app.trim_allocator_after_switch(cx);}},
     pub(crate) fn cancel_source_selection(&mut self) {
         self.open_cancel.cancel();
         self.open_generation += 1;
+        if self.loading {
+            self.status = "Opening cancelled.".into();
+        }
         self.loading = false;
+        self.loading_request = None;
         self.source_choices = None;
         self.source_choice_index = 0;
     }
