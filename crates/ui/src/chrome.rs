@@ -264,6 +264,7 @@ impl Workbench {
                                     .ghost()
                                     .small()
                                     .icon(IconName::RotateCw)
+                                    .loading(self.home.refreshing)
                                     .label(if self.home.refreshing {
                                         "Refreshing…"
                                     } else {

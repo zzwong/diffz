@@ -1,7 +1,9 @@
 use super::state::{HomeNav, filter_starred, inbox_counts, local_repo_count};
 use crate::app::Workbench;
 use diffz_core::home::{HomeCache, QueueBucket, ToolStatus};
-use gpui_kit::component::{IconName, Sizable, StyledExt, button::*, input::Input};
+use gpui_kit::component::{
+    IconName, Sizable, StyledExt, button::*, input::Input, spinner::Spinner,
+};
 use gpui_kit::{prelude::*, *};
 
 impl Workbench {
@@ -274,6 +276,7 @@ impl Workbench {
             );
             scroll_col = scroll_col.child(
                 div()
+                    .id("home-starred-heading")
                     .h_flex()
                     .px_2()
                     .pt_2()
@@ -298,6 +301,9 @@ impl Workbench {
                             })),
                     )
                     .child("STARRED")
+                    .when(self.home.refreshing, |header| {
+                        header.child(Spinner::new().xsmall().color(skin.muted))
+                    })
                     .child(div().flex_1().child(starred.len().to_string()))
                     .child(
                         Button::new("home-star-hide")
@@ -322,6 +328,20 @@ impl Workbench {
                         .pb_1()
                         .child(Input::new(&self.home.starred_filter_input)),
                 );
+                if self.home.cache.starred.is_empty() && self.home.refreshing {
+                    scroll_col = scroll_col.child(
+                        div()
+                            .id("home-starred-loading")
+                            .h_flex()
+                            .gap_2()
+                            .px_3()
+                            .py_1()
+                            .text_size(px(11.))
+                            .text_color(skin.muted)
+                            .child(Spinner::new().xsmall().color(skin.muted))
+                            .child("Loading starred…"),
+                    );
+                }
                 for (ix, repo) in starred.into_iter().take(40).enumerate() {
                     let provider = repo.provider.clone();
                     let slug = repo.slug.clone();

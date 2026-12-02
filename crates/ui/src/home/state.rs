@@ -5,7 +5,7 @@ use diffz_core::{
         HomeCache, HomeSettings, LaunchBehavior, LocalRepoSummary, ProviderHealth, QueueBucket,
         RemotePrSummary, SavedRepo, StarredRepo, ToolStatus,
     },
-    provider::RecentSession,
+    provider::{OpenRequest, RecentSession},
     review::{OutboxEntry, OutboxState},
 };
 use std::{
@@ -33,6 +33,19 @@ pub enum HomeRow {
     Pr(RemotePrSummary),
     Continue(RecentSession),
     Local(LocalRepoSummary),
+}
+
+impl HomeRow {
+    pub(super) fn open_request(&self) -> OpenRequest {
+        match self {
+            Self::Pr(pr) => OpenRequest::Remote {
+                provider: pr.provider.clone(),
+                address: pr.address.clone(),
+            },
+            Self::Continue(session) => OpenRequest::Resume(session.id.clone()),
+            Self::Local(repo) => OpenRequest::LocalWorktree(repo.path.clone()),
+        }
+    }
 }
 
 impl PartialEq for HomeRow {

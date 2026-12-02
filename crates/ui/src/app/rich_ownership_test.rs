@@ -2,7 +2,7 @@
 use super::Workbench;
 use diffz_core::{domain::*, export::ContextExport, provider::*, registry::Registry, review::*};
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{AppContext, TestAppContext, WindowOptions};
+use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext, WindowOptions};
 use std::{path::PathBuf, rc::Rc, sync::Arc};
 
 struct Offline;
@@ -50,7 +50,7 @@ impl WorkbenchServices for Offline {
         "offline".into()
     }
 }
-fn opened(path: &str, body: &str) -> Opened {
+pub(super) fn opened(path: &str, body: &str) -> Opened {
     let patch = format!(
         "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-old\n+{body}\n"
     );
@@ -61,10 +61,9 @@ fn opened(path: &str, body: &str) -> Opened {
         view: SavedView::default(),
     }
 }
-#[gpui_kit::test]
-fn workbench_install_releases_prior_rich_payload_after_frame_retirement(cx: &mut TestAppContext) {
+pub(super) fn offline_workbench(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Workbench>) {
     cx.update(gpui_kit::init);
-    let (window, workbench) = cx.update(|cx| {
+    cx.update(|cx| {
         gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
             cx.new(|cx| {
                 Workbench::new(
@@ -78,7 +77,12 @@ fn workbench_install_releases_prior_rich_payload_after_frame_retirement(cx: &mut
             })
         })
         .unwrap()
-    });
+    })
+}
+
+#[gpui_kit::test]
+fn workbench_install_releases_prior_rich_payload_after_frame_retirement(cx: &mut TestAppContext) {
+    let (window, workbench) = offline_workbench(cx);
     cx.update_window(window, |_, _, cx| {
         workbench.update(cx, |app, cx| {
             app.settings.rich = true;
@@ -121,22 +125,7 @@ fn workbench_install_releases_prior_rich_payload_after_frame_retirement(cx: &mut
 
 #[gpui_kit::test]
 fn file_transition_releases_rich_payload_but_same_file_keeps_cache(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
-    let (window, workbench) = cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                Workbench::new(
-                    Arc::new(Offline),
-                    Arc::new(Registry::default()),
-                    None,
-                    None,
-                    window,
-                    cx,
-                )
-            })
-        })
-        .unwrap()
-    });
+    let (window, workbench) = offline_workbench(cx);
 
     let (rich, code) = cx
         .update_window(window, |_, _, cx| {

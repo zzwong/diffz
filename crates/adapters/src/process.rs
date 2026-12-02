@@ -357,15 +357,12 @@ pub fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>> {
     }
     Ok(bytes)
 }
-#[cfg(all(test, unix))]
-#[path = "../tests/support/fake_cli.rs"]
-mod fake_cli;
 #[cfg(test)]
 mod tests {
     use super::*;
     #[cfg(unix)]
     fn executable(path: &Path, script: &str) {
-        super::fake_cli::write_executable(path, script);
+        crate::fake_cli::write_executable(path, script);
     }
     #[test]
     #[cfg(unix)]
