@@ -75,3 +75,116 @@ fn failed_gh_run_reports_its_redacted_stderr() {
         "gh exited before a full HTTP response arrived (exit Some(1)); gh reported: mise ERROR no tasks defined in ~ token [redacted]; verify gh auth status covers this host"
     );
 }
+
+#[test]
+#[cfg(unix)]
+fn pipelined_snapshot_rechecks_head_and_account_and_refetches_after_a_move() {
+    use diffz_adapters::github::GithubReader;
+    use diffz_core::provider::Cancellation;
+
+    for mode in ["head-keeps-moving", "account-changes", "head-moves-once"] {
+        let temp = tempfile::tempdir().unwrap();
+        let gh = temp.path().join("gh");
+        std::fs::write(temp.path().join("mode"), mode).unwrap();
+        fake_cli::write_executable(
+            &gh,
+            r#"#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+mode="$(cat mode)"
+for endpoint do :; done
+http() { printf 'HTTP/2 200\r\n\r\n%s' "$1"; }
+barrier() {
+    group="$1"
+    touch "$group-$2"
+    expected="$3"
+    for attempt in $(seq 1 250); do
+        set -- "$group"-*
+        [ "$#" -lt "$expected" ] || return 0
+        sleep 0.02
+    done
+    echo "capture round $group did not overlap" >&2
+    exit 1
+}
+mark_content() {
+    touch "before-$1"
+    printf '%s\n' "$1" >> "calls-$1"
+}
+case "$endpoint" in
+    user)
+        if [ ! -f before-account ]; then
+            mark_content account
+            http '{"login":"original"}'
+        elif [ "$mode" = account-changes ]; then
+            http '{"login":"different"}'
+        else
+            http '{"login":"original"}'
+        fi
+        ;;
+    repos/o/r/pulls/1)
+        case "$*" in
+            *application/vnd.github.diff*)
+                mark_content raw
+                printf 'HTTP/2 200\r\n\r\ndiff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-old\n+new\n'
+                ;;
+            *)
+                count=1
+                if [ -f metadata-count ]; then count=$(($(cat metadata-count) + 1)); fi
+                echo "$count" > metadata-count
+                if [ "$count" -eq 1 ]; then barrier before metadata 7; fi
+                case "$mode" in
+                    head-keeps-moving) head="$count" ;;
+                    head-moves-once) if [ "$count" -eq 1 ]; then head=1; else head=2; fi ;;
+                    *) head=1 ;;
+                esac
+                http "$(printf '{"title":"PR","changed_files":1,"state":"open","base":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","repo":{"name":"r","id":1,"owner":{"login":"o"}}},"head":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb%s"}}' "$head")"
+                ;;
+        esac
+        ;;
+    repos/o/r/pulls/1/files\?*) mark_content files; http '[{"filename":"f","status":"modified","changes":2,"patch":"@@ -1 +1 @@\n-old\n+new"}]' ;;
+    repos/o/r/pulls/1/comments\?*) mark_content comments; http '[]' ;;
+    repos/o/r/pulls/1/reviews\?*) mark_content reviews; http '[]' ;;
+    repos/o/r/issues/1/comments\?*) mark_content conversation; http '[{"id":7,"user":{"login":"reviewer"},"body":"hello"}]' ;;
+    repos/o/r/compare/*) barrier sha compare 4; http '{"merge_base_commit":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}' ;;
+    repos/o/r/commits/*/check-runs\?*) barrier sha checks 4; http '{"check_runs":[]}' ;;
+    repos/o/r/actions/runs\?*) barrier sha workflows 4; http '{"workflow_runs":[]}' ;;
+    repos/o/r/commits/*/status\?*) barrier sha statuses 4; http '{"statuses":[]}' ;;
+    *) exit 2 ;;
+esac
+"#,
+        );
+        let addr = PrAddress::parse("o/r#1").unwrap();
+        let reader = GithubReader::new(gh);
+        let result = reader.snapshot(&addr, Cancellation::default());
+        let expected_captures = match mode {
+            "head-keeps-moving" => {
+                assert_eq!(
+                    result.unwrap_err().to_string(),
+                    "the PR moved throughout the snapshot attempt; the old session and its drafts are kept",
+                );
+                3
+            }
+            "account-changes" => {
+                assert_eq!(
+                    result.unwrap_err().to_string(),
+                    "the GitHub account changed while the snapshot was captured",
+                );
+                1
+            }
+            _ => {
+                let snapshot = result.unwrap();
+                assert_eq!(
+                    snapshot.remote.unwrap().head,
+                    format!("{}2", "b".repeat(39))
+                );
+                assert_eq!(snapshot.overview.conversation[0].body, "hello");
+                assert!(snapshot.overview.notices.is_empty());
+                2
+            }
+        };
+        for part in ["raw", "files", "comments", "reviews", "conversation"] {
+            let calls = std::fs::read_to_string(temp.path().join(format!("calls-{part}"))).unwrap();
+            assert_eq!(calls.lines().count(), expected_captures, "{mode}: {part}");
+        }
+    }
+}

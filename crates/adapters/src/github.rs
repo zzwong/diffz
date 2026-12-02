@@ -509,17 +509,16 @@ impl GithubReader {
         }
         Err("check metadata exceeds 1,000 entries".into())
     }
-    fn overview(
+    fn snapshot_details(
         &self,
         a: &PrAddress,
-        metadata: &Value,
+        base: &str,
         head: &str,
-        cancel: Cancellation,
-    ) -> diffz_core::review_details::Overview {
+        conversation: Result<Vec<Value>>,
+        cancel: &Cancellation,
+    ) -> (Result<Value>, diffz_core::review_details::Overview) {
         use diffz_core::review_details::*;
         let mut overview = Overview {
-            description: metadata["body"].as_str().map(str::to_owned),
-            author: metadata["user"]["login"].as_str().map(str::to_owned),
             captured_at: Some(
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -529,10 +528,15 @@ impl GithubReader {
             ..Default::default()
         };
         let repo = format!("repos/{}/{}", a.owner, a.repo);
-        let issue_comments = format!("{repo}/issues/{}/comments", a.number);
-        let (checks, conversation) = std::thread::scope(|s| {
-            let conversation = s.spawn(|| self.pages(&a.host, &issue_comments, cancel.clone()));
-            let checks: Vec<_> = [
+        let (compare, checks) = std::thread::scope(|s| {
+            let compare = s.spawn(|| {
+                self.get_json(
+                    &a.host,
+                    &format!("{repo}/compare/{base}...{head}"),
+                    cancel.clone(),
+                )
+            });
+            let checks = [
                 (
                     "Check",
                     format!("{repo}/commits/{head}/check-runs"),
@@ -550,14 +554,12 @@ impl GithubReader {
                 ),
             ]
             .map(|(kind, endpoint, field)| {
-                let cancel = cancel.clone();
-                let rows = s.spawn(move || self.named_pages(&a.host, &endpoint, field, cancel));
+                let rows =
+                    s.spawn(move || self.named_pages(&a.host, &endpoint, field, cancel.clone()));
                 (kind, rows)
             })
-            .into_iter()
-            .map(|(kind, rows)| (kind, joined(rows)))
-            .collect();
-            (checks, joined(conversation))
+            .map(|(kind, rows)| (kind, joined(rows)));
+            (joined(compare), checks)
         });
         for (kind, rows) in checks {
             match rows {
@@ -587,59 +589,61 @@ impl GithubReader {
                 .notices
                 .push(format!("Conversation unavailable: {e}")),
         }
-        overview
+        (compare, overview)
     }
     pub fn snapshot(&self, a: &PrAddress, cancel: Cancellation) -> Result<Snapshot> {
-        let (account, first) = std::thread::scope(|s| {
-            let account = s.spawn(|| self.account(&a.host, cancel.clone()));
-            let before = self.metadata(a, cancel.clone());
-            (joined(account), before)
-        });
-        let account = account?;
-        let mut first = Some(first?);
-        for _ in 0..3 {
-            let before = match first.take() {
-                Some(m) => m,
-                None => self.metadata(a, cancel.clone())?,
+        let mut account = String::new();
+        let root = a.root();
+        let issue_comments = format!("repos/{}/{}/issues/{}/comments", a.owner, a.repo, a.number);
+        for attempt in 0..3 {
+            // A retry samples fresh metadata before downloading another diff.
+            let retry_metadata = if attempt == 0 {
+                None
+            } else {
+                Some(self.metadata(a, cancel.clone())?)
             };
+            let (first_account, before, raw, files, comments, reviews, conversation) =
+                std::thread::scope(|s| {
+                    let account =
+                        (attempt == 0).then(|| s.spawn(|| self.account(&a.host, cancel.clone())));
+                    let raw = s.spawn(|| {
+                        self.request(
+                            &a.host,
+                            &root,
+                            "GET",
+                            None,
+                            "Accept: application/vnd.github.diff",
+                            cancel.clone(),
+                        )
+                    });
+                    let files =
+                        s.spawn(|| self.pages(&a.host, &format!("{root}/files"), cancel.clone()));
+                    let comments = s
+                        .spawn(|| self.pages(&a.host, &format!("{root}/comments"), cancel.clone()));
+                    let reviews =
+                        s.spawn(|| self.pages(&a.host, &format!("{root}/reviews"), cancel.clone()));
+                    let conversation =
+                        s.spawn(|| self.pages(&a.host, &issue_comments, cancel.clone()));
+                    let before =
+                        retry_metadata.map_or_else(|| self.metadata(a, cancel.clone()), Ok);
+                    (
+                        account.map(joined),
+                        before,
+                        joined(raw),
+                        joined(files),
+                        joined(comments),
+                        joined(reviews),
+                        joined(conversation),
+                    )
+                });
+            if let Some(first_account) = first_account {
+                account = first_account?;
+            }
+            let before = before?;
             let base = oid(&before, "/base/sha")?;
             let head = oid(&before, "/head/sha")?;
-            let (compare, files, raw, comments, reviews, mut overview) = std::thread::scope(|s| {
-                let compare = s.spawn(|| {
-                    self.get_json(
-                        &a.host,
-                        &format!("repos/{}/{}/compare/{base}...{head}", a.owner, a.repo),
-                        cancel.clone(),
-                    )
-                });
-                let files =
-                    s.spawn(|| self.pages(&a.host, &format!("{}/files", a.root()), cancel.clone()));
-                let raw = s.spawn(|| {
-                    self.request(
-                        &a.host,
-                        &a.root(),
-                        "GET",
-                        None,
-                        "Accept: application/vnd.github.diff",
-                        cancel.clone(),
-                    )
-                });
-                let comments = s.spawn(|| {
-                    self.pages(&a.host, &format!("{}/comments", a.root()), cancel.clone())
-                });
-                let reviews = s.spawn(|| {
-                    self.pages(&a.host, &format!("{}/reviews", a.root()), cancel.clone())
-                });
-                let overview = self.overview(a, &before, &head, cancel.clone());
-                (
-                    joined(compare),
-                    joined(files),
-                    joined(raw),
-                    joined(comments),
-                    joined(reviews),
-                    overview,
-                )
-            });
+            let (compare, mut overview) =
+                self.snapshot_details(a, &base, &head, conversation, &cancel);
             let compare = compare?;
             let mut remote = target(
                 a,

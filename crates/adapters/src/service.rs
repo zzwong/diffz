@@ -35,6 +35,7 @@ pub struct Services {
     ids: AtomicU64,
     nonce: String,
     reads: Arc<(Mutex<usize>, Condvar)>,
+    home_reads: Arc<(Mutex<usize>, Condvar)>,
     gh: Option<PathBuf>,
     glab: Option<PathBuf>,
     gh_reader: Option<Arc<GithubReader>>,
@@ -78,6 +79,7 @@ impl Services {
             ids: AtomicU64::new(1),
             nonce,
             reads: Arc::new((Mutex::new(0), Condvar::new())),
+            home_reads: Arc::new((Mutex::new(0), Condvar::new())),
             gh: gh_path,
             glab: glab_path,
             gh_reader: gh.clone(),
@@ -577,8 +579,7 @@ impl WorkbenchServices for Services {
         include_gitlab: bool,
         cancel: Cancellation,
     ) -> std::result::Result<diffz_core::home::HomeCache, ServiceError> {
-        let _permit = self
-            .permit(&cancel)
+        let _permit = Self::read_permit(&self.home_reads, &cancel)
             .map_err(|e| ServiceError::from(e.to_string()))?;
         let (inbox, starred) = crate::home::refresh_github_and_gitlab(
             self.gh_reader.as_deref(),
@@ -603,8 +604,7 @@ impl WorkbenchServices for Services {
         slug: &str,
         cancel: Cancellation,
     ) -> std::result::Result<Vec<diffz_core::home::RemotePrSummary>, ServiceError> {
-        let _permit = self
-            .permit(&cancel)
+        let _permit = Self::read_permit(&self.home_reads, &cancel)
             .map_err(|e| ServiceError::from(e.to_string()))?;
         let prs = crate::home::fetch_repo_prs(
             self.gh_reader.as_deref(),
@@ -625,8 +625,7 @@ impl WorkbenchServices for Services {
         number: u64,
         cancel: Cancellation,
     ) -> std::result::Result<diffz_core::home::RemotePrBriefing, ServiceError> {
-        let _permit = self
-            .permit(&cancel)
+        let _permit = Self::read_permit(&self.home_reads, &cancel)
             .map_err(|e| ServiceError::from(e.to_string()))?;
         crate::home::fetch_pr_briefing(
             self.gh_reader.as_deref(),
@@ -650,7 +649,7 @@ impl WorkbenchServices for Services {
         sessions: &[RecentSession],
         cancel: Cancellation,
     ) -> Vec<diffz_core::home::UpstreamFreshness> {
-        let Ok(_permit) = self.permit(&cancel) else {
+        let Ok(_permit) = Self::read_permit(&self.home_reads, &cancel) else {
             return Vec::new();
         };
         crate::home::check_upstream_freshness(self.gh_reader.as_deref(), sessions, cancel)
@@ -862,6 +861,37 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ))
+    }
+
+    #[test]
+    fn opening_a_diff_while_all_home_permits_are_taken() {
+        use super::Services;
+        use diffz_core::provider::{Cancellation, WorkbenchServices};
+        use std::{sync::mpsc, thread, time::Duration};
+
+        let dir = tempfile::tempdir().unwrap();
+        let services = Services::new(dir.path(), false).unwrap();
+        let cancel = Cancellation::default();
+        let _home_permits: Vec<_> = (0..4)
+            .map(|_| Services::read_permit(&services.home_reads, &cancel).unwrap())
+            .collect();
+
+        thread::scope(|scope| {
+            let (tx, rx) = mpsc::channel();
+            let worker_cancel = cancel.clone();
+            let services = &services;
+            scope.spawn(move || {
+                let result = services.open(OpenRequest::Fixture("F01".into()), worker_cancel);
+                let _ = tx.send(result);
+            });
+            let result = rx.recv_timeout(Duration::from_secs(3));
+            cancel.cancel();
+            assert!(
+                result
+                    .expect("interactive open was queued behind Home")
+                    .is_ok()
+            );
+        });
     }
 
     #[test]

@@ -15,7 +15,7 @@ use diffz_core::{
     provider::{Cancellation, RecentSession},
 };
 use serde_json::Value;
-use std::{collections::HashMap, path::Path, time::Duration};
+use std::{collections::HashMap, path::Path, thread, time::Duration};
 
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(10);
 const BRIEFING_EXCERPT_CHARS: usize = 600;
@@ -535,8 +535,7 @@ pub fn check_health(
     git: Option<&LocalGit>,
     cancel: Cancellation,
 ) -> Vec<ProviderHealth> {
-    let mut out = Vec::with_capacity(3);
-    out.push(match gh {
+    let gh_health = || match gh {
         None => ProviderHealth {
             tool: "gh".into(),
             status: ToolStatus::Missing,
@@ -563,9 +562,9 @@ pub fn check_health(
                 },
             }
         }
-    });
+    };
 
-    out.push(match glab {
+    let glab_health = || match glab {
         None => ProviderHealth {
             tool: "glab".into(),
             status: ToolStatus::Missing,
@@ -592,9 +591,9 @@ pub fn check_health(
                 },
             }
         }
-    });
+    };
 
-    out.push(match git {
+    let git_health = || match git {
         None => ProviderHealth {
             tool: "git".into(),
             status: ToolStatus::Missing,
@@ -604,7 +603,7 @@ pub fn check_health(
         Some(git) => {
             let mut req = ProcessRequest::new(git.program().to_path_buf()).args(["--version"]);
             req.deadline = HEALTH_TIMEOUT;
-            match Runner::run(req, cancel) {
+            match Runner::run(req, cancel.clone()) {
                 Ok(output) if output.status.success() => ProviderHealth {
                     tool: "git".into(),
                     status: ToolStatus::Ready,
@@ -619,9 +618,17 @@ pub fn check_health(
                 },
             }
         }
-    });
+    };
 
-    out
+    thread::scope(|scope| {
+        [
+            scope.spawn(gh_health),
+            scope.spawn(glab_health),
+            scope.spawn(git_health),
+        ]
+        .map(|read| read.join().unwrap())
+        .into()
+    })
 }
 
 pub fn refresh_github_and_gitlab(
@@ -630,87 +637,88 @@ pub fn refresh_github_and_gitlab(
     include_gitlab: bool,
     cancel: Cancellation,
 ) -> Result<(Vec<RemotePrSummary>, Vec<StarredRepo>)> {
-    let mut lists = Vec::new();
-    let mut starred = Vec::new();
-    let mut attempted = false;
-    let mut any_ok = false;
-    let mut first_err: Option<crate::AdapterError> = None;
-
-    if let Some(gh) = gh {
-        attempted = true;
-        match gh.get_json(
-            "github.com",
-            "search/issues?q=is:pr+is:open+review-requested:@me&sort=updated&per_page=30",
-            cancel.clone(),
-        ) {
-            Ok(needs) => {
-                any_ok = true;
-                lists.push(parse_github_search_prs(&needs, QueueBucket::NeedsReview));
-
-                if let Ok(mine) = gh.get_json(
-                    "github.com",
+    let (github, stars, gitlab) = thread::scope(|scope| {
+        let cancel = &cancel;
+        let github = gh.map(|gh| {
+            [
+                (
+                    "search/issues?q=is:pr+is:open+review-requested:@me&sort=updated&per_page=30",
+                    QueueBucket::NeedsReview,
+                ),
+                (
                     "search/issues?q=is:pr+is:open+author:@me&sort=updated&per_page=30",
-                    cancel.clone(),
-                ) {
-                    lists.push(parse_github_search_prs(&mine, QueueBucket::MyPrs));
-                }
-
-                if let Ok(mentions) = gh.get_json(
-                    "github.com",
+                    QueueBucket::MyPrs,
+                ),
+                (
                     "search/issues?q=is:pr+is:open+mentions:@me&sort=updated&per_page=20",
-                    cancel.clone(),
-                ) {
-                    lists.push(parse_github_search_prs(&mentions, QueueBucket::Mentioned));
-                }
-
-                if let Ok(stars_json) = gh.get_json(
+                    QueueBucket::Mentioned,
+                ),
+            ]
+            .map(|(endpoint, bucket)| {
+                scope.spawn(move || {
+                    gh.get_json("github.com", endpoint, cancel.clone())
+                        .map(|json| parse_github_search_prs(&json, bucket))
+                })
+            })
+        });
+        let stars = gh.map(|gh| {
+            scope.spawn(move || {
+                gh.get_json(
                     "github.com",
                     "user/starred?sort=updated&per_page=50",
                     cancel.clone(),
-                ) {
-                    starred = parse_github_starred(&stars_json);
-                }
+                )
+                .map(|json| parse_github_starred(&json))
+            })
+        });
+        let gitlab = glab.filter(|_| include_gitlab).map(|glab| {
+            [
+                (
+                    "merge_requests?state=opened&scope=reviews_for_me&per_page=30",
+                    QueueBucket::NeedsReview,
+                ),
+                (
+                    "merge_requests?state=opened&scope=created_by_me&per_page=30",
+                    QueueBucket::MyPrs,
+                ),
+            ]
+            .map(|(endpoint, bucket)| {
+                scope.spawn(move || {
+                    glab.get_host_json("gitlab.com", endpoint, cancel.clone())
+                        .map(|json| parse_gitlab_mrs(&json, bucket, None))
+                })
+            })
+        });
+        (
+            github.map(|reads| reads.map(|read| read.join().unwrap())),
+            stars.map(|read| read.join().unwrap()),
+            gitlab.map(|reads| reads.map(|read| read.join().unwrap())),
+        )
+    });
+    let attempted = github.is_some() || gitlab.is_some();
+    let mut any_ok = stars.as_ref().is_some_and(Result::is_ok);
+    let mut lists = Vec::new();
+    let mut first_err = None;
+    for result in github
+        .into_iter()
+        .flatten()
+        .chain(gitlab.into_iter().flatten())
+    {
+        match result {
+            Ok(list) => {
+                any_ok = true;
+                lists.push(list);
             }
             Err(err) => {
-                first_err = Some(err);
+                first_err.get_or_insert(err);
             }
         }
     }
-
-    if include_gitlab && let Some(glab) = glab {
-        attempted = true;
-        let rev = glab.get_host_json(
-            "gitlab.com",
-            "merge_requests?state=opened&scope=reviews_for_me&per_page=30",
-            cancel.clone(),
-        );
-        let mine = glab.get_host_json(
-            "gitlab.com",
-            "merge_requests?state=opened&scope=created_by_me&per_page=30",
-            cancel,
-        );
-        match rev {
-            Ok(gl_rev) => {
-                any_ok = true;
-                lists.push(parse_gitlab_mrs(&gl_rev, QueueBucket::NeedsReview, None));
-            }
-            Err(err) if first_err.is_none() => first_err = Some(err),
-            Err(_) => {}
-        }
-        match mine {
-            Ok(gl_mine) => {
-                any_ok = true;
-                lists.push(parse_gitlab_mrs(&gl_mine, QueueBucket::MyPrs, None));
-            }
-            Err(err) if first_err.is_none() => first_err = Some(err),
-            Err(_) => {}
-        }
-    }
-
     if attempted && !any_ok {
         return Err(first_err.unwrap_or_else(|| "Home refresh failed".into()));
     }
 
+    let starred = stars.and_then(Result::ok).unwrap_or_default();
     Ok((merge_inbox(lists), starred))
 }
 
@@ -756,19 +764,22 @@ pub fn fetch_pr_briefing(
     let normalized = SavedRepo::normalize_slug(slug).ok_or("invalid repository slug")?;
     if *provider == ProviderId::GITHUB {
         let gh = gh.ok_or("gh was not found")?;
-        let pr = gh.get_json(
-            "github.com",
-            &format!("repos/{normalized}/pulls/{number}"),
-            cancel.clone(),
-        )?;
-        let files = gh
-            .get_json(
+        let (pr, files) = thread::scope(|scope| {
+            let files = scope.spawn(|| {
+                gh.get_json(
+                    "github.com",
+                    &format!("repos/{normalized}/pulls/{number}/files?per_page=30"),
+                    cancel.clone(),
+                )
+            });
+            let pr = gh.get_json(
                 "github.com",
-                &format!("repos/{normalized}/pulls/{number}/files?per_page=30"),
-                cancel,
-            )
-            .ok();
-        parse_github_pr_briefing(&pr, files.as_ref(), &normalized)
+                &format!("repos/{normalized}/pulls/{number}"),
+                cancel.clone(),
+            );
+            (pr, files.join().unwrap().ok())
+        });
+        parse_github_pr_briefing(&pr?, files.as_ref(), &normalized)
     } else if *provider == ProviderId::GITLAB {
         let glab = glab.ok_or("glab was not found")?;
         let encoded = encode_path(&normalized).replace('/', "%2F");
@@ -854,59 +865,294 @@ pub fn check_upstream_freshness(
     let Some(gh) = gh else {
         return Vec::new();
     };
-    let mut out = Vec::new();
-    for s in sessions
-        .iter()
-        .filter(|s| {
-            s.provider.as_ref().is_some_and(ProviderId::is_github)
-                && s.repo_slug.is_some()
-                && s.pr_number.is_some_and(|n| n > 0)
-                && s.head_oid.is_some()
-        })
-        .take(MAX_FRESHNESS_CHECKS)
-    {
-        if cancel.cancelled() {
-            break;
-        }
-        let Some(slug) = s.repo_slug.as_deref().and_then(SavedRepo::normalize_slug) else {
-            continue;
-        };
-        let Some(num) = s.pr_number else { continue };
-        let Some(old_oid) = s.head_oid.as_deref() else {
-            continue;
-        };
-        let Ok(pr) = gh.get_json(
+    thread::scope(|scope| {
+        let reads: Vec<_> = sessions
+            .iter()
+            .filter(|s| {
+                s.provider.as_ref().is_some_and(ProviderId::is_github)
+                    && s.repo_slug.is_some()
+                    && s.pr_number.is_some_and(|n| n > 0)
+                    && s.head_oid.is_some()
+            })
+            .take(MAX_FRESHNESS_CHECKS)
+            .take_while(|_| !cancel.cancelled())
+            .map(|session| {
+                let cancel = &cancel;
+                scope.spawn(move || check_session_freshness(gh, session, cancel))
+            })
+            .collect();
+        reads
+            .into_iter()
+            .filter_map(|read| read.join().unwrap())
+            .collect()
+    })
+}
+
+fn check_session_freshness(
+    gh: &GithubReader,
+    session: &RecentSession,
+    cancel: &Cancellation,
+) -> Option<UpstreamFreshness> {
+    let slug = SavedRepo::normalize_slug(session.repo_slug.as_deref()?)?;
+    let num = session.pr_number?;
+    let old_oid = session.head_oid.as_deref()?;
+    if cancel.cancelled() {
+        return None;
+    }
+    let pr = gh
+        .get_json(
             "github.com",
             &format!("repos/{slug}/pulls/{num}"),
             cancel.clone(),
-        ) else {
-            continue;
-        };
-        let Some(remote_head) = pr.pointer("/head/sha").and_then(Value::as_str) else {
-            continue;
-        };
-        let newer = !remote_head.eq_ignore_ascii_case(old_oid);
-        let ahead_commits = if newer {
-            if is_git_sha(old_oid) && is_git_sha(remote_head) {
-                gh.get_json(
-                    "github.com",
-                    &format!("repos/{slug}/compare/{old_oid}...{remote_head}"),
-                    cancel.clone(),
-                )
-                .ok()
-                .and_then(|v| v.get("ahead_by").and_then(Value::as_u64))
-            } else {
-                None
-            }
-        } else {
-            Some(0)
-        };
-        out.push(UpstreamFreshness {
-            snapshot_id: s.id.clone(),
-            remote_head_oid: remote_head.to_string(),
-            newer_available: newer,
-            ahead_commits,
-        });
+        )
+        .ok()?;
+    let remote_head = pr.pointer("/head/sha")?.as_str()?;
+    let newer = !remote_head.eq_ignore_ascii_case(old_oid);
+    let ahead_commits = if !newer {
+        Some(0)
+    } else if is_git_sha(old_oid) && is_git_sha(remote_head) && !cancel.cancelled() {
+        gh.get_json(
+            "github.com",
+            &format!("repos/{slug}/compare/{old_oid}...{remote_head}"),
+            cancel.clone(),
+        )
+        .ok()
+        .and_then(|v| v.get("ahead_by").and_then(Value::as_u64))
+    } else {
+        None
+    };
+    Some(UpstreamFreshness {
+        snapshot_id: session.id.clone(),
+        remote_head_oid: remote_head.to_string(),
+        newer_available: newer,
+        ahead_commits,
+    })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::fake_cli;
+
+    fn fake_readers(script: &str, tools: &[&str]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let script = format!(
+            r#"#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+barrier() {{
+    touch "started-$1"
+    for attempt in $(seq 1 250); do
+        set -- started-*
+        [ "$#" -lt "$expected" ] || return 0
+        sleep 0.02
+    done
+    echo "expected $expected overlapping requests, saw $#" >&2
+    exit 1
+}}
+http() {{
+    printf 'HTTP/2 %s\r\n\r\n%s' "$1" "$2"
+}}
+for endpoint do :; done
+{script}
+"#
+        );
+        for tool in tools {
+            fake_cli::write_executable(&dir.path().join(tool), &script);
+        }
+        dir
     }
-    out
+
+    #[test]
+    fn refresh_overlaps_all_queries_and_keeps_partial_results() {
+        let dir = fake_readers(
+            r#"
+expected="$(cat expected)"
+status=200
+case "$endpoint" in
+    *review-requested*) id=review; status=403; body='{}' ;;
+    *author:*) id=author; body='{"items":[{"number":2,"title":"PR","repository_url":"https://api.github.com/repos/o/r"}]}' ;;
+    *mentions:*) id=mentions; body='{"items":[]}' ;;
+    user/starred*) id=starred; body='[{"full_name":"o/r"}]' ;;
+    *reviews_for_me*) id=gl-review; body='[{"iid":3,"title":"MR","web_url":"https://gitlab.com/o/r/-/merge_requests/3"}]' ;;
+    *created_by_me*) id=gl-mine; status=500; body='{}' ;;
+    *) exit 2 ;;
+esac
+barrier "$id"
+[ ! -f "fail-$id" ] || status=503
+http "$status" "$body"
+"#,
+            &["gh", "glab"],
+        );
+        let gh = GithubReader::new(dir.path().join("gh"));
+        let glab = GitlabReader::new(dir.path().join("glab"));
+        let refresh = |include_gitlab| {
+            refresh_github_and_gitlab(
+                Some(&gh),
+                Some(&glab),
+                include_gitlab,
+                Cancellation::default(),
+            )
+        };
+        let mark = |name: &str, value: &str| std::fs::write(dir.path().join(name), value).unwrap();
+        mark("expected", "6");
+        let (inbox, stars) = refresh(true).unwrap();
+        assert_eq!(
+            inbox
+                .iter()
+                .map(|item| item.address.as_str())
+                .collect::<Vec<_>>(),
+            ["o/r#2", "o/r!3"],
+        );
+        assert_eq!(stars.len(), 1);
+
+        mark("fail-starred", "");
+        let (inbox, stars) = refresh(true).unwrap();
+        assert_eq!(inbox.len(), 2);
+        assert!(stars.is_empty());
+
+        for id in ["author", "mentions"] {
+            mark(&format!("fail-{id}"), "");
+        }
+        let (inbox, _) = refresh(true).unwrap();
+        assert_eq!(inbox[0].provider, ProviderId::GITLAB);
+
+        mark("fail-gl-review", "");
+        assert!(refresh(true).unwrap_err().to_string().contains("HTTP 403"));
+
+        for id in ["gl-review", "gl-mine"] {
+            std::fs::remove_file(dir.path().join(format!("started-{id}"))).unwrap();
+        }
+        std::fs::remove_file(dir.path().join("fail-starred")).unwrap();
+        mark("expected", "4");
+        let (inbox, stars) = refresh(false).unwrap();
+        assert!(inbox.is_empty());
+        assert_eq!(stars.len(), 1);
+        assert!(!dir.path().join("started-gl-review").exists());
+        assert!(!dir.path().join("started-gl-mine").exists());
+    }
+
+    #[test]
+    fn health_overlaps_tools_and_preserves_order() {
+        let dir = fake_readers(
+            r#"
+expected=3
+barrier "${0##*/}"
+case "$endpoint" in
+    github.com) echo 'Logged in as octocat' ;;
+    gitlab.com) echo 'Logged in as gluser' ;;
+    --version) echo 'git version 2.50.0' ;;
+    *) exit 2 ;;
+esac
+"#,
+            &["gh", "glab", "git"],
+        );
+        let health = check_health(
+            Some(&dir.path().join("gh")),
+            Some(&dir.path().join("glab")),
+            Some(&LocalGit::new(dir.path().join("git"))),
+            Cancellation::default(),
+        );
+        assert_eq!(
+            health
+                .iter()
+                .map(|item| item.tool.as_str())
+                .collect::<Vec<_>>(),
+            ["gh", "glab", "git"],
+        );
+        assert!(
+            health.iter().all(|item| item.status == ToolStatus::Ready),
+            "{health:?}"
+        );
+    }
+
+    #[test]
+    fn briefing_overlaps_metadata_and_optional_files() {
+        let dir = fake_readers(
+            r#"
+expected=2
+case "$endpoint" in
+    repos/o/r/pulls/1)
+        barrier metadata
+        http 200 '{"number":1,"title":"Briefing"}'
+        ;;
+    repos/o/r/pulls/1/files?per_page=30)
+        barrier files
+        if [ -f fail-files ]; then http 500 '{}'
+        else http 200 '[{"filename":"file.rs"}]'; fi
+        ;;
+    *) exit 2 ;;
+esac
+"#,
+            &["gh"],
+        );
+        let gh = GithubReader::new(dir.path().join("gh"));
+        let briefing = || {
+            fetch_pr_briefing(
+                Some(&gh),
+                None,
+                &ProviderId::GITHUB,
+                "o/r",
+                1,
+                Cancellation::default(),
+            )
+            .unwrap()
+        };
+        let loaded = briefing();
+        assert_eq!(loaded.summary.title, "Briefing");
+        assert_eq!(loaded.files[0].path, "file.rs");
+        std::fs::write(dir.path().join("fail-files"), "").unwrap();
+        assert!(briefing().files.is_empty());
+    }
+
+    #[test]
+    fn freshness_overlaps_capped_sessions_in_input_order_and_honors_cancel() {
+        let dir = fake_readers(
+            r#"
+expected=5
+case "$endpoint" in
+    repos/o/r/pulls/*)
+        barrier "${endpoint##*/}"
+        http 200 '{"head":{"sha":"bbbbbbb"}}'
+        ;;
+    repos/o/r/compare/aaaaaaa...bbbbbbb) http 200 '{"ahead_by":2}' ;;
+    *) exit 2 ;;
+esac
+"#,
+            &["gh"],
+        );
+        let gh = GithubReader::new(dir.path().join("gh"));
+        let sessions: Vec<_> = (1..=MAX_FRESHNESS_CHECKS + 1)
+            .map(|number| RecentSession {
+                id: diffz_core::domain::SnapshotId(number.to_string()),
+                title: "PR".into(),
+                updated_at: 0,
+                draft_count: 0,
+                reviewed_files: 0,
+                total_files: 0,
+                provider: Some(ProviderId::GITHUB),
+                repo_slug: Some("o/r".into()),
+                pr_number: Some(number as u64),
+                head_oid: Some("aaaaaaa".into()),
+                local_path: None,
+            })
+            .collect();
+        let cancel = Cancellation::default();
+        cancel.cancel();
+        assert!(check_upstream_freshness(Some(&gh), &sessions, cancel).is_empty());
+        assert!(!dir.path().join("started-1").exists());
+
+        let found = check_upstream_freshness(Some(&gh), &sessions, Cancellation::default());
+        assert_eq!(found.len(), MAX_FRESHNESS_CHECKS);
+        for (freshness, session) in found.iter().zip(&sessions) {
+            assert_eq!(freshness.snapshot_id, session.id);
+            assert!(freshness.newer_available);
+            assert_eq!(freshness.ahead_commits, Some(2));
+        }
+        assert!(
+            !dir.path()
+                .join(format!("started-{}", MAX_FRESHNESS_CHECKS + 1))
+                .exists()
+        );
+    }
 }

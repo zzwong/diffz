@@ -33,6 +33,7 @@ pub(crate) struct HomeState {
     pub hydrated_once: bool,
     pub refresh_cancel: Cancellation,
     pub repo_cancel: Cancellation,
+    pub repo_loading: Option<String>,
     pub briefing_overlay_open: bool,
     pub briefings: HashMap<(ProviderId, String, u64), RemotePrBriefing>,
     pub briefing_loading: Option<(ProviderId, String, u64)>,
@@ -45,6 +46,20 @@ pub(crate) struct HomeState {
 }
 
 impl HomeState {
+    pub(crate) fn empty_loading_label(&self) -> Option<&'static str> {
+        match &self.nav {
+            HomeNav::Repo { provider, slug }
+                if self.repo_loading.as_deref() == Some(&HomeCache::repo_key(provider, slug)) =>
+            {
+                Some("Loading open pull requests…")
+            }
+            HomeNav::Inbox | HomeNav::NeedsReview | HomeNav::MyPrs if self.refreshing => {
+                Some("Syncing inbox…")
+            }
+            _ => None,
+        }
+    }
+
     pub fn new(
         services: &Arc<dyn WorkbenchServices>,
         window: &mut Window,
@@ -75,6 +90,7 @@ impl HomeState {
             hydrated_once: false,
             refresh_cancel: Cancellation::default(),
             repo_cancel: Cancellation::default(),
+            repo_loading: None,
             briefing_overlay_open: false,
             briefings: HashMap::new(),
             briefing_loading: None,
@@ -111,14 +127,18 @@ impl Workbench {
         let services = self.services.clone();
         let include_gitlab = self.settings.home.show_gitlab;
         self.home.refreshing = true;
-        if manual {
+        if manual && !self.loading {
             self.status = "Refreshing inbox and starred repositories…".into();
         }
         cx.spawn(async move |this, cx| {
+            let job_cancel = cancel.clone();
             let result = cx
-                .background_spawn(async move { services.home_refresh(include_gitlab, cancel) })
+                .background_spawn(async move { services.home_refresh(include_gitlab, job_cancel) })
                 .await;
             let _ = this.update(cx, |app, cx| {
+                if cancel.cancelled() {
+                    return;
+                }
                 app.home.refreshing = false;
                 match result {
                     Ok(cache) => {
@@ -127,7 +147,10 @@ impl Workbench {
                         app.home.hydrated_once = true;
                         let len = app.home_rows(cx).len();
                         app.home.selected = clamp_selection(app.home.selected, len);
-                        if !app.home.cache.inbox.is_empty() || !app.home.cache.starred.is_empty() {
+                        if !app.loading
+                            && (!app.home.cache.inbox.is_empty()
+                                || !app.home.cache.starred.is_empty())
+                        {
                             app.status = "Home synced.".into();
                         }
                         app.refresh_freshness(cx);
@@ -135,7 +158,7 @@ impl Workbench {
                     }
                     Err(err) => {
                         app.home.offline = true;
-                        if manual {
+                        if manual && !app.loading {
                             app.status = format!("Refresh failed: {}", err.message);
                         }
                     }
@@ -174,21 +197,32 @@ impl Workbench {
         let cancel = self.home.repo_cancel.clone();
         let services = self.services.clone();
         let key = HomeCache::repo_key(&provider, &slug);
+        self.home.repo_loading = Some(key.clone());
         cx.spawn(async move |this, cx| {
+            let job_cancel = cancel.clone();
             let result = cx
-                .background_spawn(async move { services.home_repo_prs(&provider, &slug, cancel) })
+                .background_spawn(
+                    async move { services.home_repo_prs(&provider, &slug, job_cancel) },
+                )
                 .await;
             let _ = this.update(cx, |app, cx| {
+                if cancel.cancelled() {
+                    return;
+                }
+                if app.home.repo_loading.as_ref() == Some(&key) {
+                    app.home.repo_loading = None;
+                }
                 if let Ok(prs) = result {
                     app.home.cache.repo_prs.insert(key, prs);
                     let len = app.home_rows(cx).len();
                     app.home.selected = clamp_selection(app.home.selected, len);
                     app.maybe_ensure_home_briefing(cx);
-                    cx.notify();
                 }
+                cx.notify();
             });
         })
         .detach();
+        cx.notify();
     }
 
     pub(crate) fn refresh_home_health(&mut self, cx: &mut Context<Self>) {
@@ -283,18 +317,10 @@ impl Workbench {
     ) {
         let rows = self.home_rows(cx);
         let index = clamp_selection(index, rows.len());
-        let Some((_, row)) = rows.get(index).cloned() else {
+        let Some((_, row)) = rows.get(index) else {
             return;
         };
-        let request = match row {
-            HomeRow::Pr(pr) => OpenRequest::Remote {
-                provider: pr.provider,
-                address: pr.address,
-            },
-            HomeRow::Continue(s) => OpenRequest::Resume(s.id),
-            HomeRow::Local(l) => OpenRequest::LocalWorktree(l.path),
-        };
-        self.open(request, false, cx);
+        self.open(row.open_request(), false, cx);
     }
 
     pub(crate) fn submit_home_omnibox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -389,6 +415,9 @@ impl Workbench {
     }
 
     pub(crate) fn ensure_home_briefing(&mut self, cx: &mut Context<Self>) {
+        if self.loading {
+            return;
+        }
         let rows = self.home_rows(cx);
         let selected = clamp_selection(self.home.selected, rows.len());
         let Some((_, HomeRow::Pr(pr))) = rows.get(selected) else {
@@ -407,12 +436,16 @@ impl Workbench {
         let (provider, slug, number) = key.clone();
         self.home.briefing_loading = Some(key.clone());
         cx.spawn(async move |this, cx| {
+            let job_cancel = cancel.clone();
             let result = cx
                 .background_spawn(async move {
-                    services.home_pr_briefing(&provider, &slug, number, cancel)
+                    services.home_pr_briefing(&provider, &slug, number, job_cancel)
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
+                if cancel.cancelled() {
+                    return;
+                }
                 if app.home.briefing_loading.as_ref() == Some(&key) {
                     app.home.briefing_loading = None;
                 }

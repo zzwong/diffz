@@ -4,6 +4,9 @@ mod entire_context;
 mod entire_sessions;
 pub mod error;
 pub mod export;
+#[cfg(all(test, unix))]
+#[path = "../tests/support/fake_cli.rs"]
+mod fake_cli;
 pub mod fixtures;
 pub mod github;
 pub mod gitlab;

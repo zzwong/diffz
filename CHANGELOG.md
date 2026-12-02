@@ -15,6 +15,11 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   idle-frame behavior, and activation handoff, and adding Linux variable font
   weight support.
 
+### Fixed
+
+- Open diffs from Home without waiting for inbox sync, see what’s loading, and
+  keep the same request running when you click or press Enter again.
+
 ## [0.4.0] - 2026-11-29
 
 ### Added
