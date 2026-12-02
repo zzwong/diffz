@@ -7,8 +7,13 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-01
+
 ### Changed
 
+- Parallelize Home discovery (GitHub, GitLab, tool health, PR briefings, and
+  freshness checks) and pipeline GitHub PR capture for faster sync and diff
+  opens.
 - Upgrade `rusqlite` to 0.43.0 (with `libsqlite3-sys` 0.40.0) and `wasmtime`
   to 51.0.0.
 - Upgrade to patched GPUI 0.3.14 and GPUI Kit 0.11.0, preserving magnification,
