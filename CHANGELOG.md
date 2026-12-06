@@ -7,6 +7,8 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-06
+
 ### Changed
 
 - Update Wasmtime 48.0.x and 51.0.x to 48.0.11 and 51.0.1 for security
