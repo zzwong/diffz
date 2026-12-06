@@ -7,6 +7,12 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Update Wasmtime 48.0.x and 51.0.x to 48.0.11 and 51.0.1 for security
+  fixes covering RUSTSEC-2026-0633 through RUSTSEC-2026-0648 (except
+  RUSTSEC-2026-0644).
+
 ## [0.4.1] - 2026-12-01
 
 ### Changed
