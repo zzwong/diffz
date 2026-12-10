@@ -1,0 +1,167 @@
+{
+  "id": "fb1c0e43c08e01baf70616892f60b7e5dbf6e2107ea7027b2645c0087de203ad",
+  "title": "Capture reasoning alongside code · et/acme/widget Change #7",
+  "origin": "entire:et:repo_01JGGGGGGGGGGGGGGGGGGGGGGG:01JBBBBBBBBBBBBBBBBBBBBBBB:01JEEEEEEEEEEEEEEEEEEEEEEE",
+  "patch": {
+    "files": [
+      {
+        "id": "fd756eee2376e3499655e9c1fbc9a531e5768a7ab543420f4b70eb4c1ca6126d",
+        "old_path": "data.json",
+        "new_path": "data.json",
+        "kind": "Modified",
+        "content": "Text",
+        "old_mode": "100644",
+        "new_mode": "100644",
+        "old_oid": "1111111",
+        "new_oid": "2222222",
+        "hunks": [
+          {
+            "old_start": 1,
+            "old_count": 1,
+            "new_start": 1,
+            "new_count": 1,
+            "section": "",
+            "rows": [
+              {
+                "old_line": 1,
+                "new_line": null,
+                "text": "{\"value\":1}",
+                "ending": "None",
+                "kind": "Removed"
+              },
+              {
+                "old_line": null,
+                "new_line": 1,
+                "text": "{\"value\":2,\"nested\":{\"x\":3}}",
+                "ending": "None",
+                "kind": "Added"
+              }
+            ]
+          }
+        ],
+        "metadata": []
+      },
+      {
+        "id": "d7578048853f43ef864a934a45c8d1c5c882dee5b929f3cb6249b484880580fe",
+        "old_path": "old.txt",
+        "new_path": "new.txt",
+        "kind": "Renamed",
+        "content": "Text",
+        "old_mode": null,
+        "new_mode": null,
+        "old_oid": null,
+        "new_oid": null,
+        "hunks": [
+          {
+            "old_start": 1,
+            "old_count": 1,
+            "new_start": 1,
+            "new_count": 1,
+            "section": "",
+            "rows": [
+              {
+                "old_line": 1,
+                "new_line": null,
+                "text": "old",
+                "ending": "Lf",
+                "kind": "Removed"
+              },
+              {
+                "old_line": null,
+                "new_line": 1,
+                "text": "new",
+                "ending": "Lf",
+                "kind": "Added"
+              }
+            ]
+          }
+        ],
+        "metadata": [
+          "similarity index 75%"
+        ]
+      },
+      {
+        "id": "2e25be6d3c29f65c9420780a093709871054068ff172784a018d87b50f51a36e",
+        "old_path": "image.bin",
+        "new_path": "image.bin",
+        "kind": "Modified",
+        "content": "Binary",
+        "old_mode": "100644",
+        "new_mode": "100644",
+        "old_oid": "3333333",
+        "new_oid": "4444444",
+        "hunks": [],
+        "metadata": []
+      },
+      {
+        "id": "ccd56f7f277ce323f6c78fb5853ac1b8184c46c82a2ff3cc0913f83c921c99c6",
+        "old_path": null,
+        "new_path": "empty.txt",
+        "kind": "Added",
+        "content": "Text",
+        "old_mode": null,
+        "new_mode": "100644",
+        "old_oid": "0000000",
+        "new_oid": "e69de29",
+        "hunks": [],
+        "metadata": []
+      },
+      {
+        "id": "056aca42ce3fdda5e3498e8aecd72767544ec0587cdbf5c7f8ce00d4d3f7beaa",
+        "old_path": "run.sh",
+        "new_path": "run.sh",
+        "kind": "Modified",
+        "content": "Text",
+        "old_mode": "100644",
+        "new_mode": "100755",
+        "old_oid": null,
+        "new_oid": null,
+        "hunks": [],
+        "metadata": []
+      }
+    ]
+  },
+  "remote": {
+    "provider": "Entire",
+    "repository": {
+      "host": "entire.com",
+      "id": 0,
+      "owner": "acme",
+      "name": "widget"
+    },
+    "account": "account_1",
+    "pr": 7,
+    "target_tip": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "comparison_base": "cccccccccccccccccccccccccccccccccccccccc",
+    "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "open": true,
+    "draft": false,
+    "pending_review": false,
+    "entire": {
+      "forge": "et",
+      "repository_id": "repo_01JGGGGGGGGGGGGGGGGGGGGGGG",
+      "placement_id": "01JBBBBBBBBBBBBBBBBBBBBBBB",
+      "change_id": "01JEEEEEEEEEEEEEEEEEEEEEEE",
+      "api_origin": "https://aws-eu-west-1.api.entire.io",
+      "address": "https://entire.com/et/acme/-/trails/42/changes/widget/7",
+      "project_trail_id": "01JDDDDDDDDDDDDDDDDDDDDDDD"
+    }
+  },
+  "comments": [],
+  "overview": {
+    "description": "Describe intent",
+    "author": "reviewer",
+    "decision": null,
+    "checks": [],
+    "notices": [
+      "Entire did not provide gate and CI results for this revision.",
+      "Entire session summaries linked to the captured commit range (metadata only):",
+      "Entire session session-one · Claude Code · claude-sonnet · active 2026-10-26T12:30:00Z",
+      "Entire Trails are read-only in Diffz. Local drafts and exports remain available; publish reviews in Entire.",
+      "Entire findings, discussions, and full session transcripts are not imported yet."
+    ],
+    "captured_at": 1796940467,
+    "conversation": []
+  },
+  "warnings": []
+}

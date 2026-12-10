@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parent
 scenario_path = ROOT / "scenario"
 SCENARIO = scenario_path.read_text().strip() if scenario_path.exists() else "normal"
 REPO = "01JBBBBBBBBBBBBBBBBBBBBBBB"
+CHANGE_PATH = "/api/v1/repos/" + REPO + "/changes/7"
 PROJECT = "01JCCCCCCCCCCCCCCCCCCCCCCC"
 TRAIL = "01JDDDDDDDDDDDDDDDDDDDDDDD"
 CHANGE = "01JEEEEEEEEEEEEEEEEEEEEEEE"
@@ -108,6 +109,9 @@ elif backend == "cell":
 else:
     die("unexpected backend")
 
+if path.startswith("/api/v1/repos/") and path.split("/")[5:6] == ["trails"]:
+    response({"detail": "deprecated repository Trail route"}, status=410)
+
 if SCENARIO == "unauthorized":
     response({"detail": "untrusted token " + os.environ["ENTIRE_TOKEN"]}, status=401)
 
@@ -165,10 +169,14 @@ if path == "/api/v1/repos":
         row["full_name"] = "et/acme/widget"
     if SCENARIO == "repository-switch" and count > 1:
         row["id"] = "repo_01JHHHHHHHHHHHHHHHHHHHHHHH"
-    response({"repos": [
+    directory = {"repos": [
         {"id": "repo_decoy", "full_name": "acme/widget", "provider": "entire" if FORGE == "gh" else "github",
          "primaries": {"processing": DECOY}, "placements": placements}, row,
-    ], "truncated": False, "candidatesIncomplete": False})
+    ], "truncated": SCENARIO == "directory-truncated",
+        "candidatesIncomplete": SCENARIO == "directory-incomplete"}
+    if SCENARIO == "directory-next-page":
+        directory["nextPageToken"] = "next-page"
+    response(directory)
 
 if path == "/api/v1/clusters":
     if backend != "core" or query or not ROUTING_SCENARIO.startswith("catalog"):
@@ -209,7 +217,9 @@ if path == "/api/v1/clusters":
         clusters.reverse()
     response({"clusters": clusters})
 
-if path == "/api/v1/projects/resolve/" + FORGE + "/acme":
+if path == "/api/v1/project-resolver/" + FORGE + "/acme":
+    if backend != "core" or query:
+        die("unexpected project resolver request")
     if SCENARIO == "repo-only":
         response({"detail": "project resolve is unavailable to this repository reader"}, status=403)
     response({"reference": {"host": FORGE, "project": "acme"},
@@ -251,7 +261,7 @@ def discussion_summary(i):
             "resolved_by": None, "resolved_by_identity": None, "resolved_at": None,
             "review_comment_id": None if i == 1 else "finding_2", "review_comment": None if i == 1 else {"code_version_id": "version_old", "location": {"path": "old.txt", "line": 9}}}
 
-if path == "/api/v1/repos/" + REPO + "/trails/7/discussions":
+if path == CHANGE_PATH + "/discussions":
     if SCENARIO == "discussion-denied": response({"detail": "denied"}, 403)
     assert query.get("per_page") == ["100"]
     assert "include_messages" not in query
@@ -270,7 +280,7 @@ if path == "/api/v1/repos/" + REPO + "/trails/7/discussions":
     i = 1 if page == 0 or SCENARIO == "discussion-duplicate" else 2
     response({"items": [discussion_summary(i)], "next_cursor": "1" if page == 0 or SCENARIO == "discussion-loop" else "", "event_cursor": str(5 + page)})
 
-if path == "/api/v1/repos/" + REPO + "/trails/7/discussions/discussion_1":
+if path == CHANGE_PATH + "/discussions/discussion_1":
     if SCENARIO == "discussion-detail-byte-padding": response(b" " * (8 * 1024 * 1024) + b'{}')
     reply = {"id": "reply_1", "author": "agent", "identity": {"kind": "agent", "run_id": "run_1"}, "body": "", "created_at": "2026-11-08T00:01:00Z"}
     message = {"id": "message_1", "etag": "message-etag", "author": "alice", "identity": {"kind": "user"}, "body": "Original body", "created_at": "2026-11-08T00:00:00Z", "replies": [reply]}
@@ -280,7 +290,7 @@ if path == "/api/v1/repos/" + REPO + "/trails/7/discussions/discussion_1":
     if SCENARIO == "discussion-too-many-messages": message["replies"] = [dict(reply, id="reply_" + str(i)) for i in range(1001)]
     response({"discussion": discussion_summary(2 if SCENARIO == "discussion-wrong-id" else 1), "messages": [message], "event_cursor": "6"})
 
-if path == "/api/v1/repos/" + REPO + "/trails/7":
+if path == CHANGE_PATH:
     count = nth("detail")
     head = "d" * 40 if (SCENARIO == "moving" or SCENARIO == "discussion-moving") and count % 2 == 0 else HEAD
     base = "e" * 40 if SCENARIO == "moving-base" and count % 2 == 0 else BASE
