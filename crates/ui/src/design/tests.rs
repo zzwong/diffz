@@ -96,7 +96,7 @@ fn every_block_tells_assistive_technology_its_role_and_name(_: &mut TestAppConte
     );
     assert_named(
         "panel header",
-        &panel_header("p", "Review", skin).bar(),
+        &panel_header("p", "Review", skin).heading(),
         Role::Heading,
     );
     assert_named(
@@ -120,7 +120,25 @@ fn every_block_tells_assistive_technology_its_role_and_name(_: &mut TestAppConte
     );
 }
 
-/// Renders a few controls with known focus handles, Tab moving focus as the app does.
+/// Opens the view `build` makes inside the window root the app uses, which binds Tab and
+/// keeps it inside a focus trap.
+fn rooted<V: Render>(
+    cx: &mut TestAppContext,
+    build: impl FnOnce(&mut Context<V>) -> V + 'static,
+) -> (Entity<V>, &mut VisualTestContext) {
+    cx.update(gpui_kit::init);
+    let view = Rc::new(std::cell::RefCell::new(None));
+    let slot = view.clone();
+    let (_, cx) = cx.add_window_view(move |window, cx| {
+        let content = cx.new(build);
+        *slot.borrow_mut() = Some(content.clone());
+        gpui_kit::base::Root::new(content, window, cx)
+    });
+    let view = view.borrow_mut().take().expect("the root built the view");
+    (view, cx)
+}
+
+/// Renders a few controls with known focus handles.
 struct TabHarness {
     root: FocusHandle,
     handles: Vec<FocusHandle>,
@@ -134,15 +152,6 @@ impl Render for TabHarness {
         let picked = self.picked.clone();
         div()
             .track_focus(&self.root)
-            .on_key_down(|event, window, cx| {
-                if event.keystroke.key == "tab" {
-                    if event.keystroke.modifiers.shift {
-                        window.focus_prev(cx);
-                    } else {
-                        window.focus_next(cx);
-                    }
-                }
-            })
             .flex()
             .flex_col()
             .child(button("a", "First", skin).focus_handle(&h[0]))
@@ -162,6 +171,7 @@ impl Render for TabHarness {
                     .on_toggle(|_, _, _| {})
                     .focus_handle(&h[4]),
             )
+            .child(toggle("u", "Shown only", false, skin))
             .child(
                 segmented("s", "Filter", skin)
                     .segments([
@@ -177,7 +187,7 @@ impl Render for TabHarness {
 }
 
 fn tab_harness(cx: &mut TestAppContext) -> (Entity<TabHarness>, &mut VisualTestContext) {
-    cx.add_window_view(|_, cx| TabHarness {
+    rooted(cx, |cx| TabHarness {
         root: cx.focus_handle(),
         handles: (0..6).map(|_| cx.focus_handle()).collect(),
         picked: Rc::new(Cell::new(0)),
@@ -194,7 +204,7 @@ fn focused_index(view: &Entity<TabHarness>, cx: &mut VisualTestContext) -> Optio
 }
 
 #[gpui_kit::test]
-fn tab_reaches_enabled_controls_and_the_accessory_and_skips_disabled(cx: &mut TestAppContext) {
+fn tab_reaches_live_controls_and_the_accessory_and_skips_the_rest(cx: &mut TestAppContext) {
     let (view, cx) = tab_harness(cx);
     cx.update(|window, cx| {
         window.draw(cx).clear(cx);
@@ -205,6 +215,7 @@ fn tab_reaches_enabled_controls_and_the_accessory_and_skips_disabled(cx: &mut Te
         cx.simulate_keystrokes("tab");
         order.push(focused_index(&view, cx));
     }
+    // The disabled button and the switch with no handler are skipped.
     assert_eq!(order, [Some(0), Some(2), Some(3), Some(4), Some(5)]);
     cx.simulate_keystrokes("shift-tab");
     assert_eq!(focused_index(&view, cx), Some(4));
@@ -263,7 +274,7 @@ impl Render for ModalHarness {
 
 #[gpui_kit::test]
 fn a_modal_keeps_tab_inside_closes_on_escape_and_gives_focus_back(cx: &mut TestAppContext) {
-    let (view, cx) = cx.add_window_view(|_, cx| ModalHarness {
+    let (view, cx) = rooted(cx, |cx| ModalHarness {
         opener: cx.focus_handle(),
         card: cx.focus_handle(),
         inside: [cx.focus_handle(), cx.focus_handle()],
@@ -371,4 +382,85 @@ fn an_anchored_overlay_near_the_corner_stays_inside_the_window(cx: &mut TestAppC
         card.bottom() <= anchor.top(),
         "it opens above an anchor with no room below"
     );
+}
+
+struct MenuHarness {
+    anchor: AnchorSlot,
+    trigger: FocusHandle,
+    card: FocusHandle,
+    rows: [FocusHandle; 2],
+    open: Rc<Cell<bool>>,
+}
+
+impl Render for MenuHarness {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let skin = Skin::new(true);
+        let open = self.open.clone();
+        div()
+            .size_full()
+            .relative()
+            .child(
+                div()
+                    .relative()
+                    .child(button("more", "More", skin).focus_handle(&self.trigger))
+                    .child(self.anchor.probe()),
+            )
+            .when(self.open.get(), |d| {
+                d.child(
+                    menu("menu", "More", &self.anchor, skin)
+                        .focus(&self.card)
+                        .return_focus(Some(self.trigger.clone()))
+                        .on_dismiss(move |_, _| open.set(false))
+                        .child(
+                            menu_row(list_row("copy", "Copy Path", skin))
+                                .on_click(|_, _, _| {})
+                                .focus_handle(&self.rows[0]),
+                        )
+                        .child(
+                            menu_row(list_row("publish", "Publish Review", skin))
+                                .disabled("Sign in first."),
+                        )
+                        .child(
+                            menu_row(list_row("open", "Open in Browser", skin))
+                                .on_click(|_, _, _| {})
+                                .focus_handle(&self.rows[1]),
+                        ),
+                )
+            })
+    }
+}
+
+#[gpui_kit::test]
+fn up_and_down_walk_a_menu_skipping_disabled_rows(cx: &mut TestAppContext) {
+    let (view, cx) = rooted(cx, |cx| MenuHarness {
+        anchor: AnchorSlot::new(),
+        trigger: cx.focus_handle(),
+        card: cx.focus_handle(),
+        rows: [cx.focus_handle(), cx.focus_handle()],
+        open: Rc::new(Cell::new(false)),
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.update(|window, cx| {
+        let card = view.read_with(cx, |v, _| {
+            v.open.set(true);
+            v.card.clone()
+        });
+        card.focus(window, cx);
+    });
+    for _ in 0..3 {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    let at = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| view.read(cx).rows.iter().position(|h| h.is_focused(window)))
+    };
+    let mut seen = Vec::new();
+    for key in ["down", "down", "down", "up", "tab"] {
+        cx.simulate_keystrokes(key);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        seen.push(at(cx));
+    }
+    assert_eq!(seen, [Some(0), Some(1), Some(0), Some(1), Some(0)]);
+    cx.simulate_keystrokes("escape");
+    assert!(!view.read_with(cx, |v, _| v.open.get()), "Esc closes it");
+    assert!(cx.update(|window, cx| view.read(cx).trigger.is_focused(window)));
 }

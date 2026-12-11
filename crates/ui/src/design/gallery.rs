@@ -185,9 +185,20 @@ impl Gallery {
         cx.notify();
     }
 
+    /// A click on the button whose menu is open closes it; the menu leaves that press to
+    /// the button.
     fn open_menu(&mut self, at: MenuAt, window: &mut Window, cx: &mut Context<Self>) {
-        self.menu = Some(at);
-        self.menu_focus.focus(window, cx);
+        if self.menu == Some(at) {
+            self.menu = None;
+            match at {
+                MenuAt::Inline => &self.inline_button,
+                MenuAt::Edge => &self.edge_button,
+            }
+            .focus(window, cx);
+        } else {
+            self.menu = Some(at);
+            self.menu_focus.focus(window, cx);
+        }
         cx.notify();
     }
 }
@@ -482,8 +493,7 @@ impl Gallery {
                         .segments(filters())
                         .chosen(0)
                         .on(on)
-                        .shown(Shown::Focus)
-                        .on_pick(|_, _, _| {}),
+                        .shown(Shown::Focus),
                 ),
                 specimen(
                     "Icons and counts",
@@ -704,8 +714,7 @@ impl Gallery {
                     div().w(SAMPLE_ROW_WIDTH).max_w_full().child(
                         disclosure("disclosure-focus", "Checks", true, skin)
                             .on(on)
-                            .shown(Shown::Focus)
-                            .on_toggle(|_, _, _| {}),
+                            .shown(Shown::Focus),
                     ),
                 ),
             ],
@@ -1068,7 +1077,9 @@ impl Gallery {
                 ),
                 specimen(
                     "Anchored menu",
-                    Some("Closes on Esc, a click outside or when its anchor goes."),
+                    Some(
+                        "Up and Down move between rows. Closes on Esc, a click outside or when its anchor goes.",
+                    ),
                     skin,
                     div()
                         .relative()
@@ -1533,19 +1544,6 @@ impl Render for Gallery {
             .role(A11yRole::Application)
             .aria_label("diffz gallery")
             .track_focus(&self.focus)
-            .on_key_down(|event, window, cx| {
-                if event.keystroke.key == "tab"
-                    && !event.keystroke.modifiers.control
-                    && !event.keystroke.modifiers.platform
-                {
-                    if event.keystroke.modifiers.shift {
-                        window.focus_prev(cx);
-                    } else {
-                        window.focus_next(cx);
-                    }
-                    cx.stop_propagation();
-                }
-            })
             .relative()
             .size_full()
             .flex()

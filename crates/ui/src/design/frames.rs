@@ -1,12 +1,13 @@
 //! Frames around content: the panel header, the overlay in its modal and anchored forms,
 //! the menu, the notice and the empty line. The floating card follows rex-ox's
 //! `popover.rs` at 049eea12 without its reveal animation.
-use super::a11y::dialog_tab;
+use super::a11y::cycle_focus;
 use super::controls::{ButtonStyle, icon_button};
 use super::rows::ListRow;
 use super::tokens::{Role as Ty, *};
 use super::type_style::TypeStyle;
 use crate::theme::{Ground, Ink, Skin, Tone};
+use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::component::{Icon, IconName};
 use gpui_kit::{Role, prelude::*, *};
 use std::{cell::Cell, rc::Rc};
@@ -65,12 +66,22 @@ impl PanelHeader {
         self
     }
 
+    /// The title, read as a heading named by the title.
+    pub fn heading(&self) -> Stateful<Div> {
+        self.title_slot().role(Role::Heading).aria_level(1)
+    }
+
+    fn title_slot(&self) -> Stateful<Div> {
+        div()
+            .id("panel-title")
+            .aria_label(self.title.clone())
+            .flex_1()
+            .min_w_0()
+    }
+
     pub fn bar(&self) -> Stateful<Div> {
         div()
             .id(self.id.clone())
-            .role(Role::Heading)
-            .aria_level(1)
-            .aria_label(self.title.clone())
             .h(BAR_HEIGHT)
             .flex_shrink_0()
             .pl(SPACE_12)
@@ -88,10 +99,10 @@ impl RenderOnce for PanelHeader {
         let fill = self.skin.ground(self.ground);
         let actions = std::mem::take(&mut self.actions);
         let title = match self.selector.take() {
-            Some(selector) => div().flex_1().min_w_0().child(selector),
-            None => div()
-                .flex_1()
-                .min_w_0()
+            // A heading holds text only, so the selector is a group the title names.
+            Some(selector) => self.title_slot().role(Role::Group).child(selector),
+            None => self
+                .heading()
                 .ty(Ty::Title)
                 .text_color(self.skin.ink(Ink::Text, fill))
                 .overflow_hidden()
@@ -177,10 +188,12 @@ enum Mode {
     Anchored(AnchorSlot),
 }
 
-/// One frame for floating content. A modal overlay dims the window, keeps Tab inside and
-/// closes on Esc or a click on the dimmed part. An anchored overlay opens beside its
-/// anchor, flips or shifts to stay inside the window, and closes on Esc, on a click outside
-/// and when its anchor goes away. Both give focus back on closing.
+/// One frame for floating content. A modal overlay dims the window and closes on Esc or a
+/// click on the dimmed part. An anchored overlay opens beside its anchor, flips or shifts
+/// to stay inside the window, and closes on Esc, on a click outside and when its anchor
+/// goes away. A press on the anchor is left to the anchor, whose click should close the
+/// overlay. Both keep Tab inside once they have a focus handle, and give focus back on
+/// closing. In a menu, Up and Down move between the rows.
 #[derive(IntoElement)]
 pub struct Overlay {
     id: ElementId,
@@ -193,6 +206,7 @@ pub struct Overlay {
     on_dismiss: Option<DismissHandler>,
     esc: bool,
     header: bool,
+    start: bool,
     scroll: Option<ScrollHandle>,
     children: Vec<AnyElement>,
     footer: Option<AnyElement>,
@@ -238,13 +252,15 @@ impl Overlay {
             on_dismiss: None,
             esc: true,
             header: true,
+            start: false,
             scroll: None,
             children: Vec::new(),
             footer: None,
         }
     }
 
-    /// The handle the overlay's card tracks. Tab stays among the stops inside it.
+    /// The handle the overlay's card tracks. Tab stays among the stops inside it, through
+    /// the window root's focus trap: the root takes Tab before any key listener sees it.
     pub fn focus(mut self, focus: &FocusHandle) -> Self {
         self.focus = Some(focus.clone());
         self
@@ -264,6 +280,13 @@ impl Overlay {
     /// For a host whose key bindings already turn Esc into its own cancel action.
     pub fn esc_handled_elsewhere(mut self) -> Self {
         self.esc = false;
+        self
+    }
+
+    /// Opens a modal overlay at the window's left edge instead of centred, under the
+    /// toolbar control that opened it.
+    pub fn at_start(mut self) -> Self {
+        self.start = true;
         self
     }
 
@@ -321,7 +344,7 @@ impl Overlay {
             Mode::Anchored(_) => base
                 .min_w(ANCHORED_MIN_WIDTH)
                 .max_w(ANCHORED_MAX_WIDTH)
-                .max_h(px(420.))
+                .max_h(ANCHORED_MAX_HEIGHT)
                 .p(SPACE_4)
                 .rounded(RADIUS_LG)
                 .shadow(floating_card_shadow()),
@@ -345,12 +368,21 @@ impl RenderOnce for Overlay {
         let esc = self.esc;
         let scope = self.focus.clone();
         let modal = matches!(self.mode, Mode::Modal(_));
+        let menu = self.role == Role::Menu;
         let keys = dismiss.clone();
         card = card.on_key_down(move |event, window, cx| {
-            if modal
+            if menu
                 && let Some(scope) = &scope
-                && dialog_tab(event, scope, window, cx)
+                && !event.keystroke.modifiers.modified()
+                && let Some(backwards) = match event.keystroke.key.as_str() {
+                    "down" => Some(false),
+                    "up" => Some(true),
+                    _ => None,
+                }
             {
+                cycle_focus(scope, backwards, window, cx);
+                window.prevent_default();
+                cx.stop_propagation();
                 return;
             }
             if esc
@@ -393,6 +425,13 @@ impl RenderOnce for Overlay {
                     .child(footer),
             );
         }
+        let trap = self.focus.clone();
+        let card_id = self.id.clone();
+        let trapped = move |card: Stateful<Div>| match &trap {
+            // The trap reports the card's own id, so the card keeps its element state.
+            Some(focus) => card.focus_trap(card_id.clone(), focus).into_any_element(),
+            None => card.into_any_element(),
+        };
         match self.mode {
             Mode::Modal(_) => div()
                 .id(ElementId::NamedChild(
@@ -405,9 +444,9 @@ impl RenderOnce for Overlay {
                 .bg(backdrop())
                 .flex()
                 .items_start()
-                .justify_center()
+                .when(!self.start, |d| d.justify_center())
                 .px(SPACE_20)
-                .pt(px(72.))
+                .pt(MODAL_TOP)
                 .pb(SPACE_20)
                 .on_mouse_down(MouseButton::Left, {
                     let dismiss = dismiss.clone();
@@ -418,7 +457,9 @@ impl RenderOnce for Overlay {
                         cx.stop_propagation();
                     }
                 })
-                .child(card.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
+                .child(trapped(
+                    card.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                ))
                 .into_any_element(),
             Mode::Anchored(anchor) => {
                 let Some(target) = anchor.bounds() else {
@@ -427,8 +468,10 @@ impl RenderOnce for Overlay {
                 let outside = dismiss.clone();
                 let gone = dismiss.clone();
                 let card = card
-                    .on_mouse_down_out(move |_, window, cx| {
-                        if let Some(dismiss) = &outside {
+                    .on_mouse_down_out(move |event, window, cx| {
+                        if !target.contains(&event.position)
+                            && let Some(dismiss) = &outside
+                        {
                             dismiss(window, cx);
                         }
                     })
@@ -452,7 +495,7 @@ impl RenderOnce for Overlay {
                         .anchor(Anchor::TopLeft)
                         .offset(point(px(0.), ANCHORED_GAP))
                         .snap_to_window_with_margin(ANCHORED_MARGIN)
-                        .child(card),
+                        .child(trapped(card)),
                 )
                 .with_priority(1)
                 .into_any_element()

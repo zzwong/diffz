@@ -1,5 +1,5 @@
 //! Accessibility pieces the blocks share: a wrapper that marks a control disabled for
-//! assistive technology, and the Tab handling that keeps focus inside a modal overlay.
+//! assistive technology, and the arrow-key walk through a menu's rows.
 //! Ported from rex-ox `crates/gui/src/a11y.rs` at 049eea12.
 use gpui_kit::*;
 
@@ -100,20 +100,10 @@ impl Element for Control {
     }
 }
 
-/// Moves focus on Tab and Shift-Tab without leaving `scope`. GPUI walks every tab stop in
-/// the window, so stops outside the overlay are skipped until focus comes back inside. With
-/// no stop inside, the overlay itself keeps focus. Returns whether the key was handled.
-pub fn dialog_tab(
-    event: &KeyDownEvent,
-    scope: &FocusHandle,
-    window: &mut Window,
-    cx: &mut App,
-) -> bool {
-    let mut modifiers = event.keystroke.modifiers;
-    let backwards = std::mem::take(&mut modifiers.shift);
-    if event.keystroke.key != "tab" || modifiers != Modifiers::default() {
-        return false;
-    }
+/// Moves focus to the next or previous stop inside `scope`, wrapping at its ends. GPUI
+/// walks every tab stop in the window, so stops outside are skipped until focus comes back
+/// inside. With no stop inside, `scope` itself takes focus.
+pub fn cycle_focus(scope: &FocusHandle, backwards: bool, window: &mut Window, cx: &mut App) {
     let advance = if backwards {
         Window::focus_prev
     } else {
@@ -132,7 +122,4 @@ pub fn dialog_tab(
         }
         visited.push(focus);
     }
-    window.prevent_default();
-    cx.stop_propagation();
-    true
 }

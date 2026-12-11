@@ -190,15 +190,24 @@ state directory and opens no review.
   `section_label`, `SectionHeading`, `Card` and `Row`.
 - `frames.rs`: `PanelHeader`, `Overlay` (a centred modal, Picker 560 px or
   Sheet 680 px wide, or a menu anchored to a control, 240 to 360 px wide),
-  `menu` and `menu_row`, `Notice` in four tones, `empty`.
+  `menu` and `menu_row`, `Notice` in five tones (Neutral, Accent, Ok,
+  Warning, Danger), `empty`.
 - `markdown.rs`: the rendered-Markdown style for descriptions and comments.
 - `a11y.rs`: the disabled state that assistive technology reads, and the
-  Tab trap a modal uses. Every block also sets its own role and name.
+  arrow-key walk through a menu's rows. Every block also sets its own role
+  and name.
 
 A modal keeps Tab inside, closes on Esc or a click on the backdrop, and
-gives focus back to the control that opened it. An anchored menu opens
-below its anchor and flips above it, and stays 8 px inside the window. The
-backdrop is black at 45%.
+gives focus back to the control that opened it. Tab stays inside through
+gpui-base's focus trap: the window root takes Tab and Shift-Tab as actions
+before any key listener sees them, so a key listener on the card cannot
+keep focus in. An anchored menu opens below its anchor and flips above it,
+and stays 8 px inside the window. Up and Down move between its rows, and a
+second click on its anchor closes it. The backdrop is black at 45%.
+
+A keycap draws arrows and Enter as icons. Noto Sans has no arrow glyphs,
+and the face fontconfig falls back to draws them too small to read at the
+keycap's 10 px.
 
 The focus ring is two shadows: a 2 px ring with a 1 px gap in the ground's
 colour. A row paints its fill on its inner element, because the gap shadow
@@ -222,7 +231,7 @@ The blocks follow rex-ox at the same commit:
 
 - Buttons, segments, toggles, rows, cards and section headings:
   `crates/gui/src/settings_window/kit.rs`.
-- Accessibility nodes and the Tab trap: `crates/gui/src/a11y.rs`.
+- Accessibility nodes: `crates/gui/src/a11y.rs`.
 - Fields and the focus ring: `crates/gui/src/text_field_chrome.rs`.
 - Chips and status marks: `crates/gui/src/chrome/badges.rs`.
 - Anchored menus: `crates/gui/src/popover.rs`.

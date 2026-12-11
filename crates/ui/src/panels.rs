@@ -673,6 +673,9 @@ impl Workbench {
         if self.panel == Panel::Open && self.source_choices.is_some() {
             frame = frame.track_scroll(&self.source_choice_scroll);
         }
+        if self.panel == Panel::Recent {
+            frame = frame.at_start();
+        }
         frame.child(card).into_any_element()
     }
 }

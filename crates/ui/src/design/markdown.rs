@@ -1,8 +1,8 @@
 //! The one style for rendered Markdown: descriptions, comments and previews.
-use super::tokens::{Role as Ty, SPACE_8};
+use super::tokens::{PARAGRAPH_GAP, Role as Ty, SPACE_8};
 use crate::theme::{Ground, Ink, Skin, Tone};
 use gpui_kit::base::text::TextViewStyle;
-use gpui_kit::{FontWeight, HighlightStyle, StyleRefinement, Styled, px, rems};
+use gpui_kit::{FontWeight, HighlightStyle, StyleRefinement, Styled, px};
 
 /// Body 13, h1 16, h2 14, h3 and below 13, headings Semibold.
 pub fn markdown_style(skin: Skin, ground: Ground) -> TextViewStyle {
@@ -30,7 +30,7 @@ pub fn markdown_style_sized(skin: Skin, ground: Ground, body: f32) -> TextViewSt
         .with_selection(skin.selection)
         .with_code_background(code)
         .with_border(skin.border)
-        .with_paragraph_gap(rems(0.6))
+        .with_paragraph_gap(PARAGRAPH_GAP)
         .with_heading(move |level| {
             StyleRefinement::default()
                 .text_size(px(heading_size(level, body)))

@@ -8,6 +8,7 @@
 use super::a11y::Control;
 use super::tokens::{Role as Ty, *};
 use super::type_style::TypeStyle;
+use crate::icons::AppIcon;
 use crate::theme::{Ground, Ink, Skin, Tone};
 use gpui_kit::component::{
     Icon, IconName,
@@ -795,6 +796,9 @@ impl RenderOnce for Segmented {
                 );
             }
         } else {
+            if self.shown == Shown::Focus {
+                track = track.shadow(focus_ring(self.skin, self.ground));
+            }
             track = track.children((0..count).map(|ix| self.segment_element(ix, false)));
         }
         track
@@ -870,8 +874,16 @@ impl Toggle {
     }
 
     pub fn control(&self) -> Control {
+        self.build(None, self.shown == Shown::Focus)
+    }
+
+    /// Only a switch that does something is a tab stop. The tab stop is the whole control
+    /// while the ring goes round the switch alone, so `ring` comes from the caller rather
+    /// than from GPUI's focus style, which only styles the focused element itself.
+    fn build(&self, focus: Option<&FocusHandle>, ring: bool) -> Control {
         let skin = self.skin;
         let enabled = self.disabled.is_none();
+        let live = enabled && self.on_toggle.is_some();
         let ground = skin.ground(self.ground);
         let (track, line, knob) = match (enabled, self.on) {
             (false, _) => {
@@ -901,12 +913,8 @@ impl Toggle {
             .flex()
             .items_center()
             .when(self.on, |d| d.justify_end())
-            .child(div().size(px(14.)).rounded(RADIUS_FULL).bg(knob));
-        let switch = if enabled {
-            with_ring(switch, focus_ring(skin, self.ground), self.shown)
-        } else {
-            switch
-        };
+            .child(div().size(TOGGLE_KNOB).rounded(RADIUS_FULL).bg(knob))
+            .when(ring && enabled, |d| d.shadow(focus_ring(skin, self.ground)));
         let el = div()
             .id(self.id.clone())
             .role(Role::Switch)
@@ -931,8 +939,8 @@ impl Toggle {
             .when_some(self.disabled.clone(), |d, reason| {
                 d.aria_description(reason)
             });
-        let el = if enabled {
-            tab_stop(el, self.focus.as_ref())
+        let el = if live {
+            tab_stop(el, focus)
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         } else {
@@ -943,9 +951,25 @@ impl Toggle {
 }
 
 impl RenderOnce for Toggle {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let on = self.on;
-        let mut control = self.control();
+        let live = self.disabled.is_none() && self.on_toggle.is_some();
+        let handle = live.then(|| match &self.focus {
+            Some(handle) => handle.clone(),
+            None => window
+                .use_keyed_state(
+                    ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "focus".into()),
+                    cx,
+                    |_, cx| cx.focus_handle(),
+                )
+                .read(cx)
+                .clone(),
+        });
+        let ring = self.shown == Shown::Focus
+            || handle
+                .as_ref()
+                .is_some_and(|h| h.is_focused(window) && window.last_input_was_keyboard());
+        let mut control = self.build(handle.as_ref(), ring);
         if let (true, Some(toggle)) = (self.disabled.is_none(), self.on_toggle.clone()) {
             control = control.map(|el| el.on_click(move |_, window, cx| toggle(!on, window, cx)));
         }
@@ -962,13 +986,31 @@ impl RenderOnce for Toggle {
     }
 }
 
+/// The icon drawn for an arrow or Enter in a key's name.
+fn key_glyph(c: char) -> Option<AppIcon> {
+    Some(match c {
+        '↑' => AppIcon::ArrowUp,
+        '↓' => AppIcon::ArrowDown,
+        '←' => AppIcon::ArrowLeft,
+        '→' => AppIcon::ArrowRight,
+        '↵' | '⏎' => AppIcon::CornerDownLeft,
+        _ => return None,
+    })
+}
+
 /// One outlined key: the footer hints, the shortcut sheet and the status bar all use it.
+/// Arrows and Enter are drawn as icons, since Noto Sans and other interface fonts have no
+/// arrow glyphs and a fallback face draws them too small to read. A space between glyphs
+/// becomes the gap between them.
 pub fn keycap(text: impl Into<SharedString>, skin: Skin, ground: Ground) -> Div {
-    div()
+    let text: SharedString = text.into();
+    let ink = skin.ink(Ink::Muted, skin.ground(ground));
+    let cap = div()
         .flex()
         .flex_shrink_0()
         .items_center()
         .justify_center()
+        .gap(SPACE_2)
         .h(KEYCAP_HEIGHT)
         .min_w(KEYCAP_HEIGHT)
         .px(SPACE_4)
@@ -976,8 +1018,29 @@ pub fn keycap(text: impl Into<SharedString>, skin: Skin, ground: Ground) -> Div 
         .border_color(skin.border)
         .rounded(RADIUS_SM)
         .ty(Ty::Keycap)
-        .text_color(skin.ink(Ink::Muted, skin.ground(ground)))
-        .child(text.into())
+        .text_color(ink);
+    if !text.chars().any(|c| key_glyph(c).is_some()) {
+        return cap.child(text);
+    }
+    let mut parts: Vec<AnyElement> = Vec::new();
+    let mut run = String::new();
+    let flush = |run: &mut String, parts: &mut Vec<AnyElement>| {
+        if !run.is_empty() {
+            parts.push(std::mem::take(run).into_any_element());
+        }
+    };
+    for c in text.chars() {
+        if let Some(icon) = key_glyph(c) {
+            flush(&mut run, &mut parts);
+            parts.push(icon_el(Icon::from(icon), KEYCAP_ICON_SIZE, ink).into_any_element());
+        } else if c == ' ' {
+            flush(&mut run, &mut parts);
+        } else {
+            run.push(c);
+        }
+    }
+    flush(&mut run, &mut parts);
+    cap.children(parts)
 }
 
 /// The footer of an overlay: keys and the words for what they do, ending with what Enter

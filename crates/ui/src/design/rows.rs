@@ -367,9 +367,26 @@ impl ListRow {
 }
 
 impl RenderOnce for ListRow {
-    fn render(mut self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let skin = self.skin;
         let enabled = self.disabled.is_none();
+        // In a menu the keyboard's place is the cursor pill, as in a picker, not a ring.
+        let menu_item = self.role == Role::MenuItem;
+        if menu_item && enabled && self.on_click.is_some() {
+            let handle = match self.focus.take() {
+                Some(handle) => handle,
+                None => window
+                    .use_keyed_state(
+                        ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "focus".into()),
+                        cx,
+                        |_, cx| cx.focus_handle(),
+                    )
+                    .read(cx)
+                    .clone(),
+            };
+            self.cursor |= handle.is_focused(window);
+            self.focus = Some(handle);
+        }
         let colors = row_colors(
             self.cursor,
             self.current,
@@ -386,7 +403,9 @@ impl RenderOnce for ListRow {
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(move |event, window, cx| on_click(event, window, cx));
-            main = if shown == Shown::Focus {
+            main = if menu_item {
+                main
+            } else if shown == Shown::Focus {
                 main.shadow(ring)
             } else {
                 main.focus_visible(move |s| s.shadow(ring))
