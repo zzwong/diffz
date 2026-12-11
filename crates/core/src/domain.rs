@@ -465,6 +465,61 @@ pub struct Snapshot {
     pub overview: crate::review_details::Overview,
     /// Provider patch/file listing may be incomplete; full blobs are not promised.
     pub warnings: Vec<String>,
+    /// Where a local review was captured, so its files can be read again after a resume.
+    /// Outside the identity: the origin already names the root, and older saves lack this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<LocalRepository>,
+}
+/// How a local review was captured, which decides where its head side is read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LocalCapture {
+    Compare,
+    Staged,
+    WorkingTree,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalRepository {
+    #[serde(with = "os_path")]
+    pub root: std::path::PathBuf,
+    pub capture: LocalCapture,
+}
+/// A path as a string when it is UTF-8 and as raw bytes otherwise, so a Unix path that is not
+/// UTF-8 still saves. serde's own `PathBuf` form refuses such paths.
+mod os_path {
+    use serde::{Deserialize, Deserializer, Serializer};
+    use std::path::{Path, PathBuf};
+    pub fn serialize<S: Serializer>(path: &Path, s: S) -> Result<S::Ok, S::Error> {
+        if let Some(text) = path.to_str() {
+            return s.serialize_str(text);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            serde::Serialize::serialize(path.as_os_str().as_bytes(), s)
+        }
+        #[cfg(not(unix))]
+        Err(serde::ser::Error::custom("the path is not UTF-8"))
+    }
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Form {
+        Text(String),
+        Bytes(Vec<u8>),
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<PathBuf, D::Error> {
+        match Form::deserialize(d)? {
+            Form::Text(text) => Ok(PathBuf::from(text)),
+            #[cfg(unix)]
+            Form::Bytes(bytes) => {
+                use std::os::unix::ffi::OsStringExt;
+                Ok(PathBuf::from(std::ffi::OsString::from_vec(bytes)))
+            }
+            #[cfg(not(unix))]
+            Form::Bytes(bytes) => String::from_utf8(bytes)
+                .map(PathBuf::from)
+                .map_err(|_| <D::Error as serde::de::Error>::custom("the path is not UTF-8")),
+        }
+    }
 }
 impl Snapshot {
     pub fn new(
@@ -492,6 +547,7 @@ impl Snapshot {
             comments,
             overview: Default::default(),
             warnings: vec![],
+            local: None,
         }
     }
     fn identity(patch: &PatchReport, remote: Option<&RemoteTarget>, origin: &str) -> SnapshotId {

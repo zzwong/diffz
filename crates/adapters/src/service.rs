@@ -16,6 +16,7 @@ use diffz_core::{
     patch::{ParseLimits, parse_patch},
     provider::*,
     review::*,
+    revisions::{self, FileRead},
 };
 use std::{
     collections::HashMap,
@@ -343,6 +344,56 @@ impl WorkbenchServices for Services {
             .take(count as usize)
             .map(str::to_owned)
             .collect())
+    }
+
+    fn read_file(
+        &self,
+        snapshot: &Snapshot,
+        file: &FileId,
+        side: Side,
+        cancel: Cancellation,
+    ) -> FileRead {
+        let Some(file) = snapshot.file(file) else {
+            return FileRead::Unavailable("The file is not part of this review.".into());
+        };
+        if let Some(found) = revisions::from_patch(file, side) {
+            return found;
+        }
+        let unavailable = |e: crate::AdapterError| FileRead::Unavailable(e.to_string());
+        if let Some(target) = &snapshot.remote {
+            // The same two revisions context expansion reads.
+            let revision = match side {
+                Side::Left => &target.comparison_base,
+                Side::Right => &target.head,
+            };
+            let path = match revisions::side_path(file, side).utf8() {
+                Ok(path) => path,
+                Err(e) => return FileRead::Unavailable(e),
+            };
+            let _permit = match self.permit(&cancel) {
+                Ok(permit) => permit,
+                Err(e) => return unavailable(e),
+            };
+            return self
+                .provider_for(&target.provider)
+                .and_then(|p| p.source(target, path, revision))
+                .map_or_else(unavailable, FileRead::from_bytes);
+        }
+        if let Some(repo) = &snapshot.local {
+            let Some(git) = &self.git else {
+                return FileRead::Unavailable("Git was not found".into());
+            };
+            let _permit = match self.permit(&cancel) {
+                Ok(permit) => permit,
+                Err(e) => return unavailable(e),
+            };
+            return git.read(repo, file, side, cancel);
+        }
+        if snapshot.origin.starts_with("git:") {
+            FileRead::Unavailable(revisions::REOPEN.into())
+        } else {
+            FileRead::Unavailable(revisions::NEEDS_CONTENTS.into())
+        }
     }
 
     fn blame(

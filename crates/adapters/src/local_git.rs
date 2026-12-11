@@ -11,6 +11,7 @@ use diffz_core::{
     domain::*,
     patch::*,
     provider::Cancellation,
+    revisions::{DISK_CHANGED, FileRead, MAX_FILE_BYTES, side_path},
 };
 use std::{
     ffi::OsString,
@@ -151,10 +152,29 @@ impl LocalGit {
             std::str::from_utf8(raw_root).map_err(|_| "repository root is not UTF-8")?,
         )
         .canonicalize()?;
+        self.refuse_inside(&root)?;
+        let capture = match mode {
+            LocalMode::Compare { .. } => LocalCapture::Compare,
+            LocalMode::Staged => LocalCapture::Staged,
+            LocalMode::WorkingTree => LocalCapture::WorkingTree,
+        };
+        let mut snapshot = self.capture(&root, mode, cancel)?;
+        // Off Unix a root that is not UTF-8 cannot be saved; such a review reads as one saved
+        // before the root was kept.
+        if cfg!(unix) || root.to_str().is_some() {
+            snapshot.local = Some(LocalRepository { root, capture });
+        }
+        Ok(snapshot)
+    }
+    fn refuse_inside(&self, root: &Path) -> Result<()> {
         // The PATH lookup keeps a symlinked tool's own name, so check where it really points too.
-        if self.program.starts_with(&root) || self.program.canonicalize()?.starts_with(&root) {
+        if self.program.starts_with(root) || self.program.canonicalize()?.starts_with(root) {
             return Err("the Git executable cannot live inside the repository under review".into());
         }
+        Ok(())
+    }
+    fn capture(&self, root: &Path, mode: LocalMode, cancel: Cancellation) -> Result<Snapshot> {
+        let root = root.to_path_buf();
         match mode {
             LocalMode::Compare { base, head } => {
                 // A root commit opens against the empty tree, which is no commit and shares no
@@ -317,6 +337,57 @@ impl LocalGit {
             truncated,
             root: root.to_str().map(str::to_owned),
         })
+    }
+    /// The whole of `file` on `side`, read by object ID, or from disk for the head side of a
+    /// working-tree review. The patch must already have been asked, through
+    /// [`diffz_core::revisions::from_patch`]; files it answers are not read here.
+    pub fn read(
+        &self,
+        repo: &LocalRepository,
+        file: &FileChange,
+        side: Side,
+        cancel: Cancellation,
+    ) -> FileRead {
+        self.read_object(repo, file, side, cancel)
+            .unwrap_or_else(|e| FileRead::Unavailable(e.to_string()))
+    }
+    fn read_object(
+        &self,
+        repo: &LocalRepository,
+        file: &FileChange,
+        side: Side,
+        cancel: Cancellation,
+    ) -> Result<FileRead> {
+        let root = &repo.root;
+        self.refuse_inside(root)?;
+        let oid = match side {
+            Side::Left => file.old_oid.as_deref(),
+            Side::Right => file.new_oid.as_deref(),
+        }
+        .and_then(|oid| object_id(oid.as_bytes()).ok())
+        .filter(|oid| oid.bytes().any(|b| b != b'0'))
+        .ok_or("Git recorded no object for this file")?;
+        if side == Side::Right && repo.capture == LocalCapture::WorkingTree {
+            return read_worktree(root, side_path(file, side), &oid);
+        }
+        let size = self.run(
+            root,
+            vec!["cat-file".into(), "-s".into(), oid.clone().into()],
+            cancel.clone(),
+        )?;
+        let size: usize = std::str::from_utf8(&size)
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .ok_or("Git reported an unreadable object size")?;
+        if size > MAX_FILE_BYTES {
+            return Ok(FileRead::TooLarge);
+        }
+        let bytes = self.run(
+            root,
+            vec!["cat-file".into(), "blob".into(), oid.into()],
+            cancel,
+        )?;
+        Ok(FileRead::from_bytes(bytes))
     }
     fn untracked(&self, root: &Path, patch: &mut PatchReport, cancel: Cancellation) -> Result<()> {
         let names = self.run(
@@ -525,6 +596,56 @@ fn parse_log(raw: &[u8]) -> Result<Vec<CommitInfo>> {
         commit.files.push(file);
     }
     Ok(commits)
+}
+/// The head side of a working-tree review, taken only when the bytes on disk hash to the object
+/// ID Git recorded at capture. The hash is of the bytes read, so the check and the text agree.
+fn read_worktree(root: &Path, path: &RepoPath, oid: &str) -> Result<FileRead> {
+    #[cfg(unix)]
+    let full = {
+        use std::os::unix::ffi::OsStrExt;
+        root.join(std::ffi::OsStr::from_bytes(path.bytes()))
+    };
+    #[cfg(not(unix))]
+    let full = root.join(path.utf8()?);
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options.open(&full)?;
+    if !file.metadata()?.is_file() {
+        return Err("the path on disk is not a regular file".into());
+    }
+    let mut bytes = vec![];
+    file.take(MAX_FILE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_FILE_BYTES {
+        return Ok(FileRead::TooLarge);
+    }
+    if blob_id(&bytes, oid.len()) != oid {
+        return Ok(FileRead::Unavailable(DISK_CHANGED.into()));
+    }
+    Ok(FileRead::from_bytes(bytes))
+}
+/// Git's object ID for a blob holding `bytes`, in the hash its `len`-digit IDs use.
+fn blob_id(bytes: &[u8], len: usize) -> String {
+    let header = format!("blob {}\0", bytes.len());
+    let hash: Vec<u8> = if len == 64 {
+        use sha2::Digest as _;
+        let mut h = sha2::Sha256::new();
+        h.update(header.as_bytes());
+        h.update(bytes);
+        h.finalize().to_vec()
+    } else {
+        use sha1::Digest as _;
+        let mut h = sha1::Sha1::new();
+        h.update(header.as_bytes());
+        h.update(bytes);
+        h.finalize().to_vec()
+    };
+    hash.iter().map(|b| format!("{b:02x}")).collect()
 }
 fn object_id(bytes: &[u8]) -> Result<String> {
     let value = std::str::from_utf8(bytes)

@@ -194,6 +194,17 @@ pub trait WorkbenchServices: Send + Sync {
     }
 
     fn open(&self, request: OpenRequest, cancel: Cancellation) -> Result<Opened, ServiceError>;
+    /// The whole of `file` on `side` of `snapshot`, for lenses that parse files. Blocks on
+    /// processes or the network. A read already running when `cancel` fires still finishes.
+    fn read_file(
+        &self,
+        _snapshot: &Snapshot,
+        _file: &FileId,
+        _side: Side,
+        _cancel: Cancellation,
+    ) -> crate::revisions::FileRead {
+        crate::revisions::FileRead::Unavailable("This source cannot read file contents".into())
+    }
     fn source_lines(
         &self,
         _target: &RemoteTarget,
