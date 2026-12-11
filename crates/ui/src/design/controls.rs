@@ -1003,8 +1003,15 @@ fn key_glyph(c: char) -> Option<AppIcon> {
 /// arrow glyphs and a fallback face draws them too small to read. A space between glyphs
 /// becomes the gap between them.
 pub fn keycap(text: impl Into<SharedString>, skin: Skin, ground: Ground) -> Div {
-    let text: SharedString = text.into();
-    let ink = skin.ink(Ink::Muted, skin.ground(ground));
+    keycap_drawn(
+        text.into(),
+        skin.ink(Ink::Muted, skin.ground(ground)),
+        skin.border,
+    )
+}
+
+/// A keycap in the given ink and line, for a row that solves them against its own fill.
+pub(super) fn keycap_drawn(text: SharedString, ink: Hsla, border: Hsla) -> Div {
     let cap = div()
         .flex()
         .flex_shrink_0()
@@ -1015,7 +1022,7 @@ pub fn keycap(text: impl Into<SharedString>, skin: Skin, ground: Ground) -> Div 
         .min_w(KEYCAP_HEIGHT)
         .px(SPACE_4)
         .border_1()
-        .border_color(skin.border)
+        .border_color(border)
         .rounded(RADIUS_SM)
         .ty(Ty::Keycap)
         .text_color(ink);
@@ -1052,6 +1059,27 @@ pub fn key_hints(
     skin: Skin,
     ground: Ground,
 ) -> Stateful<Div> {
+    hint_row(id, hints, Some(enter), skin, ground)
+}
+
+/// The footer for a moment when Enter does nothing the dialog can name, such as in a text box
+/// where it starts a new line.
+pub fn key_hints_without_enter(
+    id: impl Into<ElementId>,
+    hints: &[(&str, &str)],
+    skin: Skin,
+    ground: Ground,
+) -> Stateful<Div> {
+    hint_row(id, hints, None, skin, ground)
+}
+
+fn hint_row(
+    id: impl Into<ElementId>,
+    hints: &[(&str, &str)],
+    enter: Option<&str>,
+    skin: Skin,
+    ground: Ground,
+) -> Stateful<Div> {
     let ink = skin.ink(Ink::Muted, skin.ground(ground));
     let hint = |key: &str, words: &str| {
         div()
@@ -1069,7 +1097,7 @@ pub fn key_hints(
     let description = hints
         .iter()
         .map(|(key, words)| format!("{key} {words}"))
-        .chain(std::iter::once(format!("Enter {enter}")))
+        .chain(enter.map(|enter| format!("Enter {enter}")))
         .collect::<Vec<_>>()
         .join(", ");
     div()
@@ -1082,7 +1110,7 @@ pub fn key_hints(
         .items_center()
         .gap(SPACE_12)
         .children(hints.iter().map(|(key, words)| hint(key, words)))
-        .child(hint("↵", enter))
+        .children(enter.map(|enter| hint("↵", enter)))
 }
 
 /// A small label with a tone: a source, a type or a state. Without a tone it is neutral.

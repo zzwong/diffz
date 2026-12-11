@@ -1,16 +1,51 @@
-//! GPUI Kit supplies the standard controls; review state stays outside them.
+//! The dialogs the workbench opens over a review: the command palette, Open source, Recent
+//! reviews, Themes, Keyboard shortcuts, and the three review sheets in `panels/review.rs`. Each is
+//! built from the shared blocks in `design` and framed by one overlay.
 use crate::{
     app::{Panel, SourceMode, Workbench},
-    commands::{COMMANDS, Command, SHEET, SheetGroup, SheetKeys},
-    design::{Modal, keycap, modal},
-    theme::Ground,
+    commands::{COMMANDS, Command, SHEET, SheetGroup, SheetKeys, display_key},
+    design::{
+        self, ButtonStyle, Modal, NoticeTone, Role as Ty, Segment, TypeStyle, button, empty, field,
+        icon_button, key_hints, list_row, modal, notice, section_heading, section_label, segmented,
+    },
+    theme::{Ground, Ink, Skin},
 };
 use diffz_core::{palette::Mode, provider::OpenRequest};
-use gpui_kit::component::{Disableable, Sizable, StyledExt, button::*, h_flex, input::Input};
+use gpui_kit::component::IconName;
 use gpui_kit::{prelude::*, *};
-use std::path::PathBuf;
+use std::{path::PathBuf, rc::Rc};
 
 mod review;
+
+/// Everything a dialog draws sits on the overlay's own ground.
+const ON: Ground = Ground::Raised;
+
+/// The footer of a dialog: keys and what Enter does there.
+fn hints(id: &'static str, keys: &[(&str, &str)], enter: &str, skin: Skin) -> Stateful<Div> {
+    key_hints(id, keys, enter, skin, ON)
+}
+
+/// A line of small muted text under a control.
+fn caption(text: impl Into<SharedString>, skin: Skin) -> Div {
+    div()
+        .ty(Ty::Caption)
+        .text_color(skin.ink(Ink::Muted, skin.ground(ON)))
+        .child(text.into())
+}
+
+/// A handler for a block that runs `f` on the workbench.
+pub(super) fn act<A: 'static>(
+    cx: &mut Context<Workbench>,
+    f: impl Fn(&mut Workbench, A, &mut Window, &mut Context<Workbench>) + 'static,
+) -> impl Fn(A, &mut Window, &mut App) + 'static {
+    let this = cx.entity().downgrade();
+    move |arg, window, cx| {
+        let _ = this.update(cx, |app, cx| {
+            f(app, arg, window, cx);
+            cx.notify();
+        });
+    }
+}
 
 impl Workbench {
     /// Open the selected source from either Enter or the panel button.
@@ -49,602 +84,36 @@ impl Workbench {
             Panel::None => "",
             Panel::Line => "Line comment",
         };
-        let mut card = div().id("panel-body").v_flex().w_full().gap_2();
-        match self.panel {
-            Panel::Recent => {
-                card = card.child(
-                    div()
-                        .h_flex()
-                        .gap_2()
-                        .child(
-                            Button::new("recent-open")
-                                .cursor_pointer()
-                                .small()
-                                .label("Open another review")
-                                .tooltip(crate::commands::tip("Open source", Command::Open))
-                                .on_click(cx.listener(|a, _, w, c| a.command(Command::Open, w, c))),
-                        )
-                        .child(
-                            Button::new("clear-recents")
-                                .cursor_pointer()
-                                .ghost()
-                                .small()
-                                .label("Clear recent history")
-                                .disabled(self.recent.is_empty())
-                                .on_click(cx.listener(|a, _, _, c| a.hide_recent(None, c))),
-                        ),
-                );
-                card = card.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(skin.muted)
-                        .child("Saved reviews and drafts remain after recent history is removed."),
-                );
-                if self.recent.is_empty() {
-                    card = card.child(
-                        "There are no recent reviews. Open a pull request, merge request, Trail, or local diff first.",
-                    );
-                }
-                for (ix, recent) in self.recent.iter().enumerate() {
-                    let id = recent.id.clone();
-                    let remove = id.clone();
-                    let active = self.active.as_ref().is_some_and(|a| a.snapshot.id == id);
-                    card = card.child(
-                        div()
-                            .h_flex()
-                            .gap_1()
-                            .child(
-                                Button::new(("switch-recent", ix))
-                                    .ghost()
-                                    .small()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .justify_start()
-                                    .tooltip(recent.title.clone())
-                                    .accessibility_label(recent.title.clone())
-                                    .child(
-                                        div().flex_1().min_w_0().text_left().text_ellipsis().child(
-                                            format!(
-                                                "{}{}",
-                                                if active { "● " } else { "" },
-                                                recent.title
-                                            ),
-                                        ),
-                                    )
-                                    .on_click(cx.listener(move |a, _, w, c| {
-                                        a.diff_focus.focus(w, c);
-                                        a.open(OpenRequest::Resume(id.clone()), false, c)
-                                    })),
-                            )
-                            .child(
-                                Button::new(("remove-recent", ix))
-                                    .ghost()
-                                    .small()
-                                    .label("×")
-                                    .tooltip("Remove from recent history")
-                                    .accessibility_label(format!(
-                                        "Remove {} from history",
-                                        recent.title
-                                    ))
-                                    .on_click(cx.listener(move |a, _, _, c| {
-                                        a.hide_recent(Some(remove.clone()), c)
-                                    })),
-                            ),
-                    );
-                }
-            }
-            Panel::Themes => {
-                let swatch = |c: diffz_core::palette::Rgb| {
-                    div()
-                        .size(px(10.))
-                        .rounded_sm()
-                        .bg(rgb(((c.0 as u32) << 16) | ((c.1 as u32) << 8) | c.2 as u32))
-                };
-                for (dark, label) in [(true, "Built-in dark"), (false, "Built-in light")] {
-                    let active = self.settings.theme.is_none() && self.dark == dark;
-                    let highlighted = self.theme_index == usize::from(!dark);
-                    card = card.child(
-                        Button::new(("builtin-theme", dark as usize))
-                            .accessibility_label(if active {
-                                format!("{label}, current theme")
-                            } else {
-                                label.to_string()
-                            })
-                            .cursor_pointer()
-                            .ghost()
-                            .small()
-                            .flex_1()
-                            .min_w_0()
-                            .justify_start()
-                            .when(active, |b| {
-                                b.bg(skin.accent.opacity(0.14)).text_color(skin.accent)
-                            })
-                            .when(highlighted, |b| {
-                                b.border_1().border_color(skin.accent.opacity(0.55))
-                            })
-                            .child(div().flex_1().text_left().child(label))
-                            .on_click(cx.listener(move |a, _, w, c| {
-                                a.set_builtin(dark, w, c);
-                                a.command(Command::Cancel, w, c);
-                            })),
-                    );
-                }
-                if self.themes.is_empty() {
-                    card = card.child(
-                        div()
-                            .text_color(skin.muted)
-                            .child("No themes here. Drop a folder holding theme.toml or colors.toml into one of the theme directories."),
-                    );
-                }
-                for (ix, entry) in self.themes.iter().enumerate() {
-                    let reference = entry.reference.clone();
-                    let name = entry.name.clone();
-                    let active = self.settings.theme.as_deref() == Some(reference.as_str());
-                    let highlighted = self.theme_index == ix + 2;
-                    let mut row = Button::new(("theme", ix))
-                        .cursor_pointer()
-                        .ghost()
-                        .small()
-                        .flex_1()
-                        .min_w_0()
-                        .justify_start()
-                        .when(active, |b| {
-                            b.bg(skin.accent.opacity(0.14)).text_color(skin.accent)
-                        })
-                        .when(highlighted, |b| {
-                            b.border_1().border_color(skin.accent.opacity(0.55))
-                        });
-                    if let Some(t) = &entry.theme {
-                        row = row.child(
-                            h_flex()
-                                .gap_2()
-                                .child(swatch(t.skin.base))
-                                .child(swatch(t.skin.accent))
-                                .child(swatch(t.skin.positive))
-                                .child(swatch(t.skin.negative)),
-                        );
-                    }
-                    let tag = match &entry.theme {
-                        Some(t) if t.mode == Mode::Dark => "dark",
-                        Some(_) => "light",
-                        None => "unreadable",
-                    };
-                    row = row
-                        .accessibility_label(format!(
-                            "{name}, {tag}{}",
-                            if active { ", current theme" } else { "" }
-                        ))
-                        .child(div().flex_1().min_w_0().text_ellipsis().child(name))
-                        .child(div().text_size(px(11.)).text_color(skin.muted).child(tag))
-                        .on_click(cx.listener(move |a, _, w, c| {
-                            a.apply_theme(Some(&reference), w, c);
-                            a.command(Command::Cancel, w, c);
-                        }));
-                    card = card.child(row);
-                }
-            }
+        let mut body: Vec<AnyElement> = Vec::new();
+        let footer = match self.panel {
+            Panel::Recent => self.recent_panel(&mut body, skin, cx),
+            Panel::Themes => self.themes_panel(&mut body, skin, cx),
             Panel::Open if self.source_choices.is_some() => {
-                let choices = self.source_choices.as_ref().unwrap();
-                card = card
-                    .child(
-                        div()
-                            .text_size(px(16.))
-                            .child(source_choice_text(choices.title())),
-                    )
-                    .child("Choose a repository Change. Up/Down and Enter select; Esc cancels.");
-                if choices.possibly_partial() {
-                    card = card.child(div().text_color(skin.muted).child(
-                        "Access may hide other Changes. These are readable choices, not the complete Trail membership."
-                    ));
-                }
-                let entries = choices.entries();
-                if entries.is_empty() {
-                    card = card.child("No readable Changes were returned. Check access or open an explicit Change URL.");
-                }
-                let page = self.source_choice_index / 50;
-                for (index, entry) in entries.iter().enumerate().skip(page * 50).take(50) {
-                    let label = source_choice_text(&entry.label);
-                    card = card.child(
-                        Button::new(("source-choice", index))
-                            .flex_shrink_0()
-                            .ghost()
-                            .small()
-                            .justify_start()
-                            .min_w_0()
-                            .w_full()
-                            .disabled(self.loading)
-                            .accessibility_label(label.clone())
-                            .when(index == self.source_choice_index, |b| {
-                                b.bg(skin.accent.opacity(0.15))
-                            })
-                            .child(div().min_w_0().text_ellipsis().child(label))
-                            .on_click(cx.listener(move |a, _, _, c| a.choose_source(index, c))),
-                    );
-                }
-                card = card.child(
-                    div()
-                        .h_flex()
-                        .gap_2()
-                        .child(
-                            Button::new("source-choice-prev")
-                                .ghost()
-                                .small()
-                                .label("Previous page")
-                                .disabled(self.loading || page == 0)
-                                .on_click(cx.listener(|a, _, _, c| {
-                                    a.source_choice_index =
-                                        (a.source_choice_index / 50).saturating_sub(1) * 50;
-                                    a.reveal_source_choice();
-                                    c.notify();
-                                })),
-                        )
-                        .child(
-                            Button::new("source-choice-next")
-                                .ghost()
-                                .small()
-                                .label("Next page")
-                                .disabled(self.loading || (page + 1) * 50 >= entries.len())
-                                .on_click(cx.listener(|a, _, _, c| {
-                                    if let Some(choices) = &a.source_choices {
-                                        a.source_choice_index = ((a.source_choice_index / 50 + 1)
-                                            * 50)
-                                            .min(choices.entries().len().saturating_sub(1));
-                                    }
-                                    a.reveal_source_choice();
-                                    c.notify();
-                                })),
-                        )
-                        .child(
-                            Button::new("source-choice-back")
-                                .ghost()
-                                .small()
-                                .label("Back")
-                                .on_click(cx.listener(|a, _, w, c| {
-                                    a.cancel_source_selection();
-                                    a.open_input.read(c).focus_handle(c).focus(w, c);
-                                    c.notify();
-                                })),
-                        ),
-                );
-                card = card.child(format!(
-                    "{} readable Changes · page {}",
-                    entries.len(),
-                    page + 1
-                ));
+                self.source_choices_panel(&mut body, skin, cx)
             }
-            Panel::Open => {
-                let mut modes = div().h_flex().flex_wrap().gap_2();
-                let providers = self.services.providers();
-                let remote_modes = providers.iter().map(|p| {
-                    (
-                        SourceMode::Remote(p.id()),
-                        p.open_label().to_string(),
-                        p.address_hint().to_string(),
-                    )
-                });
-                let local_modes = [
-                    (SourceMode::Patch, "Patch file", "/path/to/change.patch"),
-                    (SourceMode::Compare, "Branches", "/path/to/repository"),
-                    (SourceMode::Staged, "Staged", "/path/to/repository"),
-                    (SourceMode::Worktree, "Working tree", "/path/to/repository"),
-                ]
-                .map(|(mode, label, hint)| (mode, label.to_string(), hint.to_string()));
-                for (ix, (mode, label, placeholder)) in remote_modes.chain(local_modes).enumerate()
-                {
-                    modes = modes.child(
-                        Button::new(("mode", ix))
-                            .cursor_pointer()
-                            .ghost()
-                            .small()
-                            .when(self.source_mode == mode, |b| {
-                                b.bg(skin.accent.opacity(0.15)).text_color(skin.accent)
-                            })
-                            .label(label)
-                            .on_click(cx.listener(move |a, _, w, c| {
-                                a.source_mode = mode.clone();
-                                a.chosen_mode = mode.clone();
-                                a.detected = None;
-                                a.open_input.update(c, |input, c| {
-                                    input.set_placeholder(placeholder.clone(), w, c)
-                                });
-                                a.open_input.read(c).focus_handle(c).focus(w, c);
-                                c.notify();
-                            })),
-                    );
-                }
-                let (label, help) = match &self.source_mode {
-                    SourceMode::Remote(id) => providers
-                        .iter()
-                        .find(|p| p.id() == *id)
-                        .map_or((String::new(), String::new()), |p| {
-                            (p.address_label().to_string(), p.address_help().to_string())
-                        }),
-                    SourceMode::Patch => (
-                        "Patch file".into(),
-                        "Open a unified diff stored on this computer.".into(),
-                    ),
-                    SourceMode::Compare => (
-                        "Repository".into(),
-                        "Compare two revisions from a local repository.".into(),
-                    ),
-                    SourceMode::Staged => (
-                        "Repository".into(),
-                        "Review changes currently staged for the next commit.".into(),
-                    ),
-                    SourceMode::Worktree => (
-                        "Repository".into(),
-                        "Review unstaged changes together with new files.".into(),
-                    ),
-                };
-                card = card
-                    .child(modes)
-                    .child(div().mt_2().text_size(px(12.)).child(label))
-                    .child(Input::new(&self.open_input))
-                    .child(match &self.detected {
-                        Some(found) => div()
-                            .text_size(px(11.))
-                            .text_color(skin.accent)
-                            .child(format!("Detected: {found}")),
-                        None => div().text_size(px(11.)).text_color(skin.muted).child(help),
-                    });
-                if self.source_mode == SourceMode::Compare {
-                    card = card.child(
-                        div()
-                            .h_flex()
-                            .gap_2()
-                            .child("Base")
-                            .child(Input::new(&self.base_input))
-                            .child("Head")
-                            .child(Input::new(&self.head_input)),
-                    );
-                }
-                card = card.child(
-                    div().h_flex().justify_end().child(
-                        Button::new("do-open")
-                            .cursor_pointer()
-                            .primary()
-                            .label(if self.loading {
-                                "Opening…"
-                            } else {
-                                "Open review"
-                            })
-                            .disabled(
-                                self.loading || self.open_input.read(cx).value().trim().is_empty(),
-                            )
-                            .on_click(cx.listener(|a, _, _, cx| a.submit_open(cx))),
-                    ),
-                );
-                card = card.child(
-                    div()
-                        .mt_3()
-                        .text_size(px(11.))
-                        .text_color(skin.muted)
-                        .child("Try a sample"),
-                );
-                let mut demos = div().h_flex().gap_2();
-                for (id, label) in [
-                    ("F01", "Markdown"),
-                    ("F02", "Long URL"),
-                    ("F03", "Unicode"),
-                    ("F07", "Split diff"),
-                    ("F18", "Review flow"),
-                ] {
-                    demos = demos.child(
-                        Button::new(format!("fixture-{id}"))
-                            .cursor_pointer()
-                            .ghost()
-                            .small()
-                            .label(label)
-                            .on_click(cx.listener(move |a, _, w, c| {
-                                a.diff_focus.focus(w, c);
-                                a.open(OpenRequest::Fixture(id.into()), false, c)
-                            })),
-                    );
-                }
-                card = card.child(demos);
-                card = card.child(
-                    div()
-                        .text_color(skin.muted)
-                        .child("Recent reviews · stored on this device"),
-                );
-                for (ix, recent) in self.recent.iter().take(6).enumerate() {
-                    let id = recent.id.clone();
-                    card = card.child(
-                        Button::new(("recent", ix))
-                            .cursor_pointer()
-                            .ghost()
-                            .small()
-                            .w_full()
-                            .justify_start()
-                            .tooltip(recent.title.clone())
-                            .accessibility_label(recent.title.clone())
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_ellipsis()
-                                    .child(recent.title.clone()),
-                            )
-                            .on_click(cx.listener(move |a, _, w, c| {
-                                a.diff_focus.focus(w, c);
-                                a.open(OpenRequest::Resume(id.clone()), false, c)
-                            })),
-                    );
-                }
-            }
-            Panel::Palette => {
-                card = card.child(Input::new(&self.palette_input));
-                let matches = self.palette_matches(cx);
-                let mut choices = div()
-                    .id("palette-choices")
-                    .v_flex()
-                    .gap_1()
-                    .max_h(px(320.))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.palette_scroll);
-                for (position, &ix) in matches.iter().enumerate() {
-                    let (command, label, key) = COMMANDS[ix];
-                    choices = choices.child(
-                        Button::new(("command", ix))
-                            .cursor_pointer()
-                            .accessibility_label(label)
-                            .flex_shrink_0()
-                            .ghost()
-                            .small()
-                            .w_full()
-                            .justify_start()
-                            .when(position == self.palette_index, |b| {
-                                b.bg(skin.accent.opacity(0.14)).text_color(skin.accent)
-                            })
-                            .child(div().flex_1().child(label))
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(skin.muted)
-                                    .child(crate::commands::display_key(key)),
-                            )
-                            .on_click(cx.listener(move |a, _, w, c| {
-                                a.return_focus
-                                    .take()
-                                    .unwrap_or_else(|| a.diff_focus.clone())
-                                    .focus(w, c);
-                                a.set_panel(Panel::None);
-                                a.command(command, w, c);
-                            })),
-                    );
-                }
-                if matches.is_empty() {
-                    choices = choices.child(
-                        div()
-                            .p_4()
-                            .text_color(skin.muted)
-                            .child("No matching commands"),
-                    );
-                }
-                card = card.child(choices).child(
-                    div()
-                        .h_flex()
-                        .pt_2()
-                        .border_t_1()
-                        .border_color(skin.border)
-                        .text_size(px(11.))
-                        .text_color(skin.muted)
-                        .child("↑ ↓ navigate    ↵ run    Esc close")
-                        .child(div().flex_1())
-                        .child(format!("{} commands", matches.len())),
-                );
-            }
-            Panel::Preview => {
-                card = self.preview_panel(card, skin, cx);
-            }
-            Panel::Export => {
-                card = self.export_panel(card, skin, cx);
-            }
-            Panel::Outbox => {
-                card = self.outbox_panel(card, skin, cx);
-            }
-            Panel::Keys => {
-                let single = f32::from(window.viewport_size().width) < 620.;
-                let split = if single {
-                    SHEET.len()
-                } else {
-                    sheet_split(SHEET)
-                };
-                let mut columns = div().h_flex().items_start().gap_6().w_full();
-                let mut next_row = 0usize;
-                for groups in [&SHEET[..split], &SHEET[split..]] {
-                    if groups.is_empty() {
-                        continue;
-                    }
-                    let mut column = div().v_flex().flex_1().min_w_0().gap_3();
-                    for group in groups {
-                        let mut section = div().v_flex().gap_1().child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(skin.muted)
-                                .child(group.name),
-                        );
-                        for row in group.rows {
-                            let keys = crate::commands::sheet_keys(row);
-                            let caps = div().h_flex().gap_1().flex_shrink_0().children(
-                                keys.iter()
-                                    .map(|key| keycap(key.clone(), skin, Ground::Raised)),
-                            );
-                            let ix = next_row;
-                            next_row += 1;
-                            section = section.child(match row.keys {
-                                SheetKeys::Run(commands) => {
-                                    let command = commands[0];
-                                    Button::new(("sheet-row", ix))
-                                        .cursor_pointer()
-                                        .accessibility_label(format!(
-                                            "{} ({})",
-                                            row.label,
-                                            keys.join(" ")
-                                        ))
-                                        .ghost()
-                                        .small()
-                                        .w_full()
-                                        .justify_start()
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .text_left()
-                                                .text_ellipsis()
-                                                .text_size(px(12.))
-                                                .child(row.label),
-                                        )
-                                        .child(caps)
-                                        .on_click(cx.listener(move |a, _, w, c| {
-                                            a.return_focus
-                                                .take()
-                                                .unwrap_or_else(|| a.diff_focus.clone())
-                                                .focus(w, c);
-                                            a.set_panel(Panel::None);
-                                            a.command(command, w, c);
-                                        }))
-                                        .into_any_element()
-                                }
-                                SheetKeys::Fixed(_) => div()
-                                    .h_flex()
-                                    .gap_1()
-                                    .px_2()
-                                    .py(px(3.))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .text_ellipsis()
-                                            .text_size(px(12.))
-                                            .child(row.label),
-                                    )
-                                    .child(caps)
-                                    .into_any_element(),
-                            });
-                        }
-                        column = column.child(section);
-                    }
-                    columns = columns.child(column);
-                }
-                card = card.child(columns);
-            }
-            Panel::None | Panel::Line => {}
-        }
+            Panel::Open => self.open_panel(&mut body, skin, cx),
+            Panel::Palette => self.palette_panel(&mut body, skin, cx),
+            Panel::Preview => self.preview_panel(&mut body, window, skin, cx),
+            Panel::Export => self.export_panel(&mut body, skin, cx),
+            Panel::Outbox => self.outbox_panel(&mut body, skin, cx),
+            Panel::Keys => self.keys_panel(&mut body, window, skin, cx),
+            Panel::None | Panel::Line => None,
+        };
         if panel_status(&self.status) {
-            card = card.child(
-                div()
-                    .mt_2()
-                    .text_size(px(11.))
-                    .text_color(skin.muted)
-                    .whitespace_normal()
-                    .child(self.status.clone()),
+            body.push(
+                notice(
+                    "panel-status",
+                    NoticeTone::Neutral,
+                    self.status.clone(),
+                    skin,
+                )
+                .on(ON)
+                .into_any_element(),
             );
         }
-        let width = if self.panel == Panel::Palette {
-            Modal::Picker
-        } else {
-            Modal::Sheet
+        let width = match self.panel {
+            Panel::Palette | Panel::Open | Panel::Recent => Modal::Picker,
+            _ => Modal::Sheet,
         };
         let this = cx.entity().downgrade();
         let mut frame = modal("panel", title, width, skin)
@@ -660,7 +129,635 @@ impl Workbench {
         if self.panel == Panel::Recent {
             frame = frame.at_start();
         }
-        frame.child(card).into_any_element()
+        if let Some(footer) = footer {
+            frame = frame.footer(footer);
+        }
+        frame.children(body).into_any_element()
+    }
+
+    fn palette_panel(
+        &self,
+        body: &mut Vec<AnyElement>,
+        skin: Skin,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        body.push(
+            field(
+                "palette-field",
+                "Search commands",
+                &self.palette_input,
+                skin,
+            )
+            .icon(IconName::Search)
+            .on(ON)
+            .into_any_element(),
+        );
+        let hits = self.palette_matches(cx);
+        if hits.is_empty() {
+            body.push(empty("palette-empty", "No matching commands", skin, ON).into_any_element());
+        } else {
+            let mut choices = div()
+                .id("palette-choices")
+                .flex()
+                .flex_col()
+                .gap(design::SPACE_2)
+                .max_h(design::PICKER_LIST_HEIGHT)
+                .overflow_y_scroll()
+                .track_scroll(&self.palette_scroll);
+            for (position, hit) in hits.iter().enumerate() {
+                let (command, label, key) = COMMANDS[hit.index];
+                let mut row = list_row(("command", hit.index), label, skin)
+                    .on(ON)
+                    .pickable()
+                    .arrow_driven()
+                    .matches(hit.ranges.clone())
+                    .cursor(position == self.palette_index);
+                if !key.is_empty() {
+                    row = row.key(display_key(key));
+                }
+                row = match self.command_blocked(command) {
+                    Some(reason) => row.disabled(reason),
+                    None => row.on_click(cx.listener(move |a, _, w, c| {
+                        a.return_focus
+                            .take()
+                            .unwrap_or_else(|| a.diff_focus.clone())
+                            .focus(w, c);
+                        a.set_panel(Panel::None);
+                        a.command(command, w, c);
+                    })),
+                };
+                choices = choices.child(row);
+            }
+            body.push(choices.into_any_element());
+        }
+        let count = match hits.len() {
+            1 => "1 command".to_string(),
+            n => format!("{n} commands"),
+        };
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(design::SPACE_12)
+                .child(hints(
+                    "palette-keys",
+                    &[("↑ ↓", "Move"), ("Esc", "Close")],
+                    "Run command",
+                    skin,
+                ))
+                .child(caption(count, skin))
+                .into_any_element(),
+        )
+    }
+
+    fn recent_panel(
+        &self,
+        body: &mut Vec<AnyElement>,
+        skin: Skin,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        body.push(
+            div()
+                .flex()
+                .items_center()
+                .gap(design::SPACE_8)
+                .child(
+                    button("recent-open", "Open Another Review", skin)
+                        .on(ON)
+                        .tooltip(crate::commands::tip("Open source", Command::Open))
+                        .on_click(cx.listener(|a, _, w, c| a.command(Command::Open, w, c))),
+                )
+                .child({
+                    let clear = button("clear-recents", "Clear Recent History", skin)
+                        .style(ButtonStyle::Quiet)
+                        .on(ON)
+                        .reason_beside();
+                    if self.recent.is_empty() {
+                        clear.disabled("There is no history to clear.")
+                    } else {
+                        clear.on_click(cx.listener(|a, _, _, c| a.hide_recent(None, c)))
+                    }
+                })
+                .into_any_element(),
+        );
+        body.push(
+            caption(
+                "Saved reviews and drafts remain after recent history is removed.",
+                skin,
+            )
+            .into_any_element(),
+        );
+        if self.recent.is_empty() {
+            body.push(
+                empty(
+                    "recent-empty",
+                    "There are no recent reviews. Open a pull request, merge request, Trail, or local diff first.",
+                    skin,
+                    ON,
+                )
+                .into_any_element(),
+            );
+        }
+        let mut list = div().flex().flex_col().gap(design::SPACE_2);
+        for (ix, recent) in self.recent.iter().enumerate() {
+            let id = recent.id.clone();
+            let remove = id.clone();
+            let active = self.active.as_ref().is_some_and(|a| a.snapshot.id == id);
+            list = list.child(
+                list_row(("switch-recent", ix), recent.title.clone(), skin)
+                    .on(ON)
+                    .tooltip(recent.title.clone())
+                    .pickable()
+                    .current(active)
+                    .on_click(cx.listener(move |a, _, w, c| {
+                        a.diff_focus.focus(w, c);
+                        a.open(OpenRequest::Resume(id.clone()), false, c)
+                    }))
+                    .accessory(
+                        icon_button(
+                            ("remove-recent", ix),
+                            IconName::Close,
+                            format!("Remove {} from history", recent.title),
+                            skin,
+                        )
+                        .style(ButtonStyle::Quiet)
+                        .on(ON)
+                        .tooltip("Remove from recent history")
+                        .on_click(
+                            cx.listener(move |a, _, _, c| a.hide_recent(Some(remove.clone()), c)),
+                        ),
+                    ),
+            );
+        }
+        body.push(list.into_any_element());
+        Some(
+            hints(
+                "recent-keys",
+                &[("Tab", "Move"), ("Esc", "Close")],
+                "Open",
+                skin,
+            )
+            .into_any_element(),
+        )
+    }
+
+    fn themes_panel(
+        &self,
+        body: &mut Vec<AnyElement>,
+        skin: Skin,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        // The swatch shows the theme's own ground with its accent on it.
+        let swatch = |theme: Skin| {
+            div()
+                .size(design::ICON_SIZE)
+                .rounded(design::RADIUS_SM)
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.base)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .size(design::SPACE_8)
+                        .rounded(design::RADIUS_SM)
+                        .bg(theme.accent),
+                )
+        };
+        body.push(section_label("themes-builtin", "Built in", skin, ON).into_any_element());
+        let mut list = div().flex().flex_col().gap(design::SPACE_2);
+        for (dark, label) in [(true, "Built-in dark"), (false, "Built-in light")] {
+            let active = self.settings.theme.is_none() && self.dark == dark;
+            list = list.child(
+                list_row(("builtin-theme", dark as usize), label, skin)
+                    .on(ON)
+                    .pickable()
+                    .arrow_driven()
+                    .leading(swatch(Skin::new(dark)))
+                    .tail(if dark { "Dark" } else { "Light" })
+                    .cursor(self.theme_index == usize::from(!dark))
+                    .current(active)
+                    .checked(active)
+                    .on_click(cx.listener(move |a, _, w, c| {
+                        a.set_builtin(dark, w, c);
+                        a.command(Command::Cancel, w, c);
+                    })),
+            );
+        }
+        body.push(list.into_any_element());
+        body.push(section_label("themes-installed", "Installed", skin, ON).into_any_element());
+        if self.themes.is_empty() {
+            body.push(
+                empty(
+                    "themes-empty",
+                    "No themes here. Drop a folder holding theme.toml or colors.toml into one of the theme directories.",
+                    skin,
+                    ON,
+                )
+                .into_any_element(),
+            );
+        }
+        let mut list = div().flex().flex_col().gap(design::SPACE_2);
+        for (ix, entry) in self.themes.iter().enumerate() {
+            let reference = entry.reference.clone();
+            let active = self.settings.theme.as_deref() == Some(reference.as_str());
+            let tag = match &entry.theme {
+                Some(t) if t.mode == Mode::Dark => "Dark",
+                Some(_) => "Light",
+                None => "Unreadable",
+            };
+            let mut row = list_row(("theme", ix), entry.name.clone(), skin)
+                .on(ON)
+                .pickable()
+                .arrow_driven()
+                .tail(tag)
+                .cursor(self.theme_index == ix + 2)
+                .current(active)
+                .checked(active)
+                .on_click(cx.listener(move |a, _, w, c| {
+                    a.apply_theme(Some(&reference), w, c);
+                    a.command(Command::Cancel, w, c);
+                }));
+            if let Some(t) = &entry.theme {
+                row = row.leading(swatch(Skin::from_theme(t)));
+            }
+            list = list.child(row);
+        }
+        body.push(list.into_any_element());
+        Some(
+            hints(
+                "themes-keys",
+                &[("↑ ↓", "Move"), ("Esc", "Close")],
+                "Apply",
+                skin,
+            )
+            .into_any_element(),
+        )
+    }
+
+    fn source_choices_panel(
+        &self,
+        body: &mut Vec<AnyElement>,
+        skin: Skin,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let choices = self.source_choices.as_ref()?;
+        let ink = skin.ink(Ink::Text, skin.ground(ON));
+        body.push(
+            div()
+                .ty(Ty::Heading)
+                .text_color(ink)
+                .child(source_choice_text(choices.title()))
+                .into_any_element(),
+        );
+        body.push(caption("Choose a repository Change.", skin).into_any_element());
+        if choices.possibly_partial() {
+            body.push(
+                notice(
+                    "source-partial",
+                    NoticeTone::Neutral,
+                    "Access may hide other Changes. These are readable choices, not the complete Trail membership.",
+                    skin,
+                )
+                .on(ON)
+                .into_any_element(),
+            );
+        }
+        let entries = choices.entries();
+        if entries.is_empty() {
+            body.push(
+                empty(
+                    "source-choices-empty",
+                    "No readable Changes were returned. Check access or open an explicit Change URL.",
+                    skin,
+                    ON,
+                )
+                .into_any_element(),
+            );
+        }
+        let page = self.source_choice_index / 50;
+        for (index, entry) in entries.iter().enumerate().skip(page * 50).take(50) {
+            let mut row = list_row(
+                ("source-choice", index),
+                source_choice_text(&entry.label),
+                skin,
+            )
+            .on(ON)
+            .pickable()
+            .arrow_driven()
+            .cursor(index == self.source_choice_index);
+            if !self.loading {
+                row = row.on_click(cx.listener(move |a, _, _, c| a.choose_source(index, c)));
+            }
+            body.push(row.into_any_element());
+        }
+        let mut pager = div().flex().items_center().gap(design::SPACE_8).child(
+            button("source-choice-back", "Back", skin)
+                .on(ON)
+                .on_click(cx.listener(|a, _, w, c| {
+                    a.cancel_source_selection();
+                    a.open_input.read(c).focus_handle(c).focus(w, c);
+                    c.notify();
+                })),
+        );
+        pager = pager.child(div().flex_1().child(caption(
+            format!("{} readable Changes · page {}", entries.len(), page + 1),
+            skin,
+        )));
+        if !self.loading && page > 0 {
+            pager = pager.child(
+                button("source-choice-prev", "Previous Page", skin)
+                    .on(ON)
+                    .on_click(cx.listener(|a, _, _, c| {
+                        a.source_choice_index = (a.source_choice_index / 50).saturating_sub(1) * 50;
+                        a.reveal_source_choice();
+                        c.notify();
+                    })),
+            );
+        }
+        if !self.loading && (page + 1) * 50 < entries.len() {
+            pager = pager.child(
+                button("source-choice-next", "Next Page", skin)
+                    .on(ON)
+                    .on_click(cx.listener(|a, _, _, c| {
+                        if let Some(choices) = &a.source_choices {
+                            a.source_choice_index = ((a.source_choice_index / 50 + 1) * 50)
+                                .min(choices.entries().len().saturating_sub(1));
+                        }
+                        a.reveal_source_choice();
+                        c.notify();
+                    })),
+            );
+        }
+        body.push(pager.into_any_element());
+        Some(
+            hints(
+                "source-choice-keys",
+                &[("↑ ↓", "Move"), ("Esc", "Close")],
+                "Open",
+                skin,
+            )
+            .into_any_element(),
+        )
+    }
+
+    fn open_panel(
+        &self,
+        body: &mut Vec<AnyElement>,
+        skin: Skin,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let providers = self.services.providers();
+        let modes: Vec<(SourceMode, String, String)> = providers
+            .iter()
+            .map(|p| {
+                (
+                    SourceMode::Remote(p.id()),
+                    p.open_label().to_string(),
+                    p.address_hint().to_string(),
+                )
+            })
+            .chain(
+                [
+                    (SourceMode::Patch, "Patch file", "/path/to/change.patch"),
+                    (SourceMode::Compare, "Branches", "/path/to/repository"),
+                    (SourceMode::Staged, "Staged", "/path/to/repository"),
+                    (SourceMode::Worktree, "Working tree", "/path/to/repository"),
+                ]
+                .map(|(mode, label, hint)| (mode, label.to_string(), hint.to_string())),
+            )
+            .collect();
+        let chosen = modes
+            .iter()
+            .position(|(mode, ..)| *mode == self.source_mode)
+            .unwrap_or(0);
+        let labels: Vec<Segment> = modes
+            .iter()
+            .map(|(_, label, _)| Segment::new(label.clone()))
+            .collect();
+        let modes = Rc::new(modes);
+        body.push(
+            segmented("open-mode", "Source", skin)
+                .on(ON)
+                .segments(labels)
+                .chosen(chosen)
+                .on_pick(act(cx, move |a, ix: usize, w, c| {
+                    let Some((mode, _, placeholder)) = modes.get(ix).cloned() else {
+                        return;
+                    };
+                    a.source_mode = mode.clone();
+                    a.chosen_mode = mode;
+                    a.detected = None;
+                    a.open_input
+                        .update(c, |input, c| input.set_placeholder(placeholder, w, c));
+                    a.open_input.read(c).focus_handle(c).focus(w, c);
+                }))
+                .into_any_element(),
+        );
+        let (label, help) = match &self.source_mode {
+            SourceMode::Remote(id) => providers
+                .iter()
+                .find(|p| p.id() == *id)
+                .map_or((String::new(), String::new()), |p| {
+                    (p.address_label().to_string(), p.address_help().to_string())
+                }),
+            SourceMode::Patch => (
+                "Patch file".into(),
+                "Open a unified diff stored on this computer.".into(),
+            ),
+            SourceMode::Compare => (
+                "Repository".into(),
+                "Compare two revisions from a local repository.".into(),
+            ),
+            SourceMode::Staged => (
+                "Repository".into(),
+                "Review changes currently staged for the next commit.".into(),
+            ),
+            SourceMode::Worktree => (
+                "Repository".into(),
+                "Review unstaged changes together with new files.".into(),
+            ),
+        };
+        body.push(
+            div()
+                .flex()
+                .flex_col()
+                .child(section_label("open-address-label", label.clone(), skin, ON))
+                .child(field("open-address", label, &self.open_input, skin).on(ON))
+                .into_any_element(),
+        );
+        body.push(match &self.detected {
+            Some(found) => notice(
+                "open-detected",
+                NoticeTone::Accent,
+                format!("Detected: {found}"),
+                skin,
+            )
+            .on(ON)
+            .into_any_element(),
+            None => caption(help, skin).into_any_element(),
+        });
+        if self.source_mode == SourceMode::Compare {
+            let labelled = |id: &'static str, name: &'static str, input| {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(section_label(format!("{id}-label"), name, skin, ON))
+                    .child(field(id, name, input, skin).on(ON))
+            };
+            body.push(
+                div()
+                    .flex()
+                    .gap(design::SPACE_8)
+                    .child(labelled("open-base", "Base", &self.base_input))
+                    .child(labelled("open-head", "Head", &self.head_input))
+                    .into_any_element(),
+            );
+        }
+        let open = button(
+            "do-open",
+            if self.loading {
+                "Opening…"
+            } else {
+                "Open Review"
+            },
+            skin,
+        )
+        .style(ButtonStyle::Primary)
+        .on(ON)
+        .reason_beside();
+        let open = if self.loading {
+            open.disabled("Press Esc to cancel.")
+        } else if self.open_input.read(cx).value().trim().is_empty() {
+            open.disabled("Enter a source first.")
+        } else {
+            open.on_click(cx.listener(|a, _, _, cx| a.submit_open(cx)))
+        };
+        body.push(div().flex().justify_end().child(open).into_any_element());
+        body.push(section_label("open-samples", "Try a sample", skin, ON).into_any_element());
+        let mut samples = div().flex().flex_wrap().gap(design::SPACE_8);
+        for (id, label) in [
+            ("F01", "Markdown"),
+            ("F02", "Long URL"),
+            ("F03", "Unicode"),
+            ("F07", "Split diff"),
+            ("F18", "Review flow"),
+        ] {
+            samples = samples.child(
+                button(format!("fixture-{id}"), label, skin)
+                    .on(ON)
+                    .on_click(cx.listener(move |a, _, w, c| {
+                        a.diff_focus.focus(w, c);
+                        a.open(OpenRequest::Fixture(id.into()), false, c)
+                    })),
+            );
+        }
+        body.push(samples.into_any_element());
+        if !self.recent.is_empty() {
+            body.push(
+                section_label(
+                    "open-recent",
+                    "Recent reviews · stored on this device",
+                    skin,
+                    ON,
+                )
+                .into_any_element(),
+            );
+        }
+        let mut recents = div().flex().flex_col().gap(design::SPACE_2);
+        for (ix, recent) in self.recent.iter().take(6).enumerate() {
+            let id = recent.id.clone();
+            recents = recents.child(
+                list_row(("recent", ix), recent.title.clone(), skin)
+                    .on(ON)
+                    .pickable()
+                    .on_click(cx.listener(move |a, _, w, c| {
+                        a.diff_focus.focus(w, c);
+                        a.open(OpenRequest::Resume(id.clone()), false, c)
+                    })),
+            );
+        }
+        body.push(recents.into_any_element());
+        Some(
+            hints(
+                "open-keys",
+                &[("Tab", "Next field"), ("Esc", "Close")],
+                "Open",
+                skin,
+            )
+            .into_any_element(),
+        )
+    }
+
+    fn keys_panel(
+        &self,
+        body: &mut Vec<AnyElement>,
+        window: &Window,
+        skin: Skin,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let single = f32::from(window.viewport_size().width) < 620.;
+        let split = if single {
+            SHEET.len()
+        } else {
+            sheet_split(SHEET)
+        };
+        let mut columns = div().flex().items_start().gap(design::SPACE_20).w_full();
+        let mut next_row = 0usize;
+        let mut next_group = 0usize;
+        for groups in [&SHEET[..split], &SHEET[split..]] {
+            if groups.is_empty() {
+                continue;
+            }
+            let mut column = div().flex().flex_col().flex_1().min_w_0();
+            for (at, group) in groups.iter().enumerate() {
+                let mut heading =
+                    section_heading(("keys-group", next_group), group.name, skin).on(ON);
+                if at == 0 {
+                    heading = heading.first();
+                }
+                next_group += 1;
+                let mut rows = div().flex().flex_col().gap(design::SPACE_2);
+                for row in group.rows {
+                    let keys = crate::commands::sheet_keys(row);
+                    let ix = next_row;
+                    next_row += 1;
+                    let line = list_row(("sheet-row", ix), row.label, skin)
+                        .on(ON)
+                        .keys(keys);
+                    rows = rows.child(match row.keys {
+                        SheetKeys::Run(commands) => {
+                            let command = commands[0];
+                            line.on_click(cx.listener(move |a, _, w, c| {
+                                a.return_focus
+                                    .take()
+                                    .unwrap_or_else(|| a.diff_focus.clone())
+                                    .focus(w, c);
+                                a.set_panel(Panel::None);
+                                a.command(command, w, c);
+                            }))
+                        }
+                        SheetKeys::Fixed(_) => line,
+                    });
+                }
+                column = column.child(heading).child(rows);
+            }
+            columns = columns.child(column);
+        }
+        body.push(columns.into_any_element());
+        Some(
+            hints(
+                "keys-keys",
+                &[("Tab", "Move"), ("Esc", "Close")],
+                "Run",
+                skin,
+            )
+            .into_any_element(),
+        )
     }
 }
 /// Split the sheet's groups between two columns of about the same height, in

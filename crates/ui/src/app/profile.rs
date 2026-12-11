@@ -32,8 +32,10 @@ impl Workbench {
         self.allocator_trim_cancel = cancel.clone();
         let profile_log = std::env::var_os("DIFFZ_PROFILE_MALLOC_TRIM").is_some();
 
+        // GPUI's own timer, not smol's: a smol timer wakes the task from the async-io thread,
+        // which drops this foreground task there if its app has already gone, and GPUI panics.
         cx.spawn(async move |_this, cx| {
-            smol::Timer::after(TRIM_DELAY).await;
+            cx.background_executor().timer(TRIM_DELAY).await;
             if cancel.cancelled() {
                 return;
             }

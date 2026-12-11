@@ -96,6 +96,35 @@ pub(super) fn offline_workbench(cx: &mut TestAppContext) -> (AnyWindowHandle, En
     })
 }
 
+/// The workbench inside the window root the app uses, which binds Tab and keeps it inside a
+/// dialog.
+pub(super) fn rooted_workbench(
+    cx: &mut TestAppContext,
+) -> (Entity<Workbench>, &mut gpui_kit::VisualTestContext) {
+    cx.update(gpui_kit::init);
+    let slot = Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    let (_, cx) = cx.add_window_view(move |window, cx| {
+        let app = cx.new(|cx| {
+            Workbench::new(
+                Arc::new(Offline),
+                Arc::new(Registry::default()),
+                None,
+                None,
+                window,
+                cx,
+            )
+        });
+        *out.borrow_mut() = Some(app.clone());
+        gpui_kit::base::Root::new(app, window, cx)
+    });
+    let app = slot
+        .borrow_mut()
+        .take()
+        .expect("the root built the workbench");
+    (app, cx)
+}
+
 #[gpui_kit::test]
 fn workbench_install_releases_prior_rich_payload_after_frame_retirement(cx: &mut TestAppContext) {
     let (window, workbench) = offline_workbench(cx);

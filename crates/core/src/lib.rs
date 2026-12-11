@@ -7,6 +7,7 @@ pub mod component;
 pub mod domain;
 pub mod export;
 pub mod extension;
+pub mod fuzzy;
 pub mod inline;
 pub mod layout;
 pub mod lens;

@@ -122,7 +122,8 @@ code font: `diff_label_size` is one point under it and `diff_glyph_size` two.
 - Radii: 5, 7, 10, 12 and full.
 - Minimum heights: row 28, two-line row 44, control 26, field 28, segment
   22, segment track 28, keycap 18, bar 36. The toggle is 36 by 20. A text
-  area is 112 tall, and a rendered preview scrolls past 320.
+  area is 112 tall, a rendered preview scrolls past 320, and so does the list
+  inside a picker.
 - Icons: 16, and 13 beside small text.
 - Shadows: a floating card is two layers, 0/12/32 at 40% and 0/1/3 at 25%.
   A sheet is one, 0/16/40 at 48%.
@@ -139,6 +140,16 @@ code font: `diff_label_size` is one point under it and `diff_glyph_size` two.
 A row can be current and under the cursor at once. Then the cursor look wins
 and the row keeps Semibold. Hover is the `control_hover` fill. Focus is the
 ring. None of these depends on animation.
+
+A list that applies a choice, such as the theme picker, marks the row in use
+with a check at its end, so the cursor and the applied row are told apart even
+when the cursor sits on the applied one.
+
+In a picker the arrow keys of its field or list move the cursor, so its rows
+are not tab stops (`arrow_driven`). A list with no cursor, such as the recent
+reviews, keeps its rows as tab stops. A row nobody can press does not take the
+hover fill. A row that cannot run stays in the list as a disabled row with its
+reason as the detail line, and the cursor skips it.
 
 ## Interface font
 
@@ -184,13 +195,14 @@ every block in every state, in either built-in skin. The gallery reads no
 state directory and opens no review.
 
 - `controls.rs`: `Button` in five styles (Quiet, Neutral, Accent, Primary,
-  Danger), `Segmented`, `Toggle`, `keycap` and `key_hints`, `chip`,
-  `status_mark`, `Field` (also as a number field that steps with Up and Down),
-  `TextArea` with `text_pane` for its rendered form, `SizeGrid`, `Disclosure`. A
-  disabled button says why, beside it or in the status bar. A copy button says
-  Copied for two seconds.
+  Danger), `Segmented`, `Toggle`, `keycap`, `key_hints` and
+  `key_hints_without_enter`, `chip`, `status_mark`, `Field` (also as a number
+  field that steps with Up and Down), `TextArea` with `text_pane` for its
+  rendered form, `SizeGrid`, `Disclosure`. A disabled button says why, beside it
+  or in the status bar. A copy button says Copied for two seconds.
 - `rows.rs`: `ListRow` with the cursor, current and chosen looks above (its tail
-  can be set in the code font), `section_label`, `SectionHeading`, `Card` and `Row`.
+  can be set in the code font), match letters, one or several keycaps, a check
+  for the row in use, `section_label`, `SectionHeading`, `Card` and `Row`.
 - `frames.rs`: `PanelHeader`, `Overlay` (a centred modal, Picker 560 px or
   Sheet 680 px wide, or a menu anchored to a control, 240 to 360 px wide),
   `menu` and `menu_row`, `path_heading` for a header whose title is a path,

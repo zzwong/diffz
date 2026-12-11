@@ -254,7 +254,8 @@ impl Workbench {
         let find_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Case-sensitive search of the loaded diff")
         });
-        let palette_input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter commands"));
+        let palette_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search commands…"));
         let draft_input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .rows(4)
@@ -297,8 +298,10 @@ impl Workbench {
             &palette_input,
             |this: &mut Self, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
-                    this.palette_index = 0;
-                    this.palette_scroll.scroll_to_item(0);
+                    let hits = this.palette_matches(cx);
+                    this.palette_index =
+                        crate::keyboard::palette_first(&this.palette_enabled(&hits));
+                    this.palette_scroll.scroll_to_item(this.palette_index);
                     cx.notify();
                 }
             },

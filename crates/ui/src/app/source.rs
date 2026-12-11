@@ -240,9 +240,9 @@ impl Workbench {
     }
     pub(crate) fn reveal_source_choice(&self) {
         if let Some(choices) = &self.source_choices {
-            // Panel children: header, title, keyboard help, optional access
-            // notice, then the current page's rows. Scroll after next prepaint.
-            let offset = 3 + usize::from(choices.possibly_partial());
+            // Body children: title, help line, optional access notice, then the
+            // current page's rows. Scroll after next prepaint.
+            let offset = 2 + usize::from(choices.possibly_partial());
             self.source_choice_scroll
                 .scroll_to_item(offset + self.source_choice_index % 50);
         }
