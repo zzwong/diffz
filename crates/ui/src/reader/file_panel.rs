@@ -28,7 +28,9 @@ impl Workbench {
         let (dwell, close) = self.files_peek.hover_edge(hovered);
         self.files_peek_dwell = dwell.then(|| {
             cx.spawn_in(window, async move |this, cx| {
-                smol::Timer::after(std::time::Duration::from_millis(FILES_PEEK_DWELL_MS)).await;
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(FILES_PEEK_DWELL_MS))
+                    .await;
                 let _ = this.update_in(cx, |this, window, cx| this.files_peek_dwelled(window, cx));
             })
         });
@@ -76,7 +78,9 @@ impl Workbench {
     ) {
         self.files_peek_close = close.then(|| {
             cx.spawn_in(window, async move |this, cx| {
-                smol::Timer::after(std::time::Duration::from_millis(FILES_PEEK_GRACE_MS)).await;
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(FILES_PEEK_GRACE_MS))
+                    .await;
                 let _ = this.update_in(cx, |this, window, cx| {
                     if !this.files_peek.expire() {
                         return;

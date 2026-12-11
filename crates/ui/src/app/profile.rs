@@ -93,7 +93,9 @@ impl Workbench {
         cx.spawn(async move |this, cx| {
             let mut stepped = 0;
             while stepped < steps {
-                smol::Timer::after(Duration::from_millis(STEP_MS)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(STEP_MS))
+                    .await;
                 match this.update(cx, |app, cx| app.step_file(true, cx)) {
                     Ok(true) => stepped += 1,
                     _ => break,
