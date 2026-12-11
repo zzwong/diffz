@@ -93,7 +93,6 @@ pub struct ContextControl {
 const CONTEXT_BAND: f32 = 24.0;
 const CONTEXT_STEP: u32 = 10;
 const CONTEXT_BUDGET: u32 = 1000;
-const CONTEXT_FONT: f32 = crate::design::Role::Caption.size();
 #[derive(Clone)]
 pub struct PositionedRow {
     pub index: usize,

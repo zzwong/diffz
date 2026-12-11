@@ -645,15 +645,12 @@ mod tests {
         take().first().copied().expect("the row was laid out")
     }
 
-    /// What a plain row cost when its button was the toolkit's: its own layout nodes, and the
-    /// toolkit button's wrapping around the same content.
-    const NODES_BEFORE: usize = 16;
+    /// A large review draws a screenful of these, so an added wrapper shows up here first.
+    const PLAIN_ROW_NODES: usize = 14;
 
     #[gpui_kit::test]
-    fn a_file_row_asks_for_no_more_elements_than_it_did_before(cx: &mut TestAppContext) {
-        let plain = nodes(cx, plain_row());
-        assert_eq!(plain, 14);
-        assert!(plain <= NODES_BEFORE);
+    fn a_plain_file_row_keeps_its_element_count(cx: &mut TestAppContext) {
+        assert_eq!(nodes(cx, plain_row()), PLAIN_ROW_NODES);
     }
 
     #[gpui_kit::test]
@@ -722,6 +719,8 @@ mod tests {
         let rest = row_colors(false, false, true, Ty::Body, skin, ground);
         assert_eq!(current.fill, Some(skin.tint(Tone::Accent, ground)));
         assert_eq!(current.weight, gpui_kit::FontWeight::SEMIBOLD);
+        // file_row sets the name's weight through this role, not through the colours.
+        assert_eq!(Ty::Heading.weight(), current.weight);
         assert_eq!(rest.fill, None);
         assert_eq!(rest.hover, Some(skin.control_hover(ground)));
         assert_ne!(current.hover, rest.hover);

@@ -51,7 +51,10 @@ impl Render for Workbench {
                         button("prev-match", "Previous", skin)
                             .style(ButtonStyle::Quiet)
                             .on(page)
-                            .tooltip("Previous match · Shift+Enter")
+                            .tooltip(format!(
+                                "Previous match · {}",
+                                crate::commands::display_key("shift-enter")
+                            ))
                             .on_click(cx.listener(|a, _, _, c| a.navigate_hit(false, c))),
                     )
                     .child(
@@ -59,12 +62,19 @@ impl Render for Workbench {
                             .style(ButtonStyle::Quiet)
                             .on(page)
                             .focus_handle(&self.find_next_focus)
-                            .tooltip("Next match · Enter")
+                            .tooltip(format!(
+                                "Next match · {}",
+                                crate::commands::display_key("enter")
+                            ))
                             .on_click(cx.listener(|a, _, _, c| a.navigate_hit(true, c))),
                     ),
             );
         }
+        // Find's own padding already spaces the stack from the toolbar rule when it is open.
         let mut notices = div().v_flex().gap(SPACE_8).px(SPACE_12).pb(SPACE_8);
+        if !self.find_visible {
+            notices = notices.pt(SPACE_8);
+        }
         let mut noticed = false;
         if self.offered.is_some() {
             noticed = true;

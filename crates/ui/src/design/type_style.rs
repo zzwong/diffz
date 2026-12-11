@@ -17,7 +17,8 @@ pub trait TypeStyle: Styled + Sized {
     }
 
     /// Sets the size of text that is content, not chrome: rendered prose that reads at the
-    /// size the reader chose for code.
+    /// size the reader chose for code. The design-debt count treats it as a one-off size
+    /// everywhere but the rich view.
     fn content_size(self, size: f32) -> Self {
         self.text_size(px(size))
     }

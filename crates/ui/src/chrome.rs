@@ -57,7 +57,7 @@ fn state_chip(remote: Option<&RemoteTarget>) -> Option<(&'static str, Option<Ton
     } else if r.merged {
         Some(("Merged", None))
     } else if r.draft {
-        Some(("Draft", Some(Tone::Warn)))
+        Some(("Draft", Some(Tone::Accent)))
     } else if !r.open {
         Some(("Closed", None))
     } else {

@@ -49,7 +49,8 @@ impl Viewport {
                         Bounds::new(band.origin, size(px(self.width), px(1.0))),
                         skin.border,
                     ));
-                    let text_y = band.top() + px((p.row.band - CONTEXT_FONT * 1.4) / 2.);
+                    let text_y = band.top()
+                        + px((p.row.band - crate::design::Role::Caption.size() * 1.4) / 2.);
                     for c in frame.context_controls.iter().filter(|c| c.row == p.index) {
                         let origin = point(band.left() + px(c.x.start), text_y);
                         paint_label(

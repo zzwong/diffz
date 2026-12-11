@@ -62,6 +62,25 @@ fn only_a_text_file_without_hunks_is_called_metadata_only() {
 }
 
 #[test]
+fn a_file_whose_text_the_host_left_out_says_so() {
+    let report = parse_patch(
+        b"diff --git a/big.rs b/big.rs\n42-line change; GitHub omitted its text\n--- a/big.rs\n+++ b/big.rs\n\
+          diff --git a/huge.rs b/huge.rs\nGitLab omitted its text\n--- a/huge.rs\n+++ b/huge.rs\n",
+        ParseLimits::default(),
+    )
+    .unwrap();
+    assert!(report.files[0].hunks.is_empty());
+    assert_eq!(
+        report.files[0].empty_note().as_deref(),
+        Some("GitHub left out the text of this 42-line change.")
+    );
+    assert_eq!(
+        report.files[1].empty_note().as_deref(),
+        Some("GitLab left out the text of this change.")
+    );
+}
+
+#[test]
 fn a_submodule_change_is_not_called_binary_or_metadata_only() {
     let found = notices(
         "diff --git a/lib b/lib\nindex 1..2 160000\n--- a/lib\n+++ b/lib\n@@ -1 +1 @@\n-Subproject commit 1111111111111111111111111111111111111111\n+Subproject commit 2222222222222222222222222222222222222222\n",
