@@ -10,6 +10,7 @@ pub mod extension;
 pub mod inline;
 pub mod layout;
 pub mod lens;
+pub mod media;
 pub mod palette;
 pub mod patch;
 pub mod presentation;

@@ -16,7 +16,7 @@ use diffz_core::{
     patch::{ParseLimits, parse_patch},
     provider::*,
     review::*,
-    revisions::{self, FileRead},
+    revisions::{self, BlobRead, FileRead},
 };
 use std::{
     collections::HashMap,
@@ -458,6 +458,40 @@ impl WorkbenchServices for Services {
             FileRead::Unavailable(revisions::REOPEN.into())
         } else {
             FileRead::Unavailable(revisions::NEEDS_CONTENTS.into())
+        }
+    }
+
+    fn read_blob(
+        &self,
+        snapshot: &Snapshot,
+        file: &FileId,
+        side: Side,
+        cap: u64,
+        cancel: Cancellation,
+    ) -> BlobRead {
+        let Some(file) = snapshot.file(file) else {
+            return BlobRead::Unavailable("The file is not part of this review.".into());
+        };
+        if revisions::lacks_side(file, side) {
+            return BlobRead::Missing;
+        }
+        if snapshot.remote.is_some() {
+            return BlobRead::Unavailable("Hosted reviews do not provide file bytes.".into());
+        }
+        if let Some(repo) = &snapshot.local {
+            let Some(git) = &self.git else {
+                return BlobRead::Unavailable("Git was not found.".into());
+            };
+            let _permit = match self.permit(&cancel) {
+                Ok(permit) => permit,
+                Err(e) => return BlobRead::Unavailable(e.to_string()),
+            };
+            return git.read_blob(repo, file, side, cap, cancel);
+        }
+        if snapshot.origin.starts_with("git:") {
+            BlobRead::Unavailable(revisions::REOPEN.into())
+        } else {
+            BlobRead::Unavailable(revisions::NEEDS_CONTENTS.into())
         }
     }
 
