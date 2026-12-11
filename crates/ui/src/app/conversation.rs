@@ -527,7 +527,7 @@ mod workbench_tests {
             workbench.update(cx, |app, cx| {
                 app.install(entire_review(), vec![], cx);
                 app.inspector_visible = true;
-                app.overview_tab = 1;
+                app.context_kind = crate::review_panels::ContextKind::Comments;
                 assert!(matches!(app.conversation.list, Load::NotLoaded));
             });
             window.render_frame(cx);

@@ -108,6 +108,7 @@ impl Workbench {
                     self.overview_focus.focus(window, cx);
                 }
                 if !self.inspector_visible {
+                    self.context_menu = false;
                     self.diff_focus.focus(window, cx);
                 }
                 self.schedule_view_save(cx);
@@ -311,11 +312,19 @@ impl Workbench {
                         self.home.focus.focus(window, cx);
                     }
                 } else {
+                    // Esc closes what is open on top first: the kind menu, then the panel.
+                    if self.inspector_visible && self.context_menu {
+                        self.context_menu = false;
+                        self.context_selector.focus(window, cx);
+                        cx.notify();
+                        return;
+                    }
                     if self.inspector_visible
                         && (self.overview_hovered
                             || self.overview_focus.contains_focused(window, cx))
                     {
                         self.inspector_visible = false;
+                        self.context_menu = false;
                         self.overview_hovered = false;
                     } else if self.find_visible {
                         self.find_visible = false;

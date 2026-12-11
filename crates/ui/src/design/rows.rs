@@ -116,6 +116,8 @@ pub struct ListRow {
     tail: Option<SharedString>,
     tail_mono: bool,
     keys: Vec<SharedString>,
+    code: Option<SharedString>,
+    chips: Vec<AnyElement>,
     opens: bool,
     cursor: bool,
     current: bool,
@@ -143,6 +145,8 @@ pub fn list_row(id: impl Into<ElementId>, title: impl Into<SharedString>, skin: 
         tail: None,
         tail_mono: false,
         keys: Vec::new(),
+        code: None,
+        chips: Vec::new(),
         opens: false,
         cursor: false,
         current: false,
@@ -158,7 +162,9 @@ pub fn list_row(id: impl Into<ElementId>, title: impl Into<SharedString>, skin: 
 }
 
 impl ListRow {
-    /// The full text of a title the row has to cut off.
+    /// What the pointer rests on says: the full text of a title the row has to cut off, or
+    /// the action of a row whose title does not name it. Assistive tech reads it as the
+    /// row's description when the row has no detail line.
     pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
         self.tooltip = Some(text.into());
         self
@@ -205,6 +211,21 @@ impl ListRow {
     /// Draws the tail in the code font, for text that is code, such as a fence.
     pub fn tail_mono(mut self) -> Self {
         self.tail_mono = true;
+        self
+    }
+
+    /// A short identifier before the title in the code font and the detail ink, such as a
+    /// commit's short SHA. It never shrinks, so the title gives way first.
+    pub fn code(mut self, code: impl Into<SharedString>) -> Self {
+        self.code = Some(code.into());
+        self
+    }
+
+    /// A line of chips or small facts under the title and detail, such as a commit's
+    /// trailers, a finding's state or a date. Build chips on the row's ground.
+    pub fn chips(mut self, chips: impl IntoIterator<Item = impl IntoElement>) -> Self {
+        self.chips
+            .extend(chips.into_iter().map(IntoElement::into_any_element));
         self
     }
 
@@ -296,7 +317,7 @@ impl ListRow {
             self.ground,
         );
         let detail = self.disabled.clone().or_else(|| self.detail.clone());
-        let two_lines = detail.is_some();
+        let two_lines = detail.is_some() || !self.chips.is_empty();
         let highlights: Vec<_> = clean_matches(&self.title, &self.matches)
             .into_iter()
             .map(|range| {
@@ -311,6 +332,16 @@ impl ListRow {
             })
             .collect();
         let title = StyledText::new(self.title.clone()).with_highlights(highlights);
+        let code = self.code.clone().map(|code| {
+            div()
+                .flex_shrink_0()
+                .ty(self.title_role)
+                .mono()
+                .text_color(colors.detail)
+                .whitespace_nowrap()
+                .child(code)
+        });
+        let chips = std::mem::take(&mut self.chips);
         let caps = (!self.keys.is_empty()).then(|| {
             div()
                 .flex()
@@ -337,7 +368,9 @@ impl ListRow {
             } else {
                 self.title.clone()
             })
-            .when_some(detail.clone(), |d, detail| d.aria_description(detail))
+            .when_some(detail.clone().or(self.tooltip.clone()), |d, text| {
+                d.aria_description(text)
+            })
             .when(self.cursor, |d| d.aria_selected(true))
             .when(!self.keys.is_empty(), |d| {
                 d.aria_keyshortcuts(self.keys.join(" "))
@@ -358,7 +391,8 @@ impl ListRow {
             .when_some(self.leading.take(), |d, leading| {
                 d.child(
                     div()
-                        .size(ICON_SIZE)
+                        .min_w(ICON_SIZE)
+                        .min_h(ICON_SIZE)
                         .flex_shrink_0()
                         .flex()
                         .items_center()
@@ -376,13 +410,23 @@ impl ListRow {
                     .gap(SPACE_2)
                     .child(
                         div()
-                            .ty(self.title_role)
-                            .font_weight(colors.weight)
-                            .text_color(colors.title)
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .child(title),
+                            .min_w_0()
+                            .flex()
+                            .items_baseline()
+                            .gap(SPACE_6)
+                            .children(code)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .ty(self.title_role)
+                                    .font_weight(colors.weight)
+                                    .text_color(colors.title)
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .child(title),
+                            ),
                     )
                     .when_some(detail, |d, detail| {
                         d.child(
@@ -393,6 +437,16 @@ impl ListRow {
                                 .text_ellipsis()
                                 .whitespace_nowrap()
                                 .child(detail),
+                        )
+                    })
+                    .when(!chips.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap(SPACE_4)
+                                .pt(SPACE_2)
+                                .children(chips),
                         )
                     }),
             )

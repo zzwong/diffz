@@ -208,22 +208,33 @@ state directory and opens no review.
   copy button says Copied for two seconds.
 - `rows.rs`: `ListRow` with the cursor, current and chosen looks above (its tail
   can be set in the code font), match letters, one or several keycaps, a check
-  for the row in use, `section_label`, `SectionHeading`, `Card` and `Row`.
-- `frames.rs`: `PanelHeader`, `Overlay` (a centred modal, Picker 560 px or
-  Sheet 680 px wide, a fill overlay that covers the window less 24 px for a
-  picture, or a menu anchored to a control, 240 to 360 px wide),
-  `menu` and `menu_row`, `path_heading` for a header whose title is a path,
-  `Notice` in five tones (Neutral, Accent, Ok, Warning, Danger), `empty`,
-  `loading` (a Caption beside the Kit spinner).
+  for the row in use, an optional code prefix (a short SHA), a line of chips, a
+  tooltip and an accessory button, `section_label`, `SectionHeading`, `Card`
+  and `Row`.
+- `frames.rs`: `PanelHeader`, `TitleSelector` (a panel's title as a control
+  that opens a menu of the panel's kinds), `Overlay` (a centred modal, Picker
+  560 px or Sheet 680 px wide, a fill overlay that covers the window less 24 px
+  for a picture, or a menu anchored to a control, 240 to 360 px wide), `menu`
+  and `menu_row`, `path_heading` for a header whose title is a path, `Notice` in
+  five tones (Neutral, Accent, Ok, Warning, Danger), `note` (a grey Caption
+  sentence that states a fact), `empty`, `loading` (a Caption beside the Kit
+  spinner).
 - `media.rs`: `MediaCard`, one version of a changed image on a mat with its
   size and format, or a neutral notice that says why it is not drawn.
   `media_pair` sets Before beside After, or one above the other when the
   pane is narrower than 520 px. A picture fits the space it is given and is
   never enlarged.
-- `markdown.rs`: the rendered-Markdown style for descriptions and comments.
+- `markdown.rs`: the rendered-Markdown style for descriptions and comments, and
+  `markdown`, which applies it at the body size.
 - `a11y.rs`: the disabled state that assistive technology reads, and the
   arrow-key walk through a menu's rows. Every block also sets its own role
   and name.
+
+A panel with several kinds of content, such as the context panel on the right
+of a review, names the kind on show in its header and opens a menu to switch.
+Five labels as tabs or segments do not fit the panel's 280 px minimum, and the
+title still names the kind at any width. The menu marks the current kind and shows a
+count where the panel already holds one.
 
 A modal keeps Tab inside, closes on Esc or a click on the backdrop, and
 gives focus back to the control that opened it. Tab stays inside through

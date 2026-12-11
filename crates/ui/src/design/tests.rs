@@ -80,6 +80,10 @@ fn every_block_tells_assistive_technology_its_role_and_name(_: &mut TestAppConte
             Role::Image,
         );
     }
+    let selector = title_selector("ts", "Comments", skin).open(true);
+    let node = assert_named("title selector", &selector.control(), Role::Button);
+    assert_eq!(node.label(), Some("Comments"));
+    assert_eq!(node.is_expanded(), Some(true), "it says its menu is open");
     let open = disclosure("d", "Checks", true, skin);
     assert_eq!(
         assert_named("disclosure", &open.header(), Role::Button).is_expanded(),
@@ -536,4 +540,118 @@ fn up_and_down_walk_a_menu_skipping_disabled_rows(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     assert!(!view.read_with(cx, |v, _| v.open.get()), "Esc closes it");
     assert!(cx.update(|window, cx| view.read(cx).trigger.is_focused(window)));
+}
+
+struct SelectorHarness {
+    anchor: AnchorSlot,
+    card: AnchorSlot,
+    selector: FocusHandle,
+    left: f32,
+    open: Rc<Cell<bool>>,
+}
+
+impl Render for SelectorHarness {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let skin = Skin::new(false);
+        let (open, toggle, dismiss) = (self.open.clone(), self.open.clone(), self.open.clone());
+        div()
+            .size_full()
+            .relative()
+            .child(
+                div().absolute().left(px(self.left)).w(px(280.)).child(
+                    panel_header("header", "Annotations", skin)
+                        .selector(
+                            title_selector("selector", "Annotations", skin)
+                                .open(open.get())
+                                .anchor(&self.anchor)
+                                .focus_handle(&self.selector)
+                                .on_click(move |_, _, _| toggle.set(!toggle.get())),
+                        )
+                        .on_close(|_, _| {}),
+                ),
+            )
+            .when(open.get(), |d| {
+                d.child(
+                    menu("menu", "Show in this panel", &self.anchor, skin)
+                        .return_focus(Some(self.selector.clone()))
+                        .on_dismiss(move |_, _| dismiss.set(false))
+                        .child(
+                            div()
+                                .relative()
+                                .w(px(240.))
+                                .h(px(160.))
+                                .child(self.card.probe()),
+                        ),
+                )
+            })
+    }
+}
+
+fn selector_harness(
+    cx: &mut TestAppContext,
+    left: f32,
+) -> (Entity<SelectorHarness>, &mut VisualTestContext) {
+    let (view, cx) = rooted(cx, move |cx| SelectorHarness {
+        anchor: AnchorSlot::new(),
+        card: AnchorSlot::new(),
+        selector: cx.focus_handle(),
+        left,
+        open: Rc::new(Cell::new(false)),
+    });
+    cx.simulate_resize(size(px(900.), px(620.)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    (view, cx)
+}
+
+#[gpui_kit::test]
+fn the_title_selector_opens_on_enter_and_on_space(cx: &mut TestAppContext) {
+    let (view, cx) = selector_harness(cx, 0.);
+    cx.update(|window, cx| {
+        view.read(cx).selector.clone().focus(window, cx);
+        window.draw(cx).clear(cx);
+    });
+    for key in ["enter", "space"] {
+        // Keyboard activation clicks on the key's release, so both halves are sent.
+        let keystroke = Keystroke::parse(key).unwrap();
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                KeyDownEvent {
+                    keystroke: keystroke.clone(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.dispatch_event(KeyUpEvent { keystroke }.to_platform_input(), cx);
+        });
+        assert!(view.read_with(cx, |v, _| v.open.get()), "{key} opens it");
+        view.read_with(cx, |v, _| v.open.set(false));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+}
+
+#[gpui_kit::test]
+fn the_menu_of_a_selector_in_a_narrow_panel_at_the_window_edge_stays_inside(
+    cx: &mut TestAppContext,
+) {
+    // A 280 px panel flush with the right edge of a 900 px window.
+    let (view, cx) = selector_harness(cx, 620.);
+    view.read_with(cx, |v, _| v.open.set(true));
+    for _ in 0..3 {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    let anchor = view
+        .read_with(cx, |v, _| v.anchor.bounds())
+        .expect("the selector reported where it is");
+    let card = view
+        .read_with(cx, |v, _| v.card.bounds())
+        .expect("the menu drew");
+    let window = Bounds::new(point(px(0.), px(0.)), size(px(900.), px(620.)));
+    assert!(
+        window.contains(&card.origin)
+            && window.contains(&(card.bottom_right() - point(px(1.), px(1.)))),
+        "{card:?} leaves the window"
+    );
+    assert!(card.top() >= anchor.bottom(), "it opens below the selector");
 }

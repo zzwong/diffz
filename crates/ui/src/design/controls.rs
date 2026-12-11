@@ -57,7 +57,11 @@ fn ring_shadows(ring: Hsla, gap: Hsla) -> Vec<BoxShadow> {
 }
 
 /// Adds the focus ring for keyboard focus, or always when the gallery shows it.
-fn with_ring<E: InteractiveElement + Styled>(el: E, ring: Vec<BoxShadow>, shown: Shown) -> E {
+pub(crate) fn with_ring<E: InteractiveElement + Styled>(
+    el: E,
+    ring: Vec<BoxShadow>,
+    shown: Shown,
+) -> E {
     if shown == Shown::Focus {
         el.shadow(ring)
     } else {

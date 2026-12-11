@@ -3,8 +3,8 @@ use crate::{
     commands::Command,
     design::{
         ButtonStyle, Modal, NoticeTone, RADIUS_SM, Role as Ty, SPACE_4, SPACE_8, SPACE_12,
-        TEXT_PANE_MAX_HEIGHT, TypeStyle as _, button, empty, heading_path_chars, markdown_style,
-        modal, notice, path_heading,
+        TEXT_PANE_MAX_HEIGHT, TypeStyle as _, button, empty, heading_path_chars, markdown, modal,
+        notice, path_heading,
     },
     theme::{Ground, Ink},
 };
@@ -15,7 +15,6 @@ use diffz_core::{
         ThreadLocation, short_timestamp, thread_location, thread_roots_at, visible_markdown,
     },
 };
-use gpui_kit::base::text::TextView;
 use gpui_kit::{prelude::*, *};
 
 impl Workbench {
@@ -355,13 +354,13 @@ impl Workbench {
                                 }),
                         )
                         .child(
-                            TextView::markdown(
+                            markdown(
                                 format!("thread-body-{}", c.id),
                                 visible_markdown(&c.body),
+                                skin,
+                                on,
                             )
-                            .style(markdown_style(skin, on))
-                            .ty(Ty::Body)
-                            .selectable(true),
+                            .ty(Ty::Body),
                         ),
                 );
             }

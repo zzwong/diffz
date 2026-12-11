@@ -1,0 +1,257 @@
+//! The Comments view: the review's saved threads, conversation comments and local drafts.
+use super::item::{Body, Item, item, path_budget, preview};
+use crate::{
+    app::Workbench,
+    design::{ButtonStyle, ClickHandler, SPACE_8, button, empty, note, section_heading},
+    theme::Ground,
+};
+use diffz_core::{
+    domain::{Snapshot, ThreadComment},
+    review_details::{ThreadLocation, short_timestamp, thread_location, visible_markdown},
+};
+use gpui_kit::{prelude::*, *};
+use std::collections::BTreeMap;
+
+/// How many entries one page of the list holds.
+const PAGE: usize = 20;
+
+/// One comment per thread: the root, or the earliest one seen when the root is missing.
+pub(super) fn thread_roots(snapshot: &Snapshot) -> Vec<&ThreadComment> {
+    let mut roots = BTreeMap::new();
+    for c in &snapshot.comments {
+        if c.id == c.root_id || !roots.contains_key(&c.root_id) {
+            roots.insert(c.root_id, c);
+        }
+    }
+    roots.into_values().collect()
+}
+
+/// `1 message`, `3 messages`.
+fn messages(count: usize) -> String {
+    format!("{count} message{}", if count == 1 { "" } else { "s" })
+}
+
+impl Workbench {
+    /// Drafts, review threads and conversation comments held with the open review.
+    pub(super) fn comment_total(&self) -> usize {
+        let Some(active) = &self.active else { return 0 };
+        active.drafts.len()
+            + thread_roots(&active.snapshot).len()
+            + active.snapshot.overview.conversation.len()
+    }
+
+    pub(super) fn comments_tab(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let skin = self.skin();
+        let on = Ground::Surface;
+        let Some(active) = &self.active else {
+            return Vec::new();
+        };
+        let mut out: Vec<AnyElement> = Vec::new();
+        if active
+            .snapshot
+            .remote
+            .as_ref()
+            .is_some_and(|t| t.provider == diffz_core::domain::ProviderId::ENTIRE)
+        {
+            out.push(self.entire_conversation(cx));
+            out.push(
+                section_heading("saved-comments-heading", "Saved with this review", skin)
+                    .into_any_element(),
+            );
+            out.push(
+                note(
+                    "saved-comments-note",
+                    "Comments saved with this review and your local drafts. The counts do not include findings or discussions on Entire.",
+                    skin,
+                    on,
+                )
+                .into_any_element(),
+            );
+        }
+        let roots = thread_roots(&active.snapshot);
+        let mut summary = format!(
+            "{} drafts saved locally · {} review threads · {} conversation comments",
+            active.drafts.len(),
+            roots.len(),
+            active.snapshot.overview.conversation.len()
+        );
+        if let Some(secs) = active.snapshot.overview.captured_at {
+            summary.push_str(&format!(
+                " · captured {}",
+                diffz_core::timefmt::short_unix_timestamp(secs)
+            ));
+        }
+        out.push(note("comments-summary", summary, skin, on).into_any_element());
+        let total = active.drafts.len() + roots.len() + active.snapshot.overview.conversation.len();
+        if total == 0 {
+            out.push(
+                empty(
+                    "comments-empty",
+                    "This saved review contains no comments.",
+                    skin,
+                    on,
+                )
+                .into_any_element(),
+            );
+            return out;
+        }
+        let page = self.comment_page.min(total.saturating_sub(1) / PAGE);
+        let start = page * PAGE;
+        let budget = path_budget(self.overview_width);
+        let entries: Vec<(u8, usize)> = (0..active.drafts.len())
+            .map(|i| (0, i))
+            .chain((0..roots.len()).map(|i| (1, i)))
+            .chain((0..active.snapshot.overview.conversation.len()).map(|i| (2, i)))
+            .collect();
+        for (kind, index) in entries.into_iter().skip(start).take(PAGE) {
+            match kind {
+                0 => {
+                    let d = &active.drafts[index];
+                    let id = d.id.clone();
+                    let path = active
+                        .snapshot
+                        .file(&d.file)
+                        .map_or("Source".into(), |f| f.display_path());
+                    let line_label = if d.is_file_level() {
+                        "file comment".to_string()
+                    } else {
+                        format!("{} {}", d.side.api(), d.line)
+                    };
+                    let mut entry = Item::new(("overview-draft", index), "Local draft");
+                    entry.label = format!("Draft {path}:{line_label}").into();
+                    entry.place = Some((path, format!(" · {line_label}")));
+                    entry.body = Some(Body::Plain(preview(&d.body, 100)));
+                    entry.press = Some(press(cx, move |a, w, c| a.select_draft(id.clone(), w, c)));
+                    out.push(item(entry, skin, budget));
+                }
+                1 => {
+                    let t = roots[index];
+                    let root = t.root_id;
+                    let count = active
+                        .snapshot
+                        .comments
+                        .iter()
+                        .filter(|c| c.root_id == root)
+                        .count();
+                    let location = thread_location(&active.snapshot, t);
+                    let suffix = match &location {
+                        ThreadLocation::Line(_) => format!(":{}", t.line.unwrap_or(0)),
+                        ThreadLocation::File(_) => " · file comment".to_string(),
+                        ThreadLocation::Outdated => String::new(),
+                    };
+                    let go_label = match &location {
+                        ThreadLocation::Line(_) => Some("Go to line"),
+                        ThreadLocation::File(_) => Some("Go to file"),
+                        ThreadLocation::Outdated => None,
+                    };
+                    let mut entry = Item::new(("overview-thread", index), t.author.clone());
+                    entry.label = format!("Thread {} {}", t.author, t.path).into();
+                    entry.time = t.created_at.as_deref().map(short_timestamp);
+                    if matches!(location, ThreadLocation::Outdated) {
+                        entry
+                            .chips
+                            .push(("Outdated".into(), Some(crate::theme::Tone::Warn)));
+                    }
+                    entry.place = Some((t.path.clone(), suffix));
+                    entry.body = Some(Body::Markdown(
+                        format!("thread-preview-{index}").into(),
+                        preview(&visible_markdown(&t.body), 180),
+                    ));
+                    entry.notes.push(messages(count));
+                    entry.press = Some(press(cx, move |a, w, c| a.show_thread(root, w, c)));
+                    if let Some(go_label) = go_label {
+                        entry.footer.push(
+                            button(("overview-goto", index), go_label, skin)
+                                .style(ButtonStyle::Quiet)
+                                .on(Ground::Raised)
+                                .tooltip("Show this thread location in the diff")
+                                .on_click(
+                                    cx.listener(move |a, _, w, c| a.jump_to_thread(root, w, c)),
+                                )
+                                .into_any_element(),
+                        );
+                    }
+                    entry.footer.push(
+                        button(("overview-open", index), "Open thread", skin)
+                            .style(ButtonStyle::Quiet)
+                            .on(Ground::Raised)
+                            .tooltip("Read and reply")
+                            .on_click(cx.listener(move |a, _, w, c| a.show_thread(root, w, c)))
+                            .into_any_element(),
+                    );
+                    out.push(item(entry, skin, budget));
+                }
+                _ => {
+                    let c = &active.snapshot.overview.conversation[index];
+                    let mut entry = Item::new(("overview-conversation", index), c.author.clone());
+                    entry.time = c.created_at.as_deref().map(short_timestamp);
+                    entry.body = Some(Body::Markdown(
+                        format!("conversation-{index}").into(),
+                        visible_markdown(&c.body),
+                    ));
+                    out.push(item(entry, skin, budget));
+                }
+            }
+        }
+        if total > PAGE {
+            // A button with nothing to go to is left out, so its reason needs no room.
+            out.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(SPACE_8)
+                    .child(div().flex_1().flex().children((page > 0).then(|| {
+                        button("comments-prev", "Previous", skin)
+                            .style(ButtonStyle::Quiet)
+                            .on(on)
+                            .on_click(cx.listener(|a, _, _, c| {
+                                a.comment_page = a.comment_page.saturating_sub(1);
+                                c.notify();
+                            }))
+                    })))
+                    .child(note(
+                        "comments-range",
+                        format!("{}–{} of {total}", start + 1, (start + PAGE).min(total)),
+                        skin,
+                        on,
+                    ))
+                    .child(div().flex_1().flex().justify_end().children(
+                        (start + PAGE < total).then(|| {
+                            button("comments-next", "Next", skin)
+                                .style(ButtonStyle::Quiet)
+                                .on(on)
+                                .on_click(cx.listener(|a, _, _, c| {
+                                    a.comment_page += 1;
+                                    c.notify();
+                                }))
+                        }),
+                    ))
+                    .into_any_element(),
+            );
+        }
+        out
+    }
+}
+
+/// A press handler that runs `f` on the workbench.
+pub(super) fn press(
+    cx: &mut Context<Workbench>,
+    f: impl Fn(&mut Workbench, &mut Window, &mut Context<Workbench>) + 'static,
+) -> ClickHandler {
+    let this = cx.entity().downgrade();
+    std::rc::Rc::new(move |_, window, cx| {
+        let _ = this.update(cx, |a, cx| f(a, window, cx));
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::messages;
+
+    #[test]
+    fn a_thread_counts_its_messages_in_the_right_number() {
+        assert_eq!(messages(1), "1 message");
+        assert_eq!(messages(3), "3 messages");
+    }
+}

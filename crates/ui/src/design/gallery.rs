@@ -58,7 +58,17 @@ impl Page {
 enum MenuAt {
     Inline,
     Edge,
+    Title,
 }
+
+/// The kinds a context panel can show, with the count it holds for each where it has one.
+const PANEL_KINDS: [(&str, Option<usize>); 5] = [
+    ("Description", None),
+    ("Comments", Some(12)),
+    ("Checks", Some(3)),
+    ("Annotations", Some(0)),
+    ("Sessions", Some(2)),
+];
 
 pub struct Gallery {
     dark: bool,
@@ -88,6 +98,8 @@ pub struct Gallery {
     edge_anchor: AnchorSlot,
     inline_button: FocusHandle,
     edge_button: FocusHandle,
+    title_anchor: AnchorSlot,
+    title_button: FocusHandle,
     reason: Option<SharedString>,
     pictures: Option<(media::Picture, media::Picture)>,
     viewer: Option<MediaSide>,
@@ -201,6 +213,8 @@ impl Gallery {
             edge_anchor: AnchorSlot::new(),
             inline_button: cx.focus_handle(),
             edge_button: cx.focus_handle(),
+            title_anchor: AnchorSlot::new(),
+            title_button: cx.focus_handle(),
             reason: None,
             pictures: media::pictures(),
             viewer: None,
@@ -242,6 +256,7 @@ impl Gallery {
             match at {
                 MenuAt::Inline => &self.inline_button,
                 MenuAt::Edge => &self.edge_button,
+                MenuAt::Title => &self.title_button,
             }
             .focus(window, cx);
         } else {
@@ -950,7 +965,8 @@ impl Gallery {
         let lrow = |id: &'static str, title: &'static str| {
             list_row(id, title, skin).on(on).on_click(|_, _, _| {})
         };
-        let states = vec![
+        let states =
+            vec![
             specimen(
                 "Idle",
                 None,
@@ -1103,6 +1119,34 @@ impl Gallery {
                 ),
             ),
             specimen(
+                "Code, chips and tooltip",
+                Some("A commit: short SHA, subject, trailers and a quiet Open beside it."),
+                skin,
+                sample_list(
+                    skin,
+                    [lrow("row-commit", "Read the trailer before opening the checkpoint")
+                        .code("7da582c")
+                        .chips([chip("row-commit-chip", "Entire checkpoint", None, skin, on)])
+                        .tooltip("Narrow the file tree to the files this commit touched")
+                        .accessory(
+                            button("row-commit-open", "Open", skin)
+                                .style(ButtonStyle::Quiet)
+                                .on(on),
+                        )],
+                ),
+            ),
+            specimen(
+                "Chip leading",
+                Some("An annotation: its severity first, then the title and where it is."),
+                skin,
+                sample_list(
+                    skin,
+                    [lrow("row-severity", "Unchecked input reaches the parser")
+                        .leading(chip("row-severity-chip", "Warning", Some(Tone::Warn), skin, on))
+                        .detail("crates/core/src/patch.rs:218 · Entire")],
+                ),
+            ),
+            specimen(
                 "Disabled",
                 Some("The reason takes the detail line."),
                 skin,
@@ -1234,7 +1278,9 @@ impl Gallery {
     fn frames(&mut self, cx: &mut Context<Self>) -> Vec<Div> {
         let skin = self.skin();
         let on = Ground::Raised;
-        let kind = Self::act(cx, |g, ix: usize, _, _| g.panel_kind = ix);
+        let open_title = Self::act(cx, |g, _: (), window, cx| {
+            g.open_menu(MenuAt::Title, window, cx)
+        });
         let headers = block(
             "panel-header",
             "Panel header",
@@ -1253,21 +1299,20 @@ impl Gallery {
                 ),
                 specimen(
                     "Title selector",
-                    Some("With actions and Close."),
+                    Some(
+                        "The title names the kind on show and opens a menu of the others, so it fits any panel width. With an action and Close.",
+                    ),
                     skin,
                     div().w(px(440.)).max_w_full().child(
-                        panel_header("header-selector", "Context", skin)
+                        panel_header("header-selector", PANEL_KINDS[self.panel_kind].0, skin)
                             .on(on)
                             .selector(
-                                segmented("header-kind", "Panel", skin)
-                                    .segments([
-                                        Segment::new("Description"),
-                                        Segment::new("Comments").count(12),
-                                        Segment::new("Checks"),
-                                    ])
-                                    .chosen(self.panel_kind)
+                                title_selector("header-kind", PANEL_KINDS[self.panel_kind].0, skin)
                                     .on(on)
-                                    .on_pick(kind),
+                                    .open(self.menu == Some(MenuAt::Title))
+                                    .anchor(&self.title_anchor)
+                                    .focus_handle(&self.title_button)
+                                    .on_click(move |_, window, cx| open_title((), window, cx)),
                             )
                             .action(
                                 icon_button("header-refresh", IconName::RotateCw, "Refresh", skin)
@@ -1373,6 +1418,17 @@ impl Gallery {
                         .child(notice("notice-danger", NoticeTone::Danger, "gh could not reach GitHub. Check your connection, then press Refresh.", skin).on(on)),
                 ),
                 specimen(
+                    "Note",
+                    Some("A grey fact that says what the content below it is."),
+                    skin,
+                    note(
+                        "note-captured",
+                        "This revision includes the saved status. Reload directly for current status.",
+                        skin,
+                        on,
+                    ),
+                ),
+                specimen(
                     "Empty",
                     Some("One sentence where rows would be."),
                     skin,
@@ -1476,12 +1532,12 @@ impl Gallery {
                 "Style",
                 Some("Body 13, h1 16, h2 14, h3 13; headings Semibold."),
                 skin,
-                div().w_full().child(
-                    gpui_kit::base::text::TextView::markdown("markdown-sample", MARKDOWN_SAMPLE)
-                        .style(markdown_style(skin, Ground::Raised))
-                        .text_size(px(Role::Body.size()))
-                        .selectable(true),
-                ),
+                div().w_full().child(markdown(
+                    "markdown-sample",
+                    MARKDOWN_SAMPLE,
+                    skin,
+                    Ground::Raised,
+                )),
             )],
         );
         vec![roles, weights, markdown]
@@ -1744,7 +1800,33 @@ impl Gallery {
         let (anchor, back) = match at {
             MenuAt::Inline => (&self.inline_anchor, &self.inline_button),
             MenuAt::Edge => (&self.edge_anchor, &self.edge_button),
+            MenuAt::Title => (&self.title_anchor, &self.title_button),
         };
+        if at == MenuAt::Title {
+            let pick = std::rc::Rc::new(Self::act(cx, |g, ix: usize, window, cx| {
+                g.panel_kind = ix;
+                g.menu = None;
+                g.title_button.focus(window, cx);
+            }));
+            let mut kinds = menu("gallery-title-menu", "Show in this panel", anchor, skin)
+                .focus(&self.menu_focus)
+                .return_focus(Some(back.clone()))
+                .on_dismiss({
+                    let close = close.clone();
+                    move |window, cx| close((), window, cx)
+                });
+            for (ix, (label, count)) in PANEL_KINDS.into_iter().enumerate() {
+                let pick = pick.clone();
+                let mut row = list_row(("title-kind", ix), label, skin)
+                    .current(ix == self.panel_kind)
+                    .on_click(move |_, window, cx| pick(ix, window, cx));
+                if let Some(count) = count {
+                    row = row.tail(count.to_string());
+                }
+                kinds = kinds.child(menu_row(row));
+            }
+            return kinds.into_any_element();
+        }
         let item = |id: &'static str, title: &'static str| {
             let close = close.clone();
             menu_row(list_row(id, title, skin)).on_click(move |_, window, cx| close((), window, cx))
