@@ -189,8 +189,8 @@ state directory and opens no review.
   `TextArea` with `text_pane` for its rendered form, `SizeGrid`, `Disclosure`. A
   disabled button says why, beside it or in the status bar. A copy button says
   Copied for two seconds.
-- `rows.rs`: `ListRow` with the cursor, current and chosen looks above,
-  `section_label`, `SectionHeading`, `Card` and `Row`.
+- `rows.rs`: `ListRow` with the cursor, current and chosen looks above (its tail
+  can be set in the code font), `section_label`, `SectionHeading`, `Card` and `Row`.
 - `frames.rs`: `PanelHeader`, `Overlay` (a centred modal, Picker 560 px or
   Sheet 680 px wide, or a menu anchored to a control, 240 to 360 px wide),
   `menu` and `menu_row`, `path_heading` for a header whose title is a path,

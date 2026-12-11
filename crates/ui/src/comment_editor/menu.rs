@@ -127,8 +127,13 @@ impl Workbench {
             SlashMenu::Replies => "Saved replies",
         };
         let this = cx.entity().downgrade();
+        // A click outside lands here in the capture phase, so the click must go on to
+        // whatever was under the pointer; only the Esc path stops propagation.
         let dismiss = move |_: &mut Window, cx: &mut App| {
-            let _ = this.update(cx, |a, cx| a.dismiss_comment_menu(cx));
+            let _ = this.update(cx, |a, cx| {
+                a.composer.comment_slash = None;
+                cx.notify();
+            });
         };
         let overlay = if menu_step == SlashMenu::Table {
             anchored_overlay(
@@ -265,7 +270,7 @@ impl Workbench {
                                 } else {
                                     insert
                                         .disabled("Use 1 to 20 for columns and rows.")
-                                        .reason_elsewhere(|_, _, _| {})
+                                        .reason_beside()
                                 }
                             }),
                     );
@@ -274,7 +279,9 @@ impl Workbench {
                 for (ix, (label, language)) in LANGUAGES.into_iter().enumerate() {
                     rows = rows.child(menu_row(
                         list_row(("code-language", ix), label, skin)
+                            .pickable()
                             .tail(format!("```{language}"))
+                            .tail_mono()
                             .cursor(ix == index)
                             .on_click(cx.listener(move |a, _, w, c| {
                                 a.insert_slash_edit(code_block(language, ""), w, c)

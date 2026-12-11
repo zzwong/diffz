@@ -966,6 +966,18 @@ impl Gallery {
                 ),
             ),
             specimen(
+                "Code in the tail",
+                None,
+                skin,
+                sample_list(
+                    skin,
+                    [lrow("row-code-tail", "Rust")
+                        .pickable()
+                        .tail("```rust")
+                        .tail_mono()],
+                ),
+            ),
+            specimen(
                 "Opens a second step",
                 None,
                 skin,

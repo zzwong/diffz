@@ -268,22 +268,27 @@ impl Workbench {
         if reading {
             frame = frame.track_scroll(&self.thread_scroll);
         }
-        for n in notes {
+        for (ix, n) in notes.into_iter().enumerate() {
             let tone = match n.severity {
                 Severity::Error => NoticeTone::Danger,
                 Severity::Warning => NoticeTone::Warning,
                 Severity::Info => NoticeTone::Accent,
                 Severity::Note => NoticeTone::Neutral,
             };
-            let text = n.body.clone().unwrap_or_else(|| n.source.clone());
+            // Without a body the source is the text; the title does not repeat it.
+            let title = format!("{} · {}", n.title, n.source);
+            let (title, text) = match n.body.clone() {
+                Some(body) => (title, body),
+                None => (n.title.clone(), n.source.clone()),
+            };
             frame = frame.child(
                 notice(
-                    SharedString::from(format!("line-note-{}", n.title)),
+                    SharedString::from(format!("line-note-{ix}")),
                     tone,
                     text,
                     skin,
                 )
-                .title(format!("{} · {}", n.title, n.source))
+                .title(title)
                 .on(on),
             );
         }
