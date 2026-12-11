@@ -192,6 +192,24 @@ pub trait WorkbenchServices: Send + Sync {
     ) -> Result<crate::discussion::DiscussionDetail, ServiceError> {
         Err("This provider cannot read discussion detail".into())
     }
+    /// Lazy read of an Entire Change's approval history. Never persisted, and an
+    /// error is not an empty history.
+    fn approvals(
+        &self,
+        _target: &RemoteTarget,
+        _cancel: Cancellation,
+    ) -> Result<Vec<crate::trail::ApprovalEvent>, ServiceError> {
+        Err("This provider cannot read approval history".into())
+    }
+    /// The readable Changes of the Trail holding `target`. Opening one makes a
+    /// new review; drafts stay with the review they were written in.
+    fn trail_changes(
+        &self,
+        _target: &RemoteTarget,
+        _cancel: Cancellation,
+    ) -> Result<Arc<dyn SourceChoices>, ServiceError> {
+        Err("This review is not part of a Trail".into())
+    }
 
     fn open(&self, request: OpenRequest, cancel: Cancellation) -> Result<Opened, ServiceError>;
     /// The whole of `file` on `side` of `snapshot`, for lenses that parse files. Blocks on

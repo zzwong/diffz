@@ -233,6 +233,7 @@ impl Workbench {
                 Some(url) => cx.open_url(&url),
                 None => self.status = "This review is not an Entire Change.".into(),
             },
+            Command::TrailChanges => self.open_trail_changes(cx),
             Command::Cancel => {
                 if self.panel != Panel::None {
                     self.set_panel(Panel::None);

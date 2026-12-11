@@ -35,3 +35,4 @@ pub mod source_link;
 pub mod timefmt;
 
 pub mod discussion;
+pub mod trail;
