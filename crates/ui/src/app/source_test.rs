@@ -220,7 +220,7 @@ fn context_expands_after_a_cancelled_load_leaves_the_review_open(cx: &mut TestAp
     );
     cx.update_window(window, |_, _, cx| {
         workbench.update(cx, |app, cx| {
-            app.install(review, cx);
+            app.install(review, vec![], cx);
         });
     })
     .unwrap();

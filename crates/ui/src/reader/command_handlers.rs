@@ -364,8 +364,8 @@ impl Workbench {
             cx.notify();
             return;
         }
-        if let Some(opened) = self.offered.take() {
-            self.install(opened, cx);
+        if let Some((opened, reports)) = self.offered.take() {
+            self.install(opened, reports, cx);
             self.status="The new revision is active. Older drafts stay in their session; comments were not remapped.".into();
         }
     }

@@ -2,7 +2,11 @@
 use crate::patch::{PatchReport, PatchRow};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{borrow::Cow, collections::BTreeMap, ops::Range};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
 use thiserror::Error;
 
 macro_rules! identity {
@@ -694,6 +698,8 @@ pub struct Settings {
     pub saved_replies: Vec<SavedReply>,
     /// Git Home layout, saved repos, and launch preferences.
     pub home: crate::home::HomeSettings,
+    /// IDs of lenses whose marks are not shown. Their patch half still runs.
+    pub lenses_off: BTreeSet<String>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedReply {
@@ -712,6 +718,7 @@ impl Default for Settings {
             rich_inline: false,
             saved_replies: Vec::new(),
             home: Default::default(),
+            lenses_off: BTreeSet::new(),
         }
     }
 }

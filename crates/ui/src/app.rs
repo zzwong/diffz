@@ -167,7 +167,8 @@ pub(crate) struct Workbench {
     pub export_context: Option<ContextExport>,
     pub outbox: Vec<OutboxEntry>,
     pub recent: Vec<RecentSession>,
-    pub offered: Option<Opened>,
+    /// A newer revision found by a refresh, with its lens reports, until it is accepted.
+    pub offered: Option<(Opened, Vec<diffz_core::lens::Report>)>,
     pub last_request: Option<OpenRequest>,
     pub search_hits: Vec<presentation::SearchHit>,
     pub search_index: usize,
@@ -183,7 +184,11 @@ pub(crate) struct Workbench {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     pub allocator_trim_cancel: Cancellation,
     highlight_cancel: Arc<std::sync::atomic::AtomicUsize>,
+    /// Built by `merge_annotations`; indexes into it name an entry in the Annotations tab.
     pub annotations: Arc<Vec<diffz_core::annotation::Annotation>>,
+    annotator_results: Vec<diffz_core::annotation::Annotation>,
+    /// The open review's lens reports, kept in memory only.
+    pub lens_reports: Vec<diffz_core::lens::Report>,
     annotate_cancel: Cancellation,
     /// Whole files the lenses claimed from the open review, once they have been read.
     pub revisions: Option<Arc<diffz_core::revisions::Revisions>>,
@@ -484,6 +489,8 @@ impl Workbench {
             allocator_trim_cancel: Cancellation::default(),
             highlight_cancel: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             annotations: Arc::default(),
+            annotator_results: vec![],
+            lens_reports: vec![],
             annotate_cancel: Cancellation::default(),
             revisions: None,
             revisions_cancel: Cancellation::default(),
@@ -976,6 +983,8 @@ mod performance_tests {
 
 #[cfg(test)]
 mod commits_test;
+#[cfg(test)]
+mod lens_test;
 #[cfg(test)]
 mod revisions_test;
 #[cfg(test)]

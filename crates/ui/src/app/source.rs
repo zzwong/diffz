@@ -1,5 +1,7 @@
 use super::*;
-use diffz_core::{commits::group_by_commit, file_tree::RowGroup, review_details::Release};
+use diffz_core::{
+    commits::group_by_commit, file_tree::RowGroup, lens::Report, review_details::Release,
+};
 
 impl Workbench {
     pub fn open(&mut self, request: OpenRequest, refresh: bool, cx: &mut Context<Self>) {
@@ -137,6 +139,8 @@ impl Workbench {
         let generation = self.open_generation;
         let cancel = self.open_cancel.clone();
         let services = self.services.clone();
+        let registry = self.registry.clone();
+        let lens_cancel = cancel.clone();
         let job = request.clone();
         self.loading = true;
         self.status = Self::opening_status(&request);
@@ -147,6 +151,18 @@ impl Workbench {
                 None => cx.background_spawn(async move { services.open(job, cancel) }).await,
             };
             diffz_core::timing::mark("snapshot opened");
+            // Lenses read the patch before the review is installed, so their marks are there at
+            // first paint. Every way a snapshot reaches `install` passes through here.
+            let result = match result {
+                Ok(opened) => Ok(cx
+                    .background_spawn(async move {
+                        let reports = registry.project(&opened.snapshot, &lens_cancel);
+                        (opened, reports)
+                    })
+                    .await),
+                Err(e) => Err(e),
+            };
+            diffz_core::timing::mark("lenses");
             let _ = this.update(cx, |app, cx| {
                 if app.open_generation != generation {
                     return;
@@ -154,15 +170,17 @@ impl Workbench {
                 app.loading = false;
                 app.loading_request = None;
                 match result {
-                    Ok(opened) if refresh => {
+                    Ok((opened, reports)) if refresh => {
                         if app.active.as_ref().is_some_and(|a| a.snapshot.id != opened.snapshot.id) {
-                            app.offered = Some(opened);
+                            app.offered = Some((opened, reports));
                             app.status = "New revision available. The snapshot on screen has not changed.".into();
                             #[cfg(all(target_os = "linux", target_env = "gnu"))]
                             if app.active.is_some() {
                                 app.trim_allocator_after_switch(cx);
                             }
                         } else {
+                            // Snapshot identity hashes the patch, so the lens reports on screen
+                            // still describe it.
                             let mut refreshed = opened.snapshot;
                             let blame = std::mem::take(&mut refreshed.overview.blame);
                             let snapshot = Arc::new(refreshed);
@@ -187,9 +205,9 @@ impl Workbench {
                             app.status = "Source unchanged; comment list and review state refreshed without moving the view.".into();
                         }
                     }
-                    Ok(opened) => {
+                    Ok((opened, reports)) => {
                         app.last_request = Some(request);
-                        app.install(opened, cx);
+                        app.install(opened, reports, cx);
                     }
                     Err(e) => {
                         app.status = e.message;
@@ -271,7 +289,8 @@ impl Workbench {
         self.source_choice_index = index;
         cx.notify();
     }
-    pub fn install(&mut self, opened: Opened, cx: &mut Context<Self>) {
+    /// Shows `opened` with `reports`, the lens reports run on its patch.
+    pub fn install(&mut self, opened: Opened, reports: Vec<Report>, cx: &mut Context<Self>) {
         let mut opened = opened;
         let blame = std::mem::take(&mut opened.snapshot.overview.blame);
         let replacing = self.active.is_some();
@@ -292,6 +311,7 @@ impl Workbench {
         });
         // Rich items own copied prose independently of the replaced snapshot.
         self.rich_cache = None;
+        self.lens_reports = reports;
         self.viewport = None;
         self.selected_draft = None;
         self.line_context = None;
@@ -316,7 +336,8 @@ impl Workbench {
         self.source_choice_index = 0;
         self.search_hits.clear();
         self.drag_start = None;
-        self.annotations = Arc::default();
+        self.annotator_results = vec![];
+        self.merge_annotations();
         self.filter_files(cx);
         if let Some(id) = selected {
             self.select_file(id, cx)
@@ -519,8 +540,8 @@ impl Workbench {
                 if cancel.cancelled() || app.active.as_ref().is_none_or(|a| a.snapshot.id != id) {
                     return;
                 }
-                app.annotations = Arc::new(found);
-                app.mark_annotations();
+                app.annotator_results = found;
+                app.merge_annotations();
                 if !problems.is_empty() {
                     app.status = format!("Annotations: {}", problems.join("; "));
                 }
@@ -764,6 +785,25 @@ impl Workbench {
             };
             v.releases.insert(key, mark);
         }
+    }
+    /// Builds the one list the gutter, the file badges and the Annotations tab read: the
+    /// annotators' results, then the flags of each lens that is not switched off. Call it again
+    /// whenever either input or the switched-off setting changes.
+    pub(crate) fn merge_annotations(&mut self) {
+        let off = &self.settings.lenses_off;
+        let flags = self
+            .lens_reports
+            .iter()
+            .filter(|r| !off.contains(r.spec.id))
+            .flat_map(|r| r.flags().cloned());
+        self.annotations = Arc::new(
+            self.annotator_results
+                .iter()
+                .cloned()
+                .chain(flags)
+                .collect(),
+        );
+        self.mark_annotations();
     }
     fn mark_annotations(&mut self) {
         let (Some(a), Some(v)) = (&self.active, &self.viewport) else {

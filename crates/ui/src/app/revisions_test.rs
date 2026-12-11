@@ -108,10 +108,10 @@ fn files_are_read_after_install_for_the_review_still_open(cx: &mut TestAppContex
     let (window, workbench) = workbench(cx, reader.clone());
     cx.update_window(window, |_, _, cx| {
         workbench.update(cx, |app, cx| {
-            app.install(opened("first.rs", "new"), cx);
+            app.install(opened("first.rs", "new"), vec![], cx);
             assert!(app.active.is_some());
             assert!(app.revisions.is_none(), "install does not wait for reads");
-            app.install(opened("second.rs", "new"), cx);
+            app.install(opened("second.rs", "new"), vec![], cx);
         });
     })
     .unwrap();
@@ -143,7 +143,7 @@ fn a_read_finished_for_a_review_since_replaced_installs_nothing(cx: &mut TestApp
     let reader = Arc::new(Reader::default());
     let (window, workbench) = workbench(cx, reader.clone());
     cx.update_window(window, |_, _, cx| {
-        workbench.update(cx, |app, cx| app.install(two_files(), cx));
+        workbench.update(cx, |app, cx| app.install(two_files(), vec![], cx));
     })
     .unwrap();
     // Run single tasks until the loader's reads are done but before its result reaches the
@@ -154,7 +154,7 @@ fn a_read_finished_for_a_review_since_replaced_installs_nothing(cx: &mut TestApp
     cx.update_window(window, |_, _, cx| {
         workbench.update(cx, |app, cx| {
             assert!(app.revisions.is_none(), "the result has not landed yet");
-            app.install(opened("notes.md", "new"), cx);
+            app.install(opened("notes.md", "new"), vec![], cx);
         });
     })
     .unwrap();
@@ -171,7 +171,7 @@ fn a_loader_cancelled_during_a_read_starts_no_other_and_installs_nothing(cx: &mu
     let (window, workbench) = workbench(cx, reader.clone());
     cx.update_window(window, |_, _, cx| {
         workbench.update(cx, |app, cx| {
-            app.install(two_files(), cx);
+            app.install(two_files(), vec![], cx);
             *reader.switch_during_read.lock().unwrap() = Some(app.revisions_cancel.clone());
         });
     })

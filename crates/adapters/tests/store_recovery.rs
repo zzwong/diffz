@@ -98,6 +98,7 @@ fn settings_are_global_and_survive_restart() {
             rich: false,
             rich_inline: false,
             saved_replies: Vec::new(),
+            lenses_off: ["flagger".to_string()].into(),
             ..Default::default()
         })
         .unwrap();
@@ -108,6 +109,7 @@ fn settings_are_global_and_survive_restart() {
     assert_eq!(s.wrap, Some(false));
     assert_eq!(s.font_size, 15.0);
     assert_eq!(s.theme, Some("tokyo-night".into()));
+    assert!(s.lenses_off.contains("flagger"));
 }
 
 #[test]

@@ -1,0 +1,392 @@
+//! Lens reports through every way a snapshot is installed, and their flags in the one
+//! annotation list.
+use super::Workbench;
+use diffz_core::{
+    annotation::{Anchor, Annotation, DiffCheck, Severity},
+    domain::*,
+    export::ContextExport,
+    lens::{Found, Lens, Mark, Spec},
+    provider::*,
+    registry::Registry,
+    review::*,
+};
+use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext, WindowOptions};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+/// Opens whatever was queued last, and keeps settings in memory.
+#[derive(Default)]
+struct Queued {
+    next: Mutex<Option<Opened>>,
+    settings: Mutex<Settings>,
+}
+impl WorkbenchServices for Queued {
+    fn open(&self, _: OpenRequest, _: Cancellation) -> Result<Opened, ServiceError> {
+        Ok(self.next.lock().unwrap().clone().expect("a queued review"))
+    }
+    fn save_draft(&self, _: Draft) -> Result<u64, ServiceError> {
+        panic!("unexpected write")
+    }
+    fn discard_draft(&self, _: DraftId, _: u64) -> Result<(), ServiceError> {
+        panic!("unexpected discard")
+    }
+    fn save_view(&self, _: &SnapshotId, _: SavedView) -> Result<(), ServiceError> {
+        Ok(())
+    }
+    fn settings(&self) -> Result<Settings, ServiceError> {
+        Ok(self.settings.lock().unwrap().clone())
+    }
+    fn save_settings(&self, settings: Settings) -> Result<(), ServiceError> {
+        *self.settings.lock().unwrap() = settings;
+        Ok(())
+    }
+    fn recent(&self) -> Result<Vec<RecentSession>, ServiceError> {
+        Ok(vec![])
+    }
+    fn prepare(
+        &self,
+        _: &SnapshotId,
+        _: Vec<Draft>,
+        _: Verdict,
+        _: String,
+    ) -> Result<PreparedReview, ServiceError> {
+        panic!("unexpected prepare")
+    }
+    fn publish(&self, _: PreparedReview) -> Result<OutboxEntry, ServiceError> {
+        panic!("unexpected publish")
+    }
+    fn outbox(&self) -> Result<Vec<OutboxEntry>, ServiceError> {
+        Ok(vec![])
+    }
+    fn reconcile(&self, _: OperationId) -> Result<OutboxEntry, ServiceError> {
+        panic!("unexpected reconcile")
+    }
+    fn export(&self, _: ContextExport, _: PathBuf) -> Result<(), ServiceError> {
+        panic!("unexpected export")
+    }
+    fn writes_enabled(&self) -> bool {
+        false
+    }
+    fn fresh_id(&self) -> String {
+        "lens".into()
+    }
+}
+
+/// Flags each added line reading `flag me`, and counts its runs in the summary.
+#[derive(Default)]
+struct Flagger(AtomicUsize);
+impl Lens for Flagger {
+    fn spec(&self) -> Spec {
+        Spec {
+            id: "flagger",
+            title: "Flagger",
+            limits: "Test rules only.",
+        }
+    }
+    fn marks(&self, s: &Snapshot, _: &Cancellation) -> Result<Option<Found>, String> {
+        let run = self.0.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut marks = vec![];
+        for file in &s.patch.files {
+            for row in file.hunks.iter().flat_map(|h| &h.rows) {
+                if let Some(line) = row.new_line
+                    && &*row.text == "flag me"
+                {
+                    marks.push(Mark::Flag(Annotation {
+                        anchor: Anchor::Lines {
+                            path: file.display_path(),
+                            side: Side::Right,
+                            start: line,
+                            end: line,
+                        },
+                        severity: Severity::Warning,
+                        title: "Flagged".into(),
+                        body: None,
+                        source: String::new(),
+                    }));
+                }
+            }
+        }
+        Ok(Some(Found {
+            summary: format!("run {run}"),
+            marks,
+        }))
+    }
+}
+
+#[derive(Debug)]
+struct Choices(Vec<SourceChoice>, Opened);
+impl SourceChoices for Choices {
+    fn title(&self) -> &str {
+        "Choose"
+    }
+    fn possibly_partial(&self) -> bool {
+        false
+    }
+    fn entries(&self) -> &[SourceChoice] {
+        &self.0
+    }
+    fn open(&self, _: usize, _: Cancellation) -> Result<Opened, ServiceError> {
+        Ok(self.1.clone())
+    }
+}
+
+/// Line 2 has trailing whitespace for the diff check; line 3 is for the lens.
+fn review(path: &str) -> Opened {
+    let patch = format!(
+        "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,2 +1,3 @@\n keep\n-old\n+new \n+flag me\n"
+    );
+    let report = diffz_core::patch::parse_patch(patch.as_bytes(), Default::default()).unwrap();
+    Opened {
+        snapshot: Snapshot::new(path.into(), report, None, vec![]),
+        drafts: vec![],
+        view: SavedView::default(),
+    }
+}
+
+fn request() -> OpenRequest {
+    OpenRequest::Fixture("lens".into())
+}
+
+fn workbench(
+    cx: &mut TestAppContext,
+    services: Arc<Queued>,
+) -> (AnyWindowHandle, Entity<Workbench>, Arc<Flagger>) {
+    let lens = Arc::new(Flagger::default());
+    let mut registry = Registry::default();
+    registry.add_annotator(Arc::new(DiffCheck));
+    registry.add_lens(lens.clone());
+    let registry = Arc::new(registry);
+    cx.update(gpui_kit::init);
+    let (window, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(services, registry, None, None, window, cx))
+        })
+        .unwrap()
+    });
+    (window, workbench, lens)
+}
+
+fn with<R>(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    workbench: &Entity<Workbench>,
+    f: impl FnOnce(&mut Workbench, &mut gpui_kit::Window, &mut gpui_kit::Context<Workbench>) -> R,
+) -> R {
+    cx.update_window(window, |_, window, cx| {
+        workbench.update(cx, |app, cx| f(app, window, cx))
+    })
+    .unwrap()
+}
+
+/// (source, path, first line) of each entry in the Annotations tab's list.
+fn listed(app: &Workbench) -> Vec<(String, String, u32)> {
+    app.annotations
+        .iter()
+        .map(|n| match &n.anchor {
+            Anchor::Lines { path, start, .. } => (n.source.clone(), path.clone(), *start),
+            Anchor::File { path } => (n.source.clone(), path.clone(), 0),
+        })
+        .collect()
+}
+
+fn both(path: &str) -> Vec<(String, String, u32)> {
+    vec![
+        ("diff check".into(), path.into(), 2),
+        ("flagger".into(), path.into(), 3),
+    ]
+}
+
+/// Settles the view save, which waits on a real-time timer the test executor does not run, so
+/// a refresh is not refused for unsaved changes.
+fn saved(app: &mut Workbench) {
+    let a = app.active.as_mut().unwrap();
+    a.view_ack = a.view.revision;
+}
+
+fn reviewing(app: &Workbench) -> String {
+    app.active.as_ref().unwrap().snapshot.patch.files[0].display_path()
+}
+
+#[gpui_kit::test]
+fn lens_flags_are_listed_at_install_and_join_the_annotators_results(cx: &mut TestAppContext) {
+    let services = Arc::new(Queued::default());
+    let (window, workbench, _) = workbench(cx, services);
+    with(cx, window, &workbench, |app, _, cx| {
+        let opened = review("a.txt");
+        let reports = app
+            .registry
+            .project(&opened.snapshot, &Cancellation::default());
+        app.install(opened, reports, cx);
+        assert_eq!(
+            listed(app),
+            [("flagger".into(), "a.txt".into(), 3)],
+            "the lens flag is there before the annotators return"
+        );
+        let v = app.viewport.as_ref().unwrap().borrow();
+        assert_eq!(
+            v.annotations.get(&(Side::Right, 3)),
+            Some(&Severity::Warning)
+        );
+    });
+    cx.run_until_parked();
+    with(cx, window, &workbench, |app, _, _| {
+        assert_eq!(listed(app), both("a.txt"));
+        let v = app.viewport.as_ref().unwrap().borrow();
+        assert!(v.annotations.contains_key(&(Side::Right, 2)));
+        assert!(v.annotations.contains_key(&(Side::Right, 3)));
+    });
+}
+
+#[gpui_kit::test]
+fn a_normal_open_installs_the_reports_for_its_snapshot(cx: &mut TestAppContext) {
+    let services = Arc::new(Queued::default());
+    *services.next.lock().unwrap() = Some(review("open.txt"));
+    let (window, workbench, _) = workbench(cx, services);
+    with(cx, window, &workbench, |app, _, cx| {
+        app.open(request(), false, cx)
+    });
+    cx.run_until_parked();
+    with(cx, window, &workbench, |app, _, _| {
+        assert_eq!(reviewing(app), "open.txt");
+        assert_eq!(app.lens_reports.len(), 1);
+        assert_eq!(listed(app), both("open.txt"));
+    });
+}
+
+#[gpui_kit::test]
+fn a_source_choice_installs_the_reports_for_its_snapshot(cx: &mut TestAppContext) {
+    let services = Arc::new(Queued::default());
+    let (window, workbench, _) = workbench(cx, services);
+    with(cx, window, &workbench, |app, _, cx| {
+        app.source_choices = Some(Arc::new(Choices(
+            vec![SourceChoice {
+                label: "chosen".into(),
+                request: request(),
+            }],
+            review("chosen.txt"),
+        )));
+        app.choose_source(0, cx);
+    });
+    cx.run_until_parked();
+    with(cx, window, &workbench, |app, _, _| {
+        assert_eq!(reviewing(app), "chosen.txt");
+        assert_eq!(listed(app), both("chosen.txt"));
+    });
+}
+
+#[gpui_kit::test]
+fn an_offered_revision_keeps_its_reports_until_accepted(cx: &mut TestAppContext) {
+    let services = Arc::new(Queued::default());
+    *services.next.lock().unwrap() = Some(review("first.txt"));
+    let (window, workbench, lens) = workbench(cx, services.clone());
+    with(cx, window, &workbench, |app, _, cx| {
+        app.open(request(), false, cx)
+    });
+    cx.run_until_parked();
+
+    // The same snapshot again keeps the reports on screen.
+    with(cx, window, &workbench, |app, _, cx| {
+        saved(app);
+        app.open(request(), true, cx)
+    });
+    cx.run_until_parked();
+    with(cx, window, &workbench, |app, _, _| {
+        assert_eq!(lens.0.load(Ordering::Relaxed), 2, "{}", app.status);
+        assert_eq!(reviewing(app), "first.txt");
+        assert_eq!(app.lens_reports[0].summary, "run 1");
+        assert!(app.offered.is_none());
+    });
+
+    *services.next.lock().unwrap() = Some(review("second.txt"));
+    with(cx, window, &workbench, |app, _, cx| {
+        saved(app);
+        app.open(request(), true, cx)
+    });
+    cx.run_until_parked();
+    with(cx, window, &workbench, |app, _, cx| {
+        let (offer, reports) = app.offered.as_ref().unwrap();
+        assert_eq!(offer.snapshot.patch.files[0].display_path(), "second.txt");
+        assert_eq!(reports[0].summary, "run 3");
+        assert_eq!(reviewing(app), "first.txt");
+        assert_eq!(app.lens_reports[0].summary, "run 1");
+        assert_eq!(listed(app), both("first.txt"));
+        saved(app);
+        app.accept_offer(cx);
+        assert_eq!(reviewing(app), "second.txt");
+        assert_eq!(app.lens_reports[0].summary, "run 3");
+        assert_eq!(listed(app), [("flagger".into(), "second.txt".into(), 3)]);
+    });
+    cx.run_until_parked();
+    with(cx, window, &workbench, |app, _, _| {
+        assert_eq!(listed(app), both("second.txt"));
+    });
+}
+
+#[gpui_kit::test]
+fn a_switched_off_lens_loses_its_flags_without_another_run(cx: &mut TestAppContext) {
+    let services = Arc::new(Queued::default());
+    services
+        .settings
+        .lock()
+        .unwrap()
+        .lenses_off
+        .insert("flagger".into());
+    *services.next.lock().unwrap() = Some(review("off.txt"));
+    let (window, workbench, lens) = workbench(cx, services);
+    with(cx, window, &workbench, |app, _, cx| {
+        app.open(request(), false, cx)
+    });
+    cx.run_until_parked();
+    with(cx, window, &workbench, |app, _, _| {
+        assert_eq!(listed(app), [("diff check".into(), "off.txt".into(), 2)]);
+        assert!(
+            !app.viewport
+                .as_ref()
+                .unwrap()
+                .borrow()
+                .annotations
+                .contains_key(&(Side::Right, 3))
+        );
+        app.settings.lenses_off.clear();
+        app.merge_annotations();
+        assert_eq!(listed(app), both("off.txt"));
+        assert_eq!(lens.0.load(Ordering::Relaxed), 1);
+    });
+}
+
+#[gpui_kit::test]
+fn choosing_an_entry_in_the_annotations_tab_lands_on_its_line(cx: &mut TestAppContext) {
+    let services = Arc::new(Queued::default());
+    let mut opened = review("one.txt");
+    let other = review("two.txt").snapshot.patch.files.remove(0);
+    opened.snapshot.patch.files.push(other);
+    *services.next.lock().unwrap() = Some(opened);
+    let (window, workbench, _) = workbench(cx, services);
+    with(cx, window, &workbench, |app, _, cx| {
+        app.open(request(), false, cx)
+    });
+    cx.run_until_parked();
+    let entries = with(cx, window, &workbench, |app, _, _| listed(app));
+    assert_eq!(entries.len(), 4);
+    assert!(entries.iter().any(|(source, ..)| source == "flagger"));
+    assert!(entries.iter().any(|(source, ..)| source == "diff check"));
+    // Walk the list backwards so each entry moves the view to another place.
+    for (index, (_, path, line)) in entries.iter().enumerate().rev() {
+        with(cx, window, &workbench, |app, window, cx| {
+            app.jump_to_annotation(index, window, cx);
+            let a = app.active.as_ref().unwrap();
+            let v = app.viewport.as_ref().unwrap().borrow();
+            assert_eq!(a.snapshot.file(&v.file).unwrap().display_path(), *path);
+            let selection = v.selection.as_ref().unwrap();
+            assert_eq!(
+                (selection.start.side, selection.start.line),
+                (Side::Right, *line)
+            );
+        });
+    }
+}
