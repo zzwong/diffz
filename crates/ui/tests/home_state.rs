@@ -755,6 +755,12 @@ fn iso_timestamps_read_as_unix_seconds() {
         iso_unix_secs("2023-11-14T22:13:20-05:30"),
         Some(1_700_019_800)
     );
+    // ISO 8601 allows the offset without a colon or without minutes.
+    assert_eq!(
+        iso_unix_secs("2023-11-14T22:13:20+0200"),
+        Some(1_699_992_800)
+    );
+    assert_eq!(iso_unix_secs("2023-11-14T22:13:20+02"), Some(1_699_992_800));
     // Leap days count.
     assert_eq!(iso_unix_secs("2024-02-29T00:00:00Z"), Some(1_709_164_800));
 }
@@ -767,6 +773,8 @@ fn malformed_timestamps_read_as_nothing() {
         "2023-13-01T00:00:00Z",
         "2023-11-14",
         "2023-11-14T25:00:00Z",
+        "2023-11-14T22:13:20+020",
+        "2023-11-14T22:13:20+",
     ] {
         assert_eq!(iso_unix_secs(text), None, "{text:?}");
     }

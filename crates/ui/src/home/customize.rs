@@ -1,9 +1,9 @@
 use super::state::{HomeNav, reset_home_layout_defaults};
 use crate::app::Workbench;
 use crate::design::{
-    ANCHORED_GAP, ANCHORED_MARGIN, ANCHORED_MAX_HEIGHT, ButtonStyle, Role as Ty, SPACE_4, SPACE_8,
-    SPACE_12, Segment, TypeStyle, anchored_overlay, button, card, row, section_label, segmented,
-    toggle,
+    ANCHORED_FORM_MAX_HEIGHT, ANCHORED_GAP, ANCHORED_MARGIN, ANCHORED_MAX_HEIGHT, ButtonStyle,
+    Role as Ty, SPACE_4, SPACE_8, SPACE_12, Segment, TypeStyle, anchored_overlay, button, card,
+    row, section_label, segmented, toggle,
 };
 use crate::theme::{Ground, Ink};
 use diffz_core::home::{HomeSettings, LaunchBehavior};
@@ -26,13 +26,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         if self.home.customize_open {
-            self.home.customize_open = false;
-            let back = if self.home.customize_from_rail {
-                &self.home.customize_rail_button
-            } else {
-                &self.home.customize_button
-            };
-            back.focus(window, cx);
+            self.close_home_customize(window, cx);
         } else {
             // A hidden rail has no button to open beside.
             self.home.customize_from_rail = from_rail && self.home.rail_visible;
@@ -40,6 +34,25 @@ impl Workbench {
             self.home.customize_focus.focus(window, cx);
         }
         cx.notify();
+    }
+
+    /// Closes Customize and gives focus back to the button it opened from, so the next Tab
+    /// continues from there.
+    pub(crate) fn close_home_customize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.home.customize_open = false;
+        let back = if self.home.customize_from_rail {
+            &self.home.customize_rail_button
+        } else {
+            &self.home.customize_button
+        };
+        back.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Whether the keyboard is inside the open Customize card, whose own controls take the
+    /// keys Home otherwise reads for the inbox.
+    pub(crate) fn home_customize_has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.home.customize_open && self.home.customize_focus.contains_focused(window, cx)
     }
 
     pub(crate) fn home_customize_popover(
@@ -101,10 +114,7 @@ impl Workbench {
                 c.notify();
             }
         });
-        let close = std::rc::Rc::new(cx.listener(|a, _: &(), _, c| {
-            a.home.customize_open = false;
-            c.notify();
-        }));
+        let close = std::rc::Rc::new(cx.listener(|a, _: &(), w, c| a.close_home_customize(w, c)));
         let reset = cx.listener(|a, _, _, c| {
             reset_home_layout_defaults(&mut a.settings.home);
             a.save_settings(c);
@@ -157,7 +167,7 @@ impl Workbench {
         });
 
         anchored_overlay("home-customize", "Customize Home", anchor, skin)
-            .max_height(room.clamp(ANCHORED_MAX_HEIGHT, px(720.)))
+            .max_height(room.clamp(ANCHORED_MAX_HEIGHT, ANCHORED_FORM_MAX_HEIGHT))
             .focus(&self.home.customize_focus)
             .return_focus(Some(back.clone()))
             .on_dismiss(move |window, app| dismiss(&(), window, app))

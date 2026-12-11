@@ -343,8 +343,21 @@ impl Workbench {
                 return;
             }
             if !mods.modified() {
+                if self.home_customize_has_focus(window, cx) {
+                    if key == "," {
+                        self.toggle_home_customize(false, window, cx);
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
+                // A focused button, switch or row activates itself on Enter. Home reads
+                // Enter for the cursor row only when nothing of its own has focus.
+                let own_control_focused = window
+                    .focused(cx)
+                    .is_some_and(|f| f != self.home.focus && f != self.root_focus);
                 let len = self.home_rows(cx).len();
                 match key {
+                    "enter" if own_control_focused => return,
                     "/" => {
                         self.home
                             .omnibox_input

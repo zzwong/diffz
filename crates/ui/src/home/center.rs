@@ -5,9 +5,9 @@ use super::state::{
 };
 use crate::app::{Panel, Workbench};
 use crate::design::{
-    ButtonStyle, FIELD_HEIGHT, NoticeTone, RADIUS_MD, Role as Ty, SPACE_2, SPACE_4, SPACE_8,
-    SPACE_12, Status, TypeStyle, button, card, chip, empty, field, icon_button, keycap, list_row,
-    loading, notice, row, section_heading, status_mark,
+    ButtonStyle, NoticeTone, RADIUS_SM, Role as Ty, SPACE_2, SPACE_4, SPACE_8, SPACE_12, Status,
+    TypeStyle, button, card, chip, empty, field, icon_button, keycap, list_row, loading, notice,
+    row, section_heading, status_mark,
 };
 use crate::theme::{Ground, Ink, Skin, Tone};
 use diffz_core::{domain::ProviderId, provider::OpenRequest, review_details::ReviewDecision};
@@ -16,17 +16,16 @@ use gpui_kit::{prelude::*, *};
 use std::collections::HashMap;
 
 /// A shell command in the code font beside the button that copies it, as Home offers
-/// `gh auth login` while the user is signed out.
+/// `gh auth login` while the user is signed out. It is drawn like inline code in Markdown,
+/// with no border and no field height, so it does not read as another button.
 pub(super) fn command_line(text: &'static str, skin: Skin, ground: Ground) -> Div {
     let fill = skin.control(ground);
     div()
         .flex()
         .items_center()
-        .h(FIELD_HEIGHT)
-        .px(SPACE_8)
-        .rounded(RADIUS_MD)
-        .border_1()
-        .border_color(skin.border)
+        .px(SPACE_4)
+        .py(SPACE_2)
+        .rounded(RADIUS_SM)
         .bg(fill)
         .ty(Ty::Body)
         .mono()

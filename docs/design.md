@@ -226,7 +226,8 @@ before any key listener sees them, so a key listener on the card cannot
 keep focus in. An anchored menu opens below its anchor and flips above it,
 and stays 8 px inside the window. Up and Down move between its rows, and a
 second click on its anchor closes it. An anchored overlay that holds a long
-form takes `max_height` for the room the window has, and scrolls past it. The backdrop is black at 45%.
+form takes `max_height` for the room the window has, and scrolls past it.
+The backdrop is black at 45%.
 
 A keycap draws arrows and Enter as icons. Noto Sans has no arrow glyphs,
 and the face fontconfig falls back to draws them too small to read at the

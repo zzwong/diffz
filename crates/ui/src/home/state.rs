@@ -139,7 +139,16 @@ pub fn iso_unix_secs(text: &str) -> Option<i64> {
     let offset = match zone.as_bytes().first() {
         None | Some(b'Z' | b'z') => 0,
         Some(sign) => {
-            let (h, m) = zone[1..].split_once(':').unwrap_or((&zone[1..], "0"));
+            // RFC 3339 writes +hh:mm; ISO 8601 also allows +hhmm and +hh.
+            let digits = &zone[1..];
+            let (h, m) = match digits.split_once(':') {
+                Some(parts) => parts,
+                None if digits.len() == 4 && digits.is_ascii() => digits.split_at(2),
+                None => (digits, "0"),
+            };
+            if h.len() != 2 || m.len() > 2 {
+                return None;
+            }
             let magnitude = h.parse::<i64>().ok()? * 3600 + m.parse::<i64>().ok()? * 60;
             if *sign == b'-' { -magnitude } else { magnitude }
         }

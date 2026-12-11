@@ -258,8 +258,7 @@ impl Workbench {
                         .focus(window, cx);
                 } else if self.showing_home {
                     if self.home.customize_open {
-                        self.home.customize_open = false;
-                        self.home.focus.focus(window, cx);
+                        self.close_home_customize(window, cx);
                     } else if self.home.add_repo_open
                         || self
                             .home
