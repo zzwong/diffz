@@ -185,6 +185,8 @@ impl AnchorSlot {
 
 enum Mode {
     Modal(Modal),
+    /// The whole window less [`FILL_MARGIN`] on every side.
+    Fill,
     Anchored(AnchorSlot),
 }
 
@@ -222,6 +224,16 @@ pub fn modal(
     skin: Skin,
 ) -> Overlay {
     Overlay::new(id.into(), title.into(), Mode::Modal(width), skin)
+}
+
+/// A modal overlay that fills the window less a margin, for content that wants all the
+/// room it can get, such as an image viewer. `title` names it and heads it.
+pub fn fill_overlay(
+    id: impl Into<ElementId>,
+    title: impl Into<SharedString>,
+    skin: Skin,
+) -> Overlay {
+    Overlay::new(id.into(), title.into(), Mode::Fill, skin)
 }
 
 /// An overlay beside `anchor`, 240 to 360 px wide by its content.
@@ -359,6 +371,7 @@ impl Overlay {
                 .max_h_full()
                 .rounded(RADIUS_XL)
                 .shadow(sheet_shadow()),
+            Mode::Fill => base.size_full().rounded(RADIUS_XL).shadow(sheet_shadow()),
             Mode::Anchored(_) => base
                 .min_w(ANCHORED_MIN_WIDTH)
                 .max_w(ANCHORED_MAX_WIDTH)
@@ -385,7 +398,8 @@ impl RenderOnce for Overlay {
         }
         let esc = self.esc;
         let scope = self.focus.clone();
-        let modal = matches!(self.mode, Mode::Modal(_));
+        let modal = matches!(self.mode, Mode::Modal(_) | Mode::Fill);
+        let fill = matches!(self.mode, Mode::Fill);
         let menu = self.role == Role::Menu;
         let keys = dismiss.clone();
         card = card.on_key_down(move |event, window, cx| {
@@ -455,7 +469,7 @@ impl RenderOnce for Overlay {
             None => card.into_any_element(),
         };
         match self.mode {
-            Mode::Modal(_) => div()
+            Mode::Modal(_) | Mode::Fill => div()
                 .id(ElementId::NamedChild(
                     std::sync::Arc::new(self.id.clone()),
                     "backdrop".into(),
@@ -467,9 +481,8 @@ impl RenderOnce for Overlay {
                 .flex()
                 .items_start()
                 .when(!self.start, |d| d.justify_center())
-                .px(SPACE_20)
-                .pt(MODAL_TOP)
-                .pb(SPACE_20)
+                .when(fill, |d| d.p(FILL_MARGIN))
+                .when(!fill, |d| d.px(SPACE_20).pt(MODAL_TOP).pb(SPACE_20))
                 .on_mouse_down(MouseButton::Left, {
                     let dismiss = dismiss.clone();
                     move |_, window, cx| {

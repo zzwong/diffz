@@ -220,6 +220,8 @@ pub(crate) struct Workbench {
     pub palette_scroll: ScrollHandle,
     pub showing_home: bool,
     pub home: crate::home::HomeState,
+    /// Changed images of the open review, and the viewer.
+    pub(crate) media: crate::media::MediaView,
     _subscriptions: Vec<Subscription>,
 }
 impl Workbench {
@@ -526,6 +528,7 @@ impl Workbench {
             palette_scroll: ScrollHandle::new(),
             showing_home: false,
             home,
+            media: crate::media::MediaView::new(cx),
             _subscriptions: subscriptions,
         };
         if let Some(reference) = this.settings.theme.clone() {
@@ -1012,6 +1015,8 @@ mod chrome_test;
 mod commits_test;
 #[cfg(test)]
 mod lens_test;
+#[cfg(test)]
+mod media_test;
 #[cfg(test)]
 mod revisions_test;
 #[cfg(test)]

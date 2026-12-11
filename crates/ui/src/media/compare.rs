@@ -1,0 +1,161 @@
+//! The 2-up compare shown in place of the diff rows for a changed image.
+use super::*;
+use crate::app::Workbench;
+use crate::design::{
+    MEDIA_STACK_BELOW, MediaBody, SPACE_12, SPACE_16, media_card, media_note, media_pair,
+};
+use crate::theme::Ground;
+use diffz_core::{domain::Snapshot, patch::ChangeKind};
+use gpui_kit::{prelude::*, *};
+
+impl Workbench {
+    /// The compare for the file on screen when it is a PNG or JPEG in a local review, and
+    /// `None` for every other file. Showing it asks the store for that file's two sides.
+    pub(crate) fn image_compare(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (snapshot, file_id) = {
+            let v = self.viewport.as_ref()?.borrow();
+            (v.snapshot.clone(), v.file.clone())
+        };
+        let file = snapshot.file(&file_id)?;
+        if !candidate(&snapshot, file) {
+            return None;
+        }
+        // Git reports a version on each side unless the file was added or deleted, so the
+        // line that names a size change keeps its place while the sides load.
+        let both_sides = !matches!(file.kind, ChangeKind::Added | ChangeKind::Deleted);
+        let paths = [side_path(file, Side::Left), side_path(file, Side::Right)];
+        let jobs = self.media.store_for(&snapshot).show(&file_id);
+        self.run_media_jobs(&snapshot, jobs, cx);
+        let state = |side: Side| {
+            self.media
+                .store
+                .as_ref()
+                .and_then(|store| {
+                    store.state(&ImageKey {
+                        file: file_id.clone(),
+                        side,
+                    })
+                })
+                .cloned()
+                .unwrap_or(ImageState::Pending)
+        };
+        let (before, after) = (state(Side::Left), state(Side::Right));
+        let skin = self.skin();
+        let card = |side: Side, state: &ImageState, cx: &mut Context<Self>| {
+            let shown = media_side(side);
+            let path = match side {
+                Side::Left => &paths[0],
+                Side::Right => &paths[1],
+            };
+            let body = match state {
+                ImageState::Ready(ready) => MediaBody::Image {
+                    image: ready.image.clone(),
+                    width: ready.facts.width,
+                    height: ready.facts.height,
+                },
+                ImageState::Pending => MediaBody::Loading,
+                other => MediaBody::Notice {
+                    text: sentence(other, shown, path).unwrap_or_default().into(),
+                    copy_path: (!matches!(other, ImageState::Missing))
+                        .then(|| SharedString::from(path.clone())),
+                },
+            };
+            let file = file_id.clone();
+            media_card(("image-side", side as usize), shown, body, skin)
+                .a11y_label(a11y_label(shown, path, state))
+                .focus_handle(self.media.card_focus(side))
+                .when_some(facts_line(state), |c, facts| c.facts(facts))
+                .when_some(kind(state), |c, kind| c.kind(kind))
+                .when(matches!(state, ImageState::Ready(_)), |c| {
+                    c.on_open(cx.listener(move |this, _, window, cx| {
+                        this.open_viewer(file.clone(), side, window, cx)
+                    }))
+                })
+        };
+        let stacked = self.diff_pane_width(window) < f32::from(MEDIA_STACK_BELOW);
+        let change = dimension_change(&before, &after);
+        let before_card = card(Side::Left, &before, cx);
+        let after_card = card(Side::Right, &after, cx);
+        Some(
+            div()
+                .id("image-compare")
+                .track_focus(&self.diff_focus)
+                .key_context("WorkbenchDiff")
+                .size_full()
+                .min_w_0()
+                .min_h_0()
+                .overflow_y_scroll()
+                .bg(skin.base)
+                .child(
+                    div()
+                        .p(SPACE_16)
+                        .flex()
+                        .flex_col()
+                        .gap(SPACE_12)
+                        .when(both_sides, |d| {
+                            d.child(media_note(change, skin, Ground::Base))
+                        })
+                        .child(media_pair(before_card, after_card, stacked)),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The width the diff pane gets beside the panels that are open.
+    fn diff_pane_width(&self, window: &Window) -> f32 {
+        let window_width = f32::from(window.viewport_size().width);
+        let files = if self.files_visible {
+            self.files_width
+        } else {
+            0.
+        };
+        // Below this width the context panel floats over the diff instead of taking room.
+        let inspector = if self.inspector_visible && window_width >= 1100. {
+            self.overview_width
+        } else {
+            0.
+        };
+        window_width - files - inspector
+    }
+
+    pub(crate) fn run_media_jobs(
+        &mut self,
+        snapshot: &Arc<Snapshot>,
+        jobs: Vec<Job>,
+        cx: &mut Context<Self>,
+    ) {
+        for job in jobs {
+            let services = self.services.clone();
+            let snapshot = snapshot.clone();
+            cx.spawn(async move |this, cx| {
+                let work = job.clone();
+                let outcome = cx
+                    .background_spawn(async move { load(&*services, &snapshot, &work) })
+                    .await;
+                let _ = this.update(cx, |app, cx| app.media_finished(job, outcome, cx));
+            })
+            .detach();
+        }
+    }
+
+    fn media_finished(&mut self, job: Job, outcome: Outcome, cx: &mut Context<Self>) {
+        let Some(snapshot) = self.active.as_ref().map(|a| a.snapshot.clone()) else {
+            return;
+        };
+        let Some(store) = self
+            .media
+            .store
+            .as_mut()
+            .filter(|store| store.generation() == job.generation)
+        else {
+            return;
+        };
+        let next = store.finish(job.generation, &job.key, outcome);
+        self.run_media_jobs(&snapshot, next, cx);
+        cx.notify();
+    }
+}

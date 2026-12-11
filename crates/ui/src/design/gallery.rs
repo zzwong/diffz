@@ -10,6 +10,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::{Role as A11yRole, prelude::*, *};
 
+mod media;
+
 /// The candidates the weight specimen draws. The interface family comes first; the rest are
 /// the families the Linux choice was made between.
 const SPECIMEN_FAMILIES: [&str; 4] = [".SystemUIFont", "DejaVu Sans", "Noto Sans", "Adwaita Sans"];
@@ -28,17 +30,25 @@ enum Page {
     Controls,
     Rows,
     Frames,
+    Media,
     Type,
 }
 
 impl Page {
-    const ALL: [Page; 4] = [Page::Controls, Page::Rows, Page::Frames, Page::Type];
+    const ALL: [Page; 5] = [
+        Page::Controls,
+        Page::Rows,
+        Page::Frames,
+        Page::Media,
+        Page::Type,
+    ];
 
     fn label(self) -> &'static str {
         match self {
             Page::Controls => "Controls",
             Page::Rows => "Rows",
             Page::Frames => "Frames",
+            Page::Media => "Media",
             Page::Type => "Type",
         }
     }
@@ -79,6 +89,10 @@ pub struct Gallery {
     inline_button: FocusHandle,
     edge_button: FocusHandle,
     reason: Option<SharedString>,
+    pictures: Option<(media::Picture, media::Picture)>,
+    viewer: Option<MediaSide>,
+    viewer_focus: FocusHandle,
+    viewer_return: Option<FocusHandle>,
 }
 
 /// Opens the gallery window and runs until it closes.
@@ -188,6 +202,10 @@ impl Gallery {
             inline_button: cx.focus_handle(),
             edge_button: cx.focus_handle(),
             reason: None,
+            pictures: media::pictures(),
+            viewer: None,
+            viewer_focus: cx.focus_handle(),
+            viewer_return: None,
         }
     }
 
@@ -1756,10 +1774,12 @@ impl Render for Gallery {
             Page::Controls => self.controls(cx),
             Page::Rows => self.rows(cx),
             Page::Frames => self.frames(cx),
+            Page::Media => self.media_page(cx),
             Page::Type => self.type_page(cx),
         };
         let modal = self.modal.map(|m| self.modal_overlay(m, cx));
         let menu = self.menu.map(|at| self.menu_overlay(at, cx));
+        let viewer = self.viewer.map(|side| self.media_viewer(side, cx));
         let open_edge = Self::act(cx, |g, _: (), window, cx| {
             g.open_menu(MenuAt::Edge, window, cx)
         });
@@ -1814,5 +1834,6 @@ impl Render for Gallery {
             .child(self.footer(edge))
             .children(menu)
             .children(modal)
+            .children(viewer)
     }
 }

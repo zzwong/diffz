@@ -136,6 +136,9 @@ pub const PICKER_LIST_HEIGHT: Pixels = px(320.);
 pub const ANCHORED_FORM_MAX_HEIGHT: Pixels = px(720.);
 /// How far below the window's top a modal card starts, leaving the toolbar in view.
 pub const MODAL_TOP: Pixels = px(72.);
+/// The window's edge kept around an overlay that fills the window. It is wider than the
+/// 20 px step of the spacing scale so the dimmed page still reads as a frame around it.
+pub const FILL_MARGIN: Pixels = px(24.);
 
 /// The shadow of a sheet that covers part of the window.
 pub fn sheet_shadow() -> Vec<BoxShadow> {

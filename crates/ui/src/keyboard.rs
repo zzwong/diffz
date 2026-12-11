@@ -114,6 +114,10 @@ impl Workbench {
         if self.panel == Panel::Line && self.handle_comment_menu_key(event, window, cx) {
             return;
         }
+        if self.panel == Panel::None && self.viewer_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if self.panel == Panel::None
             && self.find_visible
             && key == "enter"
