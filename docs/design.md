@@ -1,0 +1,159 @@
+# Design
+
+diffz is where a reviewer decides whether a change should land. The reviewer
+asks three questions, and every surface serves one of them:
+
+- What changed? The diff, the file tree, lenses and commits.
+- What was it meant to do? The description, intent, commit messages and
+  sessions.
+- What shows it works? Checks, screenshots, findings and attachments.
+
+The diff is the content. Everything around it, from the file list to the
+thread panels, should read quickly, stay out of the way and look like one
+program.
+
+This page is the contract for interface code in `crates/ui`. The tokens and
+helpers live in `crates/ui/src/design/`, the derived colours in
+`crates/ui/src/theme.rs`.
+
+## Rules
+
+Each rule can be checked by reading the code or the screen.
+
+1. Style text through `design`. Pick a role with `.ty(Role::…)`; do not set a
+   size, weight or line height by hand. `.mono()` swaps the family for the
+   code font and nothing else.
+2. Five chrome sizes. Text a user reads is 13 px or 11 px. 12 px appears
+   only on controls, 10 px only inside keycaps and 14 px only on a title.
+   Code and rendered Markdown are content and have their own styles.
+3. Hierarchy is ink, then weight, then size. There are three inks: `Text`,
+   `Muted` and `Faint`. Semibold means a heading or the current item. Medium
+   means pressable and is never the only signal, because a font without a
+   500 face draws it as Regular. Bold means a search match.
+4. Accent means "here". A solid accent fill is the keyboard cursor, the
+   chosen segment or the primary action. An accent tint is the item the
+   main view shows. Accent text is a link or a match. Accent never
+   decorates.
+5. State colours mean state. `positive`, `warning` and `negative` appear only
+   when something passed, needs attention or failed. A neutral fact is
+   `Muted`. State is also said in words or in shape.
+6. One look per job: one selection look per kind of list, one keycap, one
+   card, one overlay frame, one notice, one field. A change that needs a
+   new look adds it to `design/` first.
+7. Take colours from `Skin`. Never draw text with a raw theme colour on a
+   fill it was not solved for; ask `skin.ink(…)` or `skin.tone_ink(…)` for
+   the fill the text sits on.
+8. Fills are derived, not faded. Use `control`, `tint` and their hover and
+   border forms. Do not apply `.opacity(…)` to a skin colour to make a fill.
+9. Spacing, radii, heights, icon sizes and shadows come from `design`. A
+   value that is not there is added there first, with its reason.
+10. Syntax highlighting and the diff read the theme's raw colours, including
+    raw `muted` for comments. Derived inks are for the interface around the
+    diff.
+11. Copy: actions are Title Case and end in "…" when they ask for more
+    input. Labels are sentence case. No UPPERCASE labels.
+12. A change that moves pixels comes with matched before and after
+    screenshots.
+
+`crates/ui/tests/design_debt.rs` enforces rules 1, 7, 8 and 9 for new code.
+It counts the one-off patterns per file against
+`crates/ui/design-debt.toml`. The counts only go down.
+
+## Grounds and inks
+
+Three grounds, from the page outward: `Base`, `Surface`, `Raised`. The skin's
+`base`, `surface` and `raised` colours fill them.
+
+Three inks, from strongest to weakest: `Text`, `Muted`, `Faint`. One value of
+each cannot be readable everywhere: an ink that reads on `surface` can fall
+short on `raised` or on a tint over it. So an ink is solved against the fill
+it is drawn on:
+
+- `ink(Text | Muted, fill)` is the theme colour, moved toward the skin's
+  darkest or lightest ink until it reaches 4.5:1 on `fill`. A colour that
+  already reads is not moved.
+- `ink(Faint, fill)` is `muted` dimmed toward the fill in tenths, up to 40%,
+  for as long as 4.5:1 holds. Where `muted` has no room to dim, it equals
+  `Muted`. On the built-in light skin it does on every ground. On the dark
+  skin it dims by 20% on `Base` and `Surface` and by 10% on `Raised`.
+- `tone_ink(tone, fill)` does the same for `accent`, `positive`, `warning` and
+  `negative`.
+- `on(fill)` is the skin's darkest or lightest ink, whichever has more
+  contrast on `fill`. `on_accent()` is that for `accent`. The darkest and
+  lightest are the skin's `base` and `text`.
+- When the skin's own extreme cannot reach the ratio, as on a mid-tone fill,
+  the ink is moved toward whichever of pure black and white has more
+  contrast there instead, so every solved ink reads at 4.5:1. On such a
+  theme an interface ink can be a colour the theme does not contain.
+  `on` and `on_accent` always return the skin's own inks.
+- `focus_ring(ground)` and `focus_ring_on(fill)` solve `accent` to 3:1.
+
+Fills:
+
+- `control(ground)` and `control_hover(ground)` are the text colour at 8% and
+  13% over the ground in dark skins, 6% and 11% in light skins, composited
+  to one opaque colour.
+- `tint(tone, ground)` is the tone at 16%, `tint_hover` at 24% and
+  `tint_border` at 35%. The tones are `Accent`, `Ok`, `Warn` and `Danger`.
+
+Fills are opaque so that a ratio can be computed against them.
+
+## Type roles
+
+| Role            | Size / line | Weight   | Use                                                  |
+| --------------- | ----------- | -------- | ---------------------------------------------------- |
+| `Title`         | 14 / 20     | Semibold | overlay, panel and review titles                     |
+| `Heading`       | 13 / 20     | Semibold | a section heading, a card title, an author name, the current row |
+| `Body`          | 13 / 20     | Regular  | row labels, prose, inputs, menu text                 |
+| `BodyMedium`    | 13 / 20     | Medium   | titles of rows you pick, as in the palette and pickers |
+| `Control`       | 12 / 16     | Medium   | buttons, segments, popup triggers                    |
+| `Caption`       | 11 / 16     | Regular  | subtitles, metadata, timestamps, hints, counts       |
+| `CaptionStrong` | 11 / 16     | Semibold | list section labels (in `Muted`), chips              |
+| `Keycap`        | 10 / 12     | Medium   | keycap glyphs only                                   |
+
+Emphasis comes from the role's weight and ink, not from capitals. Monospace
+text in chrome, such as a path or a SHA, takes the size of the role it sits
+in and changes only the family. Labels painted inside the diff follow the
+code font: `diff_label_size` is one point under it and `diff_glyph_size` two.
+
+## Spacing, shape and size
+
+- Spacing: 2, 4, 6, 8, 12, 16, 20.
+- Radii: 5, 7, 10, 12 and full.
+- Minimum heights: row 28, two-line row 44, control 26, field 28, segment
+  22, segment track 28, keycap 18, bar 36. The toggle is 36 by 20.
+- Icons: 16, and 13 beside small text.
+- Shadows: a floating card is two layers, 0/12/32 at 40% and 0/1/3 at 25%.
+  A sheet is one, 0/16/40 at 48%.
+
+## Three ways to mark a row
+
+- **Cursor** is where the keyboard acts in a palette, picker or menu. It is
+  a solid accent pill with `on_accent` ink.
+- **Current** is what the main view is showing: the open file, the active
+  thread. It is the accent `tint` with `Text` ink, in Semibold.
+- **Chosen** is a segment selected in a set. It is a solid accent fill in
+  Semibold, with `on_accent` ink.
+
+A row can be current and under the cursor at once. Then the cursor look wins
+and the row keeps Semibold. Hover is the `control_hover` fill. Focus is the
+ring. None of these depends on animation.
+
+## Where the pieces came from
+
+The contrast maths and the solved inks are ported from rex-ox at commit
+049eea12:
+
+- `Rgb::luminance`, `Rgb::contrast_ratio`: `crates/gui/src/themes.rs`
+  (`luminance`, `contrast_ratio`).
+- `Rgb::mix` stepping, `Rgb::step_until`: `crates/gui/src/contrast.rs`
+  (`readable`).
+- `Skin::on`, `Skin::on_accent`: `crates/gui/src/theme.rs` (`on_color`,
+  `ink_on`, `on_accent`).
+- `Skin::focus_ring`: the 3:1 solver in
+  `crates/gui/src/text_field_chrome.rs` (`field_focus_ring`).
+
+Where diffz differs: inks and rings step toward the skin's own darkest or
+lightest ink first, where rex-ox steps toward fixed black or white. diffz
+goes on to pure black or white only when the skin's own extreme cannot
+reach the ratio.
