@@ -35,22 +35,6 @@ impl Workbench {
         };
         self.open(request, false, cx);
     }
-    pub(crate) fn modal_backdrop(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        div()
-            .id("modal-backdrop")
-            .absolute()
-            .inset_0()
-            .occlude()
-            .bg(self.skin().base.opacity(0.72))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|a, _, w, c| {
-                    a.command(Command::Cancel, w, c);
-                    c.stop_propagation();
-                }),
-            )
-    }
-
     pub fn panel_view(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let skin = self.skin();
         let title = match self.panel {

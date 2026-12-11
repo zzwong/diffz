@@ -175,27 +175,6 @@ impl Viewport {
             Cursor::default()
         };
     }
-    pub fn source_screen_point(&self, point: &SourcePoint) -> Option<Point<Pixels>> {
-        if point.file != self.file {
-            return None;
-        }
-        let frame = self.last.as_ref()?;
-        for row in &frame.rows {
-            for cell in &row.row.cells {
-                if cell.side == point.side && cell.cell.number == point.line {
-                    let line = cell.native.as_ref().ok()?;
-                    let y = row.y
-                        + PAD
-                        + line.fragment_for_source(point.byte_column) as f32 * line.line_height
-                        + line.line_height;
-                    return Some(
-                        frame.bounds.origin + gpui_kit::point(px(cell.x + cell.gutter), px(y)),
-                    );
-                }
-            }
-        }
-        None
-    }
     fn context_control(&self, position: Point<Pixels>) -> Option<(usize, ContextRequest)> {
         let f = self.last.as_ref()?;
         if !f.bounds.contains(&position) {

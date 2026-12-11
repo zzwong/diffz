@@ -76,6 +76,11 @@ pub const ROW_HEIGHT: Pixels = px(28.);
 pub const ROW_HEIGHT_TWO_LINE: Pixels = px(44.);
 pub const CONTROL_HEIGHT: Pixels = px(26.);
 pub const FIELD_HEIGHT: Pixels = px(28.);
+/// A text area shows about four lines of Body text; its rendered preview starts at the same
+/// height so switching between them does not move what is below.
+pub const TEXT_AREA_HEIGHT: Pixels = px(112.);
+/// The tallest a rendered preview grows before it scrolls.
+pub const TEXT_PANE_MAX_HEIGHT: Pixels = px(320.);
 pub const SEGMENT_HEIGHT: Pixels = px(22.);
 pub const SEGMENT_TRACK_HEIGHT: Pixels = px(28.);
 pub const KEYCAP_HEIGHT: Pixels = px(18.);

@@ -25,19 +25,6 @@ kit_variant = 11
 button_new = 5
 opacity_literal = 10
 
-[files."comment_editor.rs"]
-text_size = 4
-font_weight = 1
-kit_variant = 6
-button_new = 3
-
-[files."comment_editor/menu.rs"]
-text_size = 20
-font_weight = 5
-kit_variant = 3
-button_new = 4
-opacity_literal = 9
-
 [files."home/briefing.rs"]
 text_size = 27
 font_weight = 8
@@ -70,7 +57,7 @@ opacity_literal = 5
 text_size = 13
 kit_variant = 29
 button_new = 16
-opacity_literal = 8
+opacity_literal = 7
 
 [files."panels/review.rs"]
 text_size = 3
@@ -99,12 +86,6 @@ font_weight = 1
 kit_variant = 11
 button_new = 6
 opacity_literal = 2
-
-[files."review_panels/thread.rs"]
-text_size = 8
-kit_variant = 7
-button_new = 4
-opacity_literal = 3
 
 [files."review_panels/trail.rs"]
 text_size = 5

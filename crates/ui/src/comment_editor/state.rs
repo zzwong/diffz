@@ -1,4 +1,5 @@
 use super::{SlashMenu, markdown::slash_query};
+use crate::design::AnchorSlot;
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::*;
 use std::ops::Range;
@@ -10,7 +11,8 @@ pub(crate) struct ComposerState {
     pub table_columns: usize,
     pub table_rows: usize,
     pub table_hover_dimensions: Option<(usize, usize)>,
-    pub insert_table_hovered: bool,
+    /// Where the toolbar's slash button was drawn, which the slash menu opens under.
+    pub slash_anchor: AnchorSlot,
     pub comment_preview: bool,
     pub comment_slash: Option<SlashMenu>,
     pub comment_slash_range: Option<Range<usize>>,
@@ -31,7 +33,7 @@ impl ComposerState {
             table_columns: 3,
             table_rows: 2,
             table_hover_dimensions: None,
-            insert_table_hovered: false,
+            slash_anchor: AnchorSlot::new(),
             comment_preview: false,
             comment_slash: None,
             comment_slash_range: None,
@@ -47,7 +49,6 @@ impl ComposerState {
         self.comment_slash_query.clear();
         self.comment_slash_index = 0;
         self.table_hover_dimensions = None;
-        self.insert_table_hovered = false;
     }
 
     pub(super) fn sync_slash(&mut self, text: &str, cursor: usize, selection_empty: bool) -> bool {

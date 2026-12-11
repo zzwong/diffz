@@ -4,16 +4,16 @@ mod state;
 use self::markdown::{Edit, Format, block_context, code_block, format, table};
 pub(crate) use self::state::ComposerState;
 use crate::app::Workbench;
+use crate::design::{
+    ButtonStyle, Role as Ty, SPACE_2, SPACE_4, SPACE_8, SPACE_16, Segment, TEXT_PANE_MAX_HEIGHT,
+    TypeStyle as _, button, empty, icon_button, markdown_style, segmented, text_area, text_pane,
+};
 use crate::icons::AppIcon;
-use crate::theme::Skin;
+use crate::theme::{Ground, Skin};
 use diffz_core::domain::SavedReply;
 use diffz_core::registry::LanguageProvider;
 use diffz_core::syntax::BuiltinGrammars;
-use gpui_kit::component::{
-    Disableable, Sizable, StyledExt,
-    button::*,
-    input::{Input, Textarea},
-};
+use gpui_kit::component::Icon;
 use gpui_kit::{prelude::*, *};
 use std::{ops::Range, sync::atomic::AtomicUsize};
 
@@ -258,7 +258,6 @@ impl Workbench {
         match cmd {
             SlashCommand::Table => {
                 self.composer.table_hover_dimensions = None;
-                self.composer.insert_table_hovered = false;
                 self.composer.comment_slash = Some(SlashMenu::Table);
             }
             SlashCommand::Language => self.composer.comment_slash = Some(SlashMenu::Language),
@@ -505,8 +504,25 @@ impl Workbench {
         cx.notify();
     }
 
+    fn set_comment_preview(&mut self, preview: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.composer.comment_preview == preview {
+            return;
+        }
+        self.composer.comment_preview = preview;
+        self.composer.comment_slash = None;
+        if !preview {
+            self.composer
+                .draft_input
+                .read(cx)
+                .focus_handle(cx)
+                .focus(window, cx);
+        }
+        cx.notify();
+    }
+
     pub(crate) fn comment_composer(&self, readonly: bool, cx: &mut Context<Self>) -> AnyElement {
         let skin = self.skin();
+        let on = Ground::Raised;
         let actions = [
             (Format::Heading, "heading", "Heading"),
             (Format::Bold, "bold", "Bold"),
@@ -519,171 +535,115 @@ impl Workbench {
             (Format::Numbered, "numbered", "Numbered list"),
             (Format::Checklist, "checklist", "Checklist"),
         ];
-        let mut toolbar = div().h_flex().flex_wrap().gap_1().items_center();
+        // The reason is for assistive technology; the status line already says why.
+        let read_only = "The comment is read-only.";
+        let mut toolbar = div().flex().flex_wrap().items_center().gap(SPACE_2);
         for (ix, (action, icon, label)) in actions.into_iter().enumerate() {
-            toolbar = toolbar.child(
-                Button::new(("comment-format", ix))
-                    .ghost()
-                    .small()
-                    .cursor_pointer()
-                    .icon(
-                        gpui_kit::component::Icon::default()
-                            .path(format!("icons/diffz/comment-{icon}.svg"))
-                            .size(px(16.)),
-                    )
-                    .w(px(31.))
-                    .h(px(30.))
-                    .tooltip(label)
-                    .accessibility_label(label)
-                    .disabled(readonly)
-                    .on_click(cx.listener(move |a, _, w, c| a.format_comment(action, w, c))),
-            );
-        }
-        toolbar = toolbar
-            .child(div().w(px(1.)).h(px(20.)).bg(skin.border))
-            .child(
-                Button::new("comment-slash")
-                    .ghost()
-                    .small()
-                    .label("/")
-                    .tooltip("Insert table, code, source quote, or saved reply")
-                    .disabled(readonly)
-                    .on_click(cx.listener(|a, _, _, c| {
-                        a.composer.comment_slash = if a.composer.comment_slash.is_some() {
-                            None
-                        } else {
-                            Some(SlashMenu::Commands)
-                        };
-                        a.composer.comment_slash_range = None;
-                        a.composer.comment_slash_query.clear();
-                        a.composer.comment_slash_index = 0;
-                        c.notify();
-                    })),
+            let format_button = icon_button(
+                ("comment-format", ix),
+                Icon::default().path(format!("icons/diffz/comment-{icon}.svg")),
+                label,
+                skin,
             )
-            .child(div().flex_1())
+            .style(ButtonStyle::Quiet)
+            .on(on)
+            .tooltip(label)
+            .on_click(cx.listener(move |a, _, w, c| a.format_comment(action, w, c)));
+            toolbar = toolbar.child(if readonly {
+                format_button
+                    .disabled(read_only)
+                    .reason_elsewhere(|_, _, _| {})
+            } else {
+                format_button
+            });
+        }
+        let insert = button("comment-slash", "/", skin)
+            .style(ButtonStyle::Quiet)
+            .a11y_label("Insert table, code, source quote or saved reply")
+            .tooltip("Insert table, code, source quote or saved reply")
+            .selected(self.composer.comment_slash.is_some())
+            .on(on)
+            .on_click(cx.listener(|a, _, _, c| {
+                a.composer.comment_slash = if a.composer.comment_slash.is_some() {
+                    None
+                } else {
+                    Some(SlashMenu::Commands)
+                };
+                a.composer.comment_slash_range = None;
+                a.composer.comment_slash_query.clear();
+                a.composer.comment_slash_index = 0;
+                c.notify();
+            }));
+        toolbar = toolbar
+            .child(div().w(px(1.)).h(SPACE_16).mx(SPACE_4).bg(skin.border))
             .child(
-                Button::new("comment-preview")
-                    .ghost()
-                    .small()
-                    .when(self.composer.comment_preview, |button| button.secondary())
-                    .label(if self.composer.comment_preview {
-                        "Write"
+                div()
+                    .relative()
+                    .child(if readonly {
+                        insert.disabled(read_only).reason_elsewhere(|_, _, _| {})
                     } else {
-                        "Preview"
+                        insert
                     })
-                    .on_click(cx.listener(|a, _, w, c| {
-                        a.composer.comment_preview = !a.composer.comment_preview;
-                        a.composer.comment_slash = None;
-                        if !a.composer.comment_preview {
-                            a.composer.draft_input.read(c).focus_handle(c).focus(w, c);
-                        }
-                        c.notify();
-                    })),
-            );
+                    .child(self.composer.slash_anchor.probe()),
+            )
+            .child(div().flex_1());
+        let this = cx.entity().downgrade();
+        toolbar = toolbar.child(
+            segmented("comment-mode", "Comment view", skin)
+                .segments([Segment::new("Write"), Segment::new("Preview")])
+                .chosen(usize::from(self.composer.comment_preview))
+                .on(on)
+                .on_pick(move |ix, window, cx| {
+                    let _ = this.update(cx, |a, c| a.set_comment_preview(ix == 1, window, c));
+                }),
+        );
         div()
             .id("comment-editor")
-            .v_flex()
-            .gap_2()
+            .flex()
+            .flex_col()
+            .gap(SPACE_8)
             .child(toolbar)
             .child(if self.composer.comment_preview {
                 let body = self.composer.draft_input.read(cx).value().to_string();
-                let preview_style = gpui_kit::base::text::TextViewStyle::default()
-                    .with_foreground(skin.text)
-                    .with_muted_foreground(skin.muted)
-                    .with_link(skin.accent)
-                    .with_selection(skin.selection)
-                    .with_code_background(skin.surface)
-                    .with_border(skin.border)
-                    .with_paragraph_gap(rems(0.8))
-                    .with_heading(|level| {
-                        let scale = match level {
-                            1 => 1.6,
-                            2 => 1.35,
-                            3 => 1.15,
-                            _ => 1.,
-                        };
-                        StyleRefinement::default().text_size(px(16.) * scale)
-                    })
-                    .with_code_block(
-                        StyleRefinement::default()
-                            .bg(skin.surface)
-                            .border_1()
-                            .border_color(skin.border),
-                    )
-                    .with_table(
-                        StyleRefinement::default()
-                            .border_1()
-                            .border_color(skin.border),
-                    )
-                    .with_table_head(
-                        StyleRefinement::default()
-                            .bg(skin.selection)
-                            .text_color(skin.text),
-                    )
-                    .with_table_cell(StyleRefinement::default().bg(skin.surface))
-                    .with_inline_code(HighlightStyle {
-                        color: Some(skin.accent),
-                        background_color: Some(skin.surface),
-                        ..Default::default()
-                    })
-                    .with_dark(self.dark);
-                div()
-                    .v_flex()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(skin.border)
-                    .bg(skin.base)
-                    .child(
-                        div()
-                            .h_flex()
-                            .items_center()
-                            .px_3()
-                            .py_2()
-                            .border_b_1()
-                            .border_color(skin.border)
-                            .bg(skin.surface)
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(skin.text)
-                                    .child("Preview"),
-                            ),
-                    )
+                text_pane("comment-preview", "Rendered comment", skin)
                     .child(
                         div()
                             .id("comment-preview-scroll")
-                            .min_h(px(148.))
-                            .max_h(px(320.))
-                            .p_4()
+                            .max_h(TEXT_PANE_MAX_HEIGHT)
                             .overflow_y_scroll()
                             .child(if body.trim().is_empty() {
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(skin.muted)
-                                    .child("Your rendered comment will appear here.")
-                                    .into_any_element()
+                                empty(
+                                    "comment-preview-empty",
+                                    "Your rendered comment will appear here.",
+                                    skin,
+                                    on,
+                                )
+                                .into_any_element()
                             } else {
                                 gpui_kit::base::text::TextView::markdown(
                                     "comment-preview-body",
                                     body,
                                 )
-                                .style(preview_style)
+                                .style(markdown_style(skin, on))
                                 .code_block_highlighter(move |block| {
                                     preview_code_styles(block, skin)
                                 })
-                                .text_size(px(14.))
+                                .ty(Ty::Body)
                                 .selectable(true)
                                 .into_any_element()
                             }),
                     )
                     .into_any_element()
             } else {
-                Textarea::new(&self.composer.draft_input)
-                    .h(px(112.))
-                    .readonly(readonly)
-                    .aria_label("Local review comment in Markdown")
-                    .into_any_element()
+                text_area(
+                    "comment-draft",
+                    "Local review comment in Markdown",
+                    &self.composer.draft_input,
+                    skin,
+                )
+                .readonly(readonly)
+                .on(on)
+                .into_any_element()
             })
             .into_any_element()
     }
