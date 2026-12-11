@@ -45,20 +45,42 @@ fn path_kind(path: &str) -> Option<PathKind> {
     })
 }
 
-/// Whether `file` is shown as a compare of images: the review is local and the path ends in
-/// `.png`, `.jpg` or `.jpeg`. The format the card names is the one the bytes declare.
+/// Whether `file` is shown as a compare of images: the review is local, Git found the file
+/// binary, and the path ends in `.png`, `.jpg` or `.jpeg`. A file Git diffs as text, such as
+/// a Git LFS pointer or a symlink, keeps its lines. The format the card names is the one the
+/// bytes declare.
 pub(crate) fn candidate(snapshot: &Snapshot, file: &FileChange) -> bool {
     is_local(snapshot)
-        && file.content != ContentKind::Submodule
+        && file.content == ContentKind::Binary
+        && file.hunks.is_empty()
         && path_kind(&file.display_path()) == Some(PathKind::Drawable)
+}
+
+/// The path of the version a side shows: a renamed file's Before side is its old path.
+pub(crate) fn side_path(file: &FileChange, side: Side) -> String {
+    let (first, second) = match side {
+        Side::Left => (&file.old_path, &file.new_path),
+        Side::Right => (&file.new_path, &file.old_path),
+    };
+    first
+        .as_ref()
+        .or(second.as_ref())
+        .map_or_else(|| file.display_path(), |path| path.display())
 }
 
 /// The sentence a file that is not drawn adds to its binary notice, when one applies.
 pub(crate) fn unavailable_sentence(snapshot: &Snapshot, file: &FileChange) -> Option<String> {
+    if file.content != ContentKind::Binary {
+        return None;
+    }
     match path_kind(&file.display_path())? {
         PathKind::NotYet(name) => Some(format!("{name} previews are not available yet.")),
-        PathKind::Drawable if !is_local(snapshot) => {
+        PathKind::Drawable if snapshot.remote.is_some() => {
             Some("Image previews are available for local reviews.".into())
+        }
+        // A patch file, or a restored session that does not record its repository.
+        PathKind::Drawable if !is_local(snapshot) => {
+            Some("This review has no repository to read images from.".into())
         }
         PathKind::Drawable => None,
     }

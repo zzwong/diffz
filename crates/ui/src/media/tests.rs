@@ -84,6 +84,100 @@ fn only_png_and_jpeg_files_in_local_reviews_are_drawn() {
     assert!(!candidate(&remote, &remote.patch.files[0]));
 }
 
+/// A local review of a raw patch.
+fn local_patch(patch: &str) -> Snapshot {
+    let report = parse_patch(patch.as_bytes(), Default::default()).unwrap();
+    let mut snapshot = Snapshot::new("images".into(), report, None, vec![]);
+    snapshot.local = Some(LocalRepository {
+        root: "/var/empty/repo".into(),
+        capture: LocalCapture::Compare,
+        base: None,
+    });
+    snapshot
+}
+
+#[test]
+fn an_image_path_git_diffs_as_text_keeps_its_lines() {
+    let local = local_patch(concat!(
+        "diff --git a/pointer.png b/pointer.png
+",
+        "new file mode 100644
+",
+        "index 0000000..1111111
+",
+        "--- /dev/null
+",
+        "+++ b/pointer.png
+",
+        "@@ -0,0 +1,3 @@
+",
+        "+version https://git-lfs.github.com/spec/v1
+",
+        "+oid sha256:4d7a
+",
+        "+size 12345
+",
+        "diff --git a/link.png b/link.png
+",
+        "new file mode 120000
+",
+        "index 0000000..2222222
+",
+        "--- /dev/null
+",
+        "+++ b/link.png
+",
+        "@@ -0,0 +1 @@
+",
+        "+home.png
+",
+        "\\ No newline at end of file
+",
+        "diff --git a/old.png b/new.png
+",
+        "similarity index 100%
+",
+        "rename from old.png
+",
+        "rename to new.png
+",
+    ));
+    let files = &local.patch.files;
+    assert_eq!(files.len(), 3);
+    for file in files {
+        assert!(!candidate(&local, file), "{} is drawn", file.display_path());
+        assert_eq!(unavailable_sentence(&local, file), None);
+    }
+    assert_eq!(
+        note_for(&local, &files[2]).as_deref(),
+        Some("Renamed from old.png, contents unchanged (100% similar)")
+    );
+}
+
+#[test]
+fn a_renamed_image_reads_each_side_from_its_own_path() {
+    let local = local_patch(concat!(
+        "diff --git a/old.png b/new.png
+",
+        "similarity index 80%
+",
+        "rename from old.png
+",
+        "rename to new.png
+",
+        "index 1111111..2222222 100644
+",
+        "Binary files a/old.png and b/new.png differ
+",
+    ));
+    let file = &local.patch.files[0];
+    assert!(candidate(&local, file));
+    assert_eq!(side_path(file, Side::Left), "old.png");
+    assert_eq!(side_path(file, Side::Right), "new.png");
+    let added = review(&["a.png"], true);
+    assert_eq!(side_path(&added.patch.files[0], Side::Left), "a.png");
+}
+
 #[test]
 fn files_that_are_not_drawn_say_why() {
     let local = review(&["a.png", "d.gif", "e.webp", "f.bin"], true);
@@ -114,6 +208,11 @@ fn files_that_are_not_drawn_say_why() {
     assert_eq!(
         note_for(&local, &local.patch.files[3]).as_deref(),
         Some("Binary file changed")
+    );
+    let patch_file = review(&["a.png"], false);
+    assert_eq!(
+        note_for(&patch_file, &patch_file.patch.files[0]).as_deref(),
+        Some("Binary file changed. This review has no repository to read images from.")
     );
 }
 

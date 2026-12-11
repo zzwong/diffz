@@ -1,6 +1,6 @@
 //! Images as the interface shows them: the card that holds one version of an image, the pair
 //! of cards a changed image is compared in, and the surface that paints a decoded image.
-//! Textures follow rex-ox's `images.rs` at 049eea12: BGRA pixels with a replicated border.
+//! Textures follow rex-ox's `images.rs` at 62522270: BGRA pixels with a replicated border.
 use super::controls::{ClickHandler, Shown, focus_ring, tab_stop};
 use super::frames::{NoticeTone, notice};
 use super::rows::card;
@@ -103,17 +103,20 @@ fn paint_fitted(
 /// A decoded image that takes the width it is given, up to its own, and the height that
 /// keeps its proportions.
 pub fn image_surface(image: Arc<RenderImage>, width: u32, height: u32) -> Div {
-    div()
-        .w_full()
-        .max_w(px(width as f32))
-        .aspect_ratio(width as f32 / height as f32)
-        .child(
-            canvas(
-                |_, _, _| (),
-                move |bounds, _, window, _| paint_fitted(bounds, &image, width, height, window),
-            )
-            .size_full(),
-        )
+    // Layout derives a height from the aspect ratio before it clamps the width, so the clamp
+    // sits on an outer box and the ratio on an inner one that fills the clamped width.
+    div().w_full().max_w(px(width as f32)).child(
+        div()
+            .w_full()
+            .aspect_ratio(width as f32 / height as f32)
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| paint_fitted(bounds, &image, width, height, window),
+                )
+                .size_full(),
+            ),
+    )
 }
 
 /// A decoded image fitted inside whatever space it is given, centred, never above its own
@@ -384,12 +387,14 @@ pub fn media_pair(before: impl IntoElement, after: impl IntoElement, stacked: bo
         .child(slot(after.into_any_element()))
 }
 
-/// A line of fact above a compare, such as how the dimensions changed, on `ground`.
-pub fn media_note(text: impl Into<SharedString>, skin: Skin, ground: Ground) -> Div {
+/// A line of fact above a compare, such as how the dimensions changed, on `ground`. The line
+/// keeps its height without text, so the cards below do not move when the text arrives.
+pub fn media_note(text: Option<impl Into<SharedString>>, skin: Skin, ground: Ground) -> Div {
     div()
+        .h(px(Ty::Caption.line_height()))
         .ty(Ty::Caption)
         .text_color(skin.ink(Ink::Muted, skin.ground(ground)))
-        .child(text.into())
+        .children(text.map(Into::into))
 }
 
 #[cfg(test)]

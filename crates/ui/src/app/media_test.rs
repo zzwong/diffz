@@ -223,7 +223,7 @@ fn a_decode_that_lands_after_the_review_was_replaced_is_dropped(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
-fn a_review_closed_during_a_read_decodes_nothing(cx: &mut TestAppContext) {
+fn a_side_cancelled_during_its_read_is_never_decoded(cx: &mut TestAppContext) {
     let blobs = Arc::new(Blobs::default());
     let (window, workbench) = workbench(cx, blobs.clone());
     cx.update_window(window, |_, _, cx| {
@@ -243,12 +243,13 @@ fn a_review_closed_during_a_read_decodes_nothing(cx: &mut TestAppContext) {
     cx.update_window(window, |_, _, cx| {
         let app = workbench.read(cx);
         let store = app.media.store.as_ref().unwrap();
-        assert_eq!(store.live(), 0);
-        assert!(
-            store.state(&key(app, Side::Left)).is_none()
-                || store.state(&key(app, Side::Right)).is_none(),
-            "a cancelled side leaves no state behind"
-        );
+        assert_eq!(store.live(), 0, "nothing was decoded");
+        for side in [Side::Left, Side::Right] {
+            assert!(
+                store.state(&key(app, side)).is_none(),
+                "the cancelled {side:?} side leaves no state behind"
+            );
+        }
     })
     .unwrap();
 }
@@ -357,6 +358,28 @@ fn the_keyboard_opens_switches_and_closes_the_viewer(cx: &mut TestAppContext) {
     cx.update(|window, cx| {
         let focus = workbench.read(cx).media.card_focus(Side::Left).clone();
         assert!(focus.is_focused(window), "focus is back on the card");
+    });
+    // A panel opened from the viewer would sit hidden under it, so the viewer closes first.
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui_kit::KeyUpEvent {
+        keystroke: gpui_kit::Keystroke::parse("enter").unwrap(),
+    });
+    assert_eq!(viewer(cx), Some(Side::Left));
+    cx.update(|window, cx| {
+        workbench.update(cx, |app, cx| {
+            app.command(crate::commands::Command::Palette, window, cx)
+        })
+    });
+    assert_eq!(viewer(cx), None, "the palette closes the viewer");
+    cx.update(|_, cx| assert!(workbench.read(cx).panel == super::Panel::Palette));
+    cx.simulate_keystrokes("escape");
+    cx.update(|window, cx| {
+        let app = workbench.read(cx);
+        assert!(
+            app.panel == super::Panel::None,
+            "one Esc closes the palette"
+        );
+        assert!(app.media.card_focus(Side::Left).is_focused(window));
     });
 }
 

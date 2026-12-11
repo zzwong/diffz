@@ -133,7 +133,7 @@ impl Gallery {
                         .flex()
                         .flex_col()
                         .gap(SPACE_12)
-                        .child(media_note(change, skin, Ground::Base))
+                        .child(media_note(Some(change), skin, Ground::Base))
                         .child(media_pair(
                             opens(
                                 image("media-before", MediaSide::Before, &before, "PNG"),

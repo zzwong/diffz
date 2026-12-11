@@ -92,7 +92,7 @@ impl Workbench {
             self.media.viewer = None;
             return None;
         };
-        let path = file.display_path();
+        let path = side_path(file, at.side);
         let skin = self.skin();
         let shown = media_side(at.side);
         let state = self.viewer_state(&at, at.side);

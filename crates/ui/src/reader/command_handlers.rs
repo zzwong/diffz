@@ -2,6 +2,10 @@ use super::*;
 
 impl Workbench {
     pub fn command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        // The viewer covers the window, so whatever a command opens would sit hidden under it.
+        if command != Command::Cancel && self.media.viewer.is_some() {
+            self.close_viewer(window, cx);
+        }
         if matches!(
             command,
             Command::Open | Command::Palette | Command::Preview | Command::Export

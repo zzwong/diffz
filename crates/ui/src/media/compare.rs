@@ -5,7 +5,7 @@ use crate::design::{
     MEDIA_STACK_BELOW, MediaBody, SPACE_12, SPACE_16, media_card, media_note, media_pair,
 };
 use crate::theme::Ground;
-use diffz_core::domain::Snapshot;
+use diffz_core::{domain::Snapshot, patch::ChangeKind};
 use gpui_kit::{prelude::*, *};
 
 impl Workbench {
@@ -24,7 +24,10 @@ impl Workbench {
         if !candidate(&snapshot, file) {
             return None;
         }
-        let path = file.display_path();
+        // Git reports a version on each side unless the file was added or deleted, so the
+        // line that names a size change keeps its place while the sides load.
+        let both_sides = !matches!(file.kind, ChangeKind::Added | ChangeKind::Deleted);
+        let paths = [side_path(file, Side::Left), side_path(file, Side::Right)];
         let jobs = self.media.store_for(&snapshot).show(&file_id);
         self.run_media_jobs(&snapshot, jobs, cx);
         let state = |side: Side| {
@@ -44,6 +47,10 @@ impl Workbench {
         let skin = self.skin();
         let card = |side: Side, state: &ImageState, cx: &mut Context<Self>| {
             let shown = media_side(side);
+            let path = match side {
+                Side::Left => &paths[0],
+                Side::Right => &paths[1],
+            };
             let body = match state {
                 ImageState::Ready(ready) => MediaBody::Image {
                     image: ready.image.clone(),
@@ -52,14 +59,14 @@ impl Workbench {
                 },
                 ImageState::Pending => MediaBody::Loading,
                 other => MediaBody::Notice {
-                    text: sentence(other, shown, &path).unwrap_or_default().into(),
+                    text: sentence(other, shown, path).unwrap_or_default().into(),
                     copy_path: (!matches!(other, ImageState::Missing))
                         .then(|| SharedString::from(path.clone())),
                 },
             };
             let file = file_id.clone();
             media_card(("image-side", side as usize), shown, body, skin)
-                .a11y_label(a11y_label(shown, &path, state))
+                .a11y_label(a11y_label(shown, path, state))
                 .focus_handle(self.media.card_focus(side))
                 .when_some(facts_line(state), |c, facts| c.facts(facts))
                 .when_some(kind(state), |c, kind| c.kind(kind))
@@ -89,7 +96,7 @@ impl Workbench {
                         .flex()
                         .flex_col()
                         .gap(SPACE_12)
-                        .when_some(change, |d, change| {
+                        .when(both_sides, |d| {
                             d.child(media_note(change, skin, Ground::Base))
                         })
                         .child(media_pair(before_card, after_card, stacked)),
