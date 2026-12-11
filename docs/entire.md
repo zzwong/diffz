@@ -442,8 +442,8 @@ The following areas remain separate from opening one Change:
 | Area | Tracking | Completion criteria |
 | --- | --- | --- |
 | Commit, compare, and source links | [#180](https://github.com/zzwong/diffz/issues/180) | Establish canonical URL and immutable source-permalink contracts; support root/merge commit semantics, encoded refs, and complete diff coverage. |
-| Multi-Change Trails | [#178](https://github.com/zzwong/diffz/issues/178) | Let the user choose among repository Changes; retain explicit partial-access state and link each selection to its parent Trail. |
-| Review and CI context | [#178](https://github.com/zzwong/diffz/issues/178) | Saved gate/CI status, reviewer states, on-demand approval history ([#239](https://github.com/zzwong/diffz/issues/239)) and an on-demand list of findings and discussions are included. Add findings on diff lines and richer check history with accurate line/side mapping. |
+| Multi-Change Trails | [#239](https://github.com/zzwong/diffz/issues/239) | The Change picker, its partial-access notice, and the command that reopens the picker for the parent Trail of the open Change are included. |
+| Review and CI context | [#238](https://github.com/zzwong/diffz/issues/238) | Saved gate/CI status, reviewer states, on-demand approval history ([#239](https://github.com/zzwong/diffz/issues/239)) and an on-demand list of findings and discussions are included. Add findings on diff lines (#238) and richer check history with accurate line/side mapping. |
 | Checkpoints and sessions | [#179](https://github.com/zzwong/diffz/issues/179), [#240](https://github.com/zzwong/diffz/issues/240) | The Sessions tab lists up to ten typed sessions with their coverage and links to the Change on Entire. Sessions per file and checkpoint linkage remain (#240); transcripts stay on Entire. |
 | Review publishing | [#181](https://github.com/zzwong/diffz/issues/181) | Add an explicit write capability, preview, correct permission checks, stale-head validation, and outbox reconciliation before offering remote comments or approvals. |
 | Live and desktop qualification | [#182](https://github.com/zzwong/diffz/issues/182) | Complete the authenticated and native cases above and record versions, identities, outcomes, and remaining limitations. |
@@ -496,8 +496,8 @@ The provider/service boundary carries these choices as an opaque in-memory
 handle. The desktop picker opens through that handle rather than rebuilding a
 URL; saved snapshots and later refreshes still refer to one selected Change.
 The picker renders at most 50 rows per page and bounds remote display labels.
-This advances the selection portion of #178, not its remaining discussion,
-finding and review-history work. Live qualification remains #182.
+The Trail picker command reopens the picker for the parent Trail of an open
+Change. Live qualification remains #182.
 
 ### Findings and discussion readers
 

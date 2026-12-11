@@ -146,7 +146,13 @@ impl Workbench {
                         .as_ref()
                         .is_some_and(|t| t.provider == ProviderId::ENTIRE)
                     {
-                        body = body.child(self.entire_conversation(cx));
+                        body = body.child(self.entire_conversation(cx)).child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(skin.muted)
+                                .whitespace_normal()
+                                .child("Below: comments saved with this review and your local drafts. The counts do not include findings or discussions on Entire."),
+                        );
                     }
                     let mut roots = BTreeMap::new();
                     for c in &active.snapshot.comments {

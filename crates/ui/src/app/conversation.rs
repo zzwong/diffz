@@ -162,14 +162,22 @@ pub(crate) fn list_status(list: &Load<Rows>) -> String {
         Load::Loading => "Loading findings and discussions…".into(),
         Load::Failed(e) => format!("{e}. This is not an empty list."),
         Load::Loaded(r) if r.more => format!(
-            "Showing the first {} findings and discussions Entire returned. More exist; diffz reads at most ten pages of each.",
-            r.rows.len()
+            "Showing the first {} Entire returned. More exist; diffz reads at most ten pages of each.",
+            rows_noun(r.rows.len())
         ),
         Load::Loaded(r) if r.rows.is_empty() => "No findings or discussions returned. Access rules can hide some, so this does not mean none exist.".into(),
         Load::Loaded(r) => format!(
-            "{} findings and discussions returned. Access rules can hide others.",
-            r.rows.len()
+            "{} returned. Access rules can hide others.",
+            rows_noun(r.rows.len())
         ),
+    }
+}
+
+fn rows_noun(n: usize) -> String {
+    if n == 1 {
+        "1 finding or discussion".into()
+    } else {
+        format!("{n} findings and discussions")
     }
 }
 
@@ -362,6 +370,10 @@ mod tests {
         assert!(texts[3].contains("No findings or discussions returned"));
         assert!(texts[3].contains("does not mean none exist"));
         assert!(texts[4].contains("Access rules"));
+        assert_eq!(
+            list_status(&Load::Loaded(rows(false, 1))),
+            "1 finding or discussion returned. Access rules can hide others."
+        );
     }
 
     #[test]
@@ -434,18 +446,24 @@ mod workbench_tests {
         }
     }
 
+    // Each render only checks that the state draws without panicking.
     #[gpui_kit::test]
-    fn an_install_drops_reads_and_the_tab_renders_every_state(cx: &mut TestAppContext) {
+    fn an_install_drops_reads_and_each_load_state_renders(cx: &mut TestAppContext) {
         let (window, workbench) = offline_workbench(cx);
-        cx.update_window(window, |_, _, cx| {
+        cx.update_window(window, |_, window, cx| {
             workbench.update(cx, |app, cx| {
                 app.install(entire_review(), cx);
                 app.inspector_visible = true;
                 app.overview_tab = 1;
+                assert!(matches!(app.conversation.list, Load::NotLoaded));
+            });
+            window.render_frame(cx);
+            workbench.update(cx, |app, cx| {
                 // The offline services cannot read findings, so the read fails visibly.
                 app.load_conversation(cx);
                 assert!(matches!(app.conversation.list, Load::Loading));
-            })
+            });
+            window.render_frame(cx);
         })
         .unwrap();
         cx.run_until_parked();

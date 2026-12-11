@@ -309,12 +309,17 @@ fn first_line(text: &str) -> Option<&str> {
     text.lines().map(str::trim).find(|l| !l.is_empty())
 }
 fn identity_name(identity: &Value, display: Option<&str>) -> String {
+    // An agent identity may have neither a display name nor a username.
     display
         .into_iter()
         .chain(
-            ["display_name", "username"]
-                .iter()
-                .filter_map(|k| identity[k].as_str()),
+            [
+                &identity["display_name"],
+                &identity["username"],
+                &identity["agent"]["name"],
+            ]
+            .into_iter()
+            .filter_map(Value::as_str),
         )
         .find(|name| !name.trim().is_empty())
         .unwrap_or("unknown")
@@ -449,8 +454,20 @@ mod tests {
                     None,
                 ),
                 finding("unknown", "open", "current", json!({"kind": "robot"}), None),
+                finding(
+                    "unsourced",
+                    "open",
+                    "current",
+                    json!({"kind": "agent", "display_name": null, "agent": {"id": "a", "name": "Linter"}}),
+                    None,
+                ),
             ],
-            vec![discussion("d", "poll", None)],
+            vec![discussion("d", "poll", None), {
+                let mut d = discussion("by-agent", "general", None);
+                d.created_by_identity = json!({"kind": "agent", "display_name": null,
+                    "agent": {"id": "a", "name": "Security reviewer"}, "run_id": "run"});
+                d
+            }],
         );
         let by = |id: &str| {
             rows.iter()
@@ -472,6 +489,18 @@ mod tests {
         assert_eq!(
             (by("unknown").author.as_str(), by("unknown").author_kind),
             ("unknown", AuthorKind::Unknown)
+        );
+        assert_eq!(
+            (by("unsourced").author.as_str(), by("unsourced").author_kind),
+            ("Linter", AuthorKind::Agent)
+        );
+        let by_agent = rows
+            .iter()
+            .find(|r| r.discussion_id.as_deref() == Some("by-agent"))
+            .unwrap();
+        assert_eq!(
+            (by_agent.author.as_str(), by_agent.author_kind),
+            ("Security reviewer", AuthorKind::Agent)
         );
         assert_eq!(by("person").title, "First line");
         let other = rows.iter().find(|r| r.finding.is_none()).unwrap();
