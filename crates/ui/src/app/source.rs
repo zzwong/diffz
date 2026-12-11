@@ -405,6 +405,7 @@ impl Workbench {
         self.line_context = None;
         self.thread_root = None;
         self.comment_page = 0;
+        self.conversation.reset();
         self.release_filter = None;
         self.release_notes.clear();
         if let Some(stale) = self.approvals.take() {

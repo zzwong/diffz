@@ -317,6 +317,72 @@ if path == CHANGE_PATH + "/discussions/discussion_1":
     if SCENARIO == "discussion-too-many-messages": message["replies"] = [dict(reply, id="reply_" + str(i)) for i in range(1001)]
     response({"discussion": discussion_summary(2 if SCENARIO == "discussion-wrong-id" else 1), "messages": [message], "event_cursor": "6"})
 
+# Findings follow ReviewCommentJSON in the regional OpenAPI plus the fields the
+# v0.13.7 CLI decodes and OpenAPI omits (title, suggested_changes, outgoing_links).
+# No captured Entire response exists for this route yet.
+def finding(i):
+    agent = i == 2
+    person = {"kind": "account", "account_id": "account_1", "display_name": "Alice",
+              "avatar_url": None, "handles": [{"provider": "github", "handle": "alice", "is_primary": True}]}
+    runner = {"kind": "agent", "account_id": None, "display_name": None, "avatar_url": None, "handles": None,
+              "agent": {"id": "agent_1", "name": "Security reviewer"}, "run_id": "run_1"}
+    row = {"id": "finding_" + str(i), "trail_id": DECOY if SCENARIO == "findings-cross" else CHANGE,
+           "repo_id": REPO, "review_id": "review_1", "code_version_id": "version_" + str(i),
+           "actor_id": "svc_runner" if agent else "account_1",
+           "actor_display_name": "Review runner" if agent else "Alice",
+           "actor_identity": runner if agent else person,
+           "title": "Unchecked input" if agent else None,
+           "body": "Validate the value before use." if agent else "Why is this public?\nIt was private before.",
+           "severity": "high" if agent else None, "confidence": 0.8 if agent else None,
+           "status": "dismissed" if agent else "open", "status_reason": None,
+           "status_actor_id": None, "status_actor_display_name": None, "status_actor_identity": None,
+           "status_changed_at": None, "status_source": None, "status_actor_kind": None,
+           "stale_outcome": "stale" if agent else "current",
+           "stale_checked_at": "2026-11-08T00:02:00Z", "stale_checked_code_version_id": "version_head",
+           "client_id": None, "client_id_hash": None,
+           "created_at": "2026-11-08T00:00:00Z", "updated_at": "2026-11-08T00:01:00Z",
+           "location": {"id": "location_" + str(i), "review_comment_id": "finding_" + str(i),
+                        "code_version_id": "version_" + str(i),
+                        "granularity": "range" if agent else "change",
+                        "file_path": "new.txt" if agent else None,
+                        "start_line": 1 if agent else None, "start_column": None,
+                        "end_line": 1 if agent else None, "end_column": None,
+                        "selected_text": "new" if agent else None, "nearby_text": None, "language": None},
+           "discussion_id": "discussion_2" if agent else None,
+           "discussion_message_count": 1 if agent else 0}
+    if agent:
+        row["source"] = {"agent": {"id": "agent_1", "name": "Security reviewer"}, "run_id": "run_1"}
+        row["suggested_changes"] = [{"id": "change_1", "review_comment_id": "finding_2", "code_version_id": "version_2",
+                                     "change_type": "unified_diff", "patch": "--- a/new.txt\n+++ b/new.txt\n@@ -1 +1 @@\n-new\n+checked\n",
+                                     "instruction": None, "expected_file_path": "new.txt", "expected_file_hash": "blob",
+                                     "expected_start_line": 1, "expected_end_line": 1, "expected_lines": "new\n",
+                                     "created_by": "svc_runner", "created_at": "2026-11-08T00:00:00Z",
+                                     "updated_at": "2026-11-08T00:00:00Z"}]
+        row["outgoing_links"] = [{"source_comment_id": "finding_2", "target_comment_id": "finding_1", "link_type": "related"}]
+    if SCENARIO == "findings-malformed" and i == 2:
+        del row["status"]
+    return row
+
+if path == CHANGE_PATH + "/reviews/comments":
+    if query.get("stale") != ["any"] or query.get("include_dismissed") != ["true"] or query.get("per_page") != ["100"]:
+        die("findings filters were not sent on this page")
+    if SCENARIO == "findings-unauthorized": response({"detail": "token expired"}, 401)
+    if SCENARIO == "findings-missing": response({"detail": "not found"}, 404)
+    if SCENARIO == "findings-empty": response({"comments": None, "event_cursor": "42"})
+    if SCENARIO == "findings-byte-padding": response(b" " * (8 * 1024 * 1024) + b'{"comments":null,"event_cursor":"42"}')
+    cursor = query.get("cursor", [None])[0]
+    if SCENARIO == "findings-cap":
+        page = int(cursor or "0")
+        response({"comments": [finding(1) if page == 0 else dict(finding(1), id="finding_page_" + str(page))],
+                  "next_cursor": str(page + 1), "event_cursor": str(42 + page)})
+    if cursor is None:
+        response({"comments": [finding(1)], "next_cursor": "opaque+/=page", "event_cursor": "42"})
+    if cursor != "opaque+/=page":
+        die("findings followed something other than next_cursor")
+    if SCENARIO == "findings-loop":
+        response({"comments": [finding(2)], "next_cursor": "opaque+/=page", "event_cursor": "43"})
+    response({"comments": [finding(1) if SCENARIO == "findings-duplicate" else finding(2)], "event_cursor": "43"})
+
 if path == CHANGE_PATH:
     count = nth("detail")
     head = "d" * 40 if (SCENARIO == "moving" or SCENARIO == "discussion-moving") and count % 2 == 0 else HEAD

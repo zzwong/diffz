@@ -142,6 +142,12 @@ does not read `.entire/metadata` or the checkpoint refs. The main README's
   records live.
 - Read source context for the selected snapshot without rewriting JSON file
   formatting during transport.
+- List the Change's findings and discussions in the Comments tab when you
+  choose Load. Rows are grouped by file and show kind, author, message count and
+  last activity; findings also show severity, status and Entire's stale mark.
+  Selecting a row reads its messages, and a finding's suggested change is shown
+  read-only. Filters separate agents and automation from people; the default
+  shows open findings that are not stale. Findings are not placed on diff lines.
 - Keep comments as local drafts and allow local export. Entire publishing is
   unavailable, including when GitHub or GitLab write flags are enabled.
 
@@ -151,7 +157,8 @@ branch to exist. An unindexed or incomplete snapshot reports a loading error
 rather than substituting the current branch tip.
 
 Standalone Entire commit and compare URLs, immutable source-line permalinks,
-remote review threads and findings, full review/CI history, and checkpoint transcripts are not part of this initial workflow.
+findings on diff lines, full review/CI history, and checkpoint
+transcripts are not part of this initial workflow.
 `--compare` continues to accept the GitHub and GitLab forms described in the
 main README. The absence of session or review details in Diffz is not evidence
 that Entire has none.
@@ -435,8 +442,8 @@ The following areas remain separate from opening one Change:
 | Area | Tracking | Completion criteria |
 | --- | --- | --- |
 | Commit, compare, and source links | [#180](https://github.com/zzwong/diffz/issues/180) | Establish canonical URL and immutable source-permalink contracts; support root/merge commit semantics, encoded refs, and complete diff coverage. |
-| Multi-Change Trails | [#178](https://github.com/zzwong/diffz/issues/178) | Let the user choose among repository Changes; retain explicit partial-access state and link each selection to its parent Trail. |
-| Review and CI context | [#178](https://github.com/zzwong/diffz/issues/178) | Basic saved gate/CI status, reviewer states and on-demand approval history ([#239](https://github.com/zzwong/diffz/issues/239)) are included. Add remote discussions, agent findings, and richer check history with accurate line/side mapping. |
+| Multi-Change Trails | [#239](https://github.com/zzwong/diffz/issues/239) | The Change picker, its partial-access notice, and the command that reopens the picker for the parent Trail of the open Change are included. |
+| Review and CI context | [#238](https://github.com/zzwong/diffz/issues/238) | Saved gate/CI status, reviewer states, on-demand approval history ([#239](https://github.com/zzwong/diffz/issues/239)) and an on-demand list of findings and discussions are included. Add findings on diff lines (#238) and richer check history with accurate line/side mapping. |
 | Checkpoints and sessions | [#179](https://github.com/zzwong/diffz/issues/179), [#240](https://github.com/zzwong/diffz/issues/240) | The Sessions tab lists up to ten typed sessions with their coverage and links to the Change on Entire. Sessions per file and checkpoint linkage remain (#240); transcripts stay on Entire. |
 | Review publishing | [#181](https://github.com/zzwong/diffz/issues/181) | Add an explicit write capability, preview, correct permission checks, stale-head validation, and outbox reconciliation before offering remote comments or approvals. |
 | Live and desktop qualification | [#182](https://github.com/zzwong/diffz/issues/182) | Complete the authenticated and native cases above and record versions, identities, outcomes, and remaining limitations. |
@@ -489,10 +496,10 @@ The provider/service boundary carries these choices as an opaque in-memory
 handle. The desktop picker opens through that handle rather than rebuilding a
 URL; saved snapshots and later refreshes still refer to one selected Change.
 The picker renders at most 50 rows per page and bounds remote display labels.
-This advances the selection portion of #178, not its remaining discussion,
-finding and review-history work. Live qualification remains #182.
+The Trail picker command reopens the picker for the parent Trail of an open
+Change. Live qualification remains #182.
 
-### Discussion reader foundation
+### Findings and discussion readers
 
 `EntireReader::discussions` reads summaries from
 `GET /api/v1/repos/{placement}/changes/{number}/discussions?per_page=100&cursor=CURSOR`
@@ -517,7 +524,25 @@ Both operations verify the account and Change identity/base/head around reads;
 a changed snapshot is rejected.
 Discussion content may still change independently of the source revision.
 
-This adapter API is not yet wired into the service/UI or persisted snapshots.
-Project-wide discussions, standalone finding traversal, approval history, verified
-inline anchors and native interaction qualification remain separate work. Contract
-fixtures use the published regional OpenAPI shapes, not live authenticated data.
+`EntireReader::findings` reads
+`GET /api/v1/repos/{placement}/changes/{number}/reviews/comments?stale=any&include_dismissed=true&per_page=100`.
+Entire leaves out stale and dismissed findings by default, so both filters are
+sent on every page, including those that carry a `cursor`. Paging, the repeated
+cursor and identity guards, and the page and byte limits are the same as for
+discussions. A row missing a required field, or belonging to another Change,
+fails the whole read. Finding locations stay in the code version Entire
+reviewed and are not matched to the displayed diff.
+
+`WorkbenchServices::findings`, `discussions` and `discussion` dispatch these
+reads under the service's read permit. Nothing they return is written to the
+review store. The Comments tab joins a finding to its reply thread on the
+finding's `discussion_id` or the discussion's `review_comment_id`, so each
+appears once. A read is bound to the installed review: installing any snapshot,
+including a refresh that lands on the same head, cancels it and drops its
+result, and a result whose snapshot ID or head no longer matches is dropped.
+On resume or refresh the tab starts at "not loaded".
+
+Project-wide discussions, approval history, findings on diff lines and native
+interaction qualification remain separate work. Contract fixtures follow the
+published regional OpenAPI shapes and the fields the Entire CLI decodes, not
+captured responses.

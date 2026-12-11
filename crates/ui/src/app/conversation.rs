@@ -1,0 +1,520 @@
+//! Entire findings and discussions for the open Change. They are read on demand,
+//! held in memory and never saved with the review, so every install starts over.
+use super::*;
+use diffz_core::discussion::{
+    AuthorFilter, ConversationRow, DiscussionDetail, FindingFilter, conversation,
+};
+
+#[derive(Debug, Default)]
+pub(crate) enum Load<T> {
+    #[default]
+    NotLoaded,
+    Loading,
+    Loaded(T),
+    Failed(String),
+}
+#[derive(Debug)]
+pub(crate) struct Rows {
+    pub rows: Vec<ConversationRow>,
+    /// Entire had more pages than the reader takes.
+    pub more: bool,
+}
+/// Binds a read to the review it started for. Each install starts a new
+/// generation, so a refresh that lands on the same snapshot and head still drops
+/// a read that began before it.
+#[derive(Clone)]
+pub(crate) struct Ticket {
+    generation: u64,
+    thread: u64,
+    snapshot: SnapshotId,
+    head: String,
+    pub cancel: Cancellation,
+}
+#[derive(Default)]
+pub(crate) struct Conversation {
+    generation: u64,
+    thread_seq: u64,
+    list_cancel: Cancellation,
+    thread_cancel: Cancellation,
+    pub list: Load<Rows>,
+    /// Index into the loaded rows.
+    pub selected: Option<usize>,
+    pub thread: Load<DiscussionDetail>,
+    pub authors: AuthorFilter,
+    pub findings: FindingFilter,
+    pub page: usize,
+}
+impl Drop for Conversation {
+    fn drop(&mut self) {
+        self.list_cancel.cancel();
+        self.thread_cancel.cancel();
+    }
+}
+impl Conversation {
+    pub fn reset(&mut self) {
+        self.list_cancel.cancel();
+        self.thread_cancel.cancel();
+        self.generation += 1;
+        self.list = Load::NotLoaded;
+        self.thread = Load::NotLoaded;
+        self.selected = None;
+        self.page = 0;
+    }
+    pub fn begin(&mut self, snapshot: &SnapshotId, head: &str) -> Ticket {
+        self.reset();
+        self.list_cancel = Cancellation::default();
+        self.list = Load::Loading;
+        self.ticket(snapshot, head, self.list_cancel.clone())
+    }
+    /// Keeps the result only if no install or newer read came in between and the
+    /// review still shows the snapshot and head the read began for.
+    pub fn finish(
+        &mut self,
+        ticket: &Ticket,
+        shown: Option<(&SnapshotId, &str)>,
+        result: Result<Rows, String>,
+    ) -> bool {
+        if !self.current(ticket, shown) || !matches!(self.list, Load::Loading) {
+            return false;
+        }
+        self.list = match result {
+            Ok(rows) => Load::Loaded(rows),
+            Err(e) => Load::Failed(e),
+        };
+        true
+    }
+    /// Selecting the selected row closes it. Returns the thread to read, if the
+    /// row has one.
+    pub fn select(
+        &mut self,
+        index: usize,
+        snapshot: &SnapshotId,
+        head: &str,
+    ) -> Option<(Ticket, String)> {
+        self.thread_cancel.cancel();
+        self.thread_seq += 1;
+        self.thread = Load::NotLoaded;
+        if self.selected == Some(index) {
+            self.selected = None;
+            return None;
+        }
+        let Load::Loaded(rows) = &self.list else {
+            return None;
+        };
+        let id = rows.rows.get(index)?.discussion_id.clone();
+        self.selected = Some(index);
+        let id = id?;
+        self.thread_cancel = Cancellation::default();
+        self.thread = Load::Loading;
+        Some((self.ticket(snapshot, head, self.thread_cancel.clone()), id))
+    }
+    pub fn finish_thread(
+        &mut self,
+        ticket: &Ticket,
+        shown: Option<(&SnapshotId, &str)>,
+        result: Result<DiscussionDetail, String>,
+    ) -> bool {
+        if !self.current(ticket, shown)
+            || ticket.thread != self.thread_seq
+            || !matches!(self.thread, Load::Loading)
+        {
+            return false;
+        }
+        self.thread = match result {
+            Ok(detail) => Load::Loaded(detail),
+            Err(e) => Load::Failed(e),
+        };
+        true
+    }
+    pub fn visible(&self) -> Vec<(usize, &ConversationRow)> {
+        match &self.list {
+            Load::Loaded(rows) => rows
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.shown(self.authors, self.findings))
+                .collect(),
+            _ => vec![],
+        }
+    }
+    fn ticket(&self, snapshot: &SnapshotId, head: &str, cancel: Cancellation) -> Ticket {
+        Ticket {
+            generation: self.generation,
+            thread: self.thread_seq,
+            snapshot: snapshot.clone(),
+            head: head.into(),
+            cancel,
+        }
+    }
+    fn current(&self, ticket: &Ticket, shown: Option<(&SnapshotId, &str)>) -> bool {
+        ticket.generation == self.generation
+            && !ticket.cancel.cancelled()
+            && shown == Some((&ticket.snapshot, ticket.head.as_str()))
+    }
+}
+
+/// What the Comments tab says about the list. A cut-short list, a failed read
+/// and an empty complete read each read differently, and none claims that
+/// nothing exists.
+pub(crate) fn list_status(list: &Load<Rows>) -> String {
+    match list {
+        Load::NotLoaded => "Findings and discussions from Entire are not loaded. They are read when you ask and are not saved with this review.".into(),
+        Load::Loading => "Loading findings and discussions…".into(),
+        Load::Failed(e) => format!("{e}. This is not an empty list."),
+        Load::Loaded(r) if r.more => format!(
+            "Showing the first {} Entire returned. More exist; diffz reads at most ten pages of each.",
+            rows_noun(r.rows.len())
+        ),
+        Load::Loaded(r) if r.rows.is_empty() => "No findings or discussions returned. Access rules can hide some, so this does not mean none exist.".into(),
+        Load::Loaded(r) => format!(
+            "{} returned. Access rules can hide others.",
+            rows_noun(r.rows.len())
+        ),
+    }
+}
+
+fn rows_noun(n: usize) -> String {
+    if n == 1 {
+        "1 finding or discussion".into()
+    } else {
+        format!("{n} findings and discussions")
+    }
+}
+
+impl Workbench {
+    fn shown_source(&self) -> Option<(SnapshotId, String)> {
+        let a = self.active.as_ref()?;
+        Some((
+            a.snapshot.id.clone(),
+            a.snapshot.remote.as_ref()?.head.clone(),
+        ))
+    }
+    pub(crate) fn load_conversation(&mut self, cx: &mut Context<Self>) {
+        let Some(a) = &self.active else { return };
+        let Some(target) = a
+            .snapshot
+            .remote
+            .clone()
+            .filter(|t| t.provider == ProviderId::ENTIRE)
+        else {
+            return;
+        };
+        let ticket = self.conversation.begin(&a.snapshot.id, &target.head);
+        let services = self.services.clone();
+        let cancel = ticket.cancel.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let findings = services
+                        .findings(&target, cancel.clone())
+                        .map_err(|e| format!("Could not read findings: {e}"))?;
+                    let discussions = services
+                        .discussions(&target, cancel)
+                        .map_err(|e| format!("Could not read discussions: {e}"))?;
+                    Ok(Rows {
+                        more: findings.has_more || discussions.has_more,
+                        rows: conversation(&findings, &discussions),
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                let shown = app.shown_source();
+                let shown = shown.as_ref().map(|(id, head)| (id, head.as_str()));
+                if app.conversation.finish(&ticket, shown, result) {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+    pub(crate) fn select_conversation(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some((snapshot, head)) = self.shown_source() else {
+            return;
+        };
+        let Some(target) = self.active.as_ref().and_then(|a| a.snapshot.remote.clone()) else {
+            return;
+        };
+        cx.notify();
+        let Some((ticket, id)) = self.conversation.select(index, &snapshot, &head) else {
+            return;
+        };
+        let services = self.services.clone();
+        let cancel = ticket.cancel.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    services
+                        .discussion(&target, &id, cancel)
+                        .map_err(|e| format!("Could not read this thread: {e}"))
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                let shown = app.shown_source();
+                let shown = shown.as_ref().map(|(id, head)| (id, head.as_str()));
+                if app.conversation.finish_thread(&ticket, shown, result) {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Conversation, Load, Rows, list_status};
+    use diffz_core::{
+        discussion::{AuthorKind, ConversationGroup, ConversationKind, ConversationRow},
+        domain::SnapshotId,
+    };
+
+    fn row(thread: Option<&str>) -> ConversationRow {
+        ConversationRow {
+            kind: ConversationKind::Discussion,
+            group: ConversationGroup::Discussions,
+            title: "Thread".into(),
+            author: "unknown".into(),
+            author_kind: AuthorKind::Unknown,
+            message_count: 1,
+            last_activity: "2026-11-08T00:00:00Z".into(),
+            finding: None,
+            discussion_id: thread.map(Into::into),
+            resolved: false,
+        }
+    }
+    fn rows(more: bool, n: usize) -> Rows {
+        Rows {
+            rows: (0..n).map(|_| row(Some("d1"))).collect(),
+            more,
+        }
+    }
+    fn id() -> SnapshotId {
+        SnapshotId("snapshot".into())
+    }
+
+    #[test]
+    fn a_read_from_before_an_install_is_dropped_even_on_the_same_head() {
+        let mut c = Conversation::default();
+        let old = c.begin(&id(), "head");
+        // A refresh installs the same snapshot and head again.
+        c.reset();
+        assert!(old.cancel.cancelled());
+        assert!(!c.finish(&old, Some((&id(), "head")), Ok(rows(false, 1))));
+        assert!(matches!(c.list, Load::NotLoaded));
+        let current = c.begin(&id(), "head");
+        assert!(c.finish(&current, Some((&id(), "head")), Ok(rows(false, 1))));
+        assert!(matches!(c.list, Load::Loaded(_)));
+        assert!(!c.finish(&current, Some((&id(), "head")), Err("late".into())));
+    }
+
+    #[test]
+    fn a_read_for_another_snapshot_or_head_is_dropped() {
+        let mut c = Conversation::default();
+        let ticket = c.begin(&id(), "head");
+        assert!(!c.finish(&ticket, Some((&id(), "moved")), Ok(rows(false, 1))));
+        assert!(!c.finish(
+            &ticket,
+            Some((&SnapshotId("other".into()), "head")),
+            Ok(rows(false, 1))
+        ));
+        assert!(!c.finish(&ticket, None, Ok(rows(false, 1))));
+        assert!(matches!(c.list, Load::Loading));
+        let newer = c.begin(&id(), "head");
+        assert!(!c.finish(&ticket, Some((&id(), "head")), Ok(rows(false, 1))));
+        assert!(c.finish(&newer, Some((&id(), "head")), Err("denied".into())));
+        assert!(matches!(c.list, Load::Failed(_)));
+    }
+
+    #[test]
+    fn thread_reads_belong_to_the_selected_row_and_the_current_list() {
+        let mut c = Conversation::default();
+        let list = c.begin(&id(), "head");
+        assert!(c.finish(
+            &list,
+            Some((&id(), "head")),
+            Ok(Rows {
+                rows: vec![row(Some("d1")), row(None)],
+                more: false
+            })
+        ));
+        let (first, thread) = c.select(0, &id(), "head").unwrap();
+        assert_eq!(thread, "d1");
+        // Choosing a row without a thread drops the pending read.
+        assert!(c.select(1, &id(), "head").is_none());
+        assert!(first.cancel.cancelled());
+        assert_eq!(c.selected, Some(1));
+        let (second, _) = c.select(0, &id(), "head").unwrap();
+        assert!(!c.finish_thread(&first, Some((&id(), "head")), Err("stale".into())));
+        c.reset();
+        assert!(!c.finish_thread(&second, Some((&id(), "head")), Err("stale".into())));
+        assert!(matches!(c.thread, Load::NotLoaded) && c.selected.is_none());
+    }
+
+    #[test]
+    fn cut_short_failed_and_empty_lists_read_differently() {
+        let texts = [
+            list_status(&Load::NotLoaded),
+            list_status(&Load::Failed("Could not read findings: denied".into())),
+            list_status(&Load::Loaded(rows(true, 3))),
+            list_status(&Load::Loaded(rows(false, 0))),
+            list_status(&Load::Loaded(rows(false, 3))),
+        ];
+        for (i, a) in texts.iter().enumerate() {
+            for b in &texts[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+        assert!(texts[1].contains("not an empty list"));
+        assert!(texts[2].contains("More exist"));
+        assert!(texts[3].contains("No findings or discussions returned"));
+        assert!(texts[3].contains("does not mean none exist"));
+        assert!(texts[4].contains("Access rules"));
+        assert_eq!(
+            list_status(&Load::Loaded(rows(false, 1))),
+            "1 finding or discussion returned. Access rules can hide others."
+        );
+    }
+
+    #[test]
+    fn dropping_the_state_cancels_reads_in_flight() {
+        let mut c = Conversation::default();
+        let ticket = c.begin(&id(), "head");
+        drop(c);
+        assert!(ticket.cancel.cancelled());
+    }
+}
+
+#[cfg(test)]
+mod workbench_tests {
+    use super::Load;
+    use crate::app::rich_ownership_test::{offline_workbench, opened};
+    use diffz_core::{
+        discussion::{DiscussionDetail, DiscussionList, FindingList, conversation},
+        domain::*,
+        provider::Opened,
+    };
+    use gpui_kit::{AppContext, TestAppContext, test::TestWindowExt};
+
+    fn entire_review() -> Opened {
+        let mut review = opened("new.txt", "checked");
+        review.snapshot.remote = Some(RemoteTarget {
+            provider: ProviderId::ENTIRE,
+            repository: RepositoryKey {
+                host: "entire.com".into(),
+                id: 0,
+                owner: "acme".into(),
+                name: "widget".into(),
+            },
+            account: "account_1".into(),
+            pr: 7,
+            target_tip: "a".repeat(40),
+            comparison_base: "c".repeat(40),
+            head: "b".repeat(40),
+            open: true,
+            draft: false,
+            merged: false,
+            pending_review: false,
+            compare: None,
+            entire: None,
+        });
+        review
+    }
+    fn loaded() -> super::Rows {
+        let findings: FindingList = serde_json::from_value(serde_json::json!({
+            "items": [{
+                "id": "finding_1", "trail_id": "change", "review_id": "review", "code_version_id": "v",
+                "title": "Unchecked input", "body": "Validate **this**.", "severity": "high",
+                "status": "open", "stale_outcome": "current", "actor_identity": {"kind": "agent"},
+                "source": {"agent": {"id": "a", "name": "Security reviewer"}, "run_id": "r"},
+                "location": {"granularity": "range", "file_path": "new.txt", "start_line": 1, "end_line": 2},
+                "suggested_changes": [{"change_type": "unified_diff", "patch": "--- a/new.txt\n+++ b/new.txt\n-new\n+checked"}],
+                "discussion_id": "discussion_1", "discussion_message_count": 2,
+                "created_at": "2026-11-08T00:00:00Z", "updated_at": "2026-11-08T00:00:00Z"
+            }],
+            "has_more": true, "event_cursors": []
+        }))
+        .unwrap();
+        let discussions = DiscussionList {
+            items: vec![],
+            has_more: false,
+            event_cursors: vec![],
+        };
+        super::Rows {
+            rows: conversation(&findings, &discussions),
+            more: true,
+        }
+    }
+
+    // Each render only checks that the state draws without panicking.
+    #[gpui_kit::test]
+    fn an_install_drops_reads_and_each_load_state_renders(cx: &mut TestAppContext) {
+        let (window, workbench) = offline_workbench(cx);
+        cx.update_window(window, |_, window, cx| {
+            workbench.update(cx, |app, cx| {
+                app.install(entire_review(), vec![], cx);
+                app.inspector_visible = true;
+                app.overview_tab = 1;
+                assert!(matches!(app.conversation.list, Load::NotLoaded));
+            });
+            window.render_frame(cx);
+            workbench.update(cx, |app, cx| {
+                // The offline services cannot read findings, so the read fails visibly.
+                app.load_conversation(cx);
+                assert!(matches!(app.conversation.list, Load::Loading));
+            });
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            workbench.update(cx, |app, _| {
+                assert!(
+                    matches!(&app.conversation.list, Load::Failed(e) if e.starts_with("Could not read findings")),
+                );
+            });
+            window.render_frame(cx);
+        })
+        .unwrap();
+        let ticket = cx
+            .update_window(window, |_, _, cx| {
+                workbench.update(cx, |app, cx| {
+                    let snapshot = app.active.as_ref().unwrap().snapshot.id.clone();
+                    let ticket = app.conversation.begin(&snapshot, &"b".repeat(40));
+                    // A refresh installs the same snapshot on the same head.
+                    app.install(entire_review(), vec![], cx);
+                    assert!(ticket.cancel.cancelled());
+                    assert!(matches!(app.conversation.list, Load::NotLoaded));
+                    assert_eq!(app.active.as_ref().unwrap().snapshot.id, snapshot);
+                    let shown = Some((&snapshot, "b".repeat(40)));
+                    let shown = shown.as_ref().map(|(id, head)| (*id, head.as_str()));
+                    assert!(!app.conversation.finish(&ticket, shown, Ok(loaded())));
+                    let fresh = app.conversation.begin(&snapshot, &"b".repeat(40));
+                    assert!(app.conversation.finish(&fresh, shown, Ok(loaded())));
+                    assert!(app.conversation.select(0, &snapshot, &"b".repeat(40)).is_some());
+                    let messages: DiscussionDetail = serde_json::from_value(serde_json::json!({
+                        "discussion": {
+                            "id": "discussion_1", "trail_id": "change", "title": "", "kind": "review_comment",
+                            "resolved": false, "message_count": 2, "created_at": "", "updated_at": "",
+                            "last_message_at": null, "last_message_author": null, "participants": null,
+                            "etag": null, "created_by": null, "created_by_identity": null, "resolved_by": null,
+                            "resolved_by_identity": null, "resolved_at": null, "review_comment_id": "finding_1",
+                            "review_comment": null
+                        },
+                        "messages": [{"id": "m", "etag": null, "author": "alice", "identity": null,
+                            "created_at": "2026-11-08T00:00:00Z", "body": "Agreed.",
+                            "replies": [{"id": "r", "author": "", "identity": null,
+                                "created_at": "2026-11-08T00:00:00Z", "body": "Fixed."}]}],
+                        "event_cursor": "1"
+                    }))
+                    .unwrap();
+                    app.conversation.thread = Load::Loaded(messages);
+                    fresh
+                })
+            })
+            .unwrap();
+        cx.update_window(window, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        assert!(!ticket.cancel.cancelled());
+    }
+}
