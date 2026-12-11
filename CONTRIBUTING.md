@@ -129,13 +129,12 @@ Cargo does not read package-scoped profile keys from the environment.
 
 ### Patched GPUI renderer
 
-`Cargo.toml` points `gpui-pre-wgpu` at
-[zzwong/gpui-pre-wgpu](https://github.com/zzwong/gpui-pre-wgpu), a pinned fork of
-the published crate carrying Vulkan-first GPU initialisation and on-demand path
-textures while those changes go upstream to Zed. `deny.toml` allows that Git
-source. When a `gpui-pre` snapshot ships them, update the dependencies, delete
-both entries, and archive the fork. A `cargo update` that moves `gpui-pre`
-without rebasing the fork drops the patch with a "patch was not used" warning.
+Cargo builds the renderer from `vendor/gpui-pre-wgpu` through the
+`[patch.crates-io]` entry in `Cargo.toml`. It uses the published `gpui-pre-wgpu`
+0.3.14 crate plus three patches: Vulkan-first initialization, Linux variable
+font weights, and a 1 MiB initial instance buffer. See the
+[GPUI upgrade guide](docs/gpui-upgrade.md) for the patch files and how to
+verify the vendored source.
 
 For desktop changes, run `make check-native` on macOS and try the affected
 interaction. Keep PRs focused, add regression tests where useful, and mention

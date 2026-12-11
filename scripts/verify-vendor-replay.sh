@@ -6,6 +6,7 @@ export LC_ALL=C
 # Name, published version, SHA-256. Archive arguments follow this order.
 crates='
 gpui-pre-linux 0.3.14 9515d52d8378c5dda95b3b2536d3d05ea2431bc25d1d8bb4cdeb32f21090f4a1
+gpui-pre-wgpu 0.3.14 2bbfee2ae183cf4bf5b1ee3a73f2b8fd726f0b78861b0c950308f6e9d0a33f2c
 '
 
 fail() {

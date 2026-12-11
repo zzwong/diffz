@@ -2,13 +2,13 @@
 
 Diffz uses GPUI Kit **0.11.0** with the **0.3.14** GPUI snapshot family,
 from Zed revision `f126950f9d3b62666f97437ae5d4ccac2272c4db`.
-Cargo resolves the forks at the exact revisions below.
+Cargo uses the exact Git revisions and vendored sources listed below.
 
 | Source | Version | Patch retained | Exact revision or source |
 | --- | --- | --- | --- |
 | gpui-kit | 0.11.0 | | Published on crates.io |
 | gpui-pre | 0.3.14 | Visual magnification, live raster/cache retention, viewport/accessibility and overlay mapping, and activation handoff | `58a3c27b57410becdd01d8489aa57ea95391770b` |
-| gpui-pre-wgpu | 0.3.14 | Vulkan-first initialization, Linux variable font weights, and a 1 MiB initial instance buffer | `6484ffb059a0dc81ff3e2d83bd48a0a09abae9f5` |
+| gpui-pre-wgpu | 0.3.14 | Vulkan-first initialization, Linux variable font weights, and a 1 MiB initial instance buffer | Published crate plus `patches/gpui-pre-wgpu-0.3.14-vulkan-first.patch`, `patches/gpui-pre-wgpu-0.3.14-variable-font-weight.patch`, and `patches/gpui-pre-wgpu-0.3.14-instance-buffer.patch` |
 | gpui-base | 0.11.0 | Stop cursor blinking in inactive windows | `87468a82a8df7794561b8f82e13e8b24c8711bfe` |
 | gpui-pre-macos | 0.3.14 | Demand-driven display link and idle timeout | `0231762c142fc0a89c07aed627afb82f1e95d5ef` |
 | gpui-pre-linux | 0.3.14 | X11 frame-demand scheduling and direct Wayland activation handoff | Published crate plus `patches/gpui-pre-linux-0.3.14-x11-demand.patch` and `patches/gpui-pre-linux-0.3.14-activation.patch` |
@@ -22,16 +22,18 @@ continue to be consumed by the first toplevel window.
 
 ### Verify vendored sources
 
-From the repository root, check that the published crate and the patches
-listed in `patches/series` reproduce the vendored tree:
+From the repository root, check that the published crate archives and the
+patches listed in `patches/series` reproduce `vendor/gpui-pre-linux` and
+`vendor/gpui-pre-wgpu`:
 
 ```sh
 scripts/verify-vendor-replay.sh --fetch
 ```
 
-The verifier checks the archive's pinned SHA-256 and applies the patches
-without fuzz. It does not run the vendored crate's tests; use
+The verifier checks each archive's pinned SHA-256 and applies the patches
+without fuzz. It does not run the vendored crates' tests. Use
 `python3 scripts/qualify-gpui-activation.py` for Wayland activation tests.
+The renderer tests require font fixtures that the published crate does not ship.
 
 ### 0.3.14 validation
 
@@ -134,18 +136,19 @@ Logs, source checksums, patch deltas, the standalone GPUI harness and screenshot
 
 ## Future upgrades
 
-Import a complete matching snapshot family, then port the four fork patches and
-vendored Linux patches before changing Kit. Update each changed crate's version
-and published archive SHA-256 in the `scripts/verify-vendor-replay.sh` crate
-row. Rename its patch files and their `patches/series` entries to use the new
-`<crate>-<version>-` prefix; the verifier uses that prefix to select the target
-tree. Run the replay command above after updating the vendored sources and
-patches. Preserve upstream changes at conflicts rather than replaying old
-platform code wholesale. Verify exact Git pins remain
-fetchable, regenerate the Cargo lockfile, and refresh the Arch source
-commit/checksum after committing application changes. Run Linux tests, macOS
-compilation and rendered input checks before merging. Remove a patch only when
-the chosen upstream snapshot includes its behavior and regression coverage.
+Import a complete matching snapshot family, then port the fork changes and the
+vendored Linux and renderer patches before changing Kit. Update each vendored
+crate's version and published archive SHA-256 in its
+`scripts/verify-vendor-replay.sh` row. Rename its patch files and their
+`patches/series` entries to use the new `<crate>-<version>-` prefix; the
+verifier uses that prefix to select the target tree. Run the replay command
+above after updating the vendored sources and patches. Preserve upstream
+changes at conflicts rather than replaying old platform code wholesale.
+Verify exact Git pins remain fetchable, regenerate the Cargo lockfile, and
+refresh the Arch source commit/checksum after committing application changes.
+Run Linux tests, macOS compilation and rendered input checks before merging.
+Remove a patch only when the chosen upstream snapshot includes its behavior
+and regression coverage.
 
 Historical 0.3.3 GPUI work branches remain under archive tags:
 `archive/0.3.3-upstream-baseline`, `archive/0.3.3-visual-zoom`,
