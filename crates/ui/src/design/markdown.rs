@@ -1,8 +1,22 @@
 //! The one style for rendered Markdown: descriptions, comments and previews.
 use super::tokens::{PARAGRAPH_GAP, Role as Ty, SPACE_8};
 use crate::theme::{Ground, Ink, Skin, Tone};
-use gpui_kit::base::text::TextViewStyle;
-use gpui_kit::{FontWeight, HighlightStyle, StyleRefinement, Styled, px};
+use gpui_kit::base::text::{TextView, TextViewStyle};
+use gpui_kit::{ElementId, FontWeight, HighlightStyle, SharedString, StyleRefinement, Styled, px};
+
+/// Rendered Markdown at the body size in the shared style, selectable. Where a click on the
+/// text must reach a row around it, chain `.selectable(false)`.
+pub fn markdown(
+    id: impl Into<ElementId>,
+    source: impl Into<SharedString>,
+    skin: Skin,
+    ground: Ground,
+) -> TextView {
+    TextView::markdown(id, source)
+        .style(markdown_style(skin, ground))
+        .text_size(px(Ty::Body.size()))
+        .selectable(true)
+}
 
 /// Body 13, h1 16, h2 14, h3 and below 13, headings Semibold.
 pub fn markdown_style(skin: Skin, ground: Ground) -> TextViewStyle {

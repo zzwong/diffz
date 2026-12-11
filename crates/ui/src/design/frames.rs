@@ -2,7 +2,9 @@
 //! the menu, the notice and the empty line. The floating card follows rex-ox's
 //! `popover.rs` at 049eea12 without its reveal animation.
 use super::a11y::cycle_focus;
-use super::controls::{ButtonStyle, icon_button};
+use super::controls::{
+    ButtonStyle, ClickHandler, Shown, focus_ring, icon_button, tab_stop, with_ring,
+};
 use super::rows::ListRow;
 use super::tokens::{Role as Ty, *};
 use super::type_style::TypeStyle;
@@ -14,6 +16,10 @@ use std::{cell::Cell, rc::Rc};
 
 pub type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// The horizontal padding inside a title selector, which gives its hover fill room around
+/// the label.
+const SELECTOR_INSET: Pixels = SPACE_8;
+
 /// The bar at the top of a panel or overlay: a title or a title selector, actions and a
 /// close button.
 #[derive(IntoElement)]
@@ -23,6 +29,7 @@ pub struct PanelHeader {
     selector: Option<AnyElement>,
     actions: Vec<AnyElement>,
     on_close: Option<DismissHandler>,
+    close_tip: Option<SharedString>,
     skin: Skin,
     ground: Ground,
 }
@@ -38,6 +45,7 @@ pub fn panel_header(
         selector: None,
         actions: Vec::new(),
         on_close: None,
+        close_tip: None,
         skin,
         ground: Ground::Surface,
     }
@@ -63,6 +71,12 @@ impl PanelHeader {
 
     pub fn on_close(mut self, close: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_close = Some(Rc::new(close));
+        self
+    }
+
+    /// What the Close button's tooltip says, for a panel that a key other than Esc closes.
+    pub fn close_tip(mut self, tip: impl Into<SharedString>) -> Self {
+        self.close_tip = Some(tip.into());
         self
     }
 
@@ -100,7 +114,13 @@ impl RenderOnce for PanelHeader {
         let actions = std::mem::take(&mut self.actions);
         let title = match self.selector.take() {
             // A heading holds text only, so the selector is a group the title names.
-            Some(selector) => self.title_slot().role(Role::Group).child(selector),
+            // The selector's own padding is pulled back out, so the title text starts where
+            // the plain title and the panel's content below it start.
+            Some(selector) => self
+                .title_slot()
+                .role(Role::Group)
+                .ml(-SELECTOR_INSET)
+                .child(selector),
             None => self
                 .heading()
                 .ty(Ty::Title)
@@ -110,14 +130,145 @@ impl RenderOnce for PanelHeader {
                 .whitespace_nowrap()
                 .child(self.title.clone()),
         };
+        let tip = self.close_tip.take().unwrap_or("Close · Esc".into());
         let close = self.on_close.clone().map(|close| {
             icon_button("close", IconName::Close, "Close", self.skin)
                 .style(ButtonStyle::Quiet)
                 .on(self.ground)
-                .tooltip("Close · Esc")
+                .tooltip(tip)
                 .on_click(move |_, window, cx| close(window, cx))
         });
         self.bar().child(title).children(actions).children(close)
+    }
+}
+
+/// The title of a panel as a control that opens a menu: the current kind in the Title role
+/// and a chevron. A panel with more kinds than fit side by side still names the one it
+/// shows at any width. Put it in `PanelHeader::selector`, and open a `menu` anchored to it.
+#[derive(IntoElement)]
+pub struct TitleSelector {
+    id: ElementId,
+    label: SharedString,
+    skin: Skin,
+    ground: Ground,
+    open: bool,
+    anchor: Option<AnchorSlot>,
+    on_click: Option<ClickHandler>,
+    focus: Option<FocusHandle>,
+    shown: Shown,
+}
+
+pub fn title_selector(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    skin: Skin,
+) -> TitleSelector {
+    TitleSelector {
+        id: id.into(),
+        label: label.into(),
+        skin,
+        ground: Ground::Surface,
+        open: false,
+        anchor: None,
+        on_click: None,
+        focus: None,
+        shown: Shown::Live,
+    }
+}
+
+impl TitleSelector {
+    pub fn on(mut self, ground: Ground) -> Self {
+        self.ground = ground;
+        self
+    }
+
+    /// Whether its menu is open, which keeps the hover fill and tells assistive technology.
+    pub fn open(mut self, open: bool) -> Self {
+        self.open = open;
+        self
+    }
+
+    /// Reports where the selector is, so the menu opens beside it.
+    pub fn anchor(mut self, anchor: &AnchorSlot) -> Self {
+        self.anchor = Some(anchor.clone());
+        self
+    }
+
+    pub fn on_click(
+        mut self,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Rc::new(on_click));
+        self
+    }
+
+    /// Tracks focus with `handle`, so the menu can give focus back to the selector.
+    pub fn focus_handle(mut self, handle: &FocusHandle) -> Self {
+        self.focus = Some(handle.clone());
+        self
+    }
+
+    pub fn shown(mut self, shown: Shown) -> Self {
+        self.shown = shown;
+        self
+    }
+
+    /// The control, as assistive technology sees it.
+    pub fn control(&self) -> Stateful<Div> {
+        let skin = self.skin;
+        let hover = skin.control_hover(self.ground);
+        let lit = self.open || self.shown == Shown::Hover;
+        div()
+            .id(self.id.clone())
+            .role(Role::Button)
+            .aria_label(self.label.clone())
+            .aria_description("Choose what this panel shows")
+            .aria_expanded(self.open)
+            .h(CONTROL_HEIGHT)
+            .min_w_0()
+            .px(SELECTOR_INSET)
+            .flex()
+            .items_center()
+            .gap(SPACE_4)
+            .rounded(RADIUS_MD)
+            .bg(if lit { hover } else { transparent_black() })
+            .ty(Ty::Title)
+            .text_color(skin.ink(Ink::Text, hover))
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .child(self.label.clone()),
+            )
+            .child(
+                Icon::new(IconName::ChevronDown)
+                    .size(ICON_SIZE_SMALL)
+                    .flex_shrink_0()
+                    .text_color(skin.ink(Ink::Muted, hover)),
+            )
+    }
+}
+
+impl RenderOnce for TitleSelector {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let hover = self.skin.control_hover(self.ground);
+        let ring = focus_ring(self.skin, self.ground);
+        let mut control = tab_stop(self.control(), self.focus.as_ref())
+            .cursor_pointer()
+            // A press must not take focus from the menu that is about to open.
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .hover(move |s| s.bg(hover));
+        if let Some(on_click) = self.on_click.clone() {
+            control = control.on_click(move |event, window, cx| on_click(event, window, cx));
+        }
+        div()
+            .relative()
+            .flex()
+            .min_w_0()
+            .child(with_ring(control, ring, self.shown))
+            .children(self.anchor.as_ref().map(AnchorSlot::probe))
     }
 }
 
@@ -790,6 +941,26 @@ impl RenderOnce for Notice {
                 d.child(div().flex_shrink_0().child(action))
             })
     }
+}
+
+/// A grey sentence in Caption that says what the content around it is, such as when a list
+/// was captured. It states a fact; a notice is for what needs attention.
+pub fn note(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    skin: Skin,
+    ground: Ground,
+) -> Stateful<Div> {
+    let text = text.into();
+    div()
+        .id(id)
+        .role(Role::Status)
+        .aria_label(text.clone())
+        .px(SPACE_2)
+        .ty(Ty::Caption)
+        .text_color(skin.ink(Ink::Muted, skin.ground(ground)))
+        .whitespace_normal()
+        .child(text)
 }
 
 /// One sentence where rows would be, when there are none.
