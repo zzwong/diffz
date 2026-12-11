@@ -717,10 +717,11 @@ mod tests {
     #[test]
     fn match_ranges_that_could_panic_are_dropped() {
         let text = "héllo world";
+        let none = Vec::<Range<usize>>::new();
         assert_eq!(clean_matches(text, &[0..1, 3..5]), vec![0..1, 3..5]);
-        assert_eq!(clean_matches(text, &[1..2]), Vec::<Range<usize>>::new());
+        assert_eq!(clean_matches(text, std::slice::from_ref(&(1..2))), none);
         assert_eq!(clean_matches(text, &[3..5, 0..1]), vec![3..5]);
-        assert_eq!(clean_matches(text, &[0..99]), Vec::<Range<usize>>::new());
-        assert_eq!(clean_matches(text, &[2..2]), Vec::<Range<usize>>::new());
+        assert_eq!(clean_matches(text, std::slice::from_ref(&(0..99))), none);
+        assert_eq!(clean_matches(text, std::slice::from_ref(&(2..2))), none);
     }
 }

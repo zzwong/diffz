@@ -435,7 +435,7 @@ impl Gallery {
                         div()
                             .ty(Role::Caption)
                             .text_color(skin.ink(Ink::Muted, skin.ground(on)))
-                            .child("Open a review to search it.")
+                            .child("Status bar on hover: Open a review to search it.")
                             .into_any_element(),
                     ]),
                 ),
@@ -1310,7 +1310,7 @@ impl Gallery {
             )
     }
 
-    fn footer(&self) -> Stateful<Div> {
+    fn footer(&self, edge: Option<AnyElement>) -> Stateful<Div> {
         let skin = self.skin();
         div()
             .id("gallery-footer")
@@ -1346,6 +1346,7 @@ impl Gallery {
                         .child(reason),
                 )
             })
+            .children(edge)
     }
 
     fn modal_overlay(&mut self, modal: Modal, cx: &mut Context<Self>) -> AnyElement {
@@ -1512,6 +1513,21 @@ impl Render for Gallery {
             g.open_menu(MenuAt::Edge, window, cx)
         });
         let header = self.header(cx);
+        // The window's bottom-right corner, where an anchored menu has to open upward and
+        // leftward to stay inside.
+        let edge = (self.page == Page::Frames).then(|| {
+            div()
+                .relative()
+                .child(
+                    button("open-edge-menu", "Menu at the Edge", skin)
+                        .style(ButtonStyle::Quiet)
+                        .on(Ground::Surface)
+                        .focus_handle(&self.edge_button)
+                        .on_click(move |_, window, cx| open_edge((), window, cx)),
+                )
+                .child(self.edge_anchor.probe())
+                .into_any_element()
+        });
         div()
             .id("gallery")
             .role(A11yRole::Application)
@@ -1557,25 +1573,7 @@ impl Render for Gallery {
                             .children(sections),
                     ),
             )
-            .child(self.footer())
-            .when(self.page == Page::Frames, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .right(SPACE_12)
-                        .bottom(BAR_HEIGHT + SPACE_8)
-                        .child(
-                            div()
-                                .relative()
-                                .child(
-                                    button("open-edge-menu", "Menu at the Edge", skin)
-                                        .focus_handle(&self.edge_button)
-                                        .on_click(move |_, window, cx| open_edge((), window, cx)),
-                                )
-                                .child(self.edge_anchor.probe()),
-                        ),
-                )
-            })
+            .child(self.footer(edge))
             .children(menu)
             .children(modal)
     }

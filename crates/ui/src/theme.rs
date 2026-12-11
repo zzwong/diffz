@@ -341,8 +341,8 @@ pub fn ui_font() -> &'static str {
     }
 }
 
-/// The first preferred family that `installed` names. Without any of them the request
-/// stays on DejaVu Sans, which is what diffz asked for before the list existed.
+/// The first preferred family that `installed` names. With none of them installed the
+/// request misses, and GPUI draws the first font of its own fallback list at one weight.
 pub fn pick_ui_font(installed: &[String]) -> &'static str {
     LINUX_UI_FONTS
         .into_iter()
