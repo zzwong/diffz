@@ -126,7 +126,8 @@ pub fn place(
     if !file.eligible(Side::Right, start, end) {
         return Placement::Unplaced(Unplaced::OutsideHunks);
     }
-    if let Some(selected) = location.selected_text.as_deref()
+    // An empty selection says nothing about the lines, so it counts as absent.
+    if let Some(selected) = location.selected_text.as_deref().filter(|s| !s.is_empty())
         && !matches_rows(file, start, end, selected)
     {
         return Placement::Unplaced(Unplaced::TextMismatch);
@@ -415,13 +416,25 @@ mod tests {
 
     #[test]
     fn a_selected_text_mismatch_stays_unplaced() {
-        for text in ["two", "TWO\nthree\nfour", "TWO \nthree", ""] {
+        for text in ["two", "TWO\nthree\nfour", "TWO \nthree", " "] {
             assert_eq!(
                 at("review_head", lines("a.rs", 2, 3, Some(text))),
                 Placement::Unplaced(Unplaced::TextMismatch),
                 "{text:?}"
             );
         }
+    }
+
+    #[test]
+    fn an_empty_selected_text_counts_as_absent() {
+        assert_eq!(
+            at("review_head", lines("a.rs", 2, 3, Some(""))),
+            at("review_head", lines("a.rs", 2, 3, None))
+        );
+        assert!(matches!(
+            at("review_head", lines("a.rs", 2, 3, Some(""))),
+            Placement::Lines { .. }
+        ));
     }
 
     #[test]

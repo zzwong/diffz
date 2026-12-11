@@ -198,6 +198,7 @@ pub(crate) fn list_status(list: &Load<Rows>) -> String {
 /// How the shown findings were placed, or `None` when none are shown.
 pub(crate) fn placement_summary<'a>(
     rows: impl IntoIterator<Item = &'a ConversationRow>,
+    marks_hidden: bool,
 ) -> Option<String> {
     let (mut lines, mut files, mut change, mut unplaced) = (0, 0, 0, 0);
     for placement in rows.into_iter().filter_map(|r| r.placement.as_ref()) {
@@ -211,8 +212,13 @@ pub(crate) fn placement_summary<'a>(
     if lines + files + change + unplaced == 0 {
         return None;
     }
+    let hidden = if marks_hidden && lines + files > 0 {
+        " Their marks are hidden from the diff."
+    } else {
+        ""
+    };
     Some(format!(
-        "Findings on diff lines: {lines}. On files: {files}. On the whole Change: {change}. Not placed: {unplaced}."
+        "Findings on diff lines: {lines}. On files: {files}. On the whole Change: {change}. Not placed: {unplaced}.{hidden}"
     ))
 }
 

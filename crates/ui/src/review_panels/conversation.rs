@@ -97,7 +97,9 @@ impl Workbench {
                 ),
             );
         let visible = state.visible();
-        if let Some(summary) = placement_summary(visible.iter().map(|(_, r)| *r)) {
+        if let Some(summary) =
+            placement_summary(visible.iter().map(|(_, r)| *r), state.marks_hidden)
+        {
             pane = pane.child(
                 div()
                     .h_flex()
@@ -268,14 +270,17 @@ impl Workbench {
         } else if row.resolved {
             tags = tags.child(div().text_color(skin.muted).child("resolved"));
         }
+        let hidden = self.conversation.marks_hidden;
+        let suffix = if hidden { " (hidden)" } else { "" };
         let placement = row.placement.as_ref().map(|p| match p {
             Placement::Lines { path, start, end } if start == end => {
-                (true, format!("On the diff at {path}:{start}"))
+                (!hidden, format!("On the diff at {path}:{start}{suffix}"))
             }
-            Placement::Lines { path, start, end } => {
-                (true, format!("On the diff at {path}:{start}–{end}"))
-            }
-            Placement::File { path } => (true, format!("Marks the file {path}")),
+            Placement::Lines { path, start, end } => (
+                !hidden,
+                format!("On the diff at {path}:{start}–{end}{suffix}"),
+            ),
+            Placement::File { path } => (!hidden, format!("Marks the file {path}{suffix}")),
             Placement::Change => (false, "On the whole Change".into()),
             Placement::Unplaced(why) => (false, format!("Not on the diff: {}.", why.reason())),
         });

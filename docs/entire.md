@@ -558,9 +558,12 @@ A finding's location has a path, start and end lines, a granularity (`line`,
 `range`, `file` or `whole_change`) and the selected text, all in the code
 version the finding's review covered. It has no old or new side. After the
 findings pages, `EntireReader::findings` reads each review that has a finding
-on a file, at most 20, from
+on a file from
 `GET /api/v1/repos/{placement}/changes/{number}/reviews/{review_id}?per_page=1`,
-and keeps its `code_version` ID and `head_sha`. A review whose detail cannot be
+and keeps its `code_version` ID and `head_sha`. It reads at most 20 reviews,
+those whose newest finding was created most recently, because the review of
+the displayed head is usually the latest. Findings in other reviews stay
+unplaced. A review whose detail cannot be
 read, names another Change, or disagrees with its own code version is left out.
 
 A finding is placed only when every check passes:
@@ -571,14 +574,16 @@ A finding is placed only when every check passes:
    of a renamed file, or on a deleted file, stays unplaced with that reason.
 3. For a line or range, every line from start to end is a new-side row of one
    loaded hunk.
-4. When selected text is given, it equals those rows, joined by newlines. A
-   single trailing newline and CRLF endings are not differences.
+4. When selected text is given and not empty, it equals those rows, joined by
+   newlines. A single trailing newline and CRLF endings are not differences.
 
 `stale_outcome` is not read for placement. Placed findings use the annotation
 path: an `Anchor::Lines` on the new side, or an `Anchor::File`, with source
-`entire`. Severity `critical`, `high` or `error` maps to an error, `medium` or
-`warning` to a warning, `low` or `info` to info, and anything else to a note. Nothing is remapped
-across versions or renames, and base-side coordinates are never assumed.
+`entire`. Severity `critical`, `high` or `error` maps to an error, `medium`
+or `warning` to a warning, `low` or `info` to info, and anything else to a
+note. Nothing is remapped across versions or renames, and base-side
+coordinates are never assumed. "Hide from diff" in the Comments tab removes
+the marks; the rows then end their placement with "(hidden)".
 
 No captured Entire response shows a finding location yet. That the
 coordinates refer to the head version of the reviewed code is an assumption
