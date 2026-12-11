@@ -369,7 +369,13 @@ impl GithubReader {
         let output = Runner::run(r, cancel)?;
         decode_http(&output.stdout).map_err(|_| incomplete_http("gh", &output))
     }
-    pub fn source(&self, t: &RemoteTarget, path: &str, revision: &str) -> Result<Vec<u8>> {
+    pub fn source(
+        &self,
+        t: &RemoteTarget,
+        path: &str,
+        revision: &str,
+        cancel: Cancellation,
+    ) -> Result<Vec<u8>> {
         let endpoint = format!(
             "repos/{}/{}/contents/{}?ref={}",
             t.repository.owner,
@@ -383,7 +389,7 @@ impl GithubReader {
             "GET",
             None,
             "Accept: application/vnd.github.raw+json",
-            Cancellation::default(),
+            cancel,
         )?;
         if r.status != 200 {
             return Err(format!("Source read returned HTTP {}", r.status).into());
@@ -1420,8 +1426,14 @@ impl ReviewProvider for GithubProvider {
     fn accepts(&self, address: &str) -> bool {
         GithubTarget::parse(address).is_ok()
     }
-    fn source(&self, t: &RemoteTarget, path: &str, revision: &str) -> Result<Vec<u8>> {
-        self.reader()?.source(t, path, revision)
+    fn source(
+        &self,
+        t: &RemoteTarget,
+        path: &str,
+        revision: &str,
+        cancel: Cancellation,
+    ) -> Result<Vec<u8>> {
+        self.reader()?.source(t, path, revision, cancel)
     }
     fn remote(&self) -> Result<Arc<dyn ReviewRemote>> {
         Ok(Arc::new(GithubWriter::new(self.reader()?.clone())))

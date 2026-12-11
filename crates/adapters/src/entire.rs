@@ -25,6 +25,8 @@ pub use discussions::{
 };
 #[doc(hidden)]
 pub mod contract;
+mod failure;
+use failure::Failure;
 mod routing;
 mod selection;
 pub use selection::{ChangeChoice, TrailChoices};
@@ -34,6 +36,7 @@ const SOURCE_LINK_UNAVAILABLE: &str =
     "Entire immutable source links are not available yet; open the Trail in your browser.";
 const MAX_RESPONSE: usize = 32 * 1024 * 1024;
 const CURL_STATUS: &[u8] = b"\nDIFFZ_ENTIRE_HTTP:";
+const TOO_LARGE: &str = "Entire source exceeds the 32 MiB safety limit";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrailSelection {
@@ -295,14 +298,7 @@ impl Login {
 /// The last HTTP status line in `entire api --include` stderr. The CLI writes
 /// headers to stderr, unlike gh, so stdout stays a bare response body.
 fn response_status(stderr: &[u8]) -> Option<u16> {
-    String::from_utf8_lossy(stderr)
-        .lines()
-        .filter_map(|line| {
-            let mut words = line.split_whitespace();
-            words.next().filter(|p| p.starts_with("HTTP/"))?;
-            words.next()?.parse::<u16>().ok()
-        })
-        .next_back()
+    failure::last_response(&String::from_utf8_lossy(stderr)).map(|(status, _)| status)
 }
 
 fn decode_base64url(s: &str) -> Result<Vec<u8>> {
@@ -396,6 +392,20 @@ impl EntireReader {
         cancel: Cancellation,
         limit: usize,
     ) -> Result<Vec<u8>> {
+        self.read(login, origin, endpoint, cancel, limit, &mut || Ok(true))?
+            .ok_or_else(|| "Entire stopped a read that was still wanted".into())
+    }
+    /// A read that a lagging replica or a rate limit can delay. Before it is
+    /// sent again, `current` says whether it is still wanted; `None` means it was not.
+    fn read(
+        &self,
+        login: &Login,
+        origin: Option<&str>,
+        endpoint: &str,
+        cancel: Cancellation,
+        limit: usize,
+        current: &mut dyn FnMut() -> Result<bool>,
+    ) -> Result<Option<Vec<u8>>> {
         if !endpoint.starts_with("/api/v1/")
             || endpoint.contains(['\r', '\n', '\\', '{', '}'])
             || url::Url::parse(endpoint).is_ok()
@@ -424,20 +434,18 @@ impl EntireReader {
                 .insert("ENTIRE_API_BASE_URL".into(), origin.into());
         }
         request.stdout_limit = limit.min(MAX_RESPONSE);
-        let output = Runner::run(request, cancel)?;
-        // Error bodies, stderr and credentials are deliberately excluded from
-        // error strings.
-        let status = response_status(&output.stderr);
-        if !output.status.success() || status.is_none_or(|s| !(200..300).contains(&s)) {
-            return Err(match status {
-                Some(401 | 403) => "Entire access was denied; check the selected login and repository permissions".into(),
-                Some(404) => "Entire could not read this resource at its primary placement; it may be unavailable, inaccessible, or not indexed yet".into(),
-                Some(429) => "Entire rate limited this read; retry after its limit resets".into(),
-                Some(s) => format!("Entire API read failed (HTTP {s}); the existing session is unchanged").into(),
-                None => "Entire API read failed. Check entire login, CLI 0.12.2 or newer, and network access.".into(),
-            });
-        }
-        Ok(output.stdout)
+        failure::retrying(&cancel, current, || {
+            let output = Runner::run(request.clone(), cancel.clone())?;
+            // Entire --include writes the status line and headers to stderr, unlike gh.
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            match failure::last_response(&stderr) {
+                Some((200..=299, _)) if output.status.success() => Ok(Ok(output.stdout)),
+                Some((status @ 300.., headers)) => {
+                    Ok(Err(Failure::read(status, headers, &output.stdout)))
+                }
+                _ => Err("Entire API read failed. Check entire login, CLI 0.12.2 or newer, and network access.".into()),
+            }
+        })
     }
     fn json(
         &self,
@@ -783,6 +791,12 @@ impl EntireReader {
         for _ in 0..3 {
             let before = self.json(login, Some(&repository.origin), &endpoint, cancel.clone())?;
             let pins = Pins::read(&before, &selected, a)?;
+            // A read that a lagging replica delays is sent again only while the
+            // Change still has these pins; otherwise capture starts over.
+            let mut current = || -> Result<bool> {
+                let now = self.json(login, Some(&repository.origin), &endpoint, cancel.clone())?;
+                Ok(Pins::read(&now, &selected, a)? == pins)
+            };
             let compare_endpoint = query(
                 &format!("/api/v1/git/repos/{}/compare", repository.placement),
                 &[
@@ -791,31 +805,44 @@ impl EntireReader {
                     ("includeStats", "true"),
                 ],
             );
-            let compare = self.json(
+            let Some(compare) = self.read(
                 login,
                 Some(&repository.origin),
                 &compare_endpoint,
                 cancel.clone(),
-            )?;
-            let coverage: Comparison = serde_json::from_value(compare).map_err(|_| {
-                AdapterError::Message("Entire comparison metadata has an unsupported shape".into())
-            })?;
+                MAX_RESPONSE,
+                &mut current,
+            )?
+            else {
+                continue;
+            };
+            let coverage: Comparison = serde_json::from_slice::<Value>(&compare)
+                .map_err(|_| AdapterError::from("Entire returned invalid JSON for an API read"))
+                .and_then(|compare| {
+                    serde_json::from_value(compare)
+                        .map_err(|_| "Entire comparison metadata has an unsupported shape".into())
+                })?;
             coverage.validate()?;
             let diff_endpoint = query(
                 &format!("/api/v1/git/repos/{}/diff", repository.placement),
                 &[("base", &pins.merge_base), ("head", &pins.head)],
             );
-            let raw = self.request(
+            let Some(raw) = self.read(
                 login,
                 Some(&repository.origin),
                 &diff_endpoint,
                 cancel.clone(),
-            )?;
+                MAX_RESPONSE,
+                &mut current,
+            )?
+            else {
+                continue;
+            };
             let patch = parse_patch(&raw, ParseLimits::default())?;
             if patch.files.is_empty() && (!coverage.files.is_empty() || coverage.truncated) {
                 return Err("Entire returned an empty diff for an incomplete or nonempty comparison; no snapshot was installed".into());
             }
-            let sessions = self.json(
+            let sessions = match self.read(
                 login,
                 Some(&repository.origin),
                 &query(
@@ -827,7 +854,15 @@ impl EntireReader {
                     ],
                 ),
                 cancel.clone(),
-            );
+                MAX_RESPONSE,
+                &mut current,
+            ) {
+                Ok(None) => continue,
+                Ok(Some(bytes)) => serde_json::from_slice::<Value>(&bytes).map_err(|_| {
+                    AdapterError::from("Entire returned invalid JSON for an API read")
+                }),
+                Err(e) => Err(e),
+            };
             // Optional context must never hide a user's cancellation. Other
             // failures leave an explicit unavailable notice and a usable diff.
             if cancel.cancelled() {
@@ -974,7 +1009,13 @@ impl EntireReader {
         Err("The Entire Change moved throughout capture; the existing session and its drafts are unchanged".into())
     }
 
-    pub fn source(&self, target: &RemoteTarget, path: &str, revision: &str) -> Result<Vec<u8>> {
+    pub fn source(
+        &self,
+        target: &RemoteTarget,
+        path: &str,
+        revision: &str,
+        cancel: Cancellation,
+    ) -> Result<Vec<u8>> {
         if target.provider != ProviderId::ENTIRE {
             return Err("source target is not Entire".into());
         }
@@ -997,7 +1038,6 @@ impl EntireReader {
             .curl
             .as_ref()
             .ok_or("Install curl to read byte-exact Entire source context")?;
-        let cancel = Cancellation::default();
         let login = self.login(cancel.clone())?;
         if self.account(&login, cancel.clone())? != target.account {
             return Err(
@@ -1041,20 +1081,36 @@ impl EntireReader {
             &url,
             "--write-out",
             "\nDIFFZ_ENTIRE_HTTP:%{http_code}",
+            // Headers go to stderr so the body stays byte-exact on stdout. Only
+            // Retry-After and Entire-Path are read from them.
+            "--dump-header",
+            "/dev/stderr",
         ]);
         // --disable is first, so user curlrc cannot enable redirects, tracing,
         // output files, or another URL. No token is passed in argv or a file.
         request.stdin =
             format!("header = \"Authorization: Bearer {}\"\n", login.token).into_bytes();
         request.deadline = Duration::from_secs(65);
-        request.stdout_limit = MAX_RESPONSE + CURL_STATUS.len() + 3;
-        let output = Runner::run(request, cancel)?;
-        if !output.status.success() {
-            return Err(
-                "Entire raw source read failed; check access and network connectivity".into(),
-            );
-        }
-        raw_body(output.stdout)
+        // One byte over the limit still arrives, so raw_response can name the limit.
+        request.stdout_limit = MAX_RESPONSE + CURL_STATUS.len() + 4;
+        failure::retry(&cancel, || {
+            let output = Runner::run(request.clone(), cancel.clone())?;
+            if !output.status.success() {
+                // curl exits 63 when a response declares more than --max-filesize.
+                return Err(if output.status.code() == Some(63) {
+                    TOO_LARGE.into()
+                } else {
+                    "Entire raw source read failed; check access and network connectivity".into()
+                });
+            }
+            let (status, body) = raw_response(output.stdout)?;
+            if status == 200 {
+                return Ok(Ok(body));
+            }
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let headers = failure::last_response(&stderr).map_or("", |(_, headers)| headers);
+            Ok(Err(Failure::read(status, headers, &body)))
+        })
     }
 }
 
@@ -1345,7 +1401,8 @@ impl Comparison {
     }
 }
 
-fn raw_body(mut bytes: Vec<u8>) -> Result<Vec<u8>> {
+/// Splits curl's output into the HTTP status from --write-out and the body before it.
+fn raw_response(mut bytes: Vec<u8>) -> Result<(u16, Vec<u8>)> {
     let suffix = CURL_STATUS.len() + 3;
     if bytes.len() < suffix {
         return Err("Entire raw source returned no HTTP status".into());
@@ -1354,14 +1411,16 @@ fn raw_body(mut bytes: Vec<u8>) -> Result<Vec<u8>> {
     if &bytes[start..start + CURL_STATUS.len()] != CURL_STATUS {
         return Err("Entire raw source returned an incomplete HTTP response".into());
     }
-    if &bytes[bytes.len() - 3..] != b"200" {
-        return Err("Entire raw source was unavailable at the captured revision; reopen the Trail or check repository access".into());
-    }
+    let status = std::str::from_utf8(&bytes[start + CURL_STATUS.len()..])
+        .ok()
+        .filter(|code| code.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|code| code.parse().ok())
+        .ok_or("Entire raw source returned an incomplete HTTP response")?;
     bytes.truncate(start);
-    if bytes.len() > MAX_RESPONSE {
-        return Err("Entire source exceeds the 32 MiB safety limit".into());
+    if status == 200 && bytes.len() > MAX_RESPONSE {
+        return Err(TOO_LARGE.into());
     }
-    Ok(bytes)
+    Ok((status, bytes))
 }
 
 pub struct EntireRules;
@@ -1496,8 +1555,14 @@ impl ReviewProvider for EntireProvider {
             entries,
         })))
     }
-    fn source(&self, target: &RemoteTarget, path: &str, revision: &str) -> Result<Vec<u8>> {
-        self.reader()?.source(target, path, revision)
+    fn source(
+        &self,
+        target: &RemoteTarget,
+        path: &str,
+        revision: &str,
+        cancel: Cancellation,
+    ) -> Result<Vec<u8>> {
+        self.reader()?.source(target, path, revision, cancel)
     }
     fn remote(&self) -> Result<Arc<dyn ReviewRemote>> {
         Err(READ_ONLY.into())
@@ -1526,5 +1591,37 @@ impl ReviewChoices for EntireChoices {
     }
     fn open(&self, index: usize, cancel: Cancellation) -> Result<Snapshot> {
         self.reader.snapshot_choice(&self.choices, index, cancel)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_source_read_without_curl_asks_for_it_before_any_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let entire = dir.path().join("entire");
+        crate::fake_cli::write_executable(&entire, include_str!("../tests/support/fake_entire.py"));
+        let reader = EntireReader {
+            program: entire.clone(),
+            curl: None,
+        };
+        let address =
+            TrailAddress::parse("https://entire.com/et/acme/-/trails/42/changes/widget/7").unwrap();
+        let target = reader
+            .snapshot(&address, Cancellation::default())
+            .unwrap()
+            .remote
+            .unwrap();
+        let logins = std::fs::read_to_string(dir.path().join("login.count")).unwrap();
+        let err = reader
+            .source(&target, "data.json", &target.head, Cancellation::default())
+            .unwrap_err();
+        assert!(err.to_string().contains("Install curl"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("login.count")).unwrap(),
+            logins
+        );
     }
 }

@@ -160,6 +160,9 @@ impl Workbench {
         self.context_busy = true;
         self.status = format!("Fetching {count} lines of context pinned to the revision…");
         let services = self.services.clone();
+        // A new load, or cancelling one, cancels this token and stops the reads.
+        let cancel = self.open_cancel.clone();
+        let stopped = cancel.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -169,9 +172,16 @@ impl Workbench {
                         &target.comparison_base,
                         old,
                         count,
+                        cancel.clone(),
                     )?;
-                    let right =
-                        services.source_lines(&target, &new_path, &target.head, new, count)?;
+                    let right = services.source_lines(
+                        &target,
+                        &new_path,
+                        &target.head,
+                        new,
+                        count,
+                        cancel,
+                    )?;
                     if left != right {
                         return Err(diffz_core::provider::ServiceError::from(
                             "The skipped source text differs between revisions, so no context lines were inserted.",
@@ -182,10 +192,12 @@ impl Workbench {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.context_busy = false;
-                if !this
-                    .viewport
-                    .as_ref()
-                    .is_some_and(|v| std::rc::Rc::ptr_eq(v, &viewport))
+                // The load or cancellation that stopped the reads has its own status.
+                if stopped.cancelled()
+                    || !this
+                        .viewport
+                        .as_ref()
+                        .is_some_and(|v| std::rc::Rc::ptr_eq(v, &viewport))
                 {
                     cx.notify();
                     return;
