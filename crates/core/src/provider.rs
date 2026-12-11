@@ -210,6 +210,14 @@ pub trait WorkbenchServices: Send + Sync {
     ) -> Result<Arc<dyn SourceChoices>, ServiceError> {
         Err("This review is not part of a Trail".into())
     }
+    /// Lazy read with the same rules as `discussions`. Never persists data.
+    fn findings(
+        &self,
+        _target: &RemoteTarget,
+        _cancel: Cancellation,
+    ) -> Result<crate::discussion::FindingList, ServiceError> {
+        Err("This provider cannot read findings".into())
+    }
 
     fn open(&self, request: OpenRequest, cancel: Cancellation) -> Result<Opened, ServiceError>;
     /// The whole of `file` on `side` of `snapshot`, for lenses that parse files. Blocks on

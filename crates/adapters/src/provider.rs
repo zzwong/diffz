@@ -40,6 +40,14 @@ pub trait ReviewProvider: Send + Sync {
         Err("This review is not part of a Trail".into())
     }
 
+    fn findings(
+        &self,
+        _target: &RemoteTarget,
+        _cancel: Cancellation,
+    ) -> Result<diffz_core::discussion::FindingList> {
+        Err("This provider cannot read findings".into())
+    }
+
     fn rules(&self) -> Arc<dyn ReviewRules>;
     fn open(&self, address: &str, cancel: Cancellation) -> Result<Snapshot>;
     fn open_or_select(&self, address: &str, cancel: Cancellation) -> Result<ProviderOpen> {

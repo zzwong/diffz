@@ -1,5 +1,6 @@
 mod activation;
 mod appearance;
+pub(crate) mod conversation;
 mod profile;
 mod review_flow;
 mod source;
@@ -168,6 +169,7 @@ pub(crate) struct Workbench {
     pub overview_focus: FocusHandle,
     pub overview_tab: usize,
     pub comment_page: usize,
+    pub conversation: conversation::Conversation,
     /// The compare release whose files the tree is narrowed to; `None` shows every file.
     pub release_filter: Option<usize>,
     /// Lists the tree's files under the local compare commits that touched them.
@@ -478,6 +480,7 @@ impl Workbench {
             overview_focus: cx.focus_handle(),
             overview_tab: 0,
             comment_page: 0,
+            conversation: Default::default(),
             release_filter: None,
             group_by_commit: false,
             release_notes: Default::default(),

@@ -2086,3 +2086,157 @@ fn the_trail_picker_lists_readable_changes_and_drafts_stay_with_their_change() {
             .contains("parent Trail")
     );
 }
+
+#[test]
+#[cfg(unix)]
+fn findings_follow_next_cursor_send_both_filters_and_join_their_threads() {
+    let (dir, reader) = fixture("normal");
+    let snapshot = capture(&reader, CHANGE).unwrap();
+    let target = snapshot.remote.as_ref().unwrap();
+    let findings = reader.findings(target, Cancellation::default()).unwrap();
+    assert!(!findings.has_more);
+    assert_eq!(findings.event_cursors, ["42", "43"]);
+    let ids: Vec<_> = findings.items.iter().map(|f| f.id.as_str()).collect();
+    assert_eq!(ids, ["finding_1", "finding_2"]);
+    let agent = &findings.items[1];
+    assert_eq!(agent.status, "dismissed");
+    assert_eq!(agent.stale_outcome, "stale");
+    assert_eq!(
+        agent.source.as_ref().unwrap().agent.name,
+        "Security reviewer"
+    );
+    assert_eq!(agent.location.file_path.as_deref(), Some("new.txt"));
+    assert_eq!(agent.suggested_changes[0].change_type, "unified_diff");
+    assert!(
+        agent.suggested_changes[0]
+            .patch
+            .as_deref()
+            .unwrap()
+            .contains("+checked")
+    );
+    let pages: Vec<_> = request_log(&dir)
+        .iter()
+        .filter_map(|call| call["args"][6].as_str().map(String::from))
+        .filter(|endpoint| endpoint.starts_with(&format!("{CHANGE_API}/reviews/comments?")))
+        .collect();
+    assert_eq!(pages.len(), 2);
+    for page in &pages {
+        assert!(
+            page.contains("stale=any") && page.contains("include_dismissed=true"),
+            "{page}"
+        );
+        assert!(page.contains("per_page=100"), "{page}");
+    }
+    assert!(!pages[0].contains("cursor="));
+    assert!(pages[1].contains("cursor=opaque%2B%2F%3Dpage"));
+
+    let discussions = reader.discussions(target, Cancellation::default()).unwrap();
+    let rows = diffz_core::discussion::conversation(&findings, &discussions);
+    assert_eq!(rows.len(), 3, "finding_2 and discussion_2 are one row");
+    let joined: Vec<_> = rows
+        .iter()
+        .filter(|r| r.discussion_id.as_deref() == Some("discussion_2"))
+        .collect();
+    assert_eq!(joined.len(), 1);
+    assert_eq!(joined[0].finding.as_ref().unwrap().id, "finding_2");
+    assert_eq!(joined[0].author, "Security reviewer");
+    let person = rows
+        .iter()
+        .find(|r| r.finding.as_ref().is_some_and(|f| f.id == "finding_1"))
+        .unwrap();
+    assert_eq!(person.author, "Alice");
+    assert_eq!(person.title, "Why is this public?");
+}
+
+#[test]
+#[cfg(unix)]
+fn finding_reads_fail_instead_of_returning_a_short_or_empty_list() {
+    let (dir, reader) = fixture("normal");
+    let snapshot = capture(&reader, CHANGE).unwrap();
+    let target = snapshot.remote.as_ref().unwrap();
+    for (scenario, expected) in [
+        ("findings-loop", "repeated cursor"),
+        ("findings-malformed", "unsupported shape"),
+        ("findings-cross", "cross-Change"),
+        ("findings-duplicate", "repeat an identity"),
+        ("findings-unauthorized", "did not accept this login"),
+        ("findings-missing", "could not find this resource"),
+        ("findings-byte-padding", "output limit"),
+        ("discussion-moving", "Change moved"),
+    ] {
+        std::fs::write(dir.path().join("scenario"), scenario).unwrap();
+        let error = reader
+            .findings(target, Cancellation::default())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(expected), "{scenario}: {error}");
+    }
+    std::fs::write(dir.path().join("scenario"), "findings-cap").unwrap();
+    let capped = reader.findings(target, Cancellation::default()).unwrap();
+    assert_eq!(capped.items.len(), 10);
+    assert!(capped.has_more);
+    std::fs::write(dir.path().join("scenario"), "findings-empty").unwrap();
+    let empty = reader.findings(target, Cancellation::default()).unwrap();
+    assert!(empty.items.is_empty() && !empty.has_more);
+    let cancelled = Cancellation::default();
+    cancelled.cancel();
+    assert!(reader.findings(target, cancelled).is_err());
+}
+
+#[test]
+#[cfg(unix)]
+fn findings_and_discussions_never_change_the_saved_review() {
+    use diffz_adapters::service::Services;
+    use diffz_core::provider::{OpenRequest, WorkbenchServices};
+    use std::sync::Arc;
+    let (dir, reader) = fixture("normal");
+    let mut services = Services::new(&dir.path().join("service-state"), false).unwrap();
+    services.register(Arc::new(EntireProvider::new(Some(Arc::new(reader)))), false);
+    let opened = services
+        .open(
+            OpenRequest::Remote {
+                provider: ProviderId::ENTIRE,
+                address: CHANGE.into(),
+            },
+            Cancellation::default(),
+        )
+        .unwrap();
+    let target = opened.snapshot.remote.clone().unwrap();
+    let saved = || {
+        let resumed = services
+            .open(
+                OpenRequest::Resume(opened.snapshot.id.clone()),
+                Cancellation::default(),
+            )
+            .unwrap();
+        (
+            serde_json::to_string(&resumed.snapshot).unwrap(),
+            resumed.drafts.len(),
+        )
+    };
+    let before = saved();
+    let findings = services.findings(&target, Cancellation::default()).unwrap();
+    assert_eq!(findings.items.len(), 2);
+    services
+        .discussions(&target, Cancellation::default())
+        .unwrap();
+    services
+        .discussion(&target, "discussion_1", Cancellation::default())
+        .unwrap();
+    let after = saved();
+    assert_eq!(before, after);
+    for read in [
+        "finding_1",
+        "finding_2",
+        "Security reviewer",
+        "discussion_1",
+        "message_1",
+    ] {
+        assert!(!after.0.contains(read), "{read} was saved");
+    }
+    std::fs::write(dir.path().join("scenario"), "findings-unauthorized").unwrap();
+    assert!(services.findings(&target, Cancellation::default()).is_err());
+    let cancelled = Cancellation::default();
+    cancelled.cancel();
+    assert!(services.findings(&target, cancelled).is_err());
+}

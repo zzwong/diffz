@@ -12,6 +12,7 @@ use gpui_kit::component::{Disableable, Sizable, StyledExt, button::*, text::Text
 use gpui_kit::{prelude::*, *};
 use std::collections::BTreeMap;
 
+mod conversation;
 mod thread;
 mod trail;
 
@@ -139,21 +140,18 @@ impl Workbench {
                     }
                 }
                 1 => {
-                    // Coverage is separate from saved counts and stays visible
-                    // even when this snapshot contains local drafts.
-                    if let Some(notice) = conversation_coverage_notice(
-                        active
-                            .snapshot
-                            .remote
-                            .as_ref()
-                            .map(|target| &target.provider),
-                    ) {
-                        body = body.child(
+                    if active
+                        .snapshot
+                        .remote
+                        .as_ref()
+                        .is_some_and(|t| t.provider == ProviderId::ENTIRE)
+                    {
+                        body = body.child(self.entire_conversation(cx)).child(
                             div()
                                 .text_size(px(11.))
-                                .text_color(skin.warning)
+                                .text_color(skin.muted)
                                 .whitespace_normal()
-                                .child(notice),
+                                .child("Below: comments saved with this review and your local drafts. The counts do not include findings or discussions on Entire."),
                         );
                     }
                     let mut roots = BTreeMap::new();
@@ -1127,38 +1125,6 @@ mod tab_tests {
             assert_eq!(step_tab(0, count, false), count - 1);
             assert_eq!(step_tab(1, count, true), 2);
             assert_eq!(step_tab(2, count, false), 1);
-        }
-    }
-}
-
-/// This is provider coverage, not an inference from an empty saved list or
-/// provider notice/error text. Replace it with typed capture state when Entire
-/// discussion reads are integrated into the service and saved snapshots.
-fn conversation_coverage_notice(provider: Option<&ProviderId>) -> Option<&'static str> {
-    (provider == Some(&ProviderId::ENTIRE)).then_some(
-        "Entire discussions and findings are not imported into this saved review. The counts below describe saved content only, not the complete remote conversation. Local drafts remain available.",
-    )
-}
-
-#[cfg(test)]
-mod coverage_tests {
-    use super::conversation_coverage_notice;
-    use diffz_core::domain::ProviderId;
-
-    #[test]
-    fn entire_conversation_coverage_is_explicit_independent_of_saved_counts() {
-        // Counts/drafts deliberately are not inputs: coverage must remain
-        // visible both for an empty snapshot and for one with local drafts.
-        let notice = conversation_coverage_notice(Some(&ProviderId::ENTIRE)).unwrap();
-        assert!(notice.contains("discussions and findings are not imported"));
-        assert!(notice.contains("saved content only"));
-        assert!(notice.contains("Local drafts remain available"));
-    }
-
-    #[test]
-    fn conversation_coverage_does_not_relabel_other_providers_or_local_reviews() {
-        for provider in [None, Some(&ProviderId::GITHUB), Some(&ProviderId::GITLAB)] {
-            assert_eq!(conversation_coverage_notice(provider), None);
         }
     }
 }

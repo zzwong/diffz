@@ -20,6 +20,7 @@ use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Duration};
 
 mod approvals;
 mod discussions;
+mod findings;
 pub use discussions::{
     DiscussionDetail, DiscussionList, DiscussionMessage, DiscussionParticipant, DiscussionReply,
     DiscussionSummary,
@@ -1017,7 +1018,7 @@ impl EntireReader {
             snapshot
                 .overview
                 .notices
-                .push("Entire findings and discussions are not imported yet.".into());
+                .push("Entire findings and discussions load on demand in the Comments tab.".into());
             return Ok(snapshot);
         }
         Err("The Entire Change moved throughout capture; the existing session and its drafts are unchanged".into())
@@ -1589,6 +1590,13 @@ impl ReviewProvider for EntireProvider {
         let reader = self.reader()?.clone();
         let choices = reader.trail_choices(target, cancel)?;
         Ok(Arc::new(EntireChoices::new(reader, choices)))
+    }
+    fn findings(
+        &self,
+        target: &RemoteTarget,
+        cancel: Cancellation,
+    ) -> Result<diffz_core::discussion::FindingList> {
+        self.reader()?.findings(target, cancel)
     }
 
     fn rules(&self) -> Arc<dyn ReviewRules> {

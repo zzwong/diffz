@@ -3,8 +3,8 @@
 //! or interpreted as proof of a current inline anchor or reviewer approval.
 use super::*;
 
-const MAX_PAGES: usize = 10;
-const PAGE_SIZE: usize = 100;
+pub(super) const MAX_PAGES: usize = 10;
+pub(super) const PAGE_SIZE: usize = 100;
 const MAX_MESSAGES: usize = 1000;
 pub(super) const MAX_CONTEXT_BYTES: usize = 8 * 1024 * 1024;
 
@@ -23,12 +23,12 @@ struct Page {
     next_cursor: Option<String>,
     event_cursor: String,
 }
-fn nullable<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+pub(super) fn nullable<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     d: D,
 ) -> std::result::Result<Vec<T>, D::Error> {
     Ok(Option::<Vec<T>>::deserialize(d)?.unwrap_or_default())
 }
-fn cursor_valid(cursor: &str) -> bool {
+pub(super) fn cursor_valid(cursor: &str) -> bool {
     cursor.len() <= 4096 && !cursor.chars().any(char::is_control)
 }
 fn validate_summary(s: &DiscussionSummary, change: &str) -> Result<()> {
@@ -231,5 +231,5 @@ pub(super) struct Scope {
     pub(super) login: Login,
     pub(super) origin: String,
     pub(super) endpoint: String,
-    change: String,
+    pub(super) change: String,
 }
