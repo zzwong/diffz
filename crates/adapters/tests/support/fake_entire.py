@@ -8,6 +8,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import time
 from urllib.parse import parse_qs, urlsplit
@@ -23,6 +24,7 @@ CHANGE = "01JEEEEEEEEEEEEEEEEEEEEEEE"
 DECOY = "01JFFFFFFFFFFFFFFFFFFFFFFF"
 GROUP = "repo_01JGGGGGGGGGGGGGGGGGGGGGGG"
 BASE, HEAD, MERGE = "a" * 40, "b" * 40, "c" * 40
+MOVED = "d" * 40
 API = "https://aws-eu-west-1.api.entire.io"
 PROJECT_API = "https://aws-us-east-2.api.entire.io"
 FORGE = "gh" if SCENARIO.startswith("gh-") else "et"
@@ -53,10 +55,15 @@ def die(message):
     sys.exit(90)
 
 
-def response(value, status=200):
+def response(value, status=200, headers=None):
+    # CLI 0.13.7 --include: status line and headers on stderr, body on stdout.
     if SCENARIO != "missing-status":
         print("HTTP/1.1 " + str(status) + " fixture", file=sys.stderr)
-    if isinstance(value, bytes):
+        for name, header in (headers or {}).items():
+            print(name + ": " + header, file=sys.stderr)
+    if value is None:
+        pass
+    elif isinstance(value, bytes):
         sys.stdout.buffer.write(value)
     else:
         # Actual entire api reformats JSON; raw files must never use this path.
@@ -71,10 +78,24 @@ def nth(label):
     return n
 
 
+# Problem bodies carry text that must never reach a user-facing message.
+BODY_TEXT = "BODY TEXT MUST NOT APPEAR"
+
+
+def problem(status, kind=None, headers=None):
+    body = {"title": BODY_TEXT, "detail": BODY_TEXT, "status": status}
+    if kind:
+        body["type"] = "https://entire.com/errors/git-read/" + kind
+    response(body, status, headers)
+
+
 args = sys.argv[1:]
 record(args)
 if args == ["auth", "token"]:
     count = nth("login")
+    if SCENARIO == "login-sleep":
+        (ROOT / "login-sleeping").write_text("ready")
+        time.sleep(30)
     if SCENARIO == "bad-token":
         print("secret\"\nurl = https://evil.example/")
     elif SCENARIO == "foreign-token":
@@ -293,6 +314,8 @@ if path == CHANGE_PATH + "/discussions/discussion_1":
 if path == CHANGE_PATH:
     count = nth("detail")
     head = "d" * 40 if (SCENARIO == "moving" or SCENARIO == "discussion-moving") and count % 2 == 0 else HEAD
+    if SCENARIO == "diff-lag-moving" and count > 1:
+        head = MOVED
     base = "e" * 40 if SCENARIO == "moving-base" and count % 2 == 0 else BASE
     parent = {"id": TRAIL, "project_id": PROJECT, "host": FORGE, "project": "acme", "number": 42,
               "path": "/api/v1/" + FORGE + "/acme/trails/" + TRAIL,
@@ -320,8 +343,11 @@ if path == CHANGE_PATH:
               "ready_for_review": True, "body_document": {"text_snapshot": "Describe intent"},
               "author": {"login": "reviewer"}, "mergeability": None})
 
+# A Change that moves while a replica lags is read again at its new head.
+HEADS = [HEAD, MOVED] if SCENARIO == "diff-lag-moving" else [HEAD]
+
 if path == "/api/v1/repos/" + REPO + "/sessions":
-    if query != {"base": [MERGE], "head": [HEAD], "limit": ["10"]}:
+    if query.get("head", [None])[0] not in HEADS or dict(query, head=[HEAD]) != {"base": [MERGE], "head": [HEAD], "limit": ["10"]}:
         die("session metadata was not scoped to the immutable comparison range")
     if SCENARIO == "sessions-denied":
         response({"detail": "session metadata is unavailable"}, status=403)
@@ -351,7 +377,7 @@ if path == "/api/v1/repos/" + REPO + "/sessions":
               "history_complete": True, "source": "db"})
 
 if path == "/api/v1/git/repos/" + REPO + "/compare":
-    if query != {"base": [MERGE], "head": [HEAD], "includeStats": ["true"]}:
+    if query.get("head", [None])[0] not in HEADS or dict(query, head=[HEAD]) != {"base": [MERGE], "head": [HEAD], "includeStats": ["true"]}:
         die("comparison used mutable refs or target tip instead of frozen merge base")
     files = [
         {"path": "data.json", "status": "modified"},
@@ -367,8 +393,25 @@ if path == "/api/v1/git/repos/" + REPO + "/compare":
     response({"files": None if SCENARIO == "null-files" else files, "truncated": SCENARIO == "truncated"})
 
 if path == "/api/v1/git/repos/" + REPO + "/diff":
-    if query != {"base": [MERGE], "head": [HEAD]}:
+    if query.get("head", [None])[0] not in HEADS or dict(query, head=[HEAD]) != {"base": [MERGE], "head": [HEAD]}:
         die("diff did not use immutable comparison pins")
+    count = nth("diff")
+    if SCENARIO == "diff-lag-once" and count == 1:
+        problem(404, "object-missing")
+    if SCENARIO == "diff-lag-moving" and query["head"] == [HEAD]:
+        problem(404, "object-missing")
+    if SCENARIO == "diff-429-once" and count == 1:
+        problem(429, headers={"Retry-After": "1"})
+    if SCENARIO == "diff-wait":
+        (ROOT / "diff-waiting").write_text("ready")
+        problem(429, headers={"Retry-After": "8"})
+    if SCENARIO == "diff-404-empty":
+        response(None, 404)
+    # diff-STATUS[-type-KIND][-after-SECONDS] answers every diff read with that failure.
+    failure = re.fullmatch(r"diff-(\d{3})(?:-type-([a-z-]+?))?(?:-after-(\d+))?", SCENARIO)
+    if failure:
+        status, kind, after = failure.groups()
+        problem(int(status), kind, {"Retry-After": after} if after else None)
     if SCENARIO in ("empty-diff", "null-files"):
         response(b"")
     response(b'''diff --git a/data.json b/data.json

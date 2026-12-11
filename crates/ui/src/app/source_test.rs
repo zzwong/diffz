@@ -3,8 +3,9 @@ use super::{
     rich_ownership_test::{offline_workbench, opened},
 };
 use crate::home::state::HomeNav;
+use crate::viewport::ContextRequest;
 use diffz_core::{
-    domain::{ProviderId, SnapshotId},
+    domain::{ProviderId, RemoteTarget, RepositoryKey, Snapshot, SnapshotId},
     home::HomeCache,
     provider::{Cancellation, OpenRequest, ServiceError},
 };
@@ -182,6 +183,79 @@ fn home_loading_labels_follow_the_active_source_and_idle_home_requests_no_frame(
         });
         window.render_frame(cx);
         assert_eq!(window.simulate_next_frame(cx), 0, "idle renders park");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn context_expands_after_a_cancelled_load_leaves_the_review_open(cx: &mut TestAppContext) {
+    let (window, workbench) = offline_workbench(cx);
+    let patch = b"diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -20 +20 @@\n-old\n+new\n";
+    let target = RemoteTarget {
+        provider: ProviderId::GITHUB,
+        repository: RepositoryKey {
+            host: "github.com".into(),
+            id: 1,
+            owner: "owner".into(),
+            name: "repo".into(),
+        },
+        account: "alice".into(),
+        pr: 1,
+        target_tip: "a".repeat(40),
+        comparison_base: "b".repeat(40),
+        head: "c".repeat(40),
+        open: true,
+        draft: false,
+        merged: false,
+        pending_review: false,
+        compare: None,
+        entire: None,
+    };
+    let mut review = opened("a.rs", "new");
+    review.snapshot = Snapshot::new(
+        "review".into(),
+        diffz_core::patch::parse_patch(patch, Default::default()).unwrap(),
+        Some(target),
+        vec![],
+    );
+    cx.update_window(window, |_, _, cx| {
+        workbench.update(cx, |app, cx| {
+            app.install(review, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, _, cx| {
+        workbench.update(cx, |app, cx| {
+            // The debounced view save has not run; without this the open is refused.
+            let active = app.active.as_mut().unwrap();
+            active.view_ack = active.view.revision;
+            let cancel = Cancellation::default();
+            app.open_pending(
+                OpenRequest::Remote {
+                    provider: ProviderId::GITHUB,
+                    address: "owner/repo#2".into(),
+                },
+                false,
+                Some((cancel.clone(), Task::ready(Err(ServiceError::from("late"))))),
+                cx,
+            );
+            assert!(app.loading, "{}", app.status);
+            app.cancel_source_selection();
+            assert!(cancel.cancelled());
+            app.expand_context(ContextRequest::Above, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, _, cx| {
+        let app = workbench.read(cx);
+        assert!(!app.context_busy);
+        assert!(
+            app.status.starts_with("Added 10 unchanged lines"),
+            "{}",
+            app.status
+        );
     })
     .unwrap();
 }

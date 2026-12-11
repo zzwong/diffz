@@ -363,7 +363,7 @@ impl Workbench {
         subscriptions.push(cx.observe_window_bounds(window, |_, _, cx| cx.notify()));
         let weak = cx.entity().downgrade();
         window.on_window_should_close(cx,move |_,cx|weak.update(cx,|app,cx|{
-            if app.unsaved()||app.busy{app.status="Close blocked: saves/publication still running. Failed drafts are kept in memory; export before closing.".into();cx.notify();false}else{true}
+            if app.unsaved()||app.busy{app.status="Close blocked: saves/publication still running. Failed drafts are kept in memory; export before closing.".into();cx.notify();false}else{app.open_cancel.cancel();true}
         }).unwrap_or(true));
         let home = crate::home::HomeState::new(&services, window, cx);
         subscriptions.push(cx.subscribe(

@@ -201,6 +201,7 @@ pub trait WorkbenchServices: Send + Sync {
         _revision: &str,
         _start: u32,
         _count: u32,
+        _cancel: Cancellation,
     ) -> Result<Vec<String>, ServiceError> {
         Err("Provider source context cannot be retrieved".into())
     }

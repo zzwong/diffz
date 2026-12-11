@@ -309,7 +309,13 @@ impl GitlabReader {
         let out = Runner::run(req, cancel)?;
         decode_http(&out.stdout).map_err(|_| crate::github::incomplete_http("glab", &out))
     }
-    pub fn source(&self, t: &RemoteTarget, path: &str, revision: &str) -> Result<Vec<u8>> {
+    pub fn source(
+        &self,
+        t: &RemoteTarget,
+        path: &str,
+        revision: &str,
+        cancel: Cancellation,
+    ) -> Result<Vec<u8>> {
         let a = MrAddress::from_target(t);
         let path = format!(
             "projects/{}/repository/files/{}/raw?ref={}",
@@ -317,7 +323,7 @@ impl GitlabReader {
             crate::github::encode_path(path).replace('/', "%2F"),
             crate::github::encode_path(revision)
         );
-        let r = self.request(&a, &path, "GET", None, Cancellation::default())?;
+        let r = self.request(&a, &path, "GET", None, cancel)?;
         if r.status != 200 {
             return Err(format!("Source read returned HTTP {}", r.status).into());
         }
@@ -1261,8 +1267,14 @@ impl ReviewProvider for GitlabProvider {
     fn accepts(&self, address: &str) -> bool {
         GitlabTarget::parse(address).is_ok()
     }
-    fn source(&self, t: &RemoteTarget, path: &str, revision: &str) -> Result<Vec<u8>> {
-        self.reader()?.source(t, path, revision)
+    fn source(
+        &self,
+        t: &RemoteTarget,
+        path: &str,
+        revision: &str,
+        cancel: Cancellation,
+    ) -> Result<Vec<u8>> {
+        self.reader()?.source(t, path, revision, cancel)
     }
     fn remote(&self) -> Result<Arc<dyn ReviewRemote>> {
         Ok(Arc::new(GitlabWriter::new(self.reader()?.clone())))

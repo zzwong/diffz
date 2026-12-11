@@ -233,6 +233,8 @@ impl Workbench {
     /// the picker. Closing a panel must never install a late source response.
     pub(crate) fn cancel_source_selection(&mut self) {
         self.open_cancel.cancel();
+        // Context and blame reads of the review still on screen take this token.
+        self.open_cancel = Cancellation::default();
         self.open_generation += 1;
         if self.loading {
             self.status = "Opening cancelled.".into();

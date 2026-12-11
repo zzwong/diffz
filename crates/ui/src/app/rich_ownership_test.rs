@@ -49,6 +49,22 @@ impl WorkbenchServices for Offline {
     fn fresh_id(&self) -> String {
         "offline".into()
     }
+    fn source_lines(
+        &self,
+        _: &RemoteTarget,
+        _: &str,
+        _: &str,
+        start: u32,
+        count: u32,
+        cancel: Cancellation,
+    ) -> Result<Vec<String>, ServiceError> {
+        if cancel.cancelled() {
+            return Err("process cancelled".into());
+        }
+        Ok((start..start + count)
+            .map(|n| format!("line {n}"))
+            .collect())
+    }
 }
 pub(super) fn opened(path: &str, body: &str) -> Opened {
     let patch = format!(

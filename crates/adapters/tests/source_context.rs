@@ -1,6 +1,9 @@
 #![cfg(unix)]
 use diffz_adapters::{github::GithubReader, gitlab::GitlabReader};
-use diffz_core::domain::{ProviderId, RemoteTarget, RepositoryKey};
+use diffz_core::{
+    domain::{ProviderId, RemoteTarget, RepositoryKey},
+    provider::Cancellation,
+};
 #[path = "support/fake_cli.rs"]
 mod fake_cli;
 #[test]
@@ -36,7 +39,7 @@ sys.stdout.buffer.write(b'HTTP/1.1 200 OK\r\n\r\nfirst\nsecond\n')
         entire: None,
     };
     let bytes = GithubReader::new(program.clone())
-        .source(&target, "dir/a b.rs", &target.head)
+        .source(&target, "dir/a b.rs", &target.head, Cancellation::default())
         .unwrap();
     assert_eq!(bytes, b"first\nsecond\n");
     let args = std::fs::read_to_string(program.with_extension("args")).unwrap();
@@ -45,7 +48,12 @@ sys.stdout.buffer.write(b'HTTP/1.1 200 OK\r\n\r\nfirst\nsecond\n')
     target.provider = ProviderId::GITLAB;
     target.repository.owner = "group/sub".into();
     let bytes = GitlabReader::new(program.clone())
-        .source(&target, "dir/a b.rs", &target.comparison_base)
+        .source(
+            &target,
+            "dir/a b.rs",
+            &target.comparison_base,
+            Cancellation::default(),
+        )
         .unwrap();
     assert_eq!(bytes, b"first\nsecond\n");
     let args = std::fs::read_to_string(program.with_extension("args")).unwrap();

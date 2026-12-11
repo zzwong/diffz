@@ -313,6 +313,7 @@ impl WorkbenchServices for Services {
         revision: &str,
         start: u32,
         count: u32,
+        cancel: Cancellation,
     ) -> std::result::Result<Vec<String>, ServiceError> {
         if start == 0
             || count > 1000
@@ -321,13 +322,12 @@ impl WorkbenchServices for Services {
             return Err("Invalid context request".into());
         }
         RepoPath::new(path.as_bytes().to_vec()).map_err(ServiceError::from)?;
-        let cancel = Cancellation::default();
         let _permit = self
             .permit(&cancel)
             .map_err(|e| ServiceError::from(e.to_string()))?;
         let bytes = self
             .provider_for(&target.provider)
-            .and_then(|p| p.source(target, path, revision))
+            .and_then(|p| p.source(target, path, revision, cancel))
             .map_err(|e| ServiceError::from(e.to_string()))?;
         if bytes.len() > 2 * 1024 * 1024 {
             return Err("Source context is over the 2 MiB cap".into());
@@ -1247,7 +1247,13 @@ mod tests {
             fn accepts(&self, _: &str) -> bool {
                 true
             }
-            fn source(&self, _: &RemoteTarget, _: &str, _: &str) -> Result<Vec<u8>> {
+            fn source(
+                &self,
+                _: &RemoteTarget,
+                _: &str,
+                _: &str,
+                _: Cancellation,
+            ) -> Result<Vec<u8>> {
                 Err("no source".into())
             }
             fn remote(&self) -> Result<Arc<dyn ReviewRemote>> {

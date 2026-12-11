@@ -34,7 +34,13 @@ pub trait ReviewProvider: Send + Sync {
     }
     /// Whether `open` would take this address. Only parses; nothing runs.
     fn accepts(&self, address: &str) -> bool;
-    fn source(&self, target: &RemoteTarget, path: &str, revision: &str) -> Result<Vec<u8>>;
+    fn source(
+        &self,
+        target: &RemoteTarget,
+        path: &str,
+        revision: &str,
+        cancel: Cancellation,
+    ) -> Result<Vec<u8>>;
     fn remote(&self) -> Result<Arc<dyn ReviewRemote>>;
     /// A compare's releases and the warnings reading them raised; nothing for other targets.
     fn releases(

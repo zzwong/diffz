@@ -382,7 +382,7 @@ fn check_6_source_bytes_match_git() {
             continue;
         };
         let source = reader
-            .source(target, path, &target.head)
+            .source(target, path, &target.head, Cancellation::default())
             .unwrap_or_else(|e| fail(CHECK, reason(&e)));
         // cat-file prints the blob without the textconv filters git show may apply.
         let blob = format!("{}:{path}", target.head);
@@ -573,7 +573,7 @@ fn check_8_no_route_announces_deprecation_or_sunset() {
             .find_map(|file| file.new_path.as_ref()?.utf8().ok());
         if let Some(path) = text {
             reader
-                .source(target, path, &target.head)
+                .source(target, path, &target.head, Cancellation::default())
                 .unwrap_or_else(|e| fail(CHECK, reason(&e)));
         }
     }
