@@ -876,7 +876,7 @@ impl Workbench {
                         .ghost()
                         .small()
                         .cursor_pointer()
-                        .label("Open in Entire")
+                        .label("Open Change in Entire")
                         .tooltip("Full session records live on Entire")
                         .on_click(cx.listener(|a, _, w, c| a.command(Command::OpenInEntire, w, c))),
                 ),

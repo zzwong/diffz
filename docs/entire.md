@@ -129,8 +129,9 @@ does not read `.entire/metadata` or the checkpoint refs. The main README's
 - List up to ten indexed sessions linked to the captured comparison in the
   overview's Sessions tab, with their agents, models, activity times, and
   copyable IDs. Partial or inaccessible session history is identified;
-  transcripts are not fetched. The "Open Change in Entire" command opens the
-  Change on Entire, where the full session records live.
+  transcripts are not fetched. "Open Change in Entire", in the command palette
+  and below the list, opens the Change on Entire, where the full session
+  records live.
 - Read source context for the selected snapshot without rewriting JSON file
   formatting during transport.
 - Keep comments as local drafts and allow local export. Entire publishing is
@@ -315,8 +316,8 @@ One line above the list says how complete it is:
 | Line | When |
 | --- | --- |
 | All indexed sessions for this range | Entire reports complete history and no further page. |
-| More sessions exist; showing N | Entire returned a continuation cursor or more rows than requested. diffz does not read further pages. |
-| Session history is incomplete | History is still indexing or in an unknown state, the session branch or source is missing, or a row is malformed or duplicated. |
+| More sessions exist; showing N | Entire returned a continuation cursor or more rows than requested, and at least one row is usable. diffz does not read further pages. |
+| Session history is incomplete | History is still indexing or in an unknown state, the session branch or source is missing, a row is malformed or duplicated, or there is a continuation cursor but no usable row on the page. |
 | Session metadata is unavailable | The read failed, access was denied, the response was malformed, or it named another repository. |
 
 An empty complete result reads "Entire reports no indexed sessions for this
