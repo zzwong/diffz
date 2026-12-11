@@ -928,9 +928,8 @@ mod tests {
             assert_eq!(state_chip(Some(&target)).map(|c| c.0), Some(label));
         }
         for provider in [ProviderId::GITHUB, ProviderId::GITLAB, ProviderId::ENTIRE] {
-            for state in [state_chip(Some(&remote(provider)))] {
-                assert!(state.is_none_or(|c| c.0 != "Review"));
-            }
+            let state = state_chip(Some(&remote(provider)));
+            assert!(state.is_none_or(|c| c.0 != "Review"));
         }
     }
 }
