@@ -155,6 +155,9 @@ impl Render for Workbench {
                         .right_0()
                         .w(px(self.overview_width))
                         .h_flex()
+                        // The panel floats over the toolbar; without this a click on its
+                        // header also reaches the toolbar button underneath.
+                        .occlude()
                         .child(self.inspector(cx))
                         .child(self.panel_divider(false, cx)),
                 );

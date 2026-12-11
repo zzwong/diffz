@@ -16,6 +16,10 @@ use std::{cell::Cell, rc::Rc};
 
 pub type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// The horizontal padding inside a title selector, which gives its hover fill room around
+/// the label.
+const SELECTOR_INSET: Pixels = SPACE_8;
+
 /// The bar at the top of a panel or overlay: a title or a title selector, actions and a
 /// close button.
 #[derive(IntoElement)]
@@ -110,7 +114,13 @@ impl RenderOnce for PanelHeader {
         let actions = std::mem::take(&mut self.actions);
         let title = match self.selector.take() {
             // A heading holds text only, so the selector is a group the title names.
-            Some(selector) => self.title_slot().role(Role::Group).child(selector),
+            // The selector's own padding is pulled back out, so the title text starts where
+            // the plain title and the panel's content below it start.
+            Some(selector) => self
+                .title_slot()
+                .role(Role::Group)
+                .ml(-SELECTOR_INSET)
+                .child(selector),
             None => self
                 .heading()
                 .ty(Ty::Title)
@@ -216,7 +226,7 @@ impl TitleSelector {
             .aria_expanded(self.open)
             .h(CONTROL_HEIGHT)
             .min_w_0()
-            .px(SPACE_8)
+            .px(SELECTOR_INSET)
             .flex()
             .items_center()
             .gap(SPACE_4)

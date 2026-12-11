@@ -197,6 +197,9 @@ impl Workbench {
                         div()
                             .ty(Role::Caption)
                             .text_color(skin.ink(Ink::Text, skin.ground(on)))
+                            // A line wider than the panel wraps; without a zero minimum the text keeps its full width and is cut at the edge.
+                            .min_w_0()
+                            .whitespace_normal()
                             .child(event.describe()),
                     );
                     if event.on_earlier_commit(&remote.head) {

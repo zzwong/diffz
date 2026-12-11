@@ -10,14 +10,24 @@ use crate::design::{
 use crate::theme::{Ground, Ink, Skin, Tone};
 use gpui_kit::{Role as A11yRole, prelude::*, *};
 
-/// Roughly how many characters of the code font fit in `width` px at the caption size.
+/// How far the code font advances per character at the caption size, rounded up from the
+/// widest face in use (Menlo and DejaVu Sans Mono advance about 6.6 px) so a path is cut
+/// early rather than clipped.
 const MONO_ADVANCE: f32 = 6.8;
-/// The panel's own padding and the card's, which text never reaches into.
-const PANEL_INSET: f32 = 56.;
+/// The vertical scroll bar's lane, which the panel keeps clear whether or not it shows.
+const SCROLLBAR_LANE: f32 = 6.;
+/// The card's 1 px border on each side.
+const CARD_BORDER: f32 = 2.;
+
+/// What text never reaches into: the panel's padding and the card's, each on both sides, the
+/// card's border and the scroll bar's lane.
+fn panel_inset() -> f32 {
+    f32::from(SPACE_12) * 4. + CARD_BORDER + SCROLLBAR_LANE
+}
 
 /// How many characters of a path one line of the panel holds.
 pub(super) fn path_budget(panel_width: f32) -> usize {
-    (((panel_width - PANEL_INSET) / MONO_ADVANCE).floor() as usize).max(12)
+    (((panel_width - panel_inset()) / MONO_ADVANCE).floor() as usize).max(12)
 }
 
 /// `path` followed by `suffix`, in at most `budget` characters when the file name allows.
@@ -211,6 +221,11 @@ pub(super) fn item(item: Item, skin: Skin, budget: usize) -> AnyElement {
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .hover(move |s| s.bg(hover))
             .on_click(move |event, window, cx| press(event, window, cx));
+        // With a footer under it, the ring follows only the top corners so it does not read as
+        // a second card inside this one.
+        if !item.footer.is_empty() {
+            main = main.rounded_b_none();
+        }
         main = with_ring(main, focus_ring(skin, on), Shown::Live);
     }
     let frame = div()

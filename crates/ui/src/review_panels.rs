@@ -72,7 +72,21 @@ impl Workbench {
         cx.notify();
     }
 
-    pub(crate) fn context_header(
+    /// The header's title: the kind on show, as a control that opens the menu of kinds.
+    pub(crate) fn context_selector(
+        &self,
+        shown: ContextKind,
+        cx: &mut Context<Self>,
+    ) -> crate::design::TitleSelector {
+        title_selector("context-selector", shown.label(), self.skin())
+            .on(Ground::Surface)
+            .open(self.context_menu)
+            .anchor(&self.context_anchor)
+            .focus_handle(&self.context_selector)
+            .on_click(cx.listener(|a, _, window, cx| a.toggle_context_menu(window, cx)))
+    }
+
+    fn context_header(
         &self,
         shown: ContextKind,
         cx: &mut Context<Self>,
@@ -81,14 +95,7 @@ impl Workbench {
         let this = cx.entity().downgrade();
         panel_header("context-header", shown.label(), skin)
             .on(Ground::Surface)
-            .selector(
-                title_selector("context-selector", shown.label(), skin)
-                    .on(Ground::Surface)
-                    .open(self.context_menu)
-                    .anchor(&self.context_anchor)
-                    .focus_handle(&self.context_selector)
-                    .on_click(cx.listener(|a, _, window, cx| a.toggle_context_menu(window, cx))),
-            )
+            .selector(self.context_selector(shown, cx))
             .close_tip(crate::commands::tip("Close overview", Command::Inspector))
             .on_close(move |window, cx| {
                 let _ = this.update(cx, |a, cx| a.command(Command::Inspector, window, cx));

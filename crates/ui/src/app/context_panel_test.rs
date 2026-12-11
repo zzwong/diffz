@@ -3,12 +3,13 @@ use super::{
     Workbench,
     rich_ownership_test::{offline_workbench, opened},
 };
+use crate::commands::Command;
 use crate::review_panels::ContextKind;
 use diffz_core::{
     provider::Opened,
     review_details::{AgentSessions, SessionCoverage},
 };
-use gpui_kit::{AppContext, Element, TestAppContext, accesskit, test::TestWindowExt};
+use gpui_kit::{AppContext, Element, TestAppContext, Window, accesskit, test::TestWindowExt};
 
 fn with_sessions() -> Opened {
     let mut review = opened("a.rs", "new");
@@ -20,17 +21,30 @@ fn with_sessions() -> Opened {
     review
 }
 
-/// What assistive technology reads as the header's name.
-fn header_name(app: &Workbench, cx: &mut gpui_kit::Context<Workbench>) -> String {
-    let header = app.context_header(app.shown_kind(), cx);
-    let heading = header.heading();
-    let mut node = accesskit::Node::new(heading.a11y_role().expect("the header is a heading"));
-    heading.write_a11y_info(&mut node);
-    node.label().expect("the header has a name").to_string()
+/// What assistive technology reads from the selector the header draws: its name and whether
+/// it says its menu is open.
+fn selector_node(app: &Workbench, cx: &mut gpui_kit::Context<Workbench>) -> accesskit::Node {
+    let control = app.context_selector(app.shown_kind(), cx).control();
+    let mut node = accesskit::Node::new(control.a11y_role().expect("the selector is a button"));
+    control.write_a11y_info(&mut node);
+    node
+}
+
+fn selector_name(app: &Workbench, cx: &mut gpui_kit::Context<Workbench>) -> String {
+    selector_node(app, cx)
+        .label()
+        .expect("the selector has a name")
+        .to_string()
+}
+
+/// Draws twice, which lets the selector report where it is so its menu can open.
+fn settle(window: &mut Window, cx: &mut gpui_kit::App) {
+    window.render_frame(cx);
+    window.render_frame(cx);
 }
 
 #[gpui_kit::test]
-fn the_header_names_each_kind_the_review_has_at_rest_and_under_the_pointer(
+fn the_selector_names_each_kind_whether_or_not_the_pointer_is_on_the_panel(
     cx: &mut TestAppContext,
 ) {
     for (review, count) in [(opened("a.rs", "new"), 4), (with_sessions(), 5)] {
@@ -38,22 +52,107 @@ fn the_header_names_each_kind_the_review_has_at_rest_and_under_the_pointer(
         cx.update_window(window, |_, window, cx| {
             workbench.update(cx, |app, cx| {
                 app.install(review, vec![], cx);
+                app.showing_home = false;
                 app.inspector_visible = true;
-                let kinds = app.available_kinds();
-                assert_eq!(kinds.len(), count);
-                for &kind in kinds {
-                    app.context_kind = kind;
-                    for hovered in [true, false] {
-                        app.overview_hovered = hovered;
-                        assert_eq!(app.shown_kind(), kind);
-                        assert_eq!(header_name(app, cx), kind.label());
-                    }
-                }
             });
-            window.render_frame(cx);
+            settle(window, cx);
+            let kinds = workbench.read(cx).available_kinds();
+            assert_eq!(kinds.len(), count);
+            for &kind in kinds {
+                for hovered in [true, false] {
+                    workbench.update(cx, |app, cx| {
+                        app.choose_kind(kind, window, cx);
+                        app.overview_hovered = hovered;
+                    });
+                    settle(window, cx);
+                    workbench.update(cx, |app, cx| {
+                        assert_eq!(app.shown_kind(), kind);
+                        assert_eq!(selector_name(app, cx), kind.label());
+                    });
+                }
+            }
         })
         .unwrap();
     }
+}
+
+#[gpui_kit::test]
+fn the_selector_says_when_its_menu_is_open(cx: &mut TestAppContext) {
+    let (window, workbench) = offline_workbench(cx);
+    cx.update_window(window, |_, window, cx| {
+        workbench.update(cx, |app, cx| {
+            app.install(opened("a.rs", "new"), vec![], cx);
+            app.showing_home = false;
+            app.inspector_visible = true;
+            assert_eq!(selector_node(app, cx).is_expanded(), Some(false));
+            app.toggle_context_menu(window, cx);
+            assert_eq!(selector_node(app, cx).is_expanded(), Some(true));
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn esc_closes_the_open_menu_first_and_the_panel_only_when_no_menu_is_open(cx: &mut TestAppContext) {
+    let (window, workbench) = offline_workbench(cx);
+    cx.update_window(window, |_, window, cx| {
+        workbench.update(cx, |app, cx| {
+            app.install(opened("a.rs", "new"), vec![], cx);
+            app.showing_home = false;
+            app.inspector_visible = true;
+        });
+        settle(window, cx);
+        workbench.update(cx, |app, cx| app.toggle_context_menu(window, cx));
+        settle(window, cx);
+        window.press("escape", cx);
+        settle(window, cx);
+        workbench.update(cx, |app, _| {
+            assert!(!app.context_menu, "Esc closes the menu");
+            assert!(app.inspector_visible, "and keeps the panel");
+            assert!(
+                app.context_selector.is_focused(window),
+                "and focuses the selector"
+            );
+        });
+        window.press("escape", cx);
+        settle(window, cx);
+        assert!(
+            !workbench.read(cx).inspector_visible,
+            "a second Esc closes the panel"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn closing_the_panel_with_the_menu_open_leaves_no_menu_behind(cx: &mut TestAppContext) {
+    let (window, workbench) = offline_workbench(cx);
+    cx.update_window(window, |_, window, cx| {
+        workbench.update(cx, |app, cx| {
+            app.install(opened("a.rs", "new"), vec![], cx);
+            app.showing_home = false;
+            app.inspector_visible = true;
+        });
+        settle(window, cx);
+        // The Close button and the Inspector key both run Command::Inspector.
+        for _ in 0..2 {
+            workbench.update(cx, |app, cx| app.toggle_context_menu(window, cx));
+            settle(window, cx);
+            assert!(workbench.read(cx).context_menu);
+            workbench.update(cx, |app, cx| app.command(Command::Inspector, window, cx));
+            settle(window, cx);
+            assert!(!workbench.read(cx).inspector_visible);
+            assert!(
+                !workbench.read(cx).context_menu,
+                "the menu does not outlive the panel"
+            );
+            workbench.update(cx, |app, cx| app.command(Command::Inspector, window, cx));
+            settle(window, cx);
+            assert!(workbench.read(cx).inspector_visible);
+            assert!(!workbench.read(cx).context_menu, "it opens without a menu");
+        }
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -65,10 +164,9 @@ fn a_stored_kind_the_review_lacks_shows_description_and_is_kept_for_the_next_rev
         workbench.update(cx, |app, cx| {
             app.install(with_sessions(), vec![], cx);
             app.context_kind = ContextKind::Sessions;
-            assert_eq!(header_name(app, cx), "Sessions");
+            assert_eq!(app.shown_kind(), ContextKind::Sessions);
             app.install(opened("b.rs", "new"), vec![], cx);
             assert_eq!(app.shown_kind(), ContextKind::Description);
-            assert_eq!(header_name(app, cx), "Description");
             app.install(with_sessions(), vec![], cx);
             assert_eq!(app.shown_kind(), ContextKind::Sessions);
         });
@@ -93,7 +191,6 @@ fn the_menu_lists_the_kinds_and_choosing_one_shows_it_and_closes_the_menu(cx: &m
         workbench.update(cx, |app, cx| {
             app.choose_kind(ContextKind::Checks, window, cx);
             assert!(!app.context_menu, "choosing closes the menu");
-            assert_eq!(header_name(app, cx), "Checks");
             for kind in app.available_kinds().to_vec() {
                 app.context_kind = kind;
             }
