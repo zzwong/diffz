@@ -990,20 +990,23 @@ impl EntireReader {
                 &after["mergeability"],
                 &pins.head,
             );
-            match sessions {
-                Ok(response) => crate::entire_sessions::apply(
-                    &mut snapshot.overview,
+            let mut sessions = match sessions {
+                Ok(response) => crate::entire_sessions::read(
                     &response,
                     &format!("{}/{}", a.project, repository.name),
                     &repository.placement,
                 ),
-                Err(_) => crate::entire_sessions::unavailable(&mut snapshot.overview),
-            }
+                Err(_) => crate::entire_sessions::unavailable(),
+            };
+            sessions.url = after["url"]
+                .as_str()
+                .and_then(|url| crate::entire_sessions::change_url(url, &a.host));
+            snapshot.overview.sessions = Some(sessions);
             snapshot.overview.notices.push(READ_ONLY.into());
-            snapshot.overview.notices.push(
-                "Entire findings, discussions, and full session transcripts are not imported yet."
-                    .into(),
-            );
+            snapshot
+                .overview
+                .notices
+                .push("Entire findings and discussions are not imported yet.".into());
             return Ok(snapshot);
         }
         Err("The Entire Change moved throughout capture; the existing session and its drafts are unchanged".into())

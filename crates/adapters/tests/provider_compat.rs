@@ -213,6 +213,16 @@ fn entire_v0_4_2_snapshot_resumes_and_reopens_with_the_same_id() {
         !dir.path().join("calls.jsonl").exists(),
         "resume is offline"
     );
+    // The saved session lines stay where v0.4.2 put them, and no Sessions tab repeats them.
+    assert!(resumed.snapshot.overview.sessions.is_none());
+    assert!(
+        resumed
+            .snapshot
+            .overview
+            .notices
+            .iter()
+            .any(|n| n.starts_with("Entire session session-one"))
+    );
     let target = resumed.snapshot.remote.as_ref().unwrap();
     assert_eq!(target.entire.as_ref().unwrap().address, SAVED_URL);
     let address = EntireRules.reopen_address(target);
@@ -230,6 +240,14 @@ fn entire_v0_4_2_snapshot_resumes_and_reopens_with_the_same_id() {
     assert_eq!(
         EntireRules.reopen_address(reopened.snapshot.remote.as_ref().unwrap()),
         SAVED_URL
+    );
+    let overview = &reopened.snapshot.overview;
+    assert_eq!(overview.sessions.as_ref().unwrap().rows.len(), 1);
+    assert!(
+        !overview
+            .notices
+            .iter()
+            .any(|n| n.contains("Entire session"))
     );
 }
 

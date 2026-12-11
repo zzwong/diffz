@@ -4,70 +4,77 @@
 //! regional OpenAPI (2026-11-05). The reader requests base/head and limit=10;
 //! this module never requests transcripts or retains the response object.
 
-use diffz_core::review_details::Overview;
+use diffz_core::review_details::{AgentSession, AgentSessions, SessionCoverage};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
 const MAX_ROWS: usize = 10;
-const UNAVAILABLE: &str = "Entire session metadata is unavailable for the captured commit range. Recordings may exist but be inaccessible or not indexed, including in a separate checkpoint repository.";
-const INCOMPLETE: &str = "Entire session metadata is incomplete; additional sessions may be available. At most 10 summaries are shown.";
 
-/// Add an unavailable state without turning an optional metadata read into a
-/// failed code review. Transport errors and credentials are never interpolated.
-pub(crate) fn unavailable(overview: &mut Overview) {
-    notice(overview, UNAVAILABLE);
+/// An optional metadata read that failed must not fail the code review. Transport
+/// errors and credentials are never kept.
+pub(crate) fn unavailable() -> AgentSessions {
+    AgentSessions {
+        coverage: SessionCoverage::Unavailable,
+        rows: vec![],
+        url: None,
+    }
 }
 
-/// Show only a few identifying fields. In particular, do not retain `prompt`,
+/// Keep only a few identifying fields. In particular, do not retain `prompt`,
 /// `displayName` (which may fall back to the prompt), or arbitrary session data.
-pub(crate) fn apply(overview: &mut Overview, response: &Value, repository: &str, placement: &str) {
+pub(crate) fn read(response: &Value, repository: &str, placement: &str) -> AgentSessions {
     let Some(envelope) = Envelope::read(response, repository, placement) else {
-        unavailable(overview);
-        return;
+        return unavailable();
     };
     if !envelope.access {
-        unavailable(overview);
-        return;
+        return unavailable();
     }
 
-    let mut partial = !envelope.complete || envelope.more || envelope.sessions.len() > MAX_ROWS;
+    let mut unreadable = false;
     let mut identities = BTreeSet::new();
     let mut rows = Vec::with_capacity(MAX_ROWS);
     for value in envelope.sessions.iter().take(MAX_ROWS) {
         let Some((id, row)) = session_row(value) else {
-            partial = true;
+            unreadable = true;
             continue;
         };
         if !identities.insert(id) {
-            partial = true;
+            unreadable = true;
             continue;
         }
         rows.push(row);
     }
-
-    if rows.is_empty() {
-        if partial {
-            notice(
-                overview,
-                "Entire has not provided complete session metadata for the captured commit range; no usable summaries are available here. This does not establish that no agent sessions exist.",
-            );
-        } else {
-            notice(
-                overview,
-                "Entire reports no indexed sessions linked to the captured commit range. This does not rule out unrecorded or unindexed work.",
-            );
-        }
-        return;
+    let more = envelope.more || envelope.sessions.len() > MAX_ROWS;
+    // A further page with nothing usable on this one says more about the history
+    // than about how many rows are shown.
+    let coverage = if !envelope.complete || unreadable || (more && rows.is_empty()) {
+        SessionCoverage::Incomplete
+    } else if more {
+        SessionCoverage::More
+    } else {
+        SessionCoverage::Complete
+    };
+    AgentSessions {
+        coverage,
+        rows,
+        url: None,
     }
+}
 
-    notice(
-        overview,
-        "Entire session summaries linked to the captured commit range (metadata only):",
-    );
-    overview.notices.extend(rows);
-    if partial {
-        notice(overview, INCOMPLETE);
-    }
+/// Entire's page for the Change, from the Change detail's `url`. Only a plain https
+/// link on the host the review was opened from, or one of its subdomains, is kept;
+/// anything else falls back to the canonical Change address.
+pub(crate) fn change_url(raw: &str, host: &str) -> Option<String> {
+    let url = crate::entire_context::safe_details_url(raw)?;
+    let parsed = url::Url::parse(&url).ok()?;
+    let found = parsed.host_str()?.to_ascii_lowercase();
+    let host = host.to_ascii_lowercase();
+    (parsed.port().is_none()
+        && (found == host
+            || found
+                .strip_suffix(&host)
+                .is_some_and(|sub| sub.ends_with('.'))))
+    .then_some(url)
 }
 
 struct Envelope<'a> {
@@ -111,7 +118,7 @@ impl<'a> Envelope<'a> {
     }
 }
 
-fn session_row(value: &Value) -> Option<(&str, String)> {
+fn session_row(value: &Value) -> Option<(&str, AgentSession)> {
     let raw_id = value.get("sessionId")?.as_str()?;
     let id = display_text(raw_id, 80);
     if id.is_empty() {
@@ -121,28 +128,14 @@ fn session_row(value: &Value) -> Option<(&str, String)> {
     let model = nullable_text(value.get("model")?)?;
     let started = value.get("startedAt")?.as_str()?;
     let active = value.get("lastActivityAt")?.as_str()?;
-    let agent = display_text(agent.unwrap_or(""), 48);
-    let model = display_text(model.unwrap_or(""), 64);
-    let mut row = format!("Entire session {id}");
-    row.push_str(if agent.is_empty() {
-        " · agent unknown"
-    } else {
-        " · "
-    });
-    row.push_str(&agent);
-    if !model.is_empty() {
-        row.push_str(" · ");
-        row.push_str(&model);
-    }
-    let active = display_text(active, 40);
-    let started = display_text(started, 40);
-    if !active.is_empty() {
-        row.push_str(" · active ");
-        row.push_str(&active);
-    } else if !started.is_empty() {
-        row.push_str(" · started ");
-        row.push_str(&started);
-    }
+    let field = |raw: &str, limit| Some(display_text(raw, limit)).filter(|s| !s.is_empty());
+    let row = AgentSession {
+        id,
+        agent: agent.and_then(|a| field(a, 48)),
+        model: model.and_then(|m| field(m, 64)),
+        started_at: field(started, 40),
+        last_activity_at: field(active, 40),
+    };
     Some((raw_id, row))
 }
 
@@ -151,12 +144,6 @@ fn nullable_text(value: &Value) -> Option<Option<&str>> {
         Value::Null => Some(None),
         Value::String(s) => Some(Some(s)),
         _ => None,
-    }
-}
-
-fn notice(overview: &mut Overview, text: &str) {
-    if !overview.notices.iter().any(|existing| existing == text) {
-        overview.notices.push(text.into());
     }
 }
 
@@ -232,30 +219,38 @@ mod tests {
 
     const REPOSITORY: &str = "acme/widget";
     const PLACEMENT: &str = "01JBBBBBBBBBBBBBBBBBBBBBBB";
+    const EMPTY: &str = "Entire reports no indexed sessions for this range. This does not rule out unrecorded work.";
 
-    fn mapped(value: Value) -> Overview {
-        let mut overview = Overview::default();
-        apply(&mut overview, &value, REPOSITORY, PLACEMENT);
-        overview
+    fn mapped(value: Value) -> AgentSessions {
+        read(&value, REPOSITORY, PLACEMENT)
+    }
+
+    fn ids(got: &AgentSessions) -> Vec<&str> {
+        got.rows.iter().map(|r| r.id.as_str()).collect()
     }
 
     #[test]
-    fn summarizes_only_selected_metadata_without_prompts_or_transcripts() {
-        let mut overview = Overview {
-            notices: vec!["Local drafts stay local.".into()],
-            ..Default::default()
-        };
-        apply(
-            &mut overview,
-            &response(json!([session("session-1")])),
-            REPOSITORY,
-            PLACEMENT,
+    fn keeps_only_selected_metadata_without_prompts_or_transcripts() {
+        let got = mapped(response(json!([
+            session("session-1"),
+            session("session-2"),
+            session("session-3")
+        ])));
+        assert_eq!(got.coverage, SessionCoverage::Complete);
+        assert_eq!(got.coverage_line(), "All indexed sessions for this range");
+        assert_eq!(ids(&got), ["session-1", "session-2", "session-3"]);
+        assert_eq!(
+            got.rows[0],
+            AgentSession {
+                id: "session-1".into(),
+                agent: Some("Claude Code".into()),
+                model: Some("example-model".into()),
+                started_at: Some("2026-11-05T10:00:00Z".into()),
+                last_activity_at: Some("2026-11-05T11:00:00Z".into()),
+            }
         );
-        assert_eq!(overview.notices[0], "Local drafts stay local.");
-        assert!(overview.notices.iter().any(|n| n == "Entire session session-1 · Claude Code · example-model · active 2026-11-05T11:00:00Z"));
-        let persisted = serde_json::to_string(&overview).unwrap();
+        let persisted = serde_json::to_string(&got).unwrap();
         assert!(!persisted.contains("SENSITIVE"));
-        assert!(!persisted.contains("incomplete"));
     }
 
     #[test]
@@ -264,13 +259,8 @@ mod tests {
             let mut page = response(json!([session("session-1")]));
             page["repo_full_name"] = json!(repository);
             let got = mapped(page);
-            assert!(
-                got.notices
-                    .iter()
-                    .any(|n| n.starts_with("Entire session session-1")),
-                "{repository}"
-            );
-            assert!(!got.notices.iter().any(|n| n == UNAVAILABLE));
+            assert_eq!(ids(&got), ["session-1"], "{repository}");
+            assert_eq!(got.coverage, SessionCoverage::Complete, "{repository}");
         }
     }
 
@@ -291,7 +281,7 @@ mod tests {
                 let mut page = response(sessions);
                 page["repo_full_name"] = json!(repository);
                 let got = mapped(page);
-                assert_eq!(got.notices, [UNAVAILABLE], "{repository}");
+                assert_eq!(got, unavailable(), "{repository}");
                 assert!(
                     !serde_json::to_string(&got)
                         .unwrap()
@@ -305,43 +295,71 @@ mod tests {
     fn null_and_empty_lists_describe_indexed_data_without_claiming_no_agent_work() {
         for sessions in [Value::Null, json!([])] {
             let got = mapped(response(sessions));
-            assert_eq!(got.notices.len(), 1);
-            assert!(got.notices[0].contains("no indexed sessions"));
-            assert!(got.notices[0].contains("unrecorded or unindexed"));
+            assert_eq!(got.coverage, SessionCoverage::Complete);
+            assert!(got.rows.is_empty());
+            assert_eq!(got.coverage_line(), EMPTY);
         }
     }
 
     #[test]
-    fn pagination_and_history_flags_never_imply_complete_coverage() {
-        for (field, value) in [
-            ("next_cursor", json!("another-page")),
-            ("history_complete", json!(false)),
-            ("history_status", json!("indexing")),
-            ("session_branch_exists", json!(false)),
-        ] {
+    fn each_coverage_signal_maps_to_its_line_and_never_to_the_empty_one() {
+        let mut denied = response(json!([session("must-not-show")]));
+        denied["app_has_access"] = json!(false);
+        let mut mismatch = response(json!([session("must-not-show")]));
+        mismatch["repo_full_name"] = json!("other/widget");
+        let mut malformed = response(json!([session("session-1"), {"sessionId": 7}]));
+        malformed["sessions"][1]["prompt"] = json!("SENSITIVE");
+        let cases = [
+            (
+                "next_cursor",
+                json!("another-page"),
+                "More sessions exist; showing 1",
+            ),
+            (
+                "history_complete",
+                json!(false),
+                "Session history is incomplete",
+            ),
+            (
+                "history_status",
+                json!("indexing"),
+                "Session history is incomplete",
+            ),
+            (
+                "session_branch_exists",
+                json!(false),
+                "Session history is incomplete",
+            ),
+        ];
+        for (field, value, line) in cases {
             let mut page = response(json!([session("session-1")]));
             page[field] = value.clone();
-            let got = mapped(page);
-            assert!(got.notices.iter().any(|n| n == INCOMPLETE), "{field}");
+            assert_eq!(mapped(page).coverage_line(), line, "{field}");
 
             let mut empty = response(json!([]));
             empty[field] = value;
             let got = mapped(empty);
+            assert_eq!(got.coverage, SessionCoverage::Incomplete, "{field}");
+            assert_ne!(got.coverage_line(), EMPTY, "{field}");
+        }
+        for (name, page, line) in [
+            ("denied", denied, "Session metadata is unavailable"),
+            ("mismatch", mismatch, "Session metadata is unavailable"),
+            ("malformed", malformed, "Session history is incomplete"),
+        ] {
+            let got = mapped(page);
+            assert_eq!(got.coverage_line(), line, "{name}");
             assert!(
-                !got.notices
-                    .iter()
-                    .any(|n| n.contains("no indexed sessions")),
-                "{field}"
+                !serde_json::to_string(&got)
+                    .unwrap()
+                    .contains("must-not-show")
             );
-            assert!(got.notices[0].contains("not provided complete session metadata"));
+            assert!(!serde_json::to_string(&got).unwrap().contains("SENSITIVE"));
         }
     }
 
     #[test]
     fn inaccessible_or_malformed_envelopes_are_unavailable() {
-        let mut denied = response(json!([session("must-not-show")]));
-        denied["app_has_access"] = json!(false);
-        assert_eq!(mapped(denied).notices, [UNAVAILABLE]);
         for field in [
             "sessions",
             "next_cursor",
@@ -354,38 +372,50 @@ mod tests {
         ] {
             let mut missing = response(json!([]));
             missing.as_object_mut().unwrap().remove(field);
-            assert_eq!(mapped(missing).notices, [UNAVAILABLE], "{field}");
+            assert_eq!(mapped(missing), unavailable(), "{field}");
         }
         let mut wrong_type = response(json!([]));
         wrong_type["next_cursor"] = json!(23);
-        assert_eq!(mapped(wrong_type).notices, [UNAVAILABLE]);
+        assert_eq!(mapped(wrong_type), unavailable());
     }
 
     #[test]
     fn caps_rows_and_marks_omitted_duplicate_or_malformed_entries() {
         let sessions: Vec<_> = (0..11).map(|i| session(&format!("session-{i}"))).collect();
         let got = mapped(response(json!(sessions)));
-        assert_eq!(
-            got.notices
-                .iter()
-                .filter(|n| n.starts_with("Entire session session-"))
-                .count(),
-            MAX_ROWS
-        );
-        assert!(!got.notices.iter().any(|n| n.contains("session-10")));
-        assert!(got.notices.iter().any(|n| n == INCOMPLETE));
+        assert_eq!(got.rows.len(), MAX_ROWS);
+        assert!(!ids(&got).contains(&"session-10"));
+        assert_eq!(got.coverage, SessionCoverage::More);
+        assert_eq!(got.coverage_line(), "More sessions exist; showing 10");
 
         let got = mapped(response(
             json!([session("same"), session("same"), {"prompt": "SENSITIVE"}]),
         ));
-        assert_eq!(
-            got.notices
-                .iter()
-                .filter(|n| n.starts_with("Entire session same"))
-                .count(),
-            1
-        );
-        assert!(got.notices.iter().any(|n| n == INCOMPLETE));
+        assert_eq!(ids(&got), ["same"]);
+        assert_eq!(got.coverage, SessionCoverage::Incomplete);
+    }
+
+    #[test]
+    fn change_links_stay_on_the_reviewed_host() {
+        for url in [
+            "https://entire.com/et/acme/-/trails/42/changes/widget/7",
+            "https://app.entire.com/changes/7",
+            "https://ENTIRE.com/x",
+        ] {
+            assert!(change_url(url, "entire.com").is_some(), "{url}");
+        }
+        for url in [
+            "http://entire.com/x",
+            "https://notentire.com/x",
+            "https://entire.com.evil.example/x",
+            "https://entire.com:8443/x",
+            "https://user@entire.com/x",
+            "https://entire.com/x y",
+            "javascript:alert(1)",
+            "",
+        ] {
+            assert_eq!(change_url(url, "entire.com"), None, "{url}");
+        }
     }
 
     #[test]
@@ -395,25 +425,27 @@ mod tests {
         row["model"] = Value::Null;
         row["lastActivityAt"] = json!("");
         let got = mapped(response(json!([row])));
-        assert!(
-            got.notices
-                .iter()
-                .any(|n| n.contains("agent unknown · started 2026-11-05T10:00:00Z"))
+        assert_eq!(got.rows[0].agent, None);
+        assert_eq!(got.rows[0].model, None);
+        assert_eq!(got.rows[0].last_activity_at, None);
+        assert_eq!(
+            got.rows[0].started_at.as_deref(),
+            Some("2026-11-05T10:00:00Z")
         );
 
         let mut row = session("id\n\u{202e}visible");
         row["agent"] = json!("A\r\n\tB\u{001b}\u{2066}C");
         row["model"] = json!("界".repeat(1_000));
         let got = mapped(response(json!([row])));
-        let line = got
-            .notices
-            .iter()
-            .find(|n| n.starts_with("Entire session id"))
-            .unwrap();
-        assert!(line.contains("id visible · A B C"), "{line}");
-        assert!(!line.chars().any(char::is_control));
-        assert!(!line.contains(['\u{202e}', '\u{2066}']));
-        assert!(line.contains('…'));
-        assert!(line.chars().count() < 180);
+        let row = &got.rows[0];
+        assert_eq!(row.id, "id visible");
+        assert_eq!(row.agent.as_deref(), Some("A B C"));
+        let model = row.model.as_deref().unwrap();
+        assert!(model.ends_with('…'));
+        assert!(model.chars().count() <= 65);
+        for text in [&row.id, row.agent.as_ref().unwrap(), &model.to_owned()] {
+            assert!(!text.chars().any(char::is_control));
+            assert!(!text.contains(['\u{202e}', '\u{2066}']));
+        }
     }
 }

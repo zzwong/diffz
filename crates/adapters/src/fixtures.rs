@@ -48,6 +48,7 @@ pub fn decorate(snapshot: &mut diffz_core::domain::Snapshot, id: &str) {
         releases:vec![],
         blame:Default::default(),
         commits:None,
+        sessions:None,
     };
     for (id, author, body) in [
         (

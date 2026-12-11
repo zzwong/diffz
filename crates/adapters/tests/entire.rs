@@ -748,14 +748,27 @@ fn comparison_limits_and_missing_coverage_remain_visible() {
 #[test]
 #[cfg(unix)]
 fn session_context_is_bounded_optional_and_never_persists_prompt_content() {
+    use diffz_core::review_details::SessionCoverage;
     let (dir, reader) = fixture("normal");
     let snapshot = capture(&reader, CHANGE).unwrap();
+    let sessions = snapshot.overview.sessions.as_ref().unwrap();
+    assert_eq!(sessions.coverage, SessionCoverage::Complete);
+    assert_eq!(sessions.rows.len(), 1);
+    assert_eq!(sessions.rows[0].id, "session-one");
+    assert_eq!(sessions.rows[0].agent.as_deref(), Some("Claude Code"));
+    assert_eq!(sessions.rows[0].model.as_deref(), Some("claude-sonnet"));
+    assert_eq!(
+        sessions.url.as_deref(),
+        Some("https://entire.com/et/acme/widget/changes/7")
+    );
     assert!(
-        snapshot
+        !snapshot
             .overview
             .notices
             .iter()
-            .any(|n| n.contains("Entire session session-one"))
+            .any(|n| n.to_lowercase().contains("session")),
+        "{:?}",
+        snapshot.overview.notices
     );
     let serialized = serde_json::to_string(&snapshot).unwrap();
     assert!(!serialized.contains("PRIVATE SESSION PROMPT"));
@@ -769,36 +782,44 @@ fn session_context_is_bounded_optional_and_never_persists_prompt_content() {
         1
     );
     assert!(!calls.contains("/sessions/session-one"));
+    assert!(!calls.contains("/transcript"));
     for scenario in ["sessions-denied", "sessions-absent"] {
         let (_dir, reader) = fixture(scenario);
         let snapshot = capture(&reader, CHANGE).unwrap();
-        assert!(
-            snapshot
-                .overview
-                .notices
-                .iter()
-                .any(|n| n.contains("session metadata is unavailable")),
-            "{:?}",
-            snapshot.overview.notices
+        let sessions = snapshot.overview.sessions.as_ref().unwrap();
+        assert_eq!(
+            sessions.coverage,
+            SessionCoverage::Unavailable,
+            "{scenario}"
         );
+        assert!(sessions.rows.is_empty(), "{scenario}");
         assert_eq!(snapshot.patch.files.len(), 5);
     }
     let (_dir, reader) = fixture("sessions-partial");
     let snapshot = capture(&reader, CHANGE).unwrap();
+    let sessions = snapshot.overview.sessions.as_ref().unwrap();
+    assert_eq!(sessions.coverage_line(), "More sessions exist; showing 1");
+}
+
+#[test]
+#[cfg(unix)]
+fn change_links_from_another_host_fall_back_to_the_canonical_address() {
+    let (_dir, reader) = fixture("foreign-url");
+    let snapshot = capture(&reader, CHANGE).unwrap();
+    assert_eq!(snapshot.overview.sessions.as_ref().unwrap().url, None);
     assert!(
-        snapshot
-            .overview
-            .notices
-            .iter()
-            .any(|n| n.contains("session metadata is incomplete")),
-        "{:?}",
-        snapshot.overview.notices
+        !serde_json::to_string(&snapshot)
+            .unwrap()
+            .contains("evil.example")
     );
+    let target = snapshot.remote.as_ref().unwrap();
+    assert_eq!(EntireRules.reopen_address(target), CHANGE);
 }
 
 #[test]
 #[cfg(unix)]
 fn session_context_must_match_the_captured_repository() {
+    use diffz_core::review_details::SessionCoverage;
     for forge in ["et", "gh"] {
         let address = CHANGE.replace("/et/", &format!("/{forge}/"));
         for scenario in [
@@ -817,18 +838,15 @@ fn session_context_must_match_the_captured_repository() {
             let snapshot = capture(&reader, &address).unwrap();
             assert_eq!(snapshot.patch.files.len(), 5);
             assert!(snapshot.verify_identity());
-            assert!(
-                snapshot
-                    .overview
-                    .notices
-                    .iter()
-                    .any(|n| n.contains("session metadata is unavailable")),
-                "{scenario}: {:?}",
-                snapshot.overview.notices
+            let sessions = snapshot.overview.sessions.as_ref().unwrap();
+            assert_eq!(
+                sessions.coverage,
+                SessionCoverage::Unavailable,
+                "{scenario}"
             );
+            assert!(sessions.rows.is_empty(), "{scenario}");
             let serialized = serde_json::to_string(&snapshot).unwrap();
             assert!(!serialized.contains("session-one"), "{scenario}");
-            assert!(!serialized.contains("no indexed sessions"), "{scenario}");
             let calls = std::fs::read_to_string(dir.path().join("calls.jsonl")).unwrap();
             assert!(!calls.contains("/transcript"));
         }
@@ -840,15 +858,8 @@ fn session_context_must_match_the_captured_repository() {
             };
             let (_dir, reader) = fixture(&scenario);
             let snapshot = capture(&reader, &address).unwrap();
-            assert!(
-                snapshot
-                    .overview
-                    .notices
-                    .iter()
-                    .any(|n| n.contains("Entire session session-one")),
-                "{scenario}: {:?}",
-                snapshot.overview.notices
-            );
+            let sessions = snapshot.overview.sessions.as_ref().unwrap();
+            assert_eq!(sessions.rows[0].id, "session-one", "{scenario}");
         }
     }
 }

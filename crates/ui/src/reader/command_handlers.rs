@@ -229,6 +229,10 @@ impl Workbench {
                 }
             }
             Command::Export => self.begin_export(cx),
+            Command::OpenInEntire => match self.entire_change_url() {
+                Some(url) => cx.open_url(&url),
+                None => self.status = "Only an Entire Change opens in Entire.".into(),
+            },
             Command::Cancel => {
                 if self.panel != Panel::None {
                     self.set_panel(Panel::None);

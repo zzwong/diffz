@@ -341,7 +341,9 @@ if path == CHANGE_PATH:
               "title": "Capture reasoning alongside code", "parent": parent,
               "status": "merged" if SCENARIO == "merged" else "mystery" if SCENARIO == "unknown-status" else "open",
               "ready_for_review": True, "body_document": {"text_snapshot": "Describe intent"},
-              "author": {"login": "reviewer"}, "mergeability": None})
+              "author": {"login": "reviewer"}, "mergeability": None,
+              "url": "https://evil.example/changes/7" if SCENARIO == "foreign-url"
+              else "https://entire.com/et/acme/widget/changes/7"})
 
 # A Change that moves while a replica lags is read again at its new head.
 HEADS = [HEAD, MOVED] if SCENARIO == "diff-lag-moving" else [HEAD]
