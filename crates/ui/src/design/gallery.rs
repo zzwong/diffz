@@ -1,0 +1,1578 @@
+//! Every shared block in every state, in one window: `diffz --gallery`. It is the
+//! reference for how a block looks, and the place a new look is added and checked first.
+use super::Role;
+use super::*;
+use crate::theme::{Ground, Ink, Skin, Tone, ui_font};
+use gpui_kit::component::{Icon, IconName, input::InputState};
+use gpui_kit::{Role as A11yRole, prelude::*, *};
+
+/// The candidates the weight specimen draws. The interface family comes first; the rest are
+/// the families the Linux choice was made between.
+const SPECIMEN_FAMILIES: [&str; 4] = [".SystemUIFont", "DejaVu Sans", "Noto Sans", "Adwaita Sans"];
+const SPECIMEN_WEIGHTS: [(&str, FontWeight); 4] = [
+    ("Regular", FontWeight::NORMAL),
+    ("Medium", FontWeight::MEDIUM),
+    ("Semibold", FontWeight::SEMIBOLD),
+    ("Bold", FontWeight::BOLD),
+];
+const LABEL_WIDTH: Pixels = px(176.);
+const PAGE_WIDTH: Pixels = px(1040.);
+const SAMPLE_ROW_WIDTH: Pixels = px(440.);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Page {
+    Controls,
+    Rows,
+    Frames,
+    Type,
+}
+
+impl Page {
+    const ALL: [Page; 4] = [Page::Controls, Page::Rows, Page::Frames, Page::Type];
+
+    fn label(self) -> &'static str {
+        match self {
+            Page::Controls => "Controls",
+            Page::Rows => "Rows",
+            Page::Frames => "Frames",
+            Page::Type => "Type",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MenuAt {
+    Inline,
+    Edge,
+}
+
+pub struct Gallery {
+    dark: bool,
+    page: Page,
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+    filter: usize,
+    panel_kind: usize,
+    switch_on: bool,
+    expanded: bool,
+    current: usize,
+    search: Entity<InputState>,
+    find: Entity<InputState>,
+    long: Entity<InputState>,
+    picker_query: Entity<InputState>,
+    modal: Option<Modal>,
+    modal_focus: FocusHandle,
+    modal_return: Option<FocusHandle>,
+    menu: Option<MenuAt>,
+    menu_focus: FocusHandle,
+    inline_anchor: AnchorSlot,
+    edge_anchor: AnchorSlot,
+    inline_button: FocusHandle,
+    edge_button: FocusHandle,
+    reason: Option<SharedString>,
+}
+
+/// Opens the gallery window and runs until it closes.
+pub fn launch_gallery(activation_token: Option<String>) {
+    crate::app::application_with_activation_token(activation_token)
+        .with_assets(crate::icons::Assets)
+        .run(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::configure_typography(cx);
+            crate::app::apply_appearance(true, None, None, cx);
+            cx.activate(true);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(1360.), px(900.)),
+                    cx,
+                ))),
+                window_min_size: Some(size(px(780.), px(520.))),
+                #[cfg(target_os = "linux")]
+                app_id: Some("io.github.zzwong.Diffz".to_string()),
+                ..Default::default()
+            };
+            cx.spawn(async move |cx| {
+                let opened = cx.update(|cx| {
+                    gpui_kit::open_window(options, cx, |window, cx| {
+                        window.set_window_title("diffz gallery");
+                        let view = cx.new(|cx| Gallery::new(window, cx));
+                        view.read(cx).focus.clone().focus(window, cx);
+                        view
+                    })
+                });
+                if let Err(e) = opened {
+                    eprintln!("could not create native window: {e}");
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+        });
+}
+
+impl Gallery {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let input = |placeholder: &'static str,
+                     value: &'static str,
+                     window: &mut Window,
+                     cx: &mut Context<Self>| {
+            cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(placeholder)
+                    .default_value(value)
+            })
+        };
+        Self {
+            dark: true,
+            page: Page::Controls,
+            focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+            filter: 1,
+            panel_kind: 0,
+            switch_on: true,
+            expanded: true,
+            current: 1,
+            search: input("Filter files…", "", window, cx),
+            find: input("Find in diff", "Show", window, cx),
+            long: input(
+                "Path",
+                "crates/ui/src/review_panels/conversation/thread_summary_with_a_long_name.rs",
+                window,
+                cx,
+            ),
+            picker_query: input("Search commands…", "", window, cx),
+            modal: None,
+            modal_focus: cx.focus_handle(),
+            modal_return: None,
+            menu: None,
+            menu_focus: cx.focus_handle(),
+            inline_anchor: AnchorSlot::new(),
+            edge_anchor: AnchorSlot::new(),
+            inline_button: cx.focus_handle(),
+            edge_button: cx.focus_handle(),
+            reason: None,
+        }
+    }
+
+    fn skin(&self) -> Skin {
+        Skin::new(self.dark)
+    }
+
+    /// A handler for a block that runs `f` on the gallery.
+    fn act<A: 'static>(
+        cx: &mut Context<Self>,
+        f: impl Fn(&mut Self, A, &mut Window, &mut Context<Self>) + 'static,
+    ) -> impl Fn(A, &mut Window, &mut App) + 'static {
+        let this = cx.entity().downgrade();
+        move |arg, window, cx| {
+            let _ = this.update(cx, |gallery, cx| {
+                f(gallery, arg, window, cx);
+                cx.notify();
+            });
+        }
+    }
+
+    fn open_modal(&mut self, modal: Modal, window: &mut Window, cx: &mut Context<Self>) {
+        self.modal_return = window.focused(cx);
+        self.modal = Some(modal);
+        self.modal_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// A click on the button whose menu is open closes it; the menu leaves that press to
+    /// the button.
+    fn open_menu(&mut self, at: MenuAt, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu == Some(at) {
+            self.menu = None;
+            match at {
+                MenuAt::Inline => &self.inline_button,
+                MenuAt::Edge => &self.edge_button,
+            }
+            .focus(window, cx);
+        } else {
+            self.menu = Some(at);
+            self.menu_focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+}
+
+/// One state of a block: its name and a note on the left, the block on the right.
+fn specimen(
+    label: impl Into<SharedString>,
+    note: Option<&str>,
+    skin: Skin,
+    content: impl IntoElement,
+) -> Div {
+    let label = label.into();
+    let note = note.map(|note| SharedString::from(note.to_string()));
+    let fill = skin.ground(Ground::Raised);
+    div()
+        .px(SPACE_12)
+        .py(SPACE_12)
+        .flex()
+        .items_start()
+        .gap(SPACE_16)
+        .child(
+            div()
+                .w(LABEL_WIDTH)
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .gap(SPACE_2)
+                .child(
+                    div()
+                        .ty(Role::Body)
+                        .text_color(skin.ink(Ink::Text, fill))
+                        .child(label),
+                )
+                .when_some(note, |d, note| {
+                    d.child(
+                        div()
+                            .ty(Role::Caption)
+                            .text_color(skin.ink(Ink::Muted, fill))
+                            .child(note),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .min_h(CONTROL_HEIGHT)
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(SPACE_8)
+                .child(content),
+        )
+}
+
+/// A block's heading and the card of its states.
+fn block(
+    id: &'static str,
+    title: &'static str,
+    count: Option<String>,
+    skin: Skin,
+    states: Vec<Div>,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .child(
+            section_heading(SharedString::from(format!("{id}-heading")), title, skin)
+                .when_some(count, |h, count| h.count(count)),
+        )
+        .child(card(SharedString::from(format!("{id}-card")), title, skin).rows(states))
+}
+
+fn wrap(children: impl IntoIterator<Item = impl IntoElement>) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(SPACE_8)
+        .children(children)
+}
+
+fn sample_list(skin: Skin, rows: impl IntoIterator<Item = impl IntoElement>) -> Div {
+    div()
+        .w(SAMPLE_ROW_WIDTH)
+        .max_w_full()
+        .flex()
+        .flex_col()
+        .gap(SPACE_2)
+        .children(rows)
+        .text_color(skin.ink(Ink::Text, skin.ground(Ground::Raised)))
+}
+
+impl Gallery {
+    fn controls(&mut self, cx: &mut Context<Self>) -> Vec<Div> {
+        let skin = self.skin();
+        let on = Ground::Raised;
+        let styles = |shown: Shown, prefix: &'static str| {
+            wrap(
+                ButtonStyle::ALL
+                    .into_iter()
+                    .enumerate()
+                    .map(move |(ix, style)| {
+                        button(
+                            SharedString::from(format!("{prefix}-{ix}")),
+                            format!("{style:?}"),
+                            skin,
+                        )
+                        .style(style)
+                        .on(on)
+                        .shown(shown)
+                    }),
+            )
+        };
+        let reason_to_status = Self::act(cx, |g, reason: Option<SharedString>, _, _| {
+            g.reason = reason;
+        });
+        let buttons = block(
+            "buttons",
+            "Button",
+            Some("5 styles".into()),
+            skin,
+            vec![
+                specimen(
+                    "Idle",
+                    Some("Quiet sits in bars; Primary is the one main action."),
+                    skin,
+                    styles(Shown::Live, "idle"),
+                ),
+                specimen("Hover target", None, skin, styles(Shown::Hover, "hover")),
+                specimen(
+                    "Focused",
+                    Some("2 px ring, 1 px gap. It takes no space."),
+                    skin,
+                    styles(Shown::Focus, "focus"),
+                ),
+                specimen(
+                    "With an icon",
+                    None,
+                    skin,
+                    wrap([
+                        button("icon-find", "Find", skin)
+                            .icon(IconName::Search)
+                            .on(on)
+                            .into_any_element(),
+                        icon_button("icon-only", IconName::Search, "Find in diff", skin)
+                            .style(ButtonStyle::Quiet)
+                            .on(on)
+                            .into_any_element(),
+                        button("icon-approve", "Approve", skin)
+                            .style(ButtonStyle::Primary)
+                            .icon(IconName::Check)
+                            .on(on)
+                            .into_any_element(),
+                    ]),
+                ),
+                specimen(
+                    "Chosen toggle",
+                    Some("A bar button that is on keeps its tint under the pointer."),
+                    skin,
+                    wrap([
+                        icon_button("toggle-on", IconName::PanelLeft, "Toggle file tree", skin)
+                            .style(ButtonStyle::Quiet)
+                            .selected(true)
+                            .on(on)
+                            .into_any_element(),
+                        icon_button(
+                            "toggle-on-hover",
+                            IconName::PanelLeft,
+                            "Toggle file tree",
+                            skin,
+                        )
+                        .style(ButtonStyle::Quiet)
+                        .selected(true)
+                        .shown(Shown::Hover)
+                        .on(on)
+                        .into_any_element(),
+                        icon_button("toggle-off", IconName::PanelLeft, "Toggle file tree", skin)
+                            .style(ButtonStyle::Quiet)
+                            .selected(false)
+                            .on(on)
+                            .into_any_element(),
+                        button("toggle-wrap", "Wrap", skin)
+                            .selected(true)
+                            .on(on)
+                            .into_any_element(),
+                    ]),
+                ),
+                specimen(
+                    "Command",
+                    Some("The tooltip names the key."),
+                    skin,
+                    button("command-find", "Find…", skin).on(on).command(
+                        "Find in diff",
+                        crate::commands::Command::Find,
+                        |_, _, _| {},
+                    ),
+                ),
+                specimen(
+                    "Copies",
+                    Some("Says Copied for two seconds after a click."),
+                    skin,
+                    wrap([
+                        button("copy-sha", "Copy SHA", skin)
+                            .icon(IconName::Copy)
+                            .copies("e720152")
+                            .on(on)
+                            .into_any_element(),
+                        button("copy-after", "Copy SHA", skin)
+                            .icon(IconName::Copy)
+                            .on(on)
+                            .control(true)
+                            .into_any_element(),
+                    ]),
+                ),
+                specimen(
+                    "Disabled",
+                    Some("Faint ink on the neutral fill, with its reason as text."),
+                    skin,
+                    wrap([
+                        button("disabled-below", "Publish", skin)
+                            .style(ButtonStyle::Primary)
+                            .disabled("Sign in to GitHub to publish.")
+                            .on(on)
+                            .into_any_element(),
+                        button("disabled-beside", "Delete draft", skin)
+                            .style(ButtonStyle::Danger)
+                            .disabled("Nothing to delete.")
+                            .reason_beside()
+                            .on(on)
+                            .into_any_element(),
+                    ]),
+                ),
+                specimen(
+                    "Disabled in a bar",
+                    Some("No room beside it: the reason shows in the status bar on hover."),
+                    skin,
+                    wrap([
+                        icon_button("disabled-bar", IconName::Search, "Find in diff", skin)
+                            .style(ButtonStyle::Quiet)
+                            .disabled("Open a review to search it.")
+                            .reason_elsewhere(reason_to_status)
+                            .on(on)
+                            .into_any_element(),
+                        div()
+                            .ty(Role::Caption)
+                            .text_color(skin.ink(Ink::Muted, skin.ground(on)))
+                            .child("Status bar on hover: Open a review to search it.")
+                            .into_any_element(),
+                    ]),
+                ),
+                specimen(
+                    "Long label",
+                    None,
+                    skin,
+                    button("long", "Open the release page for v1.24.0 on GitHub", skin)
+                        .max_width(px(220.))
+                        .on(on),
+                ),
+            ],
+        );
+
+        let pick = Self::act(cx, |g, ix: usize, _, _| g.filter = ix);
+        let filters = || {
+            [
+                Segment::new("All"),
+                Segment::new("Open"),
+                Segment::new("Resolved"),
+            ]
+        };
+        let segments = block(
+            "segmented",
+            "Segmented",
+            None,
+            skin,
+            vec![
+                specimen(
+                    "Live",
+                    Some("Click, or focus it and use the arrow keys."),
+                    skin,
+                    segmented("seg-live", "Filter threads", skin)
+                        .segments(filters())
+                        .chosen(self.filter)
+                        .on(on)
+                        .on_pick(pick),
+                ),
+                specimen(
+                    "Focused",
+                    None,
+                    skin,
+                    segmented("seg-focus", "Filter threads", skin)
+                        .segments(filters())
+                        .chosen(0)
+                        .on(on)
+                        .shown(Shown::Focus),
+                ),
+                specimen(
+                    "Icons and counts",
+                    None,
+                    skin,
+                    segmented("seg-counts", "Panel", skin)
+                        .segments([
+                            Segment::new("Comments").icon(IconName::Info).count(12),
+                            Segment::new("Findings")
+                                .icon(IconName::TriangleAlert)
+                                .count(3),
+                            Segment::new("Checks").icon(IconName::CircleCheck).count(0),
+                        ])
+                        .chosen(1)
+                        .on(on),
+                ),
+            ],
+        );
+
+        let flip = Self::act(cx, |g, on: bool, _, _| g.switch_on = on);
+        let toggles = block(
+            "toggle",
+            "Toggle",
+            None,
+            skin,
+            vec![
+                specimen(
+                    "Live",
+                    None,
+                    skin,
+                    toggle("toggle-live", "Open Home on launch", self.switch_on, skin)
+                        .on(on)
+                        .on_toggle(flip),
+                ),
+                specimen(
+                    "On and off",
+                    None,
+                    skin,
+                    wrap([
+                        toggle("toggle-a", "On", true, skin)
+                            .on(on)
+                            .into_any_element(),
+                        toggle("toggle-b", "Off", false, skin)
+                            .on(on)
+                            .into_any_element(),
+                    ]),
+                ),
+                specimen(
+                    "Focused",
+                    None,
+                    skin,
+                    toggle("toggle-focus", "Soft wrap", true, skin)
+                        .on(on)
+                        .shown(Shown::Focus),
+                ),
+                specimen(
+                    "Disabled",
+                    None,
+                    skin,
+                    toggle("toggle-disabled", "Show window on launch", false, skin)
+                        .disabled("Not available on Linux yet.")
+                        .on(on),
+                ),
+            ],
+        );
+
+        let keys = block(
+            "keys",
+            "Keycap and key hints",
+            None,
+            skin,
+            vec![
+                specimen(
+                    "Keycaps",
+                    None,
+                    skin,
+                    wrap(["Esc", "↑", "↓", "Ctrl", "K", "?"].map(|k| keycap(k, skin, on))),
+                ),
+                specimen(
+                    "Key hints",
+                    Some("The words are each overlay's own; the last names Enter."),
+                    skin,
+                    key_hints(
+                        "hints",
+                        &[("↑↓", "Move"), ("Esc", "Close")],
+                        "Run command",
+                        skin,
+                        on,
+                    ),
+                ),
+            ],
+        );
+
+        let chips = block(
+            "chips",
+            "Chip",
+            None,
+            skin,
+            vec![specimen(
+                "Tones",
+                Some("A source, a type or a state."),
+                skin,
+                wrap([
+                    chip("chip-entire", "Entire", None, skin, on),
+                    chip("chip-lens", "Lens", None, skin, on),
+                    chip("chip-draft", "Draft", Some(Tone::Accent), skin, on),
+                    chip("chip-passed", "Passed", Some(Tone::Ok), skin, on),
+                    chip("chip-stale", "Stale", Some(Tone::Warn), skin, on),
+                    chip("chip-failed", "Failed", Some(Tone::Danger), skin, on),
+                ]),
+            )],
+        );
+
+        let fill = skin.ground(on);
+        let marks = block(
+            "marks",
+            "Status mark",
+            None,
+            skin,
+            vec![specimen(
+                "States",
+                Some("A shape each, so it reads without colour."),
+                skin,
+                wrap(Status::ALL.into_iter().map(|status| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(SPACE_6)
+                        .pr(SPACE_8)
+                        .child(status_mark(
+                            SharedString::from(format!("mark-{status:?}")),
+                            status,
+                            skin,
+                            on,
+                        ))
+                        .child(
+                            div()
+                                .ty(Role::Caption)
+                                .text_color(skin.ink(Ink::Muted, fill))
+                                .child(status.label()),
+                        )
+                })),
+            )],
+        );
+
+        let fields = block(
+            "fields",
+            "Field",
+            None,
+            skin,
+            vec![
+                specimen(
+                    "Idle",
+                    None,
+                    skin,
+                    div().w(px(320.)).child(
+                        field("field-search", "Filter files", &self.search, skin)
+                            .icon(IconName::Search)
+                            .on(on),
+                    ),
+                ),
+                specimen(
+                    "Focused",
+                    None,
+                    skin,
+                    div().w(px(320.)).child(
+                        field("field-find", "Find in diff", &self.find, skin)
+                            .icon(IconName::Search)
+                            .trailing("3 of 12")
+                            .shown(Shown::Focus)
+                            .on(on),
+                    ),
+                ),
+                specimen(
+                    "Long text",
+                    None,
+                    skin,
+                    div()
+                        .w(px(320.))
+                        .child(field("field-long", "Path", &self.long, skin).on(on)),
+                ),
+            ],
+        );
+
+        let open = Self::act(cx, |g, open: bool, _, _| g.expanded = open);
+        let disclosures = block(
+            "disclosure",
+            "Disclosure",
+            None,
+            skin,
+            vec![
+                specimen(
+                    "Live",
+                    Some("Left closes, Right opens."),
+                    skin,
+                    div().w(SAMPLE_ROW_WIDTH).max_w_full().child(
+                        disclosure("disclosure-live", "Approval history", self.expanded, skin)
+                            .count(4)
+                            .on(on)
+                            .on_toggle(open),
+                    ),
+                ),
+                specimen(
+                    "Collapsed, hover",
+                    None,
+                    skin,
+                    div().w(SAMPLE_ROW_WIDTH).max_w_full().child(
+                        disclosure("disclosure-hover", "Sessions", false, skin)
+                            .count(2)
+                            .on(on)
+                            .shown(Shown::Hover),
+                    ),
+                ),
+                specimen(
+                    "Focused",
+                    None,
+                    skin,
+                    div().w(SAMPLE_ROW_WIDTH).max_w_full().child(
+                        disclosure("disclosure-focus", "Checks", true, skin)
+                            .on(on)
+                            .shown(Shown::Focus),
+                    ),
+                ),
+            ],
+        );
+
+        vec![
+            buttons,
+            segments,
+            toggles,
+            keys,
+            chips,
+            marks,
+            fields,
+            disclosures,
+        ]
+    }
+
+    fn rows(&mut self, cx: &mut Context<Self>) -> Vec<Div> {
+        let skin = self.skin();
+        let on = Ground::Raised;
+        let fill = skin.ground(on);
+        let file_icon = |color: Hsla| {
+            Icon::new(IconName::BookOpen)
+                .size(ICON_SIZE_SMALL)
+                .text_color(color)
+        };
+        let lrow = |id: &'static str, title: &'static str| {
+            list_row(id, title, skin).on(on).on_click(|_, _, _| {})
+        };
+        let states = vec![
+            specimen(
+                "Idle",
+                None,
+                skin,
+                sample_list(
+                    skin,
+                    [lrow("row-idle", "Open source")
+                        .detail("GitHub, GitLab, Entire, a patch or a repository")
+                        .key("Ctrl O")],
+                ),
+            ),
+            specimen(
+                "Hover target",
+                None,
+                skin,
+                sample_list(
+                    skin,
+                    [lrow("row-hover", "Open source")
+                        .shown(Shown::Hover)
+                        .key("Ctrl O")],
+                ),
+            ),
+            specimen(
+                "Focused",
+                None,
+                skin,
+                sample_list(
+                    skin,
+                    [lrow("row-focus", "Open source")
+                        .shown(Shown::Focus)
+                        .key("Ctrl O")],
+                ),
+            ),
+            specimen(
+                "Cursor",
+                Some("Where the keyboard acts."),
+                skin,
+                sample_list(
+                    skin,
+                    [lrow("row-cursor", "Toggle file tree")
+                        .pickable()
+                        .cursor(true)
+                        .key("Ctrl B")],
+                ),
+            ),
+            specimen(
+                "Current",
+                Some("What the main view shows."),
+                skin,
+                sample_list(
+                    skin,
+                    [lrow("row-current", "crates/ui/src/design/controls.rs")
+                        .current(true)
+                        .tail("+412")],
+                ),
+            ),
+            specimen(
+                "Cursor and current",
+                Some("The cursor look wins; the row stays Semibold."),
+                skin,
+                sample_list(
+                    skin,
+                    [lrow("row-both", "crates/ui/src/design/controls.rs")
+                        .current(true)
+                        .cursor(true)
+                        .tail("+412")],
+                ),
+            ),
+            specimen(
+                "Matches",
+                None,
+                skin,
+                sample_list(
+                    skin,
+                    [
+                        lrow("row-match", "Toggle file tree")
+                            .pickable()
+                            .matches(vec![0..1, 12..16])
+                            .key("Ctrl B"),
+                        lrow("row-match-cursor", "Toggle split layout")
+                            .pickable()
+                            .matches(vec![0..1, 7..12])
+                            .cursor(true)
+                            .key("Ctrl \\"),
+                    ],
+                ),
+            ),
+            specimen(
+                "Leading, detail, tail",
+                None,
+                skin,
+                sample_list(
+                    skin,
+                    [lrow("row-anatomy", "review_panels.rs")
+                        .leading(file_icon(skin.ink(Ink::Muted, fill)))
+                        .detail("crates/ui/src · Modified")
+                        .tail("+18 −4")],
+                ),
+            ),
+            specimen(
+                "Opens a second step",
+                None,
+                skin,
+                sample_list(skin, [lrow("row-opens", "Change theme").pickable().opens()]),
+            ),
+            specimen(
+                "With an accessory",
+                Some("A second tab stop beside the row, never inside it."),
+                skin,
+                sample_list(
+                    skin,
+                    [lrow("row-accessory", "Session 7f3a91c")
+                        .detail("Started 2 hours ago")
+                        .accessory(
+                            button("row-accessory-copy", "Copy ID", skin)
+                                .style(ButtonStyle::Quiet)
+                                .icon(IconName::Copy)
+                                .copies("7f3a91c")
+                                .on(on),
+                        )],
+                ),
+            ),
+            specimen(
+                "Disabled",
+                Some("The reason takes the detail line."),
+                skin,
+                sample_list(
+                    skin,
+                    [lrow("row-disabled", "Publish review")
+                        .disabled("Sign in to GitHub to publish.")],
+                ),
+            ),
+            specimen(
+                "Long text",
+                None,
+                skin,
+                sample_list(
+                    skin,
+                    [lrow(
+                        "row-long",
+                        "crates/adapters/src/entire/trail_session_transcript_with_a_long_name.rs",
+                    )
+                    .detail("A detail line long enough to need an ellipsis at the end of the row")
+                    .tail("+1204 −387")],
+                ),
+            ),
+        ];
+        let pick = std::rc::Rc::new(Self::act(cx, |g, ix: usize, _, _| g.current = ix));
+        let files = [
+            "README.md",
+            "crates/core/src/palette.rs",
+            "crates/ui/src/theme.rs",
+            "docs/design.md",
+        ];
+        let live = specimen(
+            "Live",
+            Some("Click a row to make it current."),
+            skin,
+            sample_list(
+                skin,
+                files.into_iter().enumerate().map(|(ix, path)| {
+                    let pick = pick.clone();
+                    list_row(SharedString::from(format!("row-live-{ix}")), path, skin)
+                        .on(on)
+                        .current(ix == self.current)
+                        .on_click(move |_, window, cx| pick(ix, window, cx))
+                }),
+            ),
+        );
+        let mut list = states;
+        list.push(live);
+        let rows = block("list-row", "List row", None, skin, list);
+
+        let flip = Self::act(cx, |g, on: bool, _, _| g.switch_on = on);
+        let containers = block(
+            "containers",
+            "Section label, section heading, card and row",
+            None,
+            skin,
+            vec![
+                specimen(
+                    "Section label",
+                    None,
+                    skin,
+                    section_label("label-recent", "Recent", skin, on),
+                ),
+                specimen(
+                    "Section heading",
+                    Some("With a count and an action."),
+                    skin,
+                    div().w(SAMPLE_ROW_WIDTH).max_w_full().child(
+                        section_heading("heading-comments", "Comments", skin)
+                            .on(on)
+                            .count("12")
+                            .first()
+                            .action(
+                                button("heading-action", "Resolve All", skin)
+                                    .style(ButtonStyle::Quiet)
+                                    .on(on),
+                            ),
+                    ),
+                ),
+                specimen(
+                    "Card of rows",
+                    Some("Raised fill, 1 px line, rows split by inset lines."),
+                    skin,
+                    div().w(px(520.)).max_w_full().child(
+                        card("settings-card", "Launch", skin)
+                            .row(
+                                row("row-home", "Open Home on launch", skin)
+                                    .subtitle(
+                                        "Shows the reviews waiting for you when diffz starts.",
+                                    )
+                                    .control(
+                                        toggle(
+                                            "row-home-toggle",
+                                            "Open Home on launch",
+                                            self.switch_on,
+                                            skin,
+                                        )
+                                        .hide_label()
+                                        .on(on)
+                                        .on_toggle(flip),
+                                    ),
+                            )
+                            .row(
+                                row("row-version", "Version", skin).control(
+                                    div()
+                                        .ty(Role::Body)
+                                        .text_color(skin.ink(Ink::Muted, fill))
+                                        .child("diffz 0.1.0"),
+                                ),
+                            )
+                            .row(
+                                row("row-clear", "Clear recent history", skin)
+                                    .subtitle(
+                                        "Forgets the list of reviews you opened. Drafts stay.",
+                                    )
+                                    .control(
+                                        button("row-clear-button", "Clear…", skin)
+                                            .style(ButtonStyle::Danger)
+                                            .on(on),
+                                    ),
+                            ),
+                    ),
+                ),
+            ],
+        );
+        vec![rows, containers]
+    }
+
+    fn frames(&mut self, cx: &mut Context<Self>) -> Vec<Div> {
+        let skin = self.skin();
+        let on = Ground::Raised;
+        let kind = Self::act(cx, |g, ix: usize, _, _| g.panel_kind = ix);
+        let headers = block(
+            "panel-header",
+            "Panel header",
+            None,
+            skin,
+            vec![
+                specimen(
+                    "Title",
+                    None,
+                    skin,
+                    div().w(px(360.)).child(
+                        panel_header("header-title", "Review preview", skin)
+                            .on(on)
+                            .on_close(|_, _| {}),
+                    ),
+                ),
+                specimen(
+                    "Title selector",
+                    Some("With actions and Close."),
+                    skin,
+                    div().w(px(440.)).max_w_full().child(
+                        panel_header("header-selector", "Context", skin)
+                            .on(on)
+                            .selector(
+                                segmented("header-kind", "Panel", skin)
+                                    .segments([
+                                        Segment::new("Description"),
+                                        Segment::new("Comments").count(12),
+                                        Segment::new("Checks"),
+                                    ])
+                                    .chosen(self.panel_kind)
+                                    .on(on)
+                                    .on_pick(kind),
+                            )
+                            .action(
+                                icon_button("header-refresh", IconName::RotateCw, "Refresh", skin)
+                                    .style(ButtonStyle::Quiet)
+                                    .on(on),
+                            )
+                            .on_close(|_, _| {}),
+                    ),
+                ),
+            ],
+        );
+
+        let open_picker = Self::act(cx, |g, _: (), window, cx| {
+            g.open_modal(Modal::Picker, window, cx)
+        });
+        let open_sheet = Self::act(cx, |g, _: (), window, cx| {
+            g.open_modal(Modal::Sheet, window, cx)
+        });
+        let open_menu = Self::act(cx, |g, _: (), window, cx| {
+            g.open_menu(MenuAt::Inline, window, cx)
+        });
+        let overlays = block(
+            "overlay",
+            "Overlay and menu",
+            None,
+            skin,
+            vec![
+                specimen(
+                    "Modal",
+                    Some("Keeps Tab inside, closes on Esc, gives focus back."),
+                    skin,
+                    wrap([
+                        button("open-picker", "Open Picker", skin)
+                            .on(on)
+                            .on_click(move |_, window, cx| open_picker((), window, cx))
+                            .into_any_element(),
+                        button("open-sheet", "Open Sheet", skin)
+                            .on(on)
+                            .on_click(move |_, window, cx| open_sheet((), window, cx))
+                            .into_any_element(),
+                    ]),
+                ),
+                specimen(
+                    "Anchored menu",
+                    Some(
+                        "Up and Down move between rows. Closes on Esc, a click outside or when its anchor goes.",
+                    ),
+                    skin,
+                    div()
+                        .relative()
+                        .child(
+                            button("open-menu", "More", skin)
+                                .icon(IconName::ChevronDown)
+                                .focus_handle(&self.inline_button)
+                                .on(on)
+                                .on_click(move |_, window, cx| open_menu((), window, cx)),
+                        )
+                        .child(self.inline_anchor.probe()),
+                ),
+            ],
+        );
+
+        let notices = block(
+            "notices",
+            "Notice and empty",
+            None,
+            skin,
+            vec![
+                specimen(
+                    "Tones",
+                    None,
+                    skin,
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(SPACE_8)
+                        .child(notice("notice-neutral", NoticeTone::Neutral, "This review was opened from a patch file.", skin).on(on))
+                        .child(notice("notice-accent", NoticeTone::Accent, "A newer revision is available.", skin)
+                            .on(on)
+                            .action(button("notice-reload", "Reload", skin).style(ButtonStyle::Accent).on(on)))
+                        .child(notice("notice-ok", NoticeTone::Ok, "All 14 checks passed.", skin).on(on))
+                        .child(notice("notice-warn", NoticeTone::Warning, "3 files are too large to show.", skin)
+                            .title("Some files are hidden")
+                            .on(on))
+                        .child(notice("notice-danger", NoticeTone::Danger, "gh could not reach GitHub. Check your connection, then press Refresh.", skin).on(on)),
+                ),
+                specimen(
+                    "Empty",
+                    Some("One sentence where rows would be."),
+                    skin,
+                    empty("empty-comments", "No comments yet. Select lines and press C to start one.", skin, on),
+                ),
+            ],
+        );
+        vec![headers, overlays, notices]
+    }
+
+    fn type_page(&mut self, _cx: &mut Context<Self>) -> Vec<Div> {
+        let skin = self.skin();
+        let fill = skin.ground(Ground::Raised);
+        let roles = block(
+            "roles",
+            "Type roles",
+            Some(format!("{} roles", Role::ALL.len())),
+            skin,
+            Role::ALL
+                .into_iter()
+                .map(|role| {
+                    let weight = match role.weight() {
+                        FontWeight::SEMIBOLD => "Semibold",
+                        FontWeight::MEDIUM => "Medium",
+                        _ => "Regular",
+                    };
+                    let note = format!("{} / {} {weight}", role.size(), role.line_height());
+                    specimen(
+                        format!("{role:?}"),
+                        Some(&note),
+                        skin,
+                        div()
+                            .ty(role)
+                            .text_color(skin.ink(Ink::Text, fill))
+                            .child("Decide whether this change should land"),
+                    )
+                })
+                .chain([specimen(
+                    "Inks",
+                    Some("Text, Muted, Faint"),
+                    skin,
+                    wrap(Ink::ALL.map(|ink| {
+                        div()
+                            .ty(Role::Body)
+                            .text_color(skin.ink(ink, fill))
+                            .child(format!("{ink:?}"))
+                    })),
+                )])
+                .collect(),
+        );
+
+        let text_system = _cx.text_system().clone();
+        let interface = ui_font();
+        let mut families = vec![interface];
+        families.extend(SPECIMEN_FAMILIES.into_iter().filter(|f| *f != interface));
+        let specimens = families
+            .into_iter()
+            .map(|family| {
+                let report = weight_report(&text_system, family);
+                let label = if family == interface {
+                    format!("{family} (interface)")
+                } else {
+                    family.to_string()
+                };
+                specimen(
+                    label,
+                    Some(&report),
+                    skin,
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(SPACE_2)
+                        .children(SPECIMEN_WEIGHTS.map(|(name, weight)| {
+                            div()
+                                .font_family(family)
+                                .text_size(px(13.))
+                                .line_height(px(20.))
+                                .font_weight(weight)
+                                .text_color(skin.ink(Ink::Text, fill))
+                                .child(format!(
+                                    "{name} — The reviewer decides whether a change should land"
+                                ))
+                        })),
+                )
+            })
+            .collect();
+        let weights = block("weights", "Weight specimen at 13 px", None, skin, specimens);
+
+        let markdown = block(
+            "markdown",
+            "Rendered Markdown",
+            None,
+            skin,
+            vec![specimen(
+                "Style",
+                Some("Body 13, h1 16, h2 14, h3 13; headings Semibold."),
+                skin,
+                div().w_full().child(
+                    gpui_kit::base::text::TextView::markdown("markdown-sample", MARKDOWN_SAMPLE)
+                        .style(markdown_style(skin, Ground::Raised))
+                        .text_size(px(Role::Body.size()))
+                        .selectable(true),
+                ),
+            )],
+        );
+        vec![roles, weights, markdown]
+    }
+}
+
+const MARKDOWN_SAMPLE: &str = "# Shared blocks\n\nThe gallery shows every block in every state. Run `diffz --gallery` to open it.\n\n## Why\n\n- One look per job\n- Contrast solved per fill\n\n### Checks\n\nSee [the design page](https://github.com/zzwong/diffz/blob/main/docs/design.md).\n\n```rust\nlet skin = Skin::new(true);\n```\n";
+
+/// What the text system draws for `family` at the four specimen weights: the family it
+/// resolves to, and how many distinct faces the four weights use.
+fn weight_report(text_system: &std::sync::Arc<TextSystem>, family: &str) -> String {
+    let ids: Vec<FontId> = SPECIMEN_WEIGHTS
+        .iter()
+        .map(|(_, weight)| {
+            let mut request = font(SharedString::from(family.to_string()));
+            request.weight = *weight;
+            text_system.resolve_font(&request)
+        })
+        .collect();
+    let drawn = text_system
+        .get_font_for_id(ids[0])
+        .map(|font| font.family.to_string())
+        .unwrap_or_else(|| family.to_string());
+    let mut distinct = ids.clone();
+    distinct.sort_by_key(|id| id.0);
+    distinct.dedup();
+    let faces = match distinct.len() {
+        1 => "one face for all four weights".to_string(),
+        n => format!("{n} faces for four weights"),
+    };
+    // Weights that resolve to the same face as an earlier one, as "Medium looks like Regular".
+    let shared = SPECIMEN_WEIGHTS
+        .iter()
+        .zip(&ids)
+        .enumerate()
+        .filter_map(|(ix, ((name, _), id))| {
+            let first = ids.iter().position(|other| other == id)?;
+            (first != ix).then(|| format!("{name} looks like {}", SPECIMEN_WEIGHTS[first].0))
+        })
+        .collect::<Vec<_>>();
+    let mut report = if drawn == family {
+        format!("Draws {drawn}: {faces}")
+    } else {
+        format!("Not found. Draws {drawn}: {faces}")
+    };
+    if !shared.is_empty() && distinct.len() > 1 {
+        report.push_str(&format!(". {}", shared.join(", ")));
+    }
+    report
+}
+
+impl Gallery {
+    fn header(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let skin = self.skin();
+        let page = Self::act(cx, |g, ix: usize, _, _| {
+            g.page = Page::ALL[ix];
+            g.menu = None;
+            g.scroll.set_offset(point(px(0.), px(0.)));
+        });
+        let dark = Self::act(cx, |g, ix: usize, _, cx| {
+            g.dark = ix == 0;
+            crate::app::apply_appearance(g.dark, None, None, cx);
+        });
+        div()
+            .id("gallery-header")
+            .role(A11yRole::Banner)
+            .aria_label("Gallery")
+            .h(BAR_HEIGHT + SPACE_12)
+            .flex_shrink_0()
+            .px(SPACE_20)
+            .flex()
+            .items_center()
+            .gap(SPACE_16)
+            .border_b_1()
+            .border_color(skin.border)
+            .bg(skin.surface)
+            .child(
+                div()
+                    .ty(Role::Title)
+                    .text_color(skin.ink(Ink::Text, skin.surface))
+                    .child("Gallery"),
+            )
+            .child(
+                segmented("gallery-page", "Page", skin)
+                    .segments(Page::ALL.map(|p| Segment::new(p.label())))
+                    .chosen(Page::ALL.iter().position(|p| *p == self.page).unwrap_or(0))
+                    .on_pick(page),
+            )
+            .child(div().flex_1())
+            .child(
+                segmented("gallery-skin", "Skin", skin)
+                    .segments([Segment::new("Dark"), Segment::new("Light")])
+                    .chosen(if self.dark { 0 } else { 1 })
+                    .on_pick(dark),
+            )
+    }
+
+    fn footer(&self, edge: Option<AnyElement>) -> Stateful<Div> {
+        let skin = self.skin();
+        div()
+            .id("gallery-footer")
+            .h(BAR_HEIGHT)
+            .flex_shrink_0()
+            .px(SPACE_20)
+            .flex()
+            .items_center()
+            .gap(SPACE_16)
+            .border_t_1()
+            .border_color(skin.border)
+            .bg(skin.surface)
+            .child(key_hints(
+                "gallery-keys",
+                &[
+                    ("Tab", "Next control"),
+                    ("←→", "Change a choice"),
+                    ("Esc", "Close"),
+                ],
+                "Press the focused control",
+                skin,
+                Ground::Surface,
+            ))
+            .child(div().flex_1())
+            .when_some(self.reason.clone(), |d, reason| {
+                d.child(
+                    div()
+                        .id("gallery-reason")
+                        .role(A11yRole::Status)
+                        .aria_label(reason.clone())
+                        .ty(Role::Caption)
+                        .text_color(skin.ink(Ink::Muted, skin.surface))
+                        .child(reason),
+                )
+            })
+            .children(edge)
+    }
+
+    fn modal_overlay(&mut self, modal: Modal, cx: &mut Context<Self>) -> AnyElement {
+        let skin = self.skin();
+        let on = Ground::Raised;
+        let close = Self::act(cx, |g, _: (), _, _| g.modal = None);
+        let title = match modal {
+            Modal::Picker => "Commands",
+            Modal::Sheet => "Review preview",
+        };
+        let overlay = super::modal("gallery-modal", title, modal, skin)
+            .focus(&self.modal_focus)
+            .return_focus(self.modal_return.clone())
+            .on_dismiss(move |window, cx| close((), window, cx));
+        match modal {
+            Modal::Picker => overlay
+                .child(
+                    field("picker-field", "Search commands", &self.picker_query, skin)
+                        .icon(IconName::Search)
+                        .on(on),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(SPACE_2)
+                        .child(section_label("picker-recent", "Recent", skin, on))
+                        .child(
+                            list_row("picker-0", "Toggle file tree", skin)
+                                .on(on)
+                                .pickable()
+                                .cursor(true)
+                                .key("Ctrl B")
+                                .on_click(|_, _, _| {}),
+                        )
+                        .child(
+                            list_row("picker-1", "Toggle split layout", skin)
+                                .on(on)
+                                .pickable()
+                                .key("Ctrl \\")
+                                .on_click(|_, _, _| {}),
+                        )
+                        .child(section_label("picker-all", "All commands", skin, on))
+                        .child(
+                            list_row("picker-2", "Change theme", skin)
+                                .on(on)
+                                .pickable()
+                                .opens()
+                                .on_click(|_, _, _| {}),
+                        )
+                        .child(
+                            list_row("picker-3", "Publish review", skin)
+                                .on(on)
+                                .pickable()
+                                .disabled("Sign in to GitHub to publish."),
+                        ),
+                )
+                .footer(key_hints(
+                    "picker-keys",
+                    &[("↑↓", "Move"), ("Esc", "Close")],
+                    "Run command",
+                    skin,
+                    on,
+                ))
+                .into_any_element(),
+            Modal::Sheet => overlay
+                .child(
+                    notice(
+                        "sheet-notice",
+                        NoticeTone::Accent,
+                        "2 comments and 1 approval will be sent.",
+                        skin,
+                    )
+                    .on(on),
+                )
+                .child(
+                    card("sheet-card", "Review", skin)
+                        .row(
+                            row("sheet-row-1", "Comments", skin)
+                                .subtitle("crates/ui/src/theme.rs, docs/design.md")
+                                .control(chip(
+                                    "sheet-chip",
+                                    "2 drafts",
+                                    Some(Tone::Accent),
+                                    skin,
+                                    on,
+                                )),
+                        )
+                        .row(
+                            row("sheet-row-2", "Decision", skin).control(
+                                segmented("sheet-decision", "Decision", skin)
+                                    .segments([
+                                        Segment::new("Comment"),
+                                        Segment::new("Approve"),
+                                        Segment::new("Request Changes"),
+                                    ])
+                                    .chosen(1)
+                                    .on(on)
+                                    .on_pick(|_, _, _| {}),
+                            ),
+                        ),
+                )
+                .footer(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap(SPACE_8)
+                        .child(button("sheet-cancel", "Cancel", skin).on(on).on_click({
+                            let close = Self::act(cx, |g, _: (), _, _| g.modal = None);
+                            move |_, window, cx| close((), window, cx)
+                        }))
+                        .child(
+                            button("sheet-send", "Publish Review", skin)
+                                .style(ButtonStyle::Primary)
+                                .on(on),
+                        ),
+                )
+                .into_any_element(),
+        }
+    }
+
+    fn menu_overlay(&mut self, at: MenuAt, cx: &mut Context<Self>) -> AnyElement {
+        let skin = self.skin();
+        let close = std::rc::Rc::new(Self::act(cx, |g, _: (), _, _| g.menu = None));
+        let (anchor, back) = match at {
+            MenuAt::Inline => (&self.inline_anchor, &self.inline_button),
+            MenuAt::Edge => (&self.edge_anchor, &self.edge_button),
+        };
+        let item = |id: &'static str, title: &'static str| {
+            let close = close.clone();
+            menu_row(list_row(id, title, skin)).on_click(move |_, window, cx| close((), window, cx))
+        };
+        menu("gallery-menu", "More", anchor, skin)
+            .focus(&self.menu_focus)
+            .return_focus(Some(back.clone()))
+            .on_dismiss({
+                let close = close.clone();
+                move |window, cx| close((), window, cx)
+            })
+            .child(item("menu-copy-path", "Copy Path").key("Ctrl Shift C"))
+            .child(item("menu-copy-sha", "Copy SHA"))
+            .child(item("menu-open", "Open in Browser").opens())
+            .child(
+                menu_row(list_row("menu-publish", "Publish Review", skin))
+                    .disabled("Sign in to GitHub to publish."),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for Gallery {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let skin = self.skin();
+        let sections = match self.page {
+            Page::Controls => self.controls(cx),
+            Page::Rows => self.rows(cx),
+            Page::Frames => self.frames(cx),
+            Page::Type => self.type_page(cx),
+        };
+        let modal = self.modal.map(|m| self.modal_overlay(m, cx));
+        let menu = self.menu.map(|at| self.menu_overlay(at, cx));
+        let open_edge = Self::act(cx, |g, _: (), window, cx| {
+            g.open_menu(MenuAt::Edge, window, cx)
+        });
+        let header = self.header(cx);
+        // The window's bottom-right corner, where an anchored menu has to open upward and
+        // leftward to stay inside.
+        let edge = (self.page == Page::Frames).then(|| {
+            div()
+                .relative()
+                .child(
+                    button("open-edge-menu", "Menu at the Edge", skin)
+                        .style(ButtonStyle::Quiet)
+                        .on(Ground::Surface)
+                        .focus_handle(&self.edge_button)
+                        .on_click(move |_, window, cx| open_edge((), window, cx)),
+                )
+                .child(self.edge_anchor.probe())
+                .into_any_element()
+        });
+        div()
+            .id("gallery")
+            .role(A11yRole::Application)
+            .aria_label("diffz gallery")
+            .track_focus(&self.focus)
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(skin.surface)
+            .font_family(ui_font())
+            .text_color(skin.ink(Ink::Text, skin.surface))
+            .child(header)
+            .child(
+                div()
+                    .id("gallery-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(PAGE_WIDTH)
+                            .mx_auto()
+                            .px(SPACE_20)
+                            .pb(SPACE_20)
+                            .flex()
+                            .flex_col()
+                            .children(sections),
+                    ),
+            )
+            .child(self.footer(edge))
+            .children(menu)
+            .children(modal)
+    }
+}

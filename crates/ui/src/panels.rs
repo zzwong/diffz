@@ -2,6 +2,8 @@
 use crate::{
     app::{Panel, SourceMode, Workbench},
     commands::{COMMANDS, Command, SHEET, SheetGroup, SheetKeys},
+    design::{Modal, keycap, modal},
+    theme::Ground,
 };
 use diffz_core::{palette::Mode, provider::OpenRequest};
 use gpui_kit::component::{Disableable, Sizable, StyledExt, button::*, h_flex, input::Input};
@@ -63,45 +65,7 @@ impl Workbench {
             Panel::None => "",
             Panel::Line => "Line comment",
         };
-        let mut card = div()
-            .id("panel-body")
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
-            .v_flex()
-            .w_full()
-            .max_w(px(if self.panel == Panel::Palette {
-                580.
-            } else {
-                680.
-            }))
-            .track_focus(&self.panel_focus)
-            .tab_group()
-            .max_h_full()
-            .overflow_y_scroll()
-            .when(
-                self.panel == Panel::Open && self.source_choices.is_some(),
-                |card| card.track_scroll(&self.source_choice_scroll),
-            )
-            .p_4()
-            .gap_2()
-            .bg(skin.surface)
-            .border_1()
-            .border_color(skin.border)
-            .rounded_lg()
-            .child(
-                div()
-                    .h_flex()
-                    .gap_2()
-                    .child(div().flex_1().text_size(px(20.)).child(title))
-                    .child(
-                        Button::new("close-panel")
-                            .cursor_pointer()
-                            .ghost()
-                            .small()
-                            .label("Esc")
-                            .on_click(cx.listener(|a, _, w, c| a.command(Command::Cancel, w, c))),
-                    ),
-            );
+        let mut card = div().id("panel-body").v_flex().w_full().gap_2();
         match self.panel {
             Panel::Recent => {
                 card = card.child(
@@ -618,14 +582,10 @@ impl Workbench {
                         );
                         for row in group.rows {
                             let keys = crate::commands::sheet_keys(row);
-                            let caps =
-                                div()
-                                    .h_flex()
-                                    .gap_1()
-                                    .flex_shrink_0()
-                                    .children(keys.iter().map(|key| {
-                                        crate::chrome::keycap(skin.border, key.clone())
-                                    }));
+                            let caps = div().h_flex().gap_1().flex_shrink_0().children(
+                                keys.iter()
+                                    .map(|key| keycap(key.clone(), skin, Ground::Raised)),
+                            );
                             let ix = next_row;
                             next_row += 1;
                             section = section.child(match row.keys {
@@ -697,14 +657,26 @@ impl Workbench {
                     .child(self.status.clone()),
             );
         }
-        self.modal_backdrop(cx)
-            .flex()
-            .items_start()
-            .when(self.panel != Panel::Recent, |d| d.justify_center())
-            .p_6()
-            .pt(px(72.))
-            .child(card)
-            .into_any_element()
+        let width = if self.panel == Panel::Palette {
+            Modal::Picker
+        } else {
+            Modal::Sheet
+        };
+        let this = cx.entity().downgrade();
+        let mut frame = modal("panel", title, width, skin)
+            .focus(&self.panel_focus)
+            // The workbench turns Esc into Cancel, which also puts focus back.
+            .esc_handled_elsewhere()
+            .on_dismiss(move |window, cx| {
+                let _ = this.update(cx, |a, cx| a.command(Command::Cancel, window, cx));
+            });
+        if self.panel == Panel::Open && self.source_choices.is_some() {
+            frame = frame.track_scroll(&self.source_choice_scroll);
+        }
+        if self.panel == Panel::Recent {
+            frame = frame.at_start();
+        }
+        frame.child(card).into_any_element()
     }
 }
 /// Split the sheet's groups between two columns of about the same height, in

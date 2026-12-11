@@ -206,6 +206,20 @@ impl Skin {
         c(self.on_rgb(self.spec.accent))
     }
 
+    /// A solid `accent` fill under the pointer. It moves away from `on_accent`, so the text
+    /// on it gains contrast rather than losing it.
+    pub fn accent_hover(self) -> Hsla {
+        let on = self.on_rgb(self.spec.accent);
+        let (a, b) = (self.spec.base, self.spec.text);
+        let away = if on == a { b } else { a };
+        c(self.spec.accent.mix(away, 0.12))
+    }
+
+    /// Whether the skin is dark, so a fill can lean the right way.
+    pub fn is_dark(self) -> bool {
+        self.dark
+    }
+
     /// The theme's `text`, `muted` or a dimmer step of `muted`, solved to read at 4.5:1 on
     /// `fill`. A colour that already reads is returned as it is. `Faint` is `muted` dimmed
     /// toward the fill by up to 40% while it keeps 4.5:1, so it equals `Muted` where there is
@@ -296,14 +310,51 @@ impl Skin {
     }
 }
 
+/// Interface families tried on Linux, in order. GPUI's own name for the system font,
+/// `.SystemUIFont`, means IBM Plex Sans there, which few systems install. A family GPUI
+/// cannot find falls back to the first installed font of a fixed list at Regular weight
+/// only, so every Medium, Semibold and Bold would draw as Regular. Noto Sans and Adwaita
+/// Sans come first because they have real Medium and Semibold faces, or a weight axis that
+/// the variable-font patch instances. DejaVu Sans has only Book and Bold, so Medium draws
+/// as Regular and Semibold as Bold there. Ubuntu and Cantarell are last resorts that still
+/// draw Bold. `docs/design.md` has the specimen this order rests on.
+pub const LINUX_UI_FONTS: [&str; 5] = [
+    "Noto Sans",
+    "Adwaita Sans",
+    "DejaVu Sans",
+    "Ubuntu",
+    "Cantarell",
+];
+
+/// What the interface asks for when none of `LINUX_UI_FONTS` is installed.
+const LINUX_UI_FALLBACK: &str = "DejaVu Sans";
+
+static UI_FONT: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+/// The interface family: the first of `LINUX_UI_FONTS` that the text system has, chosen
+/// once by `configure_typography`.
 pub fn ui_font() -> &'static str {
     if cfg!(target_os = "macos") {
         ".SystemUIFont"
     } else {
-        "DejaVu Sans"
+        UI_FONT.get().copied().unwrap_or(LINUX_UI_FALLBACK)
     }
 }
+
+/// The first preferred family that `installed` names. With none of them installed the
+/// request misses, and GPUI draws the first font of its own fallback list at one weight.
+pub fn pick_ui_font(installed: &[String]) -> &'static str {
+    LINUX_UI_FONTS
+        .into_iter()
+        .find(|family| installed.iter().any(|name| name == family))
+        .unwrap_or(LINUX_UI_FALLBACK)
+}
+
 pub fn configure_typography(cx: &mut gpui_kit::App) {
+    if !cfg!(target_os = "macos") {
+        let installed = cx.text_system().all_font_names();
+        let _ = UI_FONT.set(pick_ui_font(&installed));
+    }
     let theme = gpui_kit::component::Theme::global_mut(cx);
     theme.font_family = ui_font().into();
     theme.font_size = gpui_kit::px(13.);
@@ -361,6 +412,29 @@ mod tests {
         let skin = Skin::from_theme(&theme);
         assert_eq!(skin.token(Token::Comment), c(Rgb(255, 0, 0)));
         assert_eq!(skin.token(Token::Punctuation), skin.muted);
+    }
+
+    #[test]
+    fn the_interface_font_is_the_first_preferred_family_installed() {
+        let names = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            pick_ui_font(&names(&["DejaVu Sans", "Noto Sans", "Noto Sans Mono"])),
+            "Noto Sans"
+        );
+        assert_eq!(
+            pick_ui_font(&names(&["DejaVu Sans", "Adwaita Sans"])),
+            "Adwaita Sans"
+        );
+        assert_eq!(
+            pick_ui_font(&names(&["DejaVu Sans", "Liberation Sans"])),
+            "DejaVu Sans"
+        );
+        assert_eq!(
+            pick_ui_font(&names(&["Cantarell", "Liberation Sans"])),
+            "Cantarell"
+        );
+        assert_eq!(pick_ui_font(&names(&["Noto Sans Mono"])), "DejaVu Sans");
+        assert_eq!(pick_ui_font(&[]), "DejaVu Sans");
     }
 
     const BUILTIN: [bool; 2] = [true, false];
@@ -450,6 +524,18 @@ mod tests {
             let skin = Skin::new(dark);
             let ratio = to_rgb(skin.on_accent()).contrast_ratio(to_rgb(skin.accent));
             assert!(ratio >= 4.5, "on_accent is {ratio:.2}:1 (dark {dark})");
+        }
+    }
+
+    #[test]
+    fn text_on_a_hovered_accent_fill_reads_at_least_as_well() {
+        for dark in BUILTIN {
+            let skin = Skin::new(dark);
+            let on = to_rgb(skin.on_accent());
+            let rest = on.contrast_ratio(to_rgb(skin.accent));
+            let hover = on.contrast_ratio(to_rgb(skin.accent_hover()));
+            assert!(hover >= rest, "{hover:.2} < {rest:.2} (dark {dark})");
+            assert_ne!(skin.accent_hover(), skin.accent);
         }
     }
 
