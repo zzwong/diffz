@@ -390,3 +390,53 @@ fn choosing_an_entry_in_the_annotations_tab_lands_on_its_line(cx: &mut TestAppCo
         });
     }
 }
+
+/// The built-in permissions lens on a settings change: a flag on a removed deny entry lands on
+/// the old side in the gutter, and both flags are in the Annotations tab's list.
+#[gpui_kit::test]
+fn a_permissions_flag_on_a_removed_line_marks_the_old_side(cx: &mut TestAppContext) {
+    let path = ".claude/settings.json";
+    let patch = format!(
+        "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,6 +1,6 @@\n {{\n   \"permissions\": {{\n     \"allow\": [\"Read\"],\n-    \"deny\": [\"Bash(curl *)\"],\n+    \"deny\": [],\n+    \"defaultMode\": \"bypassPermissions\"\n-    \"defaultMode\": \"plan\"\n   }}\n"
+    );
+    let report = diffz_core::patch::parse_patch(patch.as_bytes(), Default::default()).unwrap();
+    let services = Arc::new(Queued::default());
+    *services.next.lock().unwrap() = Some(Opened {
+        snapshot: Snapshot::new(path.into(), report, None, vec![]),
+        drafts: vec![],
+        view: SavedView::default(),
+    });
+    let mut registry = Registry::default();
+    registry.add_lens(Arc::new(diffz_core::lens::permissions::Permissions));
+    let registry = Arc::new(registry);
+    cx.update(gpui_kit::init);
+    let (window, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(services, registry, None, None, window, cx))
+        })
+        .unwrap()
+    });
+    with(cx, window, &workbench, |app, _, cx| {
+        app.open(request(), false, cx)
+    });
+    cx.run_until_parked();
+    with(cx, window, &workbench, |app, _, _| {
+        assert_eq!(
+            listed(app),
+            [
+                ("permissions".into(), path.into(), 4),
+                ("permissions".into(), path.into(), 5),
+            ]
+        );
+        let v = app.viewport.as_ref().unwrap().borrow();
+        assert_eq!(
+            v.annotations.get(&(Side::Left, 4)),
+            Some(&Severity::Warning)
+        );
+        assert_eq!(
+            v.annotations.get(&(Side::Right, 5)),
+            Some(&Severity::Warning)
+        );
+        assert!(!v.annotations.contains_key(&(Side::Right, 4)));
+    });
+}
