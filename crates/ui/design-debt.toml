@@ -33,5 +33,8 @@ kit_variant = 4
 button_new = 2
 opacity_literal = 1
 
-[files."viewport/paint.rs"]
-opacity_literal = 5
+[[exception]]
+file = "viewport/paint.rs"
+kind = "opacity_literal"
+count = 5
+reason = "These quads blend a theme colour with the diff line beneath them: the context band wash, the selected line's wash, a dimmed release band, a dimmed line and the active search match. The diff reads the theme's raw colours (rule 10), so there is no solved fill to take the alpha from."
