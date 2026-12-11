@@ -41,8 +41,9 @@ over it. So an ink is solved against the fill it is drawn on:
 - `tone_ink(tone, fill)` does the same for `accent`, `positive`, `warning` and `negative`.
 - `on(fill)` is the skin's darkest or lightest ink, whichever has more contrast on `fill`.
   `on_accent()` is that for `accent`. The darkest and lightest are the skin's `base` and `text`.
-- When the skin's own extreme cannot reach the ratio, as on a mid-tone fill, the walk
-  continues to pure black or white, so every solved ink reads at 4.5:1.
+- When the skin's own extreme cannot reach the ratio, as on a mid-tone fill, the ink is
+  moved toward whichever of pure black and white has more contrast there instead, so every
+  solved ink reads at 4.5:1.
 - `focus_ring(ground)` and `focus_ring_on(fill)` solve `accent` to 3:1.
 
 Fills:

@@ -123,12 +123,13 @@ impl Skin {
         if solved.contrast_ratio(fill) >= ratio {
             return solved;
         }
-        let end = if extreme.luminance() >= fill.luminance() {
-            Rgb(255, 255, 255)
+        let (white, black) = (Rgb(255, 255, 255), Rgb(0, 0, 0));
+        let end = if fill.contrast_ratio(white) >= fill.contrast_ratio(black) {
+            white
         } else {
-            Rgb(0, 0, 0)
+            black
         };
-        extreme.step_until(end, fill, ratio)
+        colour.step_until(end, fill, ratio)
     }
 
     fn ink_rgb(self, ink: Ink, fill: Rgb) -> Rgb {
