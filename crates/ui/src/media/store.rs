@@ -1,0 +1,493 @@
+//! One store per open review for the decoded images of its changed PNG and JPEG files.
+//!
+//! The store reads only the file on screen, both of its sides, and never reads ahead. At most
+//! [`MAX_IN_FLIGHT`] reads and decodes run at once; a request for a file the reader has
+//! already left is dropped before it starts. Each request carries the review's generation, so
+//! a result that arrives after the review was replaced is thrown away. Decoded pixels are
+//! kept up to a byte limit, and the image shown least recently is retired first. A retired
+//! image is handed back through [`MediaStore::take_retired`], because GPUI keeps a texture in
+//! its atlas until `drop_image` removes it; dropping the last reference is not enough.
+//!
+//! Keys are a file and a side, not a blob's object ID: Git records no object ID for a renamed
+//! file whose content is unchanged or for an untracked file, and the blob read does not
+//! report the ID it resolved. The store belongs to one snapshot, so the key needs no snapshot.
+use diffz_core::{
+    domain::{FileId, Side, SnapshotId},
+    media::{ImageFacts, ImageFormat, MediaError},
+    provider::Cancellation,
+};
+use gpui_kit::{RenderImage, SharedString};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::Arc,
+};
+
+/// Decoded pixels a review keeps before it retires the image shown least recently.
+pub(crate) const RETAINED_BYTES: u64 = 192 * 1024 * 1024;
+/// Reads and decodes that may run at once.
+pub(crate) const MAX_IN_FLIGHT: usize = 2;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ImageKey {
+    pub file: FileId,
+    pub side: Side,
+}
+
+/// A decoded image ready to paint.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Ready {
+    pub image: Arc<RenderImage>,
+    pub facts: ImageFacts,
+    /// The size of the file the image was decoded from.
+    pub bytes: u64,
+}
+
+/// What one side of an image file is, as far as the store knows.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ImageState {
+    Pending,
+    Ready(Ready),
+    /// The file does not exist on this side.
+    Missing,
+    /// The file is over a limit or is not a drawable image. `bytes` is its size when known,
+    /// `format` the one its first bytes declare.
+    Refused {
+        error: MediaError,
+        bytes: Option<u64>,
+        format: Option<ImageFormat>,
+    },
+    /// The file could not be read, with the reason the read gave.
+    Failed(SharedString),
+}
+
+/// What one read and decode produced, on its way to the store.
+#[derive(Debug)]
+pub(crate) enum Outcome {
+    Decoded {
+        image: Arc<RenderImage>,
+        facts: ImageFacts,
+        bytes: u64,
+    },
+    Missing,
+    Refused {
+        error: MediaError,
+        bytes: Option<u64>,
+        format: Option<ImageFormat>,
+    },
+    Failed(String),
+    /// The review was replaced while the work ran; nothing is shown for it.
+    Cancelled,
+}
+
+/// A read and decode to start.
+#[derive(Debug, Clone)]
+pub(crate) struct Job {
+    pub key: ImageKey,
+    pub generation: u64,
+    pub cancel: Cancellation,
+}
+
+struct Entry {
+    state: ImageState,
+    /// When the image was last on screen, from the store's own clock.
+    shown: u64,
+}
+
+pub(crate) struct MediaStore {
+    snapshot: SnapshotId,
+    generation: u64,
+    cancel: Cancellation,
+    limit: u64,
+    entries: HashMap<ImageKey, Entry>,
+    waiting: VecDeque<ImageKey>,
+    in_flight: usize,
+    on_screen: Option<FileId>,
+    clock: u64,
+    retained: u64,
+    retired: Vec<Arc<RenderImage>>,
+    closed: bool,
+}
+
+impl MediaStore {
+    pub fn new(snapshot: SnapshotId, generation: u64, limit: u64) -> Self {
+        Self {
+            snapshot,
+            generation,
+            cancel: Cancellation::default(),
+            limit,
+            entries: HashMap::new(),
+            waiting: VecDeque::new(),
+            in_flight: 0,
+            on_screen: None,
+            clock: 0,
+            retained: 0,
+            retired: Vec::new(),
+            closed: false,
+        }
+    }
+
+    pub fn snapshot(&self) -> &SnapshotId {
+        &self.snapshot
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Fires when the store closes, so reads and decodes still running for it stop early.
+    #[cfg(test)]
+    pub fn cancellation(&self) -> &Cancellation {
+        &self.cancel
+    }
+
+    #[cfg(test)]
+    pub fn in_flight(&self) -> usize {
+        self.in_flight
+    }
+
+    /// Notes that `file` is on screen. Asks for both of its sides the first time, drops
+    /// requests for files the reader has left before they start, and returns the work that
+    /// may start now.
+    pub fn show(&mut self, file: &FileId) -> Vec<Job> {
+        if self.closed || self.cancel.cancelled() {
+            return Vec::new();
+        }
+        self.clock += 1;
+        if self.on_screen.as_ref() != Some(file) {
+            let left: Vec<ImageKey> = self
+                .waiting
+                .iter()
+                .filter(|key| &key.file != file)
+                .cloned()
+                .collect();
+            for key in left {
+                self.entries.remove(&key);
+            }
+            self.waiting.retain(|key| &key.file == file);
+            self.on_screen = Some(file.clone());
+        }
+        for side in [Side::Left, Side::Right] {
+            let key = ImageKey {
+                file: file.clone(),
+                side,
+            };
+            match self.entries.get_mut(&key) {
+                Some(entry) => entry.shown = self.clock,
+                None => {
+                    self.entries.insert(
+                        key.clone(),
+                        Entry {
+                            state: ImageState::Pending,
+                            shown: self.clock,
+                        },
+                    );
+                    self.waiting.push_back(key);
+                }
+            }
+        }
+        self.start()
+    }
+
+    fn start(&mut self) -> Vec<Job> {
+        let mut jobs = Vec::new();
+        while self.in_flight < MAX_IN_FLIGHT {
+            let Some(key) = self.waiting.pop_front() else {
+                break;
+            };
+            self.in_flight += 1;
+            jobs.push(Job {
+                key,
+                generation: self.generation,
+                cancel: self.cancel.clone(),
+            });
+        }
+        jobs
+    }
+
+    /// Takes the result of a job and returns the work that may start next. A result for
+    /// another generation, or for a closed store, is dropped.
+    pub fn finish(&mut self, generation: u64, key: &ImageKey, outcome: Outcome) -> Vec<Job> {
+        if generation != self.generation || self.closed {
+            return Vec::new();
+        }
+        self.in_flight = self.in_flight.saturating_sub(1);
+        let state = match outcome {
+            Outcome::Decoded {
+                image,
+                facts,
+                bytes,
+            } => {
+                self.retained += held(&image);
+                Some(ImageState::Ready(Ready {
+                    image,
+                    facts,
+                    bytes,
+                }))
+            }
+            Outcome::Missing => Some(ImageState::Missing),
+            Outcome::Refused {
+                error,
+                bytes,
+                format,
+            } => Some(ImageState::Refused {
+                error,
+                bytes,
+                format,
+            }),
+            Outcome::Failed(reason) => Some(ImageState::Failed(reason.into())),
+            Outcome::Cancelled => None,
+        };
+        match state {
+            Some(state) => {
+                let shown = self.clock;
+                let entry = self.entries.entry(key.clone()).or_insert(Entry {
+                    state: ImageState::Pending,
+                    shown,
+                });
+                if let ImageState::Ready(old) = std::mem::replace(&mut entry.state, state) {
+                    self.retained -= held(&old.image);
+                    self.retired.push(old.image);
+                }
+            }
+            None => {
+                self.entries.remove(key);
+            }
+        }
+        self.trim();
+        self.start()
+    }
+
+    /// Retires the images shown least recently until the rest fit the limit. The file on
+    /// screen keeps its images: two of them always fit, since each side is capped well
+    /// under half the limit.
+    fn trim(&mut self) {
+        while self.retained > self.limit {
+            let oldest = self
+                .entries
+                .iter()
+                .filter(|(key, entry)| {
+                    matches!(entry.state, ImageState::Ready(_))
+                        && Some(&key.file) != self.on_screen.as_ref()
+                })
+                .min_by_key(|(_, entry)| entry.shown)
+                .map(|(key, _)| key.clone());
+            let Some(key) = oldest else { break };
+            if let Some(Entry {
+                state: ImageState::Ready(ready),
+                ..
+            }) = self.entries.remove(&key)
+            {
+                self.retained -= held(&ready.image);
+                self.retired.push(ready.image);
+            }
+        }
+    }
+
+    pub fn state(&self, key: &ImageKey) -> Option<&ImageState> {
+        self.entries.get(key).map(|entry| &entry.state)
+    }
+
+    #[cfg(test)]
+    pub fn ready(&self, key: &ImageKey) -> Option<&Ready> {
+        match self.state(key)? {
+            ImageState::Ready(ready) => Some(ready),
+            _ => None,
+        }
+    }
+
+    /// Images decoded and still held.
+    #[cfg(test)]
+    pub fn live(&self) -> usize {
+        self.entries
+            .values()
+            .filter(|entry| matches!(entry.state, ImageState::Ready(_)))
+            .count()
+    }
+
+    /// Bytes of decoded pixels held.
+    #[cfg(test)]
+    pub fn retained(&self) -> u64 {
+        self.retained
+    }
+
+    /// Images retired since the last call. Each must be removed from the window's atlas.
+    pub fn take_retired(&mut self) -> Vec<Arc<RenderImage>> {
+        std::mem::take(&mut self.retired)
+    }
+
+    /// Cancels the work still running and returns every image the store held, retired or
+    /// not, for removal from the atlas. A closed store reads nothing more.
+    pub fn close(&mut self) -> Vec<Arc<RenderImage>> {
+        self.closed = true;
+        self.cancel.cancel();
+        self.waiting.clear();
+        self.in_flight = 0;
+        let mut out = std::mem::take(&mut self.retired);
+        for (_, entry) in self.entries.drain() {
+            if let ImageState::Ready(ready) = entry.state {
+                out.push(ready.image);
+            }
+        }
+        self.retained = 0;
+        out
+    }
+}
+
+/// The bytes a texture holds in memory and in the atlas.
+fn held(image: &RenderImage) -> u64 {
+    let size = image.size(0);
+    size.width.0.max(0) as u64 * size.height.0.max(0) as u64 * 4
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::design::texture_bytes;
+    use diffz_core::media::{ImageFacts, ImageFormat};
+
+    fn key(file: &str, side: Side) -> ImageKey {
+        ImageKey {
+            file: FileId(file.into()),
+            side,
+        }
+    }
+
+    fn picture(width: u32, height: u32) -> Outcome {
+        let decoded = diffz_core::media::Decoded {
+            facts: ImageFacts {
+                format: ImageFormat::Png,
+                width,
+                height,
+            },
+            rgba: vec![0; width as usize * height as usize * 4],
+        };
+        Outcome::Decoded {
+            image: crate::design::texture(&decoded).unwrap(),
+            facts: decoded.facts,
+            bytes: 100,
+        }
+    }
+
+    fn finish_all(store: &mut MediaStore, jobs: Vec<Job>, outcome: impl Fn() -> Outcome) -> usize {
+        let mut pending = jobs;
+        let mut finished = 0;
+        while let Some(job) = pending.pop() {
+            assert!(store.in_flight() <= MAX_IN_FLIGHT);
+            pending.extend(store.finish(job.generation, &job.key, outcome()));
+            finished += 1;
+        }
+        finished
+    }
+
+    #[test]
+    fn showing_a_file_asks_for_both_sides_and_nothing_else() {
+        let mut store = MediaStore::new(SnapshotId("s".into()), 1, RETAINED_BYTES);
+        let jobs = store.show(&FileId("a.png".into()));
+        let keys: Vec<_> = jobs.iter().map(|j| j.key.clone()).collect();
+        assert_eq!(keys, [key("a.png", Side::Left), key("a.png", Side::Right)]);
+        assert!(matches!(store.state(&keys[0]), Some(ImageState::Pending)));
+        assert!(store.show(&FileId("a.png".into())).is_empty(), "asked once");
+    }
+
+    #[test]
+    fn at_most_two_decodes_run_and_a_file_left_behind_is_not_read() {
+        let mut store = MediaStore::new(SnapshotId("s".into()), 1, RETAINED_BYTES);
+        let first = store.show(&FileId("a.png".into()));
+        assert_eq!(first.len(), 2);
+        let second = store.show(&FileId("b.png".into()));
+        assert!(second.is_empty(), "both slots are taken");
+        // The reader moves on before b.png's turn comes.
+        assert!(store.show(&FileId("c.png".into())).is_empty());
+        let mut next = Vec::new();
+        for job in first {
+            next.extend(store.finish(job.generation, &job.key, picture(4, 4)));
+        }
+        let keys: Vec<_> = next.iter().map(|j| j.key.clone()).collect();
+        assert_eq!(keys, [key("c.png", Side::Left), key("c.png", Side::Right)]);
+        assert_eq!(store.state(&key("b.png", Side::Left)), None);
+    }
+
+    #[test]
+    fn a_result_for_another_review_is_dropped() {
+        let mut store = MediaStore::new(SnapshotId("s".into()), 2, RETAINED_BYTES);
+        let jobs = store.show(&FileId("a.png".into()));
+        let late = store.finish(1, &jobs[0].key, picture(4, 4));
+        assert!(late.is_empty());
+        assert!(matches!(
+            store.state(&jobs[0].key),
+            Some(ImageState::Pending)
+        ));
+        assert_eq!(store.live(), 0);
+    }
+
+    #[test]
+    fn the_least_recently_shown_image_is_retired_first_and_the_shown_file_never() {
+        let one = texture_bytes(10, 10);
+        let mut store = MediaStore::new(SnapshotId("s".into()), 1, one * 4);
+        for name in ["a.png", "b.png", "c.png"] {
+            let jobs = store.show(&FileId(name.into()));
+            finish_all(&mut store, jobs, || picture(10, 10));
+        }
+        // Six images do not fit in four; a.png went first, the shown c.png stays.
+        assert_eq!(store.live(), 4);
+        assert_eq!(store.state(&key("a.png", Side::Left)), None);
+        assert!(store.ready(&key("c.png", Side::Right)).is_some());
+        assert_eq!(store.take_retired().len(), 2);
+        assert!(store.take_retired().is_empty());
+    }
+
+    #[test]
+    fn fifty_files_and_back_stay_within_the_limit_and_closing_releases_every_image() {
+        let one = texture_bytes(16, 16);
+        let limit = one * 6;
+        let mut store = MediaStore::new(SnapshotId("s".into()), 1, limit);
+        let names: Vec<String> = (0..50).map(|n| format!("shot-{n}.png")).collect();
+        let mut decoded = 0;
+        let mut released = 0;
+        for name in names.iter().chain(names.iter().rev()) {
+            let jobs = store.show(&FileId(name.clone()));
+            decoded += finish_all(&mut store, jobs, || picture(16, 16));
+            assert!(
+                store.retained() <= limit,
+                "{} over {limit}",
+                store.retained()
+            );
+            assert!(store.live() <= 6);
+            released += store.take_retired().len();
+        }
+        released += store.close().len();
+        assert_eq!(store.live(), 0);
+        assert_eq!(store.retained(), 0);
+        assert_eq!(released, decoded, "every decoded image is released once");
+        assert!(store.cancellation().cancelled());
+        assert!(
+            store.show(&FileId("shot-0.png".into())).is_empty(),
+            "a closed store reads nothing"
+        );
+    }
+
+    #[test]
+    fn a_missing_or_refused_side_holds_no_pixels() {
+        let mut store = MediaStore::new(SnapshotId("s".into()), 1, RETAINED_BYTES);
+        let jobs = store.show(&FileId("a.png".into()));
+        store.finish(1, &jobs[0].key, Outcome::Missing);
+        store.finish(
+            1,
+            &jobs[1].key,
+            Outcome::Refused {
+                error: MediaError::TooManyBytes { bytes: 20 << 20 },
+                bytes: Some(20 << 20),
+                format: None,
+            },
+        );
+        assert_eq!(store.retained(), 0);
+        assert!(matches!(
+            store.state(&jobs[0].key),
+            Some(ImageState::Missing)
+        ));
+        assert!(matches!(
+            store.state(&jobs[1].key),
+            Some(ImageState::Refused { .. })
+        ));
+    }
+}

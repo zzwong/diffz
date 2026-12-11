@@ -18,6 +18,7 @@ mod comment_editor;
 pub mod icons;
 mod keyboard;
 mod magnify;
+mod media;
 
 mod review_panels;
 pub(crate) mod rich_view;

@@ -205,6 +205,14 @@ pub const SHEET: &[SheetGroup] = &[
         ],
     },
     SheetGroup {
+        name: "Images",
+        rows: &[
+            fixed(&[("", "↵")], "open the image viewer"),
+            fixed(&[("", "← →")], "before / after in the viewer"),
+            fixed(&[("", "Esc")], "close the viewer"),
+        ],
+    },
+    SheetGroup {
         name: "App",
         rows: &[
             run(&[Command::Palette], "Command palette"),

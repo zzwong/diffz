@@ -1,0 +1,367 @@
+//! Changed PNG and JPEG files in local reviews: which files are drawn, the store that reads
+//! and decodes them, the 2-up compare shown in place of the diff rows, and the viewer.
+mod compare;
+mod store;
+mod viewer;
+
+pub(crate) use store::*;
+
+use crate::design::MediaSide;
+use diffz_core::{
+    domain::{FileId, Side, Snapshot},
+    media::{self, Budget, ImageFacts, ImageFormat, MediaError},
+    patch::{ContentKind, FileChange},
+    provider::WorkbenchServices,
+    revisions::BlobRead,
+};
+use gpui_kit::{App, FocusHandle, RenderImage};
+use std::sync::Arc;
+
+/// A review whose files diffz can read from a repository on this machine.
+pub(crate) fn is_local(snapshot: &Snapshot) -> bool {
+    snapshot.remote.is_none() && snapshot.local.is_some()
+}
+
+/// What a path's extension says about drawing the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PathKind {
+    /// PNG or JPEG, which diffz decodes.
+    Drawable,
+    /// An image format diffz does not decode yet, by the name the sentence uses.
+    NotYet(&'static str),
+}
+
+fn path_kind(path: &str) -> Option<PathKind> {
+    let ext = path.rsplit_once('.')?.1.to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "png" | "jpg" | "jpeg" => PathKind::Drawable,
+        "gif" => PathKind::NotYet("GIF"),
+        "webp" => PathKind::NotYet("WebP"),
+        "avif" => PathKind::NotYet("AVIF"),
+        "bmp" => PathKind::NotYet("BMP"),
+        "tif" | "tiff" => PathKind::NotYet("TIFF"),
+        "heic" => PathKind::NotYet("HEIC"),
+        _ => return None,
+    })
+}
+
+/// Whether `file` is shown as a compare of images: the review is local and the path ends in
+/// `.png`, `.jpg` or `.jpeg`. The format the card names is the one the bytes declare.
+pub(crate) fn candidate(snapshot: &Snapshot, file: &FileChange) -> bool {
+    is_local(snapshot)
+        && file.content != ContentKind::Submodule
+        && path_kind(&file.display_path()) == Some(PathKind::Drawable)
+}
+
+/// The sentence a file that is not drawn adds to its binary notice, when one applies.
+pub(crate) fn unavailable_sentence(snapshot: &Snapshot, file: &FileChange) -> Option<String> {
+    match path_kind(&file.display_path())? {
+        PathKind::NotYet(name) => Some(format!("{name} previews are not available yet.")),
+        PathKind::Drawable if !is_local(snapshot) => {
+            Some("Image previews are available for local reviews.".into())
+        }
+        PathKind::Drawable => None,
+    }
+}
+
+/// The reader's note for a file with no lines, with the sentence on images added.
+pub(crate) fn note_for(snapshot: &Snapshot, file: &FileChange) -> Option<String> {
+    let sentence = unavailable_sentence(snapshot, file).filter(|_| file.hunks.is_empty());
+    match (file.empty_note(), sentence) {
+        (Some(note), Some(sentence)) => {
+            Some(format!("{}. {sentence}", note.trim_end_matches('.')))
+        }
+        (note, sentence) => note.or(sentence),
+    }
+}
+
+/// A size in bytes the way the cards say it: "512 B", "17.4 KB", "16 MB".
+pub(crate) fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.;
+    let value = bytes as f64;
+    let (amount, unit) = if value < KB {
+        return format!("{bytes} B");
+    } else if value < KB * KB {
+        (value / KB, "KB")
+    } else if value < KB * KB * KB {
+        (value / (KB * KB), "MB")
+    } else {
+        (value / (KB * KB * KB), "GB")
+    };
+    let text = format!("{amount:.1}");
+    let text = text.strip_suffix(".0").unwrap_or(&text);
+    format!("{text} {unit}")
+}
+
+pub(crate) fn format_name(format: ImageFormat) -> &'static str {
+    match format {
+        ImageFormat::Png => "PNG",
+        ImageFormat::Jpeg => "JPEG",
+    }
+}
+
+fn dimensions(facts: &ImageFacts) -> String {
+    format!("{} × {}", facts.width, facts.height)
+}
+
+/// The format of a file the bytes did not settle, from its path.
+fn format_from_path(path: &str) -> Option<ImageFormat> {
+    let ext = path.rsplit_once('.')?.1.to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => Some(ImageFormat::Png),
+        "jpg" | "jpeg" => Some(ImageFormat::Jpeg),
+        _ => None,
+    }
+}
+
+/// Why a side shows no image, in one sentence. `None` while it loads or once it is drawn.
+pub(crate) fn sentence(state: &ImageState, side: MediaSide, path: &str) -> Option<String> {
+    let budget = Budget::default();
+    Some(match state {
+        ImageState::Pending | ImageState::Ready(_) => return None,
+        ImageState::Missing => match side {
+            MediaSide::Before => "No earlier version".into(),
+            MediaSide::After => "No later version".into(),
+        },
+        ImageState::Failed(reason) => reason.to_string(),
+        ImageState::Refused { error, format, .. } => match error {
+            MediaError::TooLarge { facts }
+                if facts.width > budget.side || facts.height > budget.side =>
+            {
+                format!(
+                    "This image is {} px. diffz draws images up to {} px on a side.",
+                    dimensions(facts),
+                    budget.side
+                )
+            }
+            MediaError::TooLarge { facts } => format!(
+                "This image is {} px. diffz draws images up to {} million pixels.",
+                dimensions(facts),
+                budget.pixels / 1_000_000
+            ),
+            MediaError::TooManyBytes { bytes } => format!(
+                "This file is {}. diffz reads images up to {}.",
+                format_bytes(*bytes),
+                format_bytes(budget.source_bytes)
+            ),
+            MediaError::Corrupt => match format.or_else(|| format_from_path(path)) {
+                Some(format) => format!("Couldn't decode this {}.", format_name(format)),
+                None => "Couldn't decode this image.".into(),
+            },
+            MediaError::Unsupported => "This file is not a PNG or JPEG image.".into(),
+            MediaError::Cancelled => return None,
+        },
+    })
+}
+
+/// What is known about a side's file: its dimensions and size, each when known.
+pub(crate) fn facts_line(state: &ImageState) -> Option<String> {
+    let (facts, bytes) = match state {
+        ImageState::Ready(ready) => (Some(ready.facts), Some(ready.bytes)),
+        ImageState::Refused { error, bytes, .. } => match error {
+            MediaError::TooLarge { facts } => (Some(*facts), *bytes),
+            _ => (None, *bytes),
+        },
+        _ => (None, None),
+    };
+    let parts: Vec<String> = facts
+        .as_ref()
+        .map(dimensions)
+        .into_iter()
+        .chain(bytes.map(format_bytes))
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// The type the bytes declared, when they were read far enough to say.
+pub(crate) fn kind(state: &ImageState) -> Option<&'static str> {
+    match state {
+        ImageState::Ready(ready) => Some(format_name(ready.facts.format)),
+        ImageState::Refused {
+            error: MediaError::TooLarge { facts },
+            ..
+        } => Some(format_name(facts.format)),
+        ImageState::Refused { format, .. } => format.map(format_name),
+        _ => None,
+    }
+}
+
+/// The line above a compare when both sides are drawn at different sizes.
+pub(crate) fn dimension_change(before: &ImageState, after: &ImageState) -> Option<String> {
+    match (before, after) {
+        (ImageState::Ready(a), ImageState::Ready(b))
+            if (a.facts.width, a.facts.height) != (b.facts.width, b.facts.height) =>
+        {
+            Some(format!(
+                "Dimensions changed: {} → {}",
+                dimensions(&a.facts),
+                dimensions(&b.facts)
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// What assistive technology reads for a side: "Before: logo.png, 800 by 600 pixels, 17.4 KB".
+pub(crate) fn a11y_label(side: MediaSide, path: &str, state: &ImageState) -> String {
+    match state {
+        ImageState::Ready(ready) => format!(
+            "{}: {path}, {} by {} pixels, {}",
+            side.label(),
+            ready.facts.width,
+            ready.facts.height,
+            format_bytes(ready.bytes)
+        ),
+        ImageState::Pending => format!("{}: {path}, loading", side.label()),
+        other => match sentence(other, side, path) {
+            Some(why) => format!("{}: {path}. {why}", side.label()),
+            None => format!("{}: {path}", side.label()),
+        },
+    }
+}
+
+pub(crate) fn media_side(side: Side) -> MediaSide {
+    match side {
+        Side::Left => MediaSide::Before,
+        Side::Right => MediaSide::After,
+    }
+}
+
+/// Reads one side of an image file and decodes it, off the interface thread. Nothing is
+/// written anywhere: the bytes live only until the texture is made.
+pub(crate) fn load(services: &dyn WorkbenchServices, snapshot: &Snapshot, job: &Job) -> Outcome {
+    if job.cancel.cancelled() {
+        return Outcome::Cancelled;
+    }
+    let budget = Budget::default();
+    let read = services.read_blob(
+        snapshot,
+        &job.key.file,
+        job.key.side,
+        budget.source_bytes,
+        job.cancel.clone(),
+    );
+    let bytes = match read {
+        BlobRead::Bytes(bytes) => bytes,
+        BlobRead::TooLarge { bytes } => {
+            return Outcome::Refused {
+                error: MediaError::TooManyBytes { bytes },
+                bytes: Some(bytes),
+                format: None,
+            };
+        }
+        BlobRead::Missing => return Outcome::Missing,
+        BlobRead::Unavailable(reason) => return Outcome::Failed(reason),
+    };
+    let size = bytes.len() as u64;
+    match media::decode(&bytes, &budget, &job.cancel) {
+        Ok(decoded) => {
+            drop(bytes);
+            match crate::design::texture(&decoded) {
+                Some(image) => Outcome::Decoded {
+                    image,
+                    facts: decoded.facts,
+                    bytes: size,
+                },
+                None => Outcome::Refused {
+                    error: MediaError::Corrupt,
+                    bytes: Some(size),
+                    format: Some(decoded.facts.format),
+                },
+            }
+        }
+        Err(MediaError::Cancelled) => Outcome::Cancelled,
+        Err(error) => Outcome::Refused {
+            error,
+            bytes: Some(size),
+            format: media::sniff(&bytes),
+        },
+    }
+}
+
+/// The viewer's place: which file and side it shows, and the card it was opened from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ViewerAt {
+    pub file: FileId,
+    pub side: Side,
+    pub from: Side,
+}
+
+/// The workbench's images: the open review's store, the viewer and the focus handles of the
+/// two cards, which the viewer gives focus back to.
+pub(crate) struct MediaView {
+    pub store: Option<MediaStore>,
+    generation: u64,
+    pub viewer: Option<ViewerAt>,
+    pub before_focus: FocusHandle,
+    pub after_focus: FocusHandle,
+    pub viewer_focus: FocusHandle,
+    /// Decoded bytes a review keeps; tests lower it to make retiring happen.
+    pub limit: u64,
+    retired: Vec<Arc<RenderImage>>,
+}
+
+impl MediaView {
+    pub fn new(cx: &mut App) -> Self {
+        Self {
+            store: None,
+            generation: 0,
+            viewer: None,
+            before_focus: cx.focus_handle(),
+            after_focus: cx.focus_handle(),
+            viewer_focus: cx.focus_handle(),
+            limit: RETAINED_BYTES,
+            retired: Vec::new(),
+        }
+    }
+
+    /// Ends the current review's images: in-flight work is cancelled and its results will
+    /// be dropped, and every decoded image waits for `release`.
+    pub fn close(&mut self) {
+        self.generation += 1;
+        self.viewer = None;
+        if let Some(mut store) = self.store.take() {
+            self.retired.extend(store.close());
+        }
+    }
+
+    /// The store for `snapshot`, made on first use.
+    pub fn store_for(&mut self, snapshot: &Snapshot) -> &mut MediaStore {
+        if self
+            .store
+            .as_ref()
+            .is_some_and(|s| s.snapshot() != &snapshot.id)
+        {
+            self.close();
+        }
+        let (generation, limit) = (self.generation, self.limit);
+        self.store
+            .get_or_insert_with(|| MediaStore::new(snapshot.id.clone(), generation, limit))
+    }
+
+    /// Hands back every image retired since the last call, so the caller can remove it from
+    /// the window's atlas.
+    pub fn take_retired(&mut self) -> Vec<Arc<RenderImage>> {
+        let mut out = std::mem::take(&mut self.retired);
+        if let Some(store) = &mut self.store {
+            out.extend(store.take_retired());
+        }
+        out
+    }
+
+    /// Images decoded and not yet retired.
+    #[cfg(test)]
+    pub fn live(&self) -> usize {
+        self.store.as_ref().map_or(0, MediaStore::live)
+    }
+
+    pub fn card_focus(&self, side: Side) -> &FocusHandle {
+        match side {
+            Side::Left => &self.before_focus,
+            Side::Right => &self.after_focus,
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

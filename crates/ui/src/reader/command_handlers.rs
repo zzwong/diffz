@@ -241,7 +241,9 @@ impl Workbench {
             },
             Command::TrailChanges => self.open_trail_changes(cx),
             Command::Cancel => {
-                if self.panel != Panel::None {
+                if self.panel == Panel::None && self.media.viewer.is_some() {
+                    self.close_viewer(window, cx);
+                } else if self.panel != Panel::None {
                     self.set_panel(Panel::None);
                     self.line_context = None;
                     self.selected_draft = None;

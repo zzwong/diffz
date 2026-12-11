@@ -8,6 +8,7 @@ pub mod controls;
 pub mod frames;
 pub mod gallery;
 pub mod markdown;
+pub mod media;
 pub mod rows;
 #[cfg(test)]
 mod tests;
@@ -17,6 +18,7 @@ mod type_style;
 pub use controls::*;
 pub use frames::*;
 pub use markdown::*;
+pub use media::*;
 pub use rows::*;
 pub use tokens::*;
 pub use type_style::TypeStyle;

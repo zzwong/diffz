@@ -1,0 +1,226 @@
+use super::*;
+use diffz_core::{
+    domain::{LocalCapture, LocalRepository, ProviderId, RemoteTarget, RepositoryKey},
+    media::{ImageFacts, ImageFormat},
+    patch::parse_patch,
+};
+
+fn review(paths: &[&str], local: bool) -> Snapshot {
+    let mut patch = String::new();
+    for path in paths {
+        patch.push_str(&format!(
+            "diff --git a/{path} b/{path}\nindex 1111111..2222222 100644\nBinary files a/{path} and b/{path} differ\n"
+        ));
+    }
+    let report = parse_patch(patch.as_bytes(), Default::default()).unwrap();
+    let mut snapshot = Snapshot::new("images".into(), report, None, vec![]);
+    if local {
+        snapshot.local = Some(LocalRepository {
+            root: "/var/empty/repo".into(),
+            capture: LocalCapture::Compare,
+            base: None,
+        });
+    }
+    snapshot
+}
+
+pub(crate) fn hosted(paths: &[&str]) -> Snapshot {
+    let mut snapshot = review(paths, false);
+    snapshot.remote = Some(RemoteTarget {
+        provider: ProviderId::GITHUB,
+        repository: RepositoryKey {
+            host: "github.com".into(),
+            id: 1,
+            owner: "owner".into(),
+            name: "repo".into(),
+        },
+        account: "alice".into(),
+        pr: 1,
+        target_tip: "a".repeat(40),
+        comparison_base: "b".repeat(40),
+        head: "c".repeat(40),
+        open: true,
+        draft: false,
+        merged: false,
+        pending_review: false,
+        compare: None,
+        entire: None,
+    });
+    snapshot
+}
+
+fn ready(width: u32, height: u32, bytes: u64) -> ImageState {
+    let decoded = diffz_core::media::Decoded {
+        facts: ImageFacts {
+            format: ImageFormat::Png,
+            width,
+            height,
+        },
+        rgba: vec![0; width as usize * height as usize * 4],
+    };
+    ImageState::Ready(Ready {
+        image: crate::design::texture(&decoded).unwrap(),
+        facts: decoded.facts,
+        bytes,
+    })
+}
+
+#[test]
+fn only_png_and_jpeg_files_in_local_reviews_are_drawn() {
+    let local = review(
+        &["a.png", "b.JPG", "c.jpeg", "d.gif", "e.svg", "f.bin"],
+        true,
+    );
+    let drawn: Vec<bool> = local
+        .patch
+        .files
+        .iter()
+        .map(|f| candidate(&local, f))
+        .collect();
+    assert_eq!(drawn, [true, true, true, false, false, false]);
+    let patch_file = review(&["a.png"], false);
+    assert!(!candidate(&patch_file, &patch_file.patch.files[0]));
+    let remote = hosted(&["a.png"]);
+    assert!(!candidate(&remote, &remote.patch.files[0]));
+}
+
+#[test]
+fn files_that_are_not_drawn_say_why() {
+    let local = review(&["a.png", "d.gif", "e.webp", "f.bin"], true);
+    let said: Vec<Option<String>> = local
+        .patch
+        .files
+        .iter()
+        .map(|f| unavailable_sentence(&local, f))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            None,
+            Some("GIF previews are not available yet.".into()),
+            Some("WebP previews are not available yet.".into()),
+            None,
+        ]
+    );
+    let remote = hosted(&["a.png", "d.gif"]);
+    assert_eq!(
+        unavailable_sentence(&remote, &remote.patch.files[0]).as_deref(),
+        Some("Image previews are available for local reviews.")
+    );
+    assert_eq!(
+        note_for(&remote, &remote.patch.files[0]).as_deref(),
+        Some("Binary file changed. Image previews are available for local reviews.")
+    );
+    assert_eq!(
+        note_for(&local, &local.patch.files[3]).as_deref(),
+        Some("Binary file changed")
+    );
+}
+
+#[test]
+fn sizes_read_the_way_the_cards_say_them() {
+    assert_eq!(format_bytes(0), "0 B");
+    assert_eq!(format_bytes(512), "512 B");
+    assert_eq!(format_bytes(17_818), "17.4 KB");
+    assert_eq!(format_bytes(16 * 1024 * 1024), "16 MB");
+    assert_eq!(format_bytes(25_270_000), "24.1 MB");
+}
+
+#[test]
+fn each_refusal_has_its_sentence() {
+    let side = |facts: (u32, u32)| ImageState::Refused {
+        error: MediaError::TooLarge {
+            facts: ImageFacts {
+                format: ImageFormat::Png,
+                width: facts.0,
+                height: facts.1,
+            },
+        },
+        bytes: Some(1000),
+        format: Some(ImageFormat::Png),
+    };
+    let say = |state: &ImageState| sentence(state, MediaSide::After, "shot.png");
+    assert_eq!(
+        say(&side((1200, 20000))).as_deref(),
+        Some("This image is 1200 × 20000 px. diffz draws images up to 8192 px on a side.")
+    );
+    assert_eq!(
+        say(&side((5000, 5000))).as_deref(),
+        Some("This image is 5000 × 5000 px. diffz draws images up to 16 million pixels.")
+    );
+    let big = ImageState::Refused {
+        error: MediaError::TooManyBytes { bytes: 25_270_000 },
+        bytes: Some(25_270_000),
+        format: None,
+    };
+    assert_eq!(
+        say(&big).as_deref(),
+        Some("This file is 24.1 MB. diffz reads images up to 16 MB.")
+    );
+    let corrupt = |format| ImageState::Refused {
+        error: MediaError::Corrupt,
+        bytes: Some(10),
+        format,
+    };
+    assert_eq!(
+        say(&corrupt(Some(ImageFormat::Png))).as_deref(),
+        Some("Couldn't decode this PNG.")
+    );
+    assert_eq!(
+        sentence(&corrupt(None), MediaSide::After, "photo.jpg").as_deref(),
+        Some("Couldn't decode this JPEG.")
+    );
+    assert_eq!(
+        sentence(&ImageState::Missing, MediaSide::Before, "a.png").as_deref(),
+        Some("No earlier version")
+    );
+    assert_eq!(
+        sentence(&ImageState::Missing, MediaSide::After, "a.png").as_deref(),
+        Some("No later version")
+    );
+    assert_eq!(say(&ImageState::Pending), None);
+    assert_eq!(say(&ready(2, 2, 10)), None);
+}
+
+#[test]
+fn facts_are_shown_only_when_known() {
+    assert_eq!(
+        facts_line(&ready(1024, 768, 17_818)).as_deref(),
+        Some("1024 × 768 · 17.4 KB")
+    );
+    assert_eq!(kind(&ready(1024, 768, 17_818)), Some("PNG"));
+    let unread = ImageState::Refused {
+        error: MediaError::TooManyBytes { bytes: 20 << 20 },
+        bytes: Some(20 << 20),
+        format: None,
+    };
+    assert_eq!(facts_line(&unread).as_deref(), Some("20 MB"));
+    assert_eq!(kind(&unread), None);
+    assert_eq!(facts_line(&ImageState::Missing), None);
+    assert_eq!(facts_line(&ImageState::Pending), None);
+}
+
+#[test]
+fn a_size_change_is_named_only_when_both_sides_are_drawn() {
+    assert_eq!(
+        dimension_change(&ready(800, 600, 1), &ready(1024, 768, 1)).as_deref(),
+        Some("Dimensions changed: 800 × 600 → 1024 × 768")
+    );
+    assert_eq!(dimension_change(&ready(8, 6, 1), &ready(8, 6, 2)), None);
+    assert_eq!(
+        dimension_change(&ImageState::Missing, &ready(8, 6, 2)),
+        None
+    );
+}
+
+#[test]
+fn a_card_is_read_with_its_side_path_and_size() {
+    assert_eq!(
+        a11y_label(MediaSide::Before, "logo.png", &ready(800, 600, 17_818)),
+        "Before: logo.png, 800 by 600 pixels, 17.4 KB"
+    );
+    assert_eq!(
+        a11y_label(MediaSide::After, "logo.png", &ImageState::Missing),
+        "After: logo.png. No later version"
+    );
+}

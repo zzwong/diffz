@@ -23,6 +23,9 @@ fn find_count(query_empty: bool, shown: usize, hits: usize) -> Option<String> {
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         diffz_core::timing::mark_once("first render");
+        for image in self.media.take_retired() {
+            cx.drop_image(image, Some(window));
+        }
         let skin = self.skin();
         let titlebar = self.topbar(window, cx);
         let toolbar = self.toolbar(cx);
@@ -113,6 +116,8 @@ impl Render for Workbench {
         }
         source = source.child(if self.rich_active() {
             self.rich_view(cx)
+        } else if let Some(compare) = self.image_compare(window, cx) {
+            compare
         } else {
             self.reader(cx)
         });
@@ -421,6 +426,9 @@ impl Render for Workbench {
             root = root.child(self.line_panel(window, cx));
         } else if self.panel != Panel::None {
             root = root.child(self.panel_view(window, cx));
+        }
+        if let Some(viewer) = self.image_viewer(cx) {
+            root = root.child(viewer);
         }
         if crate::magnify::pinch_enabled() {
             // Captured at the root: a pinch magnifies the whole window wherever it lands.

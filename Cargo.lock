@@ -1763,6 +1763,7 @@ dependencies = [
  "diffz-adapters",
  "diffz-core",
  "gpui-kit",
+ "image",
  "serde_json",
  "smol",
  "tempfile",

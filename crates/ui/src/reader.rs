@@ -265,7 +265,7 @@ impl Workbench {
         let note = {
             let v = v.borrow();
             v.snapshot.file(&v.file).and_then(|f| {
-                f.empty_note()
+                crate::media::note_for(&v.snapshot, f)
                     .map(|note| (note, f.content == ContentKind::Binary))
             })
         };

@@ -210,10 +210,16 @@ state directory and opens no review.
   can be set in the code font), match letters, one or several keycaps, a check
   for the row in use, `section_label`, `SectionHeading`, `Card` and `Row`.
 - `frames.rs`: `PanelHeader`, `Overlay` (a centred modal, Picker 560 px or
-  Sheet 680 px wide, or a menu anchored to a control, 240 to 360 px wide),
+  Sheet 680 px wide, a fill overlay that covers the window less 24 px for a
+  picture, or a menu anchored to a control, 240 to 360 px wide),
   `menu` and `menu_row`, `path_heading` for a header whose title is a path,
   `Notice` in five tones (Neutral, Accent, Ok, Warning, Danger), `empty`,
   `loading` (a Caption beside the Kit spinner).
+- `media.rs`: `MediaCard`, one version of a changed image on a mat with its
+  size and format, or a neutral notice that says why it is not drawn.
+  `media_pair` sets Before beside After, or one above the other when the
+  pane is narrower than 520 px. A picture fits the space it is given and is
+  never enlarged.
 - `markdown.rs`: the rendered-Markdown style for descriptions and comments.
 - `a11y.rs`: the disabled state that assistive technology reads, and the
   arrow-key walk through a menu's rows. Every block also sets its own role
@@ -261,6 +267,11 @@ The blocks follow rex-ox at the same commit:
 - Anchored menus: `crates/gui/src/popover.rs`.
 - Picker rows, sections and key hints:
   `crates/gui/src/palette/presentation.rs`.
+
+Image textures follow `crates/gui/src/images.rs` at rex-ox commit 62522270:
+the decoded picture is converted to BGRA with a one-texel copy of its edge
+around it, and painted with its bounds grown by that border, so the atlas
+never samples a neighbour's pixels at the picture's edge.
 
 rex-ox's vendored renderer resolves `.SystemUIFont` through fontconfig to a
 family with a real Bold (`select_system_ui_fallback`). diffz's pinned GPUI

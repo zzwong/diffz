@@ -1,0 +1,388 @@
+//! Changed images in a local review: the file on screen is read and nothing else, a review
+//! replaced while its images decode keeps none of them, and closing a review takes its images
+//! out of the window's atlas.
+use super::Workbench;
+use crate::media::{ImageKey, ImageState};
+use diffz_core::{
+    domain::*, export::ContextExport, patch::parse_patch, provider::*, registry::Registry,
+    review::*, revisions::BlobRead,
+};
+use gpui_kit::{
+    AnyWindowHandle, AppContext, Entity, TestAppContext, WindowOptions, test::TestWindowExt,
+};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+
+const PNG: &[u8] = include_bytes!("../../gallery/before.png");
+/// What every review not titled "first" reads, so its images tell apart from the first's.
+const JPEG: &[u8] = include_bytes!("../../gallery/after.jpg");
+
+#[derive(Default)]
+struct Blobs {
+    reads: Mutex<Vec<(String, Side)>>,
+    /// Cancelled from inside the first read, as closing the review would.
+    close_during_read: Mutex<Option<Cancellation>>,
+}
+impl WorkbenchServices for Blobs {
+    fn open(&self, _: OpenRequest, _: Cancellation) -> Result<Opened, ServiceError> {
+        panic!("unexpected open")
+    }
+    fn read_blob(
+        &self,
+        s: &Snapshot,
+        file: &FileId,
+        side: Side,
+        cap: u64,
+        _: Cancellation,
+    ) -> BlobRead {
+        assert_eq!(cap, 16 * 1024 * 1024);
+        let path = s.file(file).unwrap().display_path();
+        self.reads.lock().unwrap().push((path, side));
+        if let Some(cancel) = self.close_during_read.lock().unwrap().take() {
+            cancel.cancel();
+        }
+        BlobRead::Bytes(if s.title == "first" { PNG } else { JPEG }.to_vec())
+    }
+    fn save_draft(&self, _: Draft) -> Result<u64, ServiceError> {
+        panic!("unexpected write")
+    }
+    fn discard_draft(&self, _: DraftId, _: u64) -> Result<(), ServiceError> {
+        panic!("unexpected discard")
+    }
+    fn save_view(&self, _: &SnapshotId, _: SavedView) -> Result<(), ServiceError> {
+        Ok(())
+    }
+    fn recent(&self) -> Result<Vec<RecentSession>, ServiceError> {
+        Ok(vec![])
+    }
+    fn prepare(
+        &self,
+        _: &SnapshotId,
+        _: Vec<Draft>,
+        _: Verdict,
+        _: String,
+    ) -> Result<PreparedReview, ServiceError> {
+        panic!("unexpected prepare")
+    }
+    fn publish(&self, _: PreparedReview) -> Result<OutboxEntry, ServiceError> {
+        panic!("unexpected publish")
+    }
+    fn outbox(&self) -> Result<Vec<OutboxEntry>, ServiceError> {
+        Ok(vec![])
+    }
+    fn reconcile(&self, _: OperationId) -> Result<OutboxEntry, ServiceError> {
+        panic!("unexpected reconcile")
+    }
+    fn export(&self, _: ContextExport, _: PathBuf) -> Result<(), ServiceError> {
+        panic!("unexpected export")
+    }
+    fn writes_enabled(&self) -> bool {
+        false
+    }
+    fn fresh_id(&self) -> String {
+        "blobs".into()
+    }
+}
+
+fn workbench(cx: &mut TestAppContext, blobs: Arc<Blobs>) -> (AnyWindowHandle, Entity<Workbench>) {
+    cx.update(gpui_kit::init);
+    cx.update(|cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            cx.new(|cx| {
+                Workbench::new(blobs, Arc::new(Registry::default()), None, None, window, cx)
+            })
+        })
+        .unwrap()
+    })
+}
+
+/// A local review of changed binary files at `paths`.
+fn local(title: &str, paths: &[String]) -> Opened {
+    let mut patch = String::new();
+    for path in paths {
+        patch.push_str(&format!(
+            "diff --git a/{path} b/{path}\nindex 1111111..2222222 100644\nBinary files a/{path} and b/{path} differ\n"
+        ));
+    }
+    let report = parse_patch(patch.as_bytes(), Default::default()).unwrap();
+    let mut snapshot = Snapshot::new(title.into(), report, None, vec![]);
+    snapshot.local = Some(LocalRepository {
+        root: "/var/empty/repo".into(),
+        capture: LocalCapture::Compare,
+        base: None,
+    });
+    Opened {
+        snapshot,
+        drafts: vec![],
+        view: SavedView::default(),
+    }
+}
+
+fn names(prefix: &str, n: usize) -> Vec<String> {
+    (0..n).map(|i| format!("{prefix}-{i}.png")).collect()
+}
+
+fn key(app: &Workbench, side: Side) -> ImageKey {
+    ImageKey {
+        file: app.viewport.as_ref().unwrap().borrow().file.clone(),
+        side,
+    }
+}
+
+#[gpui_kit::test]
+fn showing_an_image_file_reads_its_two_sides_and_draws_them(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let (window, workbench) = workbench(cx, blobs.clone());
+    cx.update_window(window, |_, _, cx| {
+        workbench.update(cx, |app, cx| {
+            app.install(local("first", &names("shot", 3)), vec![], cx);
+            assert!(
+                blobs.reads.lock().unwrap().is_empty(),
+                "install reads nothing"
+            );
+        });
+    })
+    .unwrap();
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let app = workbench.read(cx);
+        let mut reads = blobs.reads.lock().unwrap().clone();
+        reads.sort_by_key(|(path, side)| (path.clone(), *side == Side::Right));
+        assert_eq!(
+            reads,
+            [
+                ("shot-0.png".to_string(), Side::Left),
+                ("shot-0.png".to_string(), Side::Right)
+            ],
+            "only the file on screen is read"
+        );
+        let store = app.media.store.as_ref().unwrap();
+        for side in [Side::Left, Side::Right] {
+            let Some(ImageState::Ready(ready)) = store.state(&key(app, side)) else {
+                panic!("side {side:?} is not drawn");
+            };
+            assert_eq!((ready.facts.width, ready.facts.height), (320, 200));
+            assert_eq!(ready.bytes, PNG.len() as u64);
+            assert!(window.has_image_atlas_entry(&ready.image), "painted");
+        }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_decode_that_lands_after_the_review_was_replaced_is_dropped(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let (window, workbench) = workbench(cx, blobs.clone());
+    cx.update_window(window, |_, _, cx| {
+        workbench.update(cx, |app, cx| {
+            app.install(local("first", &names("old", 1)), vec![], cx)
+        });
+    })
+    .unwrap();
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    // Run single tasks until a read and its decode are done but before the result reaches
+    // the window, then open another review of the same path.
+    while blobs.reads.lock().unwrap().is_empty() {
+        assert!(cx.executor().tick(), "the decode stalled");
+    }
+    cx.update_window(window, |_, _, cx| {
+        workbench.update(cx, |app, cx| {
+            let store = app.media.store.as_ref().unwrap();
+            let pending = [Side::Left, Side::Right]
+                .into_iter()
+                .filter(|side| matches!(store.state(&key(app, *side)), Some(ImageState::Pending)))
+                .count();
+            assert!(pending > 0, "a result is still on its way");
+            app.install(local("second", &names("old", 1)), vec![], cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, _, cx| {
+        let app = workbench.read(cx);
+        let store = app.media.store.as_ref().expect("the new review was drawn");
+        for side in [Side::Left, Side::Right] {
+            let Some(ImageState::Ready(ready)) = store.state(&key(app, side)) else {
+                panic!("the new review's {side:?} side is not drawn");
+            };
+            assert_eq!(
+                (ready.facts.width, ready.facts.height),
+                (384, 240),
+                "no image of the old review arrived"
+            );
+        }
+        assert_eq!(app.media.live(), 2);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_review_closed_during_a_read_decodes_nothing(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let (window, workbench) = workbench(cx, blobs.clone());
+    cx.update_window(window, |_, _, cx| {
+        workbench.update(cx, |app, cx| {
+            app.install(local("first", &names("old", 1)), vec![], cx)
+        });
+    })
+    .unwrap();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let app = workbench.read(cx);
+        let cancel = app.media.store.as_ref().unwrap().cancellation().clone();
+        *blobs.close_during_read.lock().unwrap() = Some(cancel);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, _, cx| {
+        let app = workbench.read(cx);
+        let store = app.media.store.as_ref().unwrap();
+        assert_eq!(store.live(), 0);
+        assert!(
+            store.state(&key(app, Side::Left)).is_none()
+                || store.state(&key(app, Side::Right)).is_none(),
+            "a cancelled side leaves no state behind"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn fifty_image_files_and_back_stay_in_the_limit_and_closing_empties_the_atlas(
+    cx: &mut TestAppContext,
+) {
+    let blobs = Arc::new(Blobs::default());
+    let (window, workbench) = workbench(cx, blobs.clone());
+    let one = crate::design::texture_bytes(320, 200);
+    let limit = one * 6;
+    let files = names("shot", 50);
+    cx.update_window(window, |_, _, cx| {
+        workbench.update(cx, |app, cx| {
+            app.media.limit = limit;
+            app.install(local("fifty", &files), vec![], cx);
+        });
+    })
+    .unwrap();
+    let ids: Vec<FileId> = cx
+        .update_window(window, |_, _, cx| {
+            let app = workbench.read(cx);
+            let snapshot = &app.active.as_ref().unwrap().snapshot;
+            snapshot.patch.files.iter().map(|f| f.id.clone()).collect()
+        })
+        .unwrap();
+    let mut seen = Vec::new();
+    for id in ids.iter().chain(ids.iter().rev()) {
+        cx.update_window(window, |_, window, cx| {
+            workbench.update(cx, |app, cx| app.select_file(id.clone(), cx));
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let app = workbench.read(cx);
+            let store = app.media.store.as_ref().unwrap();
+            assert!(
+                store.retained() <= limit,
+                "{} over {limit}",
+                store.retained()
+            );
+            assert!(store.live() <= 6, "{} live", store.live());
+            for side in [Side::Left, Side::Right] {
+                if let Some(ready) = store.ready(&key(app, side)) {
+                    seen.push(ready.image.clone());
+                }
+            }
+        })
+        .unwrap();
+    }
+    assert_eq!(seen.len(), 200, "every side was drawn on its way past");
+    cx.update_window(window, |_, window, cx| {
+        workbench.update(cx, |app, cx| {
+            app.install(local("next", &names("text", 0)), vec![], cx)
+        });
+        assert_eq!(workbench.read(cx).media.live(), 0);
+        window.render_frame(cx);
+        for image in &seen {
+            assert!(
+                !window.has_image_atlas_entry(image),
+                "released from the atlas"
+            );
+        }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_keyboard_opens_switches_and_closes_the_viewer(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let (window, workbench) = workbench(cx, blobs);
+    cx.update(crate::commands::bind);
+    cx.update_window(window, |_, _, cx| {
+        workbench.update(cx, |app, cx| {
+            app.install(local("first", &names("shot", 1)), vec![], cx)
+        });
+    })
+    .unwrap();
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    cx.run_until_parked();
+    let cx = &mut gpui_kit::VisualTestContext::from_window(window, cx);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let focus = workbench.read(cx).media.card_focus(Side::Left).clone();
+        focus.focus(window, cx);
+    });
+    // A focused element clicks when Enter comes back up.
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui_kit::KeyUpEvent {
+        keystroke: gpui_kit::Keystroke::parse("enter").unwrap(),
+    });
+    let viewer = |cx: &mut gpui_kit::VisualTestContext| {
+        cx.update(|_, cx| workbench.read(cx).media.viewer.as_ref().map(|at| at.side))
+    };
+    assert_eq!(viewer(cx), Some(Side::Left), "Enter on a card opens it");
+    cx.simulate_keystrokes("right");
+    assert_eq!(viewer(cx), Some(Side::Right));
+    cx.simulate_keystrokes("left");
+    assert_eq!(viewer(cx), Some(Side::Left));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(viewer(cx), None, "Esc closes the viewer");
+    cx.update(|window, cx| {
+        let focus = workbench.read(cx).media.card_focus(Side::Left).clone();
+        assert!(focus.is_focused(window), "focus is back on the card");
+    });
+}
+
+#[gpui_kit::test]
+fn a_hosted_review_reads_no_image(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let (window, workbench) = workbench(cx, blobs.clone());
+    let opened = Opened {
+        snapshot: crate::media::tests::hosted(&["shot.png"]),
+        drafts: vec![],
+        view: SavedView::default(),
+    };
+    cx.update_window(window, |_, _, cx| {
+        workbench.update(cx, |app, cx| app.install(opened, vec![], cx));
+    })
+    .unwrap();
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(blobs.reads.lock().unwrap().is_empty(), "no blob was read");
+        assert!(
+            workbench.read(cx).media.store.is_none(),
+            "no image store was made"
+        );
+    })
+    .unwrap();
+}
