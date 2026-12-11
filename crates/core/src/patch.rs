@@ -37,6 +37,8 @@ pub enum ChangeKind {
     Renamed,
     Copied,
 }
+/// What the reader says in place of a binary file's content.
+const BINARY_NOTE: &str = "Binary file. diffz does not open binary content.";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ContentKind {
     Text,
@@ -128,16 +130,37 @@ impl FileChange {
             _ => None,
         }
     }
+    /// The sentence for a file whose text the host left out. The adapters write the header line as
+    /// `<N>-line change; <Host> omitted its text` or `<Host> omitted its text`.
+    fn omitted_text_note(&self) -> Option<String> {
+        let line = self
+            .metadata
+            .iter()
+            .find_map(|l| l.strip_suffix(OMITTED_TEXT))?
+            .trim_end();
+        let (size, host) = match line.split_once("; ") {
+            Some((size, host)) => (Some(size), host),
+            None => (None, line),
+        };
+        let host = if host.is_empty() { "The host" } else { host };
+        Some(match size {
+            Some(size) => format!("{host} left out the text of this {size}."),
+            None => format!("{host} left out the text of this change."),
+        })
+    }
     /// Why the reader has no lines to show for this file, if that is so.
     pub fn empty_note(&self) -> Option<String> {
         if !self.hunks.is_empty() {
             return None;
         }
         if self.content == ContentKind::Binary {
-            return Some("Binary file changed".into());
+            return Some(BINARY_NOTE.into());
         }
         if self.content == ContentKind::Submodule {
             return Some("Submodule changed".into());
+        }
+        if let Some(note) = self.omitted_text_note() {
+            return Some(note);
         }
         let similar = self
             .similarity()

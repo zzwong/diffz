@@ -288,7 +288,12 @@ impl Viewport {
         for p in rows.iter().filter(|p| p.row.band > 0.0) {
             let mut x = 16.0;
             for (request, label) in self.context_labels(p.index) {
-                let w = label_width(&label, CONTEXT_FONT, &self.family, window);
+                let w = label_width(
+                    &label,
+                    crate::design::Role::Caption.size(),
+                    &self.family,
+                    window,
+                );
                 context_controls.push(ContextControl {
                     row: p.index,
                     request,

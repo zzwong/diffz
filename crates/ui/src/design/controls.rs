@@ -1080,20 +1080,7 @@ fn hint_row(
     skin: Skin,
     ground: Ground,
 ) -> Stateful<Div> {
-    let ink = skin.ink(Ink::Muted, skin.ground(ground));
-    let hint = |key: &str, words: &str| {
-        div()
-            .flex()
-            .items_center()
-            .gap(SPACE_6)
-            .child(keycap(key.to_string(), skin, ground))
-            .child(
-                div()
-                    .ty(Ty::Caption)
-                    .text_color(ink)
-                    .child(words.to_string()),
-            )
-    };
+    let hint = |key: &str, words: &str| key_hint_parts(key, words, skin, ground);
     let description = hints
         .iter()
         .map(|(key, words)| format!("{key} {words}"))
@@ -1113,10 +1100,164 @@ fn hint_row(
         .children(enter.map(|enter| hint("↵", enter)))
 }
 
+fn key_hint_parts(key: &str, words: &str, skin: Skin, ground: Ground) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(SPACE_6)
+        .child(keycap(key.to_string(), skin, ground))
+        .child(
+            div()
+                .ty(Ty::Caption)
+                .text_color(skin.ink(Ink::Muted, skin.ground(ground)))
+                .child(words.to_string()),
+        )
+}
+
+/// One key and what it does, as in a status bar. With `on_click` it is a quiet button that
+/// runs what the key runs; without, it is a plain label with the same spacing.
+#[derive(IntoElement)]
+pub struct KeyHint {
+    id: ElementId,
+    key: SharedString,
+    words: SharedString,
+    skin: Skin,
+    ground: Ground,
+    tooltip: Option<SharedString>,
+    on_click: Option<ClickHandler>,
+    shown: Shown,
+}
+
+pub fn key_hint(
+    id: impl Into<ElementId>,
+    key: impl Into<SharedString>,
+    words: impl Into<SharedString>,
+    skin: Skin,
+) -> KeyHint {
+    KeyHint {
+        id: id.into(),
+        key: key.into(),
+        words: words.into(),
+        skin,
+        ground: Ground::Surface,
+        tooltip: None,
+        on_click: None,
+        shown: Shown::Live,
+    }
+}
+
+impl KeyHint {
+    pub fn on(mut self, ground: Ground) -> Self {
+        self.ground = ground;
+        self
+    }
+
+    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(text.into());
+        self
+    }
+
+    pub fn on_click(
+        mut self,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Rc::new(on_click));
+        self
+    }
+
+    pub fn shown(mut self, shown: Shown) -> Self {
+        self.shown = shown;
+        self
+    }
+
+    /// The hint as assistive technology sees it: a button when it runs something, else a
+    /// label, named by its words and key.
+    pub fn control(&self) -> Control {
+        let skin = self.skin;
+        let live = self.on_click.is_some();
+        let hover = skin.control_hover(self.ground);
+        let el = div()
+            .id(self.id.clone())
+            .role(if live { Role::Button } else { Role::Label })
+            .aria_label(format!("{} ({})", self.words, self.key))
+            .h(CONTROL_HEIGHT)
+            .px(SPACE_6)
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .rounded(RADIUS_MD)
+            .when(self.shown == Shown::Hover, |d| d.bg(hover))
+            .child(key_hint_parts(&self.key, &self.words, skin, self.ground));
+        let el = if live {
+            tab_stop(el, None)
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .hover(move |s| s.bg(hover))
+        } else {
+            el
+        };
+        let el = if live {
+            with_ring(el, focus_ring(skin, self.ground), self.shown)
+        } else {
+            el
+        };
+        let el = match &self.tooltip {
+            Some(text) => {
+                let text = text.clone();
+                el.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
+            }
+            None => el,
+        };
+        Control::new(el, true)
+    }
+}
+
+impl RenderOnce for KeyHint {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let on_click = self.on_click.clone();
+        self.control().map(|el| match on_click {
+            Some(on_click) => el.on_click(move |event, window, cx| on_click(event, window, cx)),
+            None => el,
+        })
+    }
+}
+
 /// A small label with a tone: a source, a type or a state. Without a tone it is neutral.
 pub fn chip(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
+    tone: Option<Tone>,
+    skin: Skin,
+    ground: Ground,
+) -> Stateful<Div> {
+    chip_with(id, label, None, tone, skin, ground)
+}
+
+/// A chip with a small icon before its label, such as a comment count. `name` is what
+/// assistive technology reads instead of the bare number.
+pub fn icon_chip(
+    id: impl Into<ElementId>,
+    icon: impl Into<Icon>,
+    label: impl Into<SharedString>,
+    name: impl Into<SharedString>,
+    tone: Option<Tone>,
+    skin: Skin,
+    ground: Ground,
+) -> Stateful<Div> {
+    chip_with(
+        id,
+        label,
+        Some((icon.into(), name.into())),
+        tone,
+        skin,
+        ground,
+    )
+}
+
+fn chip_with(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    icon: Option<(Icon, SharedString)>,
     tone: Option<Tone>,
     skin: Skin,
     ground: Ground,
@@ -1132,13 +1273,17 @@ pub fn chip(
             (fill, skin.ink(Ink::Muted, fill))
         }
     };
+    let name = icon
+        .as_ref()
+        .map_or_else(|| label.clone(), |(_, name)| name.clone());
     div()
         .id(id)
         .role(Role::Label)
-        .aria_label(label.clone())
+        .aria_label(name)
         .flex()
         .flex_shrink_0()
         .items_center()
+        .gap(SPACE_2)
         .h(KEYCAP_HEIGHT)
         .px(SPACE_6)
         .rounded(RADIUS_SM)
@@ -1146,6 +1291,9 @@ pub fn chip(
         .ty(Ty::CaptionStrong)
         .text_color(ink)
         .whitespace_nowrap()
+        .when_some(icon, |d, (icon, _)| {
+            d.child(icon_el(icon, ICON_SIZE_SMALL, ink))
+        })
         .child(label)
 }
 

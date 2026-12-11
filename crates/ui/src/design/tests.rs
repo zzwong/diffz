@@ -58,6 +58,16 @@ fn every_block_tells_assistive_technology_its_role_and_name(_: &mut TestAppConte
         &key_hints("k", &[("Esc", "Close")], "Open", skin, on),
         Role::Group,
     );
+    let pressable = key_hint("kh", "Esc", "Close", skin)
+        .on(on)
+        .on_click(|_, _, _| {});
+    let node = assert_named("key hint button", &pressable.control(), Role::Button);
+    assert_eq!(node.label(), Some("Close (Esc)"));
+    assert_named(
+        "key hint label",
+        &key_hint("kl", "n", "Next hunk", skin).on(on).control(),
+        Role::Label,
+    );
     assert_named(
         "chip",
         &chip("c", "Entire", Some(Tone::Accent), skin, on),

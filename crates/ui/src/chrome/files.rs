@@ -1,11 +1,295 @@
 use crate::{
     app::Workbench,
     commands::{Command, tip},
+    design::{
+        BAR_HEIGHT, ButtonStyle, ICON_SIZE_SMALL, RADIUS_MD, ROW_HEIGHT, Role as Ty, SPACE_2,
+        SPACE_4, SPACE_8, SPACE_12, TypeStyle, button, chip, field, icon_chip, row_colors, toggle,
+    },
     icons::AppIcon,
+    theme::{Ground, Ink, Skin, Tone},
 };
-use diffz_core::patch::ChangeKind;
-use gpui_kit::component::{Icon, IconName, Sizable, StyledExt, button::*, input::Input};
+use diffz_core::{
+    annotation::Severity,
+    patch::{ChangeKind, ContentKind},
+};
+use gpui_kit::component::{Icon, IconName, StyledExt, tooltip::Tooltip};
 use gpui_kit::{prelude::*, *};
+use std::rc::Rc;
+
+/// The letter a changed file carries in the tree, the word its tooltip says, and the tone of
+/// its colour.
+fn status(kind: ChangeKind) -> (&'static str, &'static str, Tone) {
+    match kind {
+        ChangeKind::Added => ("A", "Added", Tone::Ok),
+        ChangeKind::Deleted => ("D", "Deleted", Tone::Danger),
+        ChangeKind::Modified => ("M", "Modified", Tone::Warn),
+        ChangeKind::Renamed => ("R", "Renamed", Tone::Accent),
+        ChangeKind::Copied => ("C", "Copied", Tone::Accent),
+    }
+}
+
+/// Line counts a file shows beside its name. A binary or submodule change has no lines to
+/// count, so it shows none.
+fn line_counts(content: ContentKind, additions: usize, deletions: usize) -> Option<(usize, usize)> {
+    (content == ContentKind::Text).then_some((additions, deletions))
+}
+
+fn severity_tone(severity: Severity) -> Option<Tone> {
+    match severity {
+        Severity::Error => Some(Tone::Danger),
+        Severity::Warning => Some(Tone::Warn),
+        Severity::Info => Some(Tone::Accent),
+        Severity::Note => None,
+    }
+}
+
+/// What a commit's header row shows in place of a file.
+pub(super) struct CommitHead {
+    pub short_sha: String,
+    pub chips: Vec<String>,
+    pub opens: bool,
+}
+
+/// Everything one row of the file tree shows, so the row is built from data alone.
+pub(super) struct FileRow {
+    pub index: usize,
+    pub depth: usize,
+    pub label: String,
+    pub prefix: String,
+    pub old_name: Option<String>,
+    pub full_path: String,
+    pub tooltip: String,
+    pub icon: Option<AppIcon>,
+    pub expanded: bool,
+    /// The file the main view shows.
+    pub current: bool,
+    /// Where the keyboard acts, set only while the tree has focus.
+    pub cursor: bool,
+    pub reviewed: bool,
+    pub commit: Option<CommitHead>,
+    pub release: Option<String>,
+    pub comments: usize,
+    pub findings: Option<(usize, Severity)>,
+    pub counts: Option<(usize, usize)>,
+    pub kind: Option<ChangeKind>,
+}
+
+/// One row of the file tree. A row costs the same number of elements whatever it shows, bar
+/// the badges it has: the list is virtual, but a large review still draws a screenful.
+pub(super) fn file_row(
+    row: &FileRow,
+    skin: Skin,
+    on_activate: impl Fn(&mut Window, &mut App) + 'static,
+    on_open_commit: impl Fn(&mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let ground = Ground::Surface;
+    let colors = row_colors(row.cursor, row.current, true, Ty::Body, skin, ground);
+    // Inks are solved on the row's hover fill, the weaker of its two, so they read on both.
+    let solved_on = colors.hover.unwrap_or(skin.ground(ground));
+    let muted = colors.detail;
+    let faint = if row.cursor {
+        colors.detail
+    } else {
+        skin.ink(Ink::Faint, solved_on)
+    };
+    let tone_ink = |tone: Tone| {
+        if row.cursor {
+            colors.detail
+        } else {
+            skin.tone_ink(tone, solved_on)
+        }
+    };
+    let name_ink = if row.reviewed && !row.cursor {
+        muted
+    } else {
+        colors.title
+    };
+    let badge_tone = |tone: Option<Tone>| if row.cursor { None } else { tone };
+    let index = row.index;
+    let activate = Rc::new(on_activate);
+    let tooltip = row.tooltip.clone();
+    let main = div()
+        .id(("tree", index))
+        .role(Role::TreeItem)
+        .aria_label(row.full_path.clone())
+        .aria_selected(row.current)
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .px(SPACE_8)
+        .h_flex()
+        .items_center()
+        .gap(SPACE_8)
+        .rounded(RADIUS_MD)
+        .cursor_pointer()
+        .when_some(colors.fill, |d, fill| d.bg(fill))
+        .when_some(colors.hover, |d, hover| d.hover(move |s| s.bg(hover)))
+        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+        .on_click(move |_, window, cx| activate(window, cx))
+        .child(
+            div()
+                .h_flex()
+                .items_center()
+                .gap(SPACE_2)
+                .text_color(muted)
+                .child(
+                    Icon::new(match row.icon {
+                        Some(icon) => icon.into(),
+                        None if row.expanded => Icon::new(IconName::ChevronDown),
+                        None => Icon::new(IconName::ChevronRight),
+                    })
+                    .size(ICON_SIZE_SMALL),
+                )
+                .when(row.reviewed, |d| {
+                    d.child(
+                        Icon::new(IconName::Check)
+                            .size(ICON_SIZE_SMALL)
+                            .text_color(tone_ink(Tone::Ok)),
+                    )
+                }),
+        )
+        .when_some(row.commit.as_ref(), |d, commit| {
+            d.child(
+                div()
+                    .flex_shrink_0()
+                    .ty(Ty::Caption)
+                    .mono()
+                    .text_color(muted)
+                    .child(commit.short_sha.clone()),
+            )
+        })
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_nowrap()
+                .items_center()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .ty(if row.current { Ty::Heading } else { Ty::Body })
+                .mono()
+                .text_color(name_ink)
+                .when(!row.prefix.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(faint)
+                            .child(row.prefix.clone()),
+                    )
+                })
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_shrink_0()
+                        .truncate()
+                        .child(row.label.clone()),
+                )
+                .when_some(row.old_name.clone(), |d, name| {
+                    d.child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .ml(SPACE_4)
+                            .text_color(faint)
+                            .child(format!("← {name}")),
+                    )
+                }),
+        )
+        .when_some(row.commit.as_ref(), |d, commit| {
+            d.children(commit.chips.iter().enumerate().map(|(n, label)| {
+                chip(
+                    ("tree-chip", index * 8 + n),
+                    label.clone(),
+                    badge_tone(Some(Tone::Accent)),
+                    skin,
+                    ground,
+                )
+            }))
+        })
+        .when_some(row.release.clone(), |d, badge| {
+            d.child(
+                chip(
+                    ("tree-release", index),
+                    badge,
+                    badge_tone(None),
+                    skin,
+                    ground,
+                )
+                .max_w(px(96.))
+                .overflow_hidden()
+                .text_ellipsis()
+                .mono(),
+            )
+        })
+        .when(row.comments > 0, |d| {
+            d.child(icon_chip(
+                ("tree-comments", index),
+                AppIcon::MessageSquare,
+                row.comments.to_string(),
+                format!("{} comments", row.comments),
+                badge_tone(Some(Tone::Accent)),
+                skin,
+                ground,
+            ))
+        })
+        .when_some(row.findings, |d, (count, severity)| {
+            d.child(icon_chip(
+                ("tree-findings", index),
+                IconName::TriangleAlert,
+                count.to_string(),
+                format!("{count} findings"),
+                badge_tone(severity_tone(severity)),
+                skin,
+                ground,
+            ))
+        })
+        .when_some(row.kind, |d, kind| {
+            let (letter, word, tone) = status(kind);
+            let (plus, minus) = if row.reviewed || row.cursor {
+                (muted, muted)
+            } else {
+                (tone_ink(Tone::Ok), tone_ink(Tone::Danger))
+            };
+            d.child(
+                div()
+                    .h_flex()
+                    .gap(SPACE_4)
+                    .ty(Ty::Caption)
+                    .when_some(row.counts, |d, (adds, dels)| {
+                        d.child(div().text_color(plus).child(format!("+{adds}")))
+                            .child(div().text_color(minus).child(format!("−{dels}")))
+                    })
+                    .child(
+                        div()
+                            .id(("tree-status", index))
+                            .aria_label(word)
+                            .text_color(tone_ink(tone))
+                            .tooltip(move |window, cx| Tooltip::new(word).build(window, cx))
+                            .child(letter),
+                    ),
+            )
+        });
+    let open = row.commit.as_ref().filter(|commit| commit.opens).map(|_| {
+        button(("tree-open-commit", index), "Open", skin)
+            .style(ButtonStyle::Quiet)
+            .on(ground)
+            .tooltip("Open this commit alone as a new local review")
+            .on_click(move |_, window, cx| on_open_commit(window, cx))
+    });
+    div()
+        .h_flex()
+        .items_center()
+        .h(ROW_HEIGHT)
+        .w_full()
+        .pl(SPACE_4 + px(row.depth as f32 * 12.))
+        .pr(SPACE_4)
+        .child(main)
+        .children(open)
+        .into_any_element()
+}
 
 impl Workbench {
     pub(crate) fn activate_tree(
@@ -33,12 +317,19 @@ impl Workbench {
         }
         cx.notify();
     }
-    pub(crate) fn files(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn files(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let rows = self.browser.rows.clone();
         let selected = self.viewport.as_ref().map(|v| v.borrow().file.clone());
         let entity = cx.entity();
         let skin = self.skin();
-        let cursor = self.browser.cursor;
+        let ground = Ground::Surface;
+        let muted = skin.ink(Ink::Muted, skin.ground(ground));
+        // The cursor is where the keys act, so it shows only while the tree has them.
+        let cursor = self
+            .browser
+            .focus
+            .is_focused(window)
+            .then_some(self.browser.cursor);
         let snapshot = self.active.as_ref().map(|a| a.snapshot.clone());
         let viewed = self
             .active
@@ -120,18 +411,15 @@ impl Workbench {
                 div()
                     .h_flex()
                     .items_center()
-                    .px_3()
-                    .h(px(38.))
-                    .text_size(px(11.))
-                    .text_color(skin.muted)
+                    .px(SPACE_8)
+                    .h(BAR_HEIGHT)
+                    .ty(Ty::Caption)
+                    .text_color(muted)
                     .child(
-                        Button::new("switch-review")
-                            .ghost()
-                            .small()
-                            .cursor_pointer()
+                        button("switch-review", "Recent reviews", skin)
+                            .style(ButtonStyle::Quiet)
+                            .on(ground)
                             .icon(IconName::RotateCw)
-                            .label("Recent reviews")
-                            .accessibility_label("Recent reviews")
                             .tooltip(tip(
                                 "Go from one saved PR or merge request to another",
                                 Command::Recent,
@@ -152,30 +440,26 @@ impl Workbench {
                 )
             })
             .child(
-                div()
-                    .px_2()
-                    .pt_2()
-                    .pb_2()
-                    .child(Input::new(&self.filter_input).small()),
+                div().px(SPACE_8).py(SPACE_8).child(
+                    field(
+                        "filter-files",
+                        "Filter changed files",
+                        &self.filter_input,
+                        skin,
+                    )
+                    .icon(IconName::Search)
+                    .on(ground),
+                ),
             )
             .when(has_commits, |d| {
+                let e = entity.clone();
                 d.child(
-                    div().h_flex().px_2().pb_2().child(
-                        Button::new("group-by-commit")
-                            .ghost()
-                            .xsmall()
-                            .cursor_pointer()
-                            .label(if grouped {
-                                "Show by folder"
-                            } else {
-                                "Group by commit"
-                            })
-                            .tooltip(if grouped {
-                                "List the changed files by folder again"
-                            } else {
-                                "List the changed files under the commits that touched them"
-                            })
-                            .on_click(cx.listener(|a, _, _, c| a.toggle_commit_groups(c))),
+                    div().h_flex().px(SPACE_12).pb(SPACE_8).child(
+                        toggle("group-by-commit", "Group Files by Commit", grouped, skin)
+                            .on(ground)
+                            .on_toggle(move |_, _, cx| {
+                                e.update(cx, |a, c| a.toggle_commit_groups(c))
+                            }),
                     ),
                 )
             })
@@ -184,11 +468,11 @@ impl Workbench {
                     div()
                         .h_flex()
                         .items_center()
-                        .gap_1()
-                        .px_3()
-                        .pb_2()
-                        .text_size(px(11.))
-                        .text_color(skin.accent)
+                        .gap(SPACE_4)
+                        .px(SPACE_12)
+                        .pb(SPACE_8)
+                        .ty(Ty::Caption)
+                        .text_color(skin.tone_ink(Tone::Accent, skin.ground(ground)))
                         .child(
                             div()
                                 .flex_1()
@@ -197,11 +481,9 @@ impl Workbench {
                                 .child(format!("Only files {name} touched")),
                         )
                         .child(
-                            Button::new("release-filter-clear")
-                                .ghost()
-                                .xsmall()
-                                .cursor_pointer()
-                                .label("Show all")
+                            button("release-filter-clear", "Show all", skin)
+                                .style(ButtonStyle::Quiet)
+                                .on(ground)
                                 .tooltip("Show every changed file again")
                                 .on_click(cx.listener(|a, _, _, c| a.filter_release(None, c))),
                         ),
@@ -212,8 +494,8 @@ impl Workbench {
                     let Some(row) = rows.get(index) else {
                         return div().into_any_element();
                     };
-                    let e = entity.clone();
-                    let is_selected = row
+                    let file = row.file.as_ref().and_then(|id| snapshot.as_ref()?.file(id));
+                    let current = row
                         .file
                         .as_ref()
                         .is_some_and(|id| Some(id) == selected.as_ref());
@@ -221,22 +503,6 @@ impl Workbench {
                         .file
                         .as_ref()
                         .is_some_and(|id| viewed.get(&id.0) == Some(&true));
-                    let stats = row
-                        .file
-                        .as_ref()
-                        .and_then(|id| snapshot.as_ref()?.file(id))
-                        .map(|f| (f.additions(), f.deletions(), f.kind));
-                    let comment_count = row
-                        .file
-                        .as_ref()
-                        .and_then(|id| snapshot.as_ref()?.file(id))
-                        .map(|f| counts.get(&f.display_path()).copied().unwrap_or(0))
-                        .unwrap_or(0);
-                    let mark = row
-                        .file
-                        .as_ref()
-                        .and_then(|id| snapshot.as_ref()?.file(id))
-                        .and_then(|f| marks.get(&f.display_path()).copied());
                     // Old and new full paths, for a file that moved; the tooltip and label show both.
                     let moved = row.old_path.clone().filter(|old| *old != row.path);
                     let old_name = moved
@@ -258,8 +524,7 @@ impl Workbench {
                     let commit = row.commit.and_then(|i| {
                         let list = snapshot.as_ref()?.overview.commits.as_ref()?;
                         let c = list.commits.get(i)?;
-                        let opens = list.open_request(i).is_some();
-                        Some((i, c.clone(), opens))
+                        Some((i, c.clone(), list.open_request(i).is_some()))
                     });
                     let tooltip = match (&commit, &release) {
                         (Some((_, c, _)), _) => {
@@ -272,225 +537,47 @@ impl Workbench {
                         (None, Some((_, names))) => format!("{full_path}\nReleases: {names}"),
                         (None, None) => full_path.clone(),
                     };
-                    let icon = if row.file.is_some() {
-                        div()
-                            .h_flex()
-                            .items_center()
-                            .gap_0p5()
-                            .child(Icon::new(AppIcon::for_path(&row.path)).size(px(13.)))
-                            .when(reviewed, |d| {
-                                d.child(
-                                    Icon::new(IconName::Check)
-                                        .size(px(9.))
-                                        .text_color(skin.positive),
-                                )
-                            })
-                    } else {
-                        div().child(
-                            Icon::new(if row.expanded {
-                                IconName::ChevronDown
-                            } else {
-                                IconName::ChevronRight
-                            })
-                            .size(px(13.))
-                            .text_color(skin.muted),
-                        )
+                    let spec = FileRow {
+                        index,
+                        depth: row.depth,
+                        label: row.label.clone(),
+                        prefix: row.prefix.clone(),
+                        old_name,
+                        full_path,
+                        tooltip,
+                        icon: row.file.is_some().then(|| AppIcon::for_path(&row.path)),
+                        expanded: row.expanded,
+                        current,
+                        cursor: cursor == Some(index),
+                        reviewed,
+                        commit: commit.as_ref().map(|(_, c, opens)| CommitHead {
+                            short_sha: c.short_sha().to_owned(),
+                            chips: c.chips().into_iter().map(|chip| chip.to_string()).collect(),
+                            opens: *opens,
+                        }),
+                        release: release.map(|(badge, _)| badge),
+                        comments: file
+                            .map(|f| counts.get(&f.display_path()).copied().unwrap_or(0))
+                            .unwrap_or(0),
+                        findings: file.and_then(|f| marks.get(&f.display_path()).copied()),
+                        counts: file
+                            .and_then(|f| line_counts(f.content, f.additions(), f.deletions())),
+                        kind: file.map(|f| f.kind),
                     };
-                    div()
-                        .h_flex()
-                        .items_center()
-                        .h(px(29.))
-                        .w_full()
-                        .pl(px(5. + row.depth as f32 * 12.))
-                        .pr_1()
-                        .bg(if is_selected {
-                            skin.accent.opacity(0.13)
-                        } else {
-                            skin.surface
-                        })
-                        .border_l_2()
-                        .border_color(if is_selected {
-                            skin.accent
-                        } else {
-                            skin.surface
-                        })
-                        .child(
-                            Button::new(("tree", index))
-                                .cursor_pointer()
-                                .ghost()
-                                .small()
-                                // A commit header leaves room for its Open button.
-                                .when(commit.is_none(), |b| b.w_full())
-                                .when(commit.is_some(), |b| b.flex_1().min_w_0())
-                                .justify_start()
-                                .tab_stop(false)
-                                .tooltip(tooltip)
-                                .accessibility_label(full_path.clone())
-                                .child(icon)
-                                .when_some(commit.clone(), |b, (_, c, _)| {
-                                    b.child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_size(px(11.))
-                                            .text_color(skin.muted)
-                                            .font_family(crate::theme::code_font())
-                                            .child(c.short_sha().to_owned()),
-                                    )
-                                })
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_row()
-                                        .flex_nowrap()
-                                        .items_center()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_size(px(12.))
-                                        .text_color(if is_selected && !reviewed {
-                                            skin.text
-                                        } else {
-                                            skin.muted
-                                        })
-                                        .font_family(crate::theme::code_font())
-                                        .when(!row.prefix.is_empty(), |d| {
-                                            d.child(
-                                                div()
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .text_color(skin.muted.opacity(0.6))
-                                                    .child(row.prefix.clone()),
-                                            )
-                                        })
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .flex_shrink_0()
-                                                .truncate()
-                                                .child(row.label.clone()),
-                                        )
-                                        .when_some(old_name, |d, name| {
-                                            d.child(
-                                                div()
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .ml_1()
-                                                    .text_color(skin.muted.opacity(0.6))
-                                                    .child(format!("← {name}")),
-                                            )
-                                        }),
-                                )
-                                .when_some(commit.clone(), |b, (_, c, _)| {
-                                    b.children(c.chips().into_iter().map(|chip| {
-                                        div()
-                                            .flex_shrink_0()
-                                            .px_1()
-                                            .rounded_sm()
-                                            .bg(skin.accent.opacity(0.12))
-                                            .text_color(skin.accent)
-                                            .text_size(px(10.))
-                                            .child(chip)
-                                    }))
-                                })
-                                .when_some(release, |b, (badge, _)| {
-                                    b.child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .max_w(px(96.))
-                                            .text_ellipsis()
-                                            .px_1()
-                                            .rounded_sm()
-                                            .bg(skin.muted.opacity(0.12))
-                                            .text_color(skin.muted)
-                                            .text_size(px(10.))
-                                            .font_family(crate::theme::code_font())
-                                            .child(badge),
-                                    )
-                                })
-                                .when(comment_count > 0, |b| {
-                                    b.child(
-                                        div()
-                                            .h_flex()
-                                            .gap_0p5()
-                                            .px_1()
-                                            .rounded_sm()
-                                            .bg(skin.accent.opacity(0.12))
-                                            .text_color(skin.accent)
-                                            .text_size(px(10.))
-                                            .child(Icon::new(AppIcon::MessageSquare).size(px(9.)))
-                                            .child(format!("{comment_count}")),
-                                    )
-                                })
-                                .when_some(mark, |b, (count, severity)| {
-                                    let color = skin.severity(severity);
-                                    b.child(
-                                        div()
-                                            .px_1()
-                                            .rounded_sm()
-                                            .bg(color.opacity(0.14))
-                                            .text_color(color)
-                                            .text_size(px(10.))
-                                            .child(format!("{count}")),
-                                    )
-                                })
-                                .when_some(stats, |b, (adds, dels, kind)| {
-                                    let (badge, color) = match kind {
-                                        ChangeKind::Added => ("A", skin.positive),
-                                        ChangeKind::Deleted => ("D", skin.negative),
-                                        ChangeKind::Modified => ("M", skin.warning),
-                                        ChangeKind::Renamed => ("R", skin.accent),
-                                        ChangeKind::Copied => ("C", skin.accent),
-                                    };
-                                    b.child(
-                                        div()
-                                            .h_flex()
-                                            .gap_1()
-                                            .text_size(px(10.))
-                                            .child(
-                                                div()
-                                                    .text_color(if reviewed {
-                                                        skin.muted.opacity(0.7)
-                                                    } else {
-                                                        skin.positive
-                                                    })
-                                                    .child(format!("+{adds}")),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_color(if reviewed {
-                                                        skin.muted.opacity(0.7)
-                                                    } else {
-                                                        skin.negative
-                                                    })
-                                                    .child(format!("−{dels}")),
-                                            )
-                                            .child(div().text_color(color).child(badge)),
-                                    )
-                                })
-                                .when(index == cursor, |b| {
-                                    b.border_color(skin.accent.opacity(0.35))
-                                })
-                                .on_click(move |_, w, c| {
-                                    e.update(c, |a, c| a.activate_tree(index, w, c, true));
-                                }),
-                        )
-                        .when_some(commit.filter(|(_, _, opens)| *opens), |d, (i, _, _)| {
-                            let e = entity.clone();
-                            d.child(
-                                Button::new(("tree-open-commit", index))
-                                    .ghost()
-                                    .xsmall()
-                                    .cursor_pointer()
-                                    .tab_stop(false)
-                                    .label("Open")
-                                    .tooltip("Open this commit alone as a new local review")
-                                    .on_click(move |_, _, c| {
-                                        e.update(c, |a, c| a.open_commit(i, c));
-                                    }),
-                            )
-                        })
-                        .into_any_element()
+                    let (open, activate) = (entity.clone(), entity.clone());
+                    let commit_index = commit.map(|(i, _, _)| i);
+                    file_row(
+                        &spec,
+                        skin,
+                        move |w, c| {
+                            activate.update(c, |a, c| a.activate_tree(index, w, c, true));
+                        },
+                        move |_, c| {
+                            if let Some(i) = commit_index {
+                                open.update(c, |a, c| a.open_commit(i, c));
+                            }
+                        },
+                    )
                 })
                 .flex_1()
                 .min_h_0(),
@@ -509,5 +596,140 @@ impl Workbench {
         }
         self.schedule_view_save(cx);
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chrome::node_count::{counted, take};
+    use core::prelude::v1::test;
+    use gpui_kit::TestAppContext;
+
+    fn plain_row() -> FileRow {
+        FileRow {
+            index: 0,
+            depth: 0,
+            label: "a.rs".into(),
+            prefix: String::new(),
+            old_name: None,
+            full_path: "a.rs".into(),
+            tooltip: "a.rs".into(),
+            icon: Some(AppIcon::File),
+            expanded: false,
+            current: false,
+            cursor: false,
+            reviewed: false,
+            commit: None,
+            release: None,
+            comments: 0,
+            findings: None,
+            counts: Some((1, 1)),
+            kind: Some(ChangeKind::Modified),
+        }
+    }
+
+    struct Probe(FileRow);
+
+    impl Render for Probe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            counted(file_row(&self.0, Skin::new(true), |_, _| {}, |_, _| {}))
+        }
+    }
+
+    /// The layout nodes one row asks for in the first frame of a fresh window.
+    fn nodes(cx: &mut TestAppContext, row: FileRow) -> usize {
+        cx.update(gpui_kit::init);
+        let (_, cx) = cx.add_window_view(|_, _| Probe(row));
+        cx.run_until_parked();
+        take().first().copied().expect("the row was laid out")
+    }
+
+    /// A large review draws a screenful of these, so an added wrapper shows up here first.
+    const PLAIN_ROW_NODES: usize = 14;
+
+    #[gpui_kit::test]
+    fn a_plain_file_row_keeps_its_element_count(cx: &mut TestAppContext) {
+        assert_eq!(nodes(cx, plain_row()), PLAIN_ROW_NODES);
+    }
+
+    #[gpui_kit::test]
+    fn marking_a_row_current_or_under_the_cursor_adds_no_element(cx: &mut TestAppContext) {
+        let plain = nodes(cx, plain_row());
+        let current = nodes(
+            cx,
+            FileRow {
+                current: true,
+                ..plain_row()
+            },
+        );
+        let cursor = nodes(
+            cx,
+            FileRow {
+                cursor: true,
+                ..plain_row()
+            },
+        );
+        let both = nodes(
+            cx,
+            FileRow {
+                current: true,
+                cursor: true,
+                ..plain_row()
+            },
+        );
+        assert_eq!([current, cursor, both], [plain; 3]);
+    }
+
+    #[test]
+    fn a_binary_file_shows_no_counts_and_a_text_file_does() {
+        assert_eq!(line_counts(ContentKind::Text, 3, 1), Some((3, 1)));
+        assert_eq!(line_counts(ContentKind::Binary, 0, 0), None);
+        assert_eq!(line_counts(ContentKind::Submodule, 0, 0), None);
+    }
+
+    #[test]
+    fn each_status_letter_says_its_word_on_hover() {
+        let words: Vec<_> = [
+            ChangeKind::Modified,
+            ChangeKind::Added,
+            ChangeKind::Renamed,
+            ChangeKind::Deleted,
+        ]
+        .into_iter()
+        .map(|kind| (status(kind).0, status(kind).1))
+        .collect();
+        assert_eq!(
+            words,
+            [
+                ("M", "Modified"),
+                ("A", "Added"),
+                ("R", "Renamed"),
+                ("D", "Deleted")
+            ]
+        );
+    }
+
+    #[test]
+    fn the_current_row_differs_from_a_hovered_row_and_keeps_its_look_under_the_pointer() {
+        use crate::design::row_colors;
+        let skin = Skin::new(true);
+        let ground = Ground::Surface;
+        let current = row_colors(false, true, true, Ty::Body, skin, ground);
+        let rest = row_colors(false, false, true, Ty::Body, skin, ground);
+        assert_eq!(current.fill, Some(skin.tint(Tone::Accent, ground)));
+        assert_eq!(current.weight, gpui_kit::FontWeight::SEMIBOLD);
+        // file_row sets the name's weight through this role, not through the colours.
+        assert_eq!(Ty::Heading.weight(), current.weight);
+        assert_eq!(rest.fill, None);
+        assert_eq!(rest.hover, Some(skin.control_hover(ground)));
+        assert_ne!(current.hover, rest.hover);
+        assert!(
+            current.hover.is_some(),
+            "the current row still answers the pointer"
+        );
+        let cursor = row_colors(true, true, true, Ty::Body, skin, ground);
+        assert_eq!(cursor.fill, Some(skin.accent));
+        assert_ne!(cursor.fill, current.fill);
     }
 }

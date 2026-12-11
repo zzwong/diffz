@@ -681,31 +681,13 @@ impl Workbench {
         let skin = self.skin();
         let list = self.active.as_ref()?.snapshot.overview.commits.as_ref()?;
         let mut section = div().v_flex().gap_1().flex_shrink_0().child(
-            div()
-                .h_flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .flex_1()
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(format!("Commits · {}", list.commits.len())),
-                )
-                .when(!list.commits.is_empty(), |d| {
-                    d.child(
-                        Button::new("commit-groups")
-                            .ghost()
-                            .xsmall()
-                            .cursor_pointer()
-                            .label(if self.group_by_commit {
-                                "Show files by folder"
-                            } else {
-                                "Group files by commit"
-                            })
-                            .on_click(cx.listener(|a, _, _, c| a.toggle_commit_groups(c))),
-                    )
-                }),
+            div().h_flex().items_center().gap_2().child(
+                div()
+                    .flex_1()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(format!("Commits · {}", list.commits.len())),
+            ),
         );
         if list.truncated {
             section = section.child(
