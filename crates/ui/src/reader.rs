@@ -1,10 +1,12 @@
 use crate::{
     app::{Panel, PanelResizeState, Workbench},
     commands::{self, Command},
+    design::{ButtonStyle, NoticeTone, PICKER_WIDTH, SPACE_12, SPACE_20, button, empty, notice},
+    theme::{Ground, Skin},
     viewport::ContextRequest,
 };
-use diffz_core::{domain::*, provider::OpenRequest};
-use gpui_kit::component::{StyledExt, button::*, input::Input};
+use diffz_core::{domain::*, patch::ContentKind, provider::OpenRequest};
+use gpui_kit::component::StyledExt;
 use gpui_kit::{prelude::*, *};
 
 mod command_handlers;
@@ -231,16 +233,15 @@ impl Workbench {
                 .track_focus(&self.diff_focus)
                 .v_flex()
                 .size_full()
-                .p_8()
-                .gap_3()
+                .p(SPACE_20)
+                .gap(SPACE_12)
                 .child("diffz")
                 .child("Open a source, or begin with the long Markdown fixture.")
                 .child(
                     div().h_flex().child(
-                        Button::new("demo")
-                            .cursor_pointer()
-                            .primary()
-                            .label("Open Markdown fixture")
+                        button("demo", "Open Markdown Fixture", self.skin())
+                            .style(ButtonStyle::Primary)
+                            .on(Ground::Base)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.open(OpenRequest::Fixture("F01".into()), false, cx)
                             })),
@@ -263,7 +264,10 @@ impl Workbench {
         let skin = self.skin();
         let note = {
             let v = v.borrow();
-            v.snapshot.file(&v.file).and_then(|f| f.empty_note())
+            v.snapshot.file(&v.file).and_then(|f| {
+                f.empty_note()
+                    .map(|note| (note, f.content == ContentKind::Binary))
+            })
         };
         div()
             .id("source-viewport")
@@ -410,7 +414,7 @@ impl Workbench {
                 )
                 .size_full(),
             )
-            .when_some(note, |d, note| {
+            .when_some(note, |d, (note, binary)| {
                 d.child(
                     div()
                         .absolute()
@@ -418,13 +422,27 @@ impl Workbench {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .px_8()
-                        .text_size(px(13.))
-                        .text_color(skin.muted)
-                        .text_center()
-                        .child(note),
+                        .px(SPACE_20)
+                        .child(file_note("source-note", note, binary, skin)),
                 )
             })
+            .into_any_element()
+    }
+}
+
+/// The one message a file with nothing to draw gets, centred in the view. A binary file's is
+/// a notice; the others say a sentence of what happened to the file.
+pub(crate) fn file_note(id: &'static str, note: String, binary: bool, skin: Skin) -> AnyElement {
+    let ground = Ground::Base;
+    if binary {
+        div()
+            .max_w(PICKER_WIDTH)
+            .child(notice(id, NoticeTone::Neutral, note, skin).on(ground))
+            .into_any_element()
+    } else {
+        empty(id, note, skin, ground)
+            .max_w(PICKER_WIDTH)
+            .text_center()
             .into_any_element()
     }
 }

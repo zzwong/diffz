@@ -137,6 +137,25 @@ fn commits_group_the_tree_and_each_opens_alone(cx: &mut TestAppContext) {
             assert_eq!(app.browser.rows.len(), 1);
             app.toggle_commit_groups(cx);
         });
+        workbench.update(cx, |app, cx| {
+            // The palette command and the tree's control flip the same state.
+            use crate::commands::{COMMANDS, Command as Run};
+            app.palette_input
+                .update(cx, |input, cx| input.set_value("group files", window, cx));
+            let listed: Vec<_> = app
+                .palette_matches(cx)
+                .into_iter()
+                .map(|hit| COMMANDS[hit.index].1)
+                .collect();
+            assert_eq!(listed, ["Group Files by Commit"]);
+            assert!(app.group_by_commit);
+            app.command(Run::GroupByCommit, window, cx);
+            assert!(!app.group_by_commit);
+            assert_eq!(app.browser.rows.len(), 1);
+            app.command(Run::GroupByCommit, window, cx);
+            assert!(app.group_by_commit);
+            assert_eq!(app.browser.rows.len(), 4);
+        });
     })
     .unwrap();
 

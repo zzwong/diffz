@@ -51,12 +51,6 @@ impl DisplayRow {
 }
 pub fn rows(file: &FileChange, split: bool) -> Vec<DisplayRow> {
     let mut out = vec![];
-    if file.content != ContentKind::Text {
-        out.push(DisplayRow::Notice(format!(
-            "{:?} change — executable and binary content are not opened",
-            file.content
-        )));
-    }
     if file.old_mode != file.new_mode {
         let label = match file.kind {
             ChangeKind::Added => {
@@ -80,10 +74,16 @@ pub fn rows(file: &FileChange, split: bool) -> Vec<DisplayRow> {
         out.push(DisplayRow::Notice(label));
     }
     if file.hunks.is_empty() {
-        out.push(DisplayRow::Notice(format!(
-            "{:?}: metadata-only change",
-            file.kind
-        )));
+        // Binary and submodule files have their own note in the reader. "Metadata-only"
+        // is a claim about text, and only a mode or a name changed here.
+        let metadata_only = file.content == ContentKind::Text
+            && (file.old_mode != file.new_mode || file.moved_from().is_some());
+        if metadata_only {
+            out.push(DisplayRow::Notice(format!(
+                "{:?}: metadata-only change",
+                file.kind
+            )));
+        }
         return out;
     }
     for h in &file.hunks {

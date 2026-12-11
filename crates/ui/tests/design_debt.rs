@@ -21,6 +21,8 @@ const KINDS: [&str; 7] = [
     "opacity_literal",
 ];
 
+const PROSE_FILE: &str = "rich_view.rs";
+
 type Counts = BTreeMap<String, BTreeMap<String, u32>>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -275,7 +277,16 @@ fn scan(dir: &Path, root: &Path, counts: &mut Counts) {
                 scan(&path, root, counts);
             }
         } else if path.extension().is_some_and(|ext| ext == "rs") {
-            let found = count_patterns(&fs::read_to_string(&path).unwrap());
+            let source = fs::read_to_string(&path).unwrap();
+            let mut found = count_patterns(&source);
+            // Rendered prose is the one place a size follows the reader's code size, so
+            // `content_size` is a text_size anywhere else.
+            if relative != PROSE_FILE {
+                let n = calls(&normalise(&code_only(&source)), "content_size").len() as u32;
+                if n > 0 {
+                    *found.entry("text_size".to_string()).or_default() += n;
+                }
+            }
             if !found.is_empty() {
                 counts.insert(relative, found);
             }
@@ -580,6 +591,16 @@ mod scanner {
     fn comments_and_strings_do_not_count() {
         let source = "// .text_size(px(1.))\n/* .font_semibold() */\nlet s = \".text_size(1)\"; let r = r#\".small()\"#; let c = '\"';\n";
         assert!(count_patterns(source).is_empty());
+    }
+
+    #[test]
+    fn content_size_counts_as_a_text_size_outside_the_prose_view() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("rich_view.rs"), "d.content_size(f)").unwrap();
+        fs::write(dir.path().join("panel.rs"), "d.content_size(f)").unwrap();
+        let counts = count_tree(dir.path());
+        assert_eq!(counts.keys().collect::<Vec<_>>(), ["panel.rs"]);
+        assert_eq!(counts["panel.rs"]["text_size"], 1);
     }
 
     #[test]

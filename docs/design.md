@@ -111,6 +111,10 @@ Fills are opaque so that a ratio can be computed against them.
 | `CaptionStrong` | 11 / 16     | Semibold | list section labels (in `Muted`), chips              |
 | `Keycap`        | 10 / 12     | Medium   | keycap glyphs only                                   |
 
+Prose that follows the user's code size, such as a rendered Markdown file in
+the diff, takes its line height from its role and its size from
+`TypeStyle::content_size`.
+
 Emphasis comes from the role's weight and ink, not from capitals. Monospace
 text in chrome, such as a path or a SHA, takes the size of the role it sits
 in and changes only the family. Labels painted inside the diff follow the
@@ -196,10 +200,12 @@ state directory and opens no review.
 
 - `controls.rs`: `Button` in five styles (Quiet, Neutral, Accent, Primary,
   Danger), `Segmented`, `Toggle`, `keycap`, `key_hints` and
-  `key_hints_without_enter`, `chip`, `status_mark`, `Field` (also as a number
-  field that steps with Up and Down), `TextArea` with `text_pane` for its
-  rendered form, `SizeGrid`, `Disclosure`. A disabled button says why, beside it
-  or in the status bar. A copy button says Copied for two seconds.
+  `key_hints_without_enter`, `key_hint` (one keycap with its words, pressable
+  when it has a click handler), `chip` and `icon_chip` (a chip with a leading
+  icon), `status_mark`, `Field` (also as a number field that steps with Up and
+  Down), `TextArea` with `text_pane` for its rendered form, `SizeGrid`,
+  `Disclosure`. A disabled button says why, beside it or in the status bar. A
+  copy button says Copied for two seconds.
 - `rows.rs`: `ListRow` with the cursor, current and chosen looks above (its tail
   can be set in the code font), match letters, one or several keycaps, a check
   for the row in use, `section_label`, `SectionHeading`, `Card` and `Row`.

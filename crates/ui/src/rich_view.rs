@@ -3,12 +3,16 @@
 //! Read-only; commenting and selection live in the source view.
 use crate::{
     app::Workbench,
-    theme::Skin,
-    viewport::{BAR, vertical_thumb},
+    design::{Role as Ty, SPACE_8, SPACE_20, TypeStyle, empty, markdown_style_sized},
+    reader::file_note,
+    theme::{Ground, Ink, Skin, Tone},
+    viewport::{BAR, thumb_color, vertical_thumb},
 };
 use diffz_core::domain::{FileId, SnapshotId};
+use diffz_core::patch::ContentKind;
 use diffz_core::rich::{RichBlock, RichItem, RichKind, rich_diff};
-use gpui_kit::component::{StyledExt, text::TextView};
+use gpui_kit::base::text::TextView;
+use gpui_kit::component::StyledExt;
 use gpui_kit::{prelude::*, *};
 use std::rc::Rc;
 
@@ -111,7 +115,7 @@ impl Workbench {
             .key_context("WorkbenchDiff")
             .track_focus(&self.diff_focus)
             .px_6()
-            .text_size(px(font))
+            .content_size(font)
             .text_color(skin.text)
             // The list handles its own scrolling first (children bubble ahead of parents); here we
             // track the gesture and choose whether a pull at either end turns to another file.
@@ -150,25 +154,27 @@ impl Workbench {
         if items.is_empty() {
             let note = self.viewport.as_ref().and_then(|v| {
                 let v = v.borrow();
-                v.snapshot.file(&v.file).and_then(|f| f.empty_note())
+                v.snapshot.file(&v.file).and_then(|f| {
+                    f.empty_note()
+                        .map(|note| (note, f.content == ContentKind::Binary))
+                })
             });
-            return match note {
-                Some(note) => container
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .px_8()
-                    .text_size(px(13.))
-                    .text_color(skin.muted)
-                    .text_center()
-                    .child(note),
-                None => container.p_4().child(
-                    div()
-                        .text_color(skin.muted)
-                        .child("This file has nothing to render."),
-                ),
-            }
-            .into_any_element();
+            return container
+                .flex()
+                .items_center()
+                .justify_center()
+                .px(SPACE_20)
+                .child(match note {
+                    Some((note, binary)) => file_note("rich-note", note, binary, skin),
+                    None => empty(
+                        "rich-empty",
+                        "This file has nothing to render.",
+                        skin,
+                        Ground::Base,
+                    )
+                    .into_any_element(),
+                })
+                .into_any_element();
         }
         let bar_state = state.clone();
         let thumb = self
@@ -185,9 +191,9 @@ impl Workbench {
                         (RichItem::Gap { count, .. }, _) => gap(*count, &skin),
                         (RichItem::Block(b), html) => {
                             if split {
-                                split_row(ix, b, &skin, *html)
+                                split_row(ix, b, &skin, font, *html)
                             } else {
-                                stacked_row(ix, b, &skin, *html)
+                                stacked_row(ix, b, &skin, font, *html)
                             }
                         }
                     };
@@ -250,7 +256,7 @@ fn scrollbar(
                 .left(px(2.))
                 .w(px(BAR - 4.))
                 .h(px(height))
-                .bg(skin.muted.opacity(0.5)),
+                .bg(thumb_color(*skin)),
         )
 }
 /// Scroll the list to the pointer's share of the track, as the source view does.
@@ -417,10 +423,10 @@ fn gap(count: u32, skin: &Skin) -> Div {
     div()
         .h_flex()
         .items_center()
-        .gap_2()
+        .gap(SPACE_8)
         .py_1()
-        .text_size(px(11.))
-        .text_color(skin.muted)
+        .ty(Ty::Caption)
+        .text_color(skin.ink(Ink::Muted, skin.ground(Ground::Base)))
         .child(rule())
         .child(format!(
             "{count} unchanged line{}",
@@ -429,49 +435,77 @@ fn gap(count: u32, skin: &Skin) -> Div {
         .child(rule())
 }
 /// Unified layout: a changed block puts removed text over added text.
-fn stacked_row(i: usize, b: &RichBlock, skin: &Skin, html: bool) -> Div {
+fn stacked_row(i: usize, b: &RichBlock, skin: &Skin, font: f32, html: bool) -> Div {
     let mut row = div().v_flex().gap_1();
     match b.kind {
         RichKind::Same => {
             if let Some(text) = &b.new {
-                row = row.child(cell(("rich-same", i), text, None, html));
+                row = row.child(cell(("rich-same", i), text, None, skin, font, html));
             }
         }
         RichKind::Added => {
             if let Some(text) = &b.new {
-                row = row.child(cell(("rich-new", i), text, Some(skin.positive), html));
+                row = row.child(cell(
+                    ("rich-new", i),
+                    text,
+                    Some(Tone::Ok),
+                    skin,
+                    font,
+                    html,
+                ));
             }
         }
         RichKind::Removed => {
             if let Some(text) = &b.old {
-                row = row.child(cell(("rich-old", i), text, Some(skin.negative), html));
+                row = row.child(cell(
+                    ("rich-old", i),
+                    text,
+                    Some(Tone::Danger),
+                    skin,
+                    font,
+                    html,
+                ));
             }
         }
         RichKind::Changed => {
             if let Some(text) = &b.old {
-                row = row.child(cell(("rich-old", i), text, Some(skin.negative), html));
+                row = row.child(cell(
+                    ("rich-old", i),
+                    text,
+                    Some(Tone::Danger),
+                    skin,
+                    font,
+                    html,
+                ));
             }
             if let Some(text) = &b.new {
-                row = row.child(cell(("rich-new", i), text, Some(skin.positive), html));
+                row = row.child(cell(
+                    ("rich-new", i),
+                    text,
+                    Some(Tone::Ok),
+                    skin,
+                    font,
+                    html,
+                ));
             }
         }
     }
     row
 }
 /// Split layout: old left, new right, with empty cells holding the alignment.
-fn split_row(i: usize, b: &RichBlock, skin: &Skin, html: bool) -> Div {
+fn split_row(i: usize, b: &RichBlock, skin: &Skin, font: f32, html: bool) -> Div {
     let (old_tint, new_tint) = match b.kind {
         RichKind::Same => (None, None),
-        RichKind::Added => (None, Some(skin.positive)),
-        RichKind::Removed => (Some(skin.negative), None),
-        RichKind::Changed => (Some(skin.negative), Some(skin.positive)),
+        RichKind::Added => (None, Some(Tone::Ok)),
+        RichKind::Removed => (Some(Tone::Danger), None),
+        RichKind::Changed => (Some(Tone::Danger), Some(Tone::Ok)),
     };
     // Each side takes half the row: under flex the text element reports its
     // unwrapped width, so one long line would crush the other side entirely.
-    let side = |id: (&'static str, usize), text: Option<&String>, tint: Option<Hsla>| {
+    let side = |id: (&'static str, usize), text: Option<&String>, tint: Option<Tone>| {
         let half = div().w_1_2().flex_none().min_w_0();
         match text {
-            Some(text) => half.child(cell(id, text, tint, html)),
+            Some(text) => half.child(cell(id, text, tint, skin, font, html)),
             None => half,
         }
     };
@@ -483,17 +517,31 @@ fn split_row(i: usize, b: &RichBlock, skin: &Skin, html: bool) -> Div {
         .child(side(("rich-old", i), b.old.as_ref(), old_tint).pr_1p5())
         .child(side(("rich-new", i), b.new.as_ref(), new_tint).pl_1p5())
 }
-fn cell(id: (&'static str, usize), text: &str, tint: Option<Hsla>, html: bool) -> Div {
+/// One block of prose, in the shared Markdown style at the size the reader chose for code. A
+/// changed block takes the tint of its tone over the diff's ground.
+fn cell(
+    id: (&'static str, usize),
+    text: &str,
+    tint: Option<Tone>,
+    skin: &Skin,
+    font: f32,
+    html: bool,
+) -> Div {
+    let style = markdown_style_sized(*skin, Ground::Base, font);
     div()
         .w_full()
         .min_w_0()
         .px_2()
         .py_1()
-        .when_some(tint, |d, tint| d.bg(tint.opacity(0.12)))
+        .when_some(tint, |d, tone| d.bg(skin.tint(tone, Ground::Base)))
         .child(if html {
-            TextView::html(id, text.to_owned()).selectable(false)
+            TextView::html(id, text.to_owned())
+                .selectable(false)
+                .style(style)
         } else {
-            TextView::markdown(id, text.to_owned()).selectable(false)
+            TextView::markdown(id, text.to_owned())
+                .selectable(false)
+                .style(style)
         })
 }
 #[cfg(test)]

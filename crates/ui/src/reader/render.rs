@@ -1,4 +1,24 @@
 use super::*;
+use crate::design::{
+    ButtonStyle, NoticeTone, PICKER_WIDTH, Role as Ty, SPACE_8, SPACE_12, TypeStyle, button, field,
+    notice,
+};
+use crate::theme::Ground;
+use gpui_kit::component::IconName;
+
+/// What Find says at the end of its field: which match is shown out of how many, how many
+/// there are before one is shown, or that there are none. A field with no query says nothing.
+fn find_count(query_empty: bool, shown: usize, hits: usize) -> Option<String> {
+    if query_empty {
+        None
+    } else if hits == 0 {
+        Some("No matches".into())
+    } else if shown < hits {
+        Some(format!("{} of {hits}", shown + 1))
+    } else {
+        Some(format!("{hits} matches"))
+    }
+}
 
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -7,69 +27,89 @@ impl Render for Workbench {
         let titlebar = self.topbar(window, cx);
         let toolbar = self.toolbar(cx);
         let mut source = div().v_flex().flex_1().min_w_0().min_h_0().child(toolbar);
+        let page = Ground::Base;
         if self.find_visible {
+            let count = find_count(
+                self.find_input.read(cx).value().is_empty(),
+                self.search_index,
+                self.search_hits.len(),
+            );
+            let mut find = field("find-field", "Find in diff", &self.find_input, skin)
+                .icon(IconName::Search)
+                .on(page);
+            if let Some(count) = count {
+                find = find.trailing(count);
+            }
             source = source.child(
                 div()
                     .h_flex()
-                    .px_3()
-                    .py_2()
-                    .gap_2()
-                    .child(Input::new(&self.find_input))
-                    .child(if self.search_index < self.search_hits.len() {
-                        format!("{} of {}", self.search_index + 1, self.search_hits.len())
-                    } else {
-                        format!("{} matches", self.search_hits.len())
-                    })
+                    .px(SPACE_12)
+                    .py(SPACE_8)
+                    .gap(SPACE_8)
+                    .child(div().flex_1().min_w_0().max_w(PICKER_WIDTH).child(find))
                     .child(
-                        Button::new("prev-match")
-                            .cursor_pointer()
-                            .label("Previous")
+                        button("prev-match", "Previous", skin)
+                            .style(ButtonStyle::Quiet)
+                            .on(page)
+                            .tooltip(format!(
+                                "Previous match · {}",
+                                crate::commands::display_key("shift-enter")
+                            ))
                             .on_click(cx.listener(|a, _, _, c| a.navigate_hit(false, c))),
                     )
                     .child(
-                        div()
-                            .track_focus(&self.find_next_focus)
-                            .rounded_md()
-                            .border_1()
-                            .border_color(if self.find_next_focus.contains_focused(window, cx) {
-                                skin.accent
-                            } else {
-                                skin.base.opacity(0.)
-                            })
-                            .child(
-                                Button::new("next-match")
-                                    .cursor_pointer()
-                                    .label("Next")
-                                    .on_click(cx.listener(|a, _, _, c| a.navigate_hit(true, c))),
-                            ),
+                        button("next-match", "Next", skin)
+                            .style(ButtonStyle::Quiet)
+                            .on(page)
+                            .focus_handle(&self.find_next_focus)
+                            .tooltip(format!(
+                                "Next match · {}",
+                                crate::commands::display_key("enter")
+                            ))
+                            .on_click(cx.listener(|a, _, _, c| a.navigate_hit(true, c))),
                     ),
             );
         }
+        // Find's own padding already spaces the stack from the toolbar rule when it is open.
+        let mut notices = div().v_flex().gap(SPACE_8).px(SPACE_12).pb(SPACE_8);
+        if !self.find_visible {
+            notices = notices.pt(SPACE_8);
+        }
+        let mut noticed = false;
         if self.offered.is_some() {
-            source = source.child(
-                div()
-                    .h_flex()
-                    .gap_3()
-                    .p_2()
-                    .bg(skin.raised)
-                    .child("A newer revision exists. Your reviewed snapshot is still on screen.")
-                    .child(
-                        Button::new("accept-revision")
-                            .cursor_pointer()
-                            .label("Open new revision")
-                            .on_click(cx.listener(|a, _, _, c| a.accept_offer(c))),
-                    ),
+            noticed = true;
+            notices = notices.child(
+                notice(
+                    "revision-offer",
+                    NoticeTone::Accent,
+                    "A newer revision exists. Your reviewed snapshot is still on screen.",
+                    skin,
+                )
+                .on(page)
+                .action(
+                    button("accept-revision", "Open New Revision", skin)
+                        .style(ButtonStyle::Accent)
+                        .on(page)
+                        .on_click(cx.listener(|a, _, _, c| a.accept_offer(c))),
+                ),
             );
         }
         if let Some(a) = &self.active {
             // Unreadable blame is named from the attribution itself, which is never saved.
             let warnings = a.snapshot.warnings.iter().cloned();
-            for warning in warnings
+            for (n, warning) in warnings
                 .chain(diffz_core::review_details::unblamed_warning(&a.blame))
                 .take(4)
+                .enumerate()
             {
-                source = source.child(div().p_2().text_color(skin.warning).child(warning));
+                noticed = true;
+                notices = notices.child(
+                    notice(("source-warning", n), NoticeTone::Warning, warning, skin).on(page),
+                );
             }
+        }
+        if noticed {
+            source = source.child(notices);
         }
         source = source.child(if self.rich_active() {
             self.rich_view(cx)
@@ -89,7 +129,7 @@ impl Render for Workbench {
             body = body.child(self.home_view(window, cx));
         } else {
             if self.files_visible {
-                body = body.child(self.files(cx));
+                body = body.child(self.files(window, cx));
             }
             body = body.child(source);
             if self.inspector_visible && !overlay_inspector {
@@ -166,7 +206,7 @@ impl Render for Workbench {
                                 .w(px(self.files_width))
                                 .opacity(opacity)
                                 .shadow_lg()
-                                .child(self.files(cx)),
+                                .child(self.files(window, cx)),
                         ),
                 );
             }
@@ -253,8 +293,7 @@ impl Render for Workbench {
             .size_full()
             .bg(skin.base)
             .text_color(skin.text)
-            .font_family(crate::theme::ui_font())
-            .text_size(px(13.))
+            .ty(Ty::Body)
             .capture_action(
                 cx.listener(|a, action: &gpui_kit::component::input::Enter, w, c| {
                     if a.panel == Panel::Line && !action.secondary && a.activate_comment_menu(w, c)
@@ -391,5 +430,31 @@ impl Render for Workbench {
             });
         }
         root
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::find_count;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn find_says_nothing_until_there_is_a_query() {
+        assert_eq!(find_count(true, 0, 0), None);
+        assert_eq!(find_count(true, 3, 12), None);
+    }
+
+    #[test]
+    fn find_counts_the_shown_match_out_of_all_of_them() {
+        assert_eq!(find_count(false, 0, 12).as_deref(), Some("1 of 12"));
+        assert_eq!(find_count(false, 2, 12).as_deref(), Some("3 of 12"));
+        assert_eq!(find_count(false, 11, 12).as_deref(), Some("12 of 12"));
+    }
+
+    #[test]
+    fn find_says_how_many_before_the_first_step_and_when_none() {
+        // The index starts past the last hit, so nothing is shown yet.
+        assert_eq!(find_count(false, 12, 12).as_deref(), Some("12 matches"));
+        assert_eq!(find_count(false, 0, 0).as_deref(), Some("No matches"));
     }
 }
