@@ -730,10 +730,10 @@ fn read_worktree(root: &Path, path: &RepoPath, oid: &str) -> Result<FileRead> {
     let full = root.join(os_path(path)?);
     // A file deleted, replaced or made unreadable since capture no longer holds the captured
     // version, whatever stopped the read.
-    let Ok((bytes, _)) = read_regular(&full, MAX_FILE_BYTES as u64) else {
+    let Ok((bytes, size)) = read_regular(&full, MAX_FILE_BYTES as u64) else {
         return Ok(FileRead::Unavailable(DISK_CHANGED.into()));
     };
-    if bytes.len() > MAX_FILE_BYTES {
+    if size > MAX_FILE_BYTES as u64 || bytes.len() > MAX_FILE_BYTES {
         return Ok(FileRead::TooLarge);
     }
     if blob_id(&bytes, oid.len()) != oid {
@@ -766,7 +766,7 @@ fn checked_blob(
     let Ok((bytes, size)) = read_regular(&full, cap) else {
         return Ok(BlobRead::Unavailable(DISK_CHANGED.into()));
     };
-    if bytes.len() as u64 > cap {
+    if size > cap || bytes.len() as u64 > cap {
         return Ok(BlobRead::TooLarge { bytes: size });
     }
     if !unchanged(&bytes) {
@@ -774,8 +774,9 @@ fn checked_blob(
     }
     Ok(BlobRead::Bytes(bytes))
 }
-/// Up to one byte past `limit` of the regular file at `full`, and the file's size. A symlink
-/// is not followed, and a FIFO put in the file's place does not block the open.
+/// The regular file at `full` and its size, with no bytes read when the size is over `limit`.
+/// A file that grows past `limit` after it was measured is read only up to one byte past it. A
+/// symlink is not followed, and a FIFO put in the file's place does not block the open.
 fn read_regular(full: &Path, limit: u64) -> std::io::Result<(Vec<u8>, u64)> {
     let mut options = OpenOptions::new();
     options.read(true);
@@ -790,7 +791,9 @@ fn read_regular(full: &Path, limit: u64) -> std::io::Result<(Vec<u8>, u64)> {
     }
     let size = file.metadata()?.len();
     let mut bytes = vec![];
-    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if size <= limit {
+        file.take(limit + 1).read_to_end(&mut bytes)?;
+    }
     Ok((bytes, size))
 }
 fn os_path(path: &RepoPath) -> Result<OsString> {

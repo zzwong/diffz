@@ -270,6 +270,33 @@ fn a_header_that_understates_the_file_is_refused_by_the_decoders_own_limit() {
 }
 
 #[test]
+fn a_jpeg_the_header_reader_and_the_decoder_read_differently_is_refused_before_it_allocates() {
+    let real = encode(
+        DynamicImage::ImageLuma8(image::GrayImage::from_pixel(64, 64, image::Luma([128]))),
+        image::ImageFormat::Jpeg,
+    );
+    // The header reader takes FF 01 as a marker with no length and reaches the 8 x 8 frame
+    // header. The decoder takes the next two bytes as that marker's length, skips over it, and
+    // finds the 64 x 64 image.
+    let mut bytes = vec![0xFF, 0xD8, 0xFF, 0x01, 0xFF, 0xC0];
+    let start = bytes.len();
+    bytes.extend_from_slice(&[0x00, 0x0B, 8, 0, 8, 0, 8, 1, 1, 0x11, 0]);
+    bytes.resize(start + 0xFFC0 - 2, 0x55);
+    bytes.extend_from_slice(&real[2..]);
+    assert_eq!(facts(&bytes).unwrap().width, 8);
+    // The side limit would refuse the 64 x 64 image as too large if the decoder were asked first.
+    let budget = Budget {
+        side: 8,
+        pixels: 64,
+        ..Budget::default()
+    };
+    assert_eq!(
+        decode(&bytes, &budget, &Cancellation::default()),
+        Err(MediaError::Corrupt)
+    );
+}
+
+#[test]
 fn a_decoded_png_and_jpeg_are_straight_alpha_rgba_at_the_declared_size() {
     for bytes in [png(800, 600), jpeg(800, 600)] {
         let decoded = ok(&bytes);

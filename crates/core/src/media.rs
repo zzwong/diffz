@@ -1,8 +1,11 @@
 //! Bounded decoding of PNG and JPEG files.
 //!
 //! A decode is refused from the header alone when the file would need more memory than its
-//! [`Budget`] allows, and the decoder gets its own allocation limit so a file whose header
-//! understates what it holds is refused too. Nothing here knows about the interface.
+//! [`Budget`] allows. The decoder must then report the same size as that header before it
+//! allocates anything, so a file that shows one size to the header reader and another to the
+//! decoder is refused as damaged. The PNG decoder also gets an allocation limit, so a header
+//! that understates what the file expands to is refused there. The JPEG decoder takes no
+//! allocation limit, only the limit on each side. Nothing here knows about the interface.
 use crate::provider::Cancellation;
 use image::{
     ImageDecoder, ImageError, Limits,
@@ -74,7 +77,8 @@ pub enum MediaError {
     Unsupported,
     #[error("The image file is damaged.")]
     Corrupt,
-    #[error("The image was no longer needed.")]
+    /// The caller no longer needs the image. It is never shown, so it has no sentence.
+    #[error("The decode was cancelled.")]
     Cancelled,
 }
 
@@ -91,9 +95,9 @@ pub fn facts(bytes: &[u8]) -> Result<ImageFacts, MediaError> {
 }
 
 /// [`facts`] over a reader. It reads the signature and the one header that holds the size, and
-/// nothing after it, so a hostile file cannot make it read or allocate more than a header's
-/// worth: a PNG's size is at a fixed offset, and a JPEG's is in the first frame header, which
-/// is found by skipping the segments before it without keeping them.
+/// nothing after it, and it allocates nothing whatever the file holds. A PNG's size is at a
+/// fixed offset. A JPEG's is in the first frame header, which is found by skipping the segments
+/// before it without keeping them, so a hostile JPEG can make it read most of the file.
 pub fn facts_from(mut reader: impl Read) -> Result<ImageFacts, MediaError> {
     let mut head = [0u8; 8];
     let got = read_up_to(&mut reader, &mut head).map_err(|_| MediaError::Corrupt)?;
@@ -185,9 +189,21 @@ fn jpeg_facts(mut reader: impl Read) -> Result<ImageFacts, MediaError> {
     }
 }
 
+/// The JPEG decoder takes no allocation limit, and its parser can disagree with [`facts`] about
+/// which marker starts a frame header, so this is the only thing that holds it to the budget.
+fn agree(decoder: &impl ImageDecoder, facts: &ImageFacts) -> Result<(), MediaError> {
+    if decoder.dimensions() == (facts.width, facts.height) {
+        Ok(())
+    } else {
+        Err(MediaError::Corrupt)
+    }
+}
+
 /// Decodes `bytes` if they fit `budget`. The checks run in order of cost: the encoded size,
-/// then the header's size, and only then the decoder, which is also given an allocation limit
-/// of twice the pixel budget's output so a header that understates the file is refused there.
+/// then the header's size, and only then the decoder. Decoders are not trusted to agree with
+/// [`facts`] about where the size is, so each is asked its dimensions and the file is refused
+/// as corrupt on a mismatch before any pixel buffer exists. The PNG decoder is also given an
+/// allocation limit of twice the pixel budget's output. The JPEG decoder ignores that limit.
 /// A PNG with animation frames decodes as its default image.
 pub fn decode(bytes: &[u8], budget: &Budget, cancel: &Cancellation) -> Result<Decoded, MediaError> {
     let len = bytes.len() as u64;
@@ -216,10 +232,12 @@ pub fn decode(bytes: &[u8], budget: &Budget, cancel: &Cancellation) -> Result<De
     let image = match facts.format {
         ImageFormat::Png => {
             let decoder = PngDecoder::with_limits(Cursor::new(bytes), limits).map_err(refused)?;
+            agree(&decoder, &facts)?;
             image::DynamicImage::from_decoder(decoder).map_err(refused)?
         }
         ImageFormat::Jpeg => {
             let mut decoder = JpegDecoder::new(Cursor::new(bytes)).map_err(refused)?;
+            agree(&decoder, &facts)?;
             decoder.set_limits(limits).map_err(refused)?;
             image::DynamicImage::from_decoder(decoder).map_err(refused)?
         }
