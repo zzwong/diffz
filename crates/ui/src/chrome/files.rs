@@ -96,6 +96,11 @@ impl Workbench {
             .map(|id| id.0.clone())
             .collect();
         let (done, total) = diffz_core::review_details::reviewed_progress(&viewed, &visible_ids);
+        let has_commits = snapshot
+            .as_ref()
+            .and_then(|s| s.overview.commits.as_ref())
+            .is_some_and(|list| !list.commits.is_empty());
+        let grouped = self.group_by_commit;
         div()
             .id("file-tree")
             .track_focus(&self.browser.focus)
@@ -153,6 +158,27 @@ impl Workbench {
                     .pb_2()
                     .child(Input::new(&self.filter_input).small()),
             )
+            .when(has_commits, |d| {
+                d.child(
+                    div().h_flex().px_2().pb_2().child(
+                        Button::new("group-by-commit")
+                            .ghost()
+                            .xsmall()
+                            .cursor_pointer()
+                            .label(if grouped {
+                                "Show by folder"
+                            } else {
+                                "Group by commit"
+                            })
+                            .tooltip(if grouped {
+                                "List the changed files by folder again"
+                            } else {
+                                "List the changed files under the commits that touched them"
+                            })
+                            .on_click(cx.listener(|a, _, _, c| a.toggle_commit_groups(c))),
+                    ),
+                )
+            })
             .when_some(release_filter, |d, name| {
                 d.child(
                     div()
@@ -220,6 +246,8 @@ impl Workbench {
                         .map(str::to_owned);
                     let full_path = match &moved {
                         Some(old) => format!("{old} → {}", row.path),
+                        // A commit group's key is no path to show.
+                        None if row.path.starts_with('\0') => row.label.clone(),
                         None => row.path.clone(),
                     };
                     let release = row
@@ -227,6 +255,23 @@ impl Workbench {
                         .as_ref()
                         .and_then(|_| released.get(&row.path))
                         .cloned();
+                    let commit = row.commit.and_then(|i| {
+                        let list = snapshot.as_ref()?.overview.commits.as_ref()?;
+                        let c = list.commits.get(i)?;
+                        let opens = list.open_request(i).is_some();
+                        Some((i, c.clone(), opens))
+                    });
+                    let tooltip = match (&commit, &release) {
+                        (Some((_, c, _)), _) => {
+                            let mut text = format!("{}\n{}", c.sha, c.subject);
+                            for t in &c.trailers {
+                                text.push_str(&format!("\n{}: {}", t.key, t.value));
+                            }
+                            text
+                        }
+                        (None, Some((_, names))) => format!("{full_path}\nReleases: {names}"),
+                        (None, None) => full_path.clone(),
+                    };
                     let icon = if row.file.is_some() {
                         div()
                             .h_flex()
@@ -274,15 +319,24 @@ impl Workbench {
                                 .cursor_pointer()
                                 .ghost()
                                 .small()
-                                .w_full()
+                                // A commit header leaves room for its Open button.
+                                .when(commit.is_none(), |b| b.w_full())
+                                .when(commit.is_some(), |b| b.flex_1().min_w_0())
                                 .justify_start()
                                 .tab_stop(false)
-                                .tooltip(match &release {
-                                    Some((_, names)) => format!("{full_path}\nReleases: {names}"),
-                                    None => full_path.clone(),
-                                })
+                                .tooltip(tooltip)
                                 .accessibility_label(full_path.clone())
                                 .child(icon)
+                                .when_some(commit.clone(), |b, (_, c, _)| {
+                                    b.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_size(px(11.))
+                                            .text_color(skin.muted)
+                                            .font_family(crate::theme::code_font())
+                                            .child(c.short_sha().to_owned()),
+                                    )
+                                })
                                 .child(
                                     div()
                                         .flex()
@@ -327,6 +381,18 @@ impl Workbench {
                                             )
                                         }),
                                 )
+                                .when_some(commit.clone(), |b, (_, c, _)| {
+                                    b.children(c.chips().into_iter().map(|chip| {
+                                        div()
+                                            .flex_shrink_0()
+                                            .px_1()
+                                            .rounded_sm()
+                                            .bg(skin.accent.opacity(0.12))
+                                            .text_color(skin.accent)
+                                            .text_size(px(10.))
+                                            .child(chip)
+                                    }))
+                                })
                                 .when_some(release, |b, (badge, _)| {
                                     b.child(
                                         div()
@@ -409,6 +475,21 @@ impl Workbench {
                                     e.update(c, |a, c| a.activate_tree(index, w, c, true));
                                 }),
                         )
+                        .when_some(commit.filter(|(_, _, opens)| *opens), |d, (i, _, _)| {
+                            let e = entity.clone();
+                            d.child(
+                                Button::new(("tree-open-commit", index))
+                                    .ghost()
+                                    .xsmall()
+                                    .cursor_pointer()
+                                    .tab_stop(false)
+                                    .label("Open")
+                                    .tooltip("Open this commit alone as a new local review")
+                                    .on_click(move |_, _, c| {
+                                        e.update(c, |a, c| a.open_commit(i, c));
+                                    }),
+                            )
+                        })
                         .into_any_element()
                 })
                 .flex_1()

@@ -1,6 +1,6 @@
 use diffz_core::{
     domain::FileId,
-    file_tree::{FileTree, TreeRow},
+    file_tree::{FileTree, RowGroup, TreeRow, grouped_rows},
 };
 use gpui_kit::{FocusHandle, ListAlignment, ListState, px};
 use std::{
@@ -36,6 +36,28 @@ impl FileBrowserState {
         query: &str,
     ) {
         let (visible_files, rows) = project(entries, old_paths, &self.collapsed, query);
+        self.show(visible_files, rows);
+    }
+
+    /// Lists the files under group headers. A file in several groups is visited once, where it
+    /// first appears.
+    pub(crate) fn rebuild_grouped(
+        &mut self,
+        groups: Vec<RowGroup>,
+        old_paths: HashMap<FileId, String>,
+        query: &str,
+    ) {
+        let mut seen = HashSet::new();
+        let visible_files = grouped_rows(&groups, &old_paths, &HashSet::new(), query)
+            .into_iter()
+            .filter_map(|row| row.file)
+            .filter(|id| seen.insert(id.clone()))
+            .collect();
+        let rows = grouped_rows(&groups, &old_paths, &self.collapsed, query);
+        self.show(visible_files, rows);
+    }
+
+    fn show(&mut self, visible_files: Vec<FileId>, rows: Vec<TreeRow>) {
         self.visible_files = visible_files;
         self.rows = Arc::new(rows);
         self.cursor = self.cursor.min(self.rows.len().saturating_sub(1));

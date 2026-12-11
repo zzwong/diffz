@@ -195,6 +195,21 @@ A compare is read-only: it has no review to publish, even with
 and can be exported. If GitHub caps the list of commits or files, or GitLab
 leaves out a large file's text, the coverage warning above the diff says so.
 
+### Commits in a local comparison
+
+A `--git` review lists its commits on the overview's Description tab, oldest
+first, each with its short SHA and subject. A commit whose message carries an
+`Entire-Checkpoint` trailer shows an "Entire checkpoint" chip, and one with
+`Amp-Thread-ID` shows "Amp thread". Other commits show no chip. The trailers
+come from Git alone, with no network call and no Entire or Amp account.
+
+"Group by commit" in the files panel lists each changed file under every commit
+that touched it, following a rename to the file's current name. "Open this
+commit" opens one commit as a new local review against its first parent; a root
+commit opens against the empty tree. A range of more than 500 commits lists the
+newest 500 and says the list is truncated. `--staged` and `--worktree` reviews
+have no commit range, so they show no list.
+
 ### Publishing reviews
 
 A comment or a review summary stays a draft until you publish it. By default

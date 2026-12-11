@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 pub mod anchor;
 pub mod annotation;
+pub mod commits;
 #[cfg(feature = "wasm")]
 pub mod component;
 pub mod domain;

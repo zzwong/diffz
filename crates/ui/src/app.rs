@@ -157,6 +157,8 @@ pub(crate) struct Workbench {
     pub comment_page: usize,
     /// The compare release whose files the tree is narrowed to; `None` shows every file.
     pub release_filter: Option<usize>,
+    /// Lists the tree's files under the local compare commits that touched them.
+    pub group_by_commit: bool,
     /// Releases whose notes are expanded in the overview.
     pub release_notes: std::collections::HashSet<usize>,
     /// Set while the active compare's releases are read; cancelled when that snapshot is replaced.
@@ -455,6 +457,7 @@ impl Workbench {
             overview_tab: 0,
             comment_page: 0,
             release_filter: None,
+            group_by_commit: false,
             release_notes: Default::default(),
             releases_pending: None,
             gesture: Default::default(),
@@ -966,6 +969,8 @@ mod performance_tests {
     }
 }
 
+#[cfg(test)]
+mod commits_test;
 #[cfg(test)]
 mod rich_ownership_test;
 #[cfg(test)]
