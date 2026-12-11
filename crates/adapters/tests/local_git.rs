@@ -1,10 +1,13 @@
 use diffz_adapters::{
     local_git::{LocalGit, LocalMode},
     process::resolve_program,
+    service::Services,
+    store::Store,
 };
 use diffz_core::{
-    patch::{ContentKind, RowKind},
-    provider::Cancellation,
+    commits::{COMMIT_LIMIT, CommitFile, EMPTY_TREE_SHA1, group_by_commit},
+    patch::{ChangeKind, ContentKind, RowKind},
+    provider::{Cancellation, OpenRequest, WorkbenchServices},
 };
 use std::{
     collections::BTreeMap,
@@ -421,4 +424,287 @@ fn global_submodule_formats_preserve_gitlink_changes() {
         }
         assert_eq!(std::fs::read_to_string(config).unwrap(), settings);
     }
+}
+
+fn repository() -> tempfile::TempDir {
+    let d = tempfile::tempdir().unwrap();
+    git(d.path(), &["init", "-b", "main"]);
+    git(d.path(), &["config", "user.email", "test@example.invalid"]);
+    git(d.path(), &["config", "user.name", "Test"]);
+    git(d.path(), &["config", "commit.gpgsign", "false"]);
+    d
+}
+
+fn commit_file(root: &Path, path: &str, text: &str, message: &[&str]) {
+    std::fs::write(root.join(path), text).unwrap();
+    git(root, &["add", path]);
+    let mut args = vec!["commit"];
+    for paragraph in message {
+        args.extend(["-m", paragraph]);
+    }
+    git(root, &args);
+}
+
+fn compare(root: &Path, base: &str, head: &str) -> diffz_core::domain::Snapshot {
+    LocalGit::new(resolve_program("git").unwrap())
+        .snapshot(
+            root,
+            LocalMode::Compare {
+                base: base.into(),
+                head: head.into(),
+            },
+            Cancellation::default(),
+        )
+        .unwrap()
+}
+
+#[test]
+fn commits_show_chips_only_for_recognized_agent_trailers() {
+    let d = repository();
+    let root = d.path();
+    commit_file(root, "base.txt", "base\n", &["base"]);
+    git(root, &["checkout", "-b", "change"]);
+    // Checkpoint IDs have had more than one shape, so the value is kept as written.
+    commit_file(
+        root,
+        "entire.txt",
+        "one\n",
+        &[
+            "Entire work",
+            "Body text.",
+            "Entire-Checkpoint: 2026-12/a1b2:c3",
+        ],
+    );
+    commit_file(
+        root,
+        "amp.txt",
+        "two\n",
+        &["Amp work", "amp-thread-id: T-0f9e"],
+    );
+    commit_file(
+        root,
+        "unknown.txt",
+        "three\n",
+        &[
+            "Unknown trailer",
+            "Reviewed-by: Someone <someone@example.invalid>",
+        ],
+    );
+    commit_file(root, "plain.txt", "four\n", &["No trailer"]);
+
+    let s = compare(root, "main", "HEAD");
+    let list = s.overview.commits.as_ref().unwrap();
+    assert!(!list.truncated);
+    assert_eq!(list.root.as_deref(), root.canonicalize().unwrap().to_str());
+    let seen: Vec<(&str, Vec<&str>)> = list
+        .commits
+        .iter()
+        .map(|c| (c.subject.as_str(), c.chips()))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("Entire work", vec!["Entire checkpoint"]),
+            ("Amp work", vec!["Amp thread"]),
+            ("Unknown trailer", vec![]),
+            ("No trailer", vec![]),
+        ]
+    );
+    let entire = &list.commits[0];
+    assert_eq!(entire.trailers.len(), 1);
+    assert_eq!(entire.trailers[0].key, "Entire-Checkpoint");
+    assert_eq!(entire.trailers[0].value, "2026-12/a1b2:c3");
+    assert_eq!(list.commits[1].trailers[0].key, "Amp-Thread-ID");
+    assert!(list.commits[2].trailers.is_empty());
+    assert_eq!(entire.files.len(), 1);
+    assert_eq!(entire.files[0].path, "entire.txt");
+    for (i, c) in list.commits.iter().enumerate() {
+        assert_eq!(c.sha.len(), 40);
+        let parent = if i == 0 {
+            head_oid_of(root, "main")
+        } else {
+            list.commits[i - 1].sha.clone()
+        };
+        assert_eq!(c.parent.as_deref(), Some(parent.as_str()));
+    }
+
+    // Staged and working-tree reviews have no commit range.
+    std::fs::write(root.join("plain.txt"), "staged\n").unwrap();
+    git(root, &["add", "plain.txt"]);
+    let reader = LocalGit::new(resolve_program("git").unwrap());
+    for mode in [LocalMode::Staged, LocalMode::WorkingTree] {
+        let s = reader
+            .snapshot(root, mode, Cancellation::default())
+            .unwrap();
+        assert!(s.overview.commits.is_none());
+    }
+}
+
+fn head_oid_of(repo: &Path, rev: &str) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["rev-parse", rev])
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output.stderr);
+    String::from_utf8(output.stdout).unwrap().trim().into()
+}
+
+#[test]
+fn one_commit_opens_against_its_first_parent_or_the_empty_tree() {
+    let d = repository();
+    let root = d.path();
+    commit_file(root, "first.txt", "first\n", &["root"]);
+    commit_file(root, "second.txt", "second\n", &["second"]);
+    let whole = compare(root, EMPTY_TREE_SHA1, "HEAD");
+    let commits = &whole.overview.commits.as_ref().unwrap().commits;
+    assert_eq!(commits.len(), 2);
+    assert_eq!(commits[0].parent, None);
+    assert_eq!(commits[0].base(), Some(EMPTY_TREE_SHA1));
+
+    let first = compare(root, commits[0].base().unwrap(), &commits[0].sha);
+    assert_eq!(first.patch.files.len(), 1);
+    assert_eq!(first.patch.files[0].display_path(), "first.txt");
+    assert_eq!(first.patch.files[0].kind, ChangeKind::Added);
+    assert_eq!(
+        first.overview.commits.as_ref().unwrap().commits,
+        [commits[0].clone()]
+    );
+
+    let second = compare(root, commits[1].base().unwrap(), &commits[1].sha);
+    assert_eq!(second.patch.files.len(), 1);
+    assert_eq!(second.patch.files[0].display_path(), "second.txt");
+    // A commit opened alone is the same review as the compare from its parent.
+    assert_eq!(second.id, compare(root, "HEAD~1", "HEAD").id);
+}
+
+#[test]
+fn ranges_over_the_limit_list_the_newest_commits() {
+    let d = repository();
+    let root = d.path();
+    let mut stream = String::new();
+    for n in 1..=COMMIT_LIMIT + 2 {
+        let message = format!("c{n}");
+        stream.push_str(&format!(
+            "commit refs/heads/main\ncommitter Test <test@example.invalid> {n} +0000\ndata {}\n{message}\n",
+            message.len()
+        ));
+    }
+    let mut import = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["fast-import", "--quiet"])
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    use std::io::Write;
+    import
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stream.as_bytes())
+        .unwrap();
+    assert!(import.wait().unwrap().success());
+
+    let s = compare(root, "main~501", "main");
+    let list = s.overview.commits.as_ref().unwrap();
+    assert!(list.truncated);
+    assert_eq!(list.commits.len(), COMMIT_LIMIT);
+    assert_eq!(list.commits.first().unwrap().subject, "c3");
+    assert_eq!(list.commits.last().unwrap().subject, "c502");
+
+    let s = compare(root, "main~500", "main");
+    let list = s.overview.commits.as_ref().unwrap();
+    assert!(!list.truncated);
+    assert_eq!(list.commits.len(), COMMIT_LIMIT);
+}
+
+#[test]
+fn renamed_file_is_listed_under_the_commit_that_renamed_it() {
+    let d = repository();
+    let root = d.path();
+    commit_file(root, "base.txt", "base\n", &["base"]);
+    let text = "a file long enough\nfor Git to\nfind its rename\n";
+    commit_file(root, "old.txt", text, &["add"]);
+    git(root, &["mv", "old.txt", "new.txt"]);
+    git(root, &["commit", "-m", "rename"]);
+    let s = compare(root, "HEAD~2", "HEAD");
+    let commits = &s.overview.commits.as_ref().unwrap().commits;
+    assert_eq!(
+        commits[1].files,
+        [CommitFile {
+            path: "new.txt".into(),
+            previous: Some("old.txt".into()),
+        }]
+    );
+    let files: Vec<_> = s
+        .patch
+        .files
+        .iter()
+        .map(|f| (f.id.clone(), f.display_path()))
+        .collect();
+    assert_eq!(files.len(), 1);
+    let groups = group_by_commit(commits, &files);
+    let shape: Vec<(Option<usize>, Vec<&str>)> = groups
+        .iter()
+        .map(|(c, f)| (*c, f.iter().map(|(_, p)| p.as_str()).collect()))
+        .collect();
+    assert_eq!(
+        shape,
+        [(Some(0), vec!["new.txt"]), (Some(1), vec!["new.txt"])]
+    );
+}
+
+#[test]
+fn review_saved_before_the_commit_list_keeps_its_id() {
+    let d = repository();
+    let root = d.path();
+    commit_file(root, "base.txt", "base\n", &["base"]);
+    commit_file(
+        root,
+        "change.txt",
+        "change\n",
+        &["change", "Entire-Checkpoint: x"],
+    );
+    let request = OpenRequest::LocalGit {
+        root: root.to_path_buf(),
+        base: "HEAD~1".into(),
+        head: "HEAD".into(),
+    };
+    let current = compare(root, "HEAD~1", "HEAD");
+    assert!(current.overview.commits.is_some());
+    // The saved form from before the list existed has no `commits` key.
+    let mut saved = serde_json::to_value(&current).unwrap();
+    assert!(
+        saved["overview"]
+            .as_object_mut()
+            .unwrap()
+            .remove("commits")
+            .is_some()
+    );
+    let legacy: diffz_core::domain::Snapshot = serde_json::from_value(saved).unwrap();
+    assert!(legacy.verify_identity());
+    assert_eq!(legacy.id, current.id);
+    assert!(legacy.overview.commits.is_none());
+
+    let state = tempfile::tempdir().unwrap();
+    Store::open(state.path())
+        .unwrap()
+        .put_snapshot(&legacy)
+        .unwrap();
+    let services = Services::new(state.path(), false).unwrap();
+    let resumed = services
+        .open(
+            OpenRequest::Resume(legacy.id.clone()),
+            Cancellation::default(),
+        )
+        .unwrap();
+    assert_eq!(resumed.snapshot.id, legacy.id);
+    assert!(resumed.snapshot.verify_identity());
+    let reopened = services.open(request, Cancellation::default()).unwrap();
+    assert_eq!(reopened.snapshot.id, legacy.id);
+    assert_eq!(reopened.snapshot.overview.commits, current.overview.commits);
 }

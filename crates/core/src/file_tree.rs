@@ -12,6 +12,8 @@ pub struct TreeRow {
     pub expanded: bool,
     /// Full path a renamed or copied file came from.
     pub old_path: Option<String>,
+    /// For a group header in [`grouped_rows`], the index of the commit the group holds.
+    pub commit: Option<usize>,
 }
 #[derive(Default, Debug)]
 struct Directory {
@@ -104,6 +106,7 @@ fn flatten(
                 file: Some(id.clone()),
                 expanded: false,
                 old_path: old.get(id).cloned(),
+                commit: None,
             });
             continue;
         }
@@ -116,6 +119,7 @@ fn flatten(
             file: None,
             expanded,
             old_path: None,
+            commit: None,
         });
         if expanded {
             flatten(node, &path, depth + 1, collapsed, filtering, old, rows);
@@ -130,6 +134,76 @@ fn flatten(
             file: Some(id.clone()),
             expanded: false,
             old_path: old.get(id).cloned(),
+            commit: None,
         });
     }
+}
+
+/// Files gathered under one header row, such as the commit that touched them.
+#[derive(Debug, Clone)]
+pub struct RowGroup {
+    /// Collapses the group. It starts with NUL, which no repository path contains, so it cannot
+    /// name a folder.
+    pub key: String,
+    pub label: String,
+    pub commit: Option<usize>,
+    pub files: Vec<(FileId, String)>,
+}
+
+/// A header row per group, then the group's files one level in, each with its folder as a
+/// dimmed prefix. A query keeps the matching files and drops the groups left empty.
+pub fn grouped_rows(
+    groups: &[RowGroup],
+    old_paths: &HashMap<FileId, String>,
+    collapsed: &HashSet<String>,
+    query: &str,
+) -> Vec<TreeRow> {
+    let query = query.to_lowercase();
+    let mut rows = vec![];
+    for group in groups {
+        let files: Vec<_> = group
+            .files
+            .iter()
+            .filter(|(id, path)| {
+                path.to_lowercase().contains(&query)
+                    || old_paths
+                        .get(id)
+                        .is_some_and(|o| o.to_lowercase().contains(&query))
+            })
+            .collect();
+        if files.is_empty() {
+            continue;
+        }
+        let expanded = !query.is_empty() || !collapsed.contains(&group.key);
+        rows.push(TreeRow {
+            path: group.key.clone(),
+            label: group.label.clone(),
+            prefix: String::new(),
+            depth: 0,
+            file: None,
+            expanded,
+            old_path: None,
+            commit: group.commit,
+        });
+        if !expanded {
+            continue;
+        }
+        for (id, path) in files {
+            let (prefix, label) = match path.rsplit_once('/') {
+                Some((dir, name)) => (format!("{dir}/"), name.to_owned()),
+                None => (String::new(), path.clone()),
+            };
+            rows.push(TreeRow {
+                path: path.clone(),
+                label,
+                prefix,
+                depth: 1,
+                file: Some(id.clone()),
+                expanded: false,
+                old_path: old_paths.get(id).cloned(),
+                commit: None,
+            });
+        }
+    }
+    rows
 }
