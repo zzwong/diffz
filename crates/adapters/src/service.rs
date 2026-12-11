@@ -376,7 +376,7 @@ impl WorkbenchServices for Services {
             };
             return self
                 .provider_for(&target.provider)
-                .and_then(|p| p.source(target, path, revision))
+                .and_then(|p| p.source(target, path, revision, cancel))
                 .map_or_else(unavailable, FileRead::from_bytes);
         }
         if let Some(repo) = &snapshot.local {

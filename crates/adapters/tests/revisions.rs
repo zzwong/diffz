@@ -538,6 +538,7 @@ diff --git a/big.rs b/big.rs\n--- a/big.rs\n+++ b/big.rs\n@@ -1 +1 @@\n-a\n+b\n"
         _: &RemoteTarget,
         path: &str,
         revision: &str,
+        _: Cancellation,
     ) -> diffz_adapters::Result<Vec<u8>> {
         self.reads
             .lock()
