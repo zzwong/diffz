@@ -93,7 +93,7 @@ impl Workbench {
             }
             Panel::Open => self.open_panel(&mut body, skin, cx),
             Panel::Palette => self.palette_panel(&mut body, skin, cx),
-            Panel::Preview => self.preview_panel(&mut body, skin, cx),
+            Panel::Preview => self.preview_panel(&mut body, window, skin, cx),
             Panel::Export => self.export_panel(&mut body, skin, cx),
             Panel::Outbox => self.outbox_panel(&mut body, skin, cx),
             Panel::Keys => self.keys_panel(&mut body, window, skin, cx),
@@ -203,7 +203,7 @@ impl Workbench {
                 .child(hints(
                     "palette-keys",
                     &[("↑ ↓", "Move"), ("Esc", "Close")],
-                    "Run",
+                    "Run command",
                     skin,
                 ))
                 .child(caption(count, skin))
@@ -267,6 +267,7 @@ impl Workbench {
             list = list.child(
                 list_row(("switch-recent", ix), recent.title.clone(), skin)
                     .on(ON)
+                    .tooltip(recent.title.clone())
                     .pickable()
                     .current(active)
                     .on_click(cx.listener(move |a, _, w, c| {

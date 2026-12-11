@@ -195,12 +195,11 @@ every block in every state, in either built-in skin. The gallery reads no
 state directory and opens no review.
 
 - `controls.rs`: `Button` in five styles (Quiet, Neutral, Accent, Primary,
-  Danger), `Segmented`, `Toggle`, `keycap` and `key_hints`, `chip`,
-  `status_mark`, `Field` (also as a number field that steps with Up and Down),
-  `TextArea` with `text_pane` for its rendered form, `SizeGrid`, `Disclosure`. A
-  disabled button says why, beside it or in the status bar. A copy button says
-  Copied for two seconds.
-- `rows.rs`: `ListRow` with the cursor, current and chosen looks above (its tail
+  Danger), `Segmented`, `Toggle`, `keycap`, `key_hints` and
+  `key_hints_without_enter`, `chip`, `status_mark`, `Field` (also as a number
+  field that steps with Up and Down), `TextArea` with `text_pane` for its
+  rendered form, `SizeGrid`, `Disclosure`. A disabled button says why, beside it
+  or in the status bar. A copy button says Copied for two seconds.
   can be set in the code font), match letters, one or several keycaps, a check
   for the row in use, `section_label`, `SectionHeading`, `Card` and `Row`.
 - `frames.rs`: `PanelHeader`, `Overlay` (a centred modal, Picker 560 px or

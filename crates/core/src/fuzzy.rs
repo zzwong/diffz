@@ -19,6 +19,42 @@ fn fold(c: char) -> char {
     c.to_lowercase().next().unwrap_or(c)
 }
 
+/// Prefers word starts, which can jump past the only place the rest of the query fits.
+fn walk(
+    lower: &[char],
+    query: &[char],
+    start: usize,
+    starts_word: &impl Fn(usize) -> bool,
+) -> Option<Vec<usize>> {
+    let mut positions = vec![start];
+    let mut next = start + 1;
+    for &q in &query[1..] {
+        let rest = next..lower.len();
+        // The next word start holding the letter, unless the letter sits right here: a run is
+        // worth more than reaching a word start.
+        let at = rest
+            .clone()
+            .find(|&j| lower[j] == q && starts_word(j))
+            .filter(|&j| !(lower.get(next) == Some(&q) && j > next));
+        let j = at.or_else(|| rest.clone().find(|&j| lower[j] == q))?;
+        positions.push(j);
+        next = j + 1;
+    }
+    Some(positions)
+}
+
+/// The earliest letters in order. It finds a match whenever one exists from `start`.
+fn leftmost(lower: &[char], query: &[char], start: usize) -> Option<Vec<usize>> {
+    let mut positions = vec![start];
+    let mut next = start + 1;
+    for &q in &query[1..] {
+        let j = (next..lower.len()).find(|&j| lower[j] == q)?;
+        positions.push(j);
+        next = j + 1;
+    }
+    Some(positions)
+}
+
 pub fn score(query: &str, candidate: &str) -> Option<Match> {
     let query: Vec<char> = query
         .chars()
@@ -43,26 +79,11 @@ pub fn score(query: &str, candidate: &str) -> Option<Match> {
     // Try every place the first letter occurs and keep the best walk. Names are short.
     let mut best: Option<(i32, Vec<usize>)> = None;
     for start in (0..lower.len()).filter(|&i| lower[i] == first) {
-        let mut positions = vec![start];
-        let mut next = start + 1;
-        for &q in &query[1..] {
-            let rest = next..lower.len();
-            // The next word start holding the letter, unless the letter sits right here: a
-            // run is worth more than reaching a word start.
-            let at = rest
-                .clone()
-                .find(|&j| lower[j] == q && starts_word(j))
-                .filter(|&j| !(lower.get(next) == Some(&q) && j > next));
-            let Some(j) = at.or_else(|| rest.clone().find(|&j| lower[j] == q)) else {
-                positions.clear();
-                break;
-            };
-            positions.push(j);
-            next = j + 1;
-        }
-        if positions.is_empty() {
+        let Some(positions) =
+            walk(&lower, &query, start, &starts_word).or_else(|| leftmost(&lower, &query, start))
+        else {
             continue;
-        }
+        };
         let mut score = 0;
         for (k, &p) in positions.iter().enumerate() {
             score += 10;
@@ -155,6 +176,13 @@ mod tests {
     fn the_letters_must_come_in_order() {
         assert!(score("tab", "New Tab").is_some());
         assert!(score("bat", "New Tab").is_none());
+    }
+
+    #[test]
+    fn letters_in_order_match_even_when_a_word_start_would_overshoot() {
+        assert_eq!(lit("dff", "Toggle rich diff for prose"), vec!["d", "ff"]);
+        assert!(score("lcc", "Export selected context").is_some());
+        assert!(score("frr", "Check for new revision").is_some());
     }
 
     #[test]

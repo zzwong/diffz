@@ -304,7 +304,7 @@ impl Workbench {
         let services = self.services.clone();
         let id = a.snapshot.id.clone();
         let drafts = a.drafts.iter().filter(|d| !d.published).cloned().collect();
-        let verdict = self.verdict;
+        let verdict = self.verdict_in_force();
         let summary = self.summary_input.read(cx).value().to_string();
         self.prepared = None;
         self.busy = true;

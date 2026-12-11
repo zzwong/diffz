@@ -254,7 +254,8 @@ impl Workbench {
         let find_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Case-sensitive search of the loaded diff")
         });
-        let palette_input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter commands"));
+        let palette_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search commands…"));
         let draft_input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .rows(4)

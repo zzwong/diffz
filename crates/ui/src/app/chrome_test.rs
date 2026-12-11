@@ -1,9 +1,9 @@
 use super::{
     Panel, Workbench,
-    rich_ownership_test::{offline_workbench, opened},
+    rich_ownership_test::{offline_workbench, opened, rooted_workbench},
 };
 use crate::{chrome::footer_hints, commands::Command};
-use gpui_kit::{AppContext, TestAppContext};
+use gpui_kit::{AppContext, Focusable, TestAppContext};
 
 fn footer_labels(
     app: &Workbench,
@@ -118,4 +118,23 @@ fn the_palette_opens_empty_every_time(cx: &mut TestAppContext) {
         });
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn tab_leaves_the_review_summary_instead_of_indenting_it(cx: &mut TestAppContext) {
+    let (app, cx) = rooted_workbench(cx);
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.install(opened("a.rs", "new"), vec![], cx);
+            app.command(Command::Preview, window, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    cx.simulate_keystrokes("a tab b shift-tab c");
+    cx.update(|window, cx| {
+        let app = app.read(cx);
+        let summary = app.summary_input.read(cx);
+        assert_eq!(summary.value().as_ref(), "ac");
+        assert!(summary.focus_handle(cx).is_focused(window));
+    });
 }

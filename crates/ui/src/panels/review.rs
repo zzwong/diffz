@@ -2,31 +2,68 @@ use crate::{
     app::Workbench,
     design::{
         self, ButtonStyle, NoticeTone, Role as Ty, Segment, Status, TypeStyle, button, card, empty,
-        field, key_hints, list_row, notice, row, section_label, segmented, status_mark,
+        field, key_hints, key_hints_without_enter, list_row, notice, row, section_label, segmented,
+        status_mark,
     },
     theme::{Ground, Ink, Skin},
 };
 use diffz_core::review::{OutboxState, Verdict};
-use gpui_kit::component::input::Textarea;
+use gpui_kit::component::input::{IndentInline, OutdentInline, Textarea};
 use gpui_kit::{prelude::*, *};
 
 const ON: Ground = Ground::Raised;
 
 impl Workbench {
+    /// The verdicts the review's provider takes. A choice it cannot take is left out rather
+    /// than drawn dead.
+    fn offered_verdicts(&self) -> Vec<(Verdict, &'static str)> {
+        let provider = self
+            .active
+            .as_ref()
+            .and_then(|a| a.snapshot.remote.as_ref())
+            .and_then(|t| self.services.provider(&t.provider));
+        [
+            (Verdict::Comment, "Comment"),
+            (Verdict::Approve, "Approve"),
+            (Verdict::RequestChanges, "Request changes"),
+        ]
+        .into_iter()
+        .filter(|(v, _)| provider.as_ref().is_none_or(|p| p.supports(*v)))
+        .collect()
+    }
+
+    /// The verdict drawn chosen and the one a review is prepared with. A stored choice the
+    /// provider cannot take gives way to the first it offers, so the screen and the payload
+    /// agree.
+    pub(crate) fn verdict_in_force(&self) -> Verdict {
+        let offered = self.offered_verdicts();
+        if offered.iter().any(|(v, _)| *v == self.verdict) {
+            self.verdict
+        } else {
+            offered.first().map_or(self.verdict, |(v, _)| *v)
+        }
+    }
+
     pub(super) fn preview_panel(
         &self,
         body: &mut Vec<AnyElement>,
+        window: &Window,
         skin: Skin,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        // In the summary box Enter starts a new line, so the footer names no Enter action there.
+        let in_summary = self
+            .summary_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
         let footer = || {
-            key_hints(
-                "preview-keys",
-                &[("Tab", "Move"), ("Esc", "Close")],
-                "Activate",
-                skin,
-                ON,
-            )
+            let keys: &[(&str, &str)] = &[("Tab", "Move"), ("Esc", "Close")];
+            if in_summary {
+                key_hints_without_enter("preview-keys", keys, skin, ON)
+            } else {
+                key_hints("preview-keys", keys, "Activate", skin, ON)
+            }
             .into_any_element()
         };
         if self
@@ -103,18 +140,10 @@ impl Workbench {
             .active
             .as_ref()
             .map_or(0, |a| a.drafts.iter().filter(|d| !d.published).count());
-        // A choice the provider cannot take is left out rather than drawn dead.
-        let verdicts: Vec<(Verdict, &str)> = [
-            (Verdict::Comment, "Comment"),
-            (Verdict::Approve, "Approve"),
-            (Verdict::RequestChanges, "Request changes"),
-        ]
-        .into_iter()
-        .filter(|(v, _)| provider.as_ref().is_none_or(|p| p.supports(*v)))
-        .collect();
+        let verdicts = self.offered_verdicts();
         let chosen = verdicts
             .iter()
-            .position(|(v, _)| *v == self.verdict)
+            .position(|(v, _)| *v == self.verdict_in_force())
             .unwrap_or(0);
         let mut group = segmented("verdict", "Verdict", skin)
             .on(ON)
@@ -133,11 +162,23 @@ impl Workbench {
             }));
         }
         body.push(group.into_any_element());
+        // Tab would indent here, and nothing after the box could be reached from the keyboard.
+        // A summary has no use for tab characters, so Tab moves on.
         body.push(
-            Textarea::new(&self.summary_input)
-                .h(px(130.))
-                .readonly(self.busy)
-                .aria_label("Review summary")
+            div()
+                .capture_action(|_: &IndentInline, window, cx| {
+                    window.focus_next(cx);
+                    cx.stop_propagation();
+                })
+                .capture_action(|_: &OutdentInline, window, cx| {
+                    window.focus_prev(cx);
+                    cx.stop_propagation();
+                })
+                .child(
+                    Textarea::new(&self.summary_input)
+                        .readonly(self.busy)
+                        .aria_label("Review summary"),
+                )
                 .into_any_element(),
         );
         let prepared = self.prepared.is_some();
@@ -449,14 +490,17 @@ impl Workbench {
                 .into_any_element(),
             );
         }
+        let keys: &[(&str, &str)] = &[("Tab", "Move"), ("Esc", "Close")];
+        let reconcilable = self
+            .outbox
+            .iter()
+            .any(|e| e.state == OutboxState::UnknownOutcome);
         Some(
-            key_hints(
-                "outbox-keys",
-                &[("Tab", "Move"), ("Esc", "Close")],
-                "Reconcile",
-                skin,
-                ON,
-            )
+            if reconcilable {
+                key_hints("outbox-keys", keys, "Reconcile", skin, ON)
+            } else {
+                key_hints_without_enter("outbox-keys", keys, skin, ON)
+            }
             .into_any_element(),
         )
     }

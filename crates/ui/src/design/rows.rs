@@ -6,7 +6,7 @@ use super::controls::{ClickHandler, Shown, focus_ring, keycap_drawn, tab_stop};
 use super::tokens::{Role as Ty, *};
 use super::type_style::TypeStyle;
 use crate::theme::{Ground, Ink, Skin, Tone};
-use gpui_kit::component::{Icon, IconName};
+use gpui_kit::component::{Icon, IconName, tooltip::Tooltip};
 use gpui_kit::{Role, prelude::*, *};
 use std::{ops::Range, rc::Rc};
 
@@ -123,6 +123,7 @@ pub struct ListRow {
     arrow_driven: bool,
     accessory: Option<AnyElement>,
     disabled: Option<SharedString>,
+    tooltip: Option<SharedString>,
     on_click: Option<ClickHandler>,
     focus: Option<FocusHandle>,
     shown: Shown,
@@ -149,6 +150,7 @@ pub fn list_row(id: impl Into<ElementId>, title: impl Into<SharedString>, skin: 
         arrow_driven: false,
         accessory: None,
         disabled: None,
+        tooltip: None,
         on_click: None,
         focus: None,
         shown: Shown::Live,
@@ -156,6 +158,12 @@ pub fn list_row(id: impl Into<ElementId>, title: impl Into<SharedString>, skin: 
 }
 
 impl ListRow {
+    /// The full text of a title the row has to cut off.
+    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(text.into());
+        self
+    }
+
     pub fn on(mut self, ground: Ground) -> Self {
         self.ground = ground;
         self
@@ -332,7 +340,7 @@ impl ListRow {
             .when_some(detail.clone(), |d, detail| d.aria_description(detail))
             .when(self.cursor, |d| d.aria_selected(true))
             .when(!self.keys.is_empty(), |d| {
-                d.aria_keyshortcuts(self.keys.join("+"))
+                d.aria_keyshortcuts(self.keys.join(" "))
             })
             .flex_1()
             .min_w_0()
@@ -482,6 +490,9 @@ impl RenderOnce for ListRow {
             .when_some(fill, |d, fill| d.bg(fill))
             .when_some(colors.hover, |d, hover| {
                 d.group_hover(ROW_GROUP, move |s| s.bg(hover))
+            })
+            .when_some(self.tooltip.take(), |d, text| {
+                d.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
             });
         let control = crate::design::a11y::Control::new(main, enabled);
         div()
