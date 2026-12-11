@@ -1,4 +1,5 @@
-//! Read-only gate and CI context from a Change detail's mergeability snapshot.
+//! Read-only gate, CI and reviewer context from a Change detail, and the
+//! parent Trail's intent from the project Trail detail.
 //!
 //! Wire contracts: TrailMergeabilityResponse, GateResult, TrailChecksJSON and
 //! TrailCheckRunJSON in https://docs.entire.com/openapi/regional.json (2026-11-05).
@@ -6,7 +7,10 @@
 //! detail fixture. These rows describe evidence; they never grant an approval or
 //! derive a merge verdict from the number of passing checks.
 
-use diffz_core::review_details::{Check, Overview};
+use diffz_core::{
+    review_details::{Check, Overview},
+    trail::{Reviewer, TrailIntent},
+};
 use serde::Deserialize;
 use serde_json::Value;
 use url::Url;
@@ -295,13 +299,93 @@ fn add_runs(overview: &mut Overview, checks: &Value) {
     }
 }
 
+/// Reviewer states come from the same Change detail as the pinned head, so they
+/// need no request of their own. A row that cannot be read is left out with a
+/// notice rather than shown with a guessed state.
+pub(crate) fn reviewers(overview: &mut Overview, detail: &Value) {
+    let rows = match detail.get("reviewers") {
+        Some(Value::Array(rows)) => rows.as_slice(),
+        Some(Value::Null) => &[],
+        _ => {
+            notice(
+                overview,
+                "Entire did not provide reviewer states for this Change.",
+            );
+            return;
+        }
+    };
+    let mut reviewers = Vec::with_capacity(rows.len().min(MAX_REVIEWERS));
+    for row in rows.iter().take(MAX_REVIEWERS) {
+        match reviewer(row) {
+            Some(reviewer) => reviewers.push(reviewer),
+            None => notice(overview, "Some Entire reviewer states could not be read."),
+        }
+    }
+    if rows.len() > MAX_REVIEWERS {
+        notice(
+            overview,
+            &format!(
+                "Entire listed more than {MAX_REVIEWERS} reviewers; only the first {MAX_REVIEWERS} are shown."
+            ),
+        );
+    }
+    overview.reviewers = Some(reviewers);
+}
+
+const MAX_REVIEWERS: usize = 100;
+
+fn reviewer(row: &Value) -> Option<Reviewer> {
+    let login = bounded(row.get("login")?.as_str()?, 100);
+    let status = bounded(row.get("status")?.as_str()?, 64);
+    if login.is_empty() || status.is_empty() {
+        return None;
+    }
+    let stale = match row.get("is_approval_stale") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(stale)) => *stale,
+        Some(_) => return None,
+    };
+    let name = row
+        .pointer("/identity/display_name")
+        .and_then(Value::as_str)
+        .map(|name| bounded(name, 100))
+        .filter(|name| !name.is_empty() && *name != login);
+    Some(Reviewer {
+        login,
+        name,
+        status,
+        stale,
+    })
+}
+
+/// The project Trail detail read with `intent_document=true`. The intent is
+/// kept as Entire returned it, as the Change description is.
+pub(crate) fn trail_intent(detail: &Value) -> Option<TrailIntent> {
+    let number = detail["number"].as_u64().filter(|n| *n > 0)?;
+    let title = bounded(detail["title"].as_str().unwrap_or_default(), 240);
+    let intent = detail
+        .pointer("/intentDocument/text_snapshot")
+        .or_else(|| detail.get("intent"))
+        .and_then(Value::as_str)
+        .map(Into::into);
+    Some(TrailIntent {
+        number,
+        title,
+        intent,
+    })
+}
+
+fn bounded(text: &str, max: usize) -> String {
+    display_text(text).chars().take(max).collect()
+}
+
 fn notice(overview: &mut Overview, text: &str) {
     if !overview.notices.iter().any(|existing| existing == text) {
         overview.notices.push(text.into());
     }
 }
 
-fn display_text(text: &str) -> String {
+pub(crate) fn display_text(text: &str) -> String {
     text.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect::<String>()
@@ -678,5 +762,69 @@ mod tests {
                 .iter()
                 .any(|n| n.contains("no external CI runs"))
         );
+    }
+
+    #[test]
+    fn reviewer_states_keep_stale_approvals_and_never_set_a_decision() {
+        // TrailReviewer in the regional OpenAPI: login, status and identity are
+        // required; is_approval_stale is optional.
+        let detail = json!({"reviewers": [
+            {"login": "alice", "status": "approved", "is_approval_stale": false,
+             "identity": {"kind": "account", "display_name": "Alice A."}},
+            {"login": "bob", "status": "approved", "is_approval_stale": true,
+             "identity": {"kind": "account", "display_name": null}},
+            {"login": "carol", "status": "changes_requested", "identity": {"kind": "account"}},
+            {"login": "dave", "status": "future_state", "identity": {"kind": "agent"}},
+            {"login": "", "status": "approved", "identity": {}},
+            {"login": "erin", "status": "approved", "is_approval_stale": "yes", "identity": {}},
+        ]});
+        let mut got = Overview::default();
+        reviewers(&mut got, &detail);
+        let rows = got.reviewers.as_ref().unwrap();
+        let states: Vec<_> = rows
+            .iter()
+            .map(|r| (r.login.as_str(), r.status.as_str(), r.stale, r.approved()))
+            .collect();
+        assert_eq!(
+            states,
+            vec![
+                ("alice", "approved", false, true),
+                ("bob", "approved", true, false),
+                ("carol", "changes_requested", false, false),
+                ("dave", "future_state", false, false),
+            ]
+        );
+        assert_eq!(rows[0].name.as_deref(), Some("Alice A."));
+        assert_eq!(rows[1].state(), "Approved an older head (stale)");
+        assert!(
+            got.notices
+                .iter()
+                .any(|n| n.contains("reviewer states could not be read"))
+        );
+        assert_eq!(got.decision, None);
+
+        let mut none = Overview::default();
+        reviewers(&mut none, &json!({"reviewers": null}));
+        assert_eq!(none.reviewers, Some(vec![]));
+        assert!(none.notices.is_empty());
+        let mut absent = Overview::default();
+        reviewers(&mut absent, &json!({}));
+        assert_eq!(absent.reviewers, None);
+        assert!(!absent.notices.is_empty());
+    }
+
+    #[test]
+    fn trail_intent_prefers_the_intent_document_and_keeps_its_text() {
+        let detail = json!({
+            "number": 42, "title": "Ship\nthe widget", "intent": "plain",
+            "intentDocument": {"text_snapshot": "  # Goal\n\nKeep  spacing  "}
+        });
+        let got = trail_intent(&detail).unwrap();
+        assert_eq!(got.number, 42);
+        assert_eq!(got.title, "Ship the widget");
+        assert_eq!(got.intent.as_deref(), Some("  # Goal\n\nKeep  spacing  "));
+        let plain = trail_intent(&json!({"number": 42, "title": "T", "intent": "plain"})).unwrap();
+        assert_eq!(plain.intent.as_deref(), Some("plain"));
+        assert_eq!(trail_intent(&json!({"title": "No number"})), None);
     }
 }

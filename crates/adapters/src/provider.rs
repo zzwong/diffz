@@ -24,6 +24,21 @@ pub trait ReviewProvider: Send + Sync {
     ) -> Result<diffz_core::discussion::DiscussionDetail> {
         Err("This provider cannot read discussion detail".into())
     }
+    fn approvals(
+        &self,
+        _target: &RemoteTarget,
+        _cancel: Cancellation,
+    ) -> Result<Vec<diffz_core::trail::ApprovalEvent>> {
+        Err("This provider cannot read approval history".into())
+    }
+    /// The other Changes in the Trail that holds `target`, as a picker.
+    fn trail_changes(
+        &self,
+        _target: &RemoteTarget,
+        _cancel: Cancellation,
+    ) -> Result<Arc<dyn ReviewChoices>> {
+        Err("This review is not part of a Trail".into())
+    }
 
     fn rules(&self) -> Arc<dyn ReviewRules>;
     fn open(&self, address: &str, cancel: Cancellation) -> Result<Snapshot>;

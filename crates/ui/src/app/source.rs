@@ -289,6 +289,94 @@ impl Workbench {
         self.source_choice_index = index;
         cx.notify();
     }
+    /// Lists the Changes of the active Change's Trail in the Open panel's picker.
+    /// Choosing one opens it as its own review, so drafts stay where they were written.
+    pub(crate) fn open_trail_changes(&mut self, cx: &mut Context<Self>) {
+        let target = self
+            .active
+            .as_ref()
+            .and_then(|a| a.snapshot.remote.clone())
+            .filter(|t| {
+                t.entire
+                    .as_ref()
+                    .is_some_and(|e| e.project_trail_id.is_some())
+            });
+        let Some((target, request)) = target.and_then(|t| {
+            let request = self.services.provider(&t.provider)?.reopen(&t);
+            Some((t, request))
+        }) else {
+            self.status = "This review is not a Change in an Entire Trail.".into();
+            cx.notify();
+            return;
+        };
+        let services = self.services.clone();
+        let cancel = Cancellation::default();
+        let job_cancel = cancel.clone();
+        // The listing reaches the picker the way a Trail link does: as an open
+        // that ends in choices instead of a snapshot.
+        let task = cx.background_spawn(async move {
+            let choices = services.trail_changes(&target, job_cancel)?;
+            Err::<Opened, _>(ServiceError {
+                message: "Choose a Change in this Trail. Drafts stay with the Change they were written on.".into(),
+                choices: Some(choices),
+            })
+        });
+        let generation = self.open_generation;
+        self.open_pending(request, false, Some((cancel, task)), cx);
+        if self.open_generation != generation {
+            self.status = "Listing the Changes in this Trail…".into();
+        }
+    }
+    /// Shows or hides the approval history, reading it the first time it opens
+    /// and again after a failed read.
+    pub(crate) fn toggle_approvals(&mut self, cx: &mut Context<Self>) {
+        let Some(a) = &self.active else { return };
+        let id = a.snapshot.id.clone();
+        if let Some(view) = self.approvals.as_mut().filter(|v| v.snapshot == id) {
+            view.open = !view.open;
+            let retry = view.open && matches!(view.read, ApprovalRead::Unavailable(_));
+            if !retry {
+                cx.notify();
+                return;
+            }
+        }
+        let Some(target) = a.snapshot.remote.clone() else {
+            return;
+        };
+        if let Some(stale) = self.approvals.take() {
+            stale.cancel.cancel();
+        }
+        let cancel = Cancellation::default();
+        self.approvals = Some(ApprovalsView {
+            snapshot: id.clone(),
+            open: true,
+            read: ApprovalRead::Loading,
+            cancel: cancel.clone(),
+        });
+        let services = self.services.clone();
+        cx.spawn(async move |this, cx| {
+            let job_cancel = cancel.clone();
+            let result = cx
+                .background_spawn(async move { services.approvals(&target, job_cancel) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                let Some(view) = app
+                    .approvals
+                    .as_mut()
+                    .filter(|v| v.snapshot == id && !cancel.cancelled())
+                else {
+                    return;
+                };
+                view.read = match result {
+                    Ok(events) => ApprovalRead::Read(events),
+                    Err(e) => ApprovalRead::Unavailable(e.message),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
     /// Shows `opened` with `reports`, the lens reports run on its patch.
     pub fn install(&mut self, opened: Opened, reports: Vec<Report>, cx: &mut Context<Self>) {
         let mut opened = opened;
@@ -319,6 +407,9 @@ impl Workbench {
         self.comment_page = 0;
         self.release_filter = None;
         self.release_notes.clear();
+        if let Some(stale) = self.approvals.take() {
+            stale.cancel.cancel();
+        }
         self.prepared = None;
         self.offered = None;
         self.panel = Panel::None;
