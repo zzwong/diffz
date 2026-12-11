@@ -142,6 +142,14 @@ fn request_log(dir: &tempfile::TempDir) -> Vec<serde_json::Value> {
         .collect()
 }
 
+/// Project Trail reads go to the project's region, not the repository's.
+#[cfg(unix)]
+fn project_trail_read(call: &serde_json::Value) -> bool {
+    call["args"][6]
+        .as_str()
+        .is_some_and(|path| path.contains("/acme/trails/"))
+}
+
 #[test]
 #[cfg(unix)]
 fn entire_capture_uses_processing_primary_and_frozen_refs_without_writes() {
@@ -269,7 +277,7 @@ fn omitted_placement_origins_use_a_bounded_core_catalog_without_changing_identit
             assert!(
                 calls
                     .iter()
-                    .filter(|call| call["args"][2] == "cell")
+                    .filter(|call| call["args"][2] == "cell" && !project_trail_read(call))
                     .all(|call| call["api_origin"] == "https://aws-eu-west-1.api.entire.io")
             );
         }
@@ -332,7 +340,12 @@ fn catalog_origin_changes_abort_capture_without_reading_the_replacement_region()
         );
         let calls = std::fs::read_to_string(dir.path().join("calls.jsonl")).unwrap();
         assert_eq!(calls.matches("/api/v1/clusters").count(), 2);
-        assert!(!calls.contains("https://aws-us-east-2.api.entire.io"));
+        assert!(
+            request_log(&dir)
+                .iter()
+                .filter(|call| !project_trail_read(call))
+                .all(|call| call["api_origin"] != "https://aws-us-east-2.api.entire.io")
+        );
     }
 }
 
@@ -396,7 +409,7 @@ fn inline_catalog_transitions_preserve_identity_only_when_the_origin_is_unchange
                 assert!(
                     calls
                         .iter()
-                        .filter(|call| call["args"][2] == "cell")
+                        .filter(|call| call["args"][2] == "cell" && !project_trail_read(call))
                         .all(|call| call["api_origin"] == "https://aws-eu-west-1.api.entire.io"),
                     "{scenario}"
                 );
@@ -486,8 +499,19 @@ fn explicit_change_reads_need_only_repository_access_and_a_verified_parent() {
     let (dir, reader) = fixture("repo-only");
     let child = capture(&reader, CHANGE).unwrap();
     assert_eq!(capture(&reader, LEGACY).unwrap().id, child.id);
+    // The parent Trail is optional context. Without project access the Change
+    // still opens, with no Trail intent and no error about it.
+    assert_eq!(child.overview.trail, None);
+    assert!(
+        !child
+            .overview
+            .notices
+            .iter()
+            .any(|n| n.contains("denied") || n.contains("parent Trail")),
+        "{:?}",
+        child.overview.notices
+    );
     let calls = std::fs::read_to_string(dir.path().join("calls.jsonl")).unwrap();
-    assert!(!calls.contains("/api/v1/project-resolver/"));
     assert!(!calls.contains("/api/v1/et/acme/trails/"));
     assert!(
         capture(&reader, PROJECT)
@@ -1779,4 +1803,286 @@ fn service_source_lines_follow_the_callers_cancellation() {
     cancel.cancel();
     assert!(worker.join().unwrap().is_err());
     assert!(cancelled.elapsed() < std::time::Duration::from_secs(1));
+}
+
+#[test]
+#[cfg(unix)]
+fn trail_intent_and_reviewer_states_come_with_the_change_without_a_decision() {
+    let (dir, reader) = fixture("normal");
+    let child = capture(&reader, CHANGE).unwrap();
+    let project = capture(&reader, PROJECT).unwrap();
+    assert_eq!(child.id, project.id);
+    for snapshot in [&child, &project] {
+        let trail = snapshot.overview.trail.as_ref().unwrap();
+        assert_eq!(trail.number, 42);
+        assert_eq!(trail.title, "Project intent");
+        assert_eq!(
+            trail.intent.as_deref(),
+            Some("Ship the widget\n\n- keep JSON byte-exact")
+        );
+        assert_eq!(
+            snapshot.overview.description.as_deref(),
+            Some("Describe intent")
+        );
+        let reviewers: Vec<_> = snapshot
+            .overview
+            .reviewers
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|r| (r.login.as_str(), r.stale, r.approved()))
+            .collect();
+        assert_eq!(
+            reviewers,
+            [
+                ("alice", false, true),
+                ("bob", true, false),
+                ("carol", false, false)
+            ]
+        );
+        assert_eq!(snapshot.overview.decision, None);
+        assert_eq!(
+            diffz_core::trail::approval_note(snapshot.remote.as_ref()),
+            None
+        );
+    }
+    let calls = std::fs::read_to_string(dir.path().join("calls.jsonl")).unwrap();
+    assert!(calls.contains("intent_document=true"));
+    assert!(!calls.contains("/approvals"), "history is read on demand");
+
+    let (_dir, reader) = fixture("gh-normal");
+    let mirror = capture(&reader, &CHANGE.replace("/et/", "/gh/")).unwrap();
+    assert_eq!(
+        diffz_core::trail::approval_note(mirror.remote.as_ref()),
+        Some("Entire approvals do not count as GitHub reviews.")
+    );
+    assert!(mirror.overview.trail.is_some());
+    assert_eq!(mirror.overview.decision, None);
+
+    let (_dir, reader) = fixture("no-reviewers");
+    let none = capture(&reader, CHANGE).unwrap();
+    assert_eq!(none.overview.reviewers, Some(vec![]));
+    assert_eq!(none.overview.decision, None);
+}
+
+#[test]
+#[cfg(unix)]
+fn an_unreadable_parent_trail_shows_no_intent_and_no_error() {
+    for scenario in ["trail-denied", "trail-other-id", "repo-only"] {
+        let (_dir, reader) = fixture(scenario);
+        let snapshot = capture(&reader, CHANGE).unwrap();
+        assert_eq!(snapshot.overview.trail, None, "{scenario}");
+        assert_eq!(snapshot.patch.files.len(), 5, "{scenario}");
+        assert!(
+            !snapshot
+                .overview
+                .notices
+                .iter()
+                .any(|n| n.contains("parent Trail") || n.contains("denied")),
+            "{scenario}: {:?}",
+            snapshot.overview.notices
+        );
+    }
+    let (dir, reader) = fixture("missing-parent");
+    let legacy = capture(&reader, LEGACY).unwrap();
+    assert_eq!(legacy.overview.trail, None);
+    let calls = std::fs::read_to_string(dir.path().join("calls.jsonl")).unwrap();
+    assert!(!calls.contains("/api/v1/project-resolver/"));
+}
+
+#[test]
+#[cfg(unix)]
+fn approval_history_is_read_on_demand_as_returned_and_survives_a_missing_route() {
+    use diffz_adapters::service::Services;
+    use diffz_core::provider::{OpenRequest, WorkbenchServices};
+    use std::sync::Arc;
+    let (dir, reader) = fixture("normal");
+    let snapshot = capture(&reader, CHANGE).unwrap();
+    let target = snapshot.remote.clone().unwrap();
+    let mut services = Services::new(&dir.path().join("state"), false).unwrap();
+    services.register(Arc::new(EntireProvider::new(Some(Arc::new(reader)))), false);
+    let opened = services
+        .open(
+            OpenRequest::Remote {
+                provider: ProviderId::ENTIRE,
+                address: CHANGE.into(),
+            },
+            Cancellation::default(),
+        )
+        .unwrap();
+    assert_eq!(opened.snapshot.id, snapshot.id);
+
+    let events = services
+        .approvals(&target, Cancellation::default())
+        .unwrap();
+    let ids: Vec<_> = events.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(ids, ["approval_1", "approval_2", "approval_3"]);
+    assert!(events[0].on_earlier_commit(&target.head));
+    assert!(
+        events[0]
+            .summary(&target.head)
+            .ends_with("on an earlier commit")
+    );
+    assert!(!events[1].on_earlier_commit(&target.head));
+    assert_eq!(events[1].body.as_deref(), Some("Looks right"));
+    assert_eq!(events[2].action(), "requested changes");
+    let calls = request_log(&dir);
+    assert!(calls.iter().any(|call| {
+        call["args"][6].as_str() == Some(&format!("{CHANGE_API}/approvals"))
+            && call["api_origin"] == "https://aws-eu-west-1.api.entire.io"
+    }));
+    assert!(
+        calls
+            .iter()
+            .filter(|v| v["args"][0] == "api")
+            .all(|v| v["args"][5] == "GET")
+    );
+
+    std::fs::write(dir.path().join("scenario"), "approvals-empty").unwrap();
+    assert!(
+        services
+            .approvals(&target, Cancellation::default())
+            .unwrap()
+            .is_empty()
+    );
+
+    std::fs::write(dir.path().join("scenario"), "approvals-absent").unwrap();
+    let error = services
+        .approvals(&target, Cancellation::default())
+        .unwrap_err();
+    let notice = diffz_core::trail::history_unavailable(&error.message);
+    assert!(notice.contains("could not be read"), "{notice}");
+    assert!(
+        error.message.contains("could not find this resource"),
+        "{}",
+        error.message
+    );
+    // The review stays usable: it resumes unchanged with its drafts and view.
+    let resumed = services
+        .open(
+            OpenRequest::Resume(snapshot.id.clone()),
+            Cancellation::default(),
+        )
+        .unwrap();
+    assert_eq!(resumed.snapshot.id, snapshot.id);
+    assert_eq!(resumed.snapshot.patch.files.len(), 5);
+    assert_eq!(resumed.snapshot.overview.decision, None);
+    assert_eq!(services.recent().unwrap().len(), 1);
+
+    for scenario in ["moving", "account-switch"] {
+        std::fs::write(dir.path().join("scenario"), scenario).unwrap();
+        assert!(
+            services
+                .approvals(&target, Cancellation::default())
+                .is_err(),
+            "{scenario}"
+        );
+    }
+    let cancel = Cancellation::default();
+    cancel.cancel();
+    assert!(services.approvals(&target, cancel).is_err());
+}
+
+#[test]
+#[cfg(unix)]
+fn a_review_saved_before_trail_context_loads_with_its_id() {
+    let (dir, reader) = fixture("normal");
+    let snapshot = capture(&reader, CHANGE).unwrap();
+    assert!(snapshot.overview.trail.is_some());
+    let mut saved = serde_json::to_value(&snapshot).unwrap();
+    let overview = saved["overview"].as_object_mut().unwrap();
+    overview.remove("trail").unwrap();
+    overview.remove("reviewers").unwrap();
+    let legacy: Snapshot = serde_json::from_value(saved).unwrap();
+    assert_eq!(legacy.id, snapshot.id);
+    assert!(legacy.verify_identity());
+    assert_eq!(legacy.overview.trail, None);
+    assert_eq!(legacy.overview.reviewers, None);
+    let store = diffz_adapters::store::Store::open(&dir.path().join("db")).unwrap();
+    store.put_snapshot(&legacy).unwrap();
+    let restored = store.opened(&snapshot.id).unwrap().snapshot;
+    assert_eq!(restored.id, snapshot.id);
+    assert!(restored.verify_identity());
+    assert_eq!(restored.overview.decision, None);
+}
+
+#[test]
+#[cfg(unix)]
+fn the_trail_picker_lists_readable_changes_and_drafts_stay_with_their_change() {
+    use diffz_adapters::service::Services;
+    use diffz_core::provider::{OpenRequest, WorkbenchServices};
+    use std::sync::Arc;
+    for scenario in ["normal", "multiple", "partial"] {
+        let (dir, reader) = fixture(scenario);
+        let mut services = Services::new(&dir.path().join("state"), false).unwrap();
+        services.register(Arc::new(EntireProvider::new(Some(Arc::new(reader)))), false);
+        let opened = services
+            .open(
+                OpenRequest::Remote {
+                    provider: ProviderId::ENTIRE,
+                    address: CHANGE.into(),
+                },
+                Cancellation::default(),
+            )
+            .unwrap();
+        let target = opened.snapshot.remote.clone().unwrap();
+        let draft = Draft {
+            id: DraftId(format!("{scenario}-note")),
+            snapshot: opened.snapshot.id.clone(),
+            file: opened.snapshot.patch.files[0].id.clone(),
+            side: Side::Right,
+            start_line: 1,
+            line: 1,
+            file_level: false,
+            body: "Stays here".into(),
+            version: 1,
+            saved_version: 0,
+            published: false,
+        };
+        services.save_draft(draft).unwrap();
+        let calls = std::fs::read_to_string(dir.path().join("calls.jsonl")).unwrap();
+        let choices = services
+            .trail_changes(&target, Cancellation::default())
+            .unwrap();
+        // Even a single complete Change is offered as a list, not reopened.
+        assert_eq!(choices.title(), "Project intent");
+        assert_eq!(choices.possibly_partial(), scenario == "partial");
+        let expected = if scenario == "multiple" { 2 } else { 1 };
+        assert_eq!(choices.entries().len(), expected, "{scenario}");
+        assert_eq!(
+            choices.entries()[0].request,
+            OpenRequest::Remote {
+                provider: ProviderId::ENTIRE,
+                address: CHANGE.into()
+            }
+        );
+        let listing = std::fs::read_to_string(dir.path().join("calls.jsonl")).unwrap();
+        assert!(!listing[calls.len()..].contains("/diff?"));
+        let same = choices.open(0, Cancellation::default()).unwrap();
+        assert_eq!(same.snapshot.id, opened.snapshot.id);
+        assert_eq!(same.drafts.len(), 1);
+        if scenario == "multiple" {
+            assert!(choices.entries()[1].label.contains("other"));
+        }
+    }
+
+    let (dir, reader) = fixture("normal");
+    let target = capture(&reader, CHANGE).unwrap().remote.unwrap();
+    let mut services = Services::new(&dir.path().join("state"), false).unwrap();
+    services.register(Arc::new(EntireProvider::new(Some(Arc::new(reader)))), false);
+    std::fs::write(dir.path().join("scenario"), "account-switch").unwrap();
+    assert!(
+        services
+            .trail_changes(&target, Cancellation::default())
+            .is_err()
+    );
+    let (_dir, reader) = fixture("missing-parent");
+    let orphan = capture(&reader, LEGACY).unwrap().remote.unwrap();
+    assert!(
+        reader
+            .trail_choices(&orphan, Cancellation::default())
+            .unwrap_err()
+            .to_string()
+            .contains("parent Trail")
+    );
 }

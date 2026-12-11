@@ -33,6 +33,13 @@ pub struct Overview {
     /// saved before this field existed keep their session lines in `notices` instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sessions: Option<AgentSessions>,
+    /// The parent Trail of an Entire Change, when the reader could see it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trail: Option<crate::trail::TrailIntent>,
+    /// Reviewer states from an Entire Change. `None` where the source gave none,
+    /// including reviews saved before diffz read them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewers: Option<Vec<crate::trail::Reviewer>>,
 }
 /// Session metadata for the reviewed commit range. Saved reviews are plain text, so this
 /// never holds a prompt, a display name (which can fall back to the prompt) or a transcript.

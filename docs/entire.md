@@ -126,6 +126,14 @@ does not read `.entire/metadata` or the checkpoint refs. The main README's
 - Show gates and external CI checks included in the selected Change's detail,
   with their saved status, non-blocking labels, and safe HTTPS details links.
   Missing, stale, or unknown evidence does not become a passing result.
+- Show the parent Trail's title and intent above the Change description, and
+  each reviewer's state, with approvals on an older head marked stale. The
+  approval history is read when you expand it. On a GitHub mirror, a note says
+  that Entire approvals do not count as GitHub reviews.
+- Switch to another Change in the same Trail with the "Switch to another Change
+  in this Trail" command or the Trail's "Other Changes…" button. The chosen
+  Change opens as its own review; drafts stay with the Change they were
+  written on.
 - List up to ten indexed sessions linked to the captured comparison in the
   overview's Sessions tab, with their agents, models, activity times, and
   copyable IDs. Partial or inaccessible session history is identified;
@@ -156,14 +164,17 @@ repository Change need not share the same API region. Diffz reads
 `GET /api/v1/me` on Core to verify the acting account.
 
 1. An explicit Change URL already identifies the repository and Change number,
-   so it uses repository reads directly. Only a bare project Trail first calls
+   so it uses repository reads directly. A bare project Trail first calls
    Core's `GET /api/v1/project-resolver/{forge}/{project}`. Diffz validates the
    returned project reference and its `apiUrl`, `primaryProcessingCell`, and
    `region`, then reads
-   `GET /api/v1/{forge}/{project}/trails/{number}?project_id=PROJECT_ID` on
-   the assigned project host.
+   `GET /api/v1/{forge}/{project}/trails/{number}?project_id=PROJECT_ID&intent_document=true`
+   on the assigned project host.
    It selects one Change only when the result is explicitly complete and
-   unambiguous.
+   unambiguous. For an explicit Change URL, the same two reads run after the
+   Change detail names its parent, only to show the Trail's intent. If they
+   fail, or return a Trail other than the named parent, the Change opens
+   without an intent block and without an error.
 2. Resolve the repository with the exact forge-qualified Core directory filter
    `GET /api/v1/repos?filter=et/PROJECT/REPO` or its `gh/OWNER/REPO` equivalent.
    Verify the returned namespace/provider and canonical repository name. A
@@ -299,6 +310,37 @@ is unavailable. Diffz preserves those pending placeholders and explains the
 availability limit. Gate and check results do not create a human review
 approval or a locally inferred merge decision.
 
+### Trail intent, reviewers and approvals
+
+The Trail intent is `intentDocument.text_snapshot` from the project Trail
+detail, or its plain `intent` when the document is absent. Like the Change
+description, it is kept as Entire returned it. A Change whose parent Trail
+cannot be read shows no intent block.
+
+Reviewer states come from `reviewers[]` in the Change detail that pins the
+snapshot, so they need no extra request. Each row keeps `login`, the
+identity's `display_name`, `status` as written and `is_approval_stale`. Only
+an `approved` status that is not stale is shown as an approval. Unknown
+statuses are shown with underscores as spaces, never as an approval. A row that
+cannot be read is left out with a notice.
+
+The approval history is read from
+`GET /api/v1/repos/{placement}/changes/{number}/approvals` when you expand it,
+with the same account and Change pin checks as the discussion reader. It is
+kept in memory and not saved with the review. The route declares no
+pagination, so the list is shown as returned, with no completeness claim. An
+event on a commit other than the displayed head is labelled "on an earlier
+commit". A failed read, including a 404, shows a notice under Reviewers and
+leaves the review usable.
+
+Approvals do not prove that they count toward the Human Review gate, so diffz
+never derives a merge decision from them. The overview's decision stays unset
+for Entire Changes, and each gate keeps its own state and reason.
+
+The Trail picker command reads the parent Trail's Change list again with the
+same discovery rules as a bare Trail link, including the access-filtering
+notice. It always shows the list, even for a Trail with one Change.
+
 ### Session summaries
 
 An optional read requests
@@ -394,7 +436,7 @@ The following areas remain separate from opening one Change:
 | --- | --- | --- |
 | Commit, compare, and source links | [#180](https://github.com/zzwong/diffz/issues/180) | Establish canonical URL and immutable source-permalink contracts; support root/merge commit semantics, encoded refs, and complete diff coverage. |
 | Multi-Change Trails | [#178](https://github.com/zzwong/diffz/issues/178) | Let the user choose among repository Changes; retain explicit partial-access state and link each selection to its parent Trail. |
-| Review and CI context | [#178](https://github.com/zzwong/diffz/issues/178) | Basic saved gate/CI status is included. Add remote discussions, agent findings, reviewer approvals, and richer review/check history with accurate line/side mapping. |
+| Review and CI context | [#178](https://github.com/zzwong/diffz/issues/178) | Basic saved gate/CI status, reviewer states and on-demand approval history ([#239](https://github.com/zzwong/diffz/issues/239)) are included. Add remote discussions, agent findings, and richer check history with accurate line/side mapping. |
 | Checkpoints and sessions | [#179](https://github.com/zzwong/diffz/issues/179), [#240](https://github.com/zzwong/diffz/issues/240) | The Sessions tab lists up to ten typed sessions with their coverage and links to the Change on Entire. Sessions per file and checkpoint linkage remain (#240); transcripts stay on Entire. |
 | Review publishing | [#181](https://github.com/zzwong/diffz/issues/181) | Add an explicit write capability, preview, correct permission checks, stale-head validation, and outbox reconciliation before offering remote comments or approvals. |
 | Live and desktop qualification | [#182](https://github.com/zzwong/diffz/issues/182) | Complete the authenticated and native cases above and record versions, identities, outcomes, and remaining limitations. |

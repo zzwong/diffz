@@ -13,6 +13,7 @@ use gpui_kit::{prelude::*, *};
 use std::collections::BTreeMap;
 
 mod thread;
+mod trail;
 
 impl Workbench {
     pub(crate) fn inspector(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -121,10 +122,21 @@ impl Workbench {
                     if let Some(commits) = self.commit_list(cx) {
                         body = body.child(commits);
                     }
+                    if let Some(trail) = self.trail_intent(cx) {
+                        body = body.child(trail).child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(skin.muted)
+                                .child("Change description"),
+                        );
+                    }
                     body=body.child(if let Some(description)=&active.snapshot.overview.description {
                         if description.trim().is_empty() {div().text_color(skin.muted).child("This review has no description.").into_any_element()}
                         else {TextView::markdown("pr-description",visible_markdown(description)).selectable(true).text_size(px(13.)).into_any_element()}
                     } else {div().text_color(skin.muted).whitespace_normal().child(if active.snapshot.remote.is_some(){"The saved review did not capture the pull request description; reload it from the provider to bring it in."}else{"Local review; no pull request details."}).into_any_element()});
+                    if let Some(reviewers) = self.reviewers(cx) {
+                        body = body.child(reviewers);
+                    }
                 }
                 1 => {
                     // Coverage is separate from saved counts and stays visible

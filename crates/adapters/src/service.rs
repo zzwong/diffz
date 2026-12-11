@@ -306,6 +306,50 @@ impl WorkbenchServices for Services {
         }
         Ok(result)
     }
+    fn approvals(
+        &self,
+        target: &RemoteTarget,
+        cancel: Cancellation,
+    ) -> std::result::Result<Vec<diffz_core::trail::ApprovalEvent>, ServiceError> {
+        let _permit = self
+            .permit(&cancel)
+            .map_err(|e| ServiceError::from(e.to_string()))?;
+        if cancel.cancelled() {
+            return Err("Approval history read cancelled".into());
+        }
+        let result = self
+            .provider_for(&target.provider)
+            .and_then(|p| p.approvals(target, cancel.clone()))
+            .map_err(|e| ServiceError::from(e.to_string()))?;
+        if cancel.cancelled() {
+            return Err("Approval history read cancelled".into());
+        }
+        Ok(result)
+    }
+    fn trail_changes(
+        &self,
+        target: &RemoteTarget,
+        cancel: Cancellation,
+    ) -> std::result::Result<Arc<dyn SourceChoices>, ServiceError> {
+        let _permit = self
+            .permit(&cancel)
+            .map_err(|e| ServiceError::from(e.to_string()))?;
+        if cancel.cancelled() {
+            return Err("Change listing cancelled".into());
+        }
+        let choices = self
+            .provider_for(&target.provider)
+            .and_then(|p| p.trail_changes(target, cancel.clone()))
+            .map_err(|e| ServiceError::from(e.to_string()))?;
+        if cancel.cancelled() {
+            return Err("Change listing cancelled".into());
+        }
+        Ok(Arc::new(StoredChoices {
+            choices,
+            store: self.store.clone(),
+            reads: self.reads.clone(),
+        }))
+    }
 
     fn source_lines(
         &self,

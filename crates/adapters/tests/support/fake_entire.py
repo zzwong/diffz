@@ -248,8 +248,10 @@ if path == "/api/v1/project-resolver/" + FORGE + "/acme":
                           "primaryProcessingCell": "us-cell", "region": "us"}})
 
 if path == "/api/v1/" + FORGE + "/acme/trails/42":
-    if query != {"project_id": [PROJECT]}:
+    if query != {"project_id": [PROJECT], "intent_document": ["true"]}:
         die("project identity was not bound")
+    if SCENARIO == "trail-denied":
+        response({"detail": "project Trail is not readable"}, status=403)
     change = {"id": CHANGE, "repositoryId": REPO, "repository": "widget", "number": 7,
               "branch": "feature/work", "base": "main", "status": "open"}
     count = nth("project-detail")
@@ -263,7 +265,11 @@ if path == "/api/v1/" + FORGE + "/acme/trails/42":
     if SCENARIO == "multiple":
         changes.append(dict(change, id="01JKKKKKKKKKKKKKKKKKKKKKKK", repository="other", number=9))
     trail = {"id": TRAIL, "projectId": PROJECT, "number": 42, "title": "Project intent",
-             "body": "Intent", "changes": changes}
+             "body": "Intent", "intent": "Intent",
+             "intentDocument": {"text_snapshot": "Ship the widget\n\n- keep JSON byte-exact"},
+             "changes": changes}
+    if SCENARIO == "trail-other-id":
+        trail["id"] = DECOY
     if SCENARIO == "choice-project-switch" and count > 1:
         trail["id"] = DECOY
     if SCENARIO != "omitted-partial-flag":
@@ -343,10 +349,37 @@ if path == CHANGE_PATH:
               "ready_for_review": True, "body_document": {"text_snapshot": "Describe intent"},
               "author": {"login": "reviewer"}, "mergeability": None,
               "url": "https://evil.example/changes/7" if SCENARIO == "foreign-url"
-              else "https://entire.com/et/acme/widget/changes/7"})
+              else "https://entire.com/et/acme/widget/changes/7",
+              "reviewers": None if SCENARIO == "no-reviewers" else [
+                  {"login": "alice", "status": "approved", "is_approval_stale": False,
+                   "identity": {"kind": "account", "account_id": "account_3", "display_name": "Alice",
+                                "avatar_url": None, "handles": None}},
+                  {"login": "bob", "status": "approved", "is_approval_stale": True,
+                   "identity": {"kind": "account", "account_id": "account_4", "display_name": None,
+                                "avatar_url": None, "handles": None}},
+                  {"login": "carol", "status": "changes_requested",
+                   "identity": {"kind": "account", "account_id": None, "display_name": None,
+                                "avatar_url": None, "handles": None}},
+              ]})
 
 # A Change that moves while a replica lags is read again at its new head.
 HEADS = [HEAD, MOVED] if SCENARIO == "diff-lag-moving" else [HEAD]
+
+if path == CHANGE_PATH + "/approvals":
+    if query:
+        die("approval history takes no query")
+    if SCENARIO == "approvals-absent":
+        response({"detail": "approval route not available"}, status=404)
+    if SCENARIO == "approvals-empty":
+        response({"approvals": None})
+    response({"approvals": [
+        {"id": "approval_1", "author": "bob", "event": "approve", "body": None,
+         "commit_sha": "d" * 40, "created_at": "2026-11-07T09:00:00Z"},
+        {"id": "approval_2", "author": "alice", "event": "approve", "body": "Looks right",
+         "commit_sha": HEAD, "created_at": "2026-11-08T10:15:00Z"},
+        {"id": "approval_3", "author": "carol", "event": "request_changes", "body": "Keep the old name",
+         "commit_sha": HEAD, "created_at": "2026-11-08T11:00:00Z"},
+    ]})
 
 if path == "/api/v1/repos/" + REPO + "/sessions":
     if query.get("head", [None])[0] not in HEADS or dict(query, head=[HEAD]) != {"base": [MERGE], "head": [HEAD], "limit": ["10"]}:

@@ -49,6 +49,8 @@ pub fn decorate(snapshot: &mut diffz_core::domain::Snapshot, id: &str) {
         blame:Default::default(),
         commits:None,
         sessions:None,
+        trail:None,
+        reviewers:None,
     };
     for (id, author, body) in [
         (

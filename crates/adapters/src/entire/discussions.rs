@@ -6,7 +6,7 @@ use super::*;
 const MAX_PAGES: usize = 10;
 const PAGE_SIZE: usize = 100;
 const MAX_MESSAGES: usize = 1000;
-const MAX_CONTEXT_BYTES: usize = 8 * 1024 * 1024;
+pub(super) const MAX_CONTEXT_BYTES: usize = 8 * 1024 * 1024;
 
 // Re-export preserves existing adapter callers while shared service/UI consumers
 // depend only on core. No snapshot persistence format is changed.
@@ -54,7 +54,7 @@ impl EntireReader {
         target: &RemoteTarget,
         cancel: Cancellation,
     ) -> Result<DiscussionList> {
-        let scope = self.discussion_scope(target, cancel.clone())?;
+        let scope = self.change_scope(target, cancel.clone())?;
         let mut result = DiscussionList {
             items: vec![],
             has_more: false,
@@ -108,7 +108,7 @@ impl EntireReader {
                 );
             }
         }
-        self.finish_discussions(&scope, target, cancel)?;
+        self.finish_change_read(&scope, target, cancel)?;
         Ok(result)
     }
 
@@ -123,7 +123,7 @@ impl EntireReader {
         if !opaque_id(id) {
             return Err("Invalid Entire discussion identity".into());
         }
-        let scope = self.discussion_scope(target, cancel.clone())?;
+        let scope = self.change_scope(target, cancel.clone())?;
         let endpoint = format!("{}/discussions/{}", scope.endpoint, encode(id));
         let raw = self.request_limited(
             &scope.login,
@@ -152,21 +152,28 @@ impl EntireReader {
                 return Err("Entire discussion exceeds the message safety limit".into());
             }
         }
-        self.finish_discussions(&scope, target, cancel)?;
+        self.finish_change_read(&scope, target, cancel)?;
         Ok(detail)
     }
 
-    fn discussion_scope(&self, target: &RemoteTarget, cancel: Cancellation) -> Result<Scope> {
+    /// Login, routing and Change identity for an on-demand read about the
+    /// displayed Change. Both ends of the read check that the Change still has
+    /// the displayed head, base and merge base.
+    pub(super) fn change_scope(
+        &self,
+        target: &RemoteTarget,
+        cancel: Cancellation,
+    ) -> Result<Scope> {
         if target.provider != ProviderId::ENTIRE {
-            return Err("Discussion target is not Entire".into());
+            return Err("This review is not an Entire Change".into());
         }
         let entire = target
             .entire
             .as_ref()
-            .ok_or("Entire discussion identity is missing")?;
+            .ok_or("Entire Change identity is missing; reopen the Trail")?;
         let address = TrailAddress::parse(&entire.address)?;
         if address.forge != entire.forge || address.project != target.repository.owner {
-            return Err("Entire discussion target has inconsistent routing".into());
+            return Err("Entire Change target has inconsistent routing".into());
         }
         let login = self.login(cancel.clone())?;
         if self.account(&login, cancel.clone())? != target.account {
@@ -185,17 +192,17 @@ impl EntireReader {
             endpoint: change_endpoint(&repo.placement, target.pr),
             change: entire.change_id.clone(),
         };
-        self.finish_discussions(&scope, target, cancel)?;
+        self.finish_change_read(&scope, target, cancel)?;
         Ok(scope)
     }
-    fn finish_discussions(
+    pub(super) fn finish_change_read(
         &self,
         scope: &Scope,
         target: &RemoteTarget,
         cancel: Cancellation,
     ) -> Result<()> {
         if cancel.cancelled() {
-            return Err("Entire discussion read cancelled".into());
+            return Err("Entire read cancelled".into());
         }
         let value = self.json(
             &scope.login,
@@ -210,19 +217,19 @@ impl EntireReader {
             || value["merge_base_sha"].as_str() != Some(&target.comparison_base)
         {
             return Err(
-                "Entire Change moved; refresh the snapshot before reading discussions".into(),
+                "Entire Change moved; refresh the snapshot before reading more about it".into(),
             );
         }
         let current = self.login(cancel.clone())?;
         if self.account(&current, cancel)? != target.account {
-            return Err("Entire account changed during discussion capture".into());
+            return Err("Entire account changed during the read".into());
         }
         Ok(())
     }
 }
-struct Scope {
-    login: Login,
-    origin: String,
-    endpoint: String,
+pub(super) struct Scope {
+    pub(super) login: Login,
+    pub(super) origin: String,
+    pub(super) endpoint: String,
     change: String,
 }

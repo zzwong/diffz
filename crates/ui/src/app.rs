@@ -70,6 +70,19 @@ pub(crate) enum SourceMode {
     Staged,
     Worktree,
 }
+/// The approval history of the active Entire Change, read when the user first
+/// expands it and kept for this session only.
+pub(crate) struct ApprovalsView {
+    pub snapshot: SnapshotId,
+    pub open: bool,
+    pub read: ApprovalRead,
+    pub cancel: Cancellation,
+}
+pub(crate) enum ApprovalRead {
+    Loading,
+    Read(Vec<diffz_core::trail::ApprovalEvent>),
+    Unavailable(String),
+}
 pub(crate) struct Active {
     pub snapshot: Arc<Snapshot>,
     pub blame: diffz_core::review_details::BlameRead,
@@ -163,6 +176,7 @@ pub(crate) struct Workbench {
     pub release_notes: std::collections::HashSet<usize>,
     /// Set while the active compare's releases are read; cancelled when that snapshot is replaced.
     pub releases_pending: Option<Cancellation>,
+    pub(crate) approvals: Option<ApprovalsView>,
     pub gesture: crate::scrolling::GestureState,
     pub export_context: Option<ContextExport>,
     pub outbox: Vec<OutboxEntry>,
@@ -468,6 +482,7 @@ impl Workbench {
             group_by_commit: false,
             release_notes: Default::default(),
             releases_pending: None,
+            approvals: None,
             gesture: Default::default(),
             export_context: None,
             outbox: vec![],

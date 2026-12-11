@@ -18,6 +18,7 @@ use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Duration};
 
+mod approvals;
 mod discussions;
 pub use discussions::{
     DiscussionDetail, DiscussionList, DiscussionMessage, DiscussionParticipant, DiscussionReply,
@@ -622,9 +623,10 @@ impl EntireReader {
         text(&resolved, "/project/primaryProcessingCell")?;
         text(&resolved, "/project/region")?;
         let origin = api_origin(text(&resolved, "/project/apiUrl")?)?;
+        // intent_document=true swaps the legacy bodyDocument for the Trail's intent.
         let endpoint = query(
             &format!("/api/v1/{}/{}/trails/{number}", a.forge, a.project),
-            &[("project_id", project_id)],
+            &[("project_id", project_id), ("intent_document", "true")],
         );
         let detail = self.json(login, Some(&origin), &endpoint, cancel)?;
         if detail["projectId"] != project_id || detail["number"].as_u64() != Some(number) {
@@ -863,6 +865,12 @@ impl EntireReader {
                 }),
                 Err(e) => Err(e),
             };
+            // A Change link needs only repository access, so its parent Trail
+            // may be unreadable. Then the review shows no Trail intent.
+            let mut trail = match (&selected.project, &pins.parent) {
+                (None, Some(parent)) => self.parent_trail(login, a, parent, cancel.clone()).ok(),
+                _ => None,
+            };
             // Optional context must never hide a user's cancellation. Other
             // failures leave an explicit unavailable notice and a usable diff.
             if cancel.cancelled() {
@@ -902,6 +910,7 @@ impl EntireReader {
                         "Entire project Trail changed its selected Change during capture".into(),
                     );
                 }
+                trail = Some(current);
             }
             // Re-read the acting login separately: don't install a snapshot for
             // an account the user switched away from while it was loading.
@@ -985,11 +994,13 @@ impl EntireReader {
                     .unwrap_or_default()
                     .as_secs(),
             );
+            snapshot.overview.trail = trail.as_ref().and_then(crate::entire_context::trail_intent);
             crate::entire_context::apply(
                 &mut snapshot.overview,
                 &after["mergeability"],
                 &pins.head,
             );
+            crate::entire_context::reviewers(&mut snapshot.overview, &after);
             let mut sessions = match sessions {
                 Ok(response) => crate::entire_sessions::read(
                     &response,
@@ -1010,6 +1021,64 @@ impl EntireReader {
             return Ok(snapshot);
         }
         Err("The Entire Change moved throughout capture; the existing session and its drafts are unchanged".into())
+    }
+
+    /// The parent Trail's detail, checked against the parent the Change names.
+    fn parent_trail(
+        &self,
+        login: &Login,
+        a: &TrailAddress,
+        parent: &Parent,
+        cancel: Cancellation,
+    ) -> Result<Value> {
+        let (project, detail) = self.project(login, a, parent.number, cancel)?;
+        if project.id != parent.id || project.project_id != parent.project_id {
+            return Err("Entire returned a different parent Trail".into());
+        }
+        Ok(detail)
+    }
+
+    /// The readable Changes of the Trail that holds an opened Change, for moving
+    /// to another Change in it. The list is read fresh and never auto-opens.
+    pub fn trail_choices(
+        &self,
+        target: &RemoteTarget,
+        cancel: Cancellation,
+    ) -> Result<TrailChoices> {
+        if target.provider != ProviderId::ENTIRE {
+            return Err("This review is not an Entire Change".into());
+        }
+        let entire = target
+            .entire
+            .as_ref()
+            .ok_or("Entire Change identity is missing; reopen the Trail")?;
+        let mut address = TrailAddress::parse(&entire.address)?;
+        let (
+            TrailSelection::Project {
+                number,
+                change: Some(_),
+            },
+            Some(parent),
+        ) = (&address.selection, &entire.project_trail_id)
+        else {
+            return Err("Entire did not name a parent Trail for this Change".into());
+        };
+        let parent = parent.clone();
+        address.selection = TrailSelection::Project {
+            number: *number,
+            change: None,
+        };
+        let choices = self.choices(&address, cancel)?;
+        if choices.account != target.account {
+            return Err(
+                "The Entire account differs from this review's; reopen the Trail to list its Changes"
+                    .into(),
+            );
+        }
+        if choices.project.id != parent {
+            return Err("Entire returned a different parent Trail; reopen the Change".into());
+        }
+        Ok(choices)
     }
 
     pub fn source(
@@ -1505,6 +1574,22 @@ impl ReviewProvider for EntireProvider {
     ) -> Result<diffz_core::discussion::DiscussionDetail> {
         self.reader()?.discussion(target, id, cancel)
     }
+    fn approvals(
+        &self,
+        target: &RemoteTarget,
+        cancel: Cancellation,
+    ) -> Result<Vec<diffz_core::trail::ApprovalEvent>> {
+        self.reader()?.approvals(target, cancel)
+    }
+    fn trail_changes(
+        &self,
+        target: &RemoteTarget,
+        cancel: Cancellation,
+    ) -> Result<Arc<dyn ReviewChoices>> {
+        let reader = self.reader()?.clone();
+        let choices = reader.trail_choices(target, cancel)?;
+        Ok(Arc::new(EntireChoices::new(reader, choices)))
+    }
 
     fn rules(&self) -> Arc<dyn ReviewRules> {
         Arc::new(EntireRules)
@@ -1536,27 +1621,9 @@ impl ReviewProvider for EntireProvider {
                 .map(Box::new)
                 .map(ProviderOpen::Snapshot);
         }
-        let entries = choices
-            .changes()
-            .iter()
-            .map(|choice| SourceChoice {
-                label: format!(
-                    "{} · {} · Change #{}",
-                    choice.repository(),
-                    choice.branch().unwrap_or("branch unavailable"),
-                    choice.number()
-                ),
-                request: OpenRequest::Remote {
-                    provider: ProviderId::ENTIRE,
-                    address: choice.address().into(),
-                },
-            })
-            .collect();
-        Ok(ProviderOpen::Choices(Arc::new(EntireChoices {
-            reader,
-            choices,
-            entries,
-        })))
+        Ok(ProviderOpen::Choices(Arc::new(EntireChoices::new(
+            reader, choices,
+        ))))
     }
     fn source(
         &self,
@@ -1576,6 +1643,31 @@ struct EntireChoices {
     reader: Arc<EntireReader>,
     choices: TrailChoices,
     entries: Vec<SourceChoice>,
+}
+impl EntireChoices {
+    fn new(reader: Arc<EntireReader>, choices: TrailChoices) -> Self {
+        let entries = choices
+            .changes()
+            .iter()
+            .map(|choice| SourceChoice {
+                label: format!(
+                    "{} · {} · Change #{}",
+                    choice.repository(),
+                    choice.branch().unwrap_or("branch unavailable"),
+                    choice.number()
+                ),
+                request: OpenRequest::Remote {
+                    provider: ProviderId::ENTIRE,
+                    address: choice.address().into(),
+                },
+            })
+            .collect();
+        Self {
+            reader,
+            choices,
+            entries,
+        }
+    }
 }
 impl std::fmt::Debug for EntireChoices {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
