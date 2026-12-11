@@ -7,7 +7,7 @@ use crate::{
 };
 use diffz_core::{
     domain::*,
-    patch::{FileChange, ParseLimits, parse_patch},
+    patch::{FileChange, OMITTED_TEXT, ParseLimits, parse_patch},
     provider::{Cancellation, ReviewRules},
     review::{PreparedComment, PreparedReview, ReviewError, Verdict},
     review_details::*,
@@ -903,7 +903,7 @@ fn patch_from_diffs(diffs: &[Value]) -> Vec<u8> {
         let text = d["diff"].as_str().unwrap_or_default();
         let omitted = text.is_empty() && (d["too_large"] == true || d["collapsed"] == true);
         if omitted {
-            out.extend_from_slice(b"GitLab omitted its text\n");
+            out.extend_from_slice(format!("GitLab {OMITTED_TEXT}\n").as_bytes());
         }
         if !text.is_empty() || omitted {
             let a = if d["new_file"] == true {

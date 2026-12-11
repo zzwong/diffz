@@ -15,6 +15,7 @@ pub mod presentation;
 pub mod provider;
 pub mod registry;
 pub mod review;
+pub mod revisions;
 pub mod rich;
 pub mod session;
 pub mod syntax;

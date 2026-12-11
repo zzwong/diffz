@@ -6,7 +6,7 @@ use crate::{
 };
 use diffz_core::{
     domain::*,
-    patch::{ParseLimits, parse_patch},
+    patch::{OMITTED_TEXT, ParseLimits, parse_patch},
     provider::{Cancellation, ReviewRules},
     review::PreparedReview,
     source_link::encode,
@@ -1547,7 +1547,7 @@ pub fn patch_from_files(files: &[Value]) -> Vec<u8> {
         }
         if patch.is_none() && changes > 0 {
             out.extend_from_slice(
-                format!("{changes}-line change; GitHub omitted its text\n").as_bytes(),
+                format!("{changes}-line change; GitHub {OMITTED_TEXT}\n").as_bytes(),
             );
         }
         if patch.is_some() || changes > 0 {

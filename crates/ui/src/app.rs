@@ -185,6 +185,9 @@ pub(crate) struct Workbench {
     highlight_cancel: Arc<std::sync::atomic::AtomicUsize>,
     pub annotations: Arc<Vec<diffz_core::annotation::Annotation>>,
     annotate_cancel: Cancellation,
+    /// Whole files the lenses claimed from the open review, once they have been read.
+    pub revisions: Option<Arc<diffz_core::revisions::Revisions>>,
+    revisions_cancel: Cancellation,
     pub save_tasks: HashMap<DraftId, Task<()>>,
     pub view_task: Option<Task<()>>,
     pub browser: FileBrowserState,
@@ -482,6 +485,8 @@ impl Workbench {
             highlight_cancel: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             annotations: Arc::default(),
             annotate_cancel: Cancellation::default(),
+            revisions: None,
+            revisions_cancel: Cancellation::default(),
             save_tasks: HashMap::new(),
             view_task: None,
             browser: FileBrowserState::new(cx.focus_handle().tab_stop(true)),
@@ -971,6 +976,8 @@ mod performance_tests {
 
 #[cfg(test)]
 mod commits_test;
+#[cfg(test)]
+mod revisions_test;
 #[cfg(test)]
 mod rich_ownership_test;
 #[cfg(test)]
