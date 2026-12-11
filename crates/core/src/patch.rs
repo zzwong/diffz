@@ -74,6 +74,9 @@ pub struct Hunk {
     pub section: String,
     pub rows: Vec<PatchRow>,
 }
+/// Ends the header line a hosted patch writes for a file whose lines the provider left out. Such a
+/// file has `---`/`+++` headers and no hunks, which otherwise reads as an empty file.
+pub const OMITTED_TEXT: &str = "omitted its text";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileChange {
     pub id: FileId,

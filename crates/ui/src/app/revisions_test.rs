@@ -73,19 +73,20 @@ impl WorkbenchServices for Reader {
         "reader".into()
     }
 }
-struct Everything;
-impl FileClaim for Everything {
+/// Claims every Rust file, so a review of other files starts no loader.
+struct RustFiles;
+impl FileClaim for RustFiles {
     fn id(&self) -> &str {
-        "everything"
+        "rust"
     }
-    fn reads(&self, _: &FileChange) -> bool {
-        true
+    fn reads(&self, file: &FileChange) -> bool {
+        file.display_path().ends_with(".rs")
     }
 }
 fn workbench(cx: &mut TestAppContext, reader: Arc<Reader>) -> (AnyWindowHandle, Entity<Workbench>) {
     cx.update(gpui_kit::init);
     let mut registry = Registry::default();
-    registry.add_file_claim(Arc::new(Everything));
+    registry.add_file_claim(Arc::new(RustFiles));
     cx.update(|cx| {
         gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
             cx.new(|cx| Workbench::new(reader, Arc::new(registry), None, None, window, cx))
@@ -133,6 +134,33 @@ fn files_are_read_after_install_for_the_review_still_open(cx: &mut TestAppContex
             ],
             "the replaced review's loader started no read"
         );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_read_finished_for_a_review_since_replaced_installs_nothing(cx: &mut TestAppContext) {
+    let reader = Arc::new(Reader::default());
+    let (window, workbench) = workbench(cx, reader.clone());
+    cx.update_window(window, |_, _, cx| {
+        workbench.update(cx, |app, cx| app.install(two_files(), cx));
+    })
+    .unwrap();
+    // Run single tasks until the loader's reads are done but before its result reaches the
+    // window, then open a review the claim reads nothing from.
+    while reader.reads.lock().unwrap().len() < 4 {
+        assert!(cx.executor().tick(), "the loader stalled");
+    }
+    cx.update_window(window, |_, _, cx| {
+        workbench.update(cx, |app, cx| {
+            assert!(app.revisions.is_none(), "the result has not landed yet");
+            app.install(opened("notes.md", "new"), cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, _, cx| {
+        assert!(workbench.read(cx).revisions.is_none());
     })
     .unwrap();
 }

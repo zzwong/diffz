@@ -20,6 +20,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+const NO_OBJECT: &str = "Git recorded no object for this file.";
 #[derive(Debug, Clone)]
 pub enum LocalMode {
     Compare { base: String, head: String },
@@ -158,11 +159,15 @@ impl LocalGit {
             LocalMode::Staged => LocalCapture::Staged,
             LocalMode::WorkingTree => LocalCapture::WorkingTree,
         };
-        let mut snapshot = self.capture(&root, mode, cancel)?;
+        let (mut snapshot, base) = self.capture(&root, mode, cancel)?;
         // Off Unix a root that is not UTF-8 cannot be saved; such a review reads as one saved
         // before the root was kept.
         if cfg!(unix) || root.to_str().is_some() {
-            snapshot.local = Some(LocalRepository { root, capture });
+            snapshot.local = Some(LocalRepository {
+                root,
+                capture,
+                base,
+            });
         }
         Ok(snapshot)
     }
@@ -173,7 +178,13 @@ impl LocalGit {
         }
         Ok(())
     }
-    fn capture(&self, root: &Path, mode: LocalMode, cancel: Cancellation) -> Result<Snapshot> {
+    /// The review at `root`, and the commit its base side came from when there is one.
+    fn capture(
+        &self,
+        root: &Path,
+        mode: LocalMode,
+        cancel: Cancellation,
+    ) -> Result<(Snapshot, Option<String>)> {
         let root = root.to_path_buf();
         match mode {
             LocalMode::Compare { base, head } => {
@@ -221,11 +232,19 @@ impl LocalGit {
                         "Git could not list this range's commits, so the review shows none.".into(),
                     ),
                 }
-                Ok(s)
+                Ok((s, Some(common)))
             }
             LocalMode::Staged | LocalMode::WorkingTree => {
                 let staged = matches!(mode, LocalMode::Staged);
+                // A staged review's base side is HEAD, which has none before the first commit.
+                // A working-tree review's base side is the index, which no commit holds.
+                let base = |cancel| {
+                    staged
+                        .then(|| self.resolve(&root, "HEAD", cancel).ok())
+                        .flatten()
+                };
                 for _ in 0..3 {
+                    let before = base(cancel.clone());
                     let mut a = self.patch(
                         &root,
                         if staged {
@@ -250,8 +269,9 @@ impl LocalGit {
                     if !staged {
                         self.untracked(&root, &mut b, cancel.clone())?;
                     }
-                    if serde_json::to_vec(&a)? == serde_json::to_vec(&b)? {
-                        return Ok(Snapshot::with_origin(
+                    let after = base(cancel.clone());
+                    if before == after && serde_json::to_vec(&a)? == serde_json::to_vec(&b)? {
+                        let s = Snapshot::with_origin(
                             format!(
                                 "{} · {} (double-captured)",
                                 root.display(),
@@ -268,7 +288,8 @@ impl LocalGit {
                                 "git:{root:?}:{}",
                                 if staged { "staged" } else { "worktree" }
                             ),
-                        ));
+                        );
+                        return Ok((s, before));
                     }
                 }
                 Err(
@@ -360,13 +381,20 @@ impl LocalGit {
     ) -> Result<FileRead> {
         let root = &repo.root;
         self.refuse_inside(root)?;
-        let oid = match side {
+        let recorded = match side {
             Side::Left => file.old_oid.as_deref(),
             Side::Right => file.new_oid.as_deref(),
         }
         .and_then(|oid| object_id(oid.as_bytes()).ok())
-        .filter(|oid| oid.bytes().any(|b| b != b'0'))
-        .ok_or("Git recorded no object for this file")?;
+        .filter(|oid| oid.bytes().any(|b| b != b'0'));
+        let oid = match recorded {
+            Some(oid) => oid,
+            // Git prints no `index` line when both sides hold the same blob.
+            None if file.old_oid.is_none() && file.new_oid.is_none() => {
+                self.unchanged_blob(repo, file, cancel.clone())?
+            }
+            None => return Err(NO_OBJECT.into()),
+        };
         if side == Side::Right && repo.capture == LocalCapture::WorkingTree {
             return read_worktree(root, side_path(file, side), &oid);
         }
@@ -378,7 +406,7 @@ impl LocalGit {
         let size: usize = std::str::from_utf8(&size)
             .ok()
             .and_then(|s| s.trim().parse().ok())
-            .ok_or("Git reported an unreadable object size")?;
+            .ok_or("Git reported an unreadable object size.")?;
         if size > MAX_FILE_BYTES {
             return Ok(FileRead::TooLarge);
         }
@@ -388,6 +416,28 @@ impl LocalGit {
             cancel,
         )?;
         Ok(FileRead::from_bytes(bytes))
+    }
+    /// The blob of a file whose content is the same on both sides, at its base path in the
+    /// commit the base side came from.
+    fn unchanged_blob(
+        &self,
+        repo: &LocalRepository,
+        file: &FileChange,
+        cancel: Cancellation,
+    ) -> Result<String> {
+        let base = object_id(repo.base.as_deref().ok_or(NO_OBJECT)?.as_bytes())?;
+        let mut spec = OsString::from(format!("{base}:"));
+        spec.push(os_path(side_path(file, Side::Left))?);
+        object_id(&self.run(
+            &repo.root,
+            vec![
+                "rev-parse".into(),
+                "--verify".into(),
+                "--end-of-options".into(),
+                spec,
+            ],
+            cancel,
+        )?)
     }
     fn untracked(&self, root: &Path, patch: &mut PatchReport, cancel: Cancellation) -> Result<()> {
         let names = self.run(
@@ -600,27 +650,12 @@ fn parse_log(raw: &[u8]) -> Result<Vec<CommitInfo>> {
 /// The head side of a working-tree review, taken only when the bytes on disk hash to the object
 /// ID Git recorded at capture. The hash is of the bytes read, so the check and the text agree.
 fn read_worktree(root: &Path, path: &RepoPath, oid: &str) -> Result<FileRead> {
-    #[cfg(unix)]
-    let full = {
-        use std::os::unix::ffi::OsStrExt;
-        root.join(std::ffi::OsStr::from_bytes(path.bytes()))
+    let full = root.join(os_path(path)?);
+    // A file deleted, replaced or made unreadable since capture no longer holds the captured
+    // version, whatever stopped the read.
+    let Ok(bytes) = read_regular(&full) else {
+        return Ok(FileRead::Unavailable(DISK_CHANGED.into()));
     };
-    #[cfg(not(unix))]
-    let full = root.join(path.utf8()?);
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW);
-    }
-    let file = options.open(&full)?;
-    if !file.metadata()?.is_file() {
-        return Err("the path on disk is not a regular file".into());
-    }
-    let mut bytes = vec![];
-    file.take(MAX_FILE_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)?;
     if bytes.len() > MAX_FILE_BYTES {
         return Ok(FileRead::TooLarge);
     }
@@ -628,6 +663,34 @@ fn read_worktree(root: &Path, path: &RepoPath, oid: &str) -> Result<FileRead> {
         return Ok(FileRead::Unavailable(DISK_CHANGED.into()));
     }
     Ok(FileRead::from_bytes(bytes))
+}
+/// Up to one byte past [`MAX_FILE_BYTES`] of the regular file at `full`. A symlink is not
+/// followed, and a FIFO put in the file's place does not block the open.
+fn read_regular(full: &Path) -> std::io::Result<Vec<u8>> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(full)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let mut bytes = vec![];
+    file.take(MAX_FILE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+fn os_path(path: &RepoPath) -> Result<OsString> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        Ok(std::ffi::OsStr::from_bytes(path.bytes()).to_os_string())
+    }
+    #[cfg(not(unix))]
+    Ok(path.utf8()?.into())
 }
 /// Git's object ID for a blob holding `bytes`, in the hash its `len`-digit IDs use.
 fn blob_id(bytes: &[u8], len: usize) -> String {

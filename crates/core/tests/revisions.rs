@@ -62,6 +62,34 @@ fn the_patch_holds_the_whole_of_an_added_or_deleted_text_file() {
 }
 
 #[test]
+fn an_added_or_deleted_file_with_no_hunks_is_empty_only_when_nothing_says_otherwise() {
+    let s = snapshot(concat!(
+        "diff --git a/empty.txt b/empty.txt\nnew file mode 100644\n",
+        "index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391\n",
+        "diff --git a/short.txt b/short.txt\ndeleted file mode 100644\nindex e69de29..0000000\n",
+        // GitHub's per-file listing when it leaves a file's text out.
+        "diff --git a/Cargo.lock b/Cargo.lock\nnew file mode 100644\n",
+        "4035-line change; GitHub omitted its text\n--- /dev/null\n+++ b/Cargo.lock\n",
+        // GitLab's compare for a too large or collapsed diff.
+        "diff --git a/old.lock b/old.lock\ndeleted file mode 100644\n",
+        "GitLab omitted its text\n--- a/old.lock\n+++ /dev/null\n",
+        "diff --git a/kept.txt b/kept.txt\nnew file mode 100644\n",
+        "index 0000000000000000000000000000000000000000..1111111111111111111111111111111111111111\n",
+    ));
+    let [empty, short, github, gitlab, unseen] = &s.patch.files[..] else {
+        panic!("five files")
+    };
+    let at = |f: &FileChange, side| revisions::from_patch(f, side);
+    assert_eq!(at(empty, Side::Right), Some(FileRead::Text("".into())));
+    assert_eq!(at(short, Side::Left), Some(FileRead::Text("".into())));
+    assert_eq!(at(github, Side::Left), Some(FileRead::Absent));
+    assert_eq!(at(github, Side::Right), None);
+    assert_eq!(at(gitlab, Side::Left), None);
+    assert_eq!(at(gitlab, Side::Right), Some(FileRead::Absent));
+    assert_eq!(at(unseen, Side::Right), None);
+}
+
+#[test]
 fn a_cancelled_load_starts_no_further_read_and_keeps_nothing() {
     let s = snapshot(&(modified("a.txt") + &modified("b.txt")));
     let cancel = Cancellation::default();
@@ -166,6 +194,7 @@ fn the_local_root_round_trips_outside_the_snapshot_identity() {
         s.local = Some(LocalRepository {
             root: root.into(),
             capture: LocalCapture::WorkingTree,
+            base: None,
         });
         assert!(s.verify_identity());
         let back: Snapshot = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
@@ -181,6 +210,7 @@ fn the_local_root_round_trips_outside_the_snapshot_identity() {
         s.local = Some(LocalRepository {
             root: root.clone(),
             capture: LocalCapture::Staged,
+            base: Some("1".repeat(40)),
         });
         let back: Snapshot = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back.local.unwrap().root, root);

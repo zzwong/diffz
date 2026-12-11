@@ -4,7 +4,7 @@
 //! lens's file half reads them through [`RevisionFiles`] and does no I/O of its own.
 use crate::{
     domain::{FileId, RepoPath, Side, Snapshot},
-    patch::{ChangeKind, ContentKind, FileChange, RowKind},
+    patch::{ChangeKind, ContentKind, FileChange, OMITTED_TEXT, RowKind},
     provider::Cancellation,
 };
 use std::{collections::HashMap, sync::Arc};
@@ -14,7 +14,7 @@ pub const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
 /// A lens reads at most this many of the files it claims.
 pub const MAX_FILES_PER_LENS: usize = 20;
 /// Patch-file and fixture reviews have nothing to read a modified file from.
-pub const NEEDS_CONTENTS: &str = "Needs file contents, which this review does not have";
+pub const NEEDS_CONTENTS: &str = "Needs file contents, which this review does not have.";
 /// A local review saved before the repository root was kept with it.
 pub const REOPEN: &str = "Reopen the repository to read file contents.";
 /// A working-tree file whose bytes now differ from what was captured.
@@ -67,7 +67,9 @@ pub fn side_path(file: &FileChange, side: Side) -> &RepoPath {
 /// an added or deleted file lacks, unavailable for binary and submodule content, and the whole
 /// text of the side an added or deleted file has when its one hunk holds every line. That
 /// covers untracked files, which have no object ID, and patch-file reviews, which have no
-/// repository. `None` means the file has to be read.
+/// repository. An added or deleted file with no hunks is empty, unless the patch says its text
+/// was left out or records an object ID other than the empty blob's. `None` means the file has
+/// to be read.
 pub fn from_patch(file: &FileChange, side: Side) -> Option<FileRead> {
     let whole = match (file.kind, side) {
         (ChangeKind::Added, Side::Left) | (ChangeKind::Deleted, Side::Right) => {
@@ -89,7 +91,7 @@ pub fn from_patch(file: &FileChange, side: Side) -> Option<FileRead> {
         return None;
     }
     let hunk = match file.hunks.as_slice() {
-        [] => return Some(FileRead::Text("".into())),
+        [] if is_empty(file, side) => return Some(FileRead::Text("".into())),
         [hunk] => hunk,
         _ => return None,
     };
@@ -112,6 +114,33 @@ pub fn from_patch(file: &FileChange, side: Side) -> Option<FileRead> {
         return Some(FileRead::TooLarge);
     }
     Some(FileRead::Text(text.into()))
+}
+
+/// Git's object IDs for an empty blob, in SHA-1 and SHA-256.
+const EMPTY_BLOBS: [&str; 2] = [
+    "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+    "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813",
+];
+/// Whether a text file with no hunks is empty on `side`. Git writes no hunk for an empty file,
+/// but hosted patches also drop the hunks of a file whose text the provider left out, and mark
+/// it with [`OMITTED_TEXT`]. An object ID other than the empty blob's also means there is text.
+fn is_empty(file: &FileChange, side: Side) -> bool {
+    if file
+        .metadata
+        .iter()
+        .any(|line| line.ends_with(OMITTED_TEXT))
+    {
+        return false;
+    }
+    let oid = match side {
+        Side::Left => file.old_oid.as_deref(),
+        Side::Right => file.new_oid.as_deref(),
+    };
+    oid.is_none_or(|oid| {
+        let oid = oid.to_ascii_lowercase();
+        // Git abbreviates object IDs to at least 4 digits.
+        oid.len() >= 4 && EMPTY_BLOBS.iter().any(|empty| empty.starts_with(&oid))
+    })
 }
 
 /// Read-only access to the files a lens claimed, one map per side, keyed by the path the file

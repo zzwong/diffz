@@ -203,7 +203,7 @@ pub trait WorkbenchServices: Send + Sync {
         _side: Side,
         _cancel: Cancellation,
     ) -> crate::revisions::FileRead {
-        crate::revisions::FileRead::Unavailable("This source cannot read file contents".into())
+        crate::revisions::FileRead::Unavailable("This source cannot read file contents.".into())
     }
     fn source_lines(
         &self,

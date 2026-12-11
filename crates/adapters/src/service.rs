@@ -330,7 +330,7 @@ impl WorkbenchServices for Services {
             .provider_for(&target.provider)
             .and_then(|p| p.source(target, path, revision, cancel))
             .map_err(|e| ServiceError::from(e.to_string()))?;
-        if bytes.len() > 2 * 1024 * 1024 {
+        if bytes.len() > revisions::MAX_FILE_BYTES {
             return Err("Source context is over the 2 MiB cap".into());
         }
         let text = std::str::from_utf8(&bytes)
@@ -381,7 +381,7 @@ impl WorkbenchServices for Services {
         }
         if let Some(repo) = &snapshot.local {
             let Some(git) = &self.git else {
-                return FileRead::Unavailable("Git was not found".into());
+                return FileRead::Unavailable("Git was not found.".into());
             };
             let _permit = match self.permit(&cancel) {
                 Ok(permit) => permit,

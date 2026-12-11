@@ -182,16 +182,73 @@ fn a_compare_reads_both_sides_by_object_and_takes_added_and_deleted_files_from_t
 }
 
 #[test]
+fn a_file_only_moved_or_made_executable_reads_one_blob_on_both_sides() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("repo");
+    repository(&root);
+    std::fs::write(root.join("moved.txt"), lines("moved", "same")).unwrap();
+    std::fs::write(root.join("tool.sh"), lines("tool", "same")).unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-m", "base"]);
+    git(&root, &["checkout", "-b", "change"]);
+    git(&root, &["mv", "moved.txt", "renamed.txt"]);
+    git(&root, &["update-index", "--chmod=+x", "tool.sh"]);
+    git(&root, &["commit", "-m", "move"]);
+    let services = services(temp.path());
+    let compare = OpenRequest::LocalGit {
+        root: root.clone(),
+        base: "main".into(),
+        head: "HEAD".into(),
+    };
+    let s = services
+        .open(compare, Cancellation::default())
+        .unwrap()
+        .snapshot;
+    let both = |s: &Snapshot, path: &str, marker: &str| {
+        let f = file(s, path);
+        assert!(f.old_oid.is_none() && f.new_oid.is_none(), "{path}: {f:?}");
+        for side in [Side::Left, Side::Right] {
+            assert_eq!(
+                text(read(&services, s, path, side)),
+                lines(marker, "same"),
+                "{path} {side:?}"
+            );
+        }
+    };
+    both(&s, "renamed.txt", "moved");
+    both(&s, "tool.sh", "tool");
+
+    git(&root, &["mv", "renamed.txt", "again.txt"]);
+    git(&root, &["update-index", "--chmod=-x", "tool.sh"]);
+    let s = services
+        .open(
+            OpenRequest::LocalIndex(root.clone()),
+            Cancellation::default(),
+        )
+        .unwrap()
+        .snapshot;
+    both(&s, "again.txt", "moved");
+    both(&s, "tool.sh", "tool");
+}
+
+#[test]
 fn a_working_tree_review_reads_disk_only_while_it_matches_the_capture() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("repo");
     repository(&root);
+    let replaced = ["removed.txt", "linked.txt", "piped.txt"];
     std::fs::write(root.join("kept.txt"), lines("kept", "old")).unwrap();
     std::fs::write(root.join("edited.txt"), lines("edited", "old")).unwrap();
+    for name in replaced {
+        std::fs::write(root.join(name), lines(name, "old")).unwrap();
+    }
     git(&root, &["add", "."]);
     git(&root, &["commit", "-m", "base"]);
     std::fs::write(root.join("kept.txt"), lines("kept", "new")).unwrap();
     std::fs::write(root.join("edited.txt"), lines("edited", "new")).unwrap();
+    for name in replaced {
+        std::fs::write(root.join(name), lines(name, "new")).unwrap();
+    }
     std::fs::write(root.join("untracked.txt"), "fresh\nfile").unwrap();
     let services = services(temp.path());
     let s = services
@@ -202,6 +259,28 @@ fn a_working_tree_review_reads_disk_only_while_it_matches_the_capture() {
         .unwrap()
         .snapshot;
     std::fs::write(root.join("edited.txt"), lines("edited", "later")).unwrap();
+    std::fs::remove_file(root.join("removed.txt")).unwrap();
+    std::fs::remove_file(root.join("linked.txt")).unwrap();
+    std::fs::remove_file(root.join("piped.txt")).unwrap();
+    #[cfg(unix)]
+    {
+        // A link to identical bytes is still not the captured file.
+        std::fs::write(root.join("target.txt"), lines("linked.txt", "new")).unwrap();
+        std::os::unix::fs::symlink("target.txt", root.join("linked.txt")).unwrap();
+        // Opening a FIFO with no writer would block the read.
+        let made = Command::new("mkfifo")
+            .arg(root.join("piped.txt"))
+            .status()
+            .unwrap();
+        assert!(made.success());
+    }
+    for name in replaced {
+        assert_eq!(
+            read(&services, &s, name, Side::Right),
+            FileRead::Unavailable(revisions::DISK_CHANGED.into()),
+            "{name}"
+        );
+    }
 
     assert_eq!(
         text(read(&services, &s, "untracked.txt", Side::Right)),
@@ -285,6 +364,8 @@ fn a_resumed_review_keeps_an_unusual_root_and_saves_no_file_contents() {
     assert_eq!(saved.id, fresh.id);
     assert_eq!(saved.local.as_ref().unwrap().root, root);
     assert_eq!(saved.local.as_ref().unwrap().capture, LocalCapture::Compare);
+    assert_eq!(saved.local, fresh.local);
+    assert!(saved.local.as_ref().unwrap().base.is_some());
     assert_eq!(read(&services, &saved, "modified.txt", Side::Left), before);
     assert_eq!(
         text(read(&services, &saved, "modified.txt", Side::Right)),
@@ -409,11 +490,18 @@ impl ReviewProvider for Hosted {
         Arc::new(Rules)
     }
     fn open(&self, _: &str, _: Cancellation) -> diffz_adapters::Result<Snapshot> {
-        let patch = parse_patch(
-            b"diff --git a/old.rs b/new.rs\nsimilarity index 90%\nrename from old.rs\nrename to new.rs\n--- a/old.rs\n+++ b/new.rs\n@@ -5 +5 @@\n-a\n+b\n\
-diff --git a/big.rs b/big.rs\n--- a/big.rs\n+++ b/big.rs\n@@ -1 +1 @@\n-a\n+b\n",
-            Default::default(),
-        )?;
+        let mut bytes = b"diff --git a/old.rs b/new.rs\nsimilarity index 90%\nrename from old.rs\nrename to new.rs\n--- a/old.rs\n+++ b/new.rs\n@@ -5 +5 @@\n-a\n+b\n\
+diff --git a/big.rs b/big.rs\n--- a/big.rs\n+++ b/big.rs\n@@ -1 +1 @@\n-a\n+b\n"
+            .to_vec();
+        // An added file whose text GitHub left out of its per-file listing.
+        bytes.extend(diffz_adapters::github::patch_from_files(&[
+            serde_json::json!({
+                "filename": "Cargo.lock",
+                "status": "added",
+                "changes": 4035,
+            }),
+        ]));
+        let patch = parse_patch(&bytes, Default::default())?;
         let target = RemoteTarget {
             provider: ProviderId::new("Hosted"),
             repository: RepositoryKey {
@@ -482,6 +570,7 @@ fn a_hosted_review_reads_the_base_and_head_revisions_within_the_cap() {
                     vec![b'x'; revisions::MAX_FILE_BYTES + 1],
                 ),
                 ("big.rs", BASE.into(), b"bin\0ary".to_vec()),
+                ("Cargo.lock", HEAD.into(), b"[[package]]\n".to_vec()),
             ],
             reads: reads.clone(),
         }),
@@ -511,6 +600,14 @@ fn a_hosted_review_reads_the_base_and_head_revisions_within_the_cap() {
         read(&services, &s, "big.rs", Side::Left),
         FileRead::Unavailable(_)
     ));
+    assert_eq!(
+        read(&services, &s, "Cargo.lock", Side::Left),
+        FileRead::Absent
+    );
+    assert_eq!(
+        text(read(&services, &s, "Cargo.lock", Side::Right)),
+        "[[package]]\n"
+    );
     assert_eq!(
         reads.lock().unwrap()[..2],
         [

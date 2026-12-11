@@ -482,6 +482,11 @@ pub struct LocalRepository {
     #[serde(with = "os_path")]
     pub root: std::path::PathBuf,
     pub capture: LocalCapture,
+    /// The commit a compare or staged review's base side was captured from. Git records no
+    /// object ID for a file whose content is the same on both sides, such as a pure rename or a
+    /// mode change, so that file's blob is looked up in this commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
 }
 /// A path as a string when it is UTF-8 and as raw bytes otherwise, so a Unix path that is not
 /// UTF-8 still saves. serde's own `PathBuf` form refuses such paths.
