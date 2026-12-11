@@ -1360,6 +1360,12 @@ impl Gallery {
                     skin,
                     empty("empty-comments", "No comments yet. Select lines and press C to start one.", skin, on),
                 ),
+                specimen(
+                    "Loading",
+                    Some("A Caption beside the Kit spinner."),
+                    skin,
+                    loading("loading-inbox", "Syncing inbox…", skin, on),
+                ),
             ],
         );
         vec![headers, overlays, notices]

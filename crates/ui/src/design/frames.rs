@@ -8,7 +8,7 @@ use super::tokens::{Role as Ty, *};
 use super::type_style::TypeStyle;
 use crate::theme::{Ground, Ink, Skin, Tone};
 use gpui_kit::base::FocusTrapElement as _;
-use gpui_kit::component::{Icon, IconName};
+use gpui_kit::component::{Icon, IconName, Sizable, spinner::Spinner};
 use gpui_kit::{Role, prelude::*, *};
 use std::{cell::Cell, rc::Rc};
 
@@ -209,6 +209,7 @@ pub struct Overlay {
     start: bool,
     scroll: Option<ScrollHandle>,
     heading: Option<AnyElement>,
+    max_height: Option<Pixels>,
     children: Vec<AnyElement>,
     footer: Option<AnyElement>,
 }
@@ -256,6 +257,7 @@ impl Overlay {
             start: false,
             scroll: None,
             heading: None,
+            max_height: None,
             children: Vec::new(),
             footer: None,
         }
@@ -309,6 +311,13 @@ impl Overlay {
         self
     }
 
+    /// Lets an anchored overlay with a long form grow past the menu height, to the room the
+    /// window has. Content that does not fit scrolls.
+    pub fn max_height(mut self, height: Pixels) -> Self {
+        self.max_height = Some(height);
+        self
+    }
+
     pub fn track_scroll(mut self, scroll: &ScrollHandle) -> Self {
         self.scroll = Some(scroll.clone());
         self
@@ -353,7 +362,7 @@ impl Overlay {
             Mode::Anchored(_) => base
                 .min_w(ANCHORED_MIN_WIDTH)
                 .max_w(ANCHORED_MAX_WIDTH)
-                .max_h(ANCHORED_MAX_HEIGHT)
+                .max_h(self.max_height.unwrap_or(ANCHORED_MAX_HEIGHT))
                 .p(SPACE_4)
                 .rounded(RADIUS_LG)
                 .shadow(floating_card_shadow()),
@@ -786,6 +795,31 @@ pub fn empty(
         .py(SPACE_8)
         .ty(Ty::Body)
         .text_color(skin.ink(Ink::Muted, skin.ground(ground)))
+        .child(text)
+}
+
+/// A line that says what is loading, with the Kit spinner before it. The text is a Caption in
+/// Muted, so a screen that waits for data reads as quiet rather than as an error.
+pub fn loading(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    skin: Skin,
+    ground: Ground,
+) -> Stateful<Div> {
+    let text = text.into();
+    let ink = skin.ink(Ink::Muted, skin.ground(ground));
+    div()
+        .id(id)
+        .role(Role::Status)
+        .aria_label(text.clone())
+        .px(SPACE_8)
+        .py(SPACE_8)
+        .flex()
+        .items_center()
+        .gap(SPACE_8)
+        .ty(Ty::Caption)
+        .text_color(ink)
+        .child(Spinner::new().xsmall().color(ink))
         .child(text)
 }
 

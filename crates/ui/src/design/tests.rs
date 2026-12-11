@@ -134,6 +134,11 @@ fn every_block_tells_assistive_technology_its_role_and_name(_: &mut TestAppConte
         &empty("e", "No comments yet.", skin, on),
         Role::Status,
     );
+    assert_named(
+        "loading",
+        &loading("l", "Syncing inbox…", skin, on),
+        Role::Status,
+    );
 }
 
 /// Opens the view `build` makes inside the window root the app uses, which binds Tab and
@@ -263,6 +268,51 @@ fn arrow_keys_change_a_segmented_choice(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
     cx.simulate_keystrokes("left");
     assert_eq!(picked.get(), 2);
+}
+
+struct SwitchHarness {
+    handle: FocusHandle,
+    flipped: Rc<Cell<Option<bool>>>,
+}
+
+impl Render for SwitchHarness {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let flipped = self.flipped.clone();
+        row("saved", "Saved repos", Skin::new(true)).control(
+            toggle("saved-switch", "Saved repos", true, Skin::new(true))
+                .hide_label()
+                .focus_handle(&self.handle)
+                .on_toggle(move |on, _, _| flipped.set(Some(on))),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn space_flips_a_focused_switch_and_enter_does_too(cx: &mut TestAppContext) {
+    let (view, cx) = rooted(cx, |cx| SwitchHarness {
+        handle: cx.focus_handle(),
+        flipped: Rc::new(Cell::new(None)),
+    });
+    let flipped = cx.update(|_, cx| view.read(cx).flipped.clone());
+    // GPUI turns Enter and Space into a click only for an element that was painted focused.
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        view.read(cx).handle.clone().focus(window, cx);
+        window.draw(cx).clear(cx);
+    });
+    // A click comes on the key's release, so the harness sends both halves.
+    let press = |cx: &mut VisualTestContext, key: &'static str| {
+        cx.simulate_keystrokes(key);
+        cx.simulate_event(KeyUpEvent {
+            keystroke: Keystroke::parse(key).expect("a key"),
+        });
+    };
+    press(cx, "space");
+    assert_eq!(flipped.get(), Some(false), "an on switch turns off");
+    flipped.set(None);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    press(cx, "enter");
+    assert_eq!(flipped.get(), Some(false));
 }
 
 struct ModalHarness {
