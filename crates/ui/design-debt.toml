@@ -53,17 +53,6 @@ kit_variant = 20
 button_new = 9
 opacity_literal = 5
 
-[files."panels.rs"]
-text_size = 13
-kit_variant = 29
-button_new = 16
-opacity_literal = 7
-
-[files."panels/review.rs"]
-text_size = 3
-kit_variant = 2
-button_new = 6
-
 [files."reader.rs"]
 text_size = 1
 button_new = 1

@@ -614,6 +614,19 @@ impl Gallery {
                         on,
                     ),
                 ),
+                specimen(
+                    "Key hints without Enter",
+                    Some(
+                        "For a dialog whose focus is in a text box, where Enter starts a new line.",
+                    ),
+                    skin,
+                    key_hints_without_enter(
+                        "hints-without-enter",
+                        &[("Tab", "Move"), ("Esc", "Close")],
+                        skin,
+                        on,
+                    ),
+                ),
             ],
         );
 
@@ -908,7 +921,7 @@ impl Gallery {
                     [lrow("row-cursor", "Toggle file tree")
                         .pickable()
                         .cursor(true)
-                        .key("Ctrl B")],
+                        .key("Ctrl+B")],
                 ),
             ),
             specimen(
@@ -935,6 +948,23 @@ impl Gallery {
                 ),
             ),
             specimen(
+                "In use",
+                Some("A check ends the row that is applied. The cursor can be on another row."),
+                skin,
+                sample_list(
+                    skin,
+                    [
+                        lrow("row-in-use", "Built-in dark")
+                            .pickable()
+                            .current(true)
+                            .checked(true),
+                        lrow("row-in-use-cursor", "Built-in light")
+                            .pickable()
+                            .cursor(true),
+                    ],
+                ),
+            ),
+            specimen(
                 "Matches",
                 None,
                 skin,
@@ -944,12 +974,12 @@ impl Gallery {
                         lrow("row-match", "Toggle file tree")
                             .pickable()
                             .matches(vec![0..1, 12..16])
-                            .key("Ctrl B"),
+                            .key("Ctrl+B"),
                         lrow("row-match-cursor", "Toggle split layout")
                             .pickable()
                             .matches(vec![0..1, 7..12])
                             .cursor(true)
-                            .key("Ctrl \\"),
+                            .key("Ctrl+\\"),
                     ],
                 ),
             ),
@@ -1540,14 +1570,14 @@ impl Gallery {
                                 .on(on)
                                 .pickable()
                                 .cursor(true)
-                                .key("Ctrl B")
+                                .key("Ctrl+B")
                                 .on_click(|_, _, _| {}),
                         )
                         .child(
                             list_row("picker-1", "Toggle split layout", skin)
                                 .on(on)
                                 .pickable()
-                                .key("Ctrl \\")
+                                .key("Ctrl+\\")
                                 .on_click(|_, _, _| {}),
                         )
                         .child(section_label("picker-all", "All commands", skin, on))

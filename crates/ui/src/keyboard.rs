@@ -3,15 +3,100 @@ use crate::{
     commands::{COMMANDS, Command},
     viewport::Motion,
 };
+use diffz_core::fuzzy;
 use gpui_kit::*;
+use std::ops::Range;
+
+/// A command the palette lists for the current search, with the parts of its label that
+/// matched.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PaletteHit {
+    pub index: usize,
+    pub ranges: Vec<Range<usize>>,
+}
+
+/// The commands whose label matches `query`, best match first. An empty query lists every
+/// command in the order they are written.
+pub(crate) fn palette_hits(query: &str) -> Vec<PaletteHit> {
+    fuzzy::rank(query, COMMANDS.iter().map(|(_, label, _)| *label))
+        .into_iter()
+        .map(|(index, found)| PaletteHit {
+            index,
+            ranges: found.ranges,
+        })
+        .collect()
+}
+
+/// Where the palette cursor lands when it moves one row, skipping rows that cannot run. It
+/// stays where it is when no row in that direction can.
+pub(crate) fn palette_step(enabled: &[bool], from: usize, forward: bool) -> usize {
+    let found = if forward {
+        (from + 1..enabled.len()).find(|&ix| enabled[ix])
+    } else {
+        (0..from.min(enabled.len())).rev().find(|&ix| enabled[ix])
+    };
+    found.unwrap_or(from)
+}
+
+/// The first row that can run, or the top when none can.
+pub(crate) fn palette_first(enabled: &[bool]) -> usize {
+    enabled.iter().position(|&on| on).unwrap_or(0)
+}
+
 impl Workbench {
-    pub(crate) fn palette_matches(&self, cx: &App) -> Vec<usize> {
-        let q = self.palette_input.read(cx).value().to_lowercase();
-        COMMANDS
-            .iter()
-            .enumerate()
-            .filter_map(|(i, (_, label, _))| label.to_lowercase().contains(&q).then_some(i))
+    pub(crate) fn palette_matches(&self, cx: &App) -> Vec<PaletteHit> {
+        palette_hits(self.palette_input.read(cx).value().as_ref())
+    }
+    /// Whether each of `hits` can run now, in the same order.
+    pub(crate) fn palette_enabled(&self, hits: &[PaletteHit]) -> Vec<bool> {
+        hits.iter()
+            .map(|hit| self.command_blocked(COMMANDS[hit.index].0).is_none())
             .collect()
+    }
+    /// Why `command` cannot run now, or `None` when it can. The palette keeps a blocked
+    /// command in its list with this as the reason.
+    pub(crate) fn command_blocked(&self, command: Command) -> Option<&'static str> {
+        const NO_REVIEW: &str = "Open a review first.";
+        let selection = || {
+            self.viewport
+                .as_ref()
+                .is_some_and(|v| v.borrow().selection.is_some())
+        };
+        match command {
+            Command::NextFile
+            | Command::PreviousFile
+            | Command::NextHunk
+            | Command::PreviousHunk
+            | Command::Find
+            | Command::Comment
+            | Command::CommentFile
+            | Command::Preview
+                if self.active.is_none() =>
+            {
+                Some(NO_REVIEW)
+            }
+            Command::Wrap | Command::Split | Command::ZoomIn | Command::ZoomOut
+                if self.viewport.is_none() =>
+            {
+                Some(NO_REVIEW)
+            }
+            Command::Copy | Command::Export if self.active.is_none() => Some(NO_REVIEW),
+            Command::Copy | Command::Export if !selection() => Some("Select source text first."),
+            Command::OpenInEntire if self.entire_change_url().is_none() => {
+                Some("This review is not an Entire Change.")
+            }
+            Command::TrailChanges
+                if !self
+                    .active
+                    .as_ref()
+                    .and_then(|a| a.snapshot.remote.as_ref())
+                    .and_then(|t| t.entire.as_ref())
+                    .is_some_and(|e| e.project_trail_id.is_some()) =>
+            {
+                Some("This review is not a Change in an Entire Trail.")
+            }
+            _ => None,
+        }
     }
     pub(crate) fn handle_keys(
         &mut self,
@@ -95,6 +180,19 @@ impl Workbench {
             cx.stop_propagation();
             return;
         }
+        if self.panel == Panel::Export
+            && key == "enter"
+            && self.export_context.is_some()
+            && self
+                .export_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+        {
+            self.export(cx);
+            cx.stop_propagation();
+            return;
+        }
         if self.panel == Panel::Line && key == "enter" && (mods.platform || mods.control) {
             self.command(Command::Cancel, window, cx);
             cx.stop_propagation();
@@ -128,20 +226,20 @@ impl Workbench {
                 .is_focused(window)
         {
             let matches = self.palette_matches(cx);
+            let enabled = self.palette_enabled(&matches);
             match key {
-                "up" => self.palette_index = self.palette_index.saturating_sub(1),
-                "down" => {
-                    self.palette_index =
-                        (self.palette_index + 1).min(matches.len().saturating_sub(1))
-                }
+                "up" => self.palette_index = palette_step(&enabled, self.palette_index, false),
+                "down" => self.palette_index = palette_step(&enabled, self.palette_index, true),
                 "enter" => {
-                    if let Some(&i) = matches.get(self.palette_index) {
+                    if let Some(hit) = matches.get(self.palette_index)
+                        && enabled[self.palette_index]
+                    {
                         self.return_focus
                             .take()
                             .unwrap_or_else(|| self.diff_focus.clone())
                             .focus(window, cx);
                         self.set_panel(Panel::None);
-                        self.command(COMMANDS[i].0, window, cx);
+                        self.command(COMMANDS[hit.index].0, window, cx);
                     }
                 }
                 _ => return,
@@ -406,5 +504,65 @@ impl Workbench {
             cx.stop_propagation();
             cx.notify();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{palette_first, palette_hits, palette_step};
+    use crate::commands::{COMMANDS, Command};
+
+    #[test]
+    fn an_empty_search_lists_every_command_in_order_with_nothing_lit() {
+        let hits = palette_hits("");
+        assert_eq!(hits.len(), COMMANDS.len());
+        assert!(
+            hits.iter()
+                .enumerate()
+                .all(|(ix, hit)| hit.index == ix && hit.ranges.is_empty())
+        );
+    }
+
+    #[test]
+    fn a_search_reports_which_letters_of_each_label_matched() {
+        let hits = palette_hits("split");
+        let split = hits
+            .iter()
+            .find(|hit| COMMANDS[hit.index].0 == Command::Split)
+            .expect("Toggle split view matches");
+        let label = COMMANDS[split.index].1;
+        let lit: Vec<&str> = split.ranges.iter().map(|r| &label[r.clone()]).collect();
+        assert_eq!(lit, ["split"]);
+    }
+
+    #[test]
+    fn scattered_letters_match_and_a_query_with_no_match_lists_nothing() {
+        assert!(
+            palette_hits("tsv")
+                .iter()
+                .any(|hit| COMMANDS[hit.index].0 == Command::Split)
+        );
+        assert!(palette_hits("qzqz").is_empty());
+    }
+
+    #[test]
+    fn the_cursor_skips_rows_that_cannot_run() {
+        let enabled = [true, false, false, true, true];
+        assert_eq!(palette_step(&enabled, 0, true), 3);
+        assert_eq!(palette_step(&enabled, 3, false), 0);
+        assert_eq!(palette_step(&enabled, 4, true), 4, "the end stays put");
+        assert_eq!(palette_step(&enabled, 0, false), 0, "the top stays put");
+        assert_eq!(
+            palette_step(&[true, false], 0, true),
+            0,
+            "nothing below can run"
+        );
+    }
+
+    #[test]
+    fn the_cursor_starts_on_the_first_row_that_can_run() {
+        assert_eq!(palette_first(&[false, false, true, true]), 2);
+        assert_eq!(palette_first(&[false, false]), 0);
+        assert_eq!(palette_first(&[]), 0);
     }
 }
