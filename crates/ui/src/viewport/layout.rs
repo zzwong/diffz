@@ -63,8 +63,12 @@ impl Viewport {
                 for (side, cell) in [(Side::Left, left), (Side::Right, right)] {
                     if let Some(cell) = cell {
                         let note = (cell.ending == LineEnding::None).then(|| {
-                            label_width(cell.ending.label(), self.note_font(), &self.family, window)
-                                + NOTE_GAP
+                            label_width(
+                                cell.ending.label(),
+                                crate::design::diff_label_size(self.font_size),
+                                &self.family,
+                                window,
+                            ) + NOTE_GAP
                         });
                         // Wrapping is decided by the text alone, so a line ends where its
                         // neighbours do. The note rides after the last row and clips at the

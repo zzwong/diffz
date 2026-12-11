@@ -286,7 +286,7 @@ impl Viewport {
                                 cell.cell.ending.label(),
                                 point(origin.x + px(dx), origin.y + px(dy)),
                                 skin.muted,
-                                self.note_font(),
+                                crate::design::diff_label_size(self.font_size),
                                 &self.family,
                                 window,
                                 cx,
