@@ -9,6 +9,7 @@ fn missing_fields_fall_back_to_defaults() {
     assert_eq!(s.font_size, 14.0);
     assert!(s.dark);
     assert_eq!(s.theme, None);
+    assert!(s.lenses_off.is_empty());
 }
 #[test]
 fn round_trips() {
@@ -24,6 +25,7 @@ fn round_trips() {
             title: "Naming".into(),
             body: "Could we use a clearer name?".into(),
         }],
+        lenses_off: ["flagger".to_string()].into(),
         ..Default::default()
     };
     let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
