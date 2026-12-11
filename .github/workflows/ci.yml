@@ -26,6 +26,23 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - name: Test vendor replay
+        run: sh scripts/test-vendor-replay.sh
+      - name: Verify vendored sources against published crates
+        if: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
+        run: |
+          # The PR merge commit's first parent is the base. If the merge or
+          # its history is unavailable, run the verifier rather than skipping it.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] &&
+            git rev-parse --verify -q HEAD^2 >/dev/null &&
+            git diff --no-renames --quiet HEAD^1 HEAD -- \
+              vendor/ patches/ Cargo.toml Cargo.lock \
+              scripts/verify-vendor-replay.sh .github/workflows/ci.yml; then
+            echo 'No vendor replay inputs changed.'
+            exit 0
+          fi
+          sh scripts/verify-vendor-replay.sh --fetch
       - name: Check RPM smoke gate regressions
         run: python3 scripts/tests/test_smoke_linux_rpm.py -v
       - name: Check development installer fixtures
@@ -52,6 +69,10 @@ jobs:
       # installed compiler, so unrelated runner-image toolchains must stay outside it.
       - name: Cache Cargo registry and dependency artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Check Cargo uses the vendored crates
+        run: |
+          sh scripts/test-check-vendored.sh
+          sh scripts/check-vendored.sh
       - name: Run core checks
         run: bash scripts/check.sh core
       - name: Check generated Linux Bazel dependencies

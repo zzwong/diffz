@@ -22,10 +22,16 @@ continue to be consumed by the first toplevel window.
 
 ### 0.3.14 validation
 
-The Linux source archive matches the crates.io index SHA-256
-`9515d52d8378c5dda95b3b2536d3d05ea2431bc25d1d8bb4cdeb32f21090f4a1`.
-Both patches apply cleanly to that archive and reproduce the Cargo vendor
-tree, with the standalone lockfile omitted and the existing Bazel file retained.
+From the repository root, check that the published crate and the patches
+listed in `patches/series` reproduce the vendored tree:
+
+```sh
+scripts/verify-vendor-replay.sh --fetch
+```
+
+The verifier checks the archive's pinned SHA-256 and applies the patches
+without fuzz. It does not run the vendored crate's tests; use
+`python3 scripts/qualify-gpui-activation.py` for Wayland activation tests.
 
 On Linux, formatting, the locked app build, and strict all-feature,
 all-target Clippy passed. The locked all-feature workspace suite passed 690

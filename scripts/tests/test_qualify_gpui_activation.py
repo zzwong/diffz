@@ -1,12 +1,129 @@
 import copy
 import importlib.util
+import json
 from pathlib import Path
+import tempfile
+import tomllib
 import unittest
+from unittest.mock import patch
 
 
 SPEC = importlib.util.spec_from_file_location("qualification", Path(__file__).parents[1] / "qualify-gpui-activation.py")
 qualification = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(qualification)
+
+
+class VendorStagingTests(unittest.TestCase):
+    def setUp(self):
+        self.repo = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.linux = self.repo / "vendor/gpui-pre-linux"
+        self.linux.mkdir(parents=True)
+        (self.linux / "Cargo.toml").write_text('[package]\nname = "gpui-pre-linux"\n')
+        (self.repo / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "stable"\n')
+        (self.repo / "Cargo.lock").write_text('version = 4\npackage = []\n')
+
+    def write_manifest(self, renderer_path):
+        sections = (
+            '[patch.crates-io]\n'
+            'gpui-pre-linux = { path = "vendor/gpui-pre-linux" }\n'
+            f'renderer = {{ path = "{renderer_path}", package = "gpui-pre-wgpu" }}\n'
+            'gpui-pre = { git = "https://example.com/gpui-pre", rev = "pinned" }\n'
+            '[profile.dev]\ndebug = 1\n'
+        )
+        (self.repo / "Cargo.toml").write_text('[workspace]\nmembers = []\n\n' + sections)
+        return tomllib.loads(sections)
+
+    def test_stages_both_patches_but_only_linux_is_a_member(self):
+        relative = Path("vendor/rendering/gpui-pre-wgpu")
+        renderer = self.repo / relative
+        (renderer / "src").mkdir(parents=True)
+        (renderer / "Cargo.toml").write_text('[package]\nname = "gpui-pre-wgpu"\n')
+        (renderer / "src/lib.rs").write_text('// renderer source\n')
+        sections = self.write_manifest("vendor/unused/../rendering/gpui-pre-wgpu")
+
+        class MetadataReached(Exception):
+            pass
+
+        def check_staging(argv, cwd, env, *, capture=False):
+            if argv[-2:] == ["rustc", "-vV"]:
+                return "host: test-host\n"
+            self.assertEqual(argv[3:5], ["cargo", "metadata"])
+            staged_manifest = tomllib.loads((cwd / "Cargo.toml").read_text())
+            self.assertEqual(staged_manifest, sections | {
+                "workspace": {
+                    "resolver": "2", "members": ["vendor/gpui-pre-linux"], "exclude": [relative.as_posix()],
+                },
+            })
+            files = (self.linux.relative_to(self.repo) / "Cargo.toml", relative / "Cargo.toml", relative / "src/lib.rs")
+            for file in files:
+                self.assertEqual((cwd / file).read_bytes(), (self.repo / file).read_bytes())
+            raise MetadataReached
+
+        with patch.object(qualification, "run", side_effect=check_staging):
+            with self.assertRaises(MetadataReached):
+                qualification.qualify(self.repo)
+
+    def test_offline_metadata_keeps_path_dependency_outside_workspace(self):
+        renderer = self.repo / "vendor/rendering/gpui-pre-wgpu"
+        for crate in (self.linux, renderer):
+            (crate / "src").mkdir(parents=True)
+            (crate / "src/lib.rs").touch()
+        (renderer / "Cargo.toml").write_text(
+            '[package]\nname = "gpui-pre-wgpu"\nversion = "0.1.0"\nedition = "2021"\n')
+        (self.linux / "Cargo.toml").write_text(
+            '[package]\nname = "gpui-pre-linux"\nversion = "0.1.0"\nedition = "2021"\n'
+            '[dependencies]\ngpui-pre-wgpu = { path = "../rendering/gpui-pre-wgpu" }\n'
+            '[features]\nwayland = []\nx11 = []\ntest-support = []\n')
+        (self.repo / "Cargo.toml").write_text(
+            '[workspace]\nmembers = []\n\n'
+            '[patch.crates-io]\n'
+            'gpui-pre-linux = { path = "vendor/gpui-pre-linux" }\n'
+            'gpui-pre-wgpu = { path = "vendor/rendering/gpui-pre-wgpu" }\n'
+            '[profile.dev]\ndebug = 1\n')
+
+        class MetadataReached(Exception):
+            pass
+
+        real_run = qualification.run
+
+        def check_metadata(argv, cwd, env, *, capture=False):
+            if argv[-2:] == ["rustc", "-vV"]:
+                return real_run(argv, cwd, env, capture=capture)
+            self.assertEqual(argv[3:5], ["cargo", "metadata"])
+            self.assertIn("--offline", argv)
+            metadata = json.loads(real_run(argv, cwd, env, capture=capture))
+            ids = {package["name"]: package["id"] for package in metadata["packages"]}
+            linux = ids["gpui-pre-linux"]
+            self.assertEqual(metadata["workspace_members"], [linux])
+            linux_node = next(node for node in metadata["resolve"]["nodes"] if node["id"] == linux)
+            self.assertIn(ids["gpui-pre-wgpu"], linux_node["dependencies"])
+            raise MetadataReached
+
+        with patch.object(qualification, "run", side_effect=check_metadata):
+            with self.assertRaises(MetadataReached):
+                qualification.qualify(self.repo)
+
+    def test_rejects_paths_outside_vendor_before_running_commands(self):
+        outside = self.repo / "vendor-other"
+        outside.mkdir()
+        (self.repo / "vendor/escape").symlink_to(outside, target_is_directory=True)
+        for path in ("vendor-other", "vendor/../vendor-other", str(outside), "vendor/escape"):
+            with self.subTest(path=path):
+                self.write_manifest(path)
+                with patch.object(qualification, "run") as run:
+                    with self.assertRaisesRegex(RuntimeError, "Unstaged path patch: renderer"):
+                        qualification.qualify(self.repo)
+                    run.assert_not_called()
+
+    def test_rejects_vendor_root_and_non_directories(self):
+        (self.repo / "vendor/file").touch()
+        for path in ("vendor", "vendor/file", "vendor/missing"):
+            with self.subTest(path=path):
+                self.write_manifest(path)
+                with patch.object(qualification, "run") as run:
+                    with self.assertRaisesRegex(RuntimeError, "Unstaged path patch: renderer"):
+                        qualification.qualify(self.repo)
+                    run.assert_not_called()
 
 
 class LockedGraphTests(unittest.TestCase):
