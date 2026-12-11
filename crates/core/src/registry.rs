@@ -3,6 +3,7 @@ use crate::{
     domain::Snapshot,
     extension::{self, Extension, ExtensionLanguage, ExtensionThemes, Installed},
     palette,
+    revisions::{FileClaim, Request},
     syntax::Span,
 };
 use std::{
@@ -40,6 +41,7 @@ pub struct Registry {
     extensions: Vec<(Extension, Vec<Arc<ExtensionLanguage>>)>,
     problems: Vec<String>,
     annotators: Vec<Arc<dyn Annotator>>,
+    file_claims: Vec<Arc<dyn FileClaim>>,
     #[cfg(feature = "wasm")]
     components: Vec<Arc<crate::component::CodeAnnotator>>,
 }
@@ -157,6 +159,20 @@ impl Registry {
             }
         }
         (found, problems)
+    }
+
+    pub fn add_file_claim(&mut self, claim: Arc<dyn FileClaim>) {
+        self.file_claims.push(claim);
+    }
+
+    /// The changed files each lens with a file half wants read from `snapshot`. A lens that
+    /// claims none of them makes no request.
+    pub fn file_requests(&self, snapshot: &Snapshot) -> Vec<Request> {
+        self.file_claims
+            .iter()
+            .map(|claim| Request::new(claim.as_ref(), snapshot))
+            .filter(|request| !request.files.is_empty())
+            .collect()
     }
 
     pub fn add_language(&mut self, provider: Arc<dyn LanguageProvider>) {

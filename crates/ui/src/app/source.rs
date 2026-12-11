@@ -322,6 +322,7 @@ impl Workbench {
             self.select_file(id, cx)
         }
         self.annotate(cx);
+        self.read_revisions(cx);
         self.load_releases(cx);
         self.start_profile_steps(cx);
         self.status =
@@ -523,6 +524,45 @@ impl Workbench {
                 if !problems.is_empty() {
                     app.status = format!("Annotations: {}", problems.join("; "));
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    /// Reads the files the lenses claim from the review just installed. Only that review takes the
+    /// result; installing another cancels the read between files.
+    fn read_revisions(&mut self, cx: &mut Context<Self>) {
+        self.revisions_cancel.cancel();
+        self.revisions_cancel = Cancellation::default();
+        self.revisions = None;
+        let Some(a) = &self.active else { return };
+        let requests = self.registry.file_requests(&a.snapshot);
+        if requests.is_empty() {
+            return;
+        }
+        let cancel = self.revisions_cancel.clone();
+        let snapshot = a.snapshot.clone();
+        let services = self.services.clone();
+        cx.spawn(async move |this, cx| {
+            let id = snapshot.id.clone();
+            let job_cancel = cancel.clone();
+            let loaded = cx
+                .background_spawn(async move {
+                    diffz_core::revisions::load(
+                        &snapshot,
+                        &requests,
+                        |file, side| {
+                            services.read_file(&snapshot, &file.id, side, job_cancel.clone())
+                        },
+                        &job_cancel,
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if cancel.cancelled() || app.active.as_ref().is_none_or(|a| a.snapshot.id != id) {
+                    return;
+                }
+                app.revisions = loaded.map(Arc::new);
                 cx.notify();
             });
         })
