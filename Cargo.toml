@@ -41,9 +41,9 @@ toml = { version = "1.1", default-features = false, features = ["parse", "serde"
 unicode-linebreak = "0.1.5"
 
 [patch.crates-io]
-# Vulkan-first initialization, Linux variable font weights, and a 1 MiB initial
-# instance buffer. Upstream 0.3.14 replaced eager path intermediate textures with path tiles.
-gpui-pre-wgpu = { git = "https://github.com/zzwong/gpui-pre-wgpu", rev = "6484ffb059a0dc81ff3e2d83bd48a0a09abae9f5" }
+# Vulkan-first initialization, Linux variable font weights, and a 1 MiB initial instance buffer.
+# Published gpui-pre-wgpu 0.3.14 plus the three recorded patches in patches/.
+gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }
 # Visual magnification, viewport/accessibility polish, and activation context.
 gpui-pre = { git = "https://github.com/zzwong/gpui-pre", rev = "58a3c27b57410becdd01d8489aa57ea95391770b" }
 # Stops cursor blinking in inactive windows (#69).
