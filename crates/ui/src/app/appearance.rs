@@ -109,7 +109,7 @@ impl Workbench {
     fn start_theme_watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.theme_task = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
-                smol::Timer::after(Duration::from_secs(2)).await;
+                cx.background_executor().timer(Duration::from_secs(2)).await;
                 let Ok(Some(files)) =
                     this.read_with(cx, |a, _| a.theme.as_ref().map(|t| t.files.clone()))
                 else {

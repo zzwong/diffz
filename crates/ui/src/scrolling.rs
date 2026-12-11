@@ -117,7 +117,9 @@ impl Workbench {
         self.show_scrollbars(cx);
         // The lift may never be reported (X11, other compositors); a silence decides it.
         self.gesture.lift_task = Some(cx.spawn_in(window, async move |this, cx| {
-            smol::Timer::after(Duration::from_millis(LIFT_GAP_MS as u64)).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(LIFT_GAP_MS as u64))
+                .await;
             let _ = this.update_in(cx, |this, window, cx| this.finger_lifted(window, cx));
         }));
 
@@ -233,7 +235,9 @@ impl Workbench {
         self.schedule_view_save(cx);
         self.scrollbar_hide_task = Some(cx.spawn(async move |this, cx| {
             loop {
-                smol::Timer::after(Duration::from_millis(700)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(700))
+                    .await;
                 let done = this
                     .update(cx, |this, cx| {
                         if this.scrollbar_drag || this.horizontal_drag || this.gesture.active {
