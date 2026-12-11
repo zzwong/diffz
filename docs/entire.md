@@ -143,14 +143,16 @@ that Entire has none.
 
 This section records the integration contract for maintainers. Entire has a
 control plane called Core and regional data APIs. A project Trail and a
-repository Change need not share the same API region.
+repository Change need not share the same API region. Diffz reads
+`GET /api/v1/me` on Core to verify the acting account.
 
 1. An explicit Change URL already identifies the repository and Change number,
    so it uses repository reads directly. Only a bare project Trail first calls
-   Core's `GET /api/v1/projects/resolve/{host}/{project}`. That path validates
-   the returned project reference and its `apiUrl`, `primaryProcessingCell`,
-   and `region`, then reads
-   `GET /api/v1/{host}/{project}/trails/{number}` on the assigned project host.
+   Core's `GET /api/v1/project-resolver/{forge}/{project}`. Diffz validates the
+   returned project reference and its `apiUrl`, `primaryProcessingCell`, and
+   `region`, then reads
+   `GET /api/v1/{forge}/{project}/trails/{number}?project_id=PROJECT_ID` on
+   the assigned project host.
    It selects one Change only when the result is explicitly complete and
    unambiguous.
 2. Resolve the repository with the exact forge-qualified Core directory filter
@@ -158,8 +160,9 @@ repository Change need not share the same API region.
    Verify the returned namespace/provider and canonical repository name. A
    name-only lookup is insufficient: a native `et` repository and a `gh` mirror
    can share the same owner/repository spelling. This bounded lookup does not
-   enumerate the account or follow pages; an unexpected `nextPageToken` or
-   `truncated: true` fails as incomplete instead of selecting a partial result.
+   enumerate the account or follow pages. A nonempty `nextPageToken`,
+   `truncated: true`, or `candidatesIncomplete: true` fails as incomplete instead
+   of selecting a partial result.
 3. Match `repos[].primaries.processing` to exactly one `placements[].id`,
    require that placement to be ready, and use its `apiBaseUrl`. If that optional
    field is absent, read the authenticated Core `GET /api/v1/clusters` catalog
@@ -168,17 +171,22 @@ repository Change need not share the same API region.
    catalog URL. Require one match and a trusted HTTPS `apiUrl`; never select
    the default region or another ready placement. An explicitly malformed
    inline origin still fails instead of enabling fallback. Read the
-   repository Change at `/api/v1/repos/{placement}/trails/{number}`. Validate
-   its identity and any selected parent Trail. A current Change URL must match
-   the returned parent number and namespace. A legacy URL with a discoverable,
-   valid parent is canonicalized to the current Change URL; an absent parent
-   does not prevent a legacy repository-scoped read.
+   repository Change at `GET /api/v1/repos/{placement}/changes/{number}`.
+   Validate its identity and any selected parent Trail, including the exact
+   `parent.path` of `/api/v1/{forge}/{project}/trails/{id}`. A current Change URL
+   must match the returned parent number and namespace. A legacy URL with a
+   discoverable, valid parent is canonicalized to the current Change URL; an
+   absent parent does not prevent a legacy repository-scoped read.
 4. Use the ID form each regional operation requires. Git-data paths such as
    `/api/v1/git/repos/{repoId}/diff` require a placement ULID. A project ID,
    project Trail ID, repository Change number, and public `repo_…` repository
    identity are not interchangeable with that ULID. Recheck the repository,
    account, Change pins, and any selected project membership before installing
    the snapshot.
+
+Repository Change reads no longer use the deprecated
+`/api/v1/repos/{placement}/trails/{number}` API family. Project Trail reads and
+browser links containing `/trails/` are unchanged.
 
 The primary can have `status: "ready"`. Selecting any ready mirror, or looking
 for `status: "processing"`, does not establish the processing primary. If the
@@ -202,7 +210,7 @@ The adapter uses these published Git operations on the selected region:
 
 | Operation | Path and query |
 | --- | --- |
-| List changed files | `/api/v1/git/repos/{repoId}/compare?base=BASE&head=HEAD` |
+| List changed files | `/api/v1/git/repos/{repoId}/compare?base=BASE&head=HEAD&includeStats=true` |
 | Read the unified diff | `/api/v1/git/repos/{repoId}/diff?base=BASE&head=HEAD` |
 | Read a source file | `/api/v1/git/repos/{repoId}/raw/{PATH}?ref=REVISION` |
 
@@ -311,6 +319,15 @@ documentation and OpenAPI specification, plus **Entire CLI v0.12.2**, commit
 documentation and server specification can change. These sources establish
 the intended contract, not a claim of authenticated runtime verification.
 
+For [#234](https://github.com/zzwong/diffz/issues/234), the published regional
+OpenAPI 0.1.0 identifies the `/changes/` routes as current. The installed CLI
+reports **v0.13.7**; its [generated Core client](https://github.com/entireio/cli/blob/ce4ef666e74a9f0a31df8f3e6b968b1fb8a2bf6c/internal/coreapi/oas_client_gen.go)
+uses the published [project resolver](https://docs.entire.com/api-reference/control-plane/projects/resolve-a-canonical-project-reference)
+in place of `/api/v1/projects/resolve/{forge}/{project}`. No signed-in Entire
+requests were used to check these routes. Confirming the exact `parent.path`
+in a signed-in `/changes/` response remains part of
+[#182](https://github.com/zzwong/diffz/issues/182).
+
 | Subject | Primary source |
 | --- | --- |
 | Installation and login | [Installation](https://docs.entire.com/installation), [Authentication](https://docs.entire.com/guides/api/authentication) |
@@ -347,23 +364,27 @@ finding and review-history work. Live qualification remains #182.
 
 ### Discussion reader foundation
 
-`EntireReader::discussions` reads repository discussion summaries at the saved
-Change's verified processing placement. It follows only `next_cursor` (never
-`event_cursor`), at most ten 100-item pages and 8 MiB of raw CLI response bytes. The process
-stdout cap applies before JSON parsing, with each page using the remaining
-aggregate budget; whitespace and JSON escapes count too. `has_more` reports
+`EntireReader::discussions` reads summaries from
+`GET /api/v1/repos/{placement}/changes/{number}/discussions?per_page=100&cursor=CURSOR`
+at the saved Change's verified processing placement. It follows only
+`next_cursor` (never `event_cursor`), at most ten 100-item pages and 8 MiB of
+raw CLI response bytes. The process stdout cap applies before JSON parsing,
+with each page using the remaining aggregate budget; whitespace and JSON
+escapes count too. `has_more` reports
 an exhausted local page budget; even a finished traversal remains access-filtered
 and is not a transactional view. Malformed responses, repeated IDs/cursors and
 endpoint errors are explicit failures, not empty or complete conversation states.
 
-`EntireReader::discussion` lazily reads one thread, preserving opaque message and
-reply IDs, authors, contributor/participant identities, last-message metadata,
-summary/message etags, timestamps, empty bodies, resolution
-state and original finding metadata. IDs are not converted to GitHub's numeric
-comment IDs. Findings remain unanchored: original provider locations are not proof
-of a matching file/line in the current diff. Unknown kinds/identity metadata are
-retained rather than misclassified as human approval. Both operations verify the
-account and Change identity/base/head around reads; a changed snapshot is rejected.
+`EntireReader::discussion` lazily reads one thread from
+`GET /api/v1/repos/{placement}/changes/{number}/discussions/{discussion_id}`,
+preserving opaque message and reply IDs, authors, contributor/participant
+identities, last-message metadata, summary/message etags, timestamps, empty
+bodies, resolution state and original finding metadata. IDs are not converted
+to GitHub's numeric comment IDs. Findings remain unanchored: original provider
+locations are not proof of a matching file/line in the current diff. Unknown
+kinds/identity metadata are retained rather than misclassified as human approval.
+Both operations verify the account and Change identity/base/head around reads;
+a changed snapshot is rejected.
 Discussion content may still change independently of the source revision.
 
 This adapter API is not yet wired into the service/UI or persisted snapshots.

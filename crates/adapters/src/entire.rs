@@ -484,6 +484,10 @@ fn text<'a>(v: &'a Value, path: &str) -> Result<&'a str> {
         .filter(|s| !s.is_empty())
         .ok_or_else(|| format!("Entire response is missing {path}").into())
 }
+fn change_endpoint(placement: &str, number: u64) -> String {
+    format!("/api/v1/repos/{placement}/changes/{number}")
+}
+
 fn query(path: &str, values: &[(&str, &str)]) -> String {
     let mut encoder = url::form_urlencoded::Serializer::new(String::new());
     for (key, value) in values {
@@ -512,10 +516,8 @@ impl EntireReader {
             &query("/api/v1/repos", &[("filter", &qualified)]),
             cancel.clone(),
         )?;
-        let rows = directory["repos"]
-            .as_array()
-            .ok_or("Entire repository directory has no repos array")?;
         if directory["truncated"] == true
+            || directory["candidatesIncomplete"] == true
             || directory["nextPageToken"]
                 .as_str()
                 .is_some_and(|s| !s.is_empty())
@@ -525,6 +527,9 @@ impl EntireReader {
                     .into(),
             );
         }
+        let rows = directory["repos"]
+            .as_array()
+            .ok_or("Entire repository directory has no repos array")?;
         let expected_provider = if a.forge == "et" { "entire" } else { "github" };
         let matches: Vec<_> = rows
             .iter()
@@ -586,7 +591,7 @@ impl EntireReader {
         let resolved = self.json(
             login,
             None,
-            &format!("/api/v1/projects/resolve/{}/{}", a.forge, a.project),
+            &format!("/api/v1/project-resolver/{}/{}", a.forge, a.project),
             cancel.clone(),
         )?;
         if resolved["reference"]["host"] != a.forge
@@ -766,10 +771,7 @@ impl EntireReader {
         {
             return Err("Entire's project Change and repository directory disagree on the repository placement".into());
         }
-        let endpoint = format!(
-            "/api/v1/repos/{}/trails/{}",
-            repository.placement, selected.number
-        );
+        let endpoint = change_endpoint(&repository.placement, selected.number);
         for _ in 0..3 {
             let before = self.json(login, Some(&repository.origin), &endpoint, cancel.clone())?;
             let pins = Pins::read(&before, &selected, a)?;

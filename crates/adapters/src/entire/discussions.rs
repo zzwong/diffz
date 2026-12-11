@@ -182,7 +182,7 @@ impl EntireReader {
         let scope = Scope {
             login,
             origin: repo.origin,
-            endpoint: format!("/api/v1/repos/{}/trails/{}", repo.placement, target.pr),
+            endpoint: change_endpoint(&repo.placement, target.pr),
             change: entire.change_id.clone(),
         };
         self.finish_discussions(&scope, target, cancel)?;
