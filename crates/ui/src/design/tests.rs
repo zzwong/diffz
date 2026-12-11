@@ -89,6 +89,7 @@ fn every_block_tells_assistive_technology_its_role_and_name(_: &mut TestAppConte
         Role::Heading,
     );
     assert_named("card", &card("c", "Launch", skin).frame(), Role::Group);
+    assert_named("text pane", &text_pane("tp", "Preview", skin), Role::Group);
     assert_named(
         "row",
         &super::row("w", "Version", skin).frame(),

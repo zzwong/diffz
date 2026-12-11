@@ -1,15 +1,21 @@
 use crate::{
     app::{Panel, Workbench},
     commands::Command,
+    design::{
+        ButtonStyle, Modal, NoticeTone, RADIUS_SM, Role as Ty, SPACE_4, SPACE_8, SPACE_12,
+        TEXT_PANE_MAX_HEIGHT, TypeStyle as _, button, empty, heading_path_chars, markdown_style,
+        modal, notice, path_heading,
+    },
+    theme::{Ground, Ink},
 };
 use diffz_core::{
-    annotation::Anchor,
+    annotation::{Anchor, Severity},
     domain::*,
     review_details::{
         ThreadLocation, short_timestamp, thread_location, thread_roots_at, visible_markdown,
     },
 };
-use gpui_kit::component::{Sizable, StyledExt, button::*, text::TextView};
+use gpui_kit::base::text::TextView;
 use gpui_kit::{prelude::*, *};
 
 impl Workbench {
@@ -160,6 +166,7 @@ impl Workbench {
     }
     pub(crate) fn line_panel(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let skin = self.skin();
+        let on = Ground::Raised;
         let Some(active) = &self.active else {
             return div().into_any_element();
         };
@@ -204,156 +211,142 @@ impl Workbench {
                     .then(|| v.releases.get(&(s.start.side, s.start.line)).cloned())
                     .flatten()
             });
-        let title = source
-            .map(|s| {
-                if file_comment {
-                    format!("{} · file comment", path.as_deref().unwrap_or("Source"))
+        let (path_label, detail) = match (source, path.as_deref()) {
+            (Some(s), path) => {
+                let path = path.unwrap_or("Source").to_string();
+                let detail = if file_comment {
+                    "file comment".to_string()
                 } else {
-                    format!(
-                        "{} · {} {}{}",
-                        path.as_deref().unwrap_or("Source"),
-                        s.start.side.api(),
-                        s.start.line,
-                        if s.start.line == s.end.line {
-                            String::new()
-                        } else {
-                            format!("–{}", s.end.line)
-                        }
-                    )
-                }
-            })
-            .or_else(|| {
-                comments
-                    .first()
-                    .map(|c| format!("{} · comment from an earlier revision", c.path))
-            })
-            .unwrap_or_else(|| "Line comment".into());
+                    let side = match s.start.side {
+                        Side::Left => "Left",
+                        Side::Right => "Right",
+                    };
+                    if s.start.line == s.end.line {
+                        format!("{side} · line {}", s.start.line)
+                    } else {
+                        format!("{side} · lines {}–{}", s.start.line, s.end.line)
+                    }
+                };
+                (Some(path), detail)
+            }
+            (None, _) => match comments.first() {
+                Some(c) => (
+                    Some(c.path.clone()),
+                    "comment from an earlier revision".to_string(),
+                ),
+                None => (None, String::new()),
+            },
+        };
+        let title = path_label.as_ref().map_or_else(
+            || "Line comment".to_string(),
+            |path| format!("{path} · {detail}"),
+        );
         let selected = self
             .selected_draft
             .as_ref()
             .and_then(|id| active.drafts.iter().find(|d| &d.id == id));
         let reading = !comments.is_empty() && selected.is_none();
         let reader_height = (f32::from(window.viewport_size().height) - 96.).max(240.);
-        let mut card = div()
-            .id("line-comment-card")
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
-            .track_focus(&self.panel_focus)
-            .tab_group()
-            .v_flex()
-            .when(reading, |d| d.h(px(reader_height)))
-            .on_key_down(cx.listener(move |a, e: &KeyDownEvent, _, c| {
-                if !reading {
-                    return;
-                }
-                let mut offset = a.thread_scroll.offset();
-                match e.keystroke.key.as_str() {
-                    "down" => offset.y -= px(40.),
-                    "up" => offset.y += px(40.),
-                    "pagedown" | "space" => offset.y -= px(reader_height * 0.8),
-                    "pageup" => offset.y += px(reader_height * 0.8),
-                    "home" => offset.y = px(0.),
-                    "end" => offset.y = px(-1_000_000.),
-                    _ => return,
-                }
-                a.thread_scroll.set_offset(offset);
-                c.stop_propagation();
-                c.notify();
-            }))
-            .gap_3()
-            .p_4()
-            .rounded_lg()
-            .bg(skin.surface)
-            .border_1()
-            .border_color(skin.border)
-            .shadow_lg()
-            .child(
-                div()
-                    .h_flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(12.))
-                            .text_color(skin.muted)
-                            .whitespace_normal()
-                            .font_family(crate::theme::code_font())
-                            .child(title),
-                    )
-                    .child(
-                        Button::new("close-line")
-                            .ghost()
-                            .small()
-                            .cursor_pointer()
-                            .label("Esc")
-                            .on_click(cx.listener(|a, _, w, c| a.command(Command::Cancel, w, c))),
-                    ),
-            );
+        let window_width = f32::from(window.viewport_size().width);
+        let this = cx.entity().downgrade();
+        let mut frame = modal("line-comment", title, Modal::Sheet, skin)
+            .focus(&self.panel_focus)
+            // The workbench turns Esc into Cancel, which also puts focus back.
+            .esc_handled_elsewhere()
+            .on_dismiss(move |window, cx| {
+                let _ = this.update(cx, |a, cx| a.command(Command::Cancel, window, cx));
+            });
+        if let Some(path) = &path_label {
+            frame = frame.heading(path_heading(
+                path,
+                detail.clone(),
+                heading_path_chars(window_width, Modal::Sheet, &detail),
+                skin,
+                on,
+            ));
+        }
+        if reading {
+            frame = frame.track_scroll(&self.thread_scroll);
+        }
         for n in notes {
-            card = card.child(
-                div()
-                    .v_flex()
-                    .gap_1()
-                    .p_2()
-                    .rounded_md()
-                    .border_l_2()
-                    .border_color(skin.severity(n.severity))
-                    .bg(skin.base.opacity(0.4))
-                    .child(
-                        div()
-                            .h_flex()
-                            .gap_2()
-                            .text_size(px(12.))
-                            .child(div().text_color(skin.text).child(n.title.clone()))
-                            .child(div().text_color(skin.muted).child(n.source.clone())),
-                    )
-                    .when_some(n.body.clone(), |d, body| {
-                        d.child(div().text_size(px(12.)).whitespace_normal().child(body))
-                    }),
+            let tone = match n.severity {
+                Severity::Error => NoticeTone::Danger,
+                Severity::Warning => NoticeTone::Warning,
+                Severity::Info => NoticeTone::Accent,
+                Severity::Note => NoticeTone::Neutral,
+            };
+            let text = n.body.clone().unwrap_or_else(|| n.source.clone());
+            frame = frame.child(
+                notice(
+                    SharedString::from(format!("line-note-{}", n.title)),
+                    tone,
+                    text,
+                    skin,
+                )
+                .title(format!("{} · {}", n.title, n.source))
+                .on(on),
             );
         }
         if let Some(r) = release {
-            card = card.child(
-                div()
-                    .p_2()
-                    .rounded_md()
-                    .border_l_2()
-                    .border_color(r.release.map_or(skin.muted, |i| skin.release(i)))
-                    .bg(skin.base.opacity(0.4))
-                    .text_size(px(12.))
-                    .child(r.label),
-            );
+            let stripe = r.release.map_or(skin.muted, |i| skin.release(i));
+            frame =
+                frame.child(
+                    div()
+                        .flex()
+                        .items_stretch()
+                        .gap(SPACE_4)
+                        .child(
+                            div()
+                                .w(SPACE_4)
+                                .flex_shrink_0()
+                                .rounded(RADIUS_SM)
+                                .bg(stripe),
+                        )
+                        .child(div().flex_1().min_w_0().child(
+                            notice("line-release", NoticeTone::Neutral, r.label, skin).on(on),
+                        )),
+                );
         }
         if !comments.is_empty() {
             let mut thread = div()
                 .id("line-thread-scroll")
-                .v_flex()
-                .gap_3()
-                .when(reading, |d| d.flex_1().min_h_0())
-                .when(!reading, |d| d.max_h(px(240.)))
-                .track_scroll(&self.thread_scroll)
-                .overflow_y_scroll();
+                .flex()
+                .flex_col()
+                .gap(SPACE_12)
+                .when(!reading, |d| {
+                    d.max_h(TEXT_PANE_MAX_HEIGHT)
+                        .track_scroll(&self.thread_scroll)
+                        .overflow_y_scroll()
+                });
             for c in comments {
                 thread = thread.child(
                     div()
-                        .v_flex()
-                        .gap_2()
+                        .id(("line-thread-comment", c.id as usize))
+                        .flex()
+                        .flex_col()
+                        .gap(SPACE_4)
                         .flex_shrink_0()
-                        .p_3()
-                        .rounded_md()
-                        .bg(skin.base.opacity(0.4))
-                        .pb_3()
+                        .pb(SPACE_12)
                         .border_b_1()
                         .border_color(skin.border)
                         .child(
                             div()
-                                .h_flex()
-                                .gap_2()
-                                .text_size(px(12.))
-                                .child(div().text_color(skin.accent).child(c.author.clone()))
+                                .flex()
+                                .items_baseline()
+                                .gap(SPACE_8)
+                                .child(
+                                    div()
+                                        .ty(Ty::Heading)
+                                        .text_color(skin.ink(Ink::Text, skin.ground(on)))
+                                        .child(c.author.clone()),
+                                )
                                 .when_some(c.created_at.as_deref(), |d, at| {
-                                    d.child(div().text_color(skin.muted).child(short_timestamp(at)))
+                                    d.child(
+                                        div()
+                                            .ty(Ty::Caption)
+                                            .text_color(skin.ink(Ink::Muted, skin.ground(on)))
+                                            .child(short_timestamp(at)),
+                                    )
                                 }),
                         )
                         .child(
@@ -361,18 +354,29 @@ impl Workbench {
                                 format!("thread-body-{}", c.id),
                                 visible_markdown(&c.body),
                             )
-                            .selectable(true)
-                            .text_size(px(14.))
-                            .line_height(px(22.)),
+                            .style(markdown_style(skin, on))
+                            .ty(Ty::Body)
+                            .selectable(true),
                         ),
                 );
             }
-            card = card.child(thread);
+            frame = frame.child(thread);
         }
         if source.is_some() && !reading {
-            card = card.child(
+            frame = frame.child(
                 self.comment_composer(self.busy || selected.is_some_and(|d| d.published), cx),
             );
+            if selected.is_some_and(|d| !d.is_saved()) && self.status.contains("NOT saved") {
+                frame = frame.child(
+                    notice(
+                        "line-save-failed",
+                        NoticeTone::Warning,
+                        self.status.clone(),
+                        skin,
+                    )
+                    .on(on),
+                );
+            }
             let status = if selected.is_some_and(|d| d.published) {
                 "Published comment"
             } else if selected.is_some_and(|d| !d.is_saved()) {
@@ -382,46 +386,56 @@ impl Workbench {
             } else {
                 "Drafts remain on this device until you submit a review"
             };
-            card = card.child(
+            let confirming = self.discard_candidate.as_ref() == self.selected_draft.as_ref();
+            frame = frame.footer(
                 div()
-                    .h_flex()
-                    .gap_2()
+                    .flex()
+                    .items_center()
+                    .gap(SPACE_8)
                     .child(
                         div()
                             .flex_1()
-                            .text_size(px(11.))
-                            .text_color(skin.muted)
+                            .min_w_0()
+                            .ty(Ty::Caption)
+                            .text_color(skin.ink(Ink::Muted, skin.ground(on)))
                             .child(status),
                     )
                     .when(selected.is_some_and(|d| !d.published), |row| {
                         row.child(
-                            Button::new("discard-line")
-                                .ghost()
-                                .small()
-                                .cursor_pointer()
-                                .label(
-                                    if self.discard_candidate.as_ref()
-                                        == self.selected_draft.as_ref()
-                                    {
-                                        "Confirm discard"
-                                    } else {
-                                        "Discard"
-                                    },
-                                )
-                                .on_click(cx.listener(|a, _, w, c| {
-                                    a.discard_selected(c);
-                                    if a.busy {
-                                        a.command(Command::Cancel, w, c);
-                                    }
-                                })),
+                            button(
+                                "discard-line",
+                                if confirming {
+                                    "Confirm Discard"
+                                } else {
+                                    "Discard"
+                                },
+                                skin,
+                            )
+                            .style(if confirming {
+                                ButtonStyle::Danger
+                            } else {
+                                ButtonStyle::Quiet
+                            })
+                            .on(on)
+                            .on_click(cx.listener(|a, _, w, c| {
+                                a.discard_selected(c);
+                                if a.busy {
+                                    a.command(Command::Cancel, w, c);
+                                }
+                            })),
+                        )
+                    })
+                    .when(selected.is_some_and(|d| !d.is_saved()), |row| {
+                        row.child(
+                            button("retry-line-save", "Retry Saving", skin)
+                                .on(on)
+                                .on_click(cx.listener(|a, _, _, c| a.retry_saves(c))),
                         )
                     })
                     .child(
-                        Button::new("done-line")
-                            .primary()
-                            .small()
-                            .cursor_pointer()
-                            .label("Done")
+                        button("done-line", "Done", skin)
+                            .style(ButtonStyle::Primary)
+                            .on(on)
                             .tooltip(format!(
                                 "Close · {}",
                                 crate::commands::display_key("primary-enter")
@@ -430,79 +444,43 @@ impl Workbench {
                     ),
             );
         } else if source.is_none() {
-            card = card.child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(skin.muted)
-                    .child("This thread refers to source outside the loaded revision."),
-            );
+            frame = frame.child(empty(
+                "line-outside-revision",
+                "This thread refers to source outside the loaded revision.",
+                skin,
+                on,
+            ));
         }
-        if selected.is_some_and(|d| !d.is_saved()) {
-            card = card.child(
-                Button::new("retry-line-save")
-                    .ghost()
-                    .small()
-                    .label("Retry saving")
-                    .on_click(cx.listener(|a, _, _, c| a.retry_saves(c))),
-            );
-            if self.status.contains("NOT saved") {
-                card = card.child(
-                    div()
-                        .text_color(skin.warning)
-                        .whitespace_normal()
-                        .child(self.status.clone()),
-                );
-            }
-        }
-        let size = window.viewport_size();
-        let width = (f32::from(size.width) - 48.).clamp(280., if reading { 860. } else { 600. });
-        let point = if reading {
-            None
-        } else {
-            source.and_then(|s| self.viewport.as_ref()?.borrow().source_screen_point(&s.end))
-        };
-        let x = point
-            .map_or((f32::from(size.width) - width) / 2., |p| f32::from(p.x))
-            .clamp(16., (f32::from(size.width) - width - 16.).max(16.));
-        let y = point
-            .map_or(90., |p| f32::from(p.y) + 8.)
-            .clamp(48., (f32::from(size.height) - 430.).max(48.));
-        let y = if reading { 48. } else { y };
-        let mut backdrop = self.modal_backdrop(cx).child(
-            card.absolute()
-                .left(px(x))
-                .top(px(y))
-                .w(px(width))
-                .max_h(px((f32::from(size.height) - y - 16.).max(200.)))
-                .when(!reading, |d| d.overflow_y_scroll()),
-        );
-        if let Some(menu) = self.composer.comment_slash.filter(|_| {
+        let menu = self.composer.comment_slash.filter(|_| {
             source.is_some()
                 && !reading
                 && !self.busy
                 && !selected.is_some_and(|draft| draft.published)
                 && !self.composer.comment_preview
-        }) {
-            let viewport_width = f32::from(size.width);
-            let preferred_width: f32 = match menu {
-                crate::comment_editor::SlashMenu::Commands => 340.,
-                crate::comment_editor::SlashMenu::Table => 296.,
-                crate::comment_editor::SlashMenu::Language => 264.,
-                crate::comment_editor::SlashMenu::Replies => 320.,
-            };
-            let menu_width = preferred_width.min((viewport_width - 32.).max(180.));
-            let menu_x = (x + width - menu_width - 16.)
-                .clamp(16., (viewport_width - menu_width - 16.).max(16.));
-            let menu_y = (y + 80.).min((f32::from(size.height) - 184.).max(16.));
-            let menu_height = (f32::from(size.height) - menu_y - 16.).max(120.);
-            backdrop = backdrop.child(
-                div()
-                    .absolute()
-                    .left(px(menu_x))
-                    .top(px(menu_y))
-                    .child(self.comment_slash_menu(menu, menu_width, menu_height, window, cx)),
-            );
-        }
-        backdrop.into_any_element()
+        });
+        div()
+            .id("line-comment-layer")
+            .absolute()
+            .inset_0()
+            .when(reading, |d| {
+                d.on_key_down(cx.listener(move |a, e: &KeyDownEvent, _, c| {
+                    let mut offset = a.thread_scroll.offset();
+                    match e.keystroke.key.as_str() {
+                        "down" => offset.y -= px(40.),
+                        "up" => offset.y += px(40.),
+                        "pagedown" | "space" => offset.y -= px(reader_height * 0.8),
+                        "pageup" => offset.y += px(reader_height * 0.8),
+                        "home" => offset.y = px(0.),
+                        "end" => offset.y = px(-1_000_000.),
+                        _ => return,
+                    }
+                    a.thread_scroll.set_offset(offset);
+                    c.stop_propagation();
+                    c.notify();
+                }))
+            })
+            .child(frame)
+            .children(menu.map(|menu| self.comment_slash_menu(menu, cx)))
+            .into_any_element()
     }
 }

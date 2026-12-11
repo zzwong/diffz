@@ -1,373 +1,285 @@
 use super::*;
+use crate::design::{
+    ButtonStyle, FIELD_HEIGHT, ICON_SIZE, Role as Ty, SPACE_2, SPACE_4, SPACE_8, SPACE_12,
+    TypeStyle as _, anchored_overlay, button, chip, empty, field, icon_button, key_hints, list_row,
+    menu, menu_row, size_grid,
+};
+use crate::theme::{Ground, Ink};
+use gpui_kit::component::IconName;
 
-fn table_step_button(
-    button: gpui_kit::base::Button,
-    axis: &'static str,
-    action: &'static str,
-    glyph: &'static str,
-    skin: Skin,
-) -> gpui_kit::base::Button {
-    button
-        .w(px(25.))
-        .h_full()
-        .rounded_sm()
-        .cursor_pointer()
-        .text_size(px(17.))
-        .text_color(skin.muted)
-        .accessibility_label(format!("{action} {axis}"))
-        .hover(|button| button.bg(skin.selection).text_color(skin.accent))
-        .active(|button| button.bg(skin.accent).text_color(skin.base))
-        .child(glyph)
+/// The count a table dimension takes after a step of `delta`, kept inside what a table
+/// allows.
+pub(super) fn stepped_dimension(current: usize, delta: isize) -> usize {
+    (current as isize + delta).clamp(1, MAX_TABLE_DIMENSION as isize) as usize
 }
 
 impl Workbench {
-    fn table_dimension_control(
-        &self,
-        state: &Entity<gpui_kit::component::input::InputState>,
-        axis: &'static str,
-        window: &Window,
+    fn step_table_dimension(
+        &mut self,
+        columns: bool,
+        delta: isize,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) {
+        let (current_columns, current_rows) =
+            (self.composer.table_columns, self.composer.table_rows);
+        let (columns, rows) = if columns {
+            (stepped_dimension(current_columns, delta), current_rows)
+        } else {
+            (current_columns, stepped_dimension(current_rows, delta))
+        };
+        self.set_table_dimensions(columns, rows, window, cx);
+    }
+
+    /// A count with a step button on each side. The field also steps with Up and Down.
+    fn table_dimension_control(&self, columns: bool, cx: &mut Context<Self>) -> AnyElement {
         let skin = self.skin();
-        let focused = state.read(cx).focus_handle(cx).is_focused(window);
-        let control = gpui_kit::base::NumberInput::new(state)
-            .size_full()
-            .decrement_button(move |button| table_step_button(button, axis, "Decrease", "−", skin))
-            .input(
-                Input::new(state)
-                    .appearance(false)
-                    .small()
-                    .h_full()
-                    .text_align(TextAlign::Center),
-            )
-            .increment_button(move |button| table_step_button(button, axis, "Increase", "+", skin));
+        let on = Ground::Raised;
+        let axis = if columns { "columns" } else { "rows" };
+        let input = if columns {
+            &self.composer.table_columns_input
+        } else {
+            &self.composer.table_rows_input
+        };
+        let side = usize::from(!columns);
+        let step = |id: &'static str, icon: IconName, delta: isize, cx: &mut Context<Self>| {
+            let name = if delta < 0 { "Fewer" } else { "More" };
+            icon_button((id, side), icon, format!("{name} {axis}"), skin)
+                .style(ButtonStyle::Quiet)
+                .on(on)
+                .on_click(
+                    cx.listener(move |a, _, w, c| a.step_table_dimension(columns, delta, w, c)),
+                )
+        };
         div()
-            .h(px(28.))
-            .rounded_md()
-            .border_1()
-            .border_color(if focused { skin.accent } else { skin.border })
-            .bg(skin.surface)
-            .hover(|frame| frame.border_color(skin.accent))
-            .child(control)
+            .flex()
+            .flex_col()
+            .gap(SPACE_2)
+            .child(
+                div()
+                    .ty(Ty::Caption)
+                    .text_color(skin.ink(Ink::Muted, skin.ground(on)))
+                    .child(if columns { "Columns" } else { "Rows" }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(SPACE_4)
+                    .child(step("table-fewer", IconName::Minus, -1, cx))
+                    .child(
+                        div().w(FIELD_HEIGHT * 2.).child(
+                            field(
+                                ("table-field", side),
+                                if columns { "Columns" } else { "Rows" },
+                                input,
+                                skin,
+                            )
+                            .number()
+                            .on(on),
+                        ),
+                    )
+                    .child(step("table-more", IconName::Plus, 1, cx)),
+            )
             .into_any_element()
     }
 
+    /// The first line of a second step: the way back and the step's name.
+    fn slash_step_header(&self, name: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        let skin = self.skin();
+        let on = Ground::Raised;
+        div()
+            .flex()
+            .items_center()
+            .gap(SPACE_8)
+            .px(SPACE_4)
+            .pb(SPACE_4)
+            .child(
+                button("comment-menu-back", "Back", skin)
+                    .style(ButtonStyle::Quiet)
+                    .icon(AppIcon::ArrowLeft)
+                    .on(on)
+                    .on_click(cx.listener(|a, _, _, c| {
+                        a.composer.comment_slash = Some(SlashMenu::Commands);
+                        a.composer.comment_slash_index = 0;
+                        c.notify();
+                    })),
+            )
+            .child(chip("comment-menu-step", name, None, skin, on))
+            .into_any_element()
+    }
+
+    /// The slash menu, anchored under the toolbar's slash button. The text area keeps
+    /// focus while it is open, so the cursor row follows the menu keys and not the
+    /// rows' own focus.
     pub(crate) fn comment_slash_menu(
         &self,
-        menu: SlashMenu,
-        width: f32,
-        max_height: f32,
-        window: &Window,
+        menu_step: SlashMenu,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let skin = self.skin();
-        let mut card = div()
-            .id("comment-slash-menu")
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .v_flex()
-            .gap_2()
-            .p_3()
-            .w(px(width))
-            .rounded_md()
-            .border_1()
-            .border_color(skin.border)
-            .bg(skin.raised)
-            .shadow_lg()
-            .max_h(px(max_height.min(332.)))
-            .overflow_y_scroll();
-        let heading = match menu {
+        let on = Ground::Raised;
+        let index = self.composer.comment_slash_index;
+        let name = match menu_step {
             SlashMenu::Commands => "Insert",
             SlashMenu::Table => "Table",
             SlashMenu::Language => "Code language",
             SlashMenu::Replies => "Saved replies",
         };
-        card = card.child(
-            div()
-                .h_flex()
-                .items_center()
-                .justify_between()
-                .px_1()
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(skin.text)
-                        .child(heading),
-                )
-                .when(menu != SlashMenu::Commands, |row| {
-                    row.child(
-                        gpui_kit::base::Button::new("comment-menu-back")
-                            .px_2()
-                            .py_1()
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .text_size(px(11.))
-                            .text_color(skin.muted)
-                            .hover(|style| style.bg(skin.selection).text_color(skin.text))
-                            .active(|style| style.bg(skin.accent.opacity(0.3)))
-                            .child("← Back")
-                            .on_click(cx.listener(|a, _, _, c| {
-                                a.composer.comment_slash = Some(SlashMenu::Commands);
-                                a.composer.comment_slash_index = 0;
-                                c.notify();
-                            })),
-                    )
-                }),
-        );
-        match menu {
+        let this = cx.entity().downgrade();
+        let dismiss = move |_: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |a, cx| a.dismiss_comment_menu(cx));
+        };
+        let overlay = if menu_step == SlashMenu::Table {
+            anchored_overlay(
+                "comment-slash-menu",
+                name,
+                &self.composer.slash_anchor,
+                skin,
+            )
+        } else {
+            menu(
+                "comment-slash-menu",
+                name,
+                &self.composer.slash_anchor,
+                skin,
+            )
+        }
+        .esc_handled_elsewhere()
+        .on_dismiss(dismiss);
+        let mut rows = div().flex().flex_col().gap(SPACE_2);
+        let mut enter = "Insert";
+        let mut hints: &[(&str, &str)] = &[("↑↓", "Move"), ("Esc", "Close")];
+        if menu_step != SlashMenu::Commands {
+            rows = rows.child(self.slash_step_header(name, cx));
+        }
+        match menu_step {
             SlashMenu::Commands => {
+                enter = "Choose";
                 let commands = self.matching_comment_commands();
                 if commands.is_empty() {
-                    card = card.child(
-                        div()
-                            .p_3()
-                            .text_size(px(12.))
-                            .text_color(skin.muted)
-                            .child("No matching commands"),
-                    );
+                    rows = rows.child(empty(
+                        "comment-no-commands",
+                        "No matching commands",
+                        skin,
+                        on,
+                    ));
                 }
                 for (ix, cmd) in commands.into_iter().enumerate() {
-                    let selected = ix == self.composer.comment_slash_index;
-                    card = card.child(
-                        div()
-                            .id(("comment-command", ix))
-                            .h_flex()
-                            .items_center()
-                            .gap_3()
-                            .px_2()
-                            .py_2()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .when(selected, |row| row.bg(skin.selection))
-                            .hover(|row| row.bg(skin.selection))
-                            .active(|row| row.bg(skin.accent.opacity(0.3)))
-                            .on_hover(cx.listener(move |a, hovered: &bool, _, c| {
-                                if *hovered && a.composer.comment_slash_index != ix {
-                                    a.composer.comment_slash_index = ix;
-                                    c.notify();
-                                }
-                            }))
-                            .child(
-                                div()
-                                    .w(px(32.))
-                                    .h(px(32.))
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(skin.border)
-                                    .bg(skin.surface)
-                                    .child(
-                                        gpui_kit::component::Icon::default()
-                                            .path(cmd.icon())
-                                            .size(px(16.))
-                                            .text_color(if selected {
-                                                skin.accent
-                                            } else {
-                                                skin.text
-                                            }),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_size(px(13.))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(skin.text)
-                                            .child(cmd.title()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .text_color(skin.muted)
-                                            .child(cmd.detail()),
-                                    ),
-                            )
-                            .child(div().text_color(skin.muted).text_size(px(15.)).child("›"))
-                            .on_click(
-                                cx.listener(move |a, _, w, c| a.choose_slash_command(cmd, w, c)),
-                            ),
-                    );
+                    let mut row = list_row(("comment-command", ix), cmd.title(), skin)
+                        .pickable()
+                        .detail(cmd.detail())
+                        .leading(Icon::default().path(cmd.icon()).size(ICON_SIZE))
+                        .cursor(ix == index)
+                        .on_click(cx.listener(move |a, _, w, c| a.choose_slash_command(cmd, w, c)));
+                    if cmd != SlashCommand::QuoteSource {
+                        row = row.opens();
+                    }
+                    rows = rows.child(menu_row(row));
                 }
             }
             SlashMenu::Table => {
+                hints = &[("←↑→↓", "Resize"), ("Esc", "Close")];
                 let columns = self.composer.table_columns;
-                let rows = self.composer.table_rows;
+                let rows_count = self.composer.table_rows;
+                let (preview_columns, preview_rows) = self
+                    .composer
+                    .table_hover_dimensions
+                    .unwrap_or((columns, rows_count));
                 let valid = self.valid_table_dimensions(cx).is_some();
-                let mut grid = div().v_flex().gap_1();
-                for grid_row in 1..=5 {
-                    let mut row = div().h_flex().gap_1();
-                    for grid_column in 1..=5 {
-                        let (preview_columns, preview_rows) = self
-                            .composer
-                            .table_hover_dimensions
-                            .unwrap_or((columns, rows));
-                        let highlighted =
-                            grid_row <= preview_rows && grid_column <= preview_columns;
-                        row = row.child(
-                            div()
-                                .id(("table-cell", (grid_row - 1) * 5 + grid_column - 1))
-                                .w(px(23.))
-                                .h(px(23.))
-                                .border_1()
-                                .border_color(if highlighted {
-                                    skin.accent
-                                } else {
-                                    skin.border
-                                })
-                                .bg(if highlighted {
-                                    skin.selection
-                                } else {
-                                    skin.surface
-                                })
-                                .rounded_sm()
-                                .cursor_pointer()
-                                .aria_label(format!("{grid_column} columns, {grid_row} rows"))
-                                .hover(|cell| cell.bg(skin.accent).border_color(skin.accent))
-                                .active(|cell| cell.bg(skin.accent.opacity(0.75)))
-                                .on_hover(cx.listener(move |a, hovered: &bool, _, c| {
-                                    let current = (grid_column, grid_row);
-                                    if *hovered
-                                        && a.composer.table_hover_dimensions != Some(current)
-                                    {
-                                        a.composer.table_hover_dimensions = Some(current);
-                                        c.notify();
-                                    } else if !*hovered
-                                        && a.composer.table_hover_dimensions == Some(current)
-                                    {
-                                        a.composer.table_hover_dimensions = None;
-                                        c.notify();
-                                    }
-                                }))
-                                .on_click(cx.listener(move |a, _, w, c| {
-                                    a.insert_slash_edit(table(grid_column, grid_row), w, c)
-                                })),
-                        );
+                let this = cx.entity().downgrade();
+                let pick = {
+                    let this = this.clone();
+                    move |column: usize, row: usize, window: &mut Window, cx: &mut App| {
+                        let _ = this.update(cx, |a, c| {
+                            a.insert_slash_edit(table(column, row), window, c)
+                        });
                     }
-                    grid = grid.child(row);
-                }
-                let dimensions = div()
-                    .v_flex()
-                    .gap_2()
-                    .w(px(118.))
+                };
+                let hover = move |column: usize,
+                                  row: usize,
+                                  entered: bool,
+                                  _: &mut Window,
+                                  cx: &mut App| {
+                    let _ = this.update(cx, |a, c| {
+                        let current = Some((column, row));
+                        if entered && a.composer.table_hover_dimensions != current {
+                            a.composer.table_hover_dimensions = current;
+                            c.notify();
+                        } else if !entered && a.composer.table_hover_dimensions == current {
+                            a.composer.table_hover_dimensions = None;
+                            c.notify();
+                        }
+                    });
+                };
+                rows = rows
                     .child(
                         div()
-                            .v_flex()
-                            .gap_1()
+                            .flex()
+                            .items_start()
+                            .gap(SPACE_12)
+                            .px(SPACE_4)
+                            .child(
+                                size_grid(
+                                    "comment-table-grid",
+                                    "Table size",
+                                    preview_columns,
+                                    preview_rows,
+                                    skin,
+                                )
+                                .on(on)
+                                .on_pick(pick)
+                                .on_hover(hover),
+                            )
                             .child(
                                 div()
-                                    .text_size(px(11.))
-                                    .text_color(skin.muted)
-                                    .child("Columns"),
-                            )
-                            .child(self.table_dimension_control(
-                                &self.composer.table_columns_input,
-                                "columns",
-                                window,
-                                cx,
-                            )),
+                                    .flex()
+                                    .flex_col()
+                                    .gap(SPACE_8)
+                                    .child(self.table_dimension_control(true, cx))
+                                    .child(self.table_dimension_control(false, cx)),
+                            ),
                     )
                     .child(
                         div()
-                            .v_flex()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(skin.muted)
-                                    .child("Rows"),
-                            )
-                            .child(self.table_dimension_control(
-                                &self.composer.table_rows_input,
-                                "rows",
-                                window,
-                                cx,
-                            )),
-                    );
-                card = card.child(
-                    div()
-                        .h_flex()
-                        .items_start()
-                        .gap_3()
-                        .px_1()
-                        .child(grid)
-                        .child(dimensions),
-                );
-                card = card.child(
-                    div()
-                        .h_flex()
-                        .items_center()
-                        .justify_end()
-                        .px_1()
-                        .pt_2()
-                        .border_t_1()
-                        .border_color(skin.border)
-                        .child(
-                            Button::new("insert-table")
-                                .primary()
-                                .small()
-                                .when(!self.composer.insert_table_hovered, |button| {
-                                    button.outline()
-                                })
-                                .label(format!("Insert {columns} × {rows}"))
-                                .disabled(!valid)
-                                .on_hover(cx.listener(|a, hovered: &bool, _, c| {
-                                    if a.composer.insert_table_hovered != *hovered {
-                                        a.composer.insert_table_hovered = *hovered;
-                                        c.notify();
-                                    }
-                                }))
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .px(SPACE_4)
+                            .pt(SPACE_4)
+                            .child({
+                                let insert = button(
+                                    "insert-table",
+                                    format!("Insert {columns} × {rows_count}"),
+                                    skin,
+                                )
+                                .style(ButtonStyle::Primary)
+                                .on(on)
                                 .on_click(cx.listener(|a, _, w, c| {
                                     if let Some((columns, rows)) = a.valid_table_dimensions(c) {
                                         a.insert_slash_edit(table(columns, rows), w, c);
                                     }
-                                })),
-                        ),
-                );
+                                }));
+                                if valid {
+                                    insert
+                                } else {
+                                    insert
+                                        .disabled("Use 1 to 20 for columns and rows.")
+                                        .reason_elsewhere(|_, _, _| {})
+                                }
+                            }),
+                    );
             }
             SlashMenu::Language => {
                 for (ix, (label, language)) in LANGUAGES.into_iter().enumerate() {
-                    card = card.child(
-                        div()
-                            .id(("code-language", ix))
-                            .h_flex()
-                            .items_center()
-                            .justify_between()
-                            .px_2()
-                            .py_2()
-                            .rounded_md()
-                            .when(self.composer.comment_slash_index == ix, |row| {
-                                row.bg(skin.selection)
-                            })
-                            .hover(|row| row.bg(skin.selection))
-                            .active(|row| row.bg(skin.accent.opacity(0.3)))
-                            .cursor_pointer()
-                            .child(div().text_size(px(13.)).text_color(skin.text).child(label))
-                            .child(
-                                div()
-                                    .font_family(crate::theme::code_font())
-                                    .text_size(px(10.))
-                                    .text_color(skin.muted)
-                                    .child(format!("```{language}")),
-                            )
-                            .on_hover(cx.listener(move |a, hovered: &bool, _, c| {
-                                if *hovered && a.composer.comment_slash_index != ix {
-                                    a.composer.comment_slash_index = ix;
-                                    c.notify();
-                                }
-                            }))
+                    rows = rows.child(menu_row(
+                        list_row(("code-language", ix), label, skin)
+                            .tail(format!("```{language}"))
+                            .cursor(ix == index)
                             .on_click(cx.listener(move |a, _, w, c| {
                                 a.insert_slash_edit(code_block(language, ""), w, c)
                             })),
-                    );
+                    ));
                 }
             }
             SlashMenu::Replies => {
@@ -378,114 +290,30 @@ impl Workbench {
                     .iter()
                     .any(|reply| reply.body == candidate);
                 let can_save = !candidate.is_empty() && !already_saved;
-                card = card.child(
-                    div()
-                        .id("save-reply")
-                        .h_flex()
-                        .items_center()
-                        .gap_3()
-                        .p_2()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(skin.border)
-                        .bg(if can_save && self.composer.comment_slash_index == 0 {
-                            skin.selection
-                        } else {
-                            skin.surface
-                        })
-                        .when(can_save, |row| {
-                            row.cursor_pointer()
-                                .hover(|s| s.bg(skin.selection).border_color(skin.accent))
-                                .active(|s| s.bg(skin.accent.opacity(0.3)))
-                        })
-                        .child(
-                            div()
-                                .w(px(32.))
-                                .h(px(32.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_md()
-                                .bg(if can_save {
-                                    skin.selection
-                                } else {
-                                    skin.raised
-                                })
-                                .text_color(if can_save { skin.accent } else { skin.muted })
-                                .text_size(px(19.))
-                                .child(if already_saved { "✓" } else { "+" }),
-                        )
-                        .child(
-                            div()
-                                .v_flex()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_size(px(13.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(if can_save { skin.text } else { skin.muted })
-                                        .child(if already_saved {
-                                            "Saved to library"
-                                        } else {
-                                            "Save this draft"
-                                        }),
-                                )
-                                .when(!already_saved, |details| {
-                                    details.child(
-                                        div().text_size(px(11.)).text_color(skin.muted).child(
-                                            if can_save {
-                                                "Reuse it in another review"
-                                            } else {
-                                                "Write a comment first"
-                                            },
-                                        ),
-                                    )
-                                }),
-                        )
-                        .on_hover(cx.listener(|a, hovered: &bool, _, c| {
-                            if *hovered && a.composer.comment_slash_index != 0 {
-                                a.composer.comment_slash_index = 0;
-                                c.notify();
-                            }
-                        }))
-                        .when(can_save, |row| {
-                            row.on_click(cx.listener(|a, _, w, c| a.save_comment_reply(w, c)))
-                        }),
-                );
+                if can_save && index == 0 {
+                    enter = "Save";
+                }
+                let save = list_row("save-reply", "Save this draft", skin)
+                    .pickable()
+                    .leading(Icon::new(IconName::Plus).size(ICON_SIZE))
+                    .cursor(index == 0);
+                rows = rows.child(menu_row(if can_save {
+                    save.detail("Reuse it in another review")
+                        .on_click(cx.listener(|a, _, w, c| a.save_comment_reply(w, c)))
+                } else {
+                    save.disabled(if already_saved {
+                        "Already in your library"
+                    } else {
+                        "Write a comment first"
+                    })
+                }));
                 if self.settings.saved_replies.is_empty() {
-                    card = card.child(
-                        div()
-                            .h_flex()
-                            .items_center()
-                            .gap_3()
-                            .p_3()
-                            .rounded_md()
-                            .bg(skin.surface)
-                            .child(
-                                gpui_kit::component::Icon::default()
-                                    .path(AppIcon::MessageSquare.path())
-                                    .size(px(16.))
-                                    .text_color(skin.muted),
-                            )
-                            .child(
-                                div()
-                                    .v_flex()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_size(px(12.))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(skin.text)
-                                            .child("No saved replies yet"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .text_color(skin.muted)
-                                            .child("Save a draft to build your library."),
-                                    ),
-                            ),
-                    );
+                    rows = rows.child(empty(
+                        "comment-no-replies",
+                        "No saved replies yet. Save a draft to build your library.",
+                        skin,
+                        on,
+                    ));
                 }
                 for (ix, reply) in self.settings.saved_replies.iter().enumerate() {
                     let body = reply.body.clone();
@@ -498,170 +326,58 @@ impl Workbench {
                         .chars()
                         .take(72)
                         .collect::<String>();
-                    card = card.child(
-                        div()
-                            .id(("saved-reply-row", ix))
-                            .h_flex()
-                            .items_center()
-                            .gap_2()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(skin.border)
-                            .bg(skin.surface)
-                            .p_1()
-                            .when(self.composer.comment_slash_index == ix + 1, |row| {
-                                row.bg(skin.selection)
-                            })
-                            .hover(|row| row.bg(skin.selection).border_color(skin.accent))
-                            .active(|row| row.bg(skin.accent.opacity(0.3)))
-                            .child(
-                                div()
-                                    .id(("saved-reply", ix))
-                                    .v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap_1()
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_sm()
-                                    .cursor_pointer()
-                                    .hover(|row| row.bg(skin.selection))
-                                    .active(|row| row.bg(skin.accent.opacity(0.3)))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(skin.text)
-                                            .text_ellipsis()
-                                            .child(reply.title.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(10.))
-                                            .text_color(skin.muted)
-                                            .text_ellipsis()
-                                            .child(excerpt),
-                                    )
-                                    .on_hover(cx.listener(move |a, hovered: &bool, _, c| {
-                                        if *hovered && a.composer.comment_slash_index != ix + 1 {
-                                            a.composer.comment_slash_index = ix + 1;
-                                            c.notify();
-                                        }
-                                    }))
-                                    .on_click(cx.listener(move |a, _, w, c| {
-                                        let at = body.len();
-                                        a.insert_slash_edit(Edit::caret(body.clone(), at), w, c);
-                                    })),
-                            )
-                            .child(
-                                gpui_kit::base::Button::new(("remove-reply", ix))
-                                    .w(px(28.))
-                                    .h(px(28.))
-                                    .rounded_sm()
-                                    .cursor_pointer()
-                                    .text_size(px(18.))
-                                    .text_color(skin.muted)
-                                    .hover(|button| {
-                                        button
-                                            .bg(skin.negative.opacity(0.16))
-                                            .text_color(skin.negative)
-                                    })
-                                    .active(|button| button.bg(skin.negative.opacity(0.28)))
-                                    .accessibility_label(format!(
-                                        "Remove saved reply: {}",
-                                        reply.title
-                                    ))
-                                    .child("×")
-                                    .on_click(cx.listener(move |a, _, _, c| {
+                    rows = rows.child(menu_row(
+                        list_row(("saved-reply", ix), reply.title.clone(), skin)
+                            .pickable()
+                            .detail(excerpt)
+                            .cursor(index == ix + 1)
+                            .on_click(cx.listener(move |a, _, w, c| {
+                                let at = body.len();
+                                a.insert_slash_edit(Edit::caret(body.clone(), at), w, c);
+                            }))
+                            .accessory(
+                                icon_button(
+                                    ("remove-reply", ix),
+                                    IconName::Close,
+                                    format!("Remove saved reply: {}", reply.title),
+                                    skin,
+                                )
+                                .style(ButtonStyle::Quiet)
+                                .on(on)
+                                .tooltip("Remove")
+                                .on_click(cx.listener(
+                                    move |a, _, _, c| {
                                         a.settings.saved_replies.remove(ix);
                                         a.composer.comment_slash_index = 0;
                                         a.save_settings(c);
                                         c.notify();
-                                    })),
+                                    },
+                                )),
                             ),
-                    );
+                    ));
                 }
             }
         }
-        if matches!(menu, SlashMenu::Commands | SlashMenu::Language) {
-            card = card.child(
-                div()
-                    .px_1()
-                    .pt_1()
-                    .text_size(px(10.))
-                    .text_color(skin.muted)
-                    .child("↑↓ Navigate  ·  Enter Select  ·  Esc Close"),
-            );
-        }
-        card.into_any_element()
+        overlay
+            .child(rows)
+            .footer(key_hints("comment-menu-keys", hints, enter, skin, on))
+            .into_any_element()
     }
 }
 
 #[cfg(test)]
-mod pointer_tests {
+mod tests {
     use super::*;
     use core::prelude::v1::test;
-    use std::{cell::Cell, rc::Rc};
 
-    struct StepButtonHarness {
-        hovered: Rc<Cell<bool>>,
-        clicked: Rc<Cell<bool>>,
-    }
-
-    impl Render for StepButtonHarness {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let hover = self.hovered.clone();
-            let click = self.clicked.clone();
-            div().size(px(50.)).child(
-                table_step_button(
-                    gpui_kit::base::Button::new("test-column-step"),
-                    "column",
-                    "Add",
-                    "+",
-                    Skin::new(true),
-                )
-                .on_hover(move |hovered: &bool, _, _| hover.set(*hovered))
-                .on_click(move |_, _, _| click.set(true)),
-            )
-        }
-    }
-
-    #[gpui_kit::gpui::test]
-    fn table_step_button_receives_pointer_hover_and_click(cx: &mut TestAppContext) {
-        let hovered = Rc::new(Cell::new(false));
-        let clicked = Rc::new(Cell::new(false));
-        let (view, cx) = cx.add_window_view({
-            let hovered = hovered.clone();
-            let clicked = clicked.clone();
-            move |_, _| StepButtonHarness { hovered, clicked }
-        });
-        cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            window.simulate_mouse_move(point(px(10.), px(10.)), cx);
-            window.dispatch_event(
-                MouseDownEvent {
-                    position: point(px(10.), px(10.)),
-                    button: MouseButton::Left,
-                    modifiers: Default::default(),
-                    click_count: 1,
-                    first_mouse: false,
-                }
-                .to_platform_input(),
-                cx,
-            );
-            window.dispatch_event(
-                MouseUpEvent {
-                    position: point(px(10.), px(10.)),
-                    button: MouseButton::Left,
-                    modifiers: Default::default(),
-                    click_count: 1,
-                }
-                .to_platform_input(),
-                cx,
-            );
-        });
-        let _ = view;
-        assert!(hovered.get());
-        assert!(clicked.get());
+    #[test]
+    fn a_step_stays_inside_what_a_table_allows() {
+        assert_eq!(stepped_dimension(3, 1), 4);
+        assert_eq!(stepped_dimension(3, -1), 2);
+        assert_eq!(stepped_dimension(1, -1), 1);
+        assert_eq!(
+            stepped_dimension(MAX_TABLE_DIMENSION, 1),
+            MAX_TABLE_DIMENSION
+        );
     }
 }
