@@ -1,11 +1,35 @@
-//! Read-only Change findings, including stale and dismissed ones. Locations stay
-//! in each finding's original code version and are not matched to the diff.
-use super::discussions::{MAX_CONTEXT_BYTES, MAX_PAGES, PAGE_SIZE, cursor_valid, nullable};
+//! Read-only Change findings, including stale and dismissed ones, and the code
+//! version each finding's review covers. Locations stay in each finding's
+//! original code version; matching them to the diff happens in core.
+use super::discussions::{MAX_CONTEXT_BYTES, MAX_PAGES, PAGE_SIZE, Scope, cursor_valid, nullable};
 use super::*;
-use diffz_core::discussion::{Finding, FindingList};
+use diffz_core::discussion::{Finding, FindingList, ReviewVersion};
 
 const MAX_TEXT: usize = 65536;
 const MAX_SUGGESTIONS: usize = 16;
+/// Review detail reads per findings read. Findings in reviews past this stay off
+/// the diff lines.
+const MAX_REVIEWS: usize = 20;
+const MAX_REVIEW_BYTES: usize = 1024 * 1024;
+
+#[derive(Deserialize)]
+struct ReviewDetail {
+    review: ReviewIdentity,
+    code_version: CodeVersion,
+}
+#[derive(Deserialize)]
+struct ReviewIdentity {
+    id: String,
+    trail_id: String,
+    code_version_id: String,
+}
+#[derive(Deserialize)]
+struct CodeVersion {
+    id: String,
+    trail_id: String,
+    #[serde(default)]
+    head_sha: Option<String>,
+}
 
 #[derive(Deserialize)]
 struct Page {
@@ -53,6 +77,7 @@ impl EntireReader {
             items: vec![],
             has_more: false,
             event_cursors: vec![],
+            versions: vec![],
         };
         let path = format!("{}/reviews/comments", scope.endpoint);
         let mut cursor = String::new();
@@ -103,7 +128,66 @@ impl EntireReader {
                 );
             }
         }
+        result.versions = self.review_versions(&scope, &result.items, &cancel)?;
         self.finish_change_read(&scope, target, cancel)?;
         Ok(result)
+    }
+
+    /// The code version of each review that has findings on files. A review whose
+    /// detail cannot be read, or does not agree with itself or this Change, is
+    /// left out, so its findings stay off the diff lines while the list loads.
+    fn review_versions(
+        &self,
+        scope: &Scope,
+        findings: &[Finding],
+        cancel: &Cancellation,
+    ) -> Result<Vec<ReviewVersion>> {
+        let reviews: BTreeSet<&str> = findings
+            .iter()
+            .filter(|f| f.location.granularity != "whole_change")
+            .map(|f| f.review_id.as_str())
+            .collect();
+        let mut versions = vec![];
+        for id in reviews.into_iter().take(MAX_REVIEWS) {
+            // Only the review and its code version are wanted, not its findings.
+            let path = query(
+                &format!("{}/reviews/{}", scope.endpoint, encode(id)),
+                &[("per_page", "1")],
+            );
+            let read = self.request_limited(
+                &scope.login,
+                Some(&scope.origin),
+                &path,
+                cancel.clone(),
+                MAX_REVIEW_BYTES,
+            );
+            if cancel.cancelled() {
+                return Err("Entire finding read cancelled".into());
+            }
+            let Some(detail) = read
+                .ok()
+                .and_then(|raw| serde_json::from_slice::<ReviewDetail>(&raw).ok())
+            else {
+                continue;
+            };
+            let head = detail
+                .code_version
+                .head_sha
+                .filter(|sha| sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()));
+            if detail.review.id != id
+                || detail.review.trail_id != scope.change
+                || detail.code_version.trail_id != scope.change
+                || detail.review.code_version_id != detail.code_version.id
+                || !short(&detail.code_version.id)
+            {
+                continue;
+            }
+            versions.push(ReviewVersion {
+                review_id: id.into(),
+                code_version_id: detail.code_version.id,
+                head_sha: head,
+            });
+        }
+        Ok(versions)
     }
 }

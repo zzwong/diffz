@@ -1,8 +1,13 @@
-//! Entire findings and discussions for the open Change. They are read on demand,
-//! held in memory and never saved with the review, so every install starts over.
+//! Entire findings and discussions for the open Change. They are read on demand
+//! and held in memory, never saved with the review. An install drops them, and a
+//! refresh of the same Change reads them again if they were asked for.
 use super::*;
-use diffz_core::discussion::{
-    AuthorFilter, ConversationRow, DiscussionDetail, FindingFilter, conversation,
+use diffz_core::{
+    annotation::Annotation,
+    discussion::{
+        AuthorFilter, ConversationRow, DiscussionDetail, FindingFilter, Placement, annotation,
+        conversation, place_rows,
+    },
 };
 
 #[derive(Debug, Default)]
@@ -43,6 +48,9 @@ pub(crate) struct Conversation {
     pub authors: AuthorFilter,
     pub findings: FindingFilter,
     pub page: usize,
+    /// Placed findings stay off the gutter, file badges and Annotations tab.
+    /// Kept across installs, like the filters.
+    pub marks_hidden: bool,
 }
 impl Drop for Conversation {
     fn drop(&mut self) {
@@ -126,6 +134,20 @@ impl Conversation {
         };
         true
     }
+    /// Whether the user asked for the list, so a refresh should read it again.
+    pub fn wanted(&self) -> bool {
+        !matches!(self.list, Load::NotLoaded)
+    }
+    /// The placed findings the filters show, as annotations.
+    pub fn annotations(&self) -> Vec<Annotation> {
+        if self.marks_hidden {
+            return vec![];
+        }
+        self.visible()
+            .into_iter()
+            .filter_map(|(_, row)| annotation(row))
+            .collect()
+    }
     pub fn visible(&self) -> Vec<(usize, &ConversationRow)> {
         match &self.list {
             Load::Loaded(rows) => rows
@@ -173,6 +195,36 @@ pub(crate) fn list_status(list: &Load<Rows>) -> String {
     }
 }
 
+/// How the shown findings were placed, or `None` when none are shown.
+pub(crate) fn placement_summary<'a>(
+    rows: impl IntoIterator<Item = &'a ConversationRow>,
+) -> Option<String> {
+    let (mut lines, mut files, mut change, mut unplaced) = (0, 0, 0, 0);
+    for placement in rows.into_iter().filter_map(|r| r.placement.as_ref()) {
+        match placement {
+            Placement::Lines { .. } => lines += 1,
+            Placement::File { .. } => files += 1,
+            Placement::Change => change += 1,
+            Placement::Unplaced(_) => unplaced += 1,
+        }
+    }
+    if lines + files + change + unplaced == 0 {
+        return None;
+    }
+    Some(format!(
+        "Findings on diff lines: {lines}. On files: {files}. On the whole Change: {change}. Not placed: {unplaced}."
+    ))
+}
+
+/// Whether two reviews show the same Entire Change, at any head.
+pub(crate) fn same_change(a: &RemoteTarget, b: &RemoteTarget) -> bool {
+    a.provider == ProviderId::ENTIRE
+        && b.provider == ProviderId::ENTIRE
+        && a.repository == b.repository
+        && a.pr == b.pr
+        && a.entire.as_ref().map(|e| &e.change_id) == b.entire.as_ref().map(|e| &e.change_id)
+}
+
 fn rows_noun(n: usize) -> String {
     if n == 1 {
         "1 finding or discussion".into()
@@ -200,8 +252,10 @@ impl Workbench {
             return;
         };
         let ticket = self.conversation.begin(&a.snapshot.id, &target.head);
+        let snapshot = a.snapshot.clone();
         let services = self.services.clone();
         let cancel = ticket.cancel.clone();
+        self.merge_annotations();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -211,9 +265,11 @@ impl Workbench {
                     let discussions = services
                         .discussions(&target, cancel)
                         .map_err(|e| format!("Could not read discussions: {e}"))?;
+                    let mut rows = conversation(&findings, &discussions);
+                    place_rows(&mut rows, &findings.versions, &snapshot, &target.head);
                     Ok(Rows {
                         more: findings.has_more || discussions.has_more,
-                        rows: conversation(&findings, &discussions),
+                        rows,
                     })
                 })
                 .await;
@@ -221,11 +277,19 @@ impl Workbench {
                 let shown = app.shown_source();
                 let shown = shown.as_ref().map(|(id, head)| (id, head.as_str()));
                 if app.conversation.finish(&ticket, shown, result) {
+                    app.merge_annotations();
                     cx.notify();
                 }
             });
         })
         .detach();
+        cx.notify();
+    }
+    /// Shows or hides placed findings on the diff. Marks are drawn in the gutter,
+    /// so rows keep their places either way.
+    pub(crate) fn toggle_finding_marks(&mut self, cx: &mut Context<Self>) {
+        self.conversation.marks_hidden = !self.conversation.marks_hidden;
+        self.merge_annotations();
         cx.notify();
     }
     pub(crate) fn select_conversation(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -281,6 +345,7 @@ mod tests {
             finding: None,
             discussion_id: thread.map(Into::into),
             resolved: false,
+            placement: None,
         }
     }
     fn rows(more: bool, n: usize) -> Rows {
@@ -390,7 +455,9 @@ mod workbench_tests {
     use super::Load;
     use crate::app::rich_ownership_test::{offline_workbench, opened};
     use diffz_core::{
-        discussion::{DiscussionDetail, DiscussionList, FindingList, conversation},
+        discussion::{
+            DiscussionDetail, DiscussionList, FindingList, SOURCE, conversation, place_rows,
+        },
         domain::*,
         provider::Opened,
     };
@@ -481,10 +548,10 @@ mod workbench_tests {
                 workbench.update(cx, |app, cx| {
                     let snapshot = app.active.as_ref().unwrap().snapshot.id.clone();
                     let ticket = app.conversation.begin(&snapshot, &"b".repeat(40));
-                    // A refresh installs the same snapshot on the same head.
+                    // A refresh installs the same snapshot on the same head and reads again.
                     app.install(entire_review(), vec![], cx);
                     assert!(ticket.cancel.cancelled());
-                    assert!(matches!(app.conversation.list, Load::NotLoaded));
+                    assert!(matches!(app.conversation.list, Load::Loading));
                     assert_eq!(app.active.as_ref().unwrap().snapshot.id, snapshot);
                     let shown = Some((&snapshot, "b".repeat(40)));
                     let shown = shown.as_ref().map(|(id, head)| (*id, head.as_str()));
@@ -516,5 +583,121 @@ mod workbench_tests {
         cx.update_window(window, |_, window, cx| window.render_frame(cx))
             .unwrap();
         assert!(!ticket.cancel.cancelled());
+    }
+
+    fn placed(snapshot: &Snapshot) -> super::Rows {
+        let head = "b".repeat(40);
+        let finding = |id: &str, review: &str| {
+            serde_json::json!({
+                "id": id, "trail_id": "change", "review_id": review, "code_version_id": "v",
+                "title": id, "body": "Body", "severity": "high", "status": "open",
+                "stale_outcome": "current", "actor_identity": {"kind": "agent"},
+                "location": {"granularity": "line", "file_path": "new.txt", "start_line": 1,
+                    "end_line": 1, "selected_text": "checked"},
+                "created_at": "2026-11-08T00:00:00Z", "updated_at": "2026-11-08T00:00:00Z"
+            })
+        };
+        let findings: FindingList = serde_json::from_value(serde_json::json!({
+            "items": [finding("on head", "review"), finding("on an older head", "older")],
+            "has_more": false, "event_cursors": [],
+            "versions": [
+                {"review_id": "review", "code_version_id": "v", "head_sha": head},
+                {"review_id": "older", "code_version_id": "v", "head_sha": "d".repeat(40)}
+            ]
+        }))
+        .unwrap();
+        let discussions = DiscussionList {
+            items: vec![],
+            has_more: false,
+            event_cursors: vec![],
+        };
+        let mut rows = conversation(&findings, &discussions);
+        place_rows(&mut rows, &findings.versions, snapshot, &head);
+        super::Rows { rows, more: false }
+    }
+
+    #[gpui_kit::test]
+    fn a_placed_finding_marks_its_line_and_toggling_it_moves_no_rows(cx: &mut TestAppContext) {
+        let (window, workbench) = offline_workbench(cx);
+        let head = "b".repeat(40);
+        let entire = |app: &crate::app::Workbench| -> Vec<String> {
+            app.annotations
+                .iter()
+                .filter(|n| n.source == SOURCE)
+                .map(|n| n.title.clone())
+                .collect()
+        };
+        let marked = |app: &crate::app::Workbench| {
+            app.viewport
+                .as_ref()
+                .unwrap()
+                .borrow()
+                .annotations
+                .contains_key(&(Side::Right, 1))
+        };
+        let rows = |app: &crate::app::Workbench| -> Vec<(usize, f32, f32)> {
+            let v = app.viewport.as_ref().unwrap().borrow();
+            v.last
+                .as_ref()
+                .unwrap()
+                .rows
+                .iter()
+                .map(|r| (r.index, r.y, r.row.height))
+                .collect()
+        };
+        cx.update_window(window, |_, window, cx| {
+            workbench.update(cx, |app, cx| {
+                app.install(entire_review(), vec![], cx);
+                let snapshot = app.active.as_ref().unwrap().snapshot.clone();
+                let ticket = app.conversation.begin(&snapshot.id, &head);
+                assert!(app.conversation.finish(
+                    &ticket,
+                    Some((&snapshot.id, head.as_str())),
+                    Ok(placed(&snapshot))
+                ));
+                app.merge_annotations();
+                assert_eq!(entire(app), ["on head"]);
+                assert!(marked(app));
+            });
+            window.render_frame(cx);
+        })
+        .unwrap();
+        let before = cx
+            .update_window(window, |_, _, cx| rows(workbench.read(cx)))
+            .unwrap();
+        assert!(!before.is_empty());
+        cx.update_window(window, |_, window, cx| {
+            workbench.update(cx, |app, cx| {
+                app.toggle_finding_marks(cx);
+                assert!(entire(app).is_empty());
+                assert!(!marked(app));
+            });
+            window.render_frame(cx);
+        })
+        .unwrap();
+        let hidden = cx
+            .update_window(window, |_, _, cx| rows(workbench.read(cx)))
+            .unwrap();
+        assert_eq!(before, hidden);
+        cx.update_window(window, |_, window, cx| {
+            workbench.update(cx, |app, cx| {
+                app.toggle_finding_marks(cx);
+                assert!(marked(app));
+                // The findings filter hides findings, and their marks with them.
+                app.conversation.findings = diffz_core::discussion::FindingFilter::OpenCurrent;
+                app.conversation.authors = diffz_core::discussion::AuthorFilter::People;
+                app.merge_annotations();
+                assert!(entire(app).is_empty());
+                app.conversation.authors = diffz_core::discussion::AuthorFilter::All;
+                app.merge_annotations();
+                assert_eq!(entire(app), ["on head"]);
+            });
+            window.render_frame(cx);
+        })
+        .unwrap();
+        let shown = cx
+            .update_window(window, |_, _, cx| rows(workbench.read(cx)))
+            .unwrap();
+        assert_eq!(before, shown);
     }
 }

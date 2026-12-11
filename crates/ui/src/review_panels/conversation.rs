@@ -1,11 +1,11 @@
 use crate::app::{
     Workbench,
-    conversation::{Load, list_status},
+    conversation::{Load, list_status, placement_summary},
 };
 use diffz_core::{
     discussion::{
         AuthorFilter, ConversationGroup, ConversationKind, ConversationRow, DiscussionDetail,
-        FindingFilter,
+        FindingFilter, Placement,
     },
     review_details::{short_timestamp, visible_markdown},
 };
@@ -97,6 +97,36 @@ impl Workbench {
                 ),
             );
         let visible = state.visible();
+        if let Some(summary) = placement_summary(visible.iter().map(|(_, r)| *r)) {
+            pane = pane.child(
+                div()
+                    .h_flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .text_size(px(11.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(skin.muted)
+                            .whitespace_normal()
+                            .child(summary),
+                    )
+                    .child(
+                        Button::new("entire-finding-marks")
+                            .ghost()
+                            .xsmall()
+                            .cursor_pointer()
+                            .label(if state.marks_hidden {
+                                "Show on diff"
+                            } else {
+                                "Hide from diff"
+                            })
+                            .on_click(cx.listener(|a, _, _, c| a.toggle_finding_marks(c))),
+                    ),
+            );
+        }
         let hidden = loaded.rows.len() - visible.len();
         if hidden > 0 {
             pane = pane.child(
@@ -197,6 +227,7 @@ impl Workbench {
                     .on_click(cx.listener(move |a, _, _, c| {
                         set(a, value);
                         a.conversation.page = 0;
+                        a.merge_annotations();
                         c.notify();
                     })),
             );
@@ -237,6 +268,17 @@ impl Workbench {
         } else if row.resolved {
             tags = tags.child(div().text_color(skin.muted).child("resolved"));
         }
+        let placement = row.placement.as_ref().map(|p| match p {
+            Placement::Lines { path, start, end } if start == end => {
+                (true, format!("On the diff at {path}:{start}"))
+            }
+            Placement::Lines { path, start, end } => {
+                (true, format!("On the diff at {path}:{start}–{end}"))
+            }
+            Placement::File { path } => (true, format!("Marks the file {path}")),
+            Placement::Change => (false, "On the whole Change".into()),
+            Placement::Unplaced(why) => (false, format!("Not on the diff: {}.", why.reason())),
+        });
         let messages = match (&row.discussion_id, row.message_count) {
             (None, _) => "no reply thread".to_string(),
             (Some(_), 1) => "1 message".into(),
@@ -273,6 +315,15 @@ impl Workbench {
                             .whitespace_normal()
                             .child(bounded(&row.title, 200)),
                     )
+                    .when_some(placement, |d, (placed, text)| {
+                        d.child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(if placed { skin.accent } else { skin.muted })
+                                .whitespace_normal()
+                                .child(bounded(&text, 300)),
+                        )
+                    })
                     .child(
                         div()
                             .text_size(px(11.))
@@ -314,9 +365,14 @@ impl Workbench {
                         .text_color(skin.muted)
                         .font_family(crate::theme::code_font())
                         .whitespace_normal()
-                        .child(format!(
-                            "{place} in the code Entire reviewed, which may differ from this diff"
-                        )),
+                        .child(match row.placement {
+                            Some(Placement::Lines { .. } | Placement::File { .. }) => {
+                                format!("{place} in the code Entire reviewed, which is this diff's head")
+                            }
+                            _ => format!(
+                                "{place} in the code Entire reviewed, which may differ from this diff"
+                            ),
+                        }),
                 );
             }
             if let Some(body) = f.body.as_deref().filter(|b| !b.trim().is_empty()) {
