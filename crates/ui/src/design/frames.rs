@@ -1,0 +1,663 @@
+//! Frames around content: the panel header, the overlay in its modal and anchored forms,
+//! the menu, the notice and the empty line. The floating card follows rex-ox's
+//! `popover.rs` at 049eea12 without its reveal animation.
+use super::a11y::dialog_tab;
+use super::controls::{ButtonStyle, icon_button};
+use super::rows::ListRow;
+use super::tokens::{Role as Ty, *};
+use super::type_style::TypeStyle;
+use crate::theme::{Ground, Ink, Skin, Tone};
+use gpui_kit::component::{Icon, IconName};
+use gpui_kit::{Role, prelude::*, *};
+use std::{cell::Cell, rc::Rc};
+
+pub type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// The bar at the top of a panel or overlay: a title or a title selector, actions and a
+/// close button.
+#[derive(IntoElement)]
+pub struct PanelHeader {
+    id: ElementId,
+    title: SharedString,
+    selector: Option<AnyElement>,
+    actions: Vec<AnyElement>,
+    on_close: Option<DismissHandler>,
+    skin: Skin,
+    ground: Ground,
+}
+
+pub fn panel_header(
+    id: impl Into<ElementId>,
+    title: impl Into<SharedString>,
+    skin: Skin,
+) -> PanelHeader {
+    PanelHeader {
+        id: id.into(),
+        title: title.into(),
+        selector: None,
+        actions: Vec::new(),
+        on_close: None,
+        skin,
+        ground: Ground::Surface,
+    }
+}
+
+impl PanelHeader {
+    pub fn on(mut self, ground: Ground) -> Self {
+        self.ground = ground;
+        self
+    }
+
+    /// Shows `selector` in place of the title, such as a control that switches the panel's
+    /// kind. The title still names the header for assistive technology.
+    pub fn selector(mut self, selector: impl IntoElement) -> Self {
+        self.selector = Some(selector.into_any_element());
+        self
+    }
+
+    pub fn action(mut self, action: impl IntoElement) -> Self {
+        self.actions.push(action.into_any_element());
+        self
+    }
+
+    pub fn on_close(mut self, close: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_close = Some(Rc::new(close));
+        self
+    }
+
+    pub fn bar(&self) -> Stateful<Div> {
+        div()
+            .id(self.id.clone())
+            .role(Role::Heading)
+            .aria_level(1)
+            .aria_label(self.title.clone())
+            .h(BAR_HEIGHT)
+            .flex_shrink_0()
+            .pl(SPACE_12)
+            .pr(SPACE_6)
+            .flex()
+            .items_center()
+            .gap(SPACE_8)
+            .border_b_1()
+            .border_color(self.skin.border)
+    }
+}
+
+impl RenderOnce for PanelHeader {
+    fn render(mut self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let fill = self.skin.ground(self.ground);
+        let actions = std::mem::take(&mut self.actions);
+        let title = match self.selector.take() {
+            Some(selector) => div().flex_1().min_w_0().child(selector),
+            None => div()
+                .flex_1()
+                .min_w_0()
+                .ty(Ty::Title)
+                .text_color(self.skin.ink(Ink::Text, fill))
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .child(self.title.clone()),
+        };
+        let close = self.on_close.clone().map(|close| {
+            icon_button("close", IconName::Close, "Close", self.skin)
+                .style(ButtonStyle::Quiet)
+                .on(self.ground)
+                .tooltip("Close · Esc")
+                .on_click(move |_, window, cx| close(window, cx))
+        });
+        self.bar().child(title).children(actions).children(close)
+    }
+}
+
+/// The two widths of a modal overlay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Modal {
+    /// A list to pick from, such as the command palette.
+    Picker,
+    /// A form or a sheet of information.
+    Sheet,
+}
+
+impl Modal {
+    pub fn width(self) -> Pixels {
+        match self {
+            Modal::Picker => PICKER_WIDTH,
+            Modal::Sheet => SHEET_WIDTH,
+        }
+    }
+}
+
+/// Where an anchor was drawn, for an overlay that opens beside it. The anchor reports its
+/// bounds each frame through `AnchorSlot::probe`; an anchored overlay that finds no report
+/// for a frame closes, since its anchor has gone.
+#[derive(Clone, Default)]
+pub struct AnchorSlot(Rc<AnchorState>);
+
+#[derive(Default)]
+struct AnchorState {
+    bounds: Cell<Option<Bounds<Pixels>>>,
+    seen: Cell<bool>,
+}
+
+impl AnchorSlot {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The bounds the anchor last had.
+    pub fn bounds(&self) -> Option<Bounds<Pixels>> {
+        self.0.bounds.get()
+    }
+
+    /// Put this inside the anchor, which must be `relative`, to report where it is.
+    pub fn probe(&self) -> impl IntoElement {
+        let state = self.0.clone();
+        canvas(
+            move |bounds, _, _| {
+                state.bounds.set(Some(bounds));
+                state.seen.set(true);
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+
+    /// Whether the anchor reported since the last call.
+    fn take_seen(&self) -> bool {
+        self.0.seen.replace(false)
+    }
+}
+
+enum Mode {
+    Modal(Modal),
+    Anchored(AnchorSlot),
+}
+
+/// One frame for floating content. A modal overlay dims the window, keeps Tab inside and
+/// closes on Esc or a click on the dimmed part. An anchored overlay opens beside its
+/// anchor, flips or shifts to stay inside the window, and closes on Esc, on a click outside
+/// and when its anchor goes away. Both give focus back on closing.
+#[derive(IntoElement)]
+pub struct Overlay {
+    id: ElementId,
+    title: SharedString,
+    mode: Mode,
+    role: Role,
+    skin: Skin,
+    focus: Option<FocusHandle>,
+    return_to: Option<FocusHandle>,
+    on_dismiss: Option<DismissHandler>,
+    esc: bool,
+    header: bool,
+    scroll: Option<ScrollHandle>,
+    children: Vec<AnyElement>,
+    footer: Option<AnyElement>,
+}
+
+/// A modal overlay of the given width. `title` names it and heads it.
+pub fn modal(
+    id: impl Into<ElementId>,
+    title: impl Into<SharedString>,
+    width: Modal,
+    skin: Skin,
+) -> Overlay {
+    Overlay::new(id.into(), title.into(), Mode::Modal(width), skin)
+}
+
+/// An overlay beside `anchor`, 240 to 360 px wide by its content.
+pub fn anchored_overlay(
+    id: impl Into<ElementId>,
+    title: impl Into<SharedString>,
+    anchor: &AnchorSlot,
+    skin: Skin,
+) -> Overlay {
+    let mut overlay = Overlay::new(
+        id.into(),
+        title.into(),
+        Mode::Anchored(anchor.clone()),
+        skin,
+    );
+    overlay.header = false;
+    overlay
+}
+
+impl Overlay {
+    fn new(id: ElementId, title: SharedString, mode: Mode, skin: Skin) -> Self {
+        Self {
+            id,
+            title,
+            mode,
+            role: Role::Dialog,
+            skin,
+            focus: None,
+            return_to: None,
+            on_dismiss: None,
+            esc: true,
+            header: true,
+            scroll: None,
+            children: Vec::new(),
+            footer: None,
+        }
+    }
+
+    /// The handle the overlay's card tracks. Tab stays among the stops inside it.
+    pub fn focus(mut self, focus: &FocusHandle) -> Self {
+        self.focus = Some(focus.clone());
+        self
+    }
+
+    /// Where focus goes when the overlay closes: what had it before, or the anchor.
+    pub fn return_focus(mut self, to: Option<FocusHandle>) -> Self {
+        self.return_to = to;
+        self
+    }
+
+    pub fn on_dismiss(mut self, dismiss: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_dismiss = Some(Rc::new(dismiss));
+        self
+    }
+
+    /// For a host whose key bindings already turn Esc into its own cancel action.
+    pub fn esc_handled_elsewhere(mut self) -> Self {
+        self.esc = false;
+        self
+    }
+
+    pub fn without_header(mut self) -> Self {
+        self.header = false;
+        self
+    }
+
+    pub fn role(mut self, role: Role) -> Self {
+        self.role = role;
+        self
+    }
+
+    pub fn track_scroll(mut self, scroll: &ScrollHandle) -> Self {
+        self.scroll = Some(scroll.clone());
+        self
+    }
+
+    pub fn footer(mut self, footer: impl IntoElement) -> Self {
+        self.footer = Some(footer.into_any_element());
+        self
+    }
+
+    fn dismiss(&self) -> Option<DismissHandler> {
+        let dismiss = self.on_dismiss.clone()?;
+        let to = self.return_to.clone();
+        Some(Rc::new(move |window: &mut Window, cx: &mut App| {
+            if let Some(to) = &to {
+                to.focus(window, cx);
+            }
+            dismiss(window, cx);
+        }))
+    }
+
+    /// The card, as assistive technology sees it.
+    pub fn card(&self) -> Stateful<Div> {
+        let skin = self.skin;
+        let base = div()
+            .id(self.id.clone())
+            .role(self.role)
+            .aria_label(self.title.clone())
+            .occlude()
+            .flex()
+            .flex_col()
+            .bg(skin.ground(Ground::Raised))
+            .border_1()
+            .border_color(skin.border);
+        match &self.mode {
+            Mode::Modal(width) => base
+                .w_full()
+                .max_w(width.width())
+                .max_h_full()
+                .rounded(RADIUS_XL)
+                .shadow(sheet_shadow()),
+            Mode::Anchored(_) => base
+                .min_w(ANCHORED_MIN_WIDTH)
+                .max_w(ANCHORED_MAX_WIDTH)
+                .max_h(px(420.))
+                .p(SPACE_4)
+                .rounded(RADIUS_LG)
+                .shadow(floating_card_shadow()),
+        }
+    }
+}
+
+impl ParentElement for Overlay {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for Overlay {
+    fn render(mut self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let dismiss = self.dismiss();
+        let mut card = self.card();
+        if let Some(focus) = &self.focus {
+            card = card.track_focus(focus).tab_group();
+        }
+        let esc = self.esc;
+        let scope = self.focus.clone();
+        let modal = matches!(self.mode, Mode::Modal(_));
+        let keys = dismiss.clone();
+        card = card.on_key_down(move |event, window, cx| {
+            if modal
+                && let Some(scope) = &scope
+                && dialog_tab(event, scope, window, cx)
+            {
+                return;
+            }
+            if esc
+                && event.keystroke.key == "escape"
+                && !event.keystroke.modifiers.modified()
+                && let Some(dismiss) = &keys
+            {
+                dismiss(window, cx);
+                cx.stop_propagation();
+            }
+        });
+        let children = std::mem::take(&mut self.children);
+        let body = div()
+            .id("overlay-body")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .when_some(self.scroll.clone(), |d, scroll| d.track_scroll(&scroll))
+            .flex()
+            .flex_col()
+            .when(modal, |d| d.p(SPACE_16).gap(SPACE_8))
+            .children(children);
+        if self.header && modal {
+            let header = super::panel_header("overlay-header", self.title.clone(), self.skin)
+                .on(Ground::Raised);
+            card = card.child(match dismiss.clone() {
+                Some(dismiss) => header.on_close(move |window, cx| dismiss(window, cx)),
+                None => header,
+            });
+        }
+        card = card.child(body);
+        if let Some(footer) = self.footer.take() {
+            card = card.child(
+                div()
+                    .flex_shrink_0()
+                    .px(SPACE_16)
+                    .py(SPACE_8)
+                    .border_t_1()
+                    .border_color(self.skin.border)
+                    .child(footer),
+            );
+        }
+        match self.mode {
+            Mode::Modal(_) => div()
+                .id(ElementId::NamedChild(
+                    std::sync::Arc::new(self.id.clone()),
+                    "backdrop".into(),
+                ))
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(backdrop())
+                .flex()
+                .items_start()
+                .justify_center()
+                .px(SPACE_20)
+                .pt(px(72.))
+                .pb(SPACE_20)
+                .on_mouse_down(MouseButton::Left, {
+                    let dismiss = dismiss.clone();
+                    move |_, window, cx| {
+                        if let Some(dismiss) = &dismiss {
+                            dismiss(window, cx);
+                        }
+                        cx.stop_propagation();
+                    }
+                })
+                .child(card.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
+                .into_any_element(),
+            Mode::Anchored(anchor) => {
+                let Some(target) = anchor.bounds() else {
+                    return div().into_any_element();
+                };
+                let outside = dismiss.clone();
+                let gone = dismiss.clone();
+                let card = card
+                    .on_mouse_down_out(move |_, window, cx| {
+                        if let Some(dismiss) = &outside {
+                            dismiss(window, cx);
+                        }
+                    })
+                    .child(
+                        canvas(
+                            move |_, window, cx| {
+                                if !anchor.take_seen()
+                                    && let Some(dismiss) = gone.clone()
+                                {
+                                    window.defer(cx, move |window, cx| dismiss(window, cx));
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_0(),
+                    );
+                deferred(
+                    anchored()
+                        .attach(target, Anchor::BottomLeft)
+                        .anchor(Anchor::TopLeft)
+                        .offset(point(px(0.), ANCHORED_GAP))
+                        .snap_to_window_with_margin(ANCHORED_MARGIN)
+                        .child(card),
+                )
+                .with_priority(1)
+                .into_any_element()
+            }
+        }
+    }
+}
+
+/// An anchored overlay of rows, read as a menu.
+pub fn menu(
+    id: impl Into<ElementId>,
+    title: impl Into<SharedString>,
+    anchor: &AnchorSlot,
+    skin: Skin,
+) -> Overlay {
+    anchored_overlay(id, title, anchor, skin).role(Role::Menu)
+}
+
+/// A row for a menu: a list row on the raised ground, read as a menu item.
+pub fn menu_row(row: ListRow) -> ListRow {
+    row.on(Ground::Raised).role(Role::MenuItem)
+}
+
+/// What a notice is about. Neutral says a fact; the others carry their tone's meaning.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticeTone {
+    Neutral,
+    Accent,
+    Ok,
+    Warning,
+    Danger,
+}
+
+impl NoticeTone {
+    pub const ALL: [NoticeTone; 5] = [
+        NoticeTone::Neutral,
+        NoticeTone::Accent,
+        NoticeTone::Ok,
+        NoticeTone::Warning,
+        NoticeTone::Danger,
+    ];
+
+    fn tone(self) -> Option<Tone> {
+        match self {
+            NoticeTone::Neutral => None,
+            NoticeTone::Accent => Some(Tone::Accent),
+            NoticeTone::Ok => Some(Tone::Ok),
+            NoticeTone::Warning => Some(Tone::Warn),
+            NoticeTone::Danger => Some(Tone::Danger),
+        }
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            NoticeTone::Neutral | NoticeTone::Accent => IconName::Info,
+            NoticeTone::Ok => IconName::CircleCheck,
+            NoticeTone::Warning => IconName::TriangleAlert,
+            NoticeTone::Danger => IconName::CircleX,
+        }
+    }
+}
+
+/// A sentence the reader should see, with an optional title and action. Warnings and
+/// failures are announced as alerts.
+#[derive(IntoElement)]
+pub struct Notice {
+    id: ElementId,
+    tone: NoticeTone,
+    text: SharedString,
+    title: Option<SharedString>,
+    action: Option<AnyElement>,
+    skin: Skin,
+    ground: Ground,
+}
+
+pub fn notice(
+    id: impl Into<ElementId>,
+    tone: NoticeTone,
+    text: impl Into<SharedString>,
+    skin: Skin,
+) -> Notice {
+    Notice {
+        id: id.into(),
+        tone,
+        text: text.into(),
+        title: None,
+        action: None,
+        skin,
+        ground: Ground::Surface,
+    }
+}
+
+impl Notice {
+    pub fn on(mut self, ground: Ground) -> Self {
+        self.ground = ground;
+        self
+    }
+
+    pub fn title(mut self, title: impl Into<SharedString>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    pub fn action(mut self, action: impl IntoElement) -> Self {
+        self.action = Some(action.into_any_element());
+        self
+    }
+
+    /// The fill the notice paints, which its text and action are solved against.
+    pub fn fill(&self) -> Hsla {
+        match self.tone.tone() {
+            Some(tone) => self.skin.tint(tone, self.ground),
+            None => self.skin.control(self.ground),
+        }
+    }
+
+    pub fn frame(&self) -> Stateful<Div> {
+        let skin = self.skin;
+        let line = match self.tone.tone() {
+            Some(tone) => skin.tint_border(tone, self.ground),
+            None => skin.border,
+        };
+        let role = match self.tone {
+            NoticeTone::Warning | NoticeTone::Danger => Role::Alert,
+            _ => Role::Status,
+        };
+        div()
+            .id(self.id.clone())
+            .role(role)
+            .aria_label(match &self.title {
+                Some(title) => format!("{title}. {}", self.text),
+                None => self.text.to_string(),
+            })
+            .flex()
+            .items_start()
+            .gap(SPACE_8)
+            .px(SPACE_12)
+            .py(SPACE_8)
+            .rounded(RADIUS_MD)
+            .bg(self.fill())
+            .border_1()
+            .border_color(line)
+    }
+}
+
+impl RenderOnce for Notice {
+    fn render(mut self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let fill = self.fill();
+        let skin = self.skin;
+        let mark = match self.tone.tone() {
+            Some(tone) => skin.tone_ink(tone, fill),
+            None => skin.ink(Ink::Muted, fill),
+        };
+        let action = self.action.take();
+        self.frame()
+            .child(
+                div()
+                    .h(px(20.))
+                    .flex()
+                    .items_center()
+                    .flex_shrink_0()
+                    .child(Icon::new(self.tone.icon()).size(ICON_SIZE).text_color(mark)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .when_some(self.title.clone(), |d, title| {
+                        d.child(
+                            div()
+                                .ty(Ty::Heading)
+                                .text_color(skin.ink(Ink::Text, fill))
+                                .child(title),
+                        )
+                    })
+                    .child(
+                        div()
+                            .ty(Ty::Body)
+                            .text_color(skin.ink(Ink::Text, fill))
+                            .child(self.text.clone()),
+                    ),
+            )
+            .when_some(action, |d, action| {
+                d.child(div().flex_shrink_0().child(action))
+            })
+    }
+}
+
+/// One sentence where rows would be, when there are none.
+pub fn empty(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    skin: Skin,
+    ground: Ground,
+) -> Stateful<Div> {
+    let text = text.into();
+    div()
+        .id(id)
+        .role(Role::Status)
+        .aria_label(text.clone())
+        .px(SPACE_8)
+        .py(SPACE_8)
+        .ty(Ty::Body)
+        .text_color(skin.ink(Ink::Muted, skin.ground(ground)))
+        .child(text)
+}

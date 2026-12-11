@@ -4,7 +4,8 @@ use crate::icons::AppIcon;
 use crate::{
     app::{Panel, Workbench},
     commands::Command,
-    controls::{toolbar_button, toolbar_toggle},
+    design::{ButtonStyle, button, icon_button, keycap},
+    theme::{Ground, Skin},
 };
 use gpui_kit::component::{Icon, IconName, Sizable, StyledExt, TitleBar, button::*};
 use gpui_kit::{prelude::*, *};
@@ -13,21 +14,25 @@ fn titlebar_left_inset(is_macos: bool, is_fullscreen: bool) -> Option<f32> {
     (is_macos && is_fullscreen).then_some(0.)
 }
 
-/// The bordered key box the footer hints and the keyboard sheet share.
-pub(crate) fn keycap(border: Hsla, text: String) -> Div {
-    div()
-        .h_flex()
-        .justify_center()
-        .h(px(18.))
-        .min_w(px(18.))
-        .flex_shrink_0()
-        .px(px(4.))
-        .line_height(px(14.))
-        .border_1()
-        .border_color(border)
-        .rounded_sm()
-        .text_size(px(10.))
-        .child(text)
+/// A bar button that turns a setting on and off; when on it keeps the accent tint, under
+/// the pointer too.
+fn bar_toggle(
+    id: &'static str,
+    icon: impl Into<Icon>,
+    label: impl Into<SharedString>,
+    on: bool,
+    skin: Skin,
+) -> crate::design::Button {
+    icon_button(id, icon, label, skin)
+        .style(ButtonStyle::Quiet)
+        .selected(on)
+        .on(Ground::Surface)
+}
+
+fn bar_button(id: &'static str, label: &'static str, skin: Skin) -> crate::design::Button {
+    button(id, label, skin)
+        .style(ButtonStyle::Quiet)
+        .on(Ground::Surface)
 }
 
 /// What the footer knows about the moment, so the hints can follow it.
@@ -199,14 +204,13 @@ impl Workbench {
                             .gap_2()
                             .pr_2()
                             .child(
-                                toolbar_toggle(
-                                    Button::new("home-rail-toggle"),
+                                bar_toggle(
+                                    "home-rail-toggle",
+                                    IconName::PanelLeft,
+                                    "Toggle Home sidebar",
                                     self.home.rail_visible,
                                     skin,
                                 )
-                                .icon(IconName::PanelLeft)
-                                .toggled(self.home.rail_visible)
-                                .accessibility_label("Toggle Home sidebar")
                                 .tooltip(tip("Toggle sidebar", Command::Files))
                                 .on_click(
                                     cx.listener(|a, _, w, c| a.command(Command::Files, w, c)),
@@ -308,14 +312,13 @@ impl Workbench {
                                     .child(
                                         // Active only while pinned open: a hover peek
                                         // is transient, and a click there pins it.
-                                        toolbar_toggle(
-                                            Button::new("files"),
+                                        bar_toggle(
+                                            "files",
+                                            IconName::PanelLeft,
+                                            "Toggle file tree",
                                             self.files_visible,
                                             skin,
                                         )
-                                        .icon(IconName::PanelLeft)
-                                        .toggled(self.files_visible)
-                                        .accessibility_label("Toggle file tree")
                                         .tooltip(tip("Toggle file tree", Command::Files))
                                         .on_click(
                                             cx.listener(|a, _, w, c| {
@@ -530,91 +533,105 @@ impl Workbench {
                 )
             })
             .child(
-                toolbar_toggle(Button::new("wrap"), wrap, skin)
-                    .icon(Icon::new(AppIcon::WrapText))
-                    .accessibility_label(if wrap {
+                bar_toggle(
+                    "wrap",
+                    Icon::new(AppIcon::WrapText),
+                    if wrap {
                         "Soft wrap: on"
                     } else {
                         "Soft wrap: off"
-                    })
-                    .tooltip(tip(
-                        if wrap {
-                            "Soft wrap: on"
-                        } else {
-                            "Soft wrap: off"
-                        },
-                        Command::Wrap,
-                    ))
-                    .on_click(cx.listener(|a, _, w, c| a.command(Command::Wrap, w, c))),
+                    },
+                    wrap,
+                    skin,
+                )
+                .tooltip(tip(
+                    if wrap {
+                        "Soft wrap: on"
+                    } else {
+                        "Soft wrap: off"
+                    },
+                    Command::Wrap,
+                ))
+                .on_click(cx.listener(|a, _, w, c| a.command(Command::Wrap, w, c))),
             )
             .child(
-                toolbar_toggle(Button::new("split"), split, skin)
-                    .icon(Icon::new(if split {
+                bar_toggle(
+                    "split",
+                    Icon::new(if split {
                         AppIcon::Columns2
                     } else {
                         AppIcon::Rows2
-                    }))
-                    .accessibility_label(if split {
+                    }),
+                    if split {
                         "Switch to unified layout"
                     } else {
                         "Switch to split layout"
-                    })
-                    .tooltip(tip(
-                        if split {
-                            "Switch to unified layout"
-                        } else {
-                            "Switch to split layout"
-                        },
-                        Command::Split,
-                    ))
-                    .on_click(cx.listener(|a, _, w, c| a.command(Command::Split, w, c))),
+                    },
+                    split,
+                    skin,
+                )
+                .tooltip(tip(
+                    if split {
+                        "Switch to unified layout"
+                    } else {
+                        "Switch to split layout"
+                    },
+                    Command::Split,
+                ))
+                .on_click(cx.listener(|a, _, w, c| a.command(Command::Split, w, c))),
             )
             .when(prose, |b| {
                 b.child(
-                    toolbar_toggle(Button::new("rich"), rich, skin)
-                        .icon(IconName::BookOpen)
-                        .accessibility_label(if rich {
+                    bar_toggle(
+                        "rich",
+                        IconName::BookOpen,
+                        if rich {
                             "Show source diff"
                         } else {
                             "Show rendered prose diff"
-                        })
-                        .tooltip(tip(
-                            if rich {
-                                "Rich diff: on"
-                            } else {
-                                "Rich diff: off"
-                            },
-                            Command::Rich,
-                        ))
-                        .on_click(cx.listener(|a, _, w, c| a.command(Command::Rich, w, c))),
+                        },
+                        rich,
+                        skin,
+                    )
+                    .tooltip(tip(
+                        if rich {
+                            "Rich diff: on"
+                        } else {
+                            "Rich diff: off"
+                        },
+                        Command::Rich,
+                    ))
+                    .on_click(cx.listener(|a, _, w, c| a.command(Command::Rich, w, c))),
                 )
                 .when(rich, |b| {
                     b.child(
-                        toolbar_toggle(Button::new("rich-inline"), rich_inline, skin)
-                            .icon(IconName::ALargeSmall)
-                            .accessibility_label(if rich_inline {
+                        bar_toggle(
+                            "rich-inline",
+                            IconName::ALargeSmall,
+                            if rich_inline {
                                 "Turn off word marks in rich diff"
                             } else {
                                 "Turn on word marks in rich diff"
-                            })
-                            .tooltip(tip(
-                                if rich_inline {
-                                    "Word marks: on (prototype)"
-                                } else {
-                                    "Word marks: off (prototype)"
-                                },
-                                Command::RichInline,
-                            ))
-                            .on_click(
-                                cx.listener(|a, _, w, c| a.command(Command::RichInline, w, c)),
-                            ),
+                            },
+                            rich_inline,
+                            skin,
+                        )
+                        .tooltip(tip(
+                            if rich_inline {
+                                "Word marks: on (prototype)"
+                            } else {
+                                "Word marks: off (prototype)"
+                            },
+                            Command::RichInline,
+                        ))
+                        .on_click(cx.listener(|a, _, w, c| a.command(Command::RichInline, w, c))),
                     )
                 })
             })
             .child(div().w(px(1.)).h(px(16.)).mx_2().bg(skin.border))
             .child(
-                toolbar_button(Button::new("smaller"))
-                    .label("−")
+                bar_button("smaller", "−", skin)
+                    .a11y_label("Smaller code text")
                     .tooltip(tip("Smaller code text", Command::ZoomOut))
                     .on_click(cx.listener(|a, _, w, c| a.command(Command::ZoomOut, w, c))),
             )
@@ -625,21 +642,20 @@ impl Workbench {
                     .child(format!("{font:.0}")),
             )
             .child(
-                toolbar_button(Button::new("larger"))
-                    .label("+")
+                bar_button("larger", "+", skin)
+                    .a11y_label("Larger code text")
                     .tooltip(tip("Larger code text", Command::ZoomIn))
                     .on_click(cx.listener(|a, _, w, c| a.command(Command::ZoomIn, w, c))),
             )
             .child(
-                toolbar_button(Button::new("find"))
-                    .icon(IconName::Search)
-                    .accessibility_label("Find in diff")
+                icon_button("find", IconName::Search, "Find in diff", skin)
+                    .style(ButtonStyle::Quiet)
+                    .on(Ground::Surface)
                     .tooltip(tip("Find in diff", Command::Find))
                     .on_click(cx.listener(|a, _, w, c| a.command(Command::Find, w, c))),
             )
             .child(
-                toolbar_button(Button::new("notes"))
-                    .label("Overview")
+                bar_button("notes", "Overview", skin)
                     .tooltip(tip("Description, comments and checks", Command::Inspector))
                     .on_click(cx.listener(|a, _, w, c| a.command(Command::Inspector, w, c))),
             )
@@ -690,7 +706,7 @@ impl Workbench {
                     .ghost()
                     .small()
                     .text_color(tone)
-                    .child(keycap(skin.border, key))
+                    .child(keycap(key, skin, Ground::Surface))
                     .child(div().text_size(px(11.)).line_height(px(16.)).child(label))
                     .on_click(cx.listener(move |a, _, w, c| a.command(command, w, c)))
                     .into_any_element(),
@@ -698,7 +714,7 @@ impl Workbench {
                     .h_flex()
                     .gap_1()
                     .px_1()
-                    .child(keycap(skin.border, key))
+                    .child(keycap(key, skin, Ground::Surface))
                     .child(div().text_size(px(11.)).line_height(px(16.)).child(label))
                     .into_any_element(),
             });
@@ -712,7 +728,7 @@ impl Workbench {
                     .small()
                     .text_color(tone)
                     .tooltip(tip("Keyboard shortcuts", Command::Keys))
-                    .child(keycap(skin.border, "?".into()))
+                    .child(keycap("?", skin, Ground::Surface))
                     .child(div().text_size(px(11.)).line_height(px(16.)).child("keys"))
                     .on_click(cx.listener(|a, _, w, c| a.command(Command::Keys, w, c))),
             )

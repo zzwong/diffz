@@ -1,0 +1,374 @@
+//! Behaviour of the shared blocks that needs a window: what assistive technology is told,
+//! where Tab goes, what keys do and where an overlay opens.
+use super::*;
+use crate::theme::{Ground, Skin, Tone};
+use core::prelude::v1::test;
+use gpui_kit::component::IconName;
+use gpui_kit::{Role, prelude::*, *};
+use std::{cell::Cell, rc::Rc};
+
+fn node_of(el: &impl Element) -> (Option<Role>, accesskit::Node) {
+    let role = el.a11y_role();
+    let mut node = accesskit::Node::new(role.unwrap_or(Role::Unknown));
+    el.write_a11y_info(&mut node);
+    (role, node)
+}
+
+fn assert_named(name: &str, el: &impl Element, role: Role) -> accesskit::Node {
+    let (found, node) = node_of(el);
+    assert_eq!(found, Some(role), "{name} role");
+    assert!(
+        node.label().is_some_and(|label| !label.is_empty()),
+        "{name} has no label"
+    );
+    node
+}
+
+#[gpui_kit::test]
+fn every_block_tells_assistive_technology_its_role_and_name(_: &mut TestAppContext) {
+    let skin = Skin::new(true);
+    let on = Ground::Raised;
+    let button = button("b", "Publish", skin).disabled("Sign in first.");
+    let node = assert_named("button", &button.control(false), Role::Button);
+    assert!(node.is_disabled(), "a disabled button says so");
+    assert_eq!(node.description(), Some("Sign in first."));
+    let icon = icon_button("i", IconName::Search, "Find in diff", skin);
+    assert_eq!(
+        assert_named("icon button", &icon.control(false), Role::Button).label(),
+        Some("Find in diff")
+    );
+    assert_eq!(
+        assert_named("copied", &button.control(true), Role::Button).label(),
+        Some("Copied")
+    );
+    let set = segmented("s", "Filter", skin)
+        .segments([Segment::new("All"), Segment::new("Open").count(3)])
+        .chosen(1);
+    assert_named("segmented", &set.track(), Role::RadioGroup);
+    let chosen = assert_named("segment", &set.segment_element(1, false), Role::RadioButton);
+    assert_eq!(chosen.label(), Some("Open, 3"));
+    assert_eq!(chosen.toggled(), Some(accesskit::Toggled::True));
+    let switch = toggle("t", "Soft wrap", true, skin);
+    assert_eq!(
+        assert_named("toggle", &switch.control(), Role::Switch).toggled(),
+        Some(accesskit::Toggled::True)
+    );
+    assert_named(
+        "key hints",
+        &key_hints("k", &[("Esc", "Close")], "Open", skin, on),
+        Role::Group,
+    );
+    assert_named(
+        "chip",
+        &chip("c", "Entire", Some(Tone::Accent), skin, on),
+        Role::Label,
+    );
+    for status in Status::ALL {
+        assert_named(
+            "status mark",
+            &status_mark("m", status, skin, on),
+            Role::Image,
+        );
+    }
+    let open = disclosure("d", "Checks", true, skin);
+    assert_eq!(
+        assert_named("disclosure", &open.header(), Role::Button).is_expanded(),
+        Some(true)
+    );
+    let mut row = list_row("r", "Open source", skin).disabled("Sign in first.");
+    let node = assert_named("list row", &row.main(), Role::ListItem);
+    assert_eq!(node.description(), Some("Sign in first."));
+    assert_named(
+        "section label",
+        &section_label("l", "Recent", skin, on),
+        Role::Heading,
+    );
+    assert_named(
+        "section heading",
+        &section_heading("h", "Comments", skin).heading(),
+        Role::Heading,
+    );
+    assert_named("card", &card("c", "Launch", skin).frame(), Role::Group);
+    assert_named(
+        "row",
+        &super::row("w", "Version", skin).frame(),
+        Role::Group,
+    );
+    assert_named(
+        "panel header",
+        &panel_header("p", "Review", skin).bar(),
+        Role::Heading,
+    );
+    assert_named(
+        "modal",
+        &modal("o", "Commands", Modal::Picker, skin).card(),
+        Role::Dialog,
+    );
+    let anchor = AnchorSlot::new();
+    assert_named("menu", &menu("u", "More", &anchor, skin).card(), Role::Menu);
+    for tone in NoticeTone::ALL {
+        let role = match tone {
+            NoticeTone::Warning | NoticeTone::Danger => Role::Alert,
+            _ => Role::Status,
+        };
+        assert_named("notice", &notice("n", tone, "Saved.", skin).frame(), role);
+    }
+    assert_named(
+        "empty",
+        &empty("e", "No comments yet.", skin, on),
+        Role::Status,
+    );
+}
+
+/// Renders a few controls with known focus handles, Tab moving focus as the app does.
+struct TabHarness {
+    root: FocusHandle,
+    handles: Vec<FocusHandle>,
+    picked: Rc<Cell<usize>>,
+}
+
+impl Render for TabHarness {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let skin = Skin::new(true);
+        let h = &self.handles;
+        let picked = self.picked.clone();
+        div()
+            .track_focus(&self.root)
+            .on_key_down(|event, window, cx| {
+                if event.keystroke.key == "tab" {
+                    if event.keystroke.modifiers.shift {
+                        window.focus_prev(cx);
+                    } else {
+                        window.focus_next(cx);
+                    }
+                }
+            })
+            .flex()
+            .flex_col()
+            .child(button("a", "First", skin).focus_handle(&h[0]))
+            .child(
+                button("b", "Off", skin)
+                    .disabled("Not now.")
+                    .focus_handle(&h[1]),
+            )
+            .child(
+                list_row("r", "Row", skin)
+                    .on_click(|_, _, _| {})
+                    .focus_handle(&h[2])
+                    .accessory(button("c", "Copy", skin).focus_handle(&h[3])),
+            )
+            .child(
+                toggle("t", "Wrap", true, skin)
+                    .on_toggle(|_, _, _| {})
+                    .focus_handle(&h[4]),
+            )
+            .child(
+                segmented("s", "Filter", skin)
+                    .segments([
+                        Segment::new("All"),
+                        Segment::new("Open"),
+                        Segment::new("Done"),
+                    ])
+                    .chosen(picked.get())
+                    .focus_handle(&h[5])
+                    .on_pick(move |ix, _, _| picked.set(ix)),
+            )
+    }
+}
+
+fn tab_harness(cx: &mut TestAppContext) -> (Entity<TabHarness>, &mut VisualTestContext) {
+    cx.add_window_view(|_, cx| TabHarness {
+        root: cx.focus_handle(),
+        handles: (0..6).map(|_| cx.focus_handle()).collect(),
+        picked: Rc::new(Cell::new(0)),
+    })
+}
+
+fn focused_index(view: &Entity<TabHarness>, cx: &mut VisualTestContext) -> Option<usize> {
+    cx.update(|window, cx| {
+        view.read(cx)
+            .handles
+            .iter()
+            .position(|handle| handle.is_focused(window))
+    })
+}
+
+#[gpui_kit::test]
+fn tab_reaches_enabled_controls_and_the_accessory_and_skips_disabled(cx: &mut TestAppContext) {
+    let (view, cx) = tab_harness(cx);
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        view.read(cx).root.clone().focus(window, cx);
+    });
+    let mut order = Vec::new();
+    for _ in 0..5 {
+        cx.simulate_keystrokes("tab");
+        order.push(focused_index(&view, cx));
+    }
+    assert_eq!(order, [Some(0), Some(2), Some(3), Some(4), Some(5)]);
+    cx.simulate_keystrokes("shift-tab");
+    assert_eq!(focused_index(&view, cx), Some(4));
+}
+
+#[gpui_kit::test]
+fn arrow_keys_change_a_segmented_choice(cx: &mut TestAppContext) {
+    let (view, cx) = tab_harness(cx);
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        view.read(cx).handles[5].clone().focus(window, cx);
+    });
+    let picked = cx.update(|_, cx| view.read(cx).picked.clone());
+    cx.simulate_keystrokes("right");
+    assert_eq!(picked.get(), 1);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.simulate_keystrokes("right");
+    assert_eq!(picked.get(), 2);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.simulate_keystrokes("right");
+    assert_eq!(picked.get(), 0, "the choice wraps");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.simulate_keystrokes("left");
+    assert_eq!(picked.get(), 2);
+}
+
+struct ModalHarness {
+    opener: FocusHandle,
+    card: FocusHandle,
+    inside: [FocusHandle; 2],
+    outside: FocusHandle,
+    open: Rc<Cell<bool>>,
+}
+
+impl Render for ModalHarness {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let skin = Skin::new(false);
+        let open = self.open.clone();
+        div()
+            .size_full()
+            .relative()
+            .child(button("opener", "Open", skin).focus_handle(&self.opener))
+            .child(button("outside", "Elsewhere", skin).focus_handle(&self.outside))
+            .when(self.open.get(), |d| {
+                d.child(
+                    modal("m", "Commands", Modal::Picker, skin)
+                        .focus(&self.card)
+                        .return_focus(Some(self.opener.clone()))
+                        .on_dismiss(move |_, _| open.set(false))
+                        .child(button("one", "One", skin).focus_handle(&self.inside[0]))
+                        .child(button("two", "Two", skin).focus_handle(&self.inside[1])),
+                )
+            })
+    }
+}
+
+#[gpui_kit::test]
+fn a_modal_keeps_tab_inside_closes_on_escape_and_gives_focus_back(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, cx| ModalHarness {
+        opener: cx.focus_handle(),
+        card: cx.focus_handle(),
+        inside: [cx.focus_handle(), cx.focus_handle()],
+        outside: cx.focus_handle(),
+        open: Rc::new(Cell::new(false)),
+    });
+    let at = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            let v = view.read(cx);
+            [&v.inside[0], &v.inside[1], &v.outside, &v.opener]
+                .iter()
+                .position(|h| h.is_focused(window))
+        })
+    };
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let (opener, card) = view.read_with(cx, |v, _| {
+            v.open.set(true);
+            (v.opener.clone(), v.card.clone())
+        });
+        opener.focus(window, cx);
+        card.focus(window, cx);
+        window.draw(cx).clear(cx);
+    });
+    let mut seen = Vec::new();
+    for _ in 0..6 {
+        cx.simulate_keystrokes("tab");
+        seen.push(at(cx));
+    }
+    // The header's Close button is the first stop; it is not one of the harness's handles.
+    assert_eq!(seen, [None, Some(0), Some(1), None, Some(0), Some(1)]);
+    cx.simulate_keystrokes("shift-tab");
+    assert_eq!(at(cx), Some(0));
+    cx.simulate_keystrokes("shift-tab shift-tab");
+    assert_eq!(at(cx), Some(1), "Shift-Tab wraps backwards too");
+    cx.simulate_keystrokes("escape");
+    assert!(!view.read_with(cx, |v, _| v.open.get()), "Esc closes it");
+    assert_eq!(at(cx), Some(3), "focus goes back to the opener");
+}
+
+struct EdgeHarness {
+    anchor: AnchorSlot,
+    card: AnchorSlot,
+    open: bool,
+}
+
+impl Render for EdgeHarness {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let skin = Skin::new(true);
+        div()
+            .size_full()
+            .relative()
+            .child(
+                div()
+                    .absolute()
+                    .right(px(2.))
+                    .bottom(px(2.))
+                    .child(button("edge", "More", skin))
+                    .child(self.anchor.probe()),
+            )
+            .when(self.open, |d| {
+                d.child(
+                    menu("menu", "More", &self.anchor, skin).child(
+                        div()
+                            .relative()
+                            .w(px(300.))
+                            .h(px(240.))
+                            .child(self.card.probe()),
+                    ),
+                )
+            })
+    }
+}
+
+#[gpui_kit::test]
+fn an_anchored_overlay_near_the_corner_stays_inside_the_window(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, _| EdgeHarness {
+        anchor: AnchorSlot::new(),
+        card: AnchorSlot::new(),
+        open: false,
+    });
+    cx.simulate_resize(size(px(900.), px(620.)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    view.update(cx, |v, _| v.open = true);
+    for _ in 0..3 {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    let anchor = view
+        .read_with(cx, |v, _| v.anchor.bounds())
+        .expect("anchor drawn");
+    let card = view
+        .read_with(cx, |v, _| v.card.bounds())
+        .expect("menu drawn");
+    let window = Bounds::new(point(px(0.), px(0.)), size(px(900.), px(620.)));
+    assert!(
+        anchor.bottom_right().x > px(880.),
+        "the anchor is at the corner: {anchor:?}"
+    );
+    assert!(
+        window.contains(&card.origin)
+            && window.contains(&(card.bottom_right() - point(px(1.), px(1.)))),
+        "{card:?} leaves the window"
+    );
+    assert!(
+        card.bottom() <= anchor.top(),
+        "it opens above an anchor with no room below"
+    );
+}

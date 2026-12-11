@@ -1,0 +1,726 @@
+//! Rows and the containers they sit in: the list row a palette, picker, menu or panel
+//! shows, section labels and headings, and the settings-style card of rows. The row
+//! anatomy and match letters follow rex-ox's `palette/presentation.rs` at 049eea12; the
+//! card and row follow its `settings_window/kit.rs`.
+use super::controls::{ClickHandler, Shown, focus_ring, tab_stop};
+use super::tokens::{Role as Ty, *};
+use super::type_style::TypeStyle;
+use crate::theme::{Ground, Ink, Skin, Tone};
+use gpui_kit::component::{Icon, IconName};
+use gpui_kit::{Role, prelude::*, *};
+use std::{ops::Range, rc::Rc};
+
+/// The colours of a row in one state. Inks for a resting row are solved against its hover
+/// fill, the weaker of the two, so they read on both.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RowColors {
+    pub fill: Option<Hsla>,
+    pub hover: Option<Hsla>,
+    pub title: Hsla,
+    pub detail: Hsla,
+    pub matched: Hsla,
+    pub weight: FontWeight,
+}
+
+/// How a row looks for its cursor, current and enabled state. The cursor look wins when a
+/// row is both, and the row keeps Semibold from being current.
+pub fn row_colors(
+    cursor: bool,
+    current: bool,
+    enabled: bool,
+    title_role: Ty,
+    skin: Skin,
+    ground: Ground,
+) -> RowColors {
+    let weight = if current {
+        FontWeight::SEMIBOLD
+    } else {
+        title_role.weight()
+    };
+    if cursor && enabled {
+        let on = skin.on_accent();
+        return RowColors {
+            fill: Some(skin.accent),
+            hover: None,
+            title: on,
+            detail: on,
+            matched: on,
+            weight,
+        };
+    }
+    if current && enabled {
+        let hover = skin.tint_hover(Tone::Accent, ground);
+        return RowColors {
+            fill: Some(skin.tint(Tone::Accent, ground)),
+            hover: Some(hover),
+            title: skin.ink(Ink::Text, hover),
+            detail: skin.ink(Ink::Muted, hover),
+            matched: skin.tone_ink(Tone::Accent, hover),
+            weight,
+        };
+    }
+    let hover = skin.control_hover(ground);
+    RowColors {
+        fill: None,
+        hover: enabled.then_some(hover),
+        title: if enabled {
+            skin.ink(Ink::Text, hover)
+        } else {
+            skin.ink(Ink::Faint, skin.ground(ground))
+        },
+        detail: skin.ink(Ink::Muted, hover),
+        matched: skin.tone_ink(Tone::Accent, hover),
+        weight,
+    }
+}
+
+/// Byte ranges of `text` that are in order, do not overlap and fall on character
+/// boundaries. Anything else is dropped rather than risk a panic in the text layout.
+pub fn clean_matches(text: &str, ranges: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut out: Vec<Range<usize>> = Vec::new();
+    for range in ranges {
+        let fits = range.start < range.end
+            && range.end <= text.len()
+            && text.is_char_boundary(range.start)
+            && text.is_char_boundary(range.end)
+            && out.last().is_none_or(|last| last.end <= range.start);
+        if fits {
+            out.push(range.clone());
+        }
+    }
+    out
+}
+
+/// The hover group of a row and its accessory, so both take the hover fill together.
+const ROW_GROUP: &str = "design-list-row";
+
+/// One row of a list, picker or menu.
+#[derive(IntoElement)]
+pub struct ListRow {
+    id: ElementId,
+    skin: Skin,
+    ground: Ground,
+    role: Role,
+    title: SharedString,
+    title_role: Ty,
+    matches: Vec<Range<usize>>,
+    detail: Option<SharedString>,
+    leading: Option<AnyElement>,
+    tail: Option<SharedString>,
+    key: Option<SharedString>,
+    opens: bool,
+    cursor: bool,
+    current: bool,
+    accessory: Option<AnyElement>,
+    disabled: Option<SharedString>,
+    on_click: Option<ClickHandler>,
+    focus: Option<FocusHandle>,
+    shown: Shown,
+}
+
+pub fn list_row(id: impl Into<ElementId>, title: impl Into<SharedString>, skin: Skin) -> ListRow {
+    ListRow {
+        id: id.into(),
+        skin,
+        ground: Ground::Surface,
+        role: Role::ListItem,
+        title: title.into(),
+        title_role: Ty::Body,
+        matches: Vec::new(),
+        detail: None,
+        leading: None,
+        tail: None,
+        key: None,
+        opens: false,
+        cursor: false,
+        current: false,
+        accessory: None,
+        disabled: None,
+        on_click: None,
+        focus: None,
+        shown: Shown::Live,
+    }
+}
+
+impl ListRow {
+    pub fn on(mut self, ground: Ground) -> Self {
+        self.ground = ground;
+        self
+    }
+
+    /// The role assistive technology hears: a list item unless the row is in a menu.
+    pub fn role(mut self, role: Role) -> Self {
+        self.role = role;
+        self
+    }
+
+    /// Titles of rows the reader picks from, as in the palette, are Medium.
+    pub fn pickable(mut self) -> Self {
+        self.title_role = Ty::BodyMedium;
+        self
+    }
+
+    /// Byte ranges of the title that matched a search; they are drawn Bold.
+    pub fn matches(mut self, ranges: Vec<Range<usize>>) -> Self {
+        self.matches = ranges;
+        self
+    }
+
+    pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    pub fn leading(mut self, el: impl IntoElement) -> Self {
+        self.leading = Some(el.into_any_element());
+        self
+    }
+
+    pub fn tail(mut self, tail: impl Into<SharedString>) -> Self {
+        self.tail = Some(tail.into());
+        self
+    }
+
+    /// The key that runs the row, drawn as a keycap at its end.
+    pub fn key(mut self, key: impl Into<SharedString>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+
+    /// The row opens a second step, so it ends in a chevron.
+    pub fn opens(mut self) -> Self {
+        self.opens = true;
+        self
+    }
+
+    /// Where the keyboard acts: a solid accent pill.
+    pub fn cursor(mut self, cursor: bool) -> Self {
+        self.cursor = cursor;
+        self
+    }
+
+    /// What the main view shows: the accent tint, in Semibold.
+    pub fn current(mut self, current: bool) -> Self {
+        self.current = current;
+        self
+    }
+
+    /// A second control in the row, such as a button. It is its own tab stop beside the row,
+    /// never inside the row's own button.
+    pub fn accessory(mut self, el: impl IntoElement) -> Self {
+        self.accessory = Some(el.into_any_element());
+        self
+    }
+
+    /// The row cannot be picked; `reason` takes the place of the detail line.
+    pub fn disabled(mut self, reason: impl Into<SharedString>) -> Self {
+        self.disabled = Some(reason.into());
+        self
+    }
+
+    pub fn on_click(
+        mut self,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Rc::new(on_click));
+        self
+    }
+
+    pub fn focus_handle(mut self, handle: &FocusHandle) -> Self {
+        self.focus = Some(handle.clone());
+        self
+    }
+
+    pub fn shown(mut self, shown: Shown) -> Self {
+        self.shown = shown;
+        self
+    }
+
+    /// The pressable part of the row, as assistive technology sees it.
+    pub fn main(&mut self) -> Stateful<Div> {
+        let skin = self.skin;
+        let enabled = self.disabled.is_none();
+        let colors = row_colors(
+            self.cursor,
+            self.current,
+            enabled,
+            self.title_role,
+            skin,
+            self.ground,
+        );
+        let detail = self.disabled.clone().or_else(|| self.detail.clone());
+        let two_lines = detail.is_some();
+        let highlights: Vec<_> = clean_matches(&self.title, &self.matches)
+            .into_iter()
+            .map(|range| {
+                (
+                    range,
+                    HighlightStyle {
+                        color: Some(colors.matched),
+                        font_weight: Some(FontWeight::BOLD),
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect();
+        let title = StyledText::new(self.title.clone()).with_highlights(highlights);
+        let keycap = self.key.clone().map(|key| {
+            div()
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .h(KEYCAP_HEIGHT)
+                .min_w(KEYCAP_HEIGHT)
+                .px(SPACE_4)
+                .border_1()
+                .border_color(if self.cursor {
+                    colors.title
+                } else {
+                    skin.border
+                })
+                .rounded(RADIUS_SM)
+                .ty(Ty::Keycap)
+                .text_color(colors.detail)
+                .child(key)
+        });
+        div()
+            .id(self.id.clone())
+            .role(self.role)
+            .aria_label(self.title.clone())
+            .when_some(detail.clone(), |d, detail| d.aria_description(detail))
+            .when(self.cursor, |d| d.aria_selected(true))
+            .when_some(self.key.clone(), |d, key| d.aria_keyshortcuts(key))
+            .flex_1()
+            .min_w_0()
+            .min_h(if two_lines {
+                ROW_HEIGHT_TWO_LINE
+            } else {
+                ROW_HEIGHT
+            })
+            .px(SPACE_8)
+            .py(if two_lines { px(3.) } else { SPACE_4 })
+            .flex()
+            .items_center()
+            .gap(SPACE_8)
+            .rounded(RADIUS_MD)
+            .when_some(self.leading.take(), |d, leading| {
+                d.child(
+                    div()
+                        .size(ICON_SIZE)
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(colors.detail)
+                        .child(leading),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(SPACE_2)
+                    .child(
+                        div()
+                            .ty(self.title_role)
+                            .font_weight(colors.weight)
+                            .text_color(colors.title)
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .child(title),
+                    )
+                    .when_some(detail, |d, detail| {
+                        d.child(
+                            div()
+                                .ty(Ty::Caption)
+                                .text_color(colors.detail)
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .child(detail),
+                        )
+                    }),
+            )
+            .when_some(self.tail.clone(), |d, tail| {
+                d.child(
+                    div()
+                        .flex_shrink_0()
+                        .ty(Ty::Caption)
+                        .text_color(colors.detail)
+                        .whitespace_nowrap()
+                        .child(tail),
+                )
+            })
+            .children(keycap)
+            .when(self.opens, |d| {
+                d.child(
+                    Icon::new(IconName::ChevronRight)
+                        .size(ICON_SIZE_SMALL)
+                        .text_color(colors.detail),
+                )
+            })
+    }
+}
+
+impl RenderOnce for ListRow {
+    fn render(mut self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let skin = self.skin;
+        let enabled = self.disabled.is_none();
+        let colors = row_colors(
+            self.cursor,
+            self.current,
+            enabled,
+            self.title_role,
+            skin,
+            self.ground,
+        );
+        let ring = focus_ring(skin, self.ground);
+        let shown = self.shown;
+        let mut main = self.main();
+        if let (true, Some(on_click)) = (enabled, self.on_click.clone()) {
+            main = tab_stop(main, self.focus.as_ref())
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(move |event, window, cx| on_click(event, window, cx));
+            main = if shown == Shown::Focus {
+                main.shadow(ring)
+            } else {
+                main.focus_visible(move |s| s.shadow(ring))
+            };
+        }
+        let fill = match (shown, colors.hover) {
+            (Shown::Hover, Some(hover)) => Some(hover),
+            _ => colors.fill,
+        };
+        // The pressable part paints the row's fill too. Its focus ring has a gap drawn in the
+        // ground colour under it, which would otherwise cover the fill of the row around it.
+        let main = main
+            .when_some(fill, |d, fill| d.bg(fill))
+            .when_some(colors.hover, |d, hover| {
+                d.group_hover(ROW_GROUP, move |s| s.bg(hover))
+            });
+        let control = crate::design::a11y::Control::new(main, enabled);
+        div()
+            .group(ROW_GROUP)
+            .flex()
+            .items_center()
+            .gap(SPACE_4)
+            .rounded(RADIUS_MD)
+            .when_some(fill, |d, fill| d.bg(fill))
+            .when_some(colors.hover, |d, hover| d.hover(move |s| s.bg(hover)))
+            .child(control)
+            .when_some(self.accessory.take(), |d, accessory| {
+                d.child(div().flex_shrink_0().pr(SPACE_4).child(accessory))
+            })
+    }
+}
+
+/// A label over a group of rows, in Muted Semibold at caption size.
+pub fn section_label(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    skin: Skin,
+    ground: Ground,
+) -> Stateful<Div> {
+    let text = text.into();
+    div()
+        .id(id)
+        .role(Role::Heading)
+        .aria_level(3)
+        .aria_label(text.clone())
+        .px(SPACE_8)
+        .pt(SPACE_8)
+        .pb(SPACE_4)
+        .ty(Ty::CaptionStrong)
+        .text_color(skin.ink(Ink::Muted, skin.ground(ground)))
+        .child(text)
+}
+
+/// The heading of a section, with an optional count and an action at its end. It keeps 20 px
+/// above it unless it is the first thing in its container.
+#[derive(IntoElement)]
+pub struct SectionHeading {
+    id: ElementId,
+    title: SharedString,
+    skin: Skin,
+    ground: Ground,
+    count: Option<SharedString>,
+    action: Option<AnyElement>,
+    first: bool,
+}
+
+pub fn section_heading(
+    id: impl Into<ElementId>,
+    title: impl Into<SharedString>,
+    skin: Skin,
+) -> SectionHeading {
+    SectionHeading {
+        id: id.into(),
+        title: title.into(),
+        skin,
+        ground: Ground::Surface,
+        count: None,
+        action: None,
+        first: false,
+    }
+}
+
+impl SectionHeading {
+    pub fn on(mut self, ground: Ground) -> Self {
+        self.ground = ground;
+        self
+    }
+
+    pub fn count(mut self, count: impl Into<SharedString>) -> Self {
+        self.count = Some(count.into());
+        self
+    }
+
+    pub fn action(mut self, action: impl IntoElement) -> Self {
+        self.action = Some(action.into_any_element());
+        self
+    }
+
+    pub fn first(mut self) -> Self {
+        self.first = true;
+        self
+    }
+
+    pub fn heading(&self) -> Stateful<Div> {
+        let fill = self.skin.ground(self.ground);
+        div()
+            .id(self.id.clone())
+            .role(Role::Heading)
+            .aria_level(2)
+            .aria_label(self.title.clone())
+            .when(!self.first, |d| d.mt(SPACE_20))
+            .mb(SPACE_8)
+            .px(SPACE_2)
+            .min_h(CONTROL_HEIGHT)
+            .flex()
+            .items_center()
+            .gap(SPACE_8)
+            .child(
+                div()
+                    .min_w_0()
+                    .ty(Ty::Heading)
+                    .text_color(self.skin.ink(Ink::Text, fill))
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .child(self.title.clone()),
+            )
+            .when_some(self.count.clone(), |d, count| {
+                d.child(
+                    div()
+                        .flex_shrink_0()
+                        .ty(Ty::Caption)
+                        .text_color(self.skin.ink(Ink::Muted, fill))
+                        .child(count),
+                )
+            })
+    }
+}
+
+impl RenderOnce for SectionHeading {
+    fn render(mut self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let action = self.action.take();
+        self.heading().child(div().flex_1()).children(action)
+    }
+}
+
+/// A raised card of rows split by inset lines. Rows inside it sit on `Ground::Raised`.
+#[derive(IntoElement)]
+pub struct Card {
+    id: ElementId,
+    label: SharedString,
+    skin: Skin,
+    rows: Vec<AnyElement>,
+}
+
+pub fn card(id: impl Into<ElementId>, label: impl Into<SharedString>, skin: Skin) -> Card {
+    Card {
+        id: id.into(),
+        label: label.into(),
+        skin,
+        rows: Vec::new(),
+    }
+}
+
+impl Card {
+    pub fn row(mut self, row: impl IntoElement) -> Self {
+        self.rows.push(row.into_any_element());
+        self
+    }
+
+    pub fn rows(mut self, rows: impl IntoIterator<Item = impl IntoElement>) -> Self {
+        self.rows
+            .extend(rows.into_iter().map(IntoElement::into_any_element));
+        self
+    }
+
+    pub fn frame(&self) -> Stateful<Div> {
+        div()
+            .id(self.id.clone())
+            .role(Role::Group)
+            .aria_label(self.label.clone())
+            .flex()
+            .flex_col()
+            .rounded(RADIUS_LG)
+            .bg(self.skin.ground(Ground::Raised))
+            .border_1()
+            .border_color(self.skin.border)
+    }
+}
+
+impl RenderOnce for Card {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let total = self.rows.len();
+        let line = self.skin.border;
+        let mut frame = self.frame();
+        for (ix, row) in self.rows.into_iter().enumerate() {
+            frame = frame.child(row);
+            if ix + 1 < total {
+                frame = frame.child(div().mx(SPACE_12).h(px(1.)).flex_shrink_0().bg(line));
+            }
+        }
+        frame
+    }
+}
+
+/// A row of a card: its label and an optional subtitle on the left, a control on the right.
+/// It grows with its text and keeps 8 px above and below.
+#[derive(IntoElement)]
+pub struct Row {
+    id: ElementId,
+    label: SharedString,
+    subtitle: Option<SharedString>,
+    control: Option<AnyElement>,
+    skin: Skin,
+    ground: Ground,
+}
+
+pub fn row(id: impl Into<ElementId>, label: impl Into<SharedString>, skin: Skin) -> Row {
+    Row {
+        id: id.into(),
+        label: label.into(),
+        subtitle: None,
+        control: None,
+        skin,
+        ground: Ground::Raised,
+    }
+}
+
+impl Row {
+    pub fn subtitle(mut self, subtitle: impl Into<SharedString>) -> Self {
+        self.subtitle = Some(subtitle.into());
+        self
+    }
+
+    pub fn control(mut self, control: impl IntoElement) -> Self {
+        self.control = Some(control.into_any_element());
+        self
+    }
+
+    pub fn on(mut self, ground: Ground) -> Self {
+        self.ground = ground;
+        self
+    }
+
+    pub fn frame(&self) -> Stateful<Div> {
+        let fill = self.skin.ground(self.ground);
+        div()
+            .id(self.id.clone())
+            .role(Role::Group)
+            .aria_label(self.label.clone())
+            .when_some(self.subtitle.clone(), |d, s| d.aria_description(s))
+            .px(SPACE_12)
+            .py(SPACE_8)
+            .min_h(ROW_HEIGHT)
+            .flex()
+            .items_center()
+            .gap(SPACE_12)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(SPACE_2)
+                    .child(
+                        div()
+                            .ty(Ty::Body)
+                            .text_color(self.skin.ink(Ink::Text, fill))
+                            .child(self.label.clone()),
+                    )
+                    .when_some(self.subtitle.clone(), |d, subtitle| {
+                        d.child(
+                            div()
+                                .ty(Ty::Caption)
+                                .text_color(self.skin.ink(Ink::Muted, fill))
+                                .child(subtitle),
+                        )
+                    }),
+            )
+    }
+}
+
+impl RenderOnce for Row {
+    fn render(mut self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let control = self.control.take();
+        self.frame().when_some(control, |d, control| {
+            d.child(div().flex_shrink_0().flex().items_center().child(control))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn a_row_can_be_cursor_and_current_at_once() {
+        for dark in [true, false] {
+            let skin = Skin::new(dark);
+            let both = row_colors(true, true, true, Ty::Body, skin, Ground::Raised);
+            let cursor = row_colors(true, false, true, Ty::Body, skin, Ground::Raised);
+            let current = row_colors(false, true, true, Ty::Body, skin, Ground::Raised);
+            assert_eq!(both.fill, Some(skin.accent), "the cursor look wins");
+            assert_eq!(both.title, skin.on_accent());
+            assert_eq!(both.weight, FontWeight::SEMIBOLD, "and it stays Semibold");
+            assert_eq!(cursor.weight, FontWeight::NORMAL);
+            assert_eq!(current.fill, Some(skin.tint(Tone::Accent, Ground::Raised)));
+            assert_eq!(current.weight, FontWeight::SEMIBOLD);
+        }
+    }
+
+    #[test]
+    fn a_current_row_keeps_its_tint_under_the_pointer() {
+        let skin = Skin::new(true);
+        let current = row_colors(false, true, true, Ty::Body, skin, Ground::Surface);
+        assert_eq!(
+            current.hover,
+            Some(skin.tint_hover(Tone::Accent, Ground::Surface))
+        );
+        let cursor = row_colors(true, false, true, Ty::Body, skin, Ground::Surface);
+        assert_eq!(
+            cursor.hover, None,
+            "the cursor pill does not change under the pointer"
+        );
+    }
+
+    #[test]
+    fn match_ranges_that_could_panic_are_dropped() {
+        let text = "héllo world";
+        assert_eq!(clean_matches(text, &[0..1, 3..5]), vec![0..1, 3..5]);
+        assert_eq!(clean_matches(text, &[1..2]), Vec::<Range<usize>>::new());
+        assert_eq!(clean_matches(text, &[3..5, 0..1]), vec![3..5]);
+        assert_eq!(clean_matches(text, &[0..99]), Vec::<Range<usize>>::new());
+        assert_eq!(clean_matches(text, &[2..2]), Vec::<Range<usize>>::new());
+    }
+}

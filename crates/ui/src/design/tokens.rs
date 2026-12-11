@@ -103,6 +103,22 @@ pub fn floating_card_shadow() -> Vec<BoxShadow> {
     vec![shadow(12., 32., 0.40), shadow(1., 3., 0.25)]
 }
 
+/// What a modal overlay dims the window with. It is black at 45% whatever the skin, so the
+/// raised card reads as above the page in light skins too.
+pub fn backdrop() -> gpui_kit::Hsla {
+    hsla(0., 0., 0., 0.45)
+}
+
+/// Widths of a modal overlay, and the range an anchored one takes by its content.
+pub const PICKER_WIDTH: Pixels = px(560.);
+pub const SHEET_WIDTH: Pixels = px(680.);
+pub const ANCHORED_MIN_WIDTH: Pixels = px(240.);
+pub const ANCHORED_MAX_WIDTH: Pixels = px(360.);
+/// Space kept between an anchored overlay and the window's edges, and between it and its
+/// anchor.
+pub const ANCHORED_MARGIN: Pixels = px(8.);
+pub const ANCHORED_GAP: Pixels = px(4.);
+
 /// The shadow of a sheet that covers part of the window.
 pub fn sheet_shadow() -> Vec<BoxShadow> {
     vec![shadow(16., 40., 0.48)]
