@@ -68,7 +68,7 @@ impl LineEnding {
         match self {
             Self::Lf => "LF",
             Self::CrLf => "CRLF",
-            Self::None => "no final newline",
+            Self::None => "No newline at end of file",
         }
     }
 }

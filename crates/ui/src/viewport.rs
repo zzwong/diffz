@@ -20,6 +20,10 @@ use gpui_kit::*;
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
 const PAD: f32 = 1.0;
+/// Space between the last glyph of a line and the end-of-file note.
+const NOTE_GAP: f32 = 12.0;
+/// Distance from a cell's left edge to its line numbers.
+const NUMBER_INSET: f32 = 8.0;
 pub(crate) const BAR: f32 = 12.0;
 
 /// Top offset and height of a vertical scrollbar thumb inside a track of `view_height`,
@@ -43,6 +47,9 @@ pub struct MeasuredCell {
     pub width: f32,
     pub gutter: f32,
     pub native: std::result::Result<Arc<NativeLine>, String>,
+    /// Width the end-of-file note takes after the text, gap included; `None` when the
+    /// line ends normally.
+    pub note: Option<f32>,
 }
 #[derive(Clone)]
 pub struct MeasuredRow {
@@ -479,6 +486,36 @@ impl Viewport {
             None
         }
     }
+    /// Size of the type the end-of-file note is set in.
+    fn note_font(&self) -> f32 {
+        self.font_size - 1.0
+    }
+    /// Offset of the end-of-file note from the origin of the cell's text: after the last
+    /// fragment, on its line, so the note never enters the gutter or adds a row.
+    fn note_offset(&self, cell: &MeasuredCell) -> Option<(f32, f32)> {
+        cell.note?;
+        let line = cell.native.as_ref().ok()?;
+        let last = line.fragments.last()?;
+        let centred = (line.line_height - self.note_font() * 1.4) / 2.0;
+        Some((f32::from(last.layout.width) + NOTE_GAP, last.y + centred))
+    }
+    /// The line numbers painted in a cell's gutter.
+    fn number_label(&self, row: &MeasuredRow, cell: &MeasuredCell) -> String {
+        if row.unified {
+            format!(
+                "{:>d$} {:>d$}",
+                row.old_number.map(|n| n.to_string()).unwrap_or_default(),
+                if cell.side == Side::Right {
+                    cell.cell.number.to_string()
+                } else {
+                    String::new()
+                },
+                d = self.digits
+            )
+        } else {
+            cell.cell.number.to_string()
+        }
+    }
     fn selection_range(
         &self,
         cell: &MeasuredCell,
@@ -536,6 +573,9 @@ pub enum Motion {
     First,
     Last,
 }
+
+#[cfg(test)]
+mod note_test;
 
 #[cfg(test)]
 mod hunk_navigation_tests {
