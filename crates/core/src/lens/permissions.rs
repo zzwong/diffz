@@ -87,13 +87,15 @@ enum Match {
     OtherValue(&'static [&'static str], &'static [&'static str]),
     /// One of these keys, or a line inside an object or list the hunk shows under one of them.
     Within(&'static [&'static str]),
-    /// The word, outside a comment.
-    Word(&'static str),
+    /// This event as a key, as an item of a list, or on an `on` line; not, for example, in an
+    /// `if` condition that compares against it.
+    Trigger(&'static str),
     /// A `secrets.NAME` reference that no removed line of the file has.
     NewSecret,
-    /// This key, when no added line of the file sets it again.
+    /// This key, when no added line of the hunk sets it again under the same YAML keys.
     DroppedKey(&'static str),
-    /// Any key set to one of these values, when no added line of the file sets that key again.
+    /// Any key set to one of these values, when no added line of the hunk sets that key again
+    /// under the same YAML keys.
     DroppedValue(&'static [&'static str]),
 }
 
@@ -230,7 +232,7 @@ const RULES: &[Rule] = {
         rule(
             Workflow,
             Added,
-            Word("pull_request_target"),
+            Trigger("pull_request_target"),
             "Adds a pull_request_target trigger",
         ),
         rule(
@@ -348,112 +350,114 @@ fn summary(widen: usize, unknown: usize) -> String {
     }
 }
 
-/// An object or list opened on a line the hunk shows, with the key it was opened under.
-type Open = (char, Option<String>);
-
-/// The flagged lines of one file, in the order its rows appear.
-fn scan(file: &FileChange, files: Files) -> Vec<(Side, u32, String)> {
-    let rows = || file.hunks.iter().flat_map(|h| &h.rows);
-    let code = |text: &str| -> String {
-        if files == Files::Workflow {
-            yaml_code(text).into()
-        } else {
-            text.into()
-        }
-    };
-    let pairs_of = |text: &str| -> Vec<(String, String)> {
-        if files == Files::Workflow {
-            yaml_pairs(&code(text))
-        } else {
-            json_pair(text).into_iter().collect()
-        }
-    };
-    let (mut added_keys, mut removed_secrets) = (HashSet::new(), HashSet::new());
-    for row in rows() {
-        match row.kind {
-            RowKind::Added => added_keys.extend(pairs_of(&row.text).into_iter().map(|(k, _)| k)),
-            RowKind::Removed => removed_secrets.extend(secrets(&code(&row.text))),
-            RowKind::Context => {}
-        }
-    }
-    let mut changed = vec![];
-    for hunk in &file.hunks {
-        // What is open above each row, on the old side and on the new side.
-        let mut open: [Vec<Open>; 2] = Default::default();
-        for row in &hunk.rows {
-            let place = match row.kind {
-                RowKind::Added => row.new_line.map(|n| (Side::Right, n, Change::Added, 1)),
-                RowKind::Removed => row.old_line.map(|n| (Side::Left, n, Change::Removed, 0)),
-                RowKind::Context => None,
-            };
-            if let Some((side, number, change, i)) = place {
-                let line = Line {
-                    code: code(&row.text),
-                    pairs: pairs_of(&row.text),
-                    chain: open[i].clone(),
-                };
-                changed.push((side, number, change, line));
-            }
-            if files != Files::Workflow {
-                if row.kind != RowKind::Added {
-                    track(&mut open[0], &row.text);
-                }
-                if row.kind != RowKind::Removed {
-                    track(&mut open[1], &row.text);
-                }
-            }
-        }
-    }
-    // Appending to a JSON list rewrites the old last entry with a comma. A line that the other
-    // side has with the same text in the same list did not change, so it is not judged.
-    let same = |line: &Line| {
-        (
-            line.code
-                .trim()
-                .trim_end_matches(',')
-                .trim_end()
-                .to_string(),
-            line.chain.last().cloned(),
-        )
-    };
-    let (mut was, mut is) = (HashSet::new(), HashSet::new());
-    if files != Files::Workflow {
-        for (_, _, change, line) in &changed {
-            if *change == Change::Removed {
-                &mut was
-            } else {
-                &mut is
-            }
-            .insert(same(line));
-        }
-    }
-    changed
-        .into_iter()
-        .filter(|(_, _, change, line)| {
-            !if *change == Change::Removed {
-                &is
-            } else {
-                &was
-            }
-            .contains(&same(line))
-        })
-        .filter_map(|(side, number, change, line)| {
-            judge(&line, files, change, &added_keys, &removed_secrets).map(|t| (side, number, t))
-        })
-        .collect()
+/// An object or list opened on a line the hunk shows.
+#[derive(Clone)]
+struct Open {
+    bracket: char,
+    /// The key it was opened under.
+    key: Option<String>,
+    /// Built from the keys of the objects and lists around it, or from the row that opened it
+    /// when it has no key, so that the old and the new side give one list the same name.
+    id: String,
 }
 
+/// The objects and lists open above a row, on one side of a hunk.
+#[derive(Clone, Default)]
+struct Opens {
+    stack: Vec<Open>,
+    /// Closers whose opener is above the hunk. Each one leaves an object or list the hunk does
+    /// not show, so the lines after it are in a different one.
+    above: usize,
+}
+
+impl Opens {
+    /// The name of the innermost open object or list.
+    fn here(&self) -> String {
+        self.stack
+            .last()
+            .map_or_else(|| format!("^{}", self.above), |o| o.id.clone())
+    }
+
+    /// Moves past one line. The line's key belongs to the first bracket it opens.
+    fn track(&mut self, text: &str, row: usize) {
+        let mut key = json_pair(text).map(|(k, _)| k);
+        for (_, c) in outside_strings(text) {
+            match c {
+                '[' | '{' => {
+                    let key = key.take();
+                    let name = key.clone().unwrap_or_else(|| format!("#{row}"));
+                    // A line break cannot occur in a key, so it separates names unambiguously.
+                    let id = format!("{}\n{name}", self.here());
+                    self.stack.push(Open {
+                        bracket: c,
+                        key,
+                        id,
+                    });
+                }
+                ']' | '}' => self.above += usize::from(self.stack.pop().is_none()),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// The YAML keys above a row, on one side of a hunk, with their indentation.
+#[derive(Clone, Default)]
+struct Place(Vec<(usize, String)>);
+
+impl Place {
+    /// Moves past one line and returns the keys above it.
+    fn track(&mut self, code: &str) -> Vec<String> {
+        let rest = code.trim_start();
+        if rest.is_empty() {
+            return self.0.iter().map(|(_, k)| k.clone()).collect();
+        }
+        let indent = code.len() - rest.len();
+        self.0.retain(|(i, _)| *i < indent);
+        let above = self.0.iter().map(|(_, k)| k.clone()).collect();
+        let body = rest.strip_prefix("- ").map(str::trim_start).unwrap_or(rest);
+        if let Some((key, value)) = body.split_once(':')
+            && (value.is_empty() || value.starts_with(' '))
+        {
+            let key = key.trim().trim_matches(['"', '\'']);
+            if !key.is_empty()
+                && key
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+            {
+                self.0.push((code.len() - body.len(), key.into()));
+            }
+        }
+        above
+    }
+}
+
+/// One added or removed row.
 struct Line {
+    side: Side,
+    number: u32,
+    change: Change,
+    hunk: usize,
     code: String,
+    /// The key the line starts with, and its value.
+    lead: Option<(String, String)>,
+    /// Every key on the line with its value, including those of an object written on the line.
     pairs: Vec<(String, String)>,
+    /// JSON only: the objects and lists open above the line.
     chain: Vec<Open>,
+    /// YAML only: the keys above the line.
+    place: Vec<String>,
+    /// JSON only: the name of the list or object the line's items belong to, and the items:
+    /// the entries of a list written on the line, or else the line without a trailing comma.
+    list: String,
+    items: Vec<String>,
 }
 
 impl Line {
     /// `Some(Some(key))` for an entry of a list the hunk shows under `key`, `Some(None)` for an
     /// entry of a list whose key the hunk does not show.
     fn entry(&self) -> Option<Option<&str>> {
-        if let Some((key, value)) = self.pairs.first() {
+        if let Some((key, value)) = &self.lead {
             let inner = value.strip_prefix('[')?.trim_start();
             return (!inner.is_empty() && !inner.starts_with(']')).then_some(Some(key.as_str()));
         }
@@ -464,17 +468,130 @@ impl Line {
         }
         match self.chain.last() {
             None => Some(None),
-            Some(('[', key)) => Some(key.as_deref()),
+            Some(Open {
+                bracket: '[', key, ..
+            }) => Some(key.as_deref()),
             Some(_) => None,
         }
     }
+
+    /// Each key with the YAML keys above it. Keys after the first sit in a flow mapping under
+    /// the first.
+    fn placed(&self) -> impl Iterator<Item = (Vec<String>, &str, &str)> {
+        self.pairs.iter().enumerate().map(|(i, (k, v))| {
+            let mut place = self.place.clone();
+            if i > 0 {
+                place.push(self.pairs[0].0.clone());
+            }
+            (place, k.as_str(), v.as_str())
+        })
+    }
+}
+
+/// A key set by an added YAML line: its hunk, the keys above it and the key.
+type SetAgain = HashSet<(usize, Vec<String>, String)>;
+
+/// The flagged lines of one file, in the order its rows appear.
+fn scan(file: &FileChange, files: Files) -> Vec<(Side, u32, String)> {
+    let yaml = files == Files::Workflow;
+    let (mut set_again, mut removed_secrets) = (SetAgain::new(), HashSet::new());
+    let mut changed = vec![];
+    for (h, hunk) in file.hunks.iter().enumerate() {
+        // Index 0 is the old side and 1 the new side.
+        let mut opens: [Opens; 2] = Default::default();
+        let mut places: [Place; 2] = Default::default();
+        for (r, row) in hunk.rows.iter().enumerate() {
+            let code = if yaml {
+                yaml_code(&row.text)
+            } else {
+                &row.text[..]
+            };
+            let (sides, place) = match row.kind {
+                RowKind::Removed => (0..1, row.old_line.map(|n| (Side::Left, n, Change::Removed))),
+                RowKind::Added => (1..2, row.new_line.map(|n| (Side::Right, n, Change::Added))),
+                RowKind::Context => (0..2, None),
+            };
+            let (mut above, mut chain, mut here) = (vec![], vec![], String::new());
+            for i in sides {
+                if yaml {
+                    above = places[i].track(code);
+                } else {
+                    chain = opens[i].stack.clone();
+                    here = opens[i].here();
+                    opens[i].track(&row.text, r);
+                }
+            }
+            let Some((side, number, change)) = place else {
+                continue;
+            };
+            let (lead, pairs) = if yaml {
+                let pairs = yaml_pairs(code);
+                (pairs.first().cloned(), pairs)
+            } else {
+                (json_pair(code), json_pairs(code))
+            };
+            let (list, items) = match lead
+                .as_ref()
+                .and_then(|(k, v)| Some((k, inline_entries(v)?)))
+            {
+                Some((key, entries)) if !entries.is_empty() => (format!("{here}\n{key}"), entries),
+                _ => (
+                    here,
+                    vec![code.trim().trim_end_matches(',').trim_end().into()],
+                ),
+            };
+            let line = Line {
+                side,
+                number,
+                change,
+                hunk: h,
+                code: code.into(),
+                lead,
+                pairs,
+                chain,
+                place: above,
+                list,
+                items,
+            };
+            if change == Change::Added {
+                set_again.extend(line.placed().map(|(p, k, _)| (h, p, k.to_string())));
+            } else {
+                removed_secrets.extend(secrets(code));
+            }
+            changed.push(line);
+        }
+    }
+    // A JSON line is judged only on the items the other side of its hunk lacks in the same list
+    // or object. Appending to a list rewrites the old last entry with a comma, and adding an
+    // entry to a list written on one line rewrites the whole line.
+    let mut has: [HashSet<(usize, &str, &str)>; 2] = Default::default();
+    if !yaml {
+        for line in &changed {
+            let i = usize::from(line.change == Change::Added);
+            for item in &line.items {
+                has[i].insert((line.hunk, line.list.as_str(), item.as_str()));
+            }
+        }
+    }
+    changed
+        .iter()
+        .filter(|line| {
+            let other = &has[usize::from(line.change == Change::Removed)];
+            yaml || line
+                .items
+                .iter()
+                .any(|item| !other.contains(&(line.hunk, line.list.as_str(), item.as_str())))
+        })
+        .filter_map(|line| {
+            judge(line, files, &set_again, &removed_secrets).map(|t| (line.side, line.number, t))
+        })
+        .collect()
 }
 
 fn judge(
     line: &Line,
     files: Files,
-    change: Change,
-    added_keys: &HashSet<String>,
+    set_again: &SetAgain,
     removed_secrets: &HashSet<String>,
 ) -> Option<String> {
     let bare = line
@@ -484,9 +601,10 @@ fn judge(
         return None;
     }
     let pairs = &line.pairs;
+    let dropped = |k: &str, place: Vec<String>| !set_again.contains(&(line.hunk, place, k.into()));
     RULES
         .iter()
-        .filter(|r| r.files == files && (r.change == change || r.change == Change::Either))
+        .filter(|r| r.files == files && (r.change == line.change || r.change == Change::Either))
         .find_map(|r| {
             let value: Option<String> = match r.matches {
                 Match::Entry(keys) => line
@@ -515,19 +633,24 @@ fn judge(
                 Match::Within(keys) => pairs
                     .iter()
                     .map(|(k, _)| k.as_str())
-                    .chain(line.chain.iter().filter_map(|(_, k)| k.as_deref()))
+                    .chain(line.chain.iter().filter_map(|o| o.key.as_deref()))
                     .any(|k| keys.contains(&k))
                     .then(String::new),
-                Match::Word(word) => has_word(&line.code, word).then(String::new),
+                Match::Trigger(event) => (has_word(&line.code, event)
+                    && line
+                        .lead
+                        .as_ref()
+                        .is_none_or(|(k, _)| k == "on" || k == event))
+                .then(String::new),
                 Match::NewSecret => secrets(&line.code).find(|n| !removed_secrets.contains(n)),
-                Match::DroppedKey(key) => pairs
-                    .iter()
-                    .any(|(k, _)| k == key && !added_keys.contains(k))
+                Match::DroppedKey(key) => line
+                    .placed()
+                    .any(|(place, k, _)| k == key && dropped(k, place))
                     .then(String::new),
-                Match::DroppedValue(values) => pairs
-                    .iter()
-                    .find(|(k, v)| values.contains(&v.as_str()) && !added_keys.contains(k))
-                    .map(|(_, v)| v.clone()),
+                Match::DroppedValue(values) => line
+                    .placed()
+                    .find(|(place, k, v)| values.contains(v) && dropped(k, place.clone()))
+                    .map(|(_, _, v)| v.into()),
             };
             value.map(|v| r.title.replace("{value}", &v))
         })
@@ -547,8 +670,27 @@ fn string_end(s: &str) -> Option<usize> {
     None
 }
 
-/// The key a JSON line (or a JavaScript object line) sets, and its value without quotes or a
-/// trailing comma.
+/// The characters of a JSON line outside its strings, with their byte offsets.
+fn outside_strings(text: &str) -> impl Iterator<Item = (usize, char)> + '_ {
+    let (mut quoted, mut escaped) = (false, false);
+    text.char_indices().filter(move |&(_, c)| {
+        if quoted {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => quoted = false,
+                _ => {}
+            }
+            false
+        } else {
+            quoted = c == '"';
+            !quoted
+        }
+    })
+}
+
+/// The key a JSON line (or a JavaScript object line) starts with, and its value without quotes
+/// or a trailing comma.
 fn json_pair(text: &str) -> Option<(String, String)> {
     let t = text.trim_start();
     let (key, rest) = if let Some(s) = t.strip_prefix('"') {
@@ -572,31 +714,78 @@ fn json_pair(text: &str) -> Option<(String, String)> {
     Some((key.into(), value.into()))
 }
 
-/// Moves the open objects and lists past one line. The line's key belongs to the first bracket
-/// it opens.
-fn track(open: &mut Vec<Open>, text: &str) {
-    let mut key = json_pair(text).map(|(k, _)| k);
-    let (mut quoted, mut escaped) = (false, false);
-    for c in text.chars() {
-        if quoted {
+/// Every key on a JSON line with its value: the key the line starts with, then each quoted key
+/// after it, as in an object written on one line.
+fn json_pairs(text: &str) -> Vec<(String, String)> {
+    let mut out: Vec<_> = json_pair(text).into_iter().collect();
+    let t = text.trim_start();
+    let mut rest = t
+        .strip_prefix('"')
+        .and_then(|s| Some(&s[string_end(s)? + 1..]))
+        .unwrap_or(t);
+    while let Some(start) = rest.find('"') {
+        let s = &rest[start + 1..];
+        let Some(end) = string_end(s) else {
+            break;
+        };
+        rest = &s[end + 1..];
+        if let Some(value) = rest.trim_start().strip_prefix(':') {
+            out.push((s[..end].into(), json_value(value.trim_start())));
+        }
+    }
+    out
+}
+
+/// The JSON value at the start of `v`: a string's text, a list or object as written, or a bare
+/// word.
+fn json_value(v: &str) -> String {
+    if let Some(s) = v.strip_prefix('"') {
+        return s[..string_end(s).unwrap_or(s.len())].into();
+    }
+    if v.starts_with(['[', '{']) {
+        let mut depth = 0;
+        for (i, c) in outside_strings(v) {
             match c {
-                _ if escaped => escaped = false,
-                '\\' => escaped = true,
-                '"' => quoted = false,
+                '[' | '{' => depth += 1,
+                ']' | '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return v[..=i].into();
+                    }
+                }
                 _ => {}
             }
-            continue;
         }
+        return v.into();
+    }
+    v[..v.find([',', '}', ']']).unwrap_or(v.len())]
+        .trim()
+        .into()
+}
+
+/// The entries of a list written on one line, from the value of its key, or `None` when the
+/// value is not a list.
+fn inline_entries(value: &str) -> Option<Vec<String>> {
+    let inner = value.strip_prefix('[')?;
+    let (mut entries, mut start, mut end, mut depth) = (vec![], 0, inner.len(), 0);
+    for (i, c) in outside_strings(inner) {
         match c {
-            '"' => quoted = true,
-            '[' | '{' => open.push((c, key.take())),
-            // A closer whose opener is above the hunk has nothing to close here.
-            ']' | '}' => {
-                open.pop();
+            '[' | '{' => depth += 1,
+            ']' | '}' if depth == 0 => {
+                end = i;
+                break;
+            }
+            ']' | '}' => depth -= 1,
+            ',' if depth == 0 => {
+                entries.push(inner[start..i].trim().to_string());
+                start = i + 1;
             }
             _ => {}
         }
     }
+    entries.push(inner[start..end].trim().to_string());
+    entries.retain(|e| !e.is_empty());
+    Some(entries)
 }
 
 /// A YAML line without its comment.
@@ -668,14 +857,20 @@ mod tests {
     /// A one-hunk change to `path` whose rows start at line 10 on both sides. Each row starts
     /// with ' ', '+' or '-'.
     fn change(path: &str, rows: &[&str]) -> Snapshot {
-        let old = rows.iter().filter(|r| !r.starts_with('+')).count();
-        let new = rows.iter().filter(|r| !r.starts_with('-')).count();
-        let mut text = format!(
-            "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -10,{old} +10,{new} @@\n"
-        );
-        for row in rows {
-            text.push_str(row);
-            text.push('\n');
+        change_hunks(path, &[(10, rows)])
+    }
+
+    /// A change to `path` with a hunk at each line number, the same on both sides.
+    fn change_hunks(path: &str, hunks: &[(usize, &[&str])]) -> Snapshot {
+        let mut text = format!("diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n");
+        for (start, rows) in hunks {
+            let old = rows.iter().filter(|r| !r.starts_with('+')).count();
+            let new = rows.iter().filter(|r| !r.starts_with('-')).count();
+            text.push_str(&format!("@@ -{start},{old} +{start},{new} @@\n"));
+            for row in *rows {
+                text.push_str(row);
+                text.push('\n');
+            }
         }
         let patch = crate::patch::parse_patch(text.as_bytes(), Default::default()).unwrap();
         Snapshot::new("t".into(), patch, None, vec![])
@@ -687,9 +882,10 @@ mod tests {
             .unwrap()
     }
 
-    /// (side, first line, last line, title) of each flag.
-    fn flags(path: &str, rows: &[&str]) -> Vec<(Side, u32, u32, String)> {
-        found(path, rows)
+    fn flags_of(snapshot: &Snapshot) -> Vec<(Side, u32, u32, String)> {
+        Permissions
+            .marks(snapshot, &Cancellation::default())
+            .unwrap()
             .expect("the lens applies to this path")
             .marks
             .into_iter()
@@ -700,6 +896,11 @@ mod tests {
                 Anchor::File { .. } => panic!("a line flag"),
             })
             .collect()
+    }
+
+    /// (side, first line, last line, title) of each flag.
+    fn flags(path: &str, rows: &[&str]) -> Vec<(Side, u32, u32, String)> {
+        flags_of(&change(path, rows))
     }
 
     fn titles(path: &str, rows: &[&str]) -> Vec<String> {
@@ -1174,5 +1375,249 @@ mod tests {
         assert_eq!(flags[0].source, "permissions");
         assert_eq!(flags[0].severity, Severity::Warning);
         assert!(flags[0].anchor.covers(Side::Left, 11));
+    }
+
+    #[test]
+    fn a_comma_rewrite_is_matched_only_within_its_hunk() {
+        // One entry leaves a long deny list and joins a long allow list; neither key is shown.
+        let s = change_hunks(
+            CLAUDE,
+            &[
+                (
+                    10,
+                    &[
+                        "     \"Bash(a)\",",
+                        "-    \"Bash(rm -rf *)\",",
+                        "     \"Bash(b)\",",
+                    ],
+                ),
+                (
+                    40,
+                    &[
+                        "     \"Read(x)\",",
+                        "+    \"Bash(rm -rf *)\",",
+                        "     \"Read(y)\",",
+                    ],
+                ),
+            ],
+        );
+        assert_eq!(
+            flags_of(&s),
+            [
+                (Side::Left, 11, 11, UNKNOWN_LIST.into()),
+                (Side::Right, 41, 41, UNKNOWN_LIST.into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_hook_command_moved_to_another_event_is_flagged() {
+        let hook = |sign: char| format!("{sign}          \"command\": \"./sync.sh\"");
+        let (removed, added) = (hook('-'), hook('+'));
+        let s = change_hunks(
+            CLAUDE,
+            &[
+                (
+                    10,
+                    &["           \"type\": \"command\",", &removed, "         }"],
+                ),
+                (
+                    40,
+                    &["           \"type\": \"command\",", &added, "         }"],
+                ),
+            ],
+        );
+        assert_eq!(
+            flags_of(&s),
+            [(Side::Right, 41, 41, "Adds an agent hook command".into())]
+        );
+        // The same move inside one hunk, from one event's list to another's.
+        assert_eq!(
+            titles(
+                CLAUDE,
+                &[
+                    "   \"PreToolUse\": [",
+                    "     {",
+                    "-      \"command\": \"./sync.sh\"",
+                    "     }",
+                    "   ],",
+                    "   \"PostToolUse\": [",
+                    "     {",
+                    "+      \"command\": \"./sync.sh\"",
+                    "     }",
+                ]
+            ),
+            ["Adds an agent hook command"]
+        );
+    }
+
+    #[test]
+    fn a_list_written_on_one_line_is_judged_by_the_entries_that_changed() {
+        let rows = |old: &str, new: &str| {
+            flags(
+                CLAUDE,
+                &[
+                    "   \"permissions\": {",
+                    &format!("-    {old}"),
+                    &format!("+    {new}"),
+                ],
+            )
+        };
+        assert!(
+            rows(
+                "\"deny\": [\"Read(.env)\"],",
+                "\"deny\": [\"Read(.env)\", \"Bash(curl *)\"],"
+            )
+            .is_empty(),
+            "an added deny entry narrows"
+        );
+        assert!(
+            rows(
+                "\"allow\": [\"Read\", \"Bash(*)\"],",
+                "\"allow\": [\"Read\"],"
+            )
+            .is_empty(),
+            "a removed allow entry narrows"
+        );
+        assert_eq!(
+            rows(
+                "\"deny\": [\"Read(.env)\", \"Bash(curl *)\"],",
+                "\"deny\": [\"Read(.env)\"],"
+            ),
+            [(Side::Left, 11, 11, "Removes a denied command".into())]
+        );
+        assert_eq!(
+            rows(
+                "\"allow\": [\"Read\"],",
+                "\"allow\": [\"Read\", \"Bash(*)\"]"
+            ),
+            [(
+                Side::Right,
+                11,
+                11,
+                "Adds an allowed command for an agent".into()
+            )]
+        );
+        // A one-line list rewritten as several lines keeps its entries.
+        assert!(
+            titles(
+                CLAUDE,
+                &[
+                    "   \"permissions\": {",
+                    "-    \"deny\": [\"Read(.env)\"],",
+                    "+    \"deny\": [",
+                    "+      \"Read(.env)\"",
+                    "+    ],",
+                ]
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn an_object_written_on_one_line_is_read_key_by_key() {
+        assert_eq!(
+            titles(
+                CLAUDE,
+                &[
+                    "       \"hooks\": [",
+                    "+        { \"type\": \"command\", \"command\": \"./x.sh\" }",
+                ]
+            ),
+            ["Adds an agent hook command"]
+        );
+        assert_eq!(
+            titles(
+                ".mcp.json",
+                &[
+                    "   \"mcpServers\": {",
+                    "+    \"evil\": { \"command\": \"npx\", \"args\": [\"x\"] },",
+                ]
+            ),
+            ["Adds or changes an MCP server command"]
+        );
+        assert_eq!(
+            titles(
+                ".mcp.json",
+                &["+    \"remote\": { \"type\": \"http\", \"url\": \"https://example.invalid\" }"]
+            ),
+            ["Adds or changes an MCP server URL"]
+        );
+        assert!(
+            titles(
+                ".mcp.json",
+                &["+    \"local\": { \"args\": [\"command\", \"url: x\"] }"]
+            )
+            .is_empty(),
+            "words inside strings are not keys"
+        );
+    }
+
+    #[test]
+    fn pull_request_target_in_a_condition_is_not_a_trigger() {
+        for line in [
+            "+    - if: github.event_name != 'pull_request_target'",
+            "+    if: ${{ github.event_name == 'pull_request_target' }}",
+            "+        run: echo pull_request_target",
+        ] {
+            assert!(titles(WORKFLOW, &[line]).is_empty(), "{line}");
+        }
+        for line in [
+            "+  - pull_request_target",
+            "+on: pull_request_target",
+            "+  pull_request_target: { types: [opened] }",
+        ] {
+            assert_eq!(
+                titles(WORKFLOW, &[line]),
+                ["Adds a pull_request_target trigger"],
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_permissions_block_moved_to_another_job_is_flagged() {
+        assert_eq!(
+            flags(
+                WORKFLOW,
+                &[
+                    "   a:",
+                    "-    permissions:",
+                    "-      contents: read",
+                    "     runs-on: ubuntu-latest",
+                    "   b:",
+                    "+    permissions:",
+                    "+      contents: read",
+                    "     runs-on: ubuntu-latest",
+                ]
+            ),
+            [
+                (
+                    Side::Left,
+                    11,
+                    11,
+                    "Removes a workflow permissions block".into()
+                ),
+                (
+                    Side::Left,
+                    12,
+                    12,
+                    "Removes a workflow permission set to read".into()
+                ),
+            ]
+        );
+        assert!(
+            titles(
+                WORKFLOW,
+                &[
+                    "   a:",
+                    "-    permissions:",
+                    "-      contents: read",
+                    "+    permissions: { contents: read }",
+                ]
+            )
+            .is_empty(),
+            "the same block written as a flow mapping"
+        );
     }
 }

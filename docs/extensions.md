@@ -370,10 +370,10 @@ text in any other file is not read. The rules live in one table in
 | `.entire/settings.json` | added or removed line in `redaction` | Changes Entire redaction settings |
 | `.github/workflows/*.yml`, `*.yaml` | added `permissions: write-all` | Grants every write permission to a workflow |
 | `.github/workflows/*.yml`, `*.yaml` | added `<scope>: write` | Grants write permission to a workflow |
-| `.github/workflows/*.yml`, `*.yaml` | added `pull_request_target` | Adds a pull_request_target trigger |
+| `.github/workflows/*.yml`, `*.yaml` | added `pull_request_target` as a key, a list item or on an `on` line | Adds a pull_request_target trigger |
 | `.github/workflows/*.yml`, `*.yaml` | added `secrets.NAME` that no removed line had | Adds a reference to secrets.NAME |
-| `.github/workflows/*.yml`, `*.yaml` | removed `permissions` key that no added line sets again | Removes a workflow permissions block |
-| `.github/workflows/*.yml`, `*.yaml` | removed `<scope>: read` or `none` that no added line sets again | Removes a workflow permission set to read (or none) |
+| `.github/workflows/*.yml`, `*.yaml` | removed `permissions` key that no added line of the hunk sets again under the same keys | Removes a workflow permissions block |
+| `.github/workflows/*.yml`, `*.yaml` | removed `<scope>: read` or `none` that no added line of the hunk sets again under the same keys | Removes a workflow permission set to read (or none) |
 
 To find the list an entry belongs to, the lens walks back through the same
 hunk, on the same side, to the nearest line that opens a list, and uses that
@@ -381,6 +381,19 @@ line's key. An entry added to a visible `deny` or `ask` list, or removed from a
 visible `allow` list, narrows and gets no flag. When the hunk does not show the
 list's key the lens does not guess. This is common for an entry appended to a
 long list, because a hunk carries three lines of context.
+
+A JSON line is judged only on what the other side of its hunk lacks in the same
+list or object. Appending to a list rewrites the old last entry with a trailing
+comma, so that rewrite is not judged. A list written on one line is compared
+entry by entry: adding an entry to a one-line `deny` list flags nothing, and
+adding one to a one-line `allow` list flags the new line. An entry that moves
+between hunks is judged on both sides. Every key of an object written on one
+line is read, so a hook or an MCP server on one line still has its `command`
+or `url` flagged.
+
+In a workflow file, a removed key counts as set again only when an added line of
+the same hunk sets it under the same keys that the hunk shows above it. A
+`permissions` block moved from one job to another is flagged on the old side.
 
 Its limits, as its report states them: "Line rules only. A change whose context
 is outside the hunk can be missed, or flagged without saying whether it widens
