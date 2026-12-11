@@ -1,15 +1,43 @@
 use super::state::{
-    HomeNav, HomeRow, briefing_visible, build_home_rows, clamp_selection, format_relative_age,
-    needs_github_signin, now_unix_secs, pending_outbox_count,
+    HomeNav, HomeRow, briefing_visible, build_home_rows, check_status, clamp_selection,
+    format_relative_age, format_relative_iso, needs_github_signin, now_unix_secs,
+    pending_outbox_count, session_status,
 };
 use crate::app::{Panel, Workbench};
+use crate::design::{
+    ButtonStyle, FIELD_HEIGHT, NoticeTone, RADIUS_MD, Role as Ty, SPACE_2, SPACE_4, SPACE_8,
+    SPACE_12, Status, TypeStyle, button, card, chip, empty, field, icon_button, keycap, list_row,
+    loading, notice, row, section_heading, status_mark,
+};
+use crate::theme::{Ground, Ink, Skin, Tone};
 use diffz_core::{domain::ProviderId, provider::OpenRequest, review_details::ReviewDecision};
-use gpui_kit::component::{Sizable, StyledExt, button::*, input::Input, spinner::Spinner};
+use gpui_kit::component::IconName;
 use gpui_kit::{prelude::*, *};
+use std::collections::HashMap;
+
+/// A shell command in the code font beside the button that copies it, as Home offers
+/// `gh auth login` while the user is signed out.
+pub(super) fn command_line(text: &'static str, skin: Skin, ground: Ground) -> Div {
+    let fill = skin.control(ground);
+    div()
+        .flex()
+        .items_center()
+        .h(FIELD_HEIGHT)
+        .px(SPACE_8)
+        .rounded(RADIUS_MD)
+        .border_1()
+        .border_color(skin.border)
+        .bg(fill)
+        .ty(Ty::Body)
+        .mono()
+        .text_color(skin.ink(Ink::Text, fill))
+        .child(text)
+}
 
 impl Workbench {
     pub(crate) fn home_center(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let skin = self.skin();
+        let ground = Ground::Base;
         let query = self.home.omnibox_input.read(cx).value().to_string();
         let detected = self.services.detect(query.trim());
         let rows = build_home_rows(
@@ -28,132 +56,110 @@ impl Workbench {
         );
 
         let toprow = div()
-            .h_flex()
-            .gap_2()
+            .flex()
+            .min_w_0()
+            .items_center()
+            .gap(SPACE_8)
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(Input::new(&self.home.omnibox_input)),
+                div().flex_1().min_w_0().child(
+                    field(
+                        "home-omnibox",
+                        "Open a pull request, repository or patch, or filter the list",
+                        &self.home.omnibox_input,
+                        skin,
+                    )
+                    .on(ground)
+                    .icon(IconName::Search),
+                ),
             )
             .when_some(detected, |d, det| {
-                d.child(
-                    div()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_md()
-                        .text_size(px(11.))
-                        .bg(skin.accent.opacity(0.14))
-                        .text_color(skin.accent)
-                        .child(format!("{} · ↵", det.label)),
-                )
+                d.child(chip(
+                    "home-detected",
+                    det.label.clone(),
+                    Some(Tone::Accent),
+                    skin,
+                    ground,
+                ))
+                .child(keycap("↵", skin, ground))
             })
             .child(
-                Button::new("home-top-customize")
-                    .cursor_pointer()
-                    .ghost()
-                    .small()
-                    .when(self.home.customize_open, |b| {
-                        b.bg(skin.accent.opacity(0.15)).text_color(skin.accent)
-                    })
-                    .label("Customize")
-                    .tooltip("Customize Home (,)")
-                    .on_click(cx.listener(|a, _, _, c| {
-                        a.home.customize_open = !a.home.customize_open;
-                        c.notify();
-                    })),
+                div()
+                    .relative()
+                    .child(
+                        button("home-top-customize", "Customize", skin)
+                            .style(ButtonStyle::Quiet)
+                            .on(ground)
+                            .selected(self.home.customize_open && !self.home.customize_from_rail)
+                            .focus_handle(&self.home.customize_button)
+                            .tooltip("Customize Home · ,")
+                            .on_click(
+                                cx.listener(|a, _, w, c| a.toggle_home_customize(false, w, c)),
+                            ),
+                    )
+                    .child(self.home.customize_anchor.probe()),
             )
             .child(
-                Button::new("home-top-briefing")
-                    .cursor_pointer()
-                    .ghost()
-                    .small()
-                    .when(brief_on, |b| {
-                        b.bg(skin.accent.opacity(0.15)).text_color(skin.accent)
-                    })
-                    .label("Briefing (I)")
-                    .tooltip("Toggle PR briefing pane (I)")
+                button("home-top-briefing", "Briefing", skin)
+                    .style(ButtonStyle::Quiet)
+                    .on(ground)
+                    .selected(brief_on)
+                    .tooltip("Show or hide the briefing · I")
                     .on_click(cx.listener(|a, _, w, c| a.toggle_home_briefing(w, c))),
             );
 
-        let mut content = div()
-            .id("home-center-scroll")
-            .v_flex()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .gap_2();
+        let fresh_of = |id: &diffz_core::domain::SnapshotId| {
+            self.home.freshness.get(id).filter(|f| f.newer_available)
+        };
+        let mut notices: Vec<AnyElement> = Vec::new();
+        let mut signed_out: Option<Div> = None;
 
         if self.home.nav == HomeNav::Inbox {
             let pending_outbox = pending_outbox_count(&self.outbox);
             if pending_outbox > 0 {
-                content = content.child(
-                    div()
-                        .h_flex()
-                        .gap_2()
-                        .p_2()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(skin.warning.opacity(0.45))
-                        .bg(skin.warning.opacity(0.09))
-                        .child(
-                            div()
-                                .px_1p5()
-                                .rounded_sm()
-                                .text_size(px(10.5))
-                                .bg(skin.warning.opacity(0.18))
-                                .text_color(skin.warning)
-                                .child("Outbox"),
-                        )
-                        .child(div().flex_1().min_w_0().text_size(px(12.5)).child(format!(
+                notices.push(
+                    notice(
+                        "home-outbox",
+                        NoticeTone::Warning,
+                        format!(
                             "{pending_outbox} review{} may need reconciling before sending again.",
                             if pending_outbox == 1 { "" } else { "s" }
-                        )))
-                        .child(
-                            Button::new("home-outbox-open")
-                                .cursor_pointer()
-                                .ghost()
-                                .small()
-                                .label("Review")
-                                .on_click(cx.listener(|a, _, w, c| {
-                                    a.return_focus = w.focused(c);
-                                    a.set_panel(Panel::Outbox);
-                                    a.panel_focus.focus(w, c);
-                                    a.refresh_outbox(c);
-                                    c.notify();
-                                })),
                         ),
+                        skin,
+                    )
+                    .title("Outbox")
+                    .on(ground)
+                    .action(
+                        button("home-outbox-open", "Review", skin)
+                            .on(ground)
+                            .on_click(cx.listener(|a, _, w, c| {
+                                a.return_focus = w.focused(c);
+                                a.set_panel(Panel::Outbox);
+                                a.panel_focus.focus(w, c);
+                                a.refresh_outbox(c);
+                                c.notify();
+                            })),
+                    )
+                    .into_any_element(),
                 );
             }
 
             if self.home.offline && !needs_github_signin(&self.home.health) {
-                content = content.child(
-                    div()
-                        .h_flex()
-                        .gap_2()
-                        .p_2()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(skin.border)
-                        .bg(skin.surface)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(px(12.))
-                                .text_color(skin.muted)
-                                .child("Offline — showing cached reviews and local repositories."),
-                        )
-                        .child(
-                            Button::new("home-offline-retry")
-                                .cursor_pointer()
-                                .ghost()
-                                .small()
-                                .label("Retry")
-                                .on_click(cx.listener(|a, _, _, c| {
-                                    a.refresh_home_data(true, c);
-                                })),
-                        ),
+                notices.push(
+                    notice(
+                        "home-offline",
+                        NoticeTone::Warning,
+                        "Offline — showing cached reviews and local repositories.",
+                        skin,
+                    )
+                    .on(ground)
+                    .action(
+                        button("home-offline-retry", "Retry", skin)
+                            .on(ground)
+                            .on_click(cx.listener(|a, _, _, c| {
+                                a.refresh_home_data(true, c);
+                            })),
+                    )
+                    .into_any_element(),
                 );
             }
 
@@ -161,30 +167,28 @@ impl Workbench {
                 && let Some(top) = self.recent.first().cloned()
             {
                 let top_id = top.id.clone();
-                let fresh = self
-                    .home
-                    .freshness
-                    .get(&top.id)
-                    .filter(|f| f.newer_available);
+                let fresh = fresh_of(&top.id);
                 let age = format_relative_age(top.updated_at, now);
-                let progress = if top.total_files > 0 {
-                    format!("{}/{} files", top.reviewed_files, top.total_files)
-                } else {
-                    String::new()
-                };
-                let drafts_text = if top.draft_count > 0 {
-                    format!(
+                let mut details: Vec<String> = Vec::new();
+                if top.total_files > 0 {
+                    details.push(format!("{}/{} files", top.reviewed_files, top.total_files));
+                }
+                if top.draft_count > 0 {
+                    details.push(format!(
                         "{} draft{}",
                         top.draft_count,
                         if top.draft_count == 1 { "" } else { "s" }
-                    )
-                } else {
-                    String::new()
-                };
-                let details: Vec<String> = [progress, drafts_text, age]
-                    .into_iter()
-                    .filter(|s| !s.is_empty())
-                    .collect();
+                    ));
+                }
+                if !age.is_empty() {
+                    details.push(age);
+                }
+                if let Some(f) = fresh {
+                    details.push(match f.ahead_commits {
+                        Some(n) if n > 0 => format!("+{n} new"),
+                        _ => "new revision".into(),
+                    });
+                }
                 let latest_req = top
                     .provider
                     .as_ref()
@@ -198,260 +202,162 @@ impl Workbench {
                             format!("{slug}#{num}")
                         },
                     });
-                content = content.child(
-                    div()
-                        .h_flex()
-                        .gap_2()
-                        .p_2()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(skin.accent.opacity(0.35))
-                        .bg(skin.accent.opacity(0.08))
-                        .child(
-                            div()
-                                .px_1p5()
-                                .rounded_sm()
-                                .text_size(px(10.5))
-                                .bg(skin.accent.opacity(0.15))
-                                .text_color(skin.accent)
-                                .child("Pick up where you left off"),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_ellipsis()
-                                .text_size(px(12.5))
-                                .child(if details.is_empty() {
-                                    top.title.clone()
-                                } else {
-                                    format!("{} · {}", top.title, details.join(" · "))
-                                }),
-                        )
-                        .when_some(fresh, |d, f| {
-                            d.child(div().text_size(px(11.)).text_color(skin.accent).child(
-                                match f.ahead_commits {
-                                    Some(n) if n > 0 => format!("+{n} new"),
-                                    _ => "new revision".into(),
-                                },
-                            ))
-                        })
-                        .child(
-                            Button::new("home-resume-top")
-                                .cursor_pointer()
-                                .ghost()
-                                .small()
-                                .label("Resume")
-                                .on_click(cx.listener(move |a, _, _, c| {
-                                    a.open(OpenRequest::Resume(top_id.clone()), false, c);
-                                })),
-                        )
-                        .when(fresh.is_some() && latest_req.is_some(), |d| {
-                            let req = latest_req.unwrap();
-                            d.child(
-                                Button::new("home-open-latest-top")
-                                    .cursor_pointer()
-                                    .primary()
-                                    .small()
-                                    .label("Open latest")
-                                    .on_click(cx.listener(move |a, _, _, c| {
-                                        a.open(req.clone(), false, c);
-                                    })),
-                            )
-                        })
-                        .child(
-                            Button::new("home-continue-all")
-                                .cursor_pointer()
-                                .ghost()
-                                .small()
-                                .label(format!("All {} →", self.recent.len()))
-                                .on_click(cx.listener(|a, _, _, c| {
-                                    a.home.nav = HomeNav::Continue;
-                                    a.home.selected = 0;
-                                    c.notify();
-                                })),
-                        ),
+                let total = self.recent.len();
+                let mut actions = div().flex().items_center().gap(SPACE_8).child(
+                    button("home-resume-top", "Resume", skin)
+                        .on(ground)
+                        .on_click(cx.listener(move |a, _, _, c| {
+                            a.open(OpenRequest::Resume(top_id.clone()), false, c);
+                        })),
+                );
+                if let (Some(_), Some(req)) = (fresh, latest_req) {
+                    actions = actions.child(
+                        button("home-open-latest-top", "Open Latest", skin)
+                            .style(ButtonStyle::Primary)
+                            .on(ground)
+                            .on_click(cx.listener(move |a, _, _, c| {
+                                a.open(req.clone(), false, c);
+                            })),
+                    );
+                }
+                actions = actions.child(
+                    button("home-continue-all", format!("All {total}"), skin)
+                        .style(ButtonStyle::Quiet)
+                        .on(ground)
+                        .on_click(cx.listener(|a, _, _, c| {
+                            a.home.nav = HomeNav::Continue;
+                            a.home.selected = 0;
+                            c.notify();
+                        })),
+                );
+                notices.push(
+                    notice(
+                        "home-continue-strip",
+                        NoticeTone::Accent,
+                        if details.is_empty() {
+                            top.title.clone()
+                        } else {
+                            format!("{} · {}", top.title, details.join(" · "))
+                        },
+                        skin,
+                    )
+                    .title("Pick up where you left off")
+                    .on(ground)
+                    .action(actions)
+                    .into_any_element(),
                 );
             }
 
             if needs_github_signin(&self.home.health) {
-                content = content.child(
+                signed_out = Some(
                     div()
-                        .h_flex()
-                        .flex_wrap()
-                        .items_stretch()
-                        .gap_3()
+                        .flex()
+                        .flex_col()
+                        .child(section_heading("home-signin-heading", "Connect GitHub", skin).on(ground).first())
+                        .child(empty(
+                            "home-signin-note",
+                            "diffz reads pull requests through the gh CLI. Run gh auth login in a terminal, then check again. Nothing is written without a preview.",
+                            skin,
+                            ground,
+                        ))
                         .child(
                             div()
-                                .v_flex()
-                                .flex_1()
-                                .min_w(px(240.))
-                                .gap_2()
-                                .p_3()
-                                .rounded_md()
-                                .border_1()
-                                .border_color(skin.border)
-                                .bg(skin.surface)
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(SPACE_8)
+                                .px(SPACE_8)
+                                .child(command_line("gh auth login", skin, ground))
                                 .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(skin.muted)
-                                        .child("GITHUB · NEEDS SIGN-IN"),
+                                    button("home-copy-gh-login", "Copy", skin)
+                                        .on(ground)
+                                        .copies("gh auth login")
+                                        .on_click(cx.listener(|a, _, _, c| {
+                                            a.status = "Copied “gh auth login”".into();
+                                            c.notify();
+                                        })),
                                 )
                                 .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .text_color(skin.muted)
-                                        .child("diffz reads PRs through the gh CLI. Nothing is written without a preview."),
-                                )
-                                .child(
-                                    div()
-                                        .h_flex()
-                                        .gap_2()
-                                        .px_2()
-                                        .py_1()
-                                        .rounded_sm()
-                                        .border_1()
-                                        .border_color(skin.border)
-                                        .bg(skin.base)
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .font_family(crate::theme::code_font())
-                                                .text_size(px(12.))
-                                                .child("gh auth login"),
-                                        )
-                                        .child(
-                                            Button::new("home-copy-gh-login")
-                                                .cursor_pointer()
-                                                .ghost()
-                                                .small()
-                                                .label("Copy")
-                                                .on_click(cx.listener(|a, _, _, c| {
-                                                    c.write_to_clipboard(ClipboardItem::new_string(
-                                                        "gh auth login".into(),
-                                                    ));
-                                                    a.status = "Copied “gh auth login”".into();
-                                                    c.notify();
-                                                })),
-                                        ),
-                                )
-                                .child(
-                                    Button::new("home-recheck-health")
-                                        .cursor_pointer()
-                                        .ghost()
-                                        .small()
-                                        .label("Re-check")
+                                    button("home-recheck-health", "Check Again", skin)
+                                        .style(ButtonStyle::Primary)
+                                        .on(ground)
                                         .on_click(cx.listener(|a, _, _, c| {
                                             a.refresh_home_health(c);
                                             a.refresh_home_data(true, c);
                                         })),
                                 ),
                         )
+                        .child(section_heading("home-samples-heading", "Works without an account", skin).on(ground))
+                        .child(empty(
+                            "home-samples-note",
+                            "Local repositories, patch files and offline sample diffs need no account.",
+                            skin,
+                            ground,
+                        ))
                         .child(
                             div()
-                                .v_flex()
-                                .flex_1()
-                                .min_w(px(240.))
-                                .gap_2()
-                                .p_3()
-                                .rounded_md()
-                                .border_1()
-                                .border_color(skin.border)
-                                .bg(skin.surface)
-                                .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(skin.muted)
-                                        .child("WORKS RIGHT NOW"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .text_color(skin.muted)
-                                        .child("Local repositories, patch files, and offline sample diffs need no account."),
-                                )
-                                .child(
-                                    div()
-                                        .h_flex()
-                                        .flex_wrap()
-                                        .gap_2()
-                                        .child(
-                                            Button::new("home-sample-f01")
-                                                .cursor_pointer()
-                                                .ghost()
-                                                .small()
-                                                .label("Markdown")
-                                                .on_click(cx.listener(|a, _, _, c| {
-                                                    a.open(OpenRequest::Fixture("F01".into()), false, c);
-                                                })),
-                                        )
-                                        .child(
-                                            Button::new("home-sample-f07")
-                                                .cursor_pointer()
-                                                .ghost()
-                                                .small()
-                                                .label("Split diff")
-                                                .on_click(cx.listener(|a, _, _, c| {
-                                                    a.open(OpenRequest::Fixture("F07".into()), false, c);
-                                                })),
-                                        )
-                                        .child(
-                                            Button::new("home-sample-f18")
-                                                .cursor_pointer()
-                                                .ghost()
-                                                .small()
-                                                .label("Review flow")
-                                                .on_click(cx.listener(|a, _, _, c| {
-                                                    a.open(OpenRequest::Fixture("F18".into()), false, c);
-                                                })),
-                                        ),
+                                .flex()
+                                .flex_wrap()
+                                .gap(SPACE_8)
+                                .px(SPACE_8)
+                                .children(
+                                    [
+                                        ("home-sample-f01", "Markdown", "F01"),
+                                        ("home-sample-f07", "Split Diff", "F07"),
+                                        ("home-sample-f18", "Review Flow", "F18"),
+                                    ]
+                                    .map(|(id, label, fixture)| {
+                                        button(id, label, skin).on(ground).on_click(cx.listener(
+                                            move |a, _, _, c| {
+                                                a.open(OpenRequest::Fixture(fixture.into()), false, c);
+                                            },
+                                        ))
+                                    }),
                                 ),
                         ),
                 );
             } else if self.recent.is_empty() && !self.home.welcome_dismissed {
-                content = content.child(
-                    div()
-                        .h_flex()
-                        .gap_2()
-                        .p_2()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(skin.border)
-                        .bg(skin.surface)
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_size(px(12.))
-                                .child("Welcome to diffz. Read-only by default; nothing is written without a preview."),
-                        )
-                        .child(
-                            Button::new("home-welcome-f01")
-                                .cursor_pointer()
-                                .ghost()
-                                .small()
-                                .label("Try sample")
-                                .on_click(cx.listener(|a, _, _, c| {
-                                    a.open(OpenRequest::Fixture("F01".into()), false, c);
-                                })),
-                        )
-                        .child(
-                            Button::new("home-welcome-dismiss")
-                                .cursor_pointer()
-                                .ghost()
-                                .small()
-                                .label("×")
+                notices.push(
+                    notice(
+                        "home-welcome",
+                        NoticeTone::Neutral,
+                        "Welcome to diffz. Read-only by default; nothing is written without a preview.",
+                        skin,
+                    )
+                    .on(ground)
+                    .action(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(SPACE_4)
+                            .child(
+                                button("home-welcome-f01", "Try Sample", skin)
+                                    .on(ground)
+                                    .on_click(cx.listener(|a, _, _, c| {
+                                        a.open(OpenRequest::Fixture("F01".into()), false, c);
+                                    })),
+                            )
+                            .child(
+                                icon_button(
+                                    "home-welcome-dismiss",
+                                    IconName::Close,
+                                    "Dismiss welcome",
+                                    skin,
+                                )
+                                .style(ButtonStyle::Quiet)
+                                .on(ground)
                                 .on_click(cx.listener(|a, _, _, c| {
                                     a.home.welcome_dismissed = true;
                                     c.notify();
                                 })),
-                        ),
+                            ),
+                    )
+                    .into_any_element(),
                 );
             }
         }
 
+        let mut repo_card: Option<AnyElement> = None;
         if let HomeNav::Repo { provider, slug } = &self.home.nav {
             let saved = self
                 .settings
@@ -473,89 +379,51 @@ impl Workbench {
                 .map_or("main", |r| r.default_branch.as_str())
                 .to_string();
 
-            content = content.child(
-                div()
-                    .h_flex()
-                    .gap_2()
-                    .p_3()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(skin.border)
-                    .bg(skin.surface)
-                    .child(
-                        div()
-                            .font_family(crate::theme::code_font())
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(slug.clone()),
-                    )
-                    .when_some(starred_meta, |d, meta| {
-                        d.child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_ellipsis()
-                                .text_size(px(12.))
-                                .text_color(skin.muted)
-                                .child(meta.description.clone()),
-                        )
-                    })
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("home-repo-save-toggle")
-                            .cursor_pointer()
-                            .ghost()
-                            .small()
-                            .when(is_saved, |b| {
-                                b.bg(skin.accent.opacity(0.14)).text_color(skin.accent)
-                            })
-                            .label(if is_saved { "Saved" } else { "Save repo" })
-                            .on_click(cx.listener(move |a, _, _, c| {
-                                if is_saved {
-                                    a.settings
-                                        .home
-                                        .remove_saved_repo(&toggle_provider, &toggle_slug);
-                                } else {
-                                    a.settings.home.add_saved_repo(
-                                        toggle_provider.clone(),
-                                        &toggle_slug,
-                                        None,
-                                    );
-                                }
-                                a.save_settings(c);
-                                c.notify();
-                            })),
-                    )
-                    .when_some(local_path, |d, root| {
-                        let root_w = root.clone();
-                        let root_s = root.clone();
-                        let root_c = root.clone();
-                        let base = default_branch.clone();
-                        d.child(
-                            Button::new("home-repo-worktree")
-                                .cursor_pointer()
-                                .ghost()
-                                .small()
-                                .label("Worktree")
+            let on = Ground::Raised;
+            let mut actions = div().flex().flex_wrap().items_center().gap(SPACE_8).child(
+                button(
+                    "home-repo-save-toggle",
+                    if is_saved { "Saved" } else { "Save Repo" },
+                    skin,
+                )
+                .on(on)
+                .selected(is_saved)
+                .on_click(cx.listener(move |a, _, _, c| {
+                    if is_saved {
+                        a.settings
+                            .home
+                            .remove_saved_repo(&toggle_provider, &toggle_slug);
+                    } else {
+                        a.settings
+                            .home
+                            .add_saved_repo(toggle_provider.clone(), &toggle_slug, None);
+                    }
+                    a.save_settings(c);
+                    c.notify();
+                })),
+            );
+            if let Some(root) = local_path {
+                let root_w = root.clone();
+                let root_s = root.clone();
+                let root_c = root.clone();
+                let base = default_branch.clone();
+                actions =
+                    actions
+                        .child(
+                            button("home-repo-worktree", "Worktree", skin)
+                                .on(on)
                                 .on_click(cx.listener(move |a, _, _, c| {
                                     a.open(OpenRequest::LocalWorktree(root_w.clone()), false, c);
                                 })),
                         )
+                        .child(button("home-repo-staged", "Staged", skin).on(on).on_click(
+                            cx.listener(move |a, _, _, c| {
+                                a.open(OpenRequest::LocalIndex(root_s.clone()), false, c);
+                            }),
+                        ))
                         .child(
-                            Button::new("home-repo-staged")
-                                .cursor_pointer()
-                                .ghost()
-                                .small()
-                                .label("Staged")
-                                .on_click(cx.listener(move |a, _, _, c| {
-                                    a.open(OpenRequest::LocalIndex(root_s.clone()), false, c);
-                                })),
-                        )
-                        .child(
-                            Button::new("home-repo-compare")
-                                .cursor_pointer()
-                                .ghost()
-                                .small()
-                                .label(format!("{default_branch}..HEAD"))
+                            button("home-repo-compare", format!("{default_branch}..HEAD"), skin)
+                                .on(on)
                                 .on_click(cx.listener(move |a, _, _, c| {
                                     a.open(
                                         OpenRequest::LocalGit {
@@ -567,313 +435,270 @@ impl Workbench {
                                         c,
                                     );
                                 })),
-                        )
-                    }),
+                        );
+            }
+            let mut header = row("home-repo-row", slug.clone(), skin).control(actions);
+            if let Some(meta) = starred_meta.filter(|m| !m.description.is_empty()) {
+                header = header.subtitle(meta.description.clone());
+            }
+            repo_card = Some(
+                card("home-repo-card", slug.clone(), skin)
+                    .row(header)
+                    .into_any_element(),
             );
         }
 
         let selected_ix = clamp_selection(self.home.selected, rows.len());
+        let mut section_counts: HashMap<&'static str, usize> = HashMap::new();
+        for (section, _) in &rows {
+            if let Some(section) = section {
+                *section_counts.entry(*section).or_default() += 1;
+            }
+        }
+        // A list leads with a mark only when some row has one, so the titles of the rest line
+        // up with it instead of leaving a gap.
+        let any_status = rows.iter().any(|(_, r)| match r {
+            HomeRow::Pr(pr) => check_status(pr.checks).is_some(),
+            HomeRow::Continue(s) => {
+                session_status(s.reviewed_files, s.total_files, fresh_of(&s.id).is_some()).is_some()
+            }
+            HomeRow::Local(_) => false,
+        });
+        let mark = |ix: usize, status: Option<Status>| {
+            status.map(|status| {
+                status_mark(("home-row-status", ix), status, skin, ground).into_any_element()
+            })
+        };
+        let leading = |ix: usize, status: Option<Status>| {
+            mark(ix, status).or_else(|| any_status.then(|| div().into_any_element()))
+        };
+
+        let leads_content = notices.is_empty() && signed_out.is_none() && repo_card.is_none();
+        let mut list = div().flex().flex_col().gap(SPACE_2);
         let mut last_section: Option<&'static str> = None;
-        for (ix, (section, row)) in rows.iter().enumerate() {
+        for (ix, (section, hrow)) in rows.iter().enumerate() {
             if let Some(sec) = section
                 && last_section != Some(*sec)
             {
                 last_section = Some(*sec);
-                content = content.child(
-                    div()
-                        .px_1()
-                        .pt_2()
-                        .pb_0p5()
-                        .text_size(px(10.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(skin.muted)
-                        .child(sec.to_ascii_uppercase()),
-                );
+                let mut heading = section_heading(("home-section", ix), *sec, skin)
+                    .on(ground)
+                    .count(section_counts.get(sec).copied().unwrap_or(0).to_string());
+                if ix == 0 && leads_content {
+                    heading = heading.first();
+                }
+                list = list.child(heading);
             }
-            let selected = ix == selected_ix;
-            let row_el = match row {
+            let cursor = ix == selected_ix;
+            let opening = self.loading && self.is_opening(&hrow.open_request());
+            let on_click = cx.listener(move |a, e: &ClickEvent, w, c| {
+                a.select_home_row(ix, e.click_count(), w, c);
+            });
+            let el = match hrow {
                 HomeRow::Pr(pr) => {
-                    let badge = if pr.provider == ProviderId::GITLAB {
-                        "MR"
-                    } else {
-                        "PR"
-                    };
                     let sep = if pr.provider == ProviderId::GITLAB {
                         "!"
                     } else {
                         "#"
                     };
-                    let decision = pr.decision;
-                    div()
-                        .id(("home-row", ix))
-                        .h_flex()
-                        .gap_2()
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .border_1()
-                        .border_color(if selected {
-                            skin.accent.opacity(0.4)
-                        } else {
-                            skin.base.opacity(0.)
-                        })
-                        .when(selected, |d| d.bg(skin.accent.opacity(0.12)))
-                        .on_click(cx.listener(move |a, e: &ClickEvent, w, c| {
-                            a.select_home_row(ix, e.click_count(), w, c);
-                        }))
-                        .child(
-                            div()
-                                .px_1p5()
-                                .rounded_sm()
-                                .border_1()
-                                .border_color(skin.border)
-                                .text_size(px(10.))
-                                .text_color(if pr.provider == ProviderId::GITLAB {
-                                    skin.warning
-                                } else {
-                                    skin.muted
-                                })
-                                .child(badge),
-                        )
-                        .child(
-                            div()
-                                .v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .child(div().text_ellipsis().child(pr.title.clone()))
-                                .child(
-                                    div()
-                                        .text_ellipsis()
-                                        .text_size(px(11.))
-                                        .text_color(skin.muted)
-                                        .child(format!(
-                                            "{} {sep}{} · @{}",
-                                            pr.repo_slug, pr.number, pr.author
-                                        )),
-                                ),
-                        )
-                        .when_some(decision, |d, dec| {
-                            let fg = match dec {
-                                ReviewDecision::Approved => skin.positive,
-                                ReviewDecision::ChangesRequested => skin.negative,
-                            };
-                            d.child(
-                                div()
-                                    .px_1p5()
-                                    .rounded_sm()
-                                    .text_size(px(10.5))
-                                    .bg(fg.opacity(0.12))
-                                    .text_color(fg)
-                                    .child(dec.label()),
-                            )
-                        })
+                    let age = format_relative_iso(&pr.updated_at, now);
+                    let mut r = list_row(("home-row", ix), pr.title.clone(), skin)
+                        .on(ground)
+                        .cursor(cursor)
+                        .detail(format!(
+                            "{}{sep}{} · @{}",
+                            pr.repo_slug, pr.number, pr.author
+                        ))
+                        .on_click(on_click);
+                    if let Some(lead) = leading(ix, check_status(pr.checks)) {
+                        r = r.leading(lead);
+                    }
+                    if opening {
+                        r = r.tail("Opening…");
+                    } else if !age.is_empty() {
+                        r = r.tail(age);
+                    }
+                    let mut chips = div().flex().items_center().gap(SPACE_4);
+                    let mut any = false;
+                    if pr.provider == ProviderId::GITLAB {
+                        chips = chips.child(chip(
+                            ("home-row-source", ix),
+                            "GitLab",
+                            None,
+                            skin,
+                            ground,
+                        ));
+                        any = true;
+                    }
+                    if let Some(decision) = pr.decision {
+                        let tone = match decision {
+                            ReviewDecision::Approved => Tone::Ok,
+                            ReviewDecision::ChangesRequested => Tone::Danger,
+                        };
+                        chips = chips.child(chip(
+                            ("home-row-decision", ix),
+                            decision.label(),
+                            Some(tone),
+                            skin,
+                            ground,
+                        ));
+                        any = true;
+                    }
+                    if any {
+                        r = r.accessory(chips);
+                    }
+                    r
                 }
                 HomeRow::Continue(s) => {
                     let age = format_relative_age(s.updated_at, now);
-                    let fresh = self.home.freshness.get(&s.id).filter(|f| f.newer_available);
-                    div()
-                        .id(("home-row", ix))
-                        .h_flex()
-                        .gap_2()
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .border_1()
-                        .border_color(if selected {
-                            skin.accent.opacity(0.4)
+                    let fresh = fresh_of(&s.id);
+                    let kind = if s.local_path.is_some() {
+                        "Local Git"
+                    } else {
+                        "Pull request"
+                    };
+                    let mut r = list_row(("home-row", ix), s.title.clone(), skin)
+                        .on(ground)
+                        .cursor(cursor)
+                        .detail(if age.is_empty() {
+                            format!("{kind} · saved review")
                         } else {
-                            skin.base.opacity(0.)
+                            format!("{kind} · last opened {age}")
                         })
-                        .when(selected, |d| d.bg(skin.accent.opacity(0.12)))
-                        .on_click(cx.listener(move |a, e: &ClickEvent, w, c| {
-                            a.select_home_row(ix, e.click_count(), w, c);
-                        }))
-                        .child(
-                            div()
-                                .px_1p5()
-                                .rounded_sm()
-                                .border_1()
-                                .border_color(skin.border)
-                                .text_size(px(10.))
-                                .text_color(skin.muted)
-                                .child(if s.local_path.is_some() { "GIT" } else { "PR" }),
-                        )
-                        .child(
-                            div()
-                                .v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .child(div().text_ellipsis().child(s.title.clone()))
-                                .child(div().text_size(px(11.)).text_color(skin.muted).child(
-                                    if age.is_empty() {
-                                        "saved review".into()
-                                    } else {
-                                        format!("last opened {age}")
-                                    },
-                                )),
-                        )
-                        .when(s.total_files > 0, |d| {
-                            d.child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(skin.muted)
-                                    .child(format!("{}/{}", s.reviewed_files, s.total_files)),
-                            )
-                        })
-                        .when(s.draft_count > 0, |d| {
-                            d.child(
-                                div()
-                                    .px_1p5()
-                                    .rounded_sm()
-                                    .text_size(px(10.5))
-                                    .bg(skin.warning.opacity(0.15))
-                                    .text_color(skin.warning)
-                                    .child(format!(
-                                        "{} draft{}",
-                                        s.draft_count,
-                                        if s.draft_count == 1 { "" } else { "s" }
-                                    )),
-                            )
-                        })
-                        .when(fresh.is_some(), |d| {
-                            d.child(
-                                div()
-                                    .px_1p5()
-                                    .rounded_sm()
-                                    .text_size(px(10.5))
-                                    .bg(skin.accent.opacity(0.14))
-                                    .text_color(skin.accent)
-                                    .child("new commits"),
-                            )
-                        })
+                        .on_click(on_click);
+                    if let Some(lead) = leading(
+                        ix,
+                        session_status(s.reviewed_files, s.total_files, fresh.is_some()),
+                    ) {
+                        r = r.leading(lead);
+                    }
+                    if opening {
+                        r = r.tail("Opening…");
+                    } else if s.total_files > 0 {
+                        r = r.tail(format!("{}/{}", s.reviewed_files, s.total_files));
+                    }
+                    let mut chips = div().flex().items_center().gap(SPACE_4);
+                    let mut any = false;
+                    if s.draft_count > 0 {
+                        chips = chips.child(chip(
+                            ("home-row-drafts", ix),
+                            format!(
+                                "{} draft{}",
+                                s.draft_count,
+                                if s.draft_count == 1 { "" } else { "s" }
+                            ),
+                            Some(Tone::Warn),
+                            skin,
+                            ground,
+                        ));
+                        any = true;
+                    }
+                    if fresh.is_some() {
+                        chips = chips.child(chip(
+                            ("home-row-fresh", ix),
+                            "New commits",
+                            Some(Tone::Accent),
+                            skin,
+                            ground,
+                        ));
+                        any = true;
+                    }
+                    if any {
+                        r = r.accessory(chips);
+                    }
+                    r
                 }
                 HomeRow::Local(l) => {
                     let root_w = l.path.clone();
                     let root_s = l.path.clone();
-                    div()
-                        .id(("home-row", ix))
-                        .h_flex()
-                        .gap_2()
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .border_1()
-                        .border_color(if selected {
-                            skin.accent.opacity(0.4)
+                    let mut r = list_row(("home-row", ix), l.path.display().to_string(), skin)
+                        .on(ground)
+                        .cursor(cursor)
+                        .detail(if let Some(err) = &l.error {
+                            err.clone()
+                        } else if l.branch.is_empty() {
+                            "local repository".into()
                         } else {
-                            skin.base.opacity(0.)
+                            format!(
+                                "{} · {} changed · {} staged",
+                                l.branch, l.dirty_count, l.staged_count
+                            )
                         })
-                        .when(selected, |d| d.bg(skin.accent.opacity(0.12)))
-                        .on_click(cx.listener(move |a, e: &ClickEvent, w, c| {
-                            a.select_home_row(ix, e.click_count(), w, c);
-                        }))
-                        .child(
+                        .on_click(on_click)
+                        .accessory(
                             div()
-                                .v_flex()
-                                .flex_1()
-                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap(SPACE_4)
                                 .child(
-                                    div()
-                                        .font_family(crate::theme::code_font())
-                                        .text_ellipsis()
-                                        .child(l.path.display().to_string()),
+                                    button(("home-local-wt", ix), "Worktree", skin)
+                                        .on(ground)
+                                        .on_click(cx.listener(move |a, _, _, c| {
+                                            a.open(
+                                                OpenRequest::LocalWorktree(root_w.clone()),
+                                                false,
+                                                c,
+                                            );
+                                        })),
                                 )
-                                .child(div().text_size(px(11.)).text_color(skin.muted).child(
-                                    if let Some(err) = &l.error {
-                                        err.clone()
-                                    } else if l.branch.is_empty() {
-                                        "local repository".into()
-                                    } else {
-                                        format!(
-                                            "{} · {} changed · {} staged",
-                                            l.branch, l.dirty_count, l.staged_count
-                                        )
-                                    },
-                                )),
-                        )
-                        .child(
-                            Button::new(("home-local-wt", ix))
-                                .cursor_pointer()
-                                .ghost()
-                                .small()
-                                .label("Worktree")
-                                .on_click(cx.listener(move |a, _, _, c| {
-                                    c.stop_propagation();
-                                    a.open(OpenRequest::LocalWorktree(root_w.clone()), false, c);
-                                })),
-                        )
-                        .child(
-                            Button::new(("home-local-st", ix))
-                                .cursor_pointer()
-                                .ghost()
-                                .small()
-                                .label("Staged")
-                                .on_click(cx.listener(move |a, _, _, c| {
-                                    c.stop_propagation();
-                                    a.open(OpenRequest::LocalIndex(root_s.clone()), false, c);
-                                })),
-                        )
+                                .child(
+                                    button(("home-local-st", ix), "Staged", skin)
+                                        .on(ground)
+                                        .on_click(cx.listener(move |a, _, _, c| {
+                                            a.open(
+                                                OpenRequest::LocalIndex(root_s.clone()),
+                                                false,
+                                                c,
+                                            );
+                                        })),
+                                ),
+                        );
+                    if opening {
+                        r = r.tail("Opening…");
+                    }
+                    r
                 }
             };
-            content = content.child(row_el.when(
-                self.loading && self.is_opening(&row.open_request()),
-                |row| {
-                    row.child(
-                        div()
-                            .h_flex()
-                            .flex_shrink_0()
-                            .gap_1()
-                            .px_1p5()
-                            .rounded_md()
-                            .bg(skin.accent.opacity(0.10))
-                            .text_size(px(11.))
-                            .text_color(skin.accent)
-                            .child(Spinner::new().xsmall().color(skin.accent))
-                            .child("Opening…"),
-                    )
-                },
-            ));
+            list = list.child(el);
         }
 
         if rows.is_empty()
             && let Some(label) = self.home.empty_loading_label()
         {
-            content = content.child(
-                div()
-                    .h_flex()
-                    .justify_center()
-                    .gap_2()
-                    .py_6()
-                    .text_size(px(12.))
-                    .text_color(skin.muted)
-                    .child(Spinner::new().xsmall().color(skin.muted))
-                    .child(label),
-            );
+            list = list.child(loading("home-list-loading", label, skin, ground));
         } else if rows.is_empty() && !needs_github_signin(&self.home.health) {
             let empty_msg = match self.home.nav {
                 HomeNav::Continue => "No saved reviews yet — anything you open waits for you here.",
                 HomeNav::LocalGit => "No recent local repositories yet. Paste a repo path above.",
                 _ => "Nothing here.",
             };
-            content = content.child(
-                div()
-                    .py_6()
-                    .text_center()
-                    .text_color(skin.muted)
-                    .child(empty_msg),
-            );
+            list = list.child(empty("home-list-empty", empty_msg, skin, ground));
         }
 
+        let content = div()
+            .id("home-center-scroll")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .overflow_y_scroll()
+            .gap(SPACE_8)
+            .when(!notices.is_empty(), |d| {
+                d.child(div().flex().flex_col().gap(SPACE_8).children(notices))
+            })
+            .children(signed_out)
+            .children(repo_card)
+            .child(list);
+
         div()
-            .v_flex()
+            .flex()
+            .flex_col()
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .p_3()
-            .gap_3()
+            .p(SPACE_12)
+            .gap(SPACE_12)
             .child(toprow)
             .when(self.loading, |center| {
                 let status = self
@@ -882,25 +707,19 @@ impl Workbench {
                     .map_or_else(|| "Opening…".into(), Self::opening_status);
                 center.child(
                     div()
-                        .h_flex()
-                        .gap_2()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(skin.border)
-                        .bg(skin.accent.opacity(0.06))
-                        .text_size(px(12.))
-                        .text_color(skin.muted)
-                        .child(Spinner::new().xsmall().color(skin.accent))
-                        .child(div().flex_1().min_w_0().text_ellipsis().child(status))
+                        .flex()
+                        .items_center()
+                        .gap(SPACE_8)
+                        .child(div().flex_1().min_w_0().child(loading(
+                            "home-opening",
+                            status,
+                            skin,
+                            ground,
+                        )))
                         .child(
-                            Button::new("home-cancel-open")
-                                .flex_shrink_0()
-                                .cursor_pointer()
-                                .ghost()
-                                .xsmall()
-                                .label("Cancel")
+                            button("home-cancel-open", "Cancel", skin)
+                                .style(ButtonStyle::Quiet)
+                                .on(ground)
                                 .on_click(cx.listener(|app, _, _, cx| {
                                     app.cancel_source_selection();
                                     app.maybe_ensure_home_briefing(cx);

@@ -1,15 +1,17 @@
 //! Pure UI state and list-building helpers for the Git Home view.
+use crate::design::Status;
 use diffz_core::{
     domain::ProviderId,
     home::{
-        HomeCache, HomeSettings, LaunchBehavior, LocalRepoSummary, ProviderHealth, QueueBucket,
-        RemotePrSummary, SavedRepo, StarredRepo, ToolStatus,
+        ChecksState, HomeCache, HomeSettings, LaunchBehavior, LocalRepoSummary, ProviderHealth,
+        QueueBucket, RemotePrSummary, SavedRepo, StarredRepo, ToolStatus,
     },
     provider::{OpenRequest, RecentSession},
     review::{OutboxEntry, OutboxState},
 };
 use std::{
     collections::{HashMap, HashSet},
+    ops::Range,
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -109,6 +111,106 @@ pub fn format_relative_age(updated_at: i64, now_unix: i64) -> String {
         format!("{}h ago", delta / 3600)
     } else {
         format!("{}d ago", delta / 86_400)
+    }
+}
+
+/// Seconds since the Unix epoch for an RFC 3339 timestamp such as `2026-12-10T09:30:00Z`, as
+/// GitHub and GitLab send them. Fractions of a second are dropped.
+pub fn iso_unix_secs(text: &str) -> Option<i64> {
+    let (date, rest) = text.trim().split_once(['T', 't', ' '])?;
+    let mut date = date.split('-');
+    let year: i64 = date.next()?.parse().ok()?;
+    let month: i64 = date.next()?.parse().ok()?;
+    let day: i64 = date.next()?.parse().ok()?;
+    if date.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let split = rest.find(['Z', 'z', '+', '-']).unwrap_or(rest.len());
+    let (clock, zone) = rest.split_at(split);
+    let mut clock = clock.split(':');
+    let hour: i64 = clock.next()?.parse().ok()?;
+    let minute: i64 = clock.next()?.parse().ok()?;
+    let second: i64 = clock
+        .next()
+        .map_or(Some(0), |s| s.split('.').next()?.parse().ok())?;
+    if clock.next().is_some() || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    let offset = match zone.as_bytes().first() {
+        None | Some(b'Z' | b'z') => 0,
+        Some(sign) => {
+            let (h, m) = zone[1..].split_once(':').unwrap_or((&zone[1..], "0"));
+            let magnitude = h.parse::<i64>().ok()? * 3600 + m.parse::<i64>().ok()? * 60;
+            if *sign == b'-' { -magnitude } else { magnitude }
+        }
+    };
+    // Days from 1970-01-01 to the civil date, by the standard proleptic-Gregorian count.
+    let shifted_year = if month <= 2 { year - 1 } else { year };
+    let era = shifted_year.div_euclid(400);
+    let year_of_era = shifted_year - era * 400;
+    let day_of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = era * 146_097 + day_of_era - 719_468;
+    Some(days * 86_400 + hour * 3600 + minute * 60 + second - offset)
+}
+
+/// `format_relative_age` for a provider's timestamp text; empty when it cannot be read.
+pub fn format_relative_iso(updated_at: &str, now_unix: i64) -> String {
+    iso_unix_secs(updated_at).map_or_else(String::new, |at| format_relative_age(at, now_unix))
+}
+
+/// The progress of a saved review as one line, and the byte ranges of its figures so the
+/// line can draw them heavier. Parts that are not known are left out.
+pub fn progress_line(
+    reviewed: usize,
+    total: usize,
+    drafts: usize,
+    age: &str,
+) -> (String, Vec<Range<usize>>) {
+    let mut text = String::new();
+    let mut figures = Vec::new();
+    let mut part = |figure: Option<String>, words: &str| {
+        if !text.is_empty() {
+            text.push_str(" · ");
+        }
+        if let Some(figure) = figure {
+            figures.push(text.len()..text.len() + figure.len());
+            text.push_str(&figure);
+        }
+        text.push_str(words);
+    };
+    if total > 0 {
+        part(Some(format!("{reviewed}/{total}")), " files reviewed");
+    }
+    if drafts > 0 {
+        let noun = if drafts == 1 { "draft" } else { "drafts" };
+        part(Some(drafts.to_string()), &format!(" unsent {noun}"));
+    }
+    if !age.is_empty() {
+        part(None, age);
+    }
+    (text, figures)
+}
+
+/// The mark an inbox row leads with: what its checks say, or nothing while they are unknown.
+pub fn check_status(checks: ChecksState) -> Option<Status> {
+    match checks {
+        ChecksState::Passing => Some(Status::Done),
+        ChecksState::Failing => Some(Status::Failed),
+        ChecksState::Pending => Some(Status::Working),
+        ChecksState::Unknown => None,
+    }
+}
+
+/// The mark a saved review leads with: stale when the pull request moved on since it was
+/// saved, done when every file has been reviewed.
+pub fn session_status(reviewed: usize, total: usize, upstream_newer: bool) -> Option<Status> {
+    if upstream_newer {
+        Some(Status::Stale)
+    } else if total > 0 && reviewed >= total {
+        Some(Status::Done)
+    } else {
+        None
     }
 }
 

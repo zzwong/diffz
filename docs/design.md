@@ -212,7 +212,8 @@ state directory and opens no review.
 - `frames.rs`: `PanelHeader`, `Overlay` (a centred modal, Picker 560 px or
   Sheet 680 px wide, or a menu anchored to a control, 240 to 360 px wide),
   `menu` and `menu_row`, `path_heading` for a header whose title is a path,
-  `Notice` in five tones (Neutral, Accent, Ok, Warning, Danger), `empty`.
+  `Notice` in five tones (Neutral, Accent, Ok, Warning, Danger), `empty`,
+  `loading` (a Caption beside the Kit spinner).
 - `markdown.rs`: the rendered-Markdown style for descriptions and comments.
 - `a11y.rs`: the disabled state that assistive technology reads, and the
   arrow-key walk through a menu's rows. Every block also sets its own role
@@ -224,7 +225,8 @@ gpui-base's focus trap: the window root takes Tab and Shift-Tab as actions
 before any key listener sees them, so a key listener on the card cannot
 keep focus in. An anchored menu opens below its anchor and flips above it,
 and stays 8 px inside the window. Up and Down move between its rows, and a
-second click on its anchor closes it. The backdrop is black at 45%.
+second click on its anchor closes it. An anchored overlay that holds a long
+form takes `max_height` for the room the window has, and scrolls past it. The backdrop is black at 45%.
 
 A keycap draws arrows and Enter as icons. Noto Sans has no arrow glyphs,
 and the face fontconfig falls back to draws them too small to read at the

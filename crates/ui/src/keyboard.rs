@@ -389,9 +389,8 @@ impl Workbench {
                         return;
                     }
                     "," => {
-                        self.home.customize_open = !self.home.customize_open;
+                        self.toggle_home_customize(false, window, cx);
                         cx.stop_propagation();
-                        cx.notify();
                         return;
                     }
                     _ => {}

@@ -12,34 +12,6 @@
 # count = 1
 # reason = "..."
 
-[files."home/briefing.rs"]
-text_size = 27
-font_weight = 8
-kit_variant = 13
-button_new = 11
-opacity_literal = 7
-
-[files."home/center.rs"]
-text_size = 27
-font_weight = 4
-kit_variant = 44
-button_new = 21
-opacity_literal = 24
-
-[files."home/customize.rs"]
-text_size = 7
-font_weight = 3
-kit_variant = 7
-button_new = 4
-opacity_literal = 2
-
-[files."home/rail.rs"]
-text_size = 10
-font_weight = 2
-kit_variant = 20
-button_new = 9
-opacity_literal = 5
-
 [files."review_panels.rs"]
 text_size = 36
 font_weight = 5
@@ -61,8 +33,5 @@ kit_variant = 4
 button_new = 2
 opacity_literal = 1
 
-[[exception]]
-file = "viewport/paint.rs"
-kind = "opacity_literal"
-count = 5
-reason = "These quads blend a theme colour with the diff line beneath them: the context band wash, the selected line's wash, a dimmed release band, a dimmed line and the active search match. The diff reads the theme's raw colours (rule 10), so there is no solved fill to take the alpha from."
+[files."viewport/paint.rs"]
+opacity_literal = 5
