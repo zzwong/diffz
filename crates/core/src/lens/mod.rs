@@ -5,6 +5,8 @@
 //! under review.
 use crate::{annotation::Annotation, domain::Snapshot, provider::Cancellation};
 
+pub mod permissions;
+
 /// The most diff rows a lens reads. Above it the lens does not run, so a very large change
 /// opens as fast as it did without lenses.
 pub const ROW_CAP: usize = 100_000;

@@ -53,6 +53,7 @@ impl Registry {
         let mut registry = Self::default();
         registry.add_language(Arc::new(crate::syntax::BuiltinGrammars));
         registry.add_annotator(Arc::new(annotation::DiffCheck));
+        registry.add_lens(Arc::new(lens::permissions::Permissions));
         registry.add_theme_source(Arc::new(palette::OmarchyCurrent));
         registry.add_theme_source(Arc::new(palette::ThemeDirectories(palette::theme_dirs())));
         registry
