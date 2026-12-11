@@ -23,6 +23,8 @@ anyhow = { workspace = true }
 smol = { workspace = true }
 unicode-linebreak = { workspace = true }
 unicode-bidi = "=0.3.18"
+# Only for the frame type GPUI builds textures from; diffz-core does the decoding.
+image = { version = "0.25.10", default-features = false }
 
 [dev-dependencies]
 diffz-adapters = { workspace = true }

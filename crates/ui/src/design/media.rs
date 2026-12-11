@@ -1,0 +1,448 @@
+//! Images as the interface shows them: the card that holds one version of an image, the pair
+//! of cards a changed image is compared in, and the surface that paints a decoded image.
+//! Textures follow rex-ox's `images.rs` at 62522270: BGRA pixels with a replicated border.
+use super::controls::{ClickHandler, Shown, focus_ring, tab_stop};
+use super::frames::{NoticeTone, notice};
+use super::rows::card;
+use super::tokens::{Role as Ty, *};
+use super::type_style::TypeStyle;
+use super::{button, chip};
+use crate::theme::{Ground, Ink, Skin, Tone};
+use diffz_core::media::Decoded;
+use gpui_kit::component::{Sizable, spinner::Spinner};
+use gpui_kit::{RenderImage, Role, prelude::*, *};
+use std::{rc::Rc, sync::Arc};
+
+/// Texels of replicated edge pixels around each texture. GPUI draws an image from a tile in a
+/// shared atlas and samples it linearly, so a scaled image's outermost pixels would otherwise
+/// mix with whatever tile is packed beside it.
+pub const TEXTURE_BORDER: u32 = 1;
+
+/// The texture GPUI draws `decoded` from: BGRA, alpha not premultiplied, with a
+/// [`TEXTURE_BORDER`] of copied edge pixels. `None` when the buffer does not hold the
+/// pixels its facts declare.
+pub fn texture(decoded: &Decoded) -> Option<Arc<RenderImage>> {
+    let (w, h) = (decoded.facts.width, decoded.facts.height);
+    if w == 0 || h == 0 || decoded.rgba.len() != w as usize * h as usize * 4 {
+        return None;
+    }
+    let (bw, bh) = (w + 2 * TEXTURE_BORDER, h + 2 * TEXTURE_BORDER);
+    let mut out = Vec::with_capacity(bw as usize * bh as usize * 4);
+    for y in 0..bh {
+        let sy = y.saturating_sub(TEXTURE_BORDER).min(h - 1);
+        for x in 0..bw {
+            let sx = x.saturating_sub(TEXTURE_BORDER).min(w - 1);
+            let at = (sy as usize * w as usize + sx as usize) * 4;
+            let [r, g, b, a] = [
+                decoded.rgba[at],
+                decoded.rgba[at + 1],
+                decoded.rgba[at + 2],
+                decoded.rgba[at + 3],
+            ];
+            out.extend_from_slice(&[b, g, r, a]);
+        }
+    }
+    let buffer = image::RgbaImage::from_raw(bw, bh, out)?;
+    Some(Arc::new(RenderImage::new([image::Frame::new(buffer)])))
+}
+
+/// The bytes a texture of a `width` by `height` image holds, border included.
+pub fn texture_bytes(width: u32, height: u32) -> u64 {
+    let side = |n: u32| u64::from(n) + 2 * u64::from(TEXTURE_BORDER);
+    side(width) * side(height) * 4
+}
+
+/// The size an image of `image` pixels is drawn at inside `area`: as large as fits, never
+/// larger than the image itself.
+pub fn fit(image: Size<f32>, area: Size<f32>) -> Size<f32> {
+    if image.width <= 0. || image.height <= 0. || area.width <= 0. || area.height <= 0. {
+        return size(0., 0.);
+    }
+    let scale = (area.width / image.width)
+        .min(area.height / image.height)
+        .min(1.);
+    size(image.width * scale, image.height * scale)
+}
+
+/// Paints `image`, `width` by `height` pixels before its border, fitted and centred in
+/// `bounds`.
+fn paint_fitted(
+    bounds: Bounds<Pixels>,
+    image: &Arc<RenderImage>,
+    width: u32,
+    height: u32,
+    window: &mut Window,
+) {
+    let shown = fit(
+        size(width as f32, height as f32),
+        size(f32::from(bounds.size.width), f32::from(bounds.size.height)),
+    );
+    if shown.width <= 0. {
+        return;
+    }
+    let dest = Bounds {
+        origin: point(
+            bounds.origin.x + px((f32::from(bounds.size.width) - shown.width) / 2.),
+            bounds.origin.y + px((f32::from(bounds.size.height) - shown.height) / 2.),
+        ),
+        size: size(px(shown.width), px(shown.height)),
+    };
+    // The border texels sit outside `dest`, where the clip to `dest` hides them.
+    let scale = shown.width / width as f32;
+    let border = TEXTURE_BORDER as f32 * scale;
+    let whole = Bounds {
+        origin: point(dest.origin.x - px(border), dest.origin.y - px(border)),
+        size: size(
+            px(shown.width + 2. * border),
+            px(shown.height + 2. * border),
+        ),
+    };
+    let _ = window.paint_image(dest, whole, Corners::default(), image.clone(), 0, false);
+}
+
+/// A decoded image that takes the width it is given, up to its own, and the height that
+/// keeps its proportions.
+pub fn image_surface(image: Arc<RenderImage>, width: u32, height: u32) -> Div {
+    // Layout derives a height from the aspect ratio before it clamps the width, so the clamp
+    // sits on an outer box and the ratio on an inner one that fills the clamped width.
+    div().w_full().max_w(px(width as f32)).child(
+        div()
+            .w_full()
+            .aspect_ratio(width as f32 / height as f32)
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| paint_fitted(bounds, &image, width, height, window),
+                )
+                .size_full(),
+            ),
+    )
+}
+
+/// A decoded image fitted inside whatever space it is given, centred, never above its own
+/// size. The image viewer fills its frame with one.
+pub fn image_fill(image: Arc<RenderImage>, width: u32, height: u32) -> Div {
+    div().size_full().child(
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| paint_fitted(bounds, &image, width, height, window),
+        )
+        .size_full(),
+    )
+}
+
+/// The height a media card holds for an image that has not arrived yet.
+pub const MEDIA_PLACEHOLDER_HEIGHT: Pixels = px(160.);
+/// Below this width the two cards of a compare stack instead of standing side by side.
+pub const MEDIA_STACK_BELOW: Pixels = px(520.);
+
+/// Which version of a file a media card shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaSide {
+    Before,
+    After,
+}
+
+impl MediaSide {
+    pub fn label(self) -> &'static str {
+        match self {
+            MediaSide::Before => "Before",
+            MediaSide::After => "After",
+        }
+    }
+
+    /// The diff's own meaning: the old version reads as removed, the new one as added.
+    fn tone(self) -> Tone {
+        match self {
+            MediaSide::Before => Tone::Danger,
+            MediaSide::After => Tone::Ok,
+        }
+    }
+}
+
+/// What a media card holds under its heading.
+pub enum MediaBody {
+    /// A decoded image of `width` by `height` pixels, on a mat.
+    Image {
+        image: Arc<RenderImage>,
+        width: u32,
+        height: u32,
+    },
+    /// The image is being read or decoded. The mat keeps a fixed height until it arrives.
+    Loading,
+    /// One sentence on why there is no image, and the path to copy when there is something
+    /// to do with it elsewhere.
+    Notice {
+        text: SharedString,
+        copy_path: Option<SharedString>,
+    },
+}
+
+/// One version of an image: a heading, the image on a mat in the page's ground colour, and
+/// what is known about the file. A card with an image is a tab stop that opens it.
+#[derive(IntoElement)]
+pub struct MediaCard {
+    id: ElementId,
+    side: MediaSide,
+    skin: Skin,
+    body: MediaBody,
+    label: SharedString,
+    facts: Option<SharedString>,
+    kind: Option<SharedString>,
+    on_open: Option<ClickHandler>,
+    focus: Option<FocusHandle>,
+    shown: Shown,
+}
+
+pub fn media_card(
+    id: impl Into<ElementId>,
+    side: MediaSide,
+    body: MediaBody,
+    skin: Skin,
+) -> MediaCard {
+    MediaCard {
+        id: id.into(),
+        side,
+        skin,
+        body,
+        label: side.label().into(),
+        facts: None,
+        kind: None,
+        on_open: None,
+        focus: None,
+        shown: Shown::Live,
+    }
+}
+
+impl MediaCard {
+    /// What assistive technology reads for the card, such as
+    /// "Before: logo.png, 800 by 600 pixels, 17.4 KB".
+    pub fn a11y_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = label.into();
+        self
+    }
+
+    /// The size line under the image, such as "1024 × 768 · 17.4 KB".
+    pub fn facts(mut self, facts: impl Into<SharedString>) -> Self {
+        self.facts = Some(facts.into());
+        self
+    }
+
+    /// The file type the bytes turned out to be, drawn as a chip.
+    pub fn kind(mut self, kind: impl Into<SharedString>) -> Self {
+        self.kind = Some(kind.into());
+        self
+    }
+
+    /// Runs on a click, or on Enter while the card has focus. Only a card with an image opens.
+    pub fn on_open(mut self, open: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_open = Some(Rc::new(open));
+        self
+    }
+
+    pub fn focus_handle(mut self, handle: &FocusHandle) -> Self {
+        self.focus = Some(handle.clone());
+        self
+    }
+
+    pub fn shown(mut self, shown: Shown) -> Self {
+        self.shown = shown;
+        self
+    }
+}
+
+impl RenderOnce for MediaCard {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let skin = self.skin;
+        let on = Ground::Raised;
+        let fill = skin.ground(on);
+        let opens = matches!(self.body, MediaBody::Image { .. }) && self.on_open.is_some();
+        let mat = || {
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .p(SPACE_12)
+                .rounded(RADIUS_MD)
+                .bg(skin.ground(Ground::Base))
+                .border_1()
+                .border_color(skin.border)
+        };
+        let body = match self.body {
+            MediaBody::Image {
+                image,
+                width,
+                height,
+            } => mat()
+                .child(image_surface(image, width, height))
+                .into_any_element(),
+            MediaBody::Loading => mat()
+                .h(MEDIA_PLACEHOLDER_HEIGHT)
+                .child(
+                    Spinner::new()
+                        .with_size(ICON_SIZE)
+                        .color(skin.ink(Ink::Muted, skin.ground(Ground::Base))),
+                )
+                .into_any_element(),
+            MediaBody::Notice { text, copy_path } => {
+                let id = self.id.clone();
+                notice(
+                    ElementId::NamedChild(Arc::new(id.clone()), "notice".into()),
+                    NoticeTone::Neutral,
+                    text,
+                    skin,
+                )
+                .on(on)
+                .when_some(copy_path, |n, path| {
+                    n.action(
+                        button(
+                            ElementId::NamedChild(Arc::new(id), "copy-path".into()),
+                            "Copy Path",
+                            skin,
+                        )
+                        .on(on)
+                        .copies(path),
+                    )
+                })
+                .into_any_element()
+            }
+        };
+        let facts = (self.facts.is_some() || self.kind.is_some()).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap(SPACE_8)
+                .when_some(self.facts.clone(), |d, facts| {
+                    d.child(
+                        div()
+                            .min_w_0()
+                            .ty(Ty::Caption)
+                            .text_color(skin.ink(Ink::Muted, fill))
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .child(facts),
+                    )
+                })
+                .when_some(self.kind.clone(), |d, kind| {
+                    d.child(chip(
+                        ElementId::NamedChild(Arc::new(self.id.clone()), "kind".into()),
+                        kind,
+                        None,
+                        skin,
+                        on,
+                    ))
+                })
+        });
+        let mut frame = card(self.id.clone(), self.label.clone(), skin)
+            .frame()
+            .role(if opens { Role::Image } else { Role::Group })
+            .aria_label(self.label.clone())
+            .w_full()
+            .min_w_0()
+            .p(SPACE_12)
+            .gap(SPACE_8)
+            .child(
+                div()
+                    .ty(Ty::Heading)
+                    .text_color(skin.tone_ink(self.side.tone(), fill))
+                    .child(self.side.label()),
+            )
+            .child(body)
+            .children(facts);
+        if let (true, Some(open)) = (opens, self.on_open.clone()) {
+            let ring = focus_ring(skin, Ground::Base);
+            frame = tab_stop(frame, self.focus.as_ref())
+                .cursor_pointer()
+                .on_click(move |event, window, cx| open(event, window, cx));
+            frame = if self.shown == Shown::Focus {
+                frame.shadow(ring)
+            } else {
+                frame.focus_visible(move |s| s.shadow(ring))
+            };
+        }
+        frame
+    }
+}
+
+/// The two cards of a changed image, side by side, or one above the other when `stacked`.
+pub fn media_pair(before: impl IntoElement, after: impl IntoElement, stacked: bool) -> Div {
+    // Each card sits in a slot that takes half the row, or the whole width when stacked, so
+    // the card itself never grows along the column.
+    let slot = |card| {
+        div()
+            .min_w_0()
+            .map(|d| if stacked { d.w_full() } else { d.flex_1() })
+            .child(card)
+    };
+    div()
+        .w_full()
+        .flex()
+        .when(stacked, |d| d.flex_col())
+        .items_start()
+        .gap(SPACE_16)
+        .child(slot(before.into_any_element()))
+        .child(slot(after.into_any_element()))
+}
+
+/// A line of fact above a compare, such as how the dimensions changed, on `ground`. The line
+/// keeps its height without text, so the cards below do not move when the text arrives.
+pub fn media_note(text: Option<impl Into<SharedString>>, skin: Skin, ground: Ground) -> Div {
+    div()
+        .h(px(Ty::Caption.line_height()))
+        .ty(Ty::Caption)
+        .text_color(skin.ink(Ink::Muted, skin.ground(ground)))
+        .children(text.map(Into::into))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+    use diffz_core::media::{ImageFacts, ImageFormat};
+
+    #[test]
+    fn an_image_is_fitted_and_never_enlarged() {
+        assert_eq!(fit(size(800., 600.), size(400., 1000.)), size(400., 300.));
+        assert_eq!(fit(size(800., 600.), size(2000., 300.)), size(400., 300.));
+        assert_eq!(fit(size(100., 50.), size(2000., 2000.)), size(100., 50.));
+        assert_eq!(fit(size(100., 50.), size(0., 2000.)), size(0., 0.));
+    }
+
+    #[test]
+    fn a_texture_is_bgra_with_its_edges_copied_outward() {
+        let decoded = Decoded {
+            facts: ImageFacts {
+                format: ImageFormat::Png,
+                width: 2,
+                height: 1,
+            },
+            rgba: vec![1, 2, 3, 4, 5, 6, 7, 8],
+        };
+        let image = texture(&decoded).expect("a texture");
+        let size = image.size(0);
+        assert_eq!((size.width.0, size.height.0), (4, 3));
+        let bytes = image.as_bytes(0).unwrap();
+        // Row 1 is the image row: left border, the two pixels, right border.
+        assert_eq!(
+            &bytes[16..32],
+            &[3, 2, 1, 4, 3, 2, 1, 4, 7, 6, 5, 8, 7, 6, 5, 8]
+        );
+        assert_eq!(bytes.len() as u64, texture_bytes(2, 1));
+    }
+
+    #[test]
+    fn a_buffer_shorter_than_its_facts_makes_no_texture() {
+        let decoded = Decoded {
+            facts: ImageFacts {
+                format: ImageFormat::Png,
+                width: 2,
+                height: 2,
+            },
+            rgba: vec![0; 8],
+        };
+        assert!(texture(&decoded).is_none());
+    }
+}
