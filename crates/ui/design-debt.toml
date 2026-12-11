@@ -1,0 +1,126 @@
+# Counts of one-off text and colour styling per file outside design/, checked by
+# tests/design_debt.rs. A count may only go down; DESIGN_DEBT_UPDATE=1 rewrites the file
+# after debt is removed. Kinds: text_size, text_helper, font_weight, paint_label_size,
+# kit_variant, button_new, opacity_literal.
+#
+# A use that has to stay is listed below with the reason, and the test fails when an
+# exception stops matching anything:
+#
+# [[exception]]
+# file = "viewport/paint.rs"
+# kind = "text_size"
+# count = 1
+# reason = "..."
+
+[files."chrome.rs"]
+text_size = 15
+font_weight = 2
+kit_variant = 23
+button_new = 22
+opacity_literal = 12
+
+[files."chrome/files.rs"]
+text_size = 9
+kit_variant = 11
+button_new = 5
+opacity_literal = 10
+
+[files."comment_editor.rs"]
+text_size = 4
+font_weight = 1
+kit_variant = 6
+button_new = 3
+
+[files."comment_editor/menu.rs"]
+text_size = 20
+font_weight = 5
+kit_variant = 3
+button_new = 4
+opacity_literal = 9
+
+[files."controls.rs"]
+kit_variant = 2
+opacity_literal = 1
+
+[files."home/briefing.rs"]
+text_size = 27
+font_weight = 8
+kit_variant = 13
+button_new = 11
+opacity_literal = 7
+
+[files."home/center.rs"]
+text_size = 27
+font_weight = 4
+kit_variant = 44
+button_new = 21
+opacity_literal = 24
+
+[files."home/customize.rs"]
+text_size = 7
+font_weight = 3
+kit_variant = 7
+button_new = 4
+opacity_literal = 2
+
+[files."home/rail.rs"]
+text_size = 10
+font_weight = 2
+kit_variant = 20
+button_new = 9
+opacity_literal = 5
+
+[files."panels.rs"]
+text_size = 14
+kit_variant = 31
+button_new = 17
+opacity_literal = 8
+
+[files."panels/review.rs"]
+text_size = 3
+kit_variant = 2
+button_new = 6
+
+[files."reader.rs"]
+text_size = 1
+button_new = 1
+
+[files."reader/render.rs"]
+text_size = 1
+button_new = 3
+opacity_literal = 1
+
+[files."review_panels.rs"]
+text_size = 36
+font_weight = 5
+kit_variant = 36
+button_new = 19
+opacity_literal = 8
+
+[files."review_panels/conversation.rs"]
+text_size = 20
+font_weight = 1
+kit_variant = 11
+button_new = 6
+opacity_literal = 2
+
+[files."review_panels/thread.rs"]
+text_size = 8
+kit_variant = 7
+button_new = 4
+opacity_literal = 3
+
+[files."review_panels/trail.rs"]
+text_size = 5
+font_weight = 2
+kit_variant = 4
+button_new = 2
+opacity_literal = 1
+
+[files."rich_view.rs"]
+text_size = 3
+opacity_literal = 2
+
+[files."viewport/paint.rs"]
+paint_label_size = 3
+opacity_literal = 7

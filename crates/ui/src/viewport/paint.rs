@@ -27,12 +27,13 @@ impl Viewport {
                             label,
                             point(
                                 row_bounds.left() + px(10.0),
-                                y + px(
-                                    (p.row.height - p.row.band - (self.font_size - 1.0) * 1.4) / 2.
-                                ),
+                                y + px((p.row.height
+                                    - p.row.band
+                                    - crate::design::diff_label_size(self.font_size) * 1.4)
+                                    / 2.),
                             ),
                             skin.muted,
-                            self.font_size - 1.0,
+                            crate::design::diff_label_size(self.font_size),
                             &self.family,
                             window,
                             cx,
@@ -305,7 +306,7 @@ impl Viewport {
                             "↪",
                             point(x + px(cell.gutter - 20.0), cy),
                             skin.muted,
-                            self.font_size - 2.0,
+                            crate::design::diff_glyph_size(self.font_size),
                             &self.family,
                             window,
                             cx,
