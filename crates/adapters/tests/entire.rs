@@ -11,6 +11,8 @@ use diffz_core::{
 const PROJECT: &str = "https://entire.com/et/acme/-/trails/42";
 const CHANGE: &str = "https://entire.com/et/acme/-/trails/42/changes/widget/7";
 const LEGACY: &str = "https://entire.io/et/acme/widget/trails/7/title-slug";
+#[cfg(unix)]
+const CHANGE_API: &str = "/api/v1/repos/01JBBBBBBBBBBBBBBBBBBBBBBB/changes/7";
 
 #[test]
 fn entire_addresses_keep_project_and_change_numbers_distinct() {
@@ -129,6 +131,15 @@ fn capture(reader: &EntireReader, address: &str) -> diffz_adapters::Result<Snaps
         &TrailAddress::parse(address).unwrap(),
         Cancellation::default(),
     )
+}
+
+#[cfg(unix)]
+fn request_log(dir: &tempfile::TempDir) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(dir.path().join("calls.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
 }
 
 #[test]
@@ -291,7 +302,7 @@ fn invalid_catalog_routing_fails_before_reading_change_or_diff() {
             assert!(!err.contains("signature"));
             assert!(!err.contains("evil.example"));
             let calls = std::fs::read_to_string(dir.path().join("calls.jsonl")).unwrap();
-            assert!(!calls.contains("/trails/7"), "{scenario}");
+            assert!(!calls.contains("/api/v1/repos/"), "{scenario}");
             assert!(!calls.contains("/api/v1/git/"), "{scenario}");
             if scenario.ends_with("inline") {
                 assert!(!calls.contains("/api/v1/clusters"), "{scenario}");
@@ -410,7 +421,38 @@ fn cancellation_during_cluster_catalog_read_aborts_capture() {
     assert!(dir.path().join("catalog-waiting").exists());
     assert!(result.unwrap_err().to_string().contains("cancelled"));
     let calls = std::fs::read_to_string(dir.path().join("calls.jsonl")).unwrap();
-    assert!(!calls.contains("/trails/7"));
+    assert!(!calls.contains("/api/v1/repos/"));
+}
+
+#[test]
+#[cfg(unix)]
+fn incomplete_repository_lookups_stop_before_regional_reads() {
+    for scenario in [
+        "directory-incomplete",
+        "directory-truncated",
+        "directory-next-page",
+    ] {
+        let (dir, reader) = fixture(scenario);
+        let err = capture(&reader, CHANGE).unwrap_err().to_string();
+        assert!(err.contains("lookup was incomplete"), "{scenario}: {err}");
+        let calls = request_log(&dir);
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|call| {
+                    call["args"][6]
+                        .as_str()
+                        .is_some_and(|path| path.starts_with("/api/v1/repos?filter="))
+                })
+                .count(),
+            1,
+            "{scenario}"
+        );
+        assert!(
+            calls.iter().all(|call| call["args"][2] != "cell"),
+            "{scenario}"
+        );
+    }
 }
 
 #[test]
@@ -441,7 +483,7 @@ fn explicit_change_reads_need_only_repository_access_and_a_verified_parent() {
     let child = capture(&reader, CHANGE).unwrap();
     assert_eq!(capture(&reader, LEGACY).unwrap().id, child.id);
     let calls = std::fs::read_to_string(dir.path().join("calls.jsonl")).unwrap();
-    assert!(!calls.contains("/api/v1/projects/resolve/"));
+    assert!(!calls.contains("/api/v1/project-resolver/"));
     assert!(!calls.contains("/api/v1/et/acme/trails/"));
     assert!(
         capture(&reader, PROJECT)
@@ -1171,8 +1213,30 @@ fn discussion_lists_preserve_identity_pagination_and_unanchored_finding_context(
     assert_eq!(detail.messages[0].replies[0].id, "reply_1");
     assert_eq!(detail.messages[0].replies[0].identity["kind"], "agent");
     assert_eq!(detail.messages[0].replies[0].body, "");
-    let calls = std::fs::read_to_string(dir.path().join("calls.jsonl")).unwrap();
-    assert!(!calls.contains("include_messages"));
+    let calls = request_log(&dir);
+    let endpoints: Vec<_> = calls
+        .iter()
+        .filter_map(|call| call["args"][6].as_str())
+        .collect();
+    assert!(endpoints.contains(&CHANGE_API));
+    let discussions = format!("{CHANGE_API}/discussions");
+    assert!(endpoints.iter().any(|endpoint| {
+        endpoint
+            .split_once('?')
+            .is_some_and(|(path, _)| path == discussions)
+    }));
+    assert!(endpoints.contains(&format!("{discussions}/discussion_1").as_str()));
+    assert!(!endpoints.iter().any(|endpoint| {
+        endpoint
+            .strip_prefix("/api/v1/repos/")
+            .and_then(|path| path.split('/').nth(1))
+            == Some("trails")
+    }));
+    assert!(
+        endpoints
+            .iter()
+            .all(|endpoint| !endpoint.contains("include_messages"))
+    );
     for scenario in [
         "discussion-denied",
         "discussion-malformed",

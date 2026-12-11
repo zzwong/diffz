@@ -6,6 +6,10 @@ use diffz_core::patch::*;
 use diffz_core::provider::ReviewRules;
 use diffz_core::review::*;
 
+#[cfg(unix)]
+#[path = "support/fake_cli.rs"]
+mod fake_cli;
+
 fn rules(provider: &ProviderId) -> &'static dyn ReviewRules {
     if *provider == ProviderId::GITLAB {
         &GitlabRules
@@ -162,6 +166,71 @@ fn stored_outbox_reviews_still_verify() {
         assert!(!r.verify(other), "{:?}", g.provider);
         assert_eq!(serde_json::to_string(&r).unwrap(), g.stored);
     }
+}
+
+#[test]
+#[cfg(unix)]
+fn entire_v0_4_2_snapshot_resumes_and_reopens_with_the_same_id() {
+    use diffz_adapters::{
+        entire::{EntireProvider, EntireReader, EntireRules},
+        service::Services,
+    };
+    use diffz_core::provider::{Cancellation, OpenRequest, WorkbenchServices};
+    use std::{io::Read, sync::Arc};
+
+    // The stored snapshot came from opening the normal fake Change with v0.4.2.
+    const SAVED_ID: &str = "fb1c0e43c08e01baf70616892f60b7e5dbf6e2107ea7027b2645c0087de203ad";
+    const SAVED_URL: &str = "https://entire.com/et/acme/-/trails/42/changes/widget/7";
+    let dir = tempfile::tempdir().unwrap();
+    let cli = dir.path().join("entire");
+    fake_cli::write_executable(&cli, include_str!("support/fake_entire.py"));
+    let state = dir.path().join("state");
+    let mut services = Services::new(&state, false).unwrap();
+    services.register(
+        Arc::new(EntireProvider::new(Some(Arc::new(EntireReader::new(cli))))),
+        false,
+    );
+
+    let stored = include_bytes!("fixtures/entire_v0_4_2_snapshot.json");
+    let mut packed = Vec::new();
+    flate2::bufread::ZlibEncoder::new(stored.as_slice(), flate2::Compression::default())
+        .read_to_end(&mut packed)
+        .unwrap();
+    rusqlite::Connection::open(state.join("review.sqlite3"))
+        .unwrap()
+        .execute(
+            "INSERT INTO snapshots (id, title, data) VALUES (?1, 'Saved Entire review', ?2)",
+            rusqlite::params![SAVED_ID, packed],
+        )
+        .unwrap();
+
+    let id = SnapshotId(SAVED_ID.into());
+    let resumed = services
+        .open(OpenRequest::Resume(id.clone()), Cancellation::default())
+        .unwrap();
+    assert_eq!(resumed.snapshot.id, id);
+    assert!(
+        !dir.path().join("calls.jsonl").exists(),
+        "resume is offline"
+    );
+    let target = resumed.snapshot.remote.as_ref().unwrap();
+    assert_eq!(target.entire.as_ref().unwrap().address, SAVED_URL);
+    let address = EntireRules.reopen_address(target);
+    assert_eq!(address, SAVED_URL);
+    let reopened = services
+        .open(
+            OpenRequest::Remote {
+                provider: ProviderId::ENTIRE,
+                address,
+            },
+            Cancellation::default(),
+        )
+        .unwrap();
+    assert_eq!(reopened.snapshot.id, id);
+    assert_eq!(
+        EntireRules.reopen_address(reopened.snapshot.remote.as_ref().unwrap()),
+        SAVED_URL
+    );
 }
 
 #[test]
