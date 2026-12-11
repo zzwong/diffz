@@ -1,7 +1,6 @@
 //! Reading surface and application chrome. Provider, SQL, and process code stay out of this crate.
 mod app;
 mod commands;
-mod controls;
 pub mod design;
 mod file_browser;
 mod home;

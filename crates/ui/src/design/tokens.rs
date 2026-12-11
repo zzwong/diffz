@@ -1,4 +1,4 @@
-use gpui_kit::{BoxShadow, FontWeight, Pixels, hsla, point, px};
+use gpui_kit::{BoxShadow, FontWeight, Pixels, Rems, hsla, point, px, rems};
 
 /// A step on the text ramp. Each role fixes size, line height and weight together, so a
 /// surface cannot ask for a size without the weight and leading that belong to it.
@@ -61,6 +61,9 @@ pub const SPACE_12: Pixels = px(12.);
 pub const SPACE_16: Pixels = px(16.);
 pub const SPACE_20: Pixels = px(20.);
 
+/// The space between Markdown paragraphs.
+pub const PARAGRAPH_GAP: Rems = rems(0.6);
+
 pub const RADIUS_SM: Pixels = px(5.);
 pub const RADIUS_MD: Pixels = px(7.);
 pub const RADIUS_LG: Pixels = px(10.);
@@ -79,9 +82,12 @@ pub const KEYCAP_HEIGHT: Pixels = px(18.);
 pub const BAR_HEIGHT: Pixels = px(36.);
 pub const TOGGLE_WIDTH: Pixels = px(36.);
 pub const TOGGLE_HEIGHT: Pixels = px(20.);
+pub const TOGGLE_KNOB: Pixels = px(14.);
 
 pub const ICON_SIZE: Pixels = px(16.);
 pub const ICON_SIZE_SMALL: Pixels = px(13.);
+/// Arrow and Enter glyphs in a keycap, drawn as icons since interface fonts often lack them.
+pub const KEYCAP_ICON_SIZE: Pixels = px(12.);
 
 /// Painted labels in the diff follow the code font, so they stay in proportion when the
 /// reader changes its size. These are the offsets from the code font size.
@@ -102,6 +108,25 @@ pub fn diff_glyph_size(code_font_size: f32) -> f32 {
 pub fn floating_card_shadow() -> Vec<BoxShadow> {
     vec![shadow(12., 32., 0.40), shadow(1., 3., 0.25)]
 }
+
+/// What a modal overlay dims the window with. It is black at 45% whatever the skin, so the
+/// raised card reads as above the page in light skins too.
+pub fn backdrop() -> gpui_kit::Hsla {
+    hsla(0., 0., 0., 0.45)
+}
+
+/// Widths of a modal overlay, and the range an anchored one takes by its content.
+pub const PICKER_WIDTH: Pixels = px(560.);
+pub const SHEET_WIDTH: Pixels = px(680.);
+pub const ANCHORED_MIN_WIDTH: Pixels = px(240.);
+pub const ANCHORED_MAX_WIDTH: Pixels = px(360.);
+/// Space kept between an anchored overlay and the window's edges, and between it and its
+/// anchor.
+pub const ANCHORED_MARGIN: Pixels = px(8.);
+pub const ANCHORED_GAP: Pixels = px(4.);
+pub const ANCHORED_MAX_HEIGHT: Pixels = px(420.);
+/// How far below the window's top a modal card starts, leaving the toolbar in view.
+pub const MODAL_TOP: Pixels = px(72.);
 
 /// The shadow of a sheet that covers part of the window.
 pub fn sheet_shadow() -> Vec<BoxShadow> {

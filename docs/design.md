@@ -139,6 +139,80 @@ A row can be current and under the cursor at once. Then the cursor look wins
 and the row keeps Semibold. Hover is the `control_hover` fill. Focus is the
 ring. None of these depends on animation.
 
+## Interface font
+
+On macOS the interface uses `.SystemUIFont`. On Linux it uses the first
+installed family of `LINUX_UI_FONTS` in `crates/ui/src/theme.rs`: Noto Sans,
+Adwaita Sans, DejaVu Sans, Ubuntu, Cantarell. The roles above need four
+distinct weights, and the order puts first the families that have them.
+
+GPUI on Linux resolves families through its own font database, not through
+fontconfig's substitution. Two things follow:
+
+- `.SystemUIFont` means IBM Plex Sans there. Few systems install it.
+- A family GPUI cannot find falls back to the first installed font of a
+  fixed list, at Regular only. Medium, Semibold and Bold then all draw as
+  Regular.
+
+The Type page of `diffz --gallery` draws a weight specimen of the interface
+family and of the other candidates, and says how many faces each one
+resolves to. On a Fedora 44 machine without DejaVu, where `fc-match "DejaVu
+Sans"` answers `NotoSans[wght].ttf: "Noto Sans" "Regular"`:
+
+| Request          | Draws        | Faces for Regular, Medium, Semibold, Bold |
+| ---------------- | ------------ | ----------------------------------------- |
+| `Noto Sans`      | Noto Sans    | 4                                         |
+| `Adwaita Sans`   | Adwaita Sans | 4                                         |
+| `.SystemUIFont`  | Adwaita Sans | 1                                         |
+| `DejaVu Sans`    | Adwaita Sans | 1                                         |
+
+With `FONTCONFIG_FILE` pointing at a configuration that holds only DejaVu
+Sans and DejaVu Sans Mono, the interface becomes DejaVu Sans with two faces:
+Medium draws as Book and Semibold as Bold. Every other request draws DejaVu
+Sans with one face. So on a DejaVu-only machine Medium is not distinguishable
+from Regular, which rule 3 already allows for.
+
+Noto Sans here is a variable font; the renderer patch in `patches/`
+instances its weight axis. Adwaita Sans ships static Medium and SemiBold
+faces.
+
+## Shared blocks
+
+`crates/ui/src/design/` holds one block per job. Run `diffz --gallery` to see
+every block in every state, in either built-in skin. The gallery reads no
+state directory and opens no review.
+
+- `controls.rs`: `Button` in five styles (Quiet, Neutral, Accent, Primary,
+  Danger), `Segmented`, `Toggle`, `keycap` and `key_hints`, `chip`,
+  `status_mark`, `Field`, `Disclosure`. A disabled button says why, beside
+  it or in the status bar. A copy button says Copied for two seconds.
+- `rows.rs`: `ListRow` with the cursor, current and chosen looks above,
+  `section_label`, `SectionHeading`, `Card` and `Row`.
+- `frames.rs`: `PanelHeader`, `Overlay` (a centred modal, Picker 560 px or
+  Sheet 680 px wide, or a menu anchored to a control, 240 to 360 px wide),
+  `menu` and `menu_row`, `Notice` in five tones (Neutral, Accent, Ok,
+  Warning, Danger), `empty`.
+- `markdown.rs`: the rendered-Markdown style for descriptions and comments.
+- `a11y.rs`: the disabled state that assistive technology reads, and the
+  arrow-key walk through a menu's rows. Every block also sets its own role
+  and name.
+
+A modal keeps Tab inside, closes on Esc or a click on the backdrop, and
+gives focus back to the control that opened it. Tab stays inside through
+gpui-base's focus trap: the window root takes Tab and Shift-Tab as actions
+before any key listener sees them, so a key listener on the card cannot
+keep focus in. An anchored menu opens below its anchor and flips above it,
+and stays 8 px inside the window. Up and Down move between its rows, and a
+second click on its anchor closes it. The backdrop is black at 45%.
+
+A keycap draws arrows and Enter as icons. Noto Sans has no arrow glyphs,
+and the face fontconfig falls back to draws them too small to read at the
+keycap's 10 px.
+
+The focus ring is two shadows: a 2 px ring with a 1 px gap in the ground's
+colour. A row paints its fill on its inner element, because the gap shadow
+of a focused row would otherwise cover the row's own fill.
+
 ## Where the pieces came from
 
 The contrast maths and the solved inks are ported from rex-ox at commit
@@ -152,6 +226,22 @@ The contrast maths and the solved inks are ported from rex-ox at commit
   `ink_on`, `on_accent`).
 - `Skin::focus_ring`: the 3:1 solver in
   `crates/gui/src/text_field_chrome.rs` (`field_focus_ring`).
+
+The blocks follow rex-ox at the same commit:
+
+- Buttons, segments, toggles, rows, cards and section headings:
+  `crates/gui/src/settings_window/kit.rs`.
+- Accessibility nodes: `crates/gui/src/a11y.rs`.
+- Fields and the focus ring: `crates/gui/src/text_field_chrome.rs`.
+- Chips and status marks: `crates/gui/src/chrome/badges.rs`.
+- Anchored menus: `crates/gui/src/popover.rs`.
+- Picker rows, sections and key hints:
+  `crates/gui/src/palette/presentation.rs`.
+
+rex-ox's vendored renderer resolves `.SystemUIFont` through fontconfig to a
+family with a real Bold (`select_system_ui_fallback`). diffz's pinned GPUI
+has no such call, so `pick_ui_font` chooses the family from the installed
+names instead.
 
 Where diffz differs: inks and rings step toward the skin's own darkest or
 lightest ink first, where rex-ox steps toward fixed black or white. diffz

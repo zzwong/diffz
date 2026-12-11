@@ -13,10 +13,10 @@
 # reason = "..."
 
 [files."chrome.rs"]
-text_size = 15
+text_size = 14
 font_weight = 2
 kit_variant = 23
-button_new = 22
+button_new = 12
 opacity_literal = 12
 
 [files."chrome/files.rs"]
@@ -37,10 +37,6 @@ font_weight = 5
 kit_variant = 3
 button_new = 4
 opacity_literal = 9
-
-[files."controls.rs"]
-kit_variant = 2
-opacity_literal = 1
 
 [files."home/briefing.rs"]
 text_size = 27
@@ -71,9 +67,9 @@ button_new = 9
 opacity_literal = 5
 
 [files."panels.rs"]
-text_size = 14
-kit_variant = 31
-button_new = 17
+text_size = 13
+kit_variant = 29
+button_new = 16
 opacity_literal = 8
 
 [files."panels/review.rs"]

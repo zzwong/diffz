@@ -63,6 +63,7 @@ Options:
   --doctor                  Check which external tools exist, then exit
   --probe FILE              Write a report on native text measurement; requires --probe-output
   --probe-output PATH       Destination for the JSON report written by --probe
+  --gallery                 Show every shared interface block in every state; must be the only argument
   --version                 Show the version, then exit
   --help                    Show this help
 
@@ -72,7 +73,7 @@ pull request, merge request, Trail, or compare URL.
 diffz returns at once. A window already running on the same state directory takes the
 request and comes to the front; otherwise a new window starts in the background. The
 exit status says whether the request was taken. --help, --version, --doctor, --inspect,
-and --probe never hand off or detach.
+--probe and --gallery never hand off or detach.
 
 Run with no arguments and diffz opens Home. Repositories are only read:
 diffz will not check out, stage, or alter anything in them. All network access
@@ -641,6 +642,15 @@ fn run(activation_token: Option<String>) -> Result<()> {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     if let Some(text) = early_exit(&args) {
         return print(&text);
+    }
+    if args == ["--gallery"] {
+        #[cfg(feature = "desktop")]
+        {
+            diffz_ui::design::gallery::launch_gallery(activation_token.take());
+            return Ok(());
+        }
+        #[cfg(not(feature = "desktop"))]
+        bail!("the gallery requires --features desktop");
     }
     if args == ["--doctor"] {
         let mut report = format!(
