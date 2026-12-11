@@ -31,16 +31,222 @@ pub struct Skin {
     /// Color used for highlighted types, namespaces, labels, and attributes.
     pub symbol: Hsla,
     tokens: [Hsla; Token::ALL.len()],
+    spec: SkinSpec,
+    dark: bool,
 }
+
+/// The surface a piece of interface sits on. Derived colours are solved against one of
+/// these, or against the exact fill the text is drawn on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ground {
+    Base,
+    Surface,
+    Raised,
+}
+
+impl Ground {
+    pub const ALL: [Ground; 3] = [Ground::Base, Ground::Surface, Ground::Raised];
+}
+
+/// A meaning a fill or an ink can carry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Accent,
+    Ok,
+    Warn,
+    Danger,
+}
+
+impl Tone {
+    pub const ALL: [Tone; 4] = [Tone::Accent, Tone::Ok, Tone::Warn, Tone::Danger];
+}
+
+/// How strongly text reads against its fill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ink {
+    Text,
+    Muted,
+    Faint,
+}
+
+impl Ink {
+    pub const ALL: [Ink; 3] = [Ink::Text, Ink::Muted, Ink::Faint];
+}
+
+/// Contrast every ink is solved to against the fill it is drawn on.
+const READ_RATIO: f32 = 4.5;
+/// Contrast of a focus ring against what it sits on.
+const RING_RATIO: f32 = 3.0;
+/// `Faint` dims `Muted` toward the fill in tenths, up to four of them. A smaller step would
+/// not show as a different ink.
+const FAINT_STEP: f32 = 0.1;
+const FAINT_MAX_STEPS: u32 = 4;
+
+impl Skin {
+    fn ground_rgb(self, ground: Ground) -> Rgb {
+        match ground {
+            Ground::Base => self.spec.base,
+            Ground::Surface => self.spec.surface,
+            Ground::Raised => self.spec.raised,
+        }
+    }
+
+    fn tone_rgb(self, tone: Tone) -> Rgb {
+        match tone {
+            Tone::Accent => self.spec.accent,
+            Tone::Ok => self.spec.positive,
+            Tone::Warn => self.spec.warning,
+            Tone::Danger => self.spec.negative,
+        }
+    }
+
+    fn on_rgb(self, fill: Rgb) -> Rgb {
+        let (a, b) = (self.spec.base, self.spec.text);
+        let (lightest, darkest) = if a.luminance() >= b.luminance() {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        if fill.contrast_ratio(darkest) >= fill.contrast_ratio(lightest) {
+            darkest
+        } else {
+            lightest
+        }
+    }
+
+    /// `colour` moved toward `on` of the fill until it reaches `ratio`. When the skin's own
+    /// extreme is not enough, as with a mid-tone fill, the walk goes on to pure black or white
+    /// so the ratio holds on every fill.
+    fn solve(self, colour: Rgb, fill: Rgb, ratio: f32) -> Rgb {
+        let extreme = self.on_rgb(fill);
+        let solved = colour.step_until(extreme, fill, ratio);
+        if solved.contrast_ratio(fill) >= ratio {
+            return solved;
+        }
+        let (white, black) = (Rgb(255, 255, 255), Rgb(0, 0, 0));
+        let end = if fill.contrast_ratio(white) >= fill.contrast_ratio(black) {
+            white
+        } else {
+            black
+        };
+        colour.step_until(end, fill, ratio)
+    }
+
+    fn ink_rgb(self, ink: Ink, fill: Rgb) -> Rgb {
+        let solved = |colour: Rgb| self.solve(colour, fill, READ_RATIO);
+        match ink {
+            Ink::Text => solved(self.spec.text),
+            Ink::Muted => solved(self.spec.muted),
+            Ink::Faint => {
+                let muted = solved(self.spec.muted);
+                (1..=FAINT_MAX_STEPS)
+                    .rev()
+                    .map(|steps| muted.mix(fill, steps as f32 * FAINT_STEP))
+                    .find(|dimmed| dimmed.contrast_ratio(fill) >= READ_RATIO)
+                    .unwrap_or(muted)
+            }
+        }
+    }
+
+    fn ink_over(self, ground: Ground, alpha_dark: f32, alpha_light: f32) -> Rgb {
+        let alpha = if self.dark { alpha_dark } else { alpha_light };
+        Rgb::composite(self.ground_rgb(ground), self.spec.text, alpha)
+    }
+
+    /// A ground as an opaque colour.
+    pub fn ground(self, ground: Ground) -> Hsla {
+        c(self.ground_rgb(ground))
+    }
+
+    /// The fill of a control resting on `ground`: the text colour at 8% (6% in a light skin),
+    /// composited so that inks can be solved against it.
+    pub fn control(self, ground: Ground) -> Hsla {
+        c(self.ink_over(ground, 0.08, 0.06))
+    }
+
+    /// The fill of a control under the pointer: the text colour at 13% (11% in a light skin).
+    pub fn control_hover(self, ground: Ground) -> Hsla {
+        c(self.ink_over(ground, 0.13, 0.11))
+    }
+
+    /// A tone at 16% over `ground`: the resting fill of a badge, a chosen row or a notice.
+    pub fn tint(self, tone: Tone, ground: Ground) -> Hsla {
+        c(Rgb::composite(
+            self.ground_rgb(ground),
+            self.tone_rgb(tone),
+            0.16,
+        ))
+    }
+
+    /// A tone at 24% over `ground`.
+    pub fn tint_hover(self, tone: Tone, ground: Ground) -> Hsla {
+        c(Rgb::composite(
+            self.ground_rgb(ground),
+            self.tone_rgb(tone),
+            0.24,
+        ))
+    }
+
+    /// A tone at 35% over `ground`, for the outline of a tint.
+    pub fn tint_border(self, tone: Tone, ground: Ground) -> Hsla {
+        c(Rgb::composite(
+            self.ground_rgb(ground),
+            self.tone_rgb(tone),
+            0.35,
+        ))
+    }
+
+    /// The skin's darkest or lightest ink, whichever has more contrast on `fill`.
+    pub fn on(self, fill: Hsla) -> Hsla {
+        c(self.on_rgb(to_rgb(fill)))
+    }
+
+    /// Text drawn on a solid `accent` fill.
+    pub fn on_accent(self) -> Hsla {
+        c(self.on_rgb(self.spec.accent))
+    }
+
+    /// The theme's `text`, `muted` or a dimmer step of `muted`, solved to read at 4.5:1 on
+    /// `fill`. A colour that already reads is returned as it is. `Faint` is `muted` dimmed
+    /// toward the fill by up to 40% while it keeps 4.5:1, so it equals `Muted` where there is
+    /// no room to dim.
+    pub fn ink(self, ink: Ink, fill: Hsla) -> Hsla {
+        c(self.ink_rgb(ink, to_rgb(fill)))
+    }
+
+    /// A tone colour as text on `fill`, solved to read at 4.5:1.
+    pub fn tone_ink(self, tone: Tone, fill: Hsla) -> Hsla {
+        let fill = to_rgb(fill);
+        c(self.solve(self.tone_rgb(tone), fill, READ_RATIO))
+    }
+
+    /// The accent, solved to show at 3:1 on `ground`.
+    pub fn focus_ring(self, ground: Ground) -> Hsla {
+        self.focus_ring_on(self.ground(ground))
+    }
+
+    /// The accent, solved to show at 3:1 on an exact `fill`.
+    pub fn focus_ring_on(self, fill: Hsla) -> Hsla {
+        let fill = to_rgb(fill);
+        c(self.solve(self.spec.accent, fill, RING_RATIO))
+    }
+}
+
+fn to_rgb(color: Hsla) -> Rgb {
+    let rgba = gpui_kit::Rgba::from(color);
+    let channel = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
+    Rgb(channel(rgba.r), channel(rgba.g), channel(rgba.b))
+}
+
 impl Skin {
     pub fn new(dark: bool) -> Self {
         let spec = SkinSpec::builtin(if dark { Mode::Dark } else { Mode::Light });
-        Self::build(&spec, |t| spec.token(t))
+        Self::build(&spec, dark, |t| spec.token(t))
     }
     pub fn from_theme(theme: &Theme) -> Skin {
-        Self::build(&theme.skin, |t| theme.token(t))
+        Self::build(&theme.skin, theme.mode == Mode::Dark, |t| theme.token(t))
     }
-    fn build(s: &SkinSpec, token: impl Fn(Token) -> Rgb) -> Skin {
+    fn build(s: &SkinSpec, dark: bool, token: impl Fn(Token) -> Rgb) -> Skin {
         Skin {
             base: c(s.base),
             surface: c(s.surface),
@@ -60,6 +266,8 @@ impl Skin {
             function: c(s.function),
             symbol: c(s.symbol),
             tokens: Token::ALL.map(|t| c(token(t))),
+            spec: *s,
+            dark,
         }
     }
     pub fn token(self, t: Token) -> Hsla {
@@ -153,5 +361,292 @@ mod tests {
         let skin = Skin::from_theme(&theme);
         assert_eq!(skin.token(Token::Comment), c(Rgb(255, 0, 0)));
         assert_eq!(skin.token(Token::Punctuation), skin.muted);
+    }
+
+    const BUILTIN: [bool; 2] = [true, false];
+
+    fn solid(skin: Skin, ground: Ground) -> Rgb {
+        to_rgb(skin.ground(ground))
+    }
+
+    /// Every ink the interface can draw on `fill`, with the label of the one that failed.
+    fn assert_inks_read_on(skin: Skin, fill: Hsla, what: &str) {
+        let fill_rgb = to_rgb(fill);
+        for ink in Ink::ALL {
+            let ratio = to_rgb(skin.ink(ink, fill)).contrast_ratio(fill_rgb);
+            assert!(ratio >= 4.5, "{ink:?} on {what} is {ratio:.2}:1");
+        }
+        for tone in Tone::ALL {
+            let ratio = to_rgb(skin.tone_ink(tone, fill)).contrast_ratio(fill_rgb);
+            assert!(ratio >= 4.5, "{tone:?} ink on {what} is {ratio:.2}:1");
+        }
+    }
+
+    #[test]
+    fn hsla_round_trips_every_eight_bit_colour_it_is_asked_to_hold() {
+        for r in (0..=255u32).step_by(5) {
+            for g in (0..=255u32).step_by(5) {
+                for b in 0..=255u32 {
+                    let rgb = Rgb(r as u8, g as u8, b as u8);
+                    assert_eq!(to_rgb(c(rgb)), rgb);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn inks_read_on_every_ground() {
+        for dark in BUILTIN {
+            let skin = Skin::new(dark);
+            for ground in Ground::ALL {
+                assert_inks_read_on(
+                    skin,
+                    skin.ground(ground),
+                    &format!("{ground:?} (dark {dark})"),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn inks_read_on_controls_and_their_hover() {
+        for dark in BUILTIN {
+            let skin = Skin::new(dark);
+            for ground in Ground::ALL {
+                for (fill, name) in [
+                    (skin.control(ground), "control"),
+                    (skin.control_hover(ground), "control hover"),
+                ] {
+                    assert_inks_read_on(skin, fill, &format!("{name} on {ground:?} (dark {dark})"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn inks_read_on_tints_and_their_hover() {
+        for dark in BUILTIN {
+            let skin = Skin::new(dark);
+            for ground in [Ground::Surface, Ground::Raised] {
+                for tone in Tone::ALL {
+                    for (fill, name) in [
+                        (skin.tint(tone, ground), "tint"),
+                        (skin.tint_hover(tone, ground), "tint hover"),
+                    ] {
+                        assert_inks_read_on(
+                            skin,
+                            fill,
+                            &format!("{tone:?} {name} on {ground:?} (dark {dark})"),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn text_on_an_accent_fill_reads() {
+        for dark in BUILTIN {
+            let skin = Skin::new(dark);
+            let ratio = to_rgb(skin.on_accent()).contrast_ratio(to_rgb(skin.accent));
+            assert!(ratio >= 4.5, "on_accent is {ratio:.2}:1 (dark {dark})");
+        }
+    }
+
+    #[test]
+    fn on_picks_the_skins_darkest_or_lightest_ink() {
+        for dark in BUILTIN {
+            let skin = Skin::new(dark);
+            let spec = SkinSpec::builtin(if dark { Mode::Dark } else { Mode::Light });
+            let (lightest, darkest) = if dark {
+                (spec.text, spec.base)
+            } else {
+                (spec.base, spec.text)
+            };
+            assert_eq!(
+                to_rgb(skin.on(skin.base)),
+                if dark { lightest } else { darkest }
+            );
+            assert_eq!(to_rgb(skin.on(c(Rgb(255, 255, 255)))), darkest);
+            assert_eq!(to_rgb(skin.on(c(Rgb(0, 0, 0)))), lightest);
+        }
+    }
+
+    #[test]
+    fn the_focus_ring_is_seen_on_every_ground_and_tint() {
+        for dark in BUILTIN {
+            let skin = Skin::new(dark);
+            for ground in Ground::ALL {
+                let ratio = to_rgb(skin.focus_ring(ground)).contrast_ratio(solid(skin, ground));
+                assert!(
+                    ratio >= 3.0,
+                    "ring on {ground:?} is {ratio:.2}:1 (dark {dark})"
+                );
+            }
+            for ground in [Ground::Surface, Ground::Raised] {
+                for tone in Tone::ALL {
+                    for fill in [skin.tint(tone, ground), skin.tint_hover(tone, ground)] {
+                        let ratio = to_rgb(skin.focus_ring_on(fill)).contrast_ratio(to_rgb(fill));
+                        assert!(
+                            ratio >= 3.0,
+                            "ring on {tone:?} tint is {ratio:.2}:1 (dark {dark})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn faint_is_muted_where_muted_has_no_room_to_dim() {
+        let light = Skin::new(false);
+        let dark = Skin::new(true);
+        for ground in Ground::ALL {
+            let fill = light.ground(ground);
+            assert_eq!(
+                light.ink(Ink::Faint, fill),
+                light.ink(Ink::Muted, fill),
+                "light {ground:?}"
+            );
+            let fill = dark.ground(ground);
+            assert_ne!(
+                dark.ink(Ink::Faint, fill),
+                dark.ink(Ink::Muted, fill),
+                "dark {ground:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn faint_never_dims_past_forty_percent() {
+        // White on black reads at 4.5:1 well past a 40% dim (about 50% still passes), so
+        // only the cap stops the walk.
+        let theme = Theme::parse(
+            "[skin]\nbase = \"#000000\"\nsurface = \"#000000\"\nraised = \"#000000\"\n\
+             text = \"#ffffff\"\nmuted = \"#ffffff\"\n",
+            std::path::Path::new("."),
+        )
+        .unwrap();
+        let skin = Skin::from_theme(&theme);
+        let fill = skin.ground(Ground::Base);
+        let muted = to_rgb(skin.ink(Ink::Muted, fill));
+        assert_eq!(muted, Rgb(255, 255, 255));
+        let past_the_cap = muted.mix(to_rgb(fill), 0.5);
+        assert!(
+            past_the_cap.contrast_ratio(to_rgb(fill)) >= 4.5,
+            "the fixture must leave room past the cap"
+        );
+        assert_eq!(
+            to_rgb(skin.ink(Ink::Faint, fill)),
+            muted.mix(to_rgb(fill), 0.4)
+        );
+    }
+
+    #[test]
+    fn control_and_tint_fills_are_the_documented_mixes_over_the_ground() {
+        let dark = Skin::new(true);
+        let spec = SkinSpec::builtin(Mode::Dark);
+        let ground = spec.surface;
+        assert_eq!(
+            to_rgb(dark.control(Ground::Surface)),
+            Rgb::composite(ground, spec.text, 0.08)
+        );
+        assert_eq!(
+            to_rgb(dark.control_hover(Ground::Surface)),
+            Rgb::composite(ground, spec.text, 0.13)
+        );
+        assert_eq!(
+            to_rgb(dark.tint(Tone::Ok, Ground::Surface)),
+            Rgb::composite(ground, spec.positive, 0.16)
+        );
+        assert_eq!(
+            to_rgb(dark.tint_hover(Tone::Warn, Ground::Surface)),
+            Rgb::composite(ground, spec.warning, 0.24)
+        );
+        assert_eq!(
+            to_rgb(dark.tint_border(Tone::Danger, Ground::Surface)),
+            Rgb::composite(ground, spec.negative, 0.35)
+        );
+        assert_eq!(
+            to_rgb(dark.tint(Tone::Accent, Ground::Surface)),
+            Rgb::composite(ground, spec.accent, 0.16)
+        );
+
+        let light = Skin::new(false);
+        let spec = SkinSpec::builtin(Mode::Light);
+        assert_eq!(
+            to_rgb(light.control(Ground::Raised)),
+            Rgb::composite(spec.raised, spec.text, 0.06)
+        );
+        assert_eq!(
+            to_rgb(light.control_hover(Ground::Raised)),
+            Rgb::composite(spec.raised, spec.text, 0.11)
+        );
+    }
+
+    #[test]
+    fn syntax_comment_colour_is_the_raw_muted_theme_colour() {
+        for (dark, muted) in [
+            (true, Rgb(0x9b, 0xa5, 0xb5)),
+            (false, Rgb(0x5a, 0x68, 0x7a)),
+        ] {
+            let skin = Skin::new(dark);
+            assert_eq!(skin.token(Token::Comment), c(muted));
+            assert_eq!(skin.token(Token::Punctuation), c(muted));
+            assert_eq!(skin.token(Token::Comment), skin.muted);
+        }
+    }
+
+    fn omarchy_theme(name: &str) -> Theme {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../core/tests/fixtures/themes")
+            .join(name);
+        let palette = diffz_core::palette::Palette::load(&path).unwrap();
+        Theme::from_palette(palette)
+    }
+
+    #[test]
+    fn inks_derived_from_an_omarchy_palette_read() {
+        for name in ["tokyo-night", "gruvbox", "catppuccin-latte"] {
+            let skin = Skin::from_theme(&omarchy_theme(name));
+            for ground in Ground::ALL {
+                assert_inks_read_on(skin, skin.ground(ground), &format!("{name} {ground:?}"));
+            }
+            for ground in [Ground::Surface, Ground::Raised] {
+                for tone in Tone::ALL {
+                    assert_inks_read_on(
+                        skin,
+                        skin.tint(tone, ground),
+                        &format!("{name} {tone:?} tint on {ground:?}"),
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_low_contrast_theme_keeps_its_own_keys() {
+        let theme = Theme::parse(
+            "[skin]\nbase = \"#808080\"\nsurface = \"#858585\"\nraised = \"#8a8a8a\"\n\
+             text = \"#8c8c8c\"\nmuted = \"#868686\"\n",
+            std::path::Path::new("."),
+        )
+        .unwrap();
+        let skin = Skin::from_theme(&theme);
+        assert_eq!(skin.text, c(Rgb(0x8c, 0x8c, 0x8c)));
+        assert_eq!(skin.muted, c(Rgb(0x86, 0x86, 0x86)));
+        assert_eq!(skin.surface, c(Rgb(0x85, 0x85, 0x85)));
+        assert_eq!(theme.skin.text, Rgb(0x8c, 0x8c, 0x8c));
+        assert_eq!(skin.token(Token::Comment), skin.muted);
+        // The theme's own text is not repaired, but the ink drawn from it is solved, and when
+        // the skin's own extremes cannot reach 4.5:1 the walk ends at pure black or white.
+        let surface = skin.ground(Ground::Surface);
+        let solved = to_rgb(skin.ink(Ink::Text, surface)).contrast_ratio(to_rgb(surface));
+        let raw = theme.skin.text.contrast_ratio(theme.skin.surface);
+        assert!(
+            raw < 4.5,
+            "the fixture must start below 4.5:1, not {raw:.2}:1"
+        );
+        assert!(solved >= 4.5, "the derived ink is {solved:.2}:1");
     }
 }

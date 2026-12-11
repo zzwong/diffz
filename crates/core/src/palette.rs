@@ -45,6 +45,48 @@ impl Rgb {
         )
     }
 
+    /// WCAG relative luminance, from 0 (black) to 1 (white).
+    pub fn luminance(self) -> f32 {
+        let channel = |v: u8| {
+            let v = v as f32 / 255.0;
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(self.0) + 0.7152 * channel(self.1) + 0.0722 * channel(self.2)
+    }
+
+    /// WCAG contrast ratio between two colours, from 1 (identical) to 21. The order of the
+    /// two does not matter.
+    pub fn contrast_ratio(self, other: Rgb) -> f32 {
+        let (a, b) = (self.luminance(), other.luminance());
+        let (hi, lo) = if a >= b { (a, b) } else { (b, a) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    /// The opaque colour that `colour` at `alpha` shows as over `ground`. `alpha` is clamped
+    /// to 0 through 1.
+    pub fn composite(ground: Rgb, colour: Rgb, alpha: f32) -> Rgb {
+        ground.mix(colour, alpha.clamp(0.0, 1.0))
+    }
+
+    /// Mix `self` toward `toward` in steps of one percent and return the first colour that
+    /// reaches `ratio` against `fill`, so the result stays as close to `self` as the ratio
+    /// allows. When even `toward` falls short, `toward` is the best available and is returned.
+    pub fn step_until(self, toward: Rgb, fill: Rgb, ratio: f32) -> Rgb {
+        for step in 0..=Self::SOLVE_STEPS {
+            let colour = self.mix(toward, step as f32 / Self::SOLVE_STEPS as f32);
+            if colour.contrast_ratio(fill) >= ratio {
+                return colour;
+            }
+        }
+        toward
+    }
+
+    const SOLVE_STEPS: u32 = 100;
+
     /// Render lowercase `#rrggbb`.
     pub fn hex(self) -> String {
         format!("#{:02x}{:02x}{:02x}", self.0, self.1, self.2)
@@ -377,6 +419,61 @@ mod tests {
         assert_eq!(pal.accent, accent, "{name} accent");
         assert_eq!(pal.background, background, "{name} background");
         assert_eq!(pal.green, green, "{name} green");
+    }
+
+    #[test]
+    fn luminance_runs_from_black_to_white() {
+        assert_eq!(Rgb(0, 0, 0).luminance(), 0.0);
+        assert!((Rgb(255, 255, 255).luminance() - 1.0).abs() < 1e-6);
+        // sRGB mid grey, from the WCAG definition.
+        assert!((Rgb(128, 128, 128).luminance() - 0.2159).abs() < 1e-3);
+    }
+
+    #[test]
+    fn contrast_ratio_matches_the_wcag_reference_points() {
+        let (black, white) = (Rgb(0, 0, 0), Rgb(255, 255, 255));
+        assert!((black.contrast_ratio(white) - 21.0).abs() < 1e-3);
+        assert_eq!(white.contrast_ratio(black), black.contrast_ratio(white));
+        assert_eq!(Rgb(30, 30, 30).contrast_ratio(Rgb(30, 30, 30)), 1.0);
+        // #767676 on white is the usual smallest grey that passes 4.5:1.
+        assert!(Rgb(0x76, 0x76, 0x76).contrast_ratio(white) >= 4.5);
+        assert!(Rgb(0x77, 0x77, 0x77).contrast_ratio(white) < 4.5);
+    }
+
+    #[test]
+    fn composite_shows_a_colour_at_alpha_over_the_ground() {
+        let (ground, colour) = (Rgb(10, 20, 30), Rgb(210, 120, 130));
+        assert_eq!(Rgb::composite(ground, colour, 0.0), ground);
+        assert_eq!(Rgb::composite(ground, colour, 1.0), colour);
+        assert_eq!(Rgb::composite(ground, colour, 0.5), Rgb(110, 70, 80));
+        assert_eq!(Rgb::composite(ground, colour, 2.0), colour);
+        assert_eq!(Rgb::composite(ground, colour, -1.0), ground);
+    }
+
+    #[test]
+    fn step_until_keeps_a_colour_that_already_passes() {
+        let (fill, ink) = (Rgb(0, 0, 0), Rgb(240, 240, 240));
+        assert_eq!(ink.step_until(Rgb(255, 255, 255), fill, 4.5), ink);
+    }
+
+    #[test]
+    fn step_until_returns_the_first_step_that_passes() {
+        let (fill, from, toward) = (Rgb(255, 255, 255), Rgb(200, 200, 200), Rgb(0, 0, 0));
+        let solved = from.step_until(toward, fill, 4.5);
+        assert!(solved.contrast_ratio(fill) >= 4.5);
+        // The step before it, one percent closer to `from`, fails.
+        let steps = (0..=100)
+            .map(|i| from.mix(toward, i as f32 / 100.0))
+            .collect::<Vec<_>>();
+        let at = steps.iter().position(|c| *c == solved).unwrap();
+        assert!(at > 0);
+        assert!(steps[at - 1].contrast_ratio(fill) < 4.5);
+    }
+
+    #[test]
+    fn step_until_falls_back_to_the_target_when_the_ratio_is_out_of_reach() {
+        let (fill, from, toward) = (Rgb(120, 120, 120), Rgb(130, 130, 130), Rgb(140, 140, 140));
+        assert_eq!(from.step_until(toward, fill, 4.5), toward);
     }
 
     #[test]

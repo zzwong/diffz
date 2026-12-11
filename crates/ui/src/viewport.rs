@@ -486,17 +486,14 @@ impl Viewport {
             None
         }
     }
-    /// Size of the type the end-of-file note is set in.
-    fn note_font(&self) -> f32 {
-        self.font_size - 1.0
-    }
     /// Offset of the end-of-file note from the origin of the cell's text: after the last
     /// fragment, on its line, so the note never enters the gutter or adds a row.
     fn note_offset(&self, cell: &MeasuredCell) -> Option<(f32, f32)> {
         cell.note?;
         let line = cell.native.as_ref().ok()?;
         let last = line.fragments.last()?;
-        let centred = (line.line_height - self.note_font() * 1.4) / 2.0;
+        let centred =
+            (line.line_height - crate::design::diff_label_size(self.font_size) * 1.4) / 2.0;
         Some((f32::from(last.layout.width) + NOTE_GAP, last.y + centred))
     }
     /// The line numbers painted in a cell's gutter.

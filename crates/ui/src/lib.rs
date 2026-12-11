@@ -2,6 +2,7 @@
 mod app;
 mod commands;
 mod controls;
+pub mod design;
 mod file_browser;
 mod home;
 pub use home::state as home_state;
