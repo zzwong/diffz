@@ -167,7 +167,9 @@ impl Render for Probe {
             };
             // Allow a frame before terminating; the report explicitly excludes interaction/paint proof.
             cx.spawn(async move |this, cx| {
-                smol::Timer::after(Duration::from_millis(500)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
                 let _ = this.update(cx, |probe, cx| {
                     // macOS terminate does not return from Application::run.
                     if probe.failed.load(Ordering::Relaxed) {

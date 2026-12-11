@@ -563,7 +563,9 @@ impl Workbench {
         let id = a.snapshot.id.clone();
         let services = self.services.clone();
         self.view_task = Some(cx.spawn(async move |this, cx| {
-            smol::Timer::after(Duration::from_millis(250)).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(250))
+                .await;
             let view = this
                 .update(cx, |app, _| {
                     app.remember_anchor();
@@ -917,7 +919,9 @@ pub fn launch(services: Arc<dyn WorkbenchServices>, mut options: LaunchOptions) 
                         if workbench.read_with(cx, |app, cx| app.handoff_blocker(cx).is_none()) {
                             break;
                         }
-                        smol::Timer::after(Duration::from_millis(100)).await;
+                        cx.background_executor()
+                            .timer(Duration::from_millis(100))
+                            .await;
                     }
                     let Ok(result) = window.update(cx, |_, window, cx| {
                         activation.activate_later(|| {

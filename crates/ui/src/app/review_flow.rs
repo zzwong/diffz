@@ -209,7 +209,9 @@ impl Workbench {
         let services = self.services.clone();
         let snapshot = draft.snapshot.clone();
         let task = cx.spawn(async move |this, cx| {
-            smol::Timer::after(Duration::from_millis(180)).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(180))
+                .await;
             let result = cx
                 .background_spawn(async move { services.save_draft(draft) })
                 .await;
