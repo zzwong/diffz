@@ -8,10 +8,12 @@ use diffz_core::{
     provider::RecentSession,
     review::{OutboxEntry, OutboxState, PreparedReview, Verdict},
 };
+use diffz_ui::design::Status;
 use diffz_ui::home_state::{
-    HomeNav, HomeRow, briefing_visible, build_home_rows, clamp_selection, click_opens_directly,
-    filter_starred, format_relative_age, inbox_counts, local_repo_count, needs_github_signin,
-    pending_outbox_count, reset_home_layout_defaults,
+    HomeNav, HomeRow, briefing_visible, build_home_rows, check_status, clamp_selection,
+    click_opens_directly, filter_starred, format_relative_age, format_relative_iso, inbox_counts,
+    iso_unix_secs, local_repo_count, needs_github_signin, pending_outbox_count, progress_line,
+    reset_home_layout_defaults, session_status,
 };
 use std::{collections::HashMap, path::PathBuf};
 
@@ -731,6 +733,102 @@ fn relative_age_describes_seconds_minutes_hours_and_days() {
     assert_eq!(format_relative_age(now - 259_200, now), "3d ago");
     // A timestamp ahead of the clock saturates instead of underflowing.
     assert_eq!(format_relative_age(now + 500, now), "just now");
+}
+
+// --------------------------------------------------------------- timestamps from providers
+
+#[test]
+fn iso_timestamps_read_as_unix_seconds() {
+    assert_eq!(iso_unix_secs("2023-11-14T22:13:20Z"), Some(1_700_000_000));
+    assert_eq!(iso_unix_secs("1970-01-01T00:00:00Z"), Some(0));
+    // GitLab sends fractions of a second; they are dropped.
+    assert_eq!(
+        iso_unix_secs("2023-11-14T22:13:20.987Z"),
+        Some(1_700_000_000)
+    );
+    // An offset moves the instant: 22:13:20 at +02:00 is 20:13:20 UTC.
+    assert_eq!(
+        iso_unix_secs("2023-11-14T22:13:20+02:00"),
+        Some(1_699_992_800)
+    );
+    assert_eq!(
+        iso_unix_secs("2023-11-14T22:13:20-05:30"),
+        Some(1_700_019_800)
+    );
+    // ISO 8601 allows the offset without a colon or without minutes.
+    assert_eq!(
+        iso_unix_secs("2023-11-14T22:13:20+0200"),
+        Some(1_699_992_800)
+    );
+    assert_eq!(iso_unix_secs("2023-11-14T22:13:20+02"), Some(1_699_992_800));
+    // Leap days count.
+    assert_eq!(iso_unix_secs("2024-02-29T00:00:00Z"), Some(1_709_164_800));
+}
+
+#[test]
+fn malformed_timestamps_read_as_nothing() {
+    for text in [
+        "",
+        "yesterday",
+        "2023-13-01T00:00:00Z",
+        "2023-11-14",
+        "2023-11-14T25:00:00Z",
+        "2023-11-14T22:13:20+020",
+        "2023-11-14T22:13:20+",
+    ] {
+        assert_eq!(iso_unix_secs(text), None, "{text:?}");
+    }
+}
+
+#[test]
+fn a_provider_timestamp_reads_as_a_relative_age() {
+    let now = 1_700_000_000 + 2 * 3_600 + 5;
+    assert_eq!(format_relative_iso("2023-11-14T22:13:20Z", now), "2h ago");
+    assert_eq!(format_relative_iso("", now), "");
+    assert_eq!(format_relative_iso("not a time", now), "");
+}
+
+// --------------------------------------------------------------- progress and status
+
+#[test]
+fn a_progress_line_marks_where_its_numbers_are() {
+    let (text, figures) = progress_line(3, 12, 2, "2h ago");
+    assert_eq!(text, "3/12 files reviewed · 2 unsent drafts · 2h ago");
+    let marked: Vec<&str> = figures.iter().map(|r| &text[r.clone()]).collect();
+    assert_eq!(marked, ["3/12", "2"]);
+
+    let (text, figures) = progress_line(0, 1, 1, "");
+    assert_eq!(text, "0/1 files reviewed · 1 unsent draft");
+    let marked: Vec<&str> = figures.iter().map(|r| &text[r.clone()]).collect();
+    assert_eq!(marked, ["0/1", "1"]);
+}
+
+#[test]
+fn a_progress_line_leaves_out_what_it_does_not_know() {
+    let (text, figures) = progress_line(0, 0, 0, "");
+    assert_eq!(text, "");
+    assert!(figures.is_empty());
+
+    let (text, figures) = progress_line(0, 0, 3, "just now");
+    assert_eq!(text, "3 unsent drafts · just now");
+    assert_eq!(&text[figures[0].clone()], "3");
+}
+
+#[test]
+fn checks_that_are_known_draw_a_status_and_unknown_ones_draw_none() {
+    assert_eq!(check_status(ChecksState::Passing), Some(Status::Done));
+    assert_eq!(check_status(ChecksState::Failing), Some(Status::Failed));
+    assert_eq!(check_status(ChecksState::Pending), Some(Status::Working));
+    assert_eq!(check_status(ChecksState::Unknown), None);
+}
+
+#[test]
+fn a_saved_review_is_stale_when_upstream_moved_and_done_when_every_file_is_reviewed() {
+    assert_eq!(session_status(3, 3, false), Some(Status::Done));
+    assert_eq!(session_status(1, 3, false), None);
+    assert_eq!(session_status(0, 0, false), None);
+    assert_eq!(session_status(3, 3, true), Some(Status::Stale));
+    assert_eq!(session_status(0, 3, true), Some(Status::Stale));
 }
 
 // --------------------------------------------------------------- briefing_visible

@@ -8,6 +8,7 @@ use self::state::{
     HomeNav, HomeRow, briefing_visible, build_home_rows, clamp_selection, click_opens_directly,
 };
 use crate::app::{Panel, Workbench};
+use crate::design::AnchorSlot;
 use diffz_core::{
     domain::{ProviderId, SnapshotId},
     home::{HomeCache, LocalRepoSummary, ProviderHealth, RemotePrBriefing, UpstreamFreshness},
@@ -39,6 +40,14 @@ pub(crate) struct HomeState {
     pub briefing_loading: Option<(ProviderId, String, u64)>,
     pub briefing_cancel: Cancellation,
     pub customize_open: bool,
+    /// Whether Customize opened from the sidebar's button instead of the toolbar's, which
+    /// decides what it anchors to and where focus goes when it closes.
+    pub customize_from_rail: bool,
+    pub customize_anchor: AnchorSlot,
+    pub customize_rail_anchor: AnchorSlot,
+    pub customize_button: FocusHandle,
+    pub customize_rail_button: FocusHandle,
+    pub customize_focus: FocusHandle,
     pub omnibox_input: Entity<InputState>,
     pub starred_filter_input: Entity<InputState>,
     pub add_repo_input: Entity<InputState>,
@@ -96,6 +105,12 @@ impl HomeState {
             briefing_loading: None,
             briefing_cancel: Cancellation::default(),
             customize_open: false,
+            customize_from_rail: false,
+            customize_anchor: AnchorSlot::new(),
+            customize_rail_anchor: AnchorSlot::new(),
+            customize_button: cx.focus_handle(),
+            customize_rail_button: cx.focus_handle(),
+            customize_focus: cx.focus_handle(),
             omnibox_input,
             starred_filter_input,
             add_repo_input,
@@ -488,7 +503,7 @@ impl Workbench {
             row = row.child(self.home_briefing(true, window, cx));
         }
         if self.home.customize_open {
-            row = row.child(self.home_customize_popover(cx));
+            row = row.child(self.home_customize_popover(window, cx));
         }
         row.into_any_element()
     }

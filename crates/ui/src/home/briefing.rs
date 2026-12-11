@@ -1,27 +1,69 @@
+use super::center::command_line;
 use super::state::{
     HomeRow, clamp_selection, format_relative_age, needs_github_signin, now_unix_secs,
+    progress_line,
 };
 use crate::app::Workbench;
+use crate::design::{
+    Button, ButtonStyle, NoticeTone, Role as Ty, SPACE_4, SPACE_8, SPACE_12, SPACE_16, TypeStyle,
+    button, card, chip, empty, icon_button, loading, notice, panel_header, section_heading,
+    sheet_shadow,
+};
+use crate::theme::{Ground, Ink, Skin, Tone};
 use diffz_core::{
     domain::ProviderId, home::ChecksState, provider::OpenRequest, review_details::ReviewDecision,
 };
-use gpui_kit::component::{Sizable, StyledExt, button::*, spinner::Spinner};
+use gpui_kit::component::IconName;
 use gpui_kit::{prelude::*, *};
+use std::ops::Range;
+
+/// The briefing drawer's width. It fits a branch pair and a diffstat on one line.
+const DRAWER_WIDTH: Pixels = px(390.);
+
+/// A caption whose `figures` are drawn Semibold in the Text ink, so a count stands out of
+/// the sentence around it.
+fn figures_line(
+    text: String,
+    figures: Vec<Range<usize>>,
+    skin: Skin,
+    ground: Ground,
+) -> impl IntoElement {
+    let fill = skin.ground(ground);
+    let strong = HighlightStyle {
+        font_weight: Some(Ty::CaptionStrong.weight()),
+        color: Some(skin.ink(Ink::Text, fill)),
+        ..Default::default()
+    };
+    div()
+        .ty(Ty::Caption)
+        .text_color(skin.ink(Ink::Muted, fill))
+        .child(StyledText::new(text).with_highlights(figures.into_iter().map(|r| (r, strong))))
+}
+
+/// One row of a card that holds free-form content instead of a label and a control.
+fn card_cell() -> Div {
+    div()
+        .px(SPACE_12)
+        .py(SPACE_8)
+        .flex()
+        .flex_col()
+        .gap(SPACE_8)
+}
 
 impl Workbench {
     fn briefing_open_button(
         &self,
-        button: Button,
+        id: &'static str,
+        style: ButtonStyle,
+        ground: Ground,
         request: OpenRequest,
         label: &'static str,
         cx: &Context<Self>,
     ) -> Button {
         let opening = self.is_opening(&request);
-        button
-            .cursor_pointer()
-            .small()
-            .loading(opening)
-            .label(if opening { "Opening…" } else { label })
+        button(id, if opening { "Opening…" } else { label }, self.skin())
+            .style(style)
+            .on(ground)
             .on_click(cx.listener(move |app, _, _, cx| app.open(request.clone(), false, cx)))
     }
 
@@ -32,86 +74,64 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let skin = self.skin();
+        let ground = Ground::Surface;
+        let fill = skin.ground(ground);
         let rows = self.home_rows(cx);
         let selected_ix = clamp_selection(self.home.selected, rows.len());
         let selected_row = rows.get(selected_ix).map(|(_, r)| r);
         let now = now_unix_secs();
 
-        let header = div()
-            .h_flex()
-            .h(px(38.))
-            .flex_shrink_0()
-            .px_3()
-            .gap_2()
-            .border_b_1()
-            .border_color(skin.border)
-            .child(
-                div()
-                    .flex_1()
-                    .text_size(px(11.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(skin.muted)
-                    .child("BRIEFING"),
-            )
-            .child(
-                Button::new("home-briefing-close")
-                    .cursor_pointer()
-                    .ghost()
-                    .small()
-                    .label("×")
-                    .tooltip("Close briefing (I)")
-                    .on_click(cx.listener(|a, _, w, c| a.toggle_home_briefing(w, c))),
+        let header = panel_header("home-briefing-header", "Briefing", skin)
+            .on(ground)
+            .action(
+                icon_button(
+                    "home-briefing-close",
+                    IconName::Close,
+                    "Close briefing",
+                    skin,
+                )
+                .style(ButtonStyle::Quiet)
+                .on(ground)
+                .tooltip("Close briefing · I")
+                .on_click(cx.listener(|a, _, w, c| a.toggle_home_briefing(w, c))),
             );
 
         let mut body = div()
             .id("home-briefing-scroll")
-            .v_flex()
+            .flex()
+            .flex_col()
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .p_4()
-            .gap_3();
+            .p(SPACE_16);
 
         let mut footer: Option<AnyElement> = None;
 
         if selected_row.is_none() && needs_github_signin(&self.home.health) {
             body = body
                 .child(
-                    div()
-                        .text_size(px(16.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Connect GitHub"),
+                    section_heading("brief-connect-heading", "Connect GitHub", skin)
+                        .on(ground)
+                        .first(),
                 )
-                .child(div().text_size(px(12.5)).text_color(skin.muted).child(
+                .child(empty(
+                    "brief-connect-note",
                     "Your queue, starred repos, and PR briefings appear here once gh is signed in.",
+                    skin,
+                    ground,
                 ))
                 .child(
                     div()
-                        .h_flex()
-                        .gap_2()
-                        .px_2()
-                        .py_1p5()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(skin.border)
-                        .bg(skin.base)
+                        .flex()
+                        .items_center()
+                        .gap(SPACE_8)
+                        .px(SPACE_8)
+                        .child(command_line("gh auth login", skin, ground))
                         .child(
-                            div()
-                                .flex_1()
-                                .font_family(crate::theme::code_font())
-                                .text_size(px(12.))
-                                .child("gh auth login"),
-                        )
-                        .child(
-                            Button::new("briefing-copy-gh")
-                                .cursor_pointer()
-                                .ghost()
-                                .small()
-                                .label("Copy")
+                            button("briefing-copy-gh", "Copy", skin)
+                                .on(ground)
+                                .copies("gh auth login")
                                 .on_click(cx.listener(|a, _, _, c| {
-                                    c.write_to_clipboard(ClipboardItem::new_string(
-                                        "gh auth login".into(),
-                                    ));
                                     a.status = "Copied “gh auth login”".into();
                                     c.notify();
                                 })),
@@ -120,26 +140,20 @@ impl Workbench {
         } else {
             match selected_row {
                 None => {
-                    body =
-                        body.child(div().py_6().text_center().text_color(skin.muted).child(
-                            "Select a row to preview its briefing. Press ↵ to open the diff.",
-                        ));
+                    body = body.child(empty(
+                        "brief-none",
+                        "Select a row to preview its briefing. Press Enter to open the diff.",
+                        skin,
+                        ground,
+                    ));
                 }
                 Some(HomeRow::Pr(pr)) => {
                     let key = (pr.provider.clone(), pr.repo_slug.clone(), pr.number);
                     let detail = self.home.briefings.get(&key);
                     let summary = detail.map_or(pr, |b| &b.summary);
                     let is_loading = self.home.briefing_loading.as_ref() == Some(&key);
-                    let badge = if summary.provider == ProviderId::GITLAB {
-                        "MR"
-                    } else {
-                        "PR"
-                    };
-                    let sep = if summary.provider == ProviderId::GITLAB {
-                        "!"
-                    } else {
-                        "#"
-                    };
+                    let gitlab = summary.provider == ProviderId::GITLAB;
+                    let sep = if gitlab { "!" } else { "#" };
                     let reference = format!("{}{sep}{}", summary.repo_slug, summary.number);
                     let reference_copy = reference.clone();
 
@@ -151,48 +165,32 @@ impl Workbench {
                             && s.pr_number == Some(summary.number)
                     });
 
-                    let mut meta_row = div()
-                        .h_flex()
-                        .gap_2()
-                        .flex_wrap()
-                        .child(
-                            div()
-                                .px_1p5()
-                                .rounded_sm()
-                                .border_1()
-                                .border_color(skin.border)
-                                .text_size(px(10.5))
-                                .text_color(if summary.provider == ProviderId::GITLAB {
-                                    skin.warning
-                                } else {
-                                    skin.muted
-                                })
-                                .child(badge),
-                        )
-                        .child(
-                            div()
-                                .font_family(crate::theme::code_font())
-                                .text_size(px(12.))
-                                .text_color(skin.muted)
-                                .child(reference),
-                        );
-
+                    let mut meta_row =
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(SPACE_8)
+                            .child(chip(
+                                "brief-source",
+                                if gitlab { "GitLab" } else { "GitHub" },
+                                None,
+                                skin,
+                                ground,
+                            ));
                     if let Some(dec) = summary.decision {
-                        let fg = match dec {
-                            ReviewDecision::Approved => skin.positive,
-                            ReviewDecision::ChangesRequested => skin.negative,
+                        let tone = match dec {
+                            ReviewDecision::Approved => Tone::Ok,
+                            ReviewDecision::ChangesRequested => Tone::Danger,
                         };
-                        meta_row = meta_row.child(
-                            div()
-                                .px_1p5()
-                                .rounded_sm()
-                                .text_size(px(10.5))
-                                .bg(fg.opacity(0.14))
-                                .text_color(fg)
-                                .child(dec.label()),
-                        );
+                        meta_row = meta_row.child(chip(
+                            "brief-decision",
+                            dec.label(),
+                            Some(tone),
+                            skin,
+                            ground,
+                        ));
                     }
-
                     let checks_text = detail
                         .map(|b| b.checks_summary.as_str())
                         .filter(|s| !s.is_empty())
@@ -203,78 +201,69 @@ impl Workbench {
                             ChecksState::Unknown => "",
                         });
                     if !checks_text.is_empty() {
-                        let fg = match summary.checks {
-                            ChecksState::Passing => skin.positive,
-                            ChecksState::Failing => skin.negative,
-                            ChecksState::Pending => skin.warning,
-                            ChecksState::Unknown => skin.muted,
+                        let tone = match summary.checks {
+                            ChecksState::Passing => Some(Tone::Ok),
+                            ChecksState::Failing => Some(Tone::Danger),
+                            ChecksState::Pending => Some(Tone::Warn),
+                            ChecksState::Unknown => None,
                         };
-                        meta_row = meta_row.child(
+                        meta_row = meta_row.child(chip(
+                            "brief-checks",
+                            checks_text.to_string(),
+                            tone,
+                            skin,
+                            ground,
+                        ));
+                    }
+
+                    let muted = skin.ink(Ink::Muted, fill);
+                    let mut facts = div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(SPACE_8)
+                        .ty(Ty::Caption)
+                        .text_color(muted)
+                        .child(div().mono().child(reference))
+                        .child(format!("@{}", summary.author));
+                    if let Some((head, base)) =
+                        summary.head_ref.as_ref().zip(summary.base_ref.as_ref())
+                    {
+                        facts = facts.child(div().mono().child(format!("{head} → {base}")));
+                    }
+                    if let Some((adds, dels)) = summary.additions.zip(summary.deletions) {
+                        facts = facts.child(
                             div()
-                                .px_1p5()
-                                .rounded_sm()
-                                .text_size(px(10.5))
-                                .bg(fg.opacity(0.12))
-                                .text_color(fg)
-                                .child(checks_text.to_string()),
+                                .flex()
+                                .gap(SPACE_4)
+                                .mono()
+                                .child(
+                                    div()
+                                        .text_color(skin.tone_ink(Tone::Ok, fill))
+                                        .child(format!("+{adds}")),
+                                )
+                                .child(
+                                    div()
+                                        .text_color(skin.tone_ink(Tone::Danger, fill))
+                                        .child(format!("−{dels}")),
+                                ),
                         );
                     }
 
-                    body = body
-                        .child(meta_row)
-                        .child(
-                            div()
-                                .text_size(px(16.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(summary.title.clone()),
-                        )
-                        .child(
-                            div()
-                                .h_flex()
-                                .gap_2()
-                                .flex_wrap()
-                                .text_size(px(12.))
-                                .text_color(skin.muted)
-                                .child(format!("@{}", summary.author))
-                                .when_some(
-                                    summary.head_ref.as_ref().zip(summary.base_ref.as_ref()),
-                                    |d, (head, base)| {
-                                        d.child(
-                                            div()
-                                                .px_1p5()
-                                                .rounded_sm()
-                                                .bg(skin.base)
-                                                .border_1()
-                                                .border_color(skin.border)
-                                                .font_family(crate::theme::code_font())
-                                                .text_size(px(11.))
-                                                .child(format!("{head} → {base}")),
-                                        )
-                                    },
-                                )
-                                .when_some(
-                                    summary.additions.zip(summary.deletions),
-                                    |d, (adds, dels)| {
-                                        d.child(
-                                            div()
-                                                .h_flex()
-                                                .gap_1()
-                                                .font_family(crate::theme::code_font())
-                                                .text_size(px(11.))
-                                                .child(
-                                                    div()
-                                                        .text_color(skin.positive)
-                                                        .child(format!("+{adds}")),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_color(skin.negative)
-                                                        .child(format!("−{dels}")),
-                                                ),
-                                        )
-                                    },
-                                ),
-                        );
+                    body = body.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(SPACE_8)
+                            .child(meta_row)
+                            .child(
+                                div()
+                                    .ty(Ty::Title)
+                                    .text_color(skin.ink(Ink::Text, fill))
+                                    .child(summary.title.clone()),
+                            )
+                            .child(facts),
+                    );
 
                     if let Some(session) = saved_session {
                         let resume = OpenRequest::Resume(session.id.clone());
@@ -287,117 +276,126 @@ impl Workbench {
                             provider: summary.provider.clone(),
                             address: summary.address.clone(),
                         };
-                        body = body.child(
-                            div()
-                                .v_flex()
-                                .gap_2()
-                                .p_3()
-                                .rounded_md()
-                                .border_1()
-                                .border_color(skin.warning.opacity(0.45))
-                                .bg(skin.warning.opacity(0.08))
-                                .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(skin.warning)
-                                        .child("Your saved review"),
-                                )
-                                .child(div().text_size(px(12.)).child(format!(
-                                    "{}/{} files reviewed · {} unsent draft{} · {}",
-                                    session.reviewed_files,
-                                    session.total_files,
-                                    session.draft_count,
-                                    if session.draft_count == 1 { "" } else { "s" },
-                                    format_relative_age(session.updated_at, now)
-                                )))
-                                .child(
-                                    div()
-                                        .h_flex()
-                                        .gap_2()
-                                        .child(self.briefing_open_button(
-                                            Button::new("briefing-resume-snap").ghost(),
-                                            resume,
-                                            "Resume snapshot",
-                                            cx,
-                                        ))
-                                        .when(fresh.is_some(), |d| {
-                                            d.child(self.briefing_open_button(
-                                                Button::new("briefing-open-latest").ghost(),
-                                                latest_req,
-                                                "Open latest revision",
-                                                cx,
-                                            ))
-                                        }),
-                                ),
+                        let age = format_relative_age(session.updated_at, now);
+                        let (text, figures) = progress_line(
+                            session.reviewed_files,
+                            session.total_files,
+                            session.draft_count,
+                            &age,
                         );
+                        let mut actions =
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap(SPACE_8)
+                                .child(self.briefing_open_button(
+                                    "briefing-resume-snap",
+                                    ButtonStyle::Neutral,
+                                    Ground::Raised,
+                                    resume,
+                                    "Resume Snapshot",
+                                    cx,
+                                ));
+                        if fresh.is_some() {
+                            actions = actions.child(self.briefing_open_button(
+                                "briefing-open-latest",
+                                ButtonStyle::Neutral,
+                                Ground::Raised,
+                                latest_req,
+                                "Open Latest Revision",
+                                cx,
+                            ));
+                        }
+                        body = body
+                            .child(
+                                section_heading("brief-saved-heading", "Your saved review", skin)
+                                    .on(ground),
+                            )
+                            .child(
+                                card("brief-saved-card", "Your saved review", skin).row(
+                                    card_cell()
+                                        .child(figures_line(text, figures, skin, Ground::Raised))
+                                        .child(actions),
+                                ),
+                            );
                     }
 
                     if let Some(b) = detail {
                         if !b.body_excerpt.is_empty() {
-                            body =
-                                body.child(div().text_size(px(12.5)).child(b.body_excerpt.clone()));
-                        }
-                        if !b.files.is_empty() {
-                            let mut files_box = div()
-                                .v_flex()
-                                .rounded_md()
-                                .border_1()
-                                .border_color(skin.border)
-                                .bg(skin.base);
-                            for (ix, f) in b.files.iter().enumerate() {
-                                let last = ix + 1 == b.files.len();
-                                files_box = files_box.child(
-                                    div()
-                                        .h_flex()
-                                        .gap_2()
-                                        .px_2p5()
-                                        .py_1()
-                                        .when(!last, |d| d.border_b_1().border_color(skin.border))
-                                        .font_family(crate::theme::code_font())
-                                        .text_size(px(11.5))
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .text_ellipsis()
-                                                .child(f.path.clone()),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_color(skin.positive)
-                                                .child(format!("+{}", f.additions)),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_color(skin.negative)
-                                                .child(format!("−{}", f.deletions)),
-                                        ),
-                                );
-                            }
                             body = body
                                 .child(
-                                    div()
-                                        .text_size(px(10.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(skin.muted)
-                                        .child(format!(
-                                            "CHANGED FILES {}",
-                                            summary.changed_files.unwrap_or(b.files.len())
-                                        )),
+                                    section_heading("brief-excerpt-heading", "Description", skin)
+                                        .on(ground),
                                 )
-                                .child(files_box);
+                                .child(
+                                    card("brief-excerpt-card", "Description", skin).row(
+                                        card_cell().child(
+                                            div()
+                                                .ty(Ty::Body)
+                                                .text_color(
+                                                    skin.ink(
+                                                        Ink::Text,
+                                                        skin.ground(Ground::Raised),
+                                                    ),
+                                                )
+                                                .child(b.body_excerpt.clone()),
+                                        ),
+                                    ),
+                                );
+                        }
+                        if !b.files.is_empty() {
+                            let raised = skin.ground(Ground::Raised);
+                            let files = b.files.iter().enumerate().map(|(ix, f)| {
+                                div()
+                                    .px(SPACE_12)
+                                    .py(SPACE_4)
+                                    .flex()
+                                    .items_center()
+                                    .gap(SPACE_8)
+                                    .ty(Ty::Caption)
+                                    .mono()
+                                    .child(
+                                        div()
+                                            .id(("brief-file", ix))
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .whitespace_nowrap()
+                                            .text_color(skin.ink(Ink::Text, raised))
+                                            .child(f.path.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_color(skin.tone_ink(Tone::Ok, raised))
+                                            .child(format!("+{}", f.additions)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_color(skin.tone_ink(Tone::Danger, raised))
+                                            .child(format!("−{}", f.deletions)),
+                                    )
+                            });
+                            body = body
+                                .child(
+                                    section_heading("brief-files-heading", "Changed files", skin)
+                                        .on(ground)
+                                        .count(
+                                            summary
+                                                .changed_files
+                                                .unwrap_or(b.files.len())
+                                                .to_string(),
+                                        ),
+                                )
+                                .child(card("brief-files-card", "Changed files", skin).rows(files));
                         }
                     } else if is_loading {
-                        body = body.child(
-                            div()
-                                .h_flex()
-                                .gap_2()
-                                .text_size(px(12.))
-                                .text_color(skin.muted)
-                                .child(Spinner::new().xsmall().color(skin.muted))
-                                .child("Loading briefing…"),
-                        );
+                        body = body.child(div().mt(SPACE_12).child(loading(
+                            "brief-loading",
+                            "Loading briefing…",
+                            skin,
+                            ground,
+                        )));
                     }
 
                     let open_req = OpenRequest::Remote {
@@ -406,27 +404,28 @@ impl Workbench {
                     };
                     footer = Some(
                         div()
-                            .h_flex()
-                            .gap_2()
-                            .p_3()
+                            .flex()
+                            .items_center()
+                            .gap(SPACE_8)
+                            .p(SPACE_12)
                             .border_t_1()
                             .border_color(skin.border)
-                            .child(self.briefing_open_button(
-                                Button::new("briefing-open-diff").primary(),
-                                open_req,
-                                "Open diff ↵",
-                                cx,
-                            ))
                             .child(
-                                Button::new("briefing-copy-ref")
-                                    .cursor_pointer()
-                                    .ghost()
-                                    .small()
-                                    .label("Copy reference")
+                                self.briefing_open_button(
+                                    "briefing-open-diff",
+                                    ButtonStyle::Primary,
+                                    ground,
+                                    open_req,
+                                    "Open Diff",
+                                    cx,
+                                )
+                                .tooltip("Open the diff · Enter"),
+                            )
+                            .child(
+                                button("briefing-copy-ref", "Copy Reference", skin)
+                                    .on(ground)
+                                    .copies(reference_copy.clone())
                                     .on_click(cx.listener(move |a, _, _, c| {
-                                        c.write_to_clipboard(ClipboardItem::new_string(
-                                            reference_copy.clone(),
-                                        ));
                                         a.status = format!("Copied {reference_copy}");
                                         c.notify();
                                     })),
@@ -438,49 +437,40 @@ impl Workbench {
                     let resume = OpenRequest::Resume(s.id.clone());
                     let age = format_relative_age(s.updated_at, now);
                     let fresh = self.home.freshness.get(&s.id).filter(|f| f.newer_available);
-                    body = body
+                    let (text, figures) =
+                        progress_line(s.reviewed_files, s.total_files, s.draft_count, "");
+                    let mut top = div()
+                        .flex()
+                        .flex_col()
+                        .gap(SPACE_8)
+                        .child(div().flex().child(chip(
+                            "brief-saved-chip",
+                            if age.is_empty() {
+                                "Saved review".to_string()
+                            } else {
+                                format!("Saved review · {age}")
+                            },
+                            None,
+                            skin,
+                            ground,
+                        )))
                         .child(
                             div()
-                                .px_1p5()
-                                .rounded_sm()
-                                .bg(skin.warning.opacity(0.15))
-                                .text_color(skin.warning)
-                                .text_size(px(10.5))
-                                .child(if age.is_empty() {
-                                    "Saved review".into()
-                                } else {
-                                    format!("Saved review · {age}")
-                                }),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(16.))
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .ty(Ty::Title)
+                                .text_color(skin.ink(Ink::Text, fill))
                                 .child(s.title.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(skin.muted)
-                                .child(format!(
-                                    "{}/{} files viewed · {} unsent draft{}",
-                                    s.reviewed_files,
-                                    s.total_files,
-                                    s.draft_count,
-                                    if s.draft_count == 1 { "" } else { "s" }
-                                )),
-                        )
-                        .when_some(fresh, |d, f| {
-                            d.child(
-                                div()
-                                    .p_2()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(skin.accent.opacity(0.35))
-                                    .bg(skin.accent.opacity(0.08))
-                                    .text_size(px(12.))
-                                    .text_color(skin.accent)
-                                    .child(match f.ahead_commits {
+                        );
+                    if !text.is_empty() {
+                        top = top.child(figures_line(text, figures, skin, ground));
+                    }
+                    body = body.child(top);
+                    if let Some(f) = fresh {
+                        body = body.child(
+                            div().mt(SPACE_12).child(
+                                notice(
+                                    "brief-fresh",
+                                    NoticeTone::Accent,
+                                    match f.ahead_commits {
                                         Some(n) if n > 0 => {
                                             format!(
                                                 "{n} new commit{} upstream",
@@ -488,9 +478,13 @@ impl Workbench {
                                             )
                                         }
                                         _ => "Newer revision available upstream".into(),
-                                    }),
-                            )
-                        });
+                                    },
+                                    skin,
+                                )
+                                .on(ground),
+                            ),
+                        );
+                    }
                     let latest_req = s
                         .provider
                         .as_ref()
@@ -504,108 +498,123 @@ impl Workbench {
                                 format!("{slug}#{num}")
                             },
                         });
-                    footer = Some(
-                        div()
-                            .h_flex()
-                            .gap_2()
-                            .p_3()
-                            .border_t_1()
-                            .border_color(skin.border)
-                            .child(self.briefing_open_button(
-                                Button::new("briefing-resume-continue").primary(),
+                    let mut actions = div()
+                        .flex()
+                        .items_center()
+                        .gap(SPACE_8)
+                        .p(SPACE_12)
+                        .border_t_1()
+                        .border_color(skin.border)
+                        .child(
+                            self.briefing_open_button(
+                                "briefing-resume-continue",
+                                ButtonStyle::Primary,
+                                ground,
                                 resume,
-                                "Resume where I left off ↵",
+                                "Resume Where I Left Off",
                                 cx,
-                            ))
-                            .when(fresh.is_some() && latest_req.is_some(), |d| {
-                                let req = latest_req.unwrap();
-                                d.child(self.briefing_open_button(
-                                    Button::new("briefing-continue-open-latest").ghost(),
-                                    req,
-                                    "Open latest",
-                                    cx,
-                                ))
-                            })
-                            .into_any_element(),
-                    );
+                            )
+                            .tooltip("Resume the review · Enter"),
+                        );
+                    if let (Some(_), Some(req)) = (fresh, latest_req) {
+                        actions = actions.child(self.briefing_open_button(
+                            "briefing-continue-open-latest",
+                            ButtonStyle::Neutral,
+                            ground,
+                            req,
+                            "Open Latest",
+                            cx,
+                        ));
+                    }
+                    footer = Some(actions.into_any_element());
                 }
                 Some(HomeRow::Local(l)) => {
-                    let mut files_box = div()
-                        .v_flex()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(skin.border)
-                        .bg(skin.base);
-                    if l.changed_files.is_empty() {
-                        files_box = files_box.child(
-                            div()
-                                .px_2p5()
-                                .py_1p5()
-                                .text_size(px(12.))
-                                .text_color(skin.muted)
-                                .child("Working tree clean."),
-                        );
+                    let raised = skin.ground(Ground::Raised);
+                    let files: Vec<AnyElement> = if l.changed_files.is_empty() {
+                        vec![
+                            card_cell()
+                                .ty(Ty::Body)
+                                .text_color(skin.ink(Ink::Muted, raised))
+                                .child("Working tree clean.")
+                                .into_any_element(),
+                        ]
                     } else {
-                        for (ix, f) in l.changed_files.iter().enumerate() {
-                            let last = ix + 1 == l.changed_files.len();
-                            files_box = files_box.child(
+                        l.changed_files
+                            .iter()
+                            .map(|f| {
                                 div()
-                                    .px_2p5()
-                                    .py_1()
-                                    .when(!last, |d| d.border_b_1().border_color(skin.border))
-                                    .font_family(crate::theme::code_font())
-                                    .text_size(px(11.5))
-                                    .child(f.clone()),
-                            );
-                        }
-                    }
+                                    .px(SPACE_12)
+                                    .py(SPACE_4)
+                                    .ty(Ty::Caption)
+                                    .mono()
+                                    .text_color(skin.ink(Ink::Text, raised))
+                                    .child(f.clone())
+                                    .into_any_element()
+                            })
+                            .collect()
+                    };
                     body = body
                         .child(
                             div()
-                                .font_family(crate::theme::code_font())
-                                .text_size(px(14.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(l.path.display().to_string()),
-                        )
-                        .child(div().text_size(px(12.)).text_color(skin.muted).child(
-                            if let Some(err) = &l.error {
-                                err.clone()
-                            } else {
-                                format!(
-                                    "{} · {} changed · {} staged · ↑{}",
-                                    l.branch, l.dirty_count, l.staged_count, l.ahead_count
+                                .flex()
+                                .flex_col()
+                                .gap(SPACE_8)
+                                .child(
+                                    div()
+                                        .ty(Ty::Title)
+                                        .mono()
+                                        .text_color(skin.ink(Ink::Text, fill))
+                                        .child(l.path.display().to_string()),
                                 )
-                            },
-                        ))
-                        .child(
-                            div()
-                                .text_size(px(10.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(skin.muted)
-                                .child("WORKING TREE"),
+                                .child(
+                                    div()
+                                        .ty(Ty::Caption)
+                                        .text_color(skin.ink(Ink::Muted, fill))
+                                        .child(if let Some(err) = &l.error {
+                                            err.clone()
+                                        } else {
+                                            format!(
+                                                "{} · {} changed · {} staged · ↑{}",
+                                                l.branch,
+                                                l.dirty_count,
+                                                l.staged_count,
+                                                l.ahead_count
+                                            )
+                                        }),
+                                ),
                         )
-                        .child(files_box);
+                        .child(
+                            section_heading("brief-tree-heading", "Working tree", skin).on(ground),
+                        )
+                        .child(card("brief-tree-card", "Working tree", skin).rows(files));
                     footer = Some(
                         div()
-                            .h_flex()
-                            .gap_2()
-                            .p_3()
+                            .flex()
+                            .items_center()
+                            .gap(SPACE_8)
+                            .p(SPACE_12)
                             .border_t_1()
                             .border_color(skin.border)
                             .child(self.briefing_open_button(
-                                Button::new("briefing-local-wt").primary(),
+                                "briefing-local-wt",
+                                ButtonStyle::Primary,
+                                ground,
                                 OpenRequest::LocalWorktree(l.path.clone()),
                                 "Worktree",
                                 cx,
                             ))
                             .child(self.briefing_open_button(
-                                Button::new("briefing-local-st").ghost(),
+                                "briefing-local-st",
+                                ButtonStyle::Neutral,
+                                ground,
                                 OpenRequest::LocalIndex(l.path.clone()),
                                 "Staged",
                                 cx,
                             ))
                             .child(self.briefing_open_button(
-                                Button::new("briefing-local-cmp").ghost(),
+                                "briefing-local-cmp",
+                                ButtonStyle::Neutral,
+                                ground,
                                 OpenRequest::LocalGit {
                                     root: l.path.clone(),
                                     base: "main".into(),
@@ -621,8 +630,9 @@ impl Workbench {
         }
 
         let mut panel = div()
-            .v_flex()
-            .w(px(390.))
+            .flex()
+            .flex_col()
+            .w(DRAWER_WIDTH)
             .flex_shrink_0()
             .h_full()
             .bg(skin.surface)
@@ -640,7 +650,7 @@ impl Workbench {
                 .bottom_0()
                 .right_0()
                 .occlude()
-                .shadow_lg()
+                .shadow(sheet_shadow())
                 .child(panel)
                 .into_any_element()
         } else {
