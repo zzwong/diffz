@@ -30,7 +30,6 @@ jobs:
       - name: Test vendor replay
         run: sh scripts/test-vendor-replay.sh
       - name: Verify vendored sources against published crates
-        if: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
         run: |
           # The PR merge commit's first parent is the base. If the merge or
           # its history is unavailable, run the verifier rather than skipping it.
@@ -58,11 +57,12 @@ jobs:
           python3 scripts/tests/test_hosted_build_environment.py -v
           python3 scripts/tests/test_bootstrap_kache.py -v
           python3 scripts/tests/test_run_kache.py -v
-          python3 scripts/tests/test_qualify_gpui_activation.py -v
           python3 scripts/tests/test_cranelift_generators.py -v
           python3 scripts/tests/test_bazel_vendor_boundary.py -v
       - name: Install pinned Rust toolchain
         run: python3 scripts/prepare-ci-rust.py
+      - name: Test GPUI activation qualification fixtures
+        run: python3 scripts/tests/test_qualify_gpui_activation.py -v
       - name: Test Linux profiler DRM parsing
         run: python3 scripts/tests/test_profile_linux.py -v
       # The setup exports a stable job-owned RUSTUP_HOME. rust-cache hashes every

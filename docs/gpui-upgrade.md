@@ -20,7 +20,7 @@ The pinned `PlatformWindow` trait exposes `supports_activation_token` and
 `activate_with_token`; the Wayland backend implements both. Startup tokens
 continue to be consumed by the first toplevel window.
 
-### 0.3.14 validation
+### Verify vendored sources
 
 From the repository root, check that the published crate and the patches
 listed in `patches/series` reproduce the vendored tree:
@@ -32,6 +32,8 @@ scripts/verify-vendor-replay.sh --fetch
 The verifier checks the archive's pinned SHA-256 and applies the patches
 without fuzz. It does not run the vendored crate's tests; use
 `python3 scripts/qualify-gpui-activation.py` for Wayland activation tests.
+
+### 0.3.14 validation
 
 On Linux, formatting, the locked app build, and strict all-feature,
 all-target Clippy passed. The locked all-feature workspace suite passed 690
@@ -133,8 +135,13 @@ Logs, source checksums, patch deltas, the standalone GPUI harness and screenshot
 ## Future upgrades
 
 Import a complete matching snapshot family, then port the four fork patches and
-vendored Linux patches before changing Kit. Preserve upstream changes at conflicts
-rather than replaying old platform code wholesale. Verify exact Git pins remain
+vendored Linux patches before changing Kit. Update each changed crate's version
+and published archive SHA-256 in the `scripts/verify-vendor-replay.sh` crate
+row. Rename its patch files and their `patches/series` entries to use the new
+`<crate>-<version>-` prefix; the verifier uses that prefix to select the target
+tree. Run the replay command above after updating the vendored sources and
+patches. Preserve upstream changes at conflicts rather than replaying old
+platform code wholesale. Verify exact Git pins remain
 fetchable, regenerate the Cargo lockfile, and refresh the Arch source
 commit/checksum after committing application changes. Run Linux tests, macOS
 compilation and rendered input checks before merging. Remove a patch only when

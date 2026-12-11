@@ -7,7 +7,8 @@ cd "$here"
 root=$(pwd -P)
 
 # Cargo.lock also lists unused patches and dependencies that aren't built.
-# Resolve the native CI graph and keep `(*)` markers free of color codes.
+# Check amd64 CI and arm64, which the Debian package helper also supports.
+# Keep `(*)` markers free of color codes.
 tree=$(cargo tree --locked -q --color never -e all --workspace --all-features \
     --target x86_64-unknown-linux-gnu --target aarch64-unknown-linux-gnu \
     --prefix none -f '{p}')

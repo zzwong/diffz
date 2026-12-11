@@ -2,6 +2,7 @@ import copy
 import importlib.util
 import json
 from pathlib import Path
+import shutil
 import tempfile
 import tomllib
 import unittest
@@ -19,7 +20,7 @@ class VendorStagingTests(unittest.TestCase):
         self.linux = self.repo / "vendor/gpui-pre-linux"
         self.linux.mkdir(parents=True)
         (self.linux / "Cargo.toml").write_text('[package]\nname = "gpui-pre-linux"\n')
-        (self.repo / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "stable"\n')
+        shutil.copyfile(Path(__file__).resolve().parents[2] / "rust-toolchain.toml", self.repo / "rust-toolchain.toml")
         (self.repo / "Cargo.lock").write_text('version = 4\npackage = []\n')
 
     def write_manifest(self, renderer_path):
