@@ -22,6 +22,8 @@ use std::{collections::HashMap, ops::Range, sync::Arc};
 const PAD: f32 = 1.0;
 /// Space between the last glyph of a line and the end-of-file note.
 const NOTE_GAP: f32 = 12.0;
+/// Distance from a cell's left edge to its line numbers.
+const NUMBER_INSET: f32 = 8.0;
 pub(crate) const BAR: f32 = 12.0;
 
 /// Top offset and height of a vertical scrollbar thumb inside a track of `view_height`,

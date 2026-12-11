@@ -66,11 +66,13 @@ impl Viewport {
                             label_width(cell.ending.label(), self.note_font(), &self.family, window)
                                 + NOTE_GAP
                         });
-                        // A wrapped line keeps room for the note on its last row.
-                        let reserved = note.unwrap_or(0.0);
+                        // Wrapping is decided by the text alone, so a line ends where its
+                        // neighbours do. The note rides after the last row and clips at the
+                        // column edge like any long line when it does not fit.
+                        let avail = col - gutter - 12.0;
                         let native = NativeLine::shape(
                             &cell.text,
-                            (col - gutter - 12.0 - reserved).max(1.0),
+                            avail.max(1.0),
                             self.font_size,
                             lh,
                             self.wrap,
@@ -81,9 +83,10 @@ impl Viewport {
                         .map_err(|e| e.0);
                         if let Ok(n) = &native {
                             height = height.max(n.height);
-                            self.max_horizontal = self
-                                .max_horizontal
-                                .max((n.width + reserved - (col - gutter - 12.0)).max(0.0));
+                            // Only an unwrapped line scrolls sideways, so only its note may need it.
+                            let beyond = if self.wrap { 0.0 } else { note.unwrap_or(0.0) };
+                            self.max_horizontal =
+                                self.max_horizontal.max((n.width + beyond - avail).max(0.0));
                         }
                         let x = if side == Side::Right && !unified {
                             col + 1.0

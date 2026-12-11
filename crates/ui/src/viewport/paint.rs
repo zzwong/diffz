@@ -126,7 +126,7 @@ impl Viewport {
                     |window| {
                         paint_label(
                             &number,
-                            point(x + px(8.0), y + px(PAD)),
+                            point(x + px(NUMBER_INSET), y + px(PAD)),
                             skin.muted,
                             self.font_size,
                             &self.family,

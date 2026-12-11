@@ -1,5 +1,5 @@
 //! The end-of-file note sits after the text and never reaches the line numbers.
-use super::{NOTE_GAP, PAD, Viewport};
+use super::{NOTE_GAP, NUMBER_INSET, PAD, Viewport};
 use crate::native_text::label_width;
 use diffz_core::{
     domain::{LineEnding, Snapshot},
@@ -21,8 +21,23 @@ fn window(cx: &mut TestAppContext) -> AnyWindowHandle {
 }
 
 fn viewport(first_line: u32, split: bool, wrap: bool) -> Viewport {
+    viewport_with(
+        first_line,
+        split,
+        wrap,
+        "new text that is a little longer",
+        true,
+    )
+}
+
+fn viewport_with(first_line: u32, split: bool, wrap: bool, text: &str, note: bool) -> Viewport {
+    let marker = if note {
+        "\\ No newline at end of file\n"
+    } else {
+        ""
+    };
     let patch = format!(
-        "diff --git a/f.txt b/f.txt\n--- a/f.txt\n+++ b/f.txt\n@@ -{first_line},2 +{first_line},2 @@\n same\n-old\n\\ No newline at end of file\n+new text that is a little longer\n\\ No newline at end of file\n"
+        "diff --git a/f.txt b/f.txt\n--- a/f.txt\n+++ b/f.txt\n@@ -{first_line},2 +{first_line},2 @@\n same\n-old\n{marker}+{text}\n{marker}"
     );
     let snapshot = Arc::new(Snapshot::new(
         "test".into(),
@@ -73,7 +88,7 @@ fn assert_clear_of_numbers(v: &mut Viewport, window: &mut Window, horizontal: f3
             let drawn = note.start.max(cell.x + cell.gutter)..note.end.min(cell.x + cell.width);
             let number = v.number_label(&p.row, cell);
             let numbers = span(
-                cell.x + 8.,
+                cell.x + NUMBER_INSET,
                 label_width(&number, v.font_size, &v.family, window),
             );
             assert!(
@@ -133,4 +148,38 @@ fn the_note_does_not_change_the_row_height(cx: &mut TestAppContext) {
         }
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_note_does_not_change_how_a_line_wraps(cx: &mut TestAppContext) {
+    let handle = window(cx);
+    let text = "word ".repeat(40);
+    // A split column at the narrowest window the app opens at, with five-digit numbers.
+    for (split, width) in [(true, 618.), (true, 400.), (false, 900.), (false, 500.)] {
+        cx.update_window(handle, |_, window, _| {
+            let heights = |note: bool, window: &mut Window| {
+                let mut v = viewport_with(12000, split, true, &text, note);
+                let frame = v.frame(
+                    Bounds::new(point(px(0.), px(0.)), size(px(width), px(2000.))),
+                    window,
+                );
+                frame
+                    .rows
+                    .iter()
+                    .filter(|p| !p.row.cells.is_empty())
+                    .map(|p| p.row.height)
+                    .collect::<Vec<_>>()
+            };
+            let with_note = heights(true, window);
+            let without = heights(false, window);
+            assert!(
+                with_note
+                    .iter()
+                    .any(|h| *h > (14.0_f32 * 1.4).ceil() + PAD * 2.0),
+                "the test text wraps at {width}px"
+            );
+            assert_eq!(with_note, without, "split {split} at {width}px");
+        })
+        .unwrap();
+    }
 }
