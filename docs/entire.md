@@ -126,9 +126,12 @@ does not read `.entire/metadata` or the checkpoint refs. The main README's
 - Show gates and external CI checks included in the selected Change's detail,
   with their saved status, non-blocking labels, and safe HTTPS details links.
   Missing, stale, or unknown evidence does not become a passing result.
-- Summarize up to ten indexed sessions linked to the captured comparison, with
-  their IDs, agents, models, and activity times. Partial or inaccessible session
-  history is identified; transcripts are not fetched.
+- List up to ten indexed sessions linked to the captured comparison in the
+  overview's Sessions tab, with their agents, models, activity times, and
+  copyable IDs. Partial or inaccessible session history is identified;
+  transcripts are not fetched. "Open Change in Entire", in the command palette
+  and below the list, opens the Change on Entire, where the full session
+  records live.
 - Read source context for the selected snapshot without rewriting JSON file
   formatting during transport.
 - Keep comments as local drafts and allow local export. Entire publishing is
@@ -301,18 +304,34 @@ approval or a locally inferred merge decision.
 An optional read requests
 `/api/v1/repos/{placement}/sessions?base=MERGE_BASE&head=HEAD&limit=10` with the
 snapshot's immutable revisions. It happens before the final identity rechecks.
-The overview keeps at most ten summaries with the session ID, agent, model,
-and last activity time (or its start time when last activity is absent).
-It does not retain prompts, session display names, or full response objects,
-and it does not fetch transcripts.
+The overview's Sessions tab shows at most ten sessions, each with its agent,
+model, last activity time (or its start time when last activity is absent),
+and a shortened ID that can be copied. The saved review keeps only those
+fields. It does not retain prompts, session display names, or full response
+objects, and it does not fetch transcripts. The tab appears only for Entire
+reviews, so GitHub, GitLab, and local reviews keep their four tabs.
 
-A continuation cursor, incomplete or unavailable history, missing branch
-coverage, or malformed/duplicate records produces an explicit notice. The
-initial integration does not page through all sessions. An empty complete
-result means no indexed sessions are linked to this range; it does not prove
-that no agent worked on the code. A failed or unauthorized optional session
-read leaves the diff usable with an availability notice; cancelling the
-overall load still cancels it.
+One line above the list says how complete it is:
+
+| Line | When |
+| --- | --- |
+| All indexed sessions for this range | Entire reports complete history and no further page. |
+| More sessions exist; showing N | Entire returned a continuation cursor or more rows than requested, and at least one row is usable. diffz does not read further pages. |
+| Session history is incomplete | History is still indexing or in an unknown state, the session branch or source is missing, a row is malformed or duplicated, or there is a continuation cursor but no usable row on the page. |
+| Session metadata is unavailable | The read failed, access was denied, the response was malformed, or it named another repository. |
+
+An empty complete result reads "Entire reports no indexed sessions for this
+range. This does not rule out unrecorded work." It is the only state that reads
+as empty. A failed or unauthorized optional session read leaves the diff
+usable; cancelling the overall load still cancels it.
+
+"Open Change in Entire", in the command palette and below the list, opens the
+Change detail's `url` when Entire supplies an HTTPS link on the review's host,
+and the Change address otherwise.
+
+Reviews saved by v0.4.2 and earlier keep their session lines in the Checks
+tab and show no Sessions tab. Refreshing such a review moves the sessions into
+the tab.
 
 ## Verification
 
@@ -376,7 +395,7 @@ The following areas remain separate from opening one Change:
 | Commit, compare, and source links | [#180](https://github.com/zzwong/diffz/issues/180) | Establish canonical URL and immutable source-permalink contracts; support root/merge commit semantics, encoded refs, and complete diff coverage. |
 | Multi-Change Trails | [#178](https://github.com/zzwong/diffz/issues/178) | Let the user choose among repository Changes; retain explicit partial-access state and link each selection to its parent Trail. |
 | Review and CI context | [#178](https://github.com/zzwong/diffz/issues/178) | Basic saved gate/CI status is included. Add remote discussions, agent findings, reviewer approvals, and richer review/check history with accurate line/side mapping. |
-| Checkpoints and sessions | [#179](https://github.com/zzwong/diffz/issues/179) | Bounded session summaries are included. Add a typed, paginated session/checkpoint view, commit linkage, current and legacy storage, and support for a separate private checkpoint repository. Retrieve transcripts deliberately. |
+| Checkpoints and sessions | [#179](https://github.com/zzwong/diffz/issues/179), [#240](https://github.com/zzwong/diffz/issues/240) | The Sessions tab lists up to ten typed sessions with their coverage and links to the Change on Entire. Sessions per file and checkpoint linkage remain (#240); transcripts stay on Entire. |
 | Review publishing | [#181](https://github.com/zzwong/diffz/issues/181) | Add an explicit write capability, preview, correct permission checks, stale-head validation, and outbox reconciliation before offering remote comments or approvals. |
 | Live and desktop qualification | [#182](https://github.com/zzwong/diffz/issues/182) | Complete the authenticated and native cases above and record versions, identities, outcomes, and remaining limitations. |
 

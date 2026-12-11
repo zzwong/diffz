@@ -3,7 +3,10 @@ use diffz_core::{
     annotation::Anchor,
     commits::COMMIT_LIMIT,
     domain::ProviderId,
-    review_details::{ThreadLocation, short_timestamp, thread_location, visible_markdown},
+    review_details::{
+        AgentSessions, SessionCoverage, ThreadLocation, short_timestamp, thread_location,
+        visible_markdown,
+    },
 };
 use gpui_kit::component::{Disableable, Sizable, StyledExt, button::*, text::TextView};
 use gpui_kit::{prelude::*, *};
@@ -27,8 +30,10 @@ impl Workbench {
                     "up" => {
                         w.focus_prev(c);
                     }
-                    "left" => a.overview_tab = (a.overview_tab + 3) % 4,
-                    "right" => a.overview_tab = (a.overview_tab + 1) % 4,
+                    key @ ("left" | "right") => {
+                        let count = a.overview_tabs().len();
+                        a.overview_tab = step_tab(a.shown_overview_tab(), count, key == "right");
+                    }
                     _ => return,
                 }
                 c.stop_propagation();
@@ -57,18 +62,16 @@ impl Workbench {
                             ),
                     ),
             );
+        let shown = self.shown_overview_tab();
         let mut tabs = div().h_flex().gap_1().px_3().pb_2();
-        for (i, label) in ["Description", "Comments", "Checks", "Annotations"]
-            .into_iter()
-            .enumerate()
-        {
+        for (i, &label) in self.overview_tabs().iter().enumerate() {
             tabs = tabs.child(
                 Button::new(("overview-tab", i))
                     .ghost()
                     .small()
                     .cursor_pointer()
                     .label(label)
-                    .when(self.overview_tab == i, |b| {
+                    .when(shown == i, |b| {
                         b.bg(skin.accent.opacity(0.15)).text_color(skin.accent)
                     })
                     .on_click(cx.listener(move |a, _, _, c| {
@@ -87,7 +90,7 @@ impl Workbench {
             .min_h_0()
             .overflow_y_scroll();
         if let Some(active) = &self.active {
-            match self.overview_tab {
+            match shown {
                 0 => {
                     body = body.child(
                         div()
@@ -492,6 +495,11 @@ impl Workbench {
                         );
                     }
                 }
+                SESSIONS_TAB => {
+                    if let Some(sessions) = &active.snapshot.overview.sessions {
+                        body = body.child(self.sessions_tab(sessions, cx));
+                    }
+                }
                 3 => {
                     if self.annotations.is_empty() {
                         body = body.child(
@@ -739,6 +747,143 @@ impl Workbench {
         }
         Some(section.into_any_element())
     }
+    /// The overview's tabs. Sessions comes last and only for reviews that carry them, so other
+    /// providers keep the same four tabs at the same positions.
+    fn overview_tabs(&self) -> &'static [&'static str] {
+        let sessions = self
+            .active
+            .as_ref()
+            .is_some_and(|a| a.snapshot.overview.sessions.is_some());
+        overview_tab_labels(sessions)
+    }
+    /// The selected tab, or the first one when the selection belongs to a review with more tabs.
+    fn shown_overview_tab(&self) -> usize {
+        if self.overview_tab < self.overview_tabs().len() {
+            self.overview_tab
+        } else {
+            0
+        }
+    }
+    /// Entire's page for the open Change: the link Entire gave for it, else the Change address.
+    pub(crate) fn entire_change_url(&self) -> Option<String> {
+        let snapshot = &self.active.as_ref()?.snapshot;
+        let target = snapshot
+            .remote
+            .as_ref()
+            .filter(|t| t.provider == ProviderId::ENTIRE)?;
+        if let Some(url) = snapshot
+            .overview
+            .sessions
+            .as_ref()
+            .and_then(|s| s.url.clone())
+        {
+            return Some(url);
+        }
+        let address = self
+            .services
+            .provider(&target.provider)?
+            .reopen_address(target);
+        address.starts_with("https://").then_some(address)
+    }
+    fn sessions_tab(&self, sessions: &AgentSessions, cx: &mut Context<Self>) -> AnyElement {
+        let skin = self.skin();
+        let caution = matches!(
+            sessions.coverage,
+            SessionCoverage::Incomplete | SessionCoverage::Unavailable
+        );
+        let mut list = div().v_flex().gap_2().flex_shrink_0().child(
+            div()
+                .text_size(px(12.))
+                .text_color(if caution { skin.warning } else { skin.muted })
+                .whitespace_normal()
+                .child(sessions.coverage_line()),
+        );
+        for (index, row) in sessions.rows.iter().enumerate() {
+            let when = match (&row.last_activity_at, &row.started_at) {
+                (Some(active), _) => short_timestamp(active),
+                (None, Some(started)) => format!("started {}", short_timestamp(started)),
+                (None, None) => String::new(),
+            };
+            let id = row.id.clone();
+            list = list.child(
+                div()
+                    .v_flex()
+                    .gap_1()
+                    .p_2()
+                    .w_full()
+                    .flex_shrink_0()
+                    .border_1()
+                    .border_color(skin.border)
+                    .rounded_md()
+                    .bg(skin.base.opacity(0.45))
+                    .child(
+                        div()
+                            .h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_ellipsis()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .when(row.agent.is_none(), |d| d.text_color(skin.muted))
+                                    .child(row.agent.clone().unwrap_or("Unknown agent".into())),
+                            )
+                            .child(div().text_size(px(11.)).text_color(skin.muted).child(when)),
+                    )
+                    .child(
+                        div()
+                            .h_flex()
+                            .gap_2()
+                            .items_center()
+                            .text_size(px(11.))
+                            .text_color(skin.muted)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_ellipsis()
+                                    .child(row.model.clone().unwrap_or("Unknown model".into())),
+                            )
+                            .child(
+                                div()
+                                    .font_family(crate::theme::code_font())
+                                    .child(row.short_id()),
+                            )
+                            .child(
+                                Button::new(("session-copy", index))
+                                    .ghost()
+                                    .xsmall()
+                                    .cursor_pointer()
+                                    .label("Copy ID")
+                                    .tooltip(row.id.clone())
+                                    .accessibility_label("Copy session ID")
+                                    .on_click(cx.listener(move |a, _, _, c| {
+                                        c.write_to_clipboard(ClipboardItem::new_string(id.clone()));
+                                        a.status = "Copied session ID".into();
+                                        c.notify();
+                                    })),
+                            ),
+                    ),
+            );
+        }
+        if self.entire_change_url().is_some() {
+            list = list.child(
+                div().child(
+                    Button::new("sessions-open-entire")
+                        .ghost()
+                        .small()
+                        .cursor_pointer()
+                        .label("Open Change in Entire")
+                        .tooltip("Full session records live on Entire")
+                        .on_click(cx.listener(|a, _, w, c| a.command(Command::OpenInEntire, w, c))),
+                ),
+            );
+        }
+        list.into_any_element()
+    }
     /// A compare's releases, oldest first: each narrows the tree or opens as its own compare.
     fn release_timeline(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let skin = self.skin();
@@ -920,6 +1065,57 @@ impl Workbench {
             timeline = timeline.child(card);
         }
         Some(timeline.into_any_element())
+    }
+}
+
+const SESSIONS_TAB: usize = 4;
+
+fn overview_tab_labels(sessions: bool) -> &'static [&'static str] {
+    const TABS: [&str; 5] = [
+        "Description",
+        "Comments",
+        "Checks",
+        "Annotations",
+        "Sessions",
+    ];
+    if sessions {
+        &TABS
+    } else {
+        &TABS[..SESSIONS_TAB]
+    }
+}
+
+/// Moves one tab left or right, wrapping over the `count` tabs on show.
+fn step_tab(current: usize, count: usize, forward: bool) -> usize {
+    if forward {
+        (current + 1) % count
+    } else {
+        (current + count - 1) % count
+    }
+}
+
+#[cfg(test)]
+mod tab_tests {
+    use super::{SESSIONS_TAB, overview_tab_labels, step_tab};
+
+    #[test]
+    fn sessions_tab_shows_only_for_reviews_with_sessions() {
+        assert_eq!(
+            overview_tab_labels(false),
+            ["Description", "Comments", "Checks", "Annotations"]
+        );
+        assert_eq!(overview_tab_labels(true).len(), 5);
+        assert_eq!(overview_tab_labels(true)[SESSIONS_TAB], "Sessions");
+    }
+
+    #[test]
+    fn left_and_right_wrap_over_the_visible_tabs() {
+        for count in [4, 5] {
+            assert_eq!(step_tab(count - 1, count, true), 0);
+            assert_eq!(step_tab(0, count, false), count - 1);
+            assert_eq!(step_tab(1, count, true), 2);
+            assert_eq!(step_tab(2, count, false), 1);
+        }
     }
 }
 

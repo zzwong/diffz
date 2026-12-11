@@ -591,3 +591,72 @@ fn blame_lands_only_on_the_snapshot_it_was_read_from() {
     assert_eq!(reloaded.id, from.id);
     assert!(!blame_applies(&reloaded, &from));
 }
+
+fn session(id: &str) -> AgentSession {
+    AgentSession {
+        id: id.into(),
+        agent: Some("Claude Code".into()),
+        model: None,
+        started_at: None,
+        last_activity_at: Some("2026-11-05T11:00:00Z".into()),
+    }
+}
+#[test]
+fn session_coverage_lines_never_read_as_empty_unless_complete() {
+    let rows = vec![session("a"), session("b"), session("c")];
+    let line = |coverage, rows: &Vec<AgentSession>| {
+        AgentSessions {
+            coverage,
+            rows: rows.clone(),
+            url: None,
+        }
+        .coverage_line()
+    };
+    let empty = "Entire reports no indexed sessions for this range. This does not rule out unrecorded work.";
+    assert_eq!(line(SessionCoverage::Complete, &vec![]), empty);
+    assert_eq!(
+        line(SessionCoverage::Complete, &rows),
+        "All indexed sessions for this range"
+    );
+    assert_eq!(
+        line(SessionCoverage::More, &rows),
+        "More sessions exist; showing 3"
+    );
+    for coverage in [
+        SessionCoverage::More,
+        SessionCoverage::Incomplete,
+        SessionCoverage::Unavailable,
+    ] {
+        assert_ne!(line(coverage, &vec![]), empty, "{coverage:?}");
+    }
+    assert_eq!(
+        line(SessionCoverage::Incomplete, &vec![]),
+        "Session history is incomplete"
+    );
+    assert_eq!(
+        line(SessionCoverage::Unavailable, &vec![]),
+        "Session metadata is unavailable"
+    );
+}
+#[test]
+fn session_coverage_from_a_newer_release_loads_as_unavailable() {
+    let got: AgentSessions =
+        serde_json::from_str(r#"{"coverage":"partially_indexed","rows":[{"id":"s1"}]}"#).unwrap();
+    assert_eq!(got.coverage, SessionCoverage::Unavailable);
+    assert_eq!(got.rows[0].agent, None);
+}
+#[test]
+fn overviews_without_sessions_serialize_as_before() {
+    let old = r#"{"description":null,"author":null,"decision":null,"checks":[],"notices":["Entire session s1 · Claude Code"],"captured_at":null,"conversation":[]}"#;
+    let overview: Overview = serde_json::from_str(old).unwrap();
+    assert!(overview.sessions.is_none());
+    assert_eq!(serde_json::to_string(&overview).unwrap(), old);
+}
+#[test]
+fn short_session_ids_keep_the_leading_characters() {
+    assert_eq!(session("session-1").short_id(), "session-1");
+    assert_eq!(
+        session("0193a7b2-4c1d-7e8f-9a0b-1c2d3e4f5a6b").short_id(),
+        "0193a7b2-4c1…"
+    );
+}
