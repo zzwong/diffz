@@ -1,6 +1,7 @@
 use crate::{app::Workbench, commands::Command};
 use diffz_core::{
     annotation::Anchor,
+    commits::COMMIT_LIMIT,
     domain::ProviderId,
     review_details::{ThreadLocation, short_timestamp, thread_location, visible_markdown},
 };
@@ -113,6 +114,9 @@ impl Workbench {
                     }
                     if let Some(timeline) = self.release_timeline(cx) {
                         body = body.child(timeline);
+                    }
+                    if let Some(commits) = self.commit_list(cx) {
+                        body = body.child(commits);
                     }
                     body=body.child(if let Some(description)=&active.snapshot.overview.description {
                         if description.trim().is_empty() {div().text_color(skin.muted).child("This review has no description.").into_any_element()}
@@ -633,6 +637,107 @@ impl Workbench {
             .w(px(self.overview_width))
             .flex_shrink_0()
             .into_any_element()
+    }
+    /// A local compare's commits, oldest first, each with the agent trailers it carries.
+    fn commit_list(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let skin = self.skin();
+        let list = self.active.as_ref()?.snapshot.overview.commits.as_ref()?;
+        let mut section = div().v_flex().gap_1().flex_shrink_0().child(
+            div()
+                .h_flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(format!("Commits · {}", list.commits.len())),
+                )
+                .when(!list.commits.is_empty(), |d| {
+                    d.child(
+                        Button::new("commit-groups")
+                            .ghost()
+                            .xsmall()
+                            .cursor_pointer()
+                            .label(if self.group_by_commit {
+                                "Show files by folder"
+                            } else {
+                                "Group files by commit"
+                            })
+                            .on_click(cx.listener(|a, _, _, c| a.toggle_commit_groups(c))),
+                    )
+                }),
+        );
+        if list.truncated {
+            section = section.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(skin.warning)
+                    .whitespace_normal()
+                    .child(format!(
+                        "List truncated: the range has more than {COMMIT_LIMIT} commits, and only the newest {COMMIT_LIMIT} are listed."
+                    )),
+            );
+        }
+        if list.commits.is_empty() {
+            section = section.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(skin.muted)
+                    .child("This range has no commits."),
+            );
+        }
+        for (index, c) in list.commits.iter().enumerate() {
+            let opens = list.open_request(index).is_some();
+            section = section.child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .text_size(px(12.))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .font_family(crate::theme::code_font())
+                            .text_color(skin.muted)
+                            .child(c.short_sha().to_owned()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_ellipsis()
+                            .child(c.subject.clone()),
+                    )
+                    .children(c.chips().into_iter().map(|chip| {
+                        div()
+                            .flex_shrink_0()
+                            .px_1()
+                            .rounded_sm()
+                            .bg(skin.accent.opacity(0.12))
+                            .text_color(skin.accent)
+                            .text_size(px(10.))
+                            .child(chip)
+                    }))
+                    .when(opens, |d| {
+                        d.child(
+                            Button::new(("commit-open", index))
+                                .ghost()
+                                .xsmall()
+                                .cursor_pointer()
+                                .label("Open this commit")
+                                .tooltip(format!(
+                                    "Open {} alone as a new local review",
+                                    c.short_sha()
+                                ))
+                                .on_click(cx.listener(move |a, _, _, c| a.open_commit(index, c))),
+                        )
+                    }),
+            );
+        }
+        Some(section.into_any_element())
     }
     /// A compare's releases, oldest first: each narrows the tree or opens as its own compare.
     fn release_timeline(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

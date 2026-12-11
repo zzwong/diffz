@@ -25,6 +25,10 @@ pub struct Overview {
         serialize_with = "read_blame"
     )]
     pub blame: BlameRead,
+    /// A local compare's commits. Absent for every other source, and for staged and working-tree
+    /// reviews, which have no commit range.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commits: Option<crate::commits::CommitList>,
 }
 /// Per path, the attributed head lines, or `None` where the blame could not be read.
 pub type BlameRead = std::collections::BTreeMap<String, Option<Vec<Blamed>>>;

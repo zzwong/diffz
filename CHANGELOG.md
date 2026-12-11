@@ -7,6 +7,12 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Local `--git` reviews list their commits, with an "Entire checkpoint" or
+  "Amp thread" chip on commits that carry those trailers. The files panel can
+  group files by commit, and "Open this commit" opens one commit on its own.
+
 ## [0.4.2] - 2026-12-06
 
 ### Changed

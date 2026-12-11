@@ -1,5 +1,8 @@
-use diffz_core::{domain::FileId, file_tree::FileTree};
-use std::collections::HashSet;
+use diffz_core::{
+    domain::FileId,
+    file_tree::{FileTree, RowGroup, grouped_rows},
+};
+use std::collections::{HashMap, HashSet};
 #[test]
 fn nested_paths_are_compacted_sorted_and_collapsible() {
     let entries = vec![
@@ -200,4 +203,51 @@ fn distinct_git_paths_with_matching_display_names_remain_navigable() {
     assert_eq!(rows.len(), 4);
     let visible: HashSet<_> = rows.into_iter().filter_map(|r| r.file).collect();
     assert_eq!(visible, expected);
+}
+#[test]
+fn grouped_rows_list_each_group_flat_and_drop_groups_a_query_empties() {
+    let file = |id: &str, path: &str| (FileId(id.into()), path.to_string());
+    let groups = [
+        RowGroup {
+            key: "\0commit a".into(),
+            label: "a first".into(),
+            commit: Some(0),
+            files: vec![file("x", "src/deep/x.rs"), file("r", "README.md")],
+        },
+        RowGroup {
+            key: "\0commit b".into(),
+            label: "b second".into(),
+            commit: Some(1),
+            files: vec![file("x", "src/deep/x.rs")],
+        },
+    ];
+    let old = HashMap::new();
+    let rows = grouped_rows(&groups, &old, &HashSet::new(), "");
+    let shape: Vec<_> = rows
+        .iter()
+        .map(|r| (r.depth, r.prefix.as_str(), r.label.as_str(), r.commit))
+        .collect();
+    assert_eq!(
+        shape,
+        [
+            (0, "", "a first", Some(0)),
+            (1, "src/deep/", "x.rs", None),
+            (1, "", "README.md", None),
+            (0, "", "b second", Some(1)),
+            (1, "src/deep/", "x.rs", None),
+        ]
+    );
+    let rows = grouped_rows(&groups, &old, &HashSet::from(["\0commit a".into()]), "");
+    assert_eq!(rows.len(), 3);
+    assert!(!rows[0].expanded);
+    let rows = grouped_rows(
+        &groups,
+        &old,
+        &HashSet::from(["\0commit a".into()]),
+        "readme",
+    );
+    assert_eq!(
+        rows.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(),
+        ["a first", "README.md"]
+    );
 }

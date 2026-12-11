@@ -3,7 +3,15 @@ use crate::{
     Result,
     process::{ProcessRequest, Runner},
 };
-use diffz_core::{domain::*, patch::*, provider::Cancellation};
+use diffz_core::{
+    commits::{
+        AGENT_TRAILERS, COMMIT_LIMIT, CommitFile, CommitInfo, CommitList, Trailer, agent_trailer,
+        empty_tree, is_empty_tree,
+    },
+    domain::*,
+    patch::*,
+    provider::Cancellation,
+};
 use std::{
     ffi::OsString,
     fs::OpenOptions,
@@ -149,21 +157,31 @@ impl LocalGit {
         }
         match mode {
             LocalMode::Compare { base, head } => {
-                let base_oid = self.resolve(&root, &base, cancel.clone())?;
+                // A root commit opens against the empty tree, which is no commit and shares no
+                // history to merge.
+                let base_oid = (!is_empty_tree(&base))
+                    .then(|| self.resolve(&root, &base, cancel.clone()))
+                    .transpose()?;
                 let head_oid = self.resolve(&root, &head, cancel.clone())?;
-                let common = object_id(&self.run(
-                    &root,
-                    vec![
-                        "merge-base".into(),
-                        base_oid.clone().into(),
-                        head_oid.clone().into(),
-                    ],
-                    cancel.clone(),
-                )?)?;
+                let common = match base_oid {
+                    Some(base_oid) => object_id(&self.run(
+                        &root,
+                        vec![
+                            "merge-base".into(),
+                            base_oid.into(),
+                            head_oid.clone().into(),
+                        ],
+                        cancel.clone(),
+                    )?)?,
+                    None => empty_tree(head_oid.len())
+                        .filter(|tree| tree.eq_ignore_ascii_case(&base))
+                        .ok_or("the empty tree given as the base uses another object format")?
+                        .to_owned(),
+                };
                 let patch = self.patch(
                     &root,
                     vec![common.clone().into(), head_oid.clone().into(), "--".into()],
-                    cancel,
+                    cancel.clone(),
                 )?;
                 let mut s = Snapshot::with_origin(
                     format!("{} · {base}…{head}", root.display()),
@@ -175,6 +193,14 @@ impl LocalGit {
                 // The root and fixed object IDs distinguish sessions with matching patch text.
                 s.title
                     .push_str(&format!(" · {} → {}", &common[..12], &head_oid[..12]));
+                // The diff stands without the list, so a Git that cannot produce it only costs the list.
+                match self.commits(&root, &common, &head_oid, cancel.clone()) {
+                    Ok(list) => s.overview.commits = Some(list),
+                    Err(e) if cancel.cancelled() => return Err(e),
+                    Err(_) => s.overview.notices.push(
+                        "Git could not list this range's commits, so the review shows none.".into(),
+                    ),
+                }
                 Ok(s)
             }
             LocalMode::Staged | LocalMode::WorkingTree => {
@@ -231,6 +257,66 @@ impl LocalGit {
                 )
             }
         }
+    }
+    /// The commits from `common` to `head`, with their agent trailers and the files each changed
+    /// against its first parent, read with one `git log`.
+    fn commits(
+        &self,
+        root: &Path,
+        common: &str,
+        head: &str,
+        cancel: Cancellation,
+    ) -> Result<CommitList> {
+        let keys: String = AGENT_TRAILERS
+            .iter()
+            .map(|(key, _)| format!("key={key},"))
+            .collect();
+        // Each commit starts with a record separator, which no status letter does, so a path or a
+        // subject cannot be read as the start of another commit.
+        let format = format!(
+            "--format=%x1e%H%x00%P%x00%s%x00%(trailers:{keys}unfold,separator=%x1f,key_value_separator=%x1d)%x00"
+        );
+        let range = if is_empty_tree(common) {
+            head.to_owned()
+        } else {
+            format!("{common}..{head}")
+        };
+        let raw = self.run(
+            root,
+            [
+                "-c",
+                "log.showSignature=false",
+                "log",
+                "--no-color",
+                "--no-ext-diff",
+                "--encoding=UTF-8",
+                "--root",
+                "-z",
+                "--name-status",
+                "--find-renames",
+                // A merge lists what it brought in against its first parent, the side "Open this
+                // commit" compares it with.
+                "--diff-merges=first-parent",
+                &format!("--max-count={}", COMMIT_LIMIT + 1),
+                &format,
+                "--end-of-options",
+                &range,
+                "--",
+            ]
+            .into_iter()
+            .map(Into::into)
+            .collect(),
+            cancel,
+        )?;
+        let mut commits = parse_log(&raw)?;
+        let truncated = commits.len() > COMMIT_LIMIT;
+        commits.truncate(COMMIT_LIMIT);
+        commits.reverse();
+        Ok(CommitList {
+            commits,
+            truncated,
+            root: root.to_str().map(str::to_owned),
+        })
     }
     fn untracked(&self, root: &Path, patch: &mut PatchReport, cancel: Cancellation) -> Result<()> {
         let names = self.run(
@@ -370,6 +456,75 @@ impl LocalGit {
         }
         Ok(())
     }
+}
+/// Reads `git log -z --name-status` in the format `commits` asks for, newest commit first.
+fn parse_log(raw: &[u8]) -> Result<Vec<CommitInfo>> {
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    let path = |bytes: Option<&[u8]>| -> Result<String> {
+        Ok(RepoPath::new(
+            bytes
+                .ok_or("Git ended a commit's file list early")?
+                .to_vec(),
+        )?
+        .display())
+    };
+    let mut tokens = raw.split(|b| *b == 0);
+    let mut commits: Vec<CommitInfo> = vec![];
+    while let Some(token) = tokens.next() {
+        // Git puts a line break between a commit's header and its file list.
+        let token = token.strip_prefix(b"\n").unwrap_or(token);
+        if token.is_empty() {
+            continue;
+        }
+        if let Some(sha) = token.strip_prefix(b"\x1e") {
+            let sha = object_id(sha)?;
+            let mut field = || tokens.next().ok_or("Git ended a commit's header early");
+            let parent = field()?
+                .split(|b| *b == b' ')
+                .find(|p| !p.is_empty())
+                .map(object_id)
+                .transpose()?;
+            let subject = text(field()?);
+            let trailers = field()?
+                .split(|b| *b == 0x1f)
+                .filter_map(|pair| {
+                    let at = pair.iter().position(|b| *b == 0x1d)?;
+                    let key = agent_trailer(&text(&pair[..at]))?;
+                    let value = text(&pair[at + 1..]).trim().to_owned();
+                    (!value.is_empty()).then(|| Trailer {
+                        key: key.into(),
+                        value,
+                    })
+                })
+                .collect();
+            commits.push(CommitInfo {
+                sha,
+                parent,
+                subject,
+                trailers,
+                files: vec![],
+            });
+            continue;
+        }
+        let commit = commits
+            .last_mut()
+            .ok_or("Git listed a file before its commit")?;
+        // Renames and copies name the source first, then the destination.
+        let file = if matches!(token.first(), Some(b'R' | b'C')) {
+            let previous = path(tokens.next())?;
+            CommitFile {
+                path: path(tokens.next())?,
+                previous: Some(previous),
+            }
+        } else {
+            CommitFile {
+                path: path(tokens.next())?,
+                previous: None,
+            }
+        };
+        commit.files.push(file);
+    }
+    Ok(commits)
 }
 fn object_id(bytes: &[u8]) -> Result<String> {
     let value = std::str::from_utf8(bytes)

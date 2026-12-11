@@ -1,5 +1,5 @@
 use super::*;
-use diffz_core::review_details::Release;
+use diffz_core::{commits::group_by_commit, file_tree::RowGroup, review_details::Release};
 
 impl Workbench {
     pub fn open(&mut self, request: OpenRequest, refresh: bool, cx: &mut Context<Self>) {
@@ -358,7 +358,56 @@ impl Workbench {
                 })
                 .collect()
         });
-        self.browser.rebuild(entries, old_paths, &query);
+        let commits = self
+            .active
+            .as_ref()
+            .and_then(|a| a.snapshot.overview.commits.as_ref())
+            .filter(|_| self.group_by_commit);
+        match commits {
+            Some(list) => {
+                let groups = group_by_commit(&list.commits, &entries)
+                    .into_iter()
+                    .map(|(index, files)| match index.map(|i| &list.commits[i]) {
+                        Some(c) => RowGroup {
+                            key: format!("\0commit {}", c.sha),
+                            label: c.subject.clone(),
+                            commit: index,
+                            files,
+                        },
+                        None => RowGroup {
+                            key: "\0commit none".into(),
+                            label: "Not in a listed commit".into(),
+                            commit: None,
+                            files,
+                        },
+                    })
+                    .collect();
+                self.browser.rebuild_grouped(groups, old_paths, &query);
+            }
+            None => self.browser.rebuild(entries, old_paths, &query),
+        }
+    }
+    /// Lists the tree's files under the commits that touched them, or by folder again.
+    pub fn toggle_commit_groups(&mut self, cx: &mut Context<Self>) {
+        self.group_by_commit = !self.group_by_commit;
+        self.filter_files(cx);
+        self.status = if self.group_by_commit {
+            "Files are listed under the commits that touched them.".into()
+        } else {
+            "Files are listed by folder.".into()
+        };
+        cx.notify();
+    }
+    /// Opens commit `index` of a local compare alone, against its first parent.
+    pub fn open_commit(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(request) = self
+            .active
+            .as_ref()
+            .and_then(|a| a.snapshot.overview.commits.as_ref()?.open_request(index))
+        else {
+            return;
+        };
+        self.open(request, false, cx);
     }
     /// Narrows the tree to the files release `index` touched, or shows every file again.
     pub fn filter_release(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
