@@ -382,6 +382,14 @@ impl Workbench {
         let mut opened = opened;
         let blame = std::mem::take(&mut opened.snapshot.overview.blame);
         let replacing = self.active.is_some();
+        // A refresh of the same Change reads its findings again and places them on the new head.
+        let reread = self.conversation.wanted()
+            && self
+                .active
+                .as_ref()
+                .and_then(|a| a.snapshot.remote.as_ref())
+                .zip(opened.snapshot.remote.as_ref())
+                .is_some_and(|(a, b)| conversation::same_change(a, b));
         let ack = opened.view.revision;
         let selected = opened
             .view
@@ -435,6 +443,9 @@ impl Workbench {
             self.select_file(id, cx)
         }
         self.annotate(cx);
+        if reread {
+            self.load_conversation(cx);
+        }
         self.read_revisions(cx);
         self.load_releases(cx);
         self.start_profile_steps(cx);
@@ -879,8 +890,9 @@ impl Workbench {
         }
     }
     /// Builds the one list the gutter, the file badges and the Annotations tab read: the
-    /// annotators' results, then the flags of each lens that is not switched off. Call it again
-    /// whenever either input or the switched-off setting changes.
+    /// annotators' results, the flags of each lens that is not switched off, then the Entire
+    /// findings placed on this diff that the Comments tab shows. Call it again whenever an input,
+    /// the switched-off setting or the findings filters change.
     pub(crate) fn merge_annotations(&mut self) {
         let off = &self.settings.lenses_off;
         let flags = self
@@ -893,6 +905,7 @@ impl Workbench {
                 .iter()
                 .cloned()
                 .chain(flags)
+                .chain(self.conversation.annotations())
                 .collect(),
         );
         self.mark_annotations();
