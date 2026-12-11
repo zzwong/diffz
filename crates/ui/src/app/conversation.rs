@@ -452,7 +452,7 @@ mod workbench_tests {
         let (window, workbench) = offline_workbench(cx);
         cx.update_window(window, |_, window, cx| {
             workbench.update(cx, |app, cx| {
-                app.install(entire_review(), cx);
+                app.install(entire_review(), vec![], cx);
                 app.inspector_visible = true;
                 app.overview_tab = 1;
                 assert!(matches!(app.conversation.list, Load::NotLoaded));
@@ -482,7 +482,7 @@ mod workbench_tests {
                     let snapshot = app.active.as_ref().unwrap().snapshot.id.clone();
                     let ticket = app.conversation.begin(&snapshot, &"b".repeat(40));
                     // A refresh installs the same snapshot on the same head.
-                    app.install(entire_review(), cx);
+                    app.install(entire_review(), vec![], cx);
                     assert!(ticket.cancel.cancelled());
                     assert!(matches!(app.conversation.list, Load::NotLoaded));
                     assert_eq!(app.active.as_ref().unwrap().snapshot.id, snapshot);

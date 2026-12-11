@@ -157,7 +157,7 @@ branch to exist. An unindexed or incomplete snapshot reports a loading error
 rather than substituting the current branch tip.
 
 Standalone Entire commit and compare URLs, immutable source-line permalinks,
-findings on diff lines, approvals, full review/CI history, and checkpoint
+findings on diff lines, full review/CI history, and checkpoint
 transcripts are not part of this initial workflow.
 `--compare` continues to accept the GitHub and GitLab forms described in the
 main README. The absence of session or review details in Diffz is not evidence

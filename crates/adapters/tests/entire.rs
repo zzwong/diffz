@@ -2159,8 +2159,8 @@ fn finding_reads_fail_instead_of_returning_a_short_or_empty_list() {
         ("findings-malformed", "unsupported shape"),
         ("findings-cross", "cross-Change"),
         ("findings-duplicate", "repeat an identity"),
-        ("findings-unauthorized", "access was denied"),
-        ("findings-missing", "could not read this resource"),
+        ("findings-unauthorized", "did not accept this login"),
+        ("findings-missing", "could not find this resource"),
         ("findings-byte-padding", "output limit"),
         ("discussion-moving", "Change moved"),
     ] {
