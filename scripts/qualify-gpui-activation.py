@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Run real vendored GPUI activation tests and isolated Wayland/X11 checks.
 
-Cargo cannot select features on dependencies outside the app workspace. Stage
-unchanged vendor sources as a workspace member under target/. Offline resolution
-may prune the app lock, but cannot introduce or replace any locked package.
+Cargo cannot select features on dependencies outside the app workspace. Copy
+vendored crates into a workspace under target/ with GPUI Linux as its sole
+member. Offline resolution may prune the app lock, but cannot introduce or
+replace any locked package.
 """
 import argparse
 import json
@@ -90,9 +91,19 @@ def run(argv, cwd, env, *, capture=False):
 def qualify(repo):
     manifest = (repo / "Cargo.toml").read_text()
     config = tomllib.loads(manifest)
+    vendor = repo / "vendor"
+    vendor_paths = set()
     for package, patch in config["patch"]["crates-io"].items():
-        if "path" in patch and (package != VENDOR or patch["path"] != "vendor/gpui-pre-linux"):
-            raise RuntimeError(f"Unstaged path patch: {package}")
+        if "path" not in patch:
+            continue
+        # Cargo normalizes relative paths; keep their locations in the staged manifest.
+        path = Path(os.path.normpath(patch["path"]))
+        source = repo / path
+        if (Path("vendor") not in path.parents or not source.is_dir()
+                or vendor not in source.resolve().parents):
+            raise RuntimeError(f"Unstaged path patch: {package} ({patch['path']!r}) "
+                               "must be a repo-relative directory under vendor/")
+        vendor_paths.add(path)
     sections = manifest[manifest.index("[patch.crates-io]"):]
     if set(tomllib.loads(sections)) != {"patch", "profile"}:
         raise RuntimeError("Unexpected sections after the app patch declarations")
@@ -108,9 +119,14 @@ def qualify(repo):
     staging.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="workspace-", dir=staging) as temporary:
         root = Path(temporary)
-        shutil.copytree(repo / "vendor" / VENDOR, root / "vendor" / VENDOR)
+        for path in sorted(vendor_paths):
+            shutil.copytree(repo / path, root / path, dirs_exist_ok=True)
+        member = f"vendor/{VENDOR}"
+        # Cargo otherwise auto-enrolls in-tree path dependencies as workspace members.
+        excluded = sorted(path.as_posix() for path in vendor_paths - {Path(member)})
         (root / "Cargo.toml").write_text(
-            '[workspace]\nresolver = "2"\nmembers = ["vendor/gpui-pre-linux"]\n\n' + sections)
+            f'[workspace]\nresolver = "2"\nmembers = ["{member}"]\n'
+            f'exclude = {json.dumps(excluded, ensure_ascii=False)}\n\n' + sections)
         (root / "Cargo.lock").write_bytes(seed_bytes)
         unit_features = "gpui-pre-linux/wayland,gpui-pre-linux/x11,gpui-pre-linux/test-support"
         run(metadata_command + ["--offline",
