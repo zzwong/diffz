@@ -136,11 +136,12 @@ font weights, and a 1 MiB initial instance buffer. See the
 [GPUI upgrade guide](docs/gpui-upgrade.md) for the patch files and how to
 verify the vendored source.
 
-Interface code in `crates/ui` styles text and colour through `crates/ui/src/design` and
-`Skin`; a new look is added there first (see [docs/design.md](docs/design.md)). The design
-debt test, `cargo test -p diffz-ui --test design_debt`, fails when a one-off text size,
-weight, opacity or Kit variant is added outside `design/`. A change to pixels comes with
-matched before and after screenshots.
+Interface code in `crates/ui` styles text and colour through
+`crates/ui/src/design` and `Skin`; a new look is added there first (see
+[docs/design.md](docs/design.md)). The design debt test,
+`cargo test -p diffz-ui --test design_debt`, fails when a one-off text size,
+weight, opacity or Kit variant is added outside `design/`. A change to pixels
+comes with matched before and after screenshots.
 
 For desktop changes, run `make check-native` on macOS and try the affected
 interaction. Keep PRs focused, add regression tests where useful, and mention

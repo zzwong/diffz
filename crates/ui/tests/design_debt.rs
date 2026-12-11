@@ -177,6 +177,32 @@ fn arguments(text: &str, start: usize) -> Vec<&str> {
     args
 }
 
+/// A single call into `design`, with nothing added to or taken from its result. Arithmetic
+/// around the call would be a size that bypasses the token.
+fn is_design_call(arg: &str) -> bool {
+    let path = arg.strip_prefix("crate::").unwrap_or(arg);
+    let Some(open) = path
+        .strip_prefix("design::")
+        .and_then(|rest| rest.find('(').map(|at| at + "design::".len()))
+    else {
+        return false;
+    };
+    let mut depth = 0;
+    for (at, ch) in path[open..].char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return open + at + 1 == path.len();
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 fn count_patterns(source: &str) -> BTreeMap<String, u32> {
     let text = normalise(&code_only(source));
     let mut counts: BTreeMap<String, u32> = BTreeMap::new();
@@ -216,7 +242,7 @@ fn count_patterns(source: &str) -> BTreeMap<String, u32> {
             })
             .count(),
     );
-    let sized_by_code_font = |arg: &str| arg == "self.font_size" || arg.contains("design::");
+    let sized_by_code_font = |arg: &str| arg == "self.font_size" || is_design_call(arg);
     add(
         "paint_label_size",
         calls(&text, "paint_label")
@@ -523,6 +549,20 @@ mod scanner {
         assert_eq!(
             counted(
                 &call("crate::design::diff_label_size(self.font_size)"),
+                "paint_label_size"
+            ),
+            0
+        );
+        assert_eq!(
+            counted(
+                &call("crate::design::diff_label_size(self.font_size) - 3.0"),
+                "paint_label_size"
+            ),
+            1
+        );
+        assert_eq!(
+            counted(
+                &call("design::diff_glyph_size(self.font_size)"),
                 "paint_label_size"
             ),
             0

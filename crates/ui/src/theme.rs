@@ -500,26 +500,45 @@ mod tests {
     #[test]
     fn faint_is_muted_where_muted_has_no_room_to_dim() {
         let light = Skin::new(false);
-        let surface = light.ground(Ground::Surface);
-        assert_eq!(
-            light.ink(Ink::Faint, surface),
-            light.ink(Ink::Muted, surface)
-        );
-
         let dark = Skin::new(true);
-        let surface = dark.ground(Ground::Surface);
-        assert_ne!(dark.ink(Ink::Faint, surface), dark.ink(Ink::Muted, surface));
+        for ground in Ground::ALL {
+            let fill = light.ground(ground);
+            assert_eq!(
+                light.ink(Ink::Faint, fill),
+                light.ink(Ink::Muted, fill),
+                "light {ground:?}"
+            );
+            let fill = dark.ground(ground);
+            assert_ne!(
+                dark.ink(Ink::Faint, fill),
+                dark.ink(Ink::Muted, fill),
+                "dark {ground:?}"
+            );
+        }
     }
 
     #[test]
     fn faint_never_dims_past_forty_percent() {
-        let skin = Skin::new(true);
+        // White on black reads at 4.5:1 well past a 40% dim (about 50% still passes), so
+        // only the cap stops the walk.
+        let theme = Theme::parse(
+            "[skin]\nbase = \"#000000\"\nsurface = \"#000000\"\nraised = \"#000000\"\n\
+             text = \"#ffffff\"\nmuted = \"#ffffff\"\n",
+            std::path::Path::new("."),
+        )
+        .unwrap();
+        let skin = Skin::from_theme(&theme);
         let fill = skin.ground(Ground::Base);
         let muted = to_rgb(skin.ink(Ink::Muted, fill));
-        let limit = muted.mix(to_rgb(fill), 0.4);
+        assert_eq!(muted, Rgb(255, 255, 255));
+        let past_the_cap = muted.mix(to_rgb(fill), 0.5);
         assert!(
-            to_rgb(skin.ink(Ink::Faint, fill)).contrast_ratio(to_rgb(fill))
-                >= limit.contrast_ratio(to_rgb(fill)).min(4.5)
+            past_the_cap.contrast_ratio(to_rgb(fill)) >= 4.5,
+            "the fixture must leave room past the cap"
+        );
+        assert_eq!(
+            to_rgb(skin.ink(Ink::Faint, fill)),
+            muted.mix(to_rgb(fill), 0.4)
         );
     }
 
@@ -619,7 +638,8 @@ mod tests {
         assert_eq!(skin.surface, c(Rgb(0x85, 0x85, 0x85)));
         assert_eq!(theme.skin.text, Rgb(0x8c, 0x8c, 0x8c));
         assert_eq!(skin.token(Token::Comment), skin.muted);
-        // The theme's own text is not repaired, but the ink drawn from it is solved.
+        // The theme's own text is not repaired, but the ink drawn from it is solved, and when
+        // the skin's own extremes cannot reach 4.5:1 the walk ends at pure black or white.
         let surface = skin.ground(Ground::Surface);
         let solved = to_rgb(skin.ink(Ink::Text, surface)).contrast_ratio(to_rgb(surface));
         let raw = theme.skin.text.contrast_ratio(theme.skin.surface);

@@ -206,23 +206,31 @@ fallback instead.
 
 ## Derived interface colours
 
-The skin holds the colours a theme sets. The interface around the diff also needs colours no
-theme sets, so they are derived from the skin, per fill, when the interface draws:
+The skin holds the colours a theme sets. The interface around the diff also
+needs colours no theme sets, so they are derived from the skin, per fill, when
+the interface draws:
 
-| Role                              | Derived as                                                   |
-| --------------------------------- | ------------------------------------------------------------ |
-| `control`, `control_hover`        | `text` at 8% and 13% over the ground (6% and 11% in a light skin) |
-| `tint`, hover, border             | `accent`, `positive`, `warning` or `negative` at 16%, 24% and 35% over the ground |
-| `ink(Text)`, `ink(Muted)`         | `text` or `muted`, moved toward the skin's darkest or lightest ink until it reads at 4.5:1 on its fill |
-| `ink(Faint)`                      | `muted` dimmed toward the fill by up to 40% while 4.5:1 holds |
-| `tone_ink`                        | the four tone colours, solved the same way                   |
-| `on`, `on_accent`                 | the skin's darkest or lightest ink, whichever has more contrast |
-| `focus_ring`                      | `accent`, solved to 3:1                                      |
+| Role                       | Derived as                                      |
+| -------------------------- | ----------------------------------------------- |
+| `control`, `control_hover` | `text` at 8% and 13% over the ground (6% and 11% in a light skin) |
+| `tint`, hover, border      | a tone colour at 16%, 24% and 35% over the ground |
+| `ink(Text)`, `ink(Muted)`  | `text` or `muted`, moved until it reads at 4.5:1 on its fill |
+| `ink(Faint)`               | `muted` dimmed toward the fill by up to 40% while 4.5:1 holds |
+| `tone_ink`                 | `accent`, `positive`, `warning` or `negative`, solved the same way |
+| `on`, `on_accent`          | the skin's darkest or lightest ink with more contrast |
+| `focus_ring`               | `accent`, solved to 3:1                          |
 
-A ground is `base`, `surface` or `raised`. Syntax highlighting and the diff read the skin and
-syntax colours as written, including `muted` for comments.
+The tones are `accent`, `positive`, `warning` and `negative`. A ground is
+`base`, `surface` or `raised`. Syntax highlighting and the diff read the skin
+and syntax colours as written, including `muted` for comments.
 
-Custom themes keep every key they set. Derived inks are solved, so a theme with a pale `muted`
-still gets readable secondary text, but diffz never rewrites a theme's keys. A theme whose
-`text` fails on its own `surface` is not repaired: the diff and anything drawn with the raw
-`text` colour keep that contrast.
+Custom themes keep every key they set, and diffz never rewrites a theme's
+keys. A theme whose `text` fails on its own `surface` is not repaired: the
+diff and anything drawn with the raw `text` colour keep that contrast.
+
+Only the derived inks are solved, so a theme with a pale `muted` still gets
+readable secondary text. A solved ink moves toward the skin's own darkest or
+lightest ink first. When that cannot reach 4.5:1 on a fill, as on a mid-tone
+`raised` or a tint over it, it moves toward pure black or white instead, so an
+interface ink on such a theme can be a colour the theme does not contain. `on`
+and `on_accent` always return one of the skin's own inks.
