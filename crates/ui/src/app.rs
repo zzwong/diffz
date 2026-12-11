@@ -1000,6 +1000,8 @@ mod performance_tests {
 }
 
 #[cfg(test)]
+mod chrome_test;
+#[cfg(test)]
 mod commits_test;
 #[cfg(test)]
 mod lens_test;

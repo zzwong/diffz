@@ -105,20 +105,7 @@ impl Viewport {
                     window.paint_quad(fill(band, if dim { color.opacity(0.3) } else { color }));
                 }
 
-                let number = if p.row.unified {
-                    format!(
-                        "{:>d$} {:>d$}",
-                        p.row.old_number.map(|n| n.to_string()).unwrap_or_default(),
-                        if cell.side == Side::Right {
-                            cell.cell.number.to_string()
-                        } else {
-                            String::new()
-                        },
-                        d = self.digits
-                    )
-                } else {
-                    cell.cell.number.to_string()
-                };
+                let number = self.number_label(&p.row, cell);
                 let hover = self
                     .hovered
                     .as_ref()
@@ -293,6 +280,17 @@ impl Viewport {
                             .map(|s| (s.bytes.clone(), skin.token(s.token)))
                             .collect();
                         line.paint(origin, text_bounds, skin.text, &spans, window, cx);
+                        if let Some((dx, dy)) = self.note_offset(cell) {
+                            paint_label(
+                                cell.cell.ending.label(),
+                                point(origin.x + px(dx), origin.y + px(dy)),
+                                skin.muted,
+                                self.note_font(),
+                                &self.family,
+                                window,
+                                cx,
+                            );
+                        }
                     },
                 );
                 // Continuation symbols belong to the gutter and stay out of copied source.
@@ -313,7 +311,7 @@ impl Viewport {
                             cx,
                         );
                     }
-                    if cell.cell.ending != LineEnding::Lf {
+                    if cell.cell.ending == LineEnding::CrLf {
                         let text = cell.cell.ending.label();
                         let at = y + px(p.row.height - self.font_size - 4.0);
                         if at >= frame.bounds.top() && at <= frame.bounds.bottom() {

@@ -43,7 +43,7 @@ pub(crate) struct Hint {
     keys: &'static [Command],
     /// Key text for a hint no command owns: a modifier prefix and the key after it.
     fixed: (&'static str, &'static str),
-    label: &'static str,
+    pub(crate) label: &'static str,
     /// What a click runs; without one the hint is a plain chip.
     command: Option<Command>,
 }
@@ -645,6 +645,21 @@ impl Workbench {
             )
             .into_any_element()
     }
+    pub(crate) fn hint_context(&self, window: &Window, cx: &App) -> HintContext {
+        HintContext {
+            // A review stays loaded while Home is on screen, so the loaded review is not what
+            // the window shows.
+            source_open: !self.showing_home && self.active.is_some(),
+            tree_focused: self.browser.focus.is_focused(window),
+            find_focused: self.find_visible
+                && (self.find_input.read(cx).focus_handle(cx).is_focused(window)
+                    || self.find_next_focus.contains_focused(window, cx)),
+            selection: self
+                .viewport
+                .as_ref()
+                .is_some_and(|v| v.borrow().selection.is_some()),
+        }
+    }
     pub(crate) fn footer(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let skin = self.skin();
         // Every ghost button paints its own foreground, so the tone goes on per button.
@@ -663,17 +678,7 @@ impl Workbench {
         let hints: &[Hint] = if f32::from(window.viewport_size().width) < 600. {
             &[]
         } else {
-            footer_hints(HintContext {
-                source_open: self.active.is_some(),
-                tree_focused: self.browser.focus.is_focused(window),
-                find_focused: self.find_visible
-                    && (self.find_input.read(cx).focus_handle(cx).is_focused(window)
-                        || self.find_next_focus.contains_focused(window, cx)),
-                selection: self
-                    .viewport
-                    .as_ref()
-                    .is_some_and(|v| v.borrow().selection.is_some()),
-            })
+            footer_hints(self.hint_context(window, cx))
         };
         for (ix, hint) in hints.iter().enumerate() {
             let key = hint.key_text();

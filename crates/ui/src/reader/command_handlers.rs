@@ -69,6 +69,8 @@ impl Workbench {
             }
             Command::Palette => {
                 self.set_panel(Panel::Palette);
+                self.palette_input
+                    .update(cx, |input, cx| input.set_value("", window, cx));
                 self.palette_index = 0;
                 self.palette_scroll.scroll_to_item(0);
                 self.palette_input
