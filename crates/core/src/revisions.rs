@@ -53,6 +53,29 @@ impl FileRead {
     }
 }
 
+/// The raw bytes of one file on one side of a review, for content that is not text. Nothing
+/// here interprets them; the caller checks the format and size before it uses them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BlobRead {
+    Bytes(Vec<u8>),
+    /// Over the cap the caller gave. The size is reported and nothing was read.
+    TooLarge {
+        bytes: u64,
+    },
+    /// The file does not exist on this side: an added file has no base, a deleted file no head.
+    Missing,
+    Unavailable(String),
+}
+
+/// Whether `file` has no content on `side`: an added file has no base and a deleted file has
+/// no head.
+pub fn lacks_side(file: &FileChange, side: Side) -> bool {
+    matches!(
+        (file.kind, side),
+        (ChangeKind::Added, Side::Left) | (ChangeKind::Deleted, Side::Right)
+    )
+}
+
 /// The path `file` has on `side`: the old path on the base side and the new path on the head
 /// side, which differ for a renamed file. An added or deleted file has one path, used for both.
 pub fn side_path(file: &FileChange, side: Side) -> &RepoPath {

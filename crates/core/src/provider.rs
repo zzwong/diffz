@@ -231,6 +231,19 @@ pub trait WorkbenchServices: Send + Sync {
     ) -> crate::revisions::FileRead {
         crate::revisions::FileRead::Unavailable("This source cannot read file contents.".into())
     }
+    /// The bytes of `file` on `side` of `snapshot`, for content that is not text, unless it
+    /// is over `cap` bytes. Blocks on processes. A read already running when `cancel` fires
+    /// still finishes.
+    fn read_blob(
+        &self,
+        _snapshot: &Snapshot,
+        _file: &FileId,
+        _side: Side,
+        _cap: u64,
+        _cancel: Cancellation,
+    ) -> crate::revisions::BlobRead {
+        crate::revisions::BlobRead::Unavailable("This source cannot read file contents.".into())
+    }
     fn source_lines(
         &self,
         _target: &RemoteTarget,
