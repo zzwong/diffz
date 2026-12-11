@@ -23,6 +23,8 @@ pub use discussions::{
     DiscussionDetail, DiscussionList, DiscussionMessage, DiscussionParticipant, DiscussionReply,
     DiscussionSummary,
 };
+#[doc(hidden)]
+pub mod contract;
 mod routing;
 mod selection;
 pub use selection::{ChangeChoice, TrailChoices};
@@ -290,6 +292,19 @@ impl Login {
     }
 }
 
+/// The last HTTP status line in `entire api --include` stderr. The CLI writes
+/// headers to stderr, unlike gh, so stdout stays a bare response body.
+fn response_status(stderr: &[u8]) -> Option<u16> {
+    String::from_utf8_lossy(stderr)
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            words.next().filter(|p| p.starts_with("HTTP/"))?;
+            words.next()?.parse::<u16>().ok()
+        })
+        .next_back()
+}
+
 fn decode_base64url(s: &str) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(s.len() * 3 / 4);
     let mut value = 0u32;
@@ -410,16 +425,9 @@ impl EntireReader {
         }
         request.stdout_limit = limit.min(MAX_RESPONSE);
         let output = Runner::run(request, cancel)?;
-        // Entire --include writes headers to stderr, unlike gh. Error bodies,
-        // stderr and credentials are deliberately excluded from error strings.
-        let status = String::from_utf8_lossy(&output.stderr)
-            .lines()
-            .filter_map(|line| {
-                let mut words = line.split_whitespace();
-                words.next().filter(|p| p.starts_with("HTTP/"))?;
-                words.next()?.parse::<u16>().ok()
-            })
-            .next_back();
+        // Error bodies, stderr and credentials are deliberately excluded from
+        // error strings.
+        let status = response_status(&output.stderr);
         if !output.status.success() || status.is_none_or(|s| !(200..300).contains(&s)) {
             return Err(match status {
                 Some(401 | 403) => "Entire access was denied; check the selected login and repository permissions".into(),

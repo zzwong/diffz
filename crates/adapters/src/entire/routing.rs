@@ -34,11 +34,32 @@ impl EntireReader {
         }
         // Only absence enables discovery. An explicitly invalid inline origin
         // must fail instead of being replaced by a different credential target.
+        catalog_origin(placement, &self.cluster_catalog(login, cancel)?)
+    }
+
+    fn cluster_catalog(&self, login: &Login, cancel: Cancellation) -> Result<Catalog> {
         let raw =
             self.request_limited(login, None, "/api/v1/clusters", cancel, MAX_CATALOG_BYTES)?;
-        let catalog: Catalog = serde_json::from_slice(&raw)
-            .map_err(|_| "Entire cluster catalog has an unsupported shape")?;
-        catalog_origin(placement, &catalog)
+        serde_json::from_slice(&raw)
+            .map_err(|_| "Entire cluster catalog has an unsupported shape".into())
+    }
+
+    /// Route a placement on each catalog cluster by its slug, as an open of a
+    /// repository on that cluster would. Returns the number of clusters routed.
+    pub(super) fn route_every_cluster(&self, login: &Login, cancel: Cancellation) -> Result<usize> {
+        let catalog = self.cluster_catalog(login, cancel)?;
+        if catalog.clusters.is_empty() {
+            return Err("Entire cluster catalog lists no clusters".into());
+        }
+        for (row, cluster) in catalog.clusters.iter().enumerate() {
+            let placement = serde_json::json!({"clusterSlug": cluster.slug, "cell": ""});
+            catalog_origin(&placement, &catalog).map_err(|error| {
+                AdapterError::Message(format!(
+                    "Entire cluster catalog row {row} does not route: {error}"
+                ))
+            })?;
+        }
+        Ok(catalog.clusters.len())
     }
 }
 
