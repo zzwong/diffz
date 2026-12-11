@@ -530,40 +530,60 @@ impl Workbench {
                                 path, start, end, ..
                             } => format!("{path}:{start}–{end}"),
                         };
-                        body = body.child(
-                            Button::new(("annotation", index))
-                                .ghost()
-                                .small()
-                                .cursor_pointer()
-                                .justify_start()
-                                .child(
-                                    div()
-                                        .v_flex()
-                                        .items_start()
-                                        .gap_0p5()
-                                        .child(
-                                            div()
-                                                .h_flex()
-                                                .gap_2()
-                                                .child(div().size(px(8.)).rounded_full().bg(color))
-                                                .child(
-                                                    div().text_size(px(12.)).child(n.title.clone()),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(11.))
-                                                .text_color(skin.muted)
-                                                .font_family(crate::theme::code_font())
-                                                .child(format!("{place} · {}", n.source)),
-                                        ),
-                                )
-                                .on_click(
-                                    cx.listener(move |a, _, w, c| {
+                        body =
+                            body.child(
+                                Button::new(("annotation", index))
+                                    .ghost()
+                                    .small()
+                                    .cursor_pointer()
+                                    .h_auto()
+                                    .w_full()
+                                    .flex_shrink_0()
+                                    .justify_start()
+                                    .child(
+                                        div()
+                                            .v_flex()
+                                            .items_start()
+                                            .gap_0p5()
+                                            .py_1()
+                                            .w_full()
+                                            .min_w_0()
+                                            .text_left()
+                                            .child(
+                                                div()
+                                                    .h_flex()
+                                                    .items_start()
+                                                    .gap_2()
+                                                    .w_full()
+                                                    .child(
+                                                        div()
+                                                            .mt(px(4.))
+                                                            .flex_shrink_0()
+                                                            .size(px(8.))
+                                                            .rounded_full()
+                                                            .bg(color),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .text_size(px(12.))
+                                                            .whitespace_normal()
+                                                            .child(n.title.clone()),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.))
+                                                    .text_color(skin.muted)
+                                                    .font_family(crate::theme::code_font())
+                                                    .child(format!("{place} · {}", n.source)),
+                                            ),
+                                    )
+                                    .on_click(cx.listener(move |a, _, w, c| {
                                         a.jump_to_annotation(index, w, c)
-                                    }),
-                                ),
-                        );
+                                    })),
+                            );
                     }
                 }
                 _ => {

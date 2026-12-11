@@ -341,6 +341,52 @@ Lenses are an exception to the goal of one typed contract per extension point.
 The `Lens` trait has no third-party form: no WIT interface and no manifest
 entry. Extensions add information to a review through annotators.
 
+### Permissions
+
+The `permissions` lens flags lines in agent configuration and CI workflow
+files that widen what an agent or a workflow may do. Each flag is a warning
+whose source is `permissions`. A flag on a removed line sits on the old side.
+The lens works for every source and makes no network call. A change that
+touches none of the files below is not applicable.
+
+The lens reads only added and removed lines, chosen by file path. The same
+text in any other file is not read. The rules live in one table in
+`crates/core/src/lens/permissions.rs`:
+
+| Files | Line | Flag |
+| --- | --- | --- |
+| `.claude/settings*.json` | added entry in `allow` | Adds an allowed command for an agent |
+| `.claude/settings*.json` | added entry in `additionalDirectories` | Gives an agent access to another directory |
+| `.claude/settings*.json` | added entry in `enabledMcpjsonServers` | Approves an MCP server from .mcp.json |
+| `.claude/settings*.json` | removed entry in `deny` | Removes a denied command |
+| `.claude/settings*.json` | removed entry in `ask` | Removes a command that needed approval |
+| `.claude/settings*.json` | added or removed entry whose list key is outside the hunk | Changes an agent permission list. The hunk does not show whether it is allow, ask or deny. |
+| `.claude/settings*.json` | added `command` | Adds an agent hook command |
+| `.claude/settings*.json` | added `defaultMode` other than `default`, `manual`, `plan` or `dontAsk` | Sets an agent's default permission mode to … |
+| `.claude/settings*.json` | added `enableAllProjectMcpServers: true` | Approves every MCP server in .mcp.json |
+| `.mcp.json` | added `command` or `url` | Adds or changes an MCP server command (or URL) |
+| `.codex/hooks.json`, `.agents/hooks.json`, files under `.pi/` | added `command` or `commandWindows` | Adds an agent hook command |
+| `.entire/settings.json` | added or removed `push_sessions`, `checkpoint_remote` or `checkpoint_push_remote`, or a line inside one | Changes where Entire pushes checkpoints |
+| `.entire/settings.json` | added or removed line in `redaction` | Changes Entire redaction settings |
+| `.github/workflows/*.yml`, `*.yaml` | added `permissions: write-all` | Grants every write permission to a workflow |
+| `.github/workflows/*.yml`, `*.yaml` | added `<scope>: write` | Grants write permission to a workflow |
+| `.github/workflows/*.yml`, `*.yaml` | added `pull_request_target` | Adds a pull_request_target trigger |
+| `.github/workflows/*.yml`, `*.yaml` | added `secrets.NAME` that no removed line had | Adds a reference to secrets.NAME |
+| `.github/workflows/*.yml`, `*.yaml` | removed `permissions` key that no added line sets again | Removes a workflow permissions block |
+| `.github/workflows/*.yml`, `*.yaml` | removed `<scope>: read` or `none` that no added line sets again | Removes a workflow permission set to read (or none) |
+
+To find the list an entry belongs to, the lens walks back through the same
+hunk, on the same side, to the nearest line that opens a list, and uses that
+line's key. An entry added to a visible `deny` or `ask` list, or removed from a
+visible `allow` list, narrows and gets no flag. When the hunk does not show the
+list's key the lens does not guess. This is common for an entry appended to a
+long list, because a hunk carries three lines of context.
+
+Its limits, as its report states them: "Line rules only. A change whose context
+is outside the hunk can be missed, or flagged without saying whether it widens
+or narrows. A line in an unrelated list can be flagged." A flag means "check
+this", not "this is unsafe".
+
 ## Versioning
 
 - The WIT package and the manifest `diffz` key share one contract version.
