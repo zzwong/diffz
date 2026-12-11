@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 pub const MIRROR_APPROVAL_NOTE: &str = "Entire approvals do not count as GitHub reviews.";
 pub const HISTORY_CAVEAT: &str =
     "Approval events as Entire returned them. Entire does not say whether this list is complete.";
+/// What an approval event of an older head is marked with.
+pub const EARLIER_COMMIT: &str = "on an earlier commit";
 pub const EMPTY_HISTORY: &str = "Entire returned no approval events for this Change.";
 
 /// The parent Trail of an Entire Change.
@@ -78,19 +80,25 @@ impl ApprovalEvent {
             .as_deref()
             .is_some_and(|commit| !commit.eq_ignore_ascii_case(head))
     }
-    pub fn summary(&self, head: &str) -> String {
+    /// Who did what, on which commit and when, without a note about the displayed head.
+    pub fn describe(&self) -> String {
         let commit: String = self.commit.as_deref().map_or_else(
             || "commit unavailable".into(),
             |c| c.chars().take(10).collect(),
         );
-        let mut line = format!(
+        format!(
             "{} {} · {commit} · {}",
             self.author,
             self.action(),
             short_timestamp(&self.created_at)
-        );
+        )
+    }
+
+    pub fn summary(&self, head: &str) -> String {
+        let mut line = self.describe();
         if self.on_earlier_commit(head) {
-            line.push_str(" · on an earlier commit");
+            line.push_str(" · ");
+            line.push_str(EARLIER_COMMIT);
         }
         line
     }
@@ -168,6 +176,11 @@ mod tests {
         event.commit = Some("0".repeat(40));
         assert!(event.on_earlier_commit(HEAD));
         assert!(event.summary(HEAD).ends_with(" · on an earlier commit"));
+        assert_eq!(
+            event.describe(),
+            "alice approved · 0000000000 · 2026-11-08 10:15"
+        );
+        assert!(event.on_earlier_commit(HEAD));
         event.commit = None;
         assert!(!event.on_earlier_commit(HEAD));
         assert!(event.summary(HEAD).contains("commit unavailable"));

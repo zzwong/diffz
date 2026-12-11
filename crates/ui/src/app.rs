@@ -167,7 +167,12 @@ pub(crate) struct Workbench {
     pub blame_busy: bool,
     pub overview_hovered: bool,
     pub overview_focus: FocusHandle,
-    pub overview_tab: usize,
+    /// What the context panel shows. A review that lacks it shows Description instead.
+    pub context_kind: crate::review_panels::ContextKind,
+    pub context_menu: bool,
+    pub context_anchor: crate::design::AnchorSlot,
+    pub context_menu_focus: FocusHandle,
+    pub context_selector: FocusHandle,
     pub comment_page: usize,
     pub conversation: conversation::Conversation,
     /// The compare release whose files the tree is narrowed to; `None` shows every file.
@@ -483,7 +488,11 @@ impl Workbench {
             blame_busy: false,
             overview_hovered: false,
             overview_focus: cx.focus_handle(),
-            overview_tab: 0,
+            context_kind: Default::default(),
+            context_menu: false,
+            context_anchor: crate::design::AnchorSlot::new(),
+            context_menu_focus: cx.focus_handle(),
+            context_selector: cx.focus_handle(),
             comment_page: 0,
             conversation: Default::default(),
             release_filter: None,
@@ -1013,6 +1022,8 @@ mod performance_tests {
 mod chrome_test;
 #[cfg(test)]
 mod commits_test;
+#[cfg(test)]
+mod context_panel_test;
 #[cfg(test)]
 mod lens_test;
 #[cfg(test)]
