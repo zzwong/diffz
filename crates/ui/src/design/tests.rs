@@ -78,6 +78,11 @@ fn every_block_tells_assistive_technology_its_role_and_name(_: &mut TestAppConte
     let mut row = list_row("r", "Open source", skin).disabled("Sign in first.");
     let node = assert_named("list row", &row.main(), Role::ListItem);
     assert_eq!(node.description(), Some("Sign in first."));
+    let mut in_use = list_row("k", "Built-in dark", skin).checked(true);
+    assert_eq!(
+        assert_named("checked row", &in_use.main(), Role::ListItem).label(),
+        Some("Built-in dark, in use")
+    );
     assert_named(
         "section label",
         &section_label("l", "Recent", skin, on),
@@ -168,6 +173,12 @@ impl Render for TabHarness {
                     .accessory(button("c", "Copy", skin).focus_handle(&h[3])),
             )
             .child(
+                list_row("arrow", "Driven by arrows", skin)
+                    .on_click(|_, _, _| {})
+                    .arrow_driven()
+                    .focus_handle(&h[6]),
+            )
+            .child(
                 toggle("t", "Wrap", true, skin)
                     .on_toggle(|_, _, _| {})
                     .focus_handle(&h[4]),
@@ -190,7 +201,7 @@ impl Render for TabHarness {
 fn tab_harness(cx: &mut TestAppContext) -> (Entity<TabHarness>, &mut VisualTestContext) {
     rooted(cx, |cx| TabHarness {
         root: cx.focus_handle(),
-        handles: (0..6).map(|_| cx.focus_handle()).collect(),
+        handles: (0..7).map(|_| cx.focus_handle()).collect(),
         picked: Rc::new(Cell::new(0)),
     })
 }
@@ -216,7 +227,8 @@ fn tab_reaches_live_controls_and_the_accessory_and_skips_the_rest(cx: &mut TestA
         cx.simulate_keystrokes("tab");
         order.push(focused_index(&view, cx));
     }
-    // The disabled button and the switch with no handler are skipped.
+    // The disabled button, the row the arrow keys drive and the switch with no handler are
+    // skipped.
     assert_eq!(order, [Some(0), Some(2), Some(3), Some(4), Some(5)]);
     cx.simulate_keystrokes("shift-tab");
     assert_eq!(focused_index(&view, cx), Some(4));

@@ -2,7 +2,7 @@
 //! shows, section labels and headings, and the settings-style card of rows. The row
 //! anatomy and match letters follow rex-ox's `palette/presentation.rs` at 049eea12; the
 //! card and row follow its `settings_window/kit.rs`.
-use super::controls::{ClickHandler, Shown, focus_ring, tab_stop};
+use super::controls::{ClickHandler, Shown, focus_ring, keycap_drawn, tab_stop};
 use super::tokens::{Role as Ty, *};
 use super::type_style::TypeStyle;
 use crate::theme::{Ground, Ink, Skin, Tone};
@@ -60,16 +60,23 @@ pub fn row_colors(
         };
     }
     let hover = skin.control_hover(ground);
+    let title = if enabled {
+        skin.ink(Ink::Text, hover)
+    } else {
+        skin.ink(Ink::Faint, skin.ground(ground))
+    };
     RowColors {
         fill: None,
         hover: enabled.then_some(hover),
-        title: if enabled {
-            skin.ink(Ink::Text, hover)
-        } else {
-            skin.ink(Ink::Faint, skin.ground(ground))
-        },
+        title,
         detail: skin.ink(Ink::Muted, hover),
-        matched: skin.tone_ink(Tone::Accent, hover),
+        // Matched letters in a row that cannot run stay bold but are not lit, so the row
+        // never reads as a live choice.
+        matched: if enabled {
+            skin.tone_ink(Tone::Accent, hover)
+        } else {
+            title
+        },
         weight,
     }
 }
@@ -108,10 +115,12 @@ pub struct ListRow {
     leading: Option<AnyElement>,
     tail: Option<SharedString>,
     tail_mono: bool,
-    key: Option<SharedString>,
+    keys: Vec<SharedString>,
     opens: bool,
     cursor: bool,
     current: bool,
+    checked: bool,
+    arrow_driven: bool,
     accessory: Option<AnyElement>,
     disabled: Option<SharedString>,
     on_click: Option<ClickHandler>,
@@ -132,10 +141,12 @@ pub fn list_row(id: impl Into<ElementId>, title: impl Into<SharedString>, skin: 
         leading: None,
         tail: None,
         tail_mono: false,
-        key: None,
+        keys: Vec::new(),
         opens: false,
         cursor: false,
         current: false,
+        checked: false,
+        arrow_driven: false,
         accessory: None,
         disabled: None,
         on_click: None,
@@ -191,7 +202,13 @@ impl ListRow {
 
     /// The key that runs the row, drawn as a keycap at its end.
     pub fn key(mut self, key: impl Into<SharedString>) -> Self {
-        self.key = Some(key.into());
+        self.keys = vec![key.into()];
+        self
+    }
+
+    /// Several keys, one keycap each, for a row that two keys run.
+    pub fn keys(mut self, keys: impl IntoIterator<Item = impl Into<SharedString>>) -> Self {
+        self.keys = keys.into_iter().map(Into::into).collect();
         self
     }
 
@@ -210,6 +227,20 @@ impl ListRow {
     /// What the main view shows: the accent tint, in Semibold.
     pub fn current(mut self, current: bool) -> Self {
         self.current = current;
+        self
+    }
+
+    /// The row is the one in use, such as the theme that is applied: a check ends it. It is
+    /// told apart from the cursor, which can be on another row.
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.checked = checked;
+        self
+    }
+
+    /// The row is reached with the arrow keys of the field or list above it, which keep the
+    /// cursor, so Tab passes over it. A click still picks it.
+    pub fn arrow_driven(mut self) -> Self {
+        self.arrow_driven = true;
         self
     }
 
@@ -272,33 +303,37 @@ impl ListRow {
             })
             .collect();
         let title = StyledText::new(self.title.clone()).with_highlights(highlights);
-        let keycap = self.key.clone().map(|key| {
+        let caps = (!self.keys.is_empty()).then(|| {
             div()
                 .flex()
                 .flex_shrink_0()
                 .items_center()
-                .justify_center()
-                .h(KEYCAP_HEIGHT)
-                .min_w(KEYCAP_HEIGHT)
-                .px(SPACE_4)
-                .border_1()
-                .border_color(if self.cursor {
-                    colors.title
-                } else {
-                    skin.border
-                })
-                .rounded(RADIUS_SM)
-                .ty(Ty::Keycap)
-                .text_color(colors.detail)
-                .child(key)
+                .gap(SPACE_4)
+                .children(self.keys.iter().map(|key| {
+                    keycap_drawn(
+                        key.clone(),
+                        colors.detail,
+                        if self.cursor {
+                            colors.title
+                        } else {
+                            skin.border
+                        },
+                    )
+                }))
         });
         div()
             .id(self.id.clone())
             .role(self.role)
-            .aria_label(self.title.clone())
+            .aria_label(if self.checked {
+                SharedString::from(format!("{}, in use", self.title))
+            } else {
+                self.title.clone()
+            })
             .when_some(detail.clone(), |d, detail| d.aria_description(detail))
             .when(self.cursor, |d| d.aria_selected(true))
-            .when_some(self.key.clone(), |d, key| d.aria_keyshortcuts(key))
+            .when(!self.keys.is_empty(), |d| {
+                d.aria_keyshortcuts(self.keys.join("+"))
+            })
             .flex_1()
             .min_w_0()
             .min_h(if two_lines {
@@ -364,7 +399,14 @@ impl ListRow {
                         .child(tail),
                 )
             })
-            .children(keycap)
+            .children(caps)
+            .when(self.checked, |d| {
+                d.child(
+                    Icon::new(IconName::Check)
+                        .size(ICON_SIZE_SMALL)
+                        .text_color(colors.title),
+                )
+            })
             .when(self.opens, |d| {
                 d.child(
                     Icon::new(IconName::ChevronRight)
@@ -408,11 +450,14 @@ impl RenderOnce for ListRow {
         let shown = self.shown;
         let mut main = self.main();
         if let (true, Some(on_click)) = (enabled, self.on_click.clone()) {
-            main = tab_stop(main, self.focus.as_ref())
+            if !self.arrow_driven {
+                main = tab_stop(main, self.focus.as_ref());
+            }
+            main = main
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(move |event, window, cx| on_click(event, window, cx));
-            main = if menu_item {
+            main = if menu_item || self.arrow_driven {
                 main
             } else if shown == Shown::Focus {
                 main.shadow(ring)
@@ -420,6 +465,13 @@ impl RenderOnce for ListRow {
                 main.focus_visible(move |s| s.shadow(ring))
             };
         }
+        // A row nobody can press does not answer the pointer.
+        let colors = RowColors {
+            hover: colors.hover.filter(|_| {
+                shown == Shown::Hover || self.on_click.is_some() || self.accessory.is_some()
+            }),
+            ..colors
+        };
         let fill = match (shown, colors.hover) {
             (Shown::Hover, Some(hover)) => Some(hover),
             _ => colors.fill,

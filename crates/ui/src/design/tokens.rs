@@ -130,6 +130,8 @@ pub const ANCHORED_MAX_WIDTH: Pixels = px(360.);
 pub const ANCHORED_MARGIN: Pixels = px(8.);
 pub const ANCHORED_GAP: Pixels = px(4.);
 pub const ANCHORED_MAX_HEIGHT: Pixels = px(420.);
+/// How tall the list inside a picker grows before it scrolls.
+pub const PICKER_LIST_HEIGHT: Pixels = px(320.);
 /// How far below the window's top a modal card starts, leaving the toolbar in view.
 pub const MODAL_TOP: Pixels = px(72.);
 

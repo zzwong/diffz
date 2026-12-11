@@ -935,6 +935,23 @@ impl Gallery {
                 ),
             ),
             specimen(
+                "In use",
+                Some("A check ends the row that is applied. The cursor can be on another row."),
+                skin,
+                sample_list(
+                    skin,
+                    [
+                        lrow("row-in-use", "Built-in dark")
+                            .pickable()
+                            .current(true)
+                            .checked(true),
+                        lrow("row-in-use-cursor", "Built-in light")
+                            .pickable()
+                            .cursor(true),
+                    ],
+                ),
+            ),
+            specimen(
                 "Matches",
                 None,
                 skin,

@@ -55,6 +55,45 @@ fn the_welcome_message_stays_when_no_review_was_ever_open(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn a_command_that_cannot_run_stays_listed_and_says_why(cx: &mut TestAppContext) {
+    let (window, workbench) = offline_workbench(cx);
+    cx.update_window(window, |_, window, cx| {
+        workbench.update(cx, |app, cx| {
+            app.command(Command::Palette, window, cx);
+            let hits = app.palette_matches(cx);
+            let enabled = app.palette_enabled(&hits);
+            assert_eq!(hits.len(), crate::commands::COMMANDS.len());
+            assert_eq!(enabled.len(), hits.len());
+            let blocked = |app: &Workbench, command| app.command_blocked(command);
+            assert_eq!(
+                blocked(app, Command::NextFile),
+                Some("Open a review first.")
+            );
+            assert_eq!(blocked(app, Command::Comment), Some("Open a review first."));
+            assert_eq!(
+                blocked(app, Command::OpenInEntire),
+                Some("This review is not an Entire Change.")
+            );
+            assert_eq!(blocked(app, Command::Home), None);
+            assert_eq!(blocked(app, Command::Themes), None);
+            assert!(
+                enabled.iter().any(|on| !on),
+                "some commands are listed but cannot run yet"
+            );
+
+            app.install(opened("a.rs", "new"), vec![], cx);
+            assert_eq!(blocked(app, Command::NextFile), None);
+            assert_eq!(blocked(app, Command::Comment), None);
+            assert_eq!(
+                blocked(app, Command::Export),
+                Some("Select source text first.")
+            );
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn the_palette_opens_empty_every_time(cx: &mut TestAppContext) {
     let (window, workbench) = offline_workbench(cx);
     cx.update_window(window, |_, window, cx| {

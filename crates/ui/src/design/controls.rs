@@ -1003,8 +1003,15 @@ fn key_glyph(c: char) -> Option<AppIcon> {
 /// arrow glyphs and a fallback face draws them too small to read. A space between glyphs
 /// becomes the gap between them.
 pub fn keycap(text: impl Into<SharedString>, skin: Skin, ground: Ground) -> Div {
-    let text: SharedString = text.into();
-    let ink = skin.ink(Ink::Muted, skin.ground(ground));
+    keycap_drawn(
+        text.into(),
+        skin.ink(Ink::Muted, skin.ground(ground)),
+        skin.border,
+    )
+}
+
+/// A keycap in the given ink and line, for a row that solves them against its own fill.
+pub(super) fn keycap_drawn(text: SharedString, ink: Hsla, border: Hsla) -> Div {
     let cap = div()
         .flex()
         .flex_shrink_0()
@@ -1015,7 +1022,7 @@ pub fn keycap(text: impl Into<SharedString>, skin: Skin, ground: Ground) -> Div 
         .min_w(KEYCAP_HEIGHT)
         .px(SPACE_4)
         .border_1()
-        .border_color(skin.border)
+        .border_color(border)
         .rounded(RADIUS_SM)
         .ty(Ty::Keycap)
         .text_color(ink);
