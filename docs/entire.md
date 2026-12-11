@@ -261,7 +261,9 @@ ends the read at once, and the message says when a later try may work. A 401,
 403, or any other 404 is never read again. During capture, a delayed read is
 sent again only while the Change detail still has the same pins. If the Change
 has moved, capture starts over at its new head, as it does when the final pin
-check finds movement.
+check finds movement. That Change detail read is itself retried within its own
+10-second budget, so one delayed read during capture can wait longer than 10
+seconds in total, and a capture repeats its reads on each pass.
 
 On CLI 0.13.7, `entire api --include` writes the status line and headers to
 stderr and the body to stdout. The raw-file read asks `curl` for the same split

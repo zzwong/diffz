@@ -78,7 +78,7 @@ impl Failure {
             Self::Unauthorized => {
                 "Entire did not accept this login; run entire login, then try again".into()
             }
-            Self::Forbidden => "Entire denied this login access; check the repository or project permissions, or switch logins with entire login".into(),
+            Self::Forbidden => "Entire denied this login access to the repository; check the repository or project permissions, or switch logins with entire login".into(),
             Self::NotFound(Some(Problem::RefNotFound)) => "Entire cannot find a branch or commit this Change needs; it may have been deleted, or the repository has no commits yet".into(),
             Self::NotFound(Some(Problem::ObjectMissing)) => "Entire's replica has not caught up with this Change yet; try again in a minute".into(),
             Self::NotFound(Some(Problem::RepoGone)) => {
@@ -119,6 +119,7 @@ impl Failure {
 fn try_again(after: Option<u64>) -> String {
     match after {
         None => "try again later".into(),
+        Some(0) => "try again in a moment".into(),
         Some(1) => "try again in 1 second".into(),
         Some(seconds @ 0..=90) => format!("try again in {seconds} seconds"),
         Some(seconds) => format!("try again in about {} minutes", seconds.div_ceil(60)),
@@ -259,6 +260,14 @@ mod tests {
         );
         assert_eq!(Failure::read(502, "", LAG), Failure::Server(502));
         assert_eq!(Failure::read(302, "", b""), Failure::Refused(302));
+    }
+
+    #[test]
+    fn a_zero_retry_after_reads_as_a_moment() {
+        assert_eq!(
+            Failure::RateLimited(Some(0)).message(),
+            "Entire is rate limiting these reads; try again in a moment"
+        );
     }
 
     #[test]
