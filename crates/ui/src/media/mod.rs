@@ -90,9 +90,7 @@ pub(crate) fn unavailable_sentence(snapshot: &Snapshot, file: &FileChange) -> Op
 pub(crate) fn note_for(snapshot: &Snapshot, file: &FileChange) -> Option<String> {
     let sentence = unavailable_sentence(snapshot, file).filter(|_| file.hunks.is_empty());
     match (file.empty_note(), sentence) {
-        (Some(note), Some(sentence)) => {
-            Some(format!("{}. {sentence}", note.trim_end_matches('.')))
-        }
+        (Some(note), Some(sentence)) => Some(format!("{}. {sentence}", note.trim_end_matches('.'))),
         (note, sentence) => note.or(sentence),
     }
 }

@@ -203,16 +203,20 @@ fn files_that_are_not_drawn_say_why() {
     );
     assert_eq!(
         note_for(&remote, &remote.patch.files[0]).as_deref(),
-        Some("Binary file changed. Image previews are available for local reviews.")
+        Some(
+            "Binary file. diffz does not open binary content. Image previews are available for local reviews."
+        )
     );
     assert_eq!(
         note_for(&local, &local.patch.files[3]).as_deref(),
-        Some("Binary file changed")
+        Some("Binary file. diffz does not open binary content.")
     );
     let patch_file = review(&["a.png"], false);
     assert_eq!(
         note_for(&patch_file, &patch_file.patch.files[0]).as_deref(),
-        Some("Binary file changed. This review has no repository to read images from.")
+        Some(
+            "Binary file. diffz does not open binary content. This review has no repository to read images from."
+        )
     );
 }
 
