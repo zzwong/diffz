@@ -227,16 +227,51 @@ need a different path: in v0.12.2, `entire api` pretty-prints every response
 whose body is valid JSON, even when the endpoint is returning a source file.
 Using that output would alter whitespace and trailing newlines in JSON source.
 Diffz obtains the login bearer through `entire auth token` and passes it to
-`curl` through standard input to fetch the raw response. The token is not a
-command-line argument, URL parameter, or part of a stored snapshot. Fetching
+`curl` through standard input to fetch the raw response. Metadata and diff
+reads hand the same token to `entire api` through the `ENTIRE_TOKEN`
+environment variable of that one process. The token is not a command-line
+argument, URL parameter, log line, or part of a stored snapshot. Fetching
 context must preserve the source bytes before the reader processes them.
 
-Entire uses problem details to distinguish several Git-read failures that all
-have HTTP status 404. A missing ref, a temporarily missing object on a replica,
-an empty/deleted repository, and insufficient access must not all become
-"repository does not exist." A missing file at a valid ref is also distinct.
-The published endpoint documentation describes those problem types and the
-possibility of replication lag.
+### Read failures
+
+When a read fails, Diffz names the cause from the HTTP status and, for a 404,
+the problem `type` that the regional OpenAPI publishes for Git reads. It reads
+nothing else from an error body, so server text never appears in a message.
+
+| Response | What Diffz reports |
+| --- | --- |
+| 401 | Entire did not accept the login; run `entire login`. |
+| 403 | Entire denied the login access to the repository or project. |
+| 404 `git-read/ref-not-found` | A branch or commit the Change needs is gone, or the repository has no commits yet. |
+| 404 `git-read/object-missing` | Entire's replica has not caught up yet. |
+| 404 `git-read/repo-gone` | The repository is empty or deleted. |
+| 404 `git-read/path-not-found` | The path does not exist at the captured revision. |
+| Raw-file 404 with `Entire-Path` and no problem body | The file does not exist at the captured revision. |
+| Any other 404 | The resource does not exist, or the login cannot read it. |
+| 429 | Entire is rate limiting the reads. |
+| 503 | Entire is unavailable, or its code host is rate limiting it. |
+| Other 5xx | Entire could not answer; try again later. |
+
+A replica-lag 404 is read again after 1 second, then after 2 more. A 429 or 503
+is read again after its `Retry-After` delay, when the header gives a number of
+seconds; an HTTP date is not used. Each read makes at most three attempts and
+waits at most 10 seconds in total. A `Retry-After` that would pass that budget
+ends the read at once, and the message says when a later try may work. A 401,
+403, or any other 404 is never read again. During capture, a delayed read is
+sent again only while the Change detail still has the same pins. If the Change
+has moved, capture starts over at its new head, as it does when the final pin
+check finds movement. That Change detail read is itself retried within its own
+10-second budget, so one delayed read during capture can wait longer than 10
+seconds in total, and a capture repeats its reads on each pass.
+
+On CLI 0.13.7, `entire api --include` writes the status line and headers to
+stderr and the body to stdout. The raw-file read asks `curl` for the same split
+with `--dump-header /dev/stderr`, so the source bytes on stdout stay exact.
+
+Opening another source, cancelling a load, or closing the window stops a
+context expansion's `entire` and `curl` processes at once, including during a
+retry wait.
 
 ### Gates and CI context
 

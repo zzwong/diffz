@@ -240,7 +240,9 @@ fn omitted_placement_origins_use_a_bounded_core_catalog_without_changing_identit
             assert_eq!(entire.placement_id, "01JBBBBBBBBBBBBBBBBBBBBBBB");
             assert_eq!(entire.api_origin, "https://aws-eu-west-1.api.entire.io");
             assert_eq!(
-                reader.source(target, "data.json", &target.head).unwrap(),
+                reader
+                    .source(target, "data.json", &target.head, Cancellation::default())
+                    .unwrap(),
                 br#"{"value":2,"nested":{"x":3}}"#
             );
             let calls = std::fs::read_to_string(dir.path().join("calls.jsonl")).unwrap();
@@ -367,7 +369,9 @@ fn inline_catalog_transitions_preserve_identity_only_when_the_origin_is_unchange
                         "https://aws-eu-west-1.api.entire.io"
                     );
                     assert_eq!(
-                        reader.source(target, "data.json", &target.head).unwrap(),
+                        reader
+                            .source(target, "data.json", &target.head, Cancellation::default())
+                            .unwrap(),
                         br#"{"value":2,"nested":{"x":3}}"#
                     );
                 }
@@ -565,11 +569,18 @@ fn source_is_exact_including_compact_json_and_no_final_newline() {
     let (dir, reader) = fixture("normal");
     let snapshot = capture(&reader, CHANGE).unwrap();
     let target = snapshot.remote.as_ref().unwrap();
-    let bytes = reader.source(target, "data.json", &target.head).unwrap();
+    let bytes = reader
+        .source(target, "data.json", &target.head, Cancellation::default())
+        .unwrap();
     assert_eq!(bytes, br#"{"value":2,"nested":{"x":3}}"#);
     assert_eq!(
         reader
-            .source(target, "odd name?#.json", &target.comparison_base)
+            .source(
+                target,
+                "odd name?#.json",
+                &target.comparison_base,
+                Cancellation::default()
+            )
             .unwrap(),
         br#"{"exact":"special path"}"#
     );
@@ -577,9 +588,26 @@ fn source_is_exact_including_compact_json_and_no_final_newline() {
     assert!(!calls.contains("signature"));
     assert!(!calls.contains("Bearer"));
     assert!(calls.contains("odd%20name%3F%23.json"));
-    assert!(reader.source(target, "data.json", "main").is_err());
-    assert!(reader.source(target, "data.json", &"f".repeat(40)).is_err());
-    assert!(reader.source(target, "../outside", &target.head).is_err());
+    assert!(
+        reader
+            .source(target, "data.json", "main", Cancellation::default())
+            .is_err()
+    );
+    assert!(
+        reader
+            .source(
+                target,
+                "data.json",
+                &"f".repeat(40),
+                Cancellation::default()
+            )
+            .is_err()
+    );
+    assert!(
+        reader
+            .source(target, "../outside", &target.head, Cancellation::default())
+            .is_err()
+    );
 }
 
 #[test]
@@ -590,7 +618,11 @@ fn raw_source_refuses_redirects_and_error_bodies() {
     let target = snapshot.remote.as_ref().unwrap();
     for scenario in ["source-redirect", "source-404"] {
         std::fs::write(dir.path().join("scenario"), scenario).unwrap();
-        assert!(reader.source(target, "data.json", &target.head).is_err());
+        assert!(
+            reader
+                .source(target, "data.json", &target.head, Cancellation::default())
+                .is_err()
+        );
     }
 }
 
@@ -668,7 +700,9 @@ fn github_mirrors_keep_their_own_namespace_and_processing_primary() {
         );
         assert_eq!(EntireRules.reopen_address(target), address);
         assert_eq!(
-            reader.source(target, "data.json", &target.head).unwrap(),
+            reader
+                .source(target, "data.json", &target.head, Cancellation::default())
+                .unwrap(),
             br#"{"value":2,"nested":{"x":3}}"#
         );
     }
@@ -1402,7 +1436,13 @@ fn discussion_service_rejects_success_returned_after_cancellation() {
         fn open(&self, _: &str, _: Cancellation) -> diffz_adapters::Result<Snapshot> {
             panic!("unexpected open")
         }
-        fn source(&self, _: &RemoteTarget, _: &str, _: &str) -> diffz_adapters::Result<Vec<u8>> {
+        fn source(
+            &self,
+            _: &RemoteTarget,
+            _: &str,
+            _: &str,
+            _: Cancellation,
+        ) -> diffz_adapters::Result<Vec<u8>> {
             panic!("unexpected source")
         }
         fn remote(&self) -> diffz_adapters::Result<Arc<dyn ReviewRemote>> {
@@ -1437,4 +1477,295 @@ fn discussion_service_rejects_success_returned_after_cancellation() {
             .is_err()
     );
     assert!(services.recent().unwrap().is_empty());
+}
+
+#[cfg(unix)]
+const BODY_TEXT: &str = "BODY TEXT MUST NOT APPEAR";
+
+#[cfg(unix)]
+fn calls_to(dir: &tempfile::TempDir, route: &str) -> Vec<serde_json::Value> {
+    request_log(dir)
+        .into_iter()
+        .filter(|call| call["args"][6].as_str().is_some_and(|e| e.contains(route)))
+        .collect()
+}
+
+#[test]
+#[cfg(unix)]
+fn each_read_failure_has_its_own_message_without_body_text() {
+    let cases = [
+        (
+            "diff-404-type-ref-not-found",
+            "cannot find a branch or commit",
+        ),
+        ("diff-404-type-repo-gone", "empty or has been deleted"),
+        ("diff-404-type-path-not-found", "cannot find this path"),
+        (
+            "diff-404-type-something-new",
+            "could not find this resource",
+        ),
+        ("diff-404", "could not find this resource"),
+        ("diff-404-empty", "could not find this resource"),
+        ("diff-401", "did not accept this login"),
+        ("diff-403", "denied this login access"),
+        ("diff-429", "rate limiting these reads; try again later"),
+        (
+            "diff-429-after-30",
+            "rate limiting these reads; try again in 30 seconds",
+        ),
+        (
+            "diff-503",
+            "temporarily unavailable or its code host is rate limiting it; try again later",
+        ),
+        ("diff-503-after-600", "try again in about 10 minutes"),
+        ("diff-500", "could not answer this read (HTTP 500)"),
+        ("diff-502", "could not answer this read (HTTP 502)"),
+        ("diff-409", "refused this read (HTTP 409)"),
+    ];
+    let mut messages = std::collections::BTreeSet::new();
+    for (scenario, fragment) in cases {
+        let (dir, reader) = fixture(scenario);
+        let err = capture(&reader, CHANGE).unwrap_err().to_string();
+        assert!(err.contains(fragment), "{scenario}: {err}");
+        assert!(!err.contains(BODY_TEXT), "{scenario}: {err}");
+        // None of these is worth another attempt within the wait budget.
+        assert_eq!(calls_to(&dir, "/diff?").len(), 1, "{scenario}");
+        messages.insert(err);
+    }
+    // Same-meaning cases share a message; the rest are distinct.
+    assert_eq!(messages.len(), cases.len() - 2);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_lagging_replica_is_read_again_then_given_up_on() {
+    let (dir, reader) = fixture("diff-lag-once");
+    let snapshot = capture(&reader, CHANGE).unwrap();
+    assert_eq!(snapshot.patch.files.len(), 5);
+    assert_eq!(calls_to(&dir, "/diff?").len(), 2);
+
+    let (dir, reader) = fixture("diff-404-type-object-missing");
+    let started = std::time::Instant::now();
+    let err = capture(&reader, CHANGE).unwrap_err().to_string();
+    assert!(err.contains("replica has not caught up"), "{err}");
+    assert!(!err.contains(BODY_TEXT));
+    assert_eq!(calls_to(&dir, "/diff?").len(), 3);
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}
+
+#[test]
+#[cfg(unix)]
+fn rate_limits_are_retried_only_within_the_wait_budget() {
+    let (dir, reader) = fixture("diff-429-once");
+    assert!(capture(&reader, CHANGE).is_ok());
+    assert_eq!(calls_to(&dir, "/diff?").len(), 2);
+
+    let (dir, reader) = fixture("diff-503-after-1");
+    let err = capture(&reader, CHANGE).unwrap_err().to_string();
+    assert!(err.contains("try again in 1 second"), "{err}");
+    assert_eq!(calls_to(&dir, "/diff?").len(), 3);
+
+    // Waiting 11 seconds would pass the 10-second budget, so the read fails at once.
+    let (dir, reader) = fixture("diff-429-after-11");
+    let started = std::time::Instant::now();
+    let err = capture(&reader, CHANGE).unwrap_err().to_string();
+    assert!(err.contains("try again in 11 seconds"), "{err}");
+    assert_eq!(calls_to(&dir, "/diff?").len(), 1);
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+}
+
+#[test]
+#[cfg(unix)]
+fn a_lagging_read_is_not_sent_again_once_the_change_moves() {
+    let (dir, reader) = fixture("diff-lag-moving");
+    let snapshot = capture(&reader, CHANGE).unwrap();
+    let moved = "d".repeat(40);
+    assert_eq!(snapshot.remote.as_ref().unwrap().head, moved);
+    let diffs = calls_to(&dir, "/diff?");
+    let old_head = format!("head={}", "b".repeat(40));
+    assert_eq!(
+        diffs
+            .iter()
+            .filter(|call| call["args"][6].as_str().unwrap().contains(&old_head))
+            .count(),
+        1,
+        "the read for the old head was sent again"
+    );
+    assert_eq!(diffs.len(), 2);
+}
+
+#[test]
+#[cfg(unix)]
+fn cancellation_ends_a_retry_wait() {
+    let (dir, reader) = fixture("diff-wait");
+    let cancel = Cancellation::default();
+    let worker_cancel = cancel.clone();
+    let worker = std::thread::spawn(move || {
+        reader.snapshot(&TrailAddress::parse(CHANGE).unwrap(), worker_cancel)
+    });
+    wait_for(&dir.path().join("diff-waiting"));
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let cancelled = std::time::Instant::now();
+    cancel.cancel();
+    let err = worker.join().unwrap().unwrap_err().to_string();
+    assert!(cancelled.elapsed() < std::time::Duration::from_secs(1));
+    assert!(err.contains("cancelled"), "{err}");
+    assert_eq!(calls_to(&dir, "/diff?").len(), 1);
+}
+
+#[cfg(unix)]
+fn wait_for(marker: &std::path::Path) {
+    let started = std::time::Instant::now();
+    while !marker.exists() {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "{}",
+            marker.display()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[cfg(unix)]
+fn read_source(
+    dir: &tempfile::TempDir,
+    reader: &EntireReader,
+    target: &RemoteTarget,
+    scenario: &str,
+) -> diffz_adapters::Result<Vec<u8>> {
+    std::fs::write(dir.path().join("scenario"), scenario).unwrap();
+    reader.source(target, "data.json", &target.head, Cancellation::default())
+}
+
+#[test]
+#[cfg(unix)]
+fn raw_source_failures_name_their_cause() {
+    let (dir, reader) = fixture("normal");
+    let target = capture(&reader, CHANGE).unwrap().remote.unwrap();
+    for (scenario, fragment) in [
+        (
+            "source-missing-file",
+            "does not exist at the captured revision",
+        ),
+        ("source-ref-not-found", "cannot find a branch or commit"),
+        ("source-404", "could not find this resource"),
+        ("source-redirect", "refused this read (HTTP 302)"),
+        ("source-lag", "replica has not caught up"),
+        ("source-429", "try again in 1 second"),
+        ("source-too-large", "32 MiB safety limit"),
+        ("source-declared-too-large", "32 MiB safety limit"),
+    ] {
+        let err = read_source(&dir, &reader, &target, scenario)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(fragment), "{scenario}: {err}");
+        assert!(!err.contains(BODY_TEXT), "{scenario}: {err}");
+        assert!(!err.contains("evil.example"), "{scenario}: {err}");
+    }
+    std::fs::remove_file(dir.path().join("curl.count")).unwrap();
+    assert_eq!(
+        read_source(&dir, &reader, &target, "source-lag-once").unwrap(),
+        br#"{"value":2,"nested":{"x":3}}"#
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("curl.count")).unwrap(),
+        "2"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn raw_source_keeps_crlf_and_binary_bytes() {
+    let (dir, reader) = fixture("normal");
+    let target = capture(&reader, CHANGE).unwrap().remote.unwrap();
+    assert_eq!(
+        read_source(&dir, &reader, &target, "source-crlf").unwrap(),
+        b"first\r\nsecond\r\nno final newline"
+    );
+    let mut binary: Vec<u8> = (0..=255).collect();
+    binary.extend_from_slice(b"\x00\xff\r\n");
+    assert_eq!(
+        read_source(&dir, &reader, &target, "source-binary").unwrap(),
+        binary
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn cancelling_a_source_read_stops_a_slow_login_or_curl() {
+    let (dir, reader) = fixture("normal");
+    let target = capture(&reader, CHANGE).unwrap().remote.unwrap();
+    for (scenario, marker) in [
+        ("login-sleep", "login-sleeping"),
+        ("source-sleep", "curl-sleeping"),
+    ] {
+        std::fs::write(dir.path().join("scenario"), scenario).unwrap();
+        let cancel = Cancellation::default();
+        let (worker_cancel, reader, target) = (cancel.clone(), reader.clone(), target.clone());
+        let worker = std::thread::spawn(move || {
+            reader.source(&target, "data.json", &target.head, worker_cancel)
+        });
+        wait_for(&dir.path().join(marker));
+        let cancelled = std::time::Instant::now();
+        cancel.cancel();
+        let result = worker.join().unwrap();
+        assert!(
+            cancelled.elapsed() < std::time::Duration::from_secs(1),
+            "{scenario}"
+        );
+        assert!(
+            result.unwrap_err().to_string().contains("cancelled"),
+            "{scenario}"
+        );
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn service_source_lines_follow_the_callers_cancellation() {
+    use diffz_adapters::service::Services;
+    use diffz_core::provider::WorkbenchServices;
+    use std::sync::Arc;
+    let (dir, reader) = fixture("normal");
+    let target = capture(&reader, CHANGE).unwrap().remote.unwrap();
+    let mut services = Services::new(&dir.path().join("service-state"), false).unwrap();
+    services.register(Arc::new(EntireProvider::new(Some(Arc::new(reader)))), false);
+    std::fs::write(dir.path().join("scenario"), "source-crlf").unwrap();
+    assert_eq!(
+        services
+            .source_lines(
+                &target,
+                "data.json",
+                &target.head,
+                2,
+                5,
+                Cancellation::default()
+            )
+            .unwrap(),
+        ["second", "no final newline"]
+    );
+    std::fs::write(dir.path().join("scenario"), "source-binary").unwrap();
+    assert!(
+        services
+            .source_lines(
+                &target,
+                "data.json",
+                &target.head,
+                1,
+                5,
+                Cancellation::default()
+            )
+            .is_err()
+    );
+    std::fs::write(dir.path().join("scenario"), "source-sleep").unwrap();
+    let cancel = Cancellation::default();
+    let worker_cancel = cancel.clone();
+    let worker = std::thread::spawn(move || {
+        services.source_lines(&target, "data.json", &target.head, 1, 5, worker_cancel)
+    });
+    wait_for(&dir.path().join("curl-sleeping"));
+    let cancelled = std::time::Instant::now();
+    cancel.cancel();
+    assert!(worker.join().unwrap().is_err());
+    assert!(cancelled.elapsed() < std::time::Duration::from_secs(1));
 }
