@@ -12,6 +12,11 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Local `--git` reviews list their commits, with an "Entire checkpoint" or
   "Amp thread" chip on commits that carry those trailers. The files panel can
   group files by commit, and "Open this commit" opens one commit on its own.
+- Entire reviews have a Sessions tab in the overview. It lists up to ten
+  agent sessions linked to the reviewed commits, with agent, model, last
+  activity and a copyable ID, and says whether the list is complete. Session
+  lines no longer appear in the Checks tab. "Open Change in Entire" opens the
+  Change on Entire, where the full session records live.
 
 ## [0.4.2] - 2026-12-06
 

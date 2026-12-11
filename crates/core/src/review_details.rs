@@ -29,6 +29,74 @@ pub struct Overview {
     /// reviews, which have no commit range.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commits: Option<crate::commits::CommitList>,
+    /// Agent sessions behind the reviewed commits. Only Entire reviews carry them; reviews
+    /// saved before this field existed keep their session lines in `notices` instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sessions: Option<AgentSessions>,
+}
+/// Session metadata for the reviewed commit range. Saved reviews are plain text, so this
+/// never holds a prompt, a display name (which can fall back to the prompt) or a transcript.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentSessions {
+    pub coverage: SessionCoverage,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rows: Vec<AgentSession>,
+    /// Entire's own page for the Change, where the full session records live.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+/// One session, with display text already sanitized by the adapter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentSession {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_activity_at: Option<String>,
+}
+/// How much of the range's session history the rows cover. A complete result with no rows
+/// is the only state that reads as empty, and even that does not rule out unrecorded work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionCoverage {
+    Complete,
+    /// Entire has further pages; only the first is read.
+    More,
+    /// History is still indexing, storage is missing, or some rows could not be read.
+    Incomplete,
+    /// A state written by a newer release reads as unavailable rather than failing the load.
+    #[serde(other)]
+    Unavailable,
+}
+impl AgentSessions {
+    /// The line above the list that says how far the rows can be trusted.
+    pub fn coverage_line(&self) -> String {
+        match self.coverage {
+            SessionCoverage::Complete if self.rows.is_empty() => {
+                "Entire reports no indexed sessions for this range. This does not rule out unrecorded work.".into()
+            }
+            SessionCoverage::Complete => "All indexed sessions for this range".into(),
+            SessionCoverage::More => format!("More sessions exist; showing {}", self.rows.len()),
+            SessionCoverage::Incomplete => "Session history is incomplete".into(),
+            SessionCoverage::Unavailable => "Session metadata is unavailable".into(),
+        }
+    }
+}
+impl AgentSession {
+    /// The leading characters of the ID, enough to tell sessions apart in a list.
+    pub fn short_id(&self) -> String {
+        const SHOWN: usize = 12;
+        if self.id.chars().count() <= SHOWN {
+            return self.id.clone();
+        }
+        let mut short: String = self.id.chars().take(SHOWN).collect();
+        short.push('…');
+        short
+    }
 }
 /// Per path, the attributed head lines, or `None` where the blame could not be read.
 pub type BlameRead = std::collections::BTreeMap<String, Option<Vec<Blamed>>>;

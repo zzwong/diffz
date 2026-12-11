@@ -27,6 +27,7 @@ pub enum Command {
     Theme,
     Themes,
     Export,
+    OpenInEntire,
     Keys,
     Cancel,
 }
@@ -73,6 +74,7 @@ pub const COMMANDS: &[(Command, &str, &str)] = &[
     (Command::Theme, "Toggle light/dark theme", ""),
     (Command::Themes, "Choose theme…", ""),
     (Command::Export, "Export selected context", ""),
+    (Command::OpenInEntire, "Open Change in Entire", ""),
     (Command::Keys, "Keyboard shortcuts", "f1"),
     (Command::Cancel, "Close panel / clear selection", "escape"),
 ];

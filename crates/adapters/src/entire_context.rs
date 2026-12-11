@@ -310,7 +310,7 @@ fn display_text(text: &str) -> String {
         .join(" ")
 }
 
-fn safe_details_url(raw: &str) -> Option<String> {
+pub(crate) fn safe_details_url(raw: &str) -> Option<String> {
     // Url::parse otherwise normalizes some control characters and backslashes.
     // The UI opens this link, so refuse ambiguous input instead of repairing it.
     if raw.chars().any(|c| c.is_control() || c.is_whitespace()) || raw.contains('\\') {
