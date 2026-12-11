@@ -311,7 +311,7 @@ DIFFZ_ENTIRE_LIVE=1 cargo test -p diffz-adapters --test entire_live -- --ignored
 Without further variables it checks the CLI version against the reference
 version, the `entire api --include` output split, the login token, and the Core
 cluster catalog routing, and looks for `Deprecation` or `Sunset` headers on
-those Core reads. Optional variables add more reads:
+`/api/v1/me` and `/api/v1/clusters`. Optional variables add more reads:
 
 | Variable | Adds |
 | --- | --- |
@@ -320,6 +320,8 @@ those Core reads. Optional variables add more reads:
 | `DIFFZ_ENTIRE_LIVE_TRAIL` | A project Trail URL whose discovery must list at least two Changes. |
 
 The header check covers every route these reads use, including raw source.
+A check whose variables are unset returns early and reports as passed. Add
+`--nocapture` after `--ignored` to see which checks were skipped.
 A failure names the check and the CLI version. It never prints a response
 body, stderr, a token, or account data.
 
