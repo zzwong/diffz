@@ -2150,6 +2150,112 @@ fn findings_follow_next_cursor_send_both_filters_and_join_their_threads() {
 
 #[test]
 #[cfg(unix)]
+fn findings_are_placed_only_where_their_review_head_lines_and_text_match() {
+    use diffz_core::discussion::{Placement, Unplaced, conversation, place_rows};
+    let (dir, reader) = fixture("normal");
+    let snapshot = capture(&reader, CHANGE).unwrap();
+    let target = snapshot.remote.as_ref().unwrap();
+    std::fs::write(dir.path().join("scenario"), "findings-placement").unwrap();
+    let findings = reader.findings(target, Cancellation::default()).unwrap();
+    let versions: Vec<_> = findings
+        .versions
+        .iter()
+        .map(|v| {
+            (
+                v.review_id.as_str(),
+                v.code_version_id.as_str(),
+                v.head_sha.as_deref(),
+            )
+        })
+        .collect();
+    let head = "b".repeat(40);
+    let moved = "d".repeat(40);
+    assert_eq!(
+        versions,
+        [
+            ("review_head", "version_head", Some(head.as_str())),
+            ("review_old", "version_old", Some(moved.as_str())),
+        ]
+    );
+    let reviews: Vec<_> = request_log(&dir)
+        .iter()
+        .filter_map(|call| call["args"][6].as_str().map(String::from))
+        .filter(|e| e.starts_with(&format!("{CHANGE_API}/reviews/review_")))
+        .collect();
+    assert_eq!(
+        reviews,
+        [
+            format!("{CHANGE_API}/reviews/review_head?per_page=1"),
+            format!("{CHANGE_API}/reviews/review_old?per_page=1"),
+        ]
+    );
+
+    let empty = diffz_core::discussion::DiscussionList {
+        items: vec![],
+        has_more: false,
+        event_cursors: vec![],
+    };
+    let mut rows = conversation(&findings, &empty);
+    place_rows(&mut rows, &findings.versions, &snapshot, &target.head);
+    let placed = |id: &str| {
+        rows.iter()
+            .find(|r| r.finding.as_ref().is_some_and(|f| f.id == id))
+            .and_then(|r| r.placement.clone())
+            .unwrap()
+    };
+    assert_eq!(
+        placed("finding_match"),
+        Placement::Lines {
+            path: "new.txt".into(),
+            start: 1,
+            end: 1
+        }
+    );
+    assert_eq!(
+        placed("finding_moved"),
+        Placement::Unplaced(Unplaced::TextMismatch)
+    );
+    assert_eq!(
+        placed("finding_stale"),
+        Placement::Unplaced(Unplaced::OtherVersion(moved.clone()))
+    );
+    assert_eq!(
+        placed("finding_renamed"),
+        Placement::Unplaced(Unplaced::Renamed("new.txt".into()))
+    );
+    assert_eq!(
+        placed("finding_file"),
+        Placement::File {
+            path: "run.sh".into()
+        }
+    );
+    assert_eq!(placed("finding_change"), Placement::Change);
+    let marks: Vec<_> = rows
+        .iter()
+        .filter_map(diffz_core::discussion::annotation)
+        .map(|a| a.anchor)
+        .collect();
+    assert_eq!(marks.len(), 2, "one line mark and one file mark: {marks:?}");
+    assert_eq!(
+        marks
+            .iter()
+            .filter(|a| matches!(a, diffz_core::annotation::Anchor::Lines { .. }))
+            .count(),
+        1
+    );
+
+    // A review detail that cannot be read or names another Change resolves nothing,
+    // and the list still loads.
+    for scenario in ["findings-review-denied", "findings-review-cross"] {
+        std::fs::write(dir.path().join("scenario"), scenario).unwrap();
+        let findings = reader.findings(target, Cancellation::default()).unwrap();
+        assert_eq!(findings.items.len(), 2, "{scenario}");
+        assert!(findings.versions.is_empty(), "{scenario}");
+    }
+}
+
+#[test]
+#[cfg(unix)]
 fn finding_reads_fail_instead_of_returning_a_short_or_empty_list() {
     let (dir, reader) = fixture("normal");
     let snapshot = capture(&reader, CHANGE).unwrap();

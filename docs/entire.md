@@ -147,7 +147,15 @@ does not read `.entire/metadata` or the checkpoint refs. The main README's
   last activity; findings also show severity, status and Entire's stale mark.
   Selecting a row reads its messages, and a finding's suggested change is shown
   read-only. Filters separate agents and automation from people; the default
-  shows open findings that are not stale. Findings are not placed on diff lines.
+  shows open findings that are not stale.
+- Place a loaded finding on the diff when its location provably matches the
+  code on screen. It shows as a gutter mark on the new side of its lines, in
+  its severity's color, opens in the line panel, and is listed in the
+  Annotations tab with the source `entire`. A file-level finding marks its
+  file. Every other finding row says why it is not on the diff. Findings on the
+  whole Change stay in their own group. "Hide from diff" removes the marks
+  without moving any row, and the filters apply to the marks too. See
+  [Findings on diff lines](#findings-on-diff-lines).
 - Keep comments as local drafts and allow local export. Entire publishing is
   unavailable, including when GitHub or GitLab write flags are enabled.
 
@@ -157,8 +165,9 @@ branch to exist. An unindexed or incomplete snapshot reports a loading error
 rather than substituting the current branch tip.
 
 Standalone Entire commit and compare URLs, immutable source-line permalinks,
-findings on diff lines, full review/CI history, and checkpoint
-transcripts are not part of this initial workflow.
+moving findings from older code versions onto the displayed head, full
+review/CI history, and checkpoint transcripts are not part of this initial
+workflow.
 `--compare` continues to accept the GitHub and GitLab forms described in the
 main README. The absence of session or review details in Diffz is not evidence
 that Entire has none.
@@ -443,7 +452,7 @@ The following areas remain separate from opening one Change:
 | --- | --- | --- |
 | Commit, compare, and source links | [#180](https://github.com/zzwong/diffz/issues/180) | Establish canonical URL and immutable source-permalink contracts; support root/merge commit semantics, encoded refs, and complete diff coverage. |
 | Multi-Change Trails | [#239](https://github.com/zzwong/diffz/issues/239) | The Change picker, its partial-access notice, and the command that reopens the picker for the parent Trail of the open Change are included. |
-| Review and CI context | [#238](https://github.com/zzwong/diffz/issues/238) | Saved gate/CI status, reviewer states, on-demand approval history ([#239](https://github.com/zzwong/diffz/issues/239)) and an on-demand list of findings and discussions are included. Add findings on diff lines (#238) and richer check history with accurate line/side mapping. |
+| Review and CI context | [#238](https://github.com/zzwong/diffz/issues/238) | Saved gate/CI status, reviewer states, on-demand approval history ([#239](https://github.com/zzwong/diffz/issues/239)), an on-demand list of findings and discussions, and findings placed on diff lines when their location matches the displayed head are included. Add richer check history. |
 | Checkpoints and sessions | [#179](https://github.com/zzwong/diffz/issues/179), [#240](https://github.com/zzwong/diffz/issues/240) | The Sessions tab lists up to ten typed sessions with their coverage and links to the Change on Entire. Sessions per file and checkpoint linkage remain (#240); transcripts stay on Entire. |
 | Review publishing | [#181](https://github.com/zzwong/diffz/issues/181) | Add an explicit write capability, preview, correct permission checks, stale-head validation, and outbox reconciliation before offering remote comments or approvals. |
 | Live and desktop qualification | [#182](https://github.com/zzwong/diffz/issues/182) | Complete the authenticated and native cases above and record versions, identities, outcomes, and remaining limitations. |
@@ -531,7 +540,7 @@ sent on every page, including those that carry a `cursor`. Paging, the repeated
 cursor and identity guards, and the page and byte limits are the same as for
 discussions. A row missing a required field, or belonging to another Change,
 fails the whole read. Finding locations stay in the code version Entire
-reviewed and are not matched to the displayed diff.
+reviewed; the next section says when diffz places them.
 
 `WorkbenchServices::findings`, `discussions` and `discussion` dispatch these
 reads under the service's read permit. Nothing they return is written to the
@@ -540,9 +549,48 @@ finding's `discussion_id` or the discussion's `review_comment_id`, so each
 appears once. A read is bound to the installed review: installing any snapshot,
 including a refresh that lands on the same head, cancels it and drops its
 result, and a result whose snapshot ID or head no longer matches is dropped.
-On resume or refresh the tab starts at "not loaded".
+On resume the tab starts at "not loaded". A refresh of the same Change reads
+the list again when it had been loaded, and places the findings on the new head.
 
-Project-wide discussions, approval history, findings on diff lines and native
+### Findings on diff lines
+
+A finding's location has a path, start and end lines, a granularity (`line`,
+`range`, `file` or `whole_change`) and the selected text, all in the code
+version the finding's review covered. It has no old or new side. After the
+findings pages, `EntireReader::findings` reads each review that has a finding
+on a file from
+`GET /api/v1/repos/{placement}/changes/{number}/reviews/{review_id}?per_page=1`,
+and keeps its `code_version` ID and `head_sha`. It reads at most 20 reviews,
+those whose newest finding was created most recently, because the review of
+the displayed head is usually the latest. Findings in other reviews stay
+unplaced. A review whose detail cannot be
+read, names another Change, or disagrees with its own code version is left out.
+
+A finding is placed only when every check passes:
+
+1. Its `code_version_id` (and its location's, when given) is the code version
+   of its review, and that version's `head_sha` is the displayed head.
+2. Its path is the new path of a file in this diff. A finding on the old path
+   of a renamed file, or on a deleted file, stays unplaced with that reason.
+3. For a line or range, every line from start to end is a new-side row of one
+   loaded hunk.
+4. When selected text is given and not empty, it equals those rows, joined by
+   newlines. A single trailing newline and CRLF endings are not differences.
+
+`stale_outcome` is not read for placement. Placed findings use the annotation
+path: an `Anchor::Lines` on the new side, or an `Anchor::File`, with source
+`entire`. Severity `critical`, `high` or `error` maps to an error, `medium`
+or `warning` to a warning, `low` or `info` to info, and anything else to a
+note. Nothing is remapped across versions or renames, and base-side
+coordinates are never assumed. "Hide from diff" in the Comments tab removes
+the marks; the rows then end their placement with "(hidden)".
+
+No captured Entire response shows a finding location yet. That the
+coordinates refer to the head version of the reviewed code is an assumption
+taken from the published schema; [#237](https://github.com/zzwong/diffz/issues/237)
+replaces the fixtures with captured responses.
+
+Project-wide discussions, approval history and native
 interaction qualification remain separate work. Contract fixtures follow the
 published regional OpenAPI shapes and the fields the Entire CLI decodes, not
 captured responses.

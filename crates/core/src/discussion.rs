@@ -1,7 +1,13 @@
 //! Read-only provider discussion metadata. Opaque IDs stay separate from legacy
-//! numeric comments; finding locations do not imply verified inline anchors.
+//! numeric comments; a finding's location is only an anchor once `placement`
+//! verifies it against the displayed diff.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+mod placement;
+pub use placement::{
+    Placement, ReviewVersion, SOURCE, Unplaced, annotation, place, place_rows, severity,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiscussionSummary {
@@ -121,6 +127,11 @@ pub struct FindingLocation {
     pub start_line: Option<u64>,
     #[serde(default)]
     pub end_line: Option<u64>,
+    #[serde(default)]
+    pub code_version_id: Option<String>,
+    /// The text of the located lines in the finding's code version.
+    #[serde(default)]
+    pub selected_text: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SuggestedChange {
@@ -137,6 +148,10 @@ pub struct FindingList {
     pub items: Vec<Finding>,
     pub has_more: bool,
     pub event_cursors: Vec<String>,
+    /// The code version of each review the findings belong to, as far as it
+    /// could be read.
+    #[serde(default)]
+    pub versions: Vec<ReviewVersion>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,6 +207,8 @@ pub struct ConversationRow {
     /// The thread that selecting the row loads.
     pub discussion_id: Option<String>,
     pub resolved: bool,
+    /// Set by `place_rows` for findings.
+    pub placement: Option<Placement>,
 }
 impl ConversationRow {
     pub fn shown(&self, authors: AuthorFilter, findings: FindingFilter) -> bool {
@@ -261,6 +278,7 @@ pub fn conversation(findings: &FindingList, discussions: &DiscussionList) -> Vec
                 .or_else(|| f.discussion_id.clone()),
             resolved: f.status == "resolved",
             finding: Some(f.clone()),
+            placement: None,
         });
     }
     for d in discussions
@@ -296,6 +314,7 @@ pub fn conversation(findings: &FindingList, discussions: &DiscussionList) -> Vec
             finding: None,
             discussion_id: Some(d.id.clone()),
             resolved: d.resolved,
+            placement: None,
         });
     }
     rows.sort_by(|a, b| {
@@ -380,6 +399,7 @@ mod tests {
                 items: findings,
                 has_more: false,
                 event_cursors: vec![],
+                versions: vec![],
             },
             &DiscussionList {
                 items: discussions,

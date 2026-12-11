@@ -343,7 +343,7 @@ def finding(i):
            "created_at": "2026-11-08T00:00:00Z", "updated_at": "2026-11-08T00:01:00Z",
            "location": {"id": "location_" + str(i), "review_comment_id": "finding_" + str(i),
                         "code_version_id": "version_" + str(i),
-                        "granularity": "range" if agent else "change",
+                        "granularity": "range" if agent else "whole_change",
                         "file_path": "new.txt" if agent else None,
                         "start_line": 1 if agent else None, "start_column": None,
                         "end_line": 1 if agent else None, "end_column": None,
@@ -363,9 +363,32 @@ def finding(i):
         del row["status"]
     return row
 
+# findings-placement: one finding per placement outcome against the fixture diff.
+# Coordinates are taken to be in the head version; no captured response shows that.
+def placed(i, review, granularity, path=None, line=None, text=None, title=None, severity="medium"):
+    version = review.replace("review", "version")
+    return dict(finding(2), id="finding_" + i, review_id=review, code_version_id=version,
+                title=title, severity=severity, status="open",
+                stale_outcome="stale" if review == "review_old" else "current",
+                discussion_id=None, discussion_message_count=0, suggested_changes=None, outgoing_links=None,
+                location={"id": "location_" + i, "review_comment_id": "finding_" + i, "code_version_id": version,
+                          "granularity": granularity, "file_path": path, "start_line": line, "start_column": None,
+                          "end_line": line, "end_column": None, "selected_text": text, "nearby_text": None,
+                          "language": None})
+
+PLACEMENT_FINDINGS = [
+    placed("match", "review_head", "line", "new.txt", 1, "new", "Validate the new value", "high"),
+    placed("moved", "review_head", "line", "data.json", 1, '{"value":1}', "Value changed underneath"),
+    placed("stale", "review_old", "line", "new.txt", 1, "new", "Checked an earlier draft"),
+    placed("renamed", "review_head", "line", "old.txt", 1, "old", "Named the file's old path"),
+    placed("file", "review_head", "file", "run.sh", title="Script is now executable", severity="low"),
+    placed("change", "review_head", "whole_change", title="Add a test for the rename"),
+]
+
 if path == CHANGE_PATH + "/reviews/comments":
     if query.get("stale") != ["any"] or query.get("include_dismissed") != ["true"] or query.get("per_page") != ["100"]:
         die("findings filters were not sent on this page")
+    if SCENARIO == "findings-placement": response({"comments": PLACEMENT_FINDINGS, "event_cursor": "42"})
     if SCENARIO == "findings-unauthorized": response({"detail": "token expired"}, 401)
     if SCENARIO == "findings-missing": response({"detail": "not found"}, 404)
     if SCENARIO == "findings-empty": response({"comments": None, "event_cursor": "42"})
@@ -382,6 +405,24 @@ if path == CHANGE_PATH + "/reviews/comments":
     if SCENARIO == "findings-loop":
         response({"comments": [finding(2)], "next_cursor": "opaque+/=page", "event_cursor": "43"})
     response({"comments": [finding(1) if SCENARIO == "findings-duplicate" else finding(2)], "event_cursor": "43"})
+
+if path.startswith(CHANGE_PATH + "/reviews/"):
+    review = path[len(CHANGE_PATH + "/reviews/"):]
+    if query != {"per_page": ["1"]}:
+        die("review detail read asked for more than its code version")
+    if SCENARIO == "findings-review-denied": response({"detail": "denied"}, 403)
+    heads = {"review_head": HEAD, "review_old": MOVED, "review_1": HEAD}
+    if review not in heads:
+        response({"detail": "not found"}, 404)
+    version = "version_head" if review == "review_1" else review.replace("review", "version")
+    response({"review": {"id": review, "trail_id": DECOY if SCENARIO == "findings-review-cross" else CHANGE,
+                         "code_version_id": version, "actor_id": "svc_runner", "summary": None,
+                         "started_at": "2026-11-08T00:00:00Z", "source_execution_id": None},
+              "code_version": {"id": version, "trail_id": CHANGE, "repo_id": REPO, "base_ref": "main",
+                               "head_ref": "feature/work", "base_sha": MERGE, "head_sha": heads[review],
+                               "captured_at": "2026-11-08T00:00:00Z"},
+              "counts": {"open": 1, "resolved": 0, "dismissed": 0, "stale": 0, "total": 1},
+              "comments": [], "event_cursor": "44"})
 
 if path == CHANGE_PATH:
     count = nth("detail")
