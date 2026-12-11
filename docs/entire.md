@@ -297,6 +297,34 @@ full support. Useful live cases are:
 - CLI, Open panel, clipboard, existing-window handoff, refresh, local drafts,
   export, and saved-review resume on both supported desktop platforms.
 
+### Live contract test
+
+`crates/adapters/tests/entire_live.rs` checks that the installed Entire CLI and
+Entire's API still have the shapes the adapter reads. It needs a signed-in CLI
+and network access, so it does not run in CI. Every test is ignored and does
+nothing unless `DIFFZ_ENTIRE_LIVE=1` is set:
+
+```sh
+DIFFZ_ENTIRE_LIVE=1 cargo test -p diffz-adapters --test entire_live -- --ignored
+```
+
+Without further variables it checks the CLI version against the reference
+version, the `entire api --include` output split, the login token, and the Core
+cluster catalog routing, and looks for `Deprecation` or `Sunset` headers on
+`/api/v1/me` and `/api/v1/clusters`. Optional variables add more reads:
+
+| Variable | Adds |
+| --- | --- |
+| `DIFFZ_ENTIRE_LIVE_CHANGE` | A Change URL to open. Set it with `DIFFZ_ENTIRE_LIVE_CLONE`. |
+| `DIFFZ_ENTIRE_LIVE_CLONE` | A local clone that has the Change's base and head commits. The Change's file list and statuses must equal `git diff --name-status`, and each text file's source must equal the clone's blob. |
+| `DIFFZ_ENTIRE_LIVE_TRAIL` | A project Trail URL whose discovery must list at least two Changes. |
+
+The header check covers every route these reads use, including raw source.
+A check whose variables are unset returns early and reports as passed. Add
+`--nocapture` after `--ignored` to see which checks were skipped.
+A failure names the check and the CLI version. It never prints a response
+body, stderr, a token, or account data.
+
 ## Roadmap
 
 [Full support is tracked in #175](https://github.com/zzwong/diffz/issues/175).
