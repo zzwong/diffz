@@ -138,6 +138,10 @@ impl Workbench {
                 self.settings.rich_inline = !self.settings.rich_inline;
                 self.save_settings(cx);
             }
+            Command::GroupByCommit if self.has_commits() => self.toggle_commit_groups(cx),
+            Command::GroupByCommit => {
+                self.status = "This review lists no commits to group files by.".into();
+            }
             Command::Theme => {
                 if self.theme.is_some() {
                     // Clearing the selected theme keeps the palette's light or dark choice.

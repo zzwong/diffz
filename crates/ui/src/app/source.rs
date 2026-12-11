@@ -512,6 +512,13 @@ impl Workbench {
             None => self.browser.rebuild(entries, old_paths, &query),
         }
     }
+    /// Whether the open review lists commits to group the files by.
+    pub(crate) fn has_commits(&self) -> bool {
+        self.active
+            .as_ref()
+            .and_then(|a| a.snapshot.overview.commits.as_ref())
+            .is_some_and(|list| !list.commits.is_empty())
+    }
     /// Lists the tree's files under the commits that touched them, or by folder again.
     pub fn toggle_commit_groups(&mut self, cx: &mut Context<Self>) {
         self.group_by_commit = !self.group_by_commit;

@@ -2,6 +2,7 @@
 //! reference for how a block looks, and the place a new look is added and checked first.
 use super::Role;
 use super::*;
+use crate::icons::AppIcon;
 use crate::theme::{Ground, Ink, Skin, Tone, ui_font};
 use gpui_kit::component::{
     Icon, IconName,
@@ -627,6 +628,32 @@ impl Gallery {
                         on,
                     ),
                 ),
+                specimen(
+                    "Key hint",
+                    Some(
+                        "One key and its words in a status bar; pressable when it runs something.",
+                    ),
+                    skin,
+                    wrap([
+                        key_hint("hint-plain", "n", "Next hunk", skin)
+                            .on(on)
+                            .into_any_element(),
+                        key_hint("hint-press", "c", "Comment", skin)
+                            .on(on)
+                            .on_click(|_, _, _| {})
+                            .into_any_element(),
+                        key_hint("hint-hover", "c", "Comment", skin)
+                            .on(on)
+                            .on_click(|_, _, _| {})
+                            .shown(Shown::Hover)
+                            .into_any_element(),
+                        key_hint("hint-focus", "c", "Comment", skin)
+                            .on(on)
+                            .on_click(|_, _, _| {})
+                            .shown(Shown::Focus)
+                            .into_any_element(),
+                    ]),
+                ),
             ],
         );
 
@@ -635,19 +662,46 @@ impl Gallery {
             "Chip",
             None,
             skin,
-            vec![specimen(
-                "Tones",
-                Some("A source, a type or a state."),
-                skin,
-                wrap([
-                    chip("chip-entire", "Entire", None, skin, on),
-                    chip("chip-lens", "Lens", None, skin, on),
-                    chip("chip-draft", "Draft", Some(Tone::Accent), skin, on),
-                    chip("chip-passed", "Passed", Some(Tone::Ok), skin, on),
-                    chip("chip-stale", "Stale", Some(Tone::Warn), skin, on),
-                    chip("chip-failed", "Failed", Some(Tone::Danger), skin, on),
-                ]),
-            )],
+            vec![
+                specimen(
+                    "Tones",
+                    Some("A source, a type or a state."),
+                    skin,
+                    wrap([
+                        chip("chip-entire", "Entire", None, skin, on),
+                        chip("chip-lens", "Lens", None, skin, on),
+                        chip("chip-draft", "Draft", Some(Tone::Accent), skin, on),
+                        chip("chip-passed", "Passed", Some(Tone::Ok), skin, on),
+                        chip("chip-stale", "Stale", Some(Tone::Warn), skin, on),
+                        chip("chip-failed", "Failed", Some(Tone::Danger), skin, on),
+                    ]),
+                ),
+                specimen(
+                    "With an icon",
+                    Some("A count that needs its unit: comments on a file."),
+                    skin,
+                    wrap([
+                        icon_chip(
+                            "chip-comments",
+                            AppIcon::MessageSquare,
+                            "3",
+                            "3 comments",
+                            Some(Tone::Accent),
+                            skin,
+                            on,
+                        ),
+                        icon_chip(
+                            "chip-comments-plain",
+                            AppIcon::MessageSquare,
+                            "12",
+                            "12 comments",
+                            None,
+                            skin,
+                            on,
+                        ),
+                    ]),
+                ),
+            ],
         );
 
         let fill = skin.ground(on);

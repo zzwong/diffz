@@ -6,7 +6,7 @@ mod navigation;
 mod paint;
 use crate::{
     native_text::{NativeLine, label_width, paint_label},
-    theme::Skin,
+    theme::{Ink, Skin, Tone},
 };
 use diffz_core::{
     anchor::ViewportAnchor,
@@ -25,6 +25,13 @@ const NOTE_GAP: f32 = 12.0;
 /// Distance from a cell's left edge to its line numbers.
 const NUMBER_INSET: f32 = 8.0;
 pub(crate) const BAR: f32 = 12.0;
+const THUMB_ALPHA: f32 = 0.5;
+
+/// The scrollbar thumb of the source and rich views: the muted ink, half faded over whatever
+/// the diff paints beneath it.
+pub(crate) fn thumb_color(skin: Skin) -> Hsla {
+    skin.muted.opacity(THUMB_ALPHA)
+}
 
 /// Top offset and height of a vertical scrollbar thumb inside a track of `view_height`,
 /// for `content_height` of content scrolled `scrolled` pixels down. Shared by the source
@@ -86,7 +93,7 @@ pub struct ContextControl {
 const CONTEXT_BAND: f32 = 24.0;
 const CONTEXT_STEP: u32 = 10;
 const CONTEXT_BUDGET: u32 = 1000;
-const CONTEXT_FONT: f32 = 11.0;
+const CONTEXT_FONT: f32 = crate::design::Role::Caption.size();
 #[derive(Clone)]
 pub struct PositionedRow {
     pub index: usize,

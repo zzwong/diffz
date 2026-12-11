@@ -69,7 +69,10 @@ fn copy_mode_and_binary_notes() {
         r.files[1].empty_note().unwrap(),
         "Mode changed 100644 → 100755"
     );
-    assert_eq!(r.files[2].empty_note().unwrap(), "Binary file changed");
+    assert_eq!(
+        r.files[2].empty_note().unwrap(),
+        "Binary file. diffz does not open binary content."
+    );
     assert_eq!(r.files[3].empty_note(), None);
 }
 

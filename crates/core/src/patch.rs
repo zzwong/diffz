@@ -37,6 +37,8 @@ pub enum ChangeKind {
     Renamed,
     Copied,
 }
+/// What the reader says in place of a binary file's content.
+const BINARY_NOTE: &str = "Binary file. diffz does not open binary content.";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ContentKind {
     Text,
@@ -134,7 +136,7 @@ impl FileChange {
             return None;
         }
         if self.content == ContentKind::Binary {
-            return Some("Binary file changed".into());
+            return Some(BINARY_NOTE.into());
         }
         if self.content == ContentKind::Submodule {
             return Some("Submodule changed".into());

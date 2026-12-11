@@ -10,14 +10,12 @@ impl Viewport {
                 size(px(self.width), px(p.row.height)),
             );
             if let Some(label) = &p.row.label {
-                window.paint_quad(fill(
-                    row_bounds,
-                    if self.hunk_target == Some(p.index) {
-                        skin.selection
-                    } else {
-                        skin.surface
-                    },
-                ));
+                let label_ground = if self.hunk_target == Some(p.index) {
+                    skin.selection
+                } else {
+                    skin.surface
+                };
+                window.paint_quad(fill(row_bounds, label_ground));
                 window.with_content_mask(
                     Some(ContentMask {
                         bounds: row_bounds.intersect(&frame.bounds),
@@ -32,7 +30,7 @@ impl Viewport {
                                     - crate::design::diff_label_size(self.font_size) * 1.4)
                                     / 2.),
                             ),
-                            skin.muted,
+                            skin.ink(Ink::Muted, label_ground),
                             crate::design::diff_label_size(self.font_size),
                             &self.family,
                             window,
@@ -57,8 +55,8 @@ impl Viewport {
                         paint_label(
                             &c.label,
                             origin,
-                            skin.accent,
-                            CONTEXT_FONT,
+                            skin.tone_ink(Tone::Accent, skin.base),
+                            crate::design::Role::Caption.size(),
                             &self.family,
                             window,
                             cx,
@@ -285,7 +283,7 @@ impl Viewport {
                             paint_label(
                                 cell.cell.ending.label(),
                                 point(origin.x + px(dx), origin.y + px(dy)),
-                                skin.muted,
+                                skin.ink(Ink::Muted, bg),
                                 crate::design::diff_label_size(self.font_size),
                                 &self.family,
                                 window,
@@ -305,7 +303,7 @@ impl Viewport {
                         paint_label(
                             "↪",
                             point(x + px(cell.gutter - 20.0), cy),
-                            skin.muted,
+                            skin.ink(Ink::Muted, bg),
                             crate::design::diff_glyph_size(self.font_size),
                             &self.family,
                             window,
@@ -319,8 +317,8 @@ impl Viewport {
                             paint_label(
                                 text,
                                 point(x + px(6.0), at),
-                                skin.muted,
-                                9.0,
+                                skin.ink(Ink::Muted, bg),
+                                crate::design::diff_glyph_size(self.font_size),
                                 &self.family,
                                 window,
                                 cx,
@@ -333,7 +331,7 @@ impl Viewport {
                     window.paint_quad(fill(cb, skin.base.opacity(0.6)));
                 }
                 if let Some(release) = release.filter(|_| hover) {
-                    let font = self.font_size - 2.0;
+                    let font = crate::design::diff_glyph_size(self.font_size);
                     let width = label_width(&release.label, font, &self.family, window) + 16.;
                     let chip = Bounds::new(
                         point(
@@ -355,8 +353,8 @@ impl Viewport {
                             paint_label(
                                 &release.label,
                                 point(chip.left() + px(10.), chip.top() + px(1.)),
-                                skin.text,
-                                font,
+                                skin.ink(Ink::Text, skin.raised),
+                                crate::design::diff_glyph_size(self.font_size),
                                 &self.family,
                                 window,
                                 cx,
@@ -376,10 +374,10 @@ impl Viewport {
             }
         }
         if self.scrollbars_visible && self.height_index.total() > self.height {
-            window.paint_quad(fill(frame.thumb, skin.muted.opacity(0.5)));
+            window.paint_quad(fill(frame.thumb, thumb_color(skin)));
         }
         if self.scrollbars_visible && self.max_horizontal > 0.0 {
-            window.paint_quad(fill(frame.horizontal_thumb, skin.muted.opacity(0.5)));
+            window.paint_quad(fill(frame.horizontal_thumb, thumb_color(skin)));
         }
         let (edge, progress) = self.pull;
         if edge != 0 && progress > 0.0 {
