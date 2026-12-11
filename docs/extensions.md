@@ -11,6 +11,7 @@ themselves. They describe content, and diffz renders it with GPUI.
 ## Goals
 
 - One typed contract per extension point, shared by built-ins and third parties.
+  [Lenses](#lenses) are the one exception.
 - Themes that can restyle every semantic surface, not just supply a palette.
 - Languages added as data, without rebuilding diffz.
 - Extensions that annotate a review: lint results, coverage, ownership, notes.
@@ -303,6 +304,42 @@ Deferred:
 - **Commands and declarative panels** in the same world: commands export
   `{id, title, default-key}` and a `run` function returning annotations or a
   panel built from list, tree, markdown, table and button nodes.
+
+## Lenses
+
+A lens is a built-in reading of a change. It returns marks, and diffz draws
+them with the surfaces it already has. The contract is in
+`crates/core/src/lens/`, and lenses are registered in `Registry` beside the
+annotators.
+
+A lens has two halves, and each is optional:
+
+- The patch half (`Lens::marks`) reads the patch only. It runs on a background
+  worker after a review is read and before it is shown, so its marks are in
+  place at first paint. A newer revision found by a refresh keeps its reports
+  until it is accepted.
+- The file half reads the two revisions of the files a lens claims and compares
+  what it finds in each. It is not built yet.
+
+The only mark so far is a flag: an annotation whose source is the lens ID.
+Flags join the annotators' results in one list, so they show in the gutter, on
+the file badge and in the Annotations tab. As with annotators, flags that point
+outside the review are dropped and counted.
+
+Each lens returns a report: a one-line summary, its marks, its limits, and a
+state of ready, not applicable or failed. A lens does not run on a change of
+more than 100,000 diff rows; its report then holds no marks and names that
+limit. Reports stay in memory for the open review and are never saved.
+
+The `lenses_off` setting lists the IDs of lenses whose marks are hidden. Those
+lenses still run, so switching one back on needs no second run.
+
+A lens never runs code from the repository under review: no build, no script
+and no tool the repository names.
+
+Lenses are an exception to the goal of one typed contract per extension point.
+The `Lens` trait has no third-party form: no WIT interface and no manifest
+entry. Extensions add information to a review through annotators.
 
 ## Versioning
 

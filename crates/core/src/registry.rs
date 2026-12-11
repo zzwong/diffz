@@ -2,6 +2,7 @@ use crate::{
     annotation::{self, Annotation, Annotator},
     domain::Snapshot,
     extension::{self, Extension, ExtensionLanguage, ExtensionThemes, Installed},
+    lens::{self, Lens, Report},
     palette,
     revisions::{FileClaim, Request},
     syntax::Span,
@@ -42,6 +43,7 @@ pub struct Registry {
     problems: Vec<String>,
     annotators: Vec<Arc<dyn Annotator>>,
     file_claims: Vec<Arc<dyn FileClaim>>,
+    lenses: Vec<Arc<dyn Lens>>,
     #[cfg(feature = "wasm")]
     components: Vec<Arc<crate::component::CodeAnnotator>>,
 }
@@ -173,6 +175,44 @@ impl Registry {
             .map(|claim| Request::new(claim.as_ref(), snapshot))
             .filter(|request| !request.files.is_empty())
             .collect()
+    }
+
+    pub fn add_lens(&mut self, lens: Arc<dyn Lens>) {
+        self.lenses.push(lens);
+    }
+
+    pub fn lenses(&self) -> impl Iterator<Item = &dyn Lens> {
+        self.lenses.iter().map(|l| l.as_ref())
+    }
+
+    /// Runs every lens's patch half, one report per lens in registration order. Switched-off
+    /// lenses run too, so switching one on needs no second run.
+    pub fn project(
+        &self,
+        snapshot: &Snapshot,
+        cancel: &crate::provider::Cancellation,
+    ) -> Vec<Report> {
+        self.project_within(snapshot, cancel, lens::ROW_CAP)
+    }
+
+    fn project_within(
+        &self,
+        snapshot: &Snapshot,
+        cancel: &crate::provider::Cancellation,
+        cap: usize,
+    ) -> Vec<Report> {
+        if self.lenses.is_empty() {
+            return vec![];
+        }
+        let rows = lens::rows(snapshot);
+        let mut reports = vec![];
+        for l in &self.lenses {
+            if cancel.cancelled() {
+                break;
+            }
+            reports.push(lens::run(l.as_ref(), snapshot, rows, cap, cancel));
+        }
+        reports
     }
 
     pub fn add_language(&mut self, provider: Arc<dyn LanguageProvider>) {
@@ -383,5 +423,145 @@ mod tests {
         let (found, problems) = r.annotate(&s, &Default::default());
         assert_eq!(found.len(), 1);
         assert_eq!(problems, ["stray: 1 annotations point outside this review"]);
+    }
+
+    struct Flagger;
+    impl Lens for Flagger {
+        fn spec(&self) -> lens::Spec {
+            lens::Spec {
+                id: "flagger",
+                title: "Flagger",
+                limits: "Test rules only.",
+            }
+        }
+        fn marks(
+            &self,
+            s: &Snapshot,
+            _: &crate::provider::Cancellation,
+        ) -> Result<Option<lens::Found>, String> {
+            let flag = |path: &str, line| {
+                lens::Mark::Flag(Annotation {
+                    anchor: annotation::Anchor::Lines {
+                        path: path.into(),
+                        side: crate::domain::Side::Right,
+                        start: line,
+                        end: line,
+                    },
+                    severity: annotation::Severity::Warning,
+                    title: "flagged".into(),
+                    body: None,
+                    source: "anything".into(),
+                })
+            };
+            let path = s.patch.files[0].display_path();
+            Ok(Some(lens::Found {
+                summary: "1 line flagged".into(),
+                marks: vec![flag(&path, 1), flag(&path, 9), flag("elsewhere", 1)],
+            }))
+        }
+    }
+
+    struct Absent;
+    impl Lens for Absent {
+        fn spec(&self) -> lens::Spec {
+            lens::Spec {
+                id: "absent",
+                title: "Absent",
+                limits: "",
+            }
+        }
+        fn marks(
+            &self,
+            _: &Snapshot,
+            _: &crate::provider::Cancellation,
+        ) -> Result<Option<lens::Found>, String> {
+            Ok(None)
+        }
+    }
+
+    struct Broken;
+    impl Lens for Broken {
+        fn spec(&self) -> lens::Spec {
+            lens::Spec {
+                id: "broken",
+                title: "Broken",
+                limits: "",
+            }
+        }
+        fn marks(
+            &self,
+            _: &Snapshot,
+            _: &crate::provider::Cancellation,
+        ) -> Result<Option<lens::Found>, String> {
+            Err("no".into())
+        }
+    }
+
+    fn one_line() -> Snapshot {
+        let patch = crate::patch::parse_patch(
+            b"diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x\n+y\n",
+            Default::default(),
+        )
+        .unwrap();
+        Snapshot::new("t".into(), patch, None, vec![])
+    }
+
+    #[test]
+    fn a_lens_flag_carries_the_lens_id_and_strays_are_dropped_and_counted() {
+        let mut r = Registry::default();
+        r.add_lens(Arc::new(Flagger));
+        r.add_lens(Arc::new(Absent));
+        r.add_lens(Arc::new(Broken));
+        let reports = r.project(&one_line(), &Default::default());
+        let [flagger, absent, broken] = &reports[..] else {
+            panic!("one report per lens: {reports:?}");
+        };
+        assert_eq!(flagger.state, lens::State::Ready);
+        assert_eq!(flagger.summary, "1 line flagged");
+        assert_eq!(flagger.limits, ["Test rules only."]);
+        let flags: Vec<_> = flagger.flags().collect();
+        assert_eq!(flags.len(), 1);
+        assert_eq!(flags[0].source, "flagger");
+        assert!(flags[0].anchor.covers(crate::domain::Side::Right, 1));
+        assert_eq!(
+            flagger.problems,
+            ["flagger: 2 flags point outside this review"]
+        );
+        assert_eq!(absent.state, lens::State::NotApplicable);
+        assert_eq!(broken.state, lens::State::Failed("no".into()));
+        assert!(absent.marks.is_empty() && broken.marks.is_empty());
+    }
+
+    #[test]
+    fn a_lens_over_the_row_cap_returns_no_marks_and_names_the_limit() {
+        let mut r = Registry::default();
+        r.add_lens(Arc::new(Flagger));
+        let s = one_line();
+        assert_eq!(lens::rows(&s), 2);
+        let [report] = &r.project_within(&s, &Default::default(), 1)[..] else {
+            panic!("one report");
+        };
+        assert_eq!(report.state, lens::State::Ready);
+        assert!(report.marks.is_empty());
+        assert_eq!(
+            report.limits,
+            [
+                "Test rules only.",
+                "Runs on changes of up to 1 diff rows. This change has 2."
+            ]
+        );
+        let [report] = &r.project_within(&s, &Default::default(), 2)[..] else {
+            panic!("one report");
+        };
+        assert_eq!(report.marks.len(), 1);
+    }
+
+    #[test]
+    fn no_lens_runs_after_cancellation() {
+        let mut r = Registry::default();
+        r.add_lens(Arc::new(Flagger));
+        let cancel = crate::provider::Cancellation::default();
+        cancel.cancel();
+        assert!(r.project(&one_line(), &cancel).is_empty());
     }
 }

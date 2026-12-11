@@ -102,7 +102,7 @@ fn workbench_install_releases_prior_rich_payload_after_frame_retirement(cx: &mut
     cx.update_window(window, |_, _, cx| {
         workbench.update(cx, |app, cx| {
             app.settings.rich = true;
-            app.install(opened("large.md", &"paragraph ".repeat(4096)), cx);
+            app.install(opened("large.md", &"paragraph ".repeat(4096)), vec![], cx);
             assert!(app.rich_active());
         });
     })
@@ -118,7 +118,7 @@ fn workbench_install_releases_prior_rich_payload_after_frame_retirement(cx: &mut
                         .expect("rich render populated cache")
                         .items,
                 );
-                app.install(opened("small.rs", "fn main() {}"), cx);
+                app.install(opened("small.rs", "fn main() {}"), vec![], cx);
                 assert!(!app.rich_active());
                 assert!(
                     app.rich_cache.is_none(),
@@ -153,7 +153,7 @@ fn file_transition_releases_rich_payload_but_same_file_keeps_cache(cx: &mut Test
                 let code_id = code.id.clone();
                 let rich_id = review.snapshot.patch.files[0].id.clone();
                 review.snapshot.patch.files.push(code);
-                app.install(review, cx);
+                app.install(review, vec![], cx);
                 (rich_id, code_id)
             })
         })
