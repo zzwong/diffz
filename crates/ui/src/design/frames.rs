@@ -208,6 +208,7 @@ pub struct Overlay {
     header: bool,
     start: bool,
     scroll: Option<ScrollHandle>,
+    heading: Option<AnyElement>,
     children: Vec<AnyElement>,
     footer: Option<AnyElement>,
 }
@@ -254,9 +255,17 @@ impl Overlay {
             header: true,
             start: false,
             scroll: None,
+            heading: None,
             children: Vec::new(),
             footer: None,
         }
+    }
+
+    /// Shows `heading` in the header of a modal where the title would be, such as a path.
+    /// The title still names the overlay for assistive technology.
+    pub fn heading(mut self, heading: impl IntoElement) -> Self {
+        self.heading = Some(heading.into_any_element());
+        self
     }
 
     /// The handle the overlay's card tracks. Tab stays among the stops inside it, through
@@ -395,6 +404,7 @@ impl RenderOnce for Overlay {
             }
         });
         let children = std::mem::take(&mut self.children);
+        let heading = self.heading.take();
         let body = div()
             .id("overlay-body")
             .flex_1()
@@ -406,8 +416,11 @@ impl RenderOnce for Overlay {
             .when(modal, |d| d.p(SPACE_16).gap(SPACE_8))
             .children(children);
         if self.header && modal {
-            let header = super::panel_header("overlay-header", self.title.clone(), self.skin)
+            let mut header = super::panel_header("overlay-header", self.title.clone(), self.skin)
                 .on(Ground::Raised);
+            if let Some(heading) = heading {
+                header = header.selector(heading);
+            }
             card = card.child(match dismiss.clone() {
                 Some(dismiss) => header.on_close(move |window, cx| dismiss(window, cx)),
                 None => header,
@@ -502,6 +515,77 @@ impl RenderOnce for Overlay {
             }
         }
     }
+}
+
+/// How wide one monospace character is at Body size, rounded up, and one of the proportional
+/// characters beside it. A heading cannot measure its text before it is laid out, so it
+/// budgets characters instead.
+const HEADING_MONO_WIDTH: f32 = 8.;
+const HEADING_TEXT_WIDTH: f32 = 7.;
+
+/// Cuts `text` to at most `max` characters by dropping its start, which for a path is the
+/// part that says least. A cut text begins with an ellipsis.
+pub fn cut_left(text: &str, max: usize) -> String {
+    let count = text.chars().count();
+    if count <= max {
+        return text.to_string();
+    }
+    if max == 0 {
+        return String::new();
+    }
+    let tail: String = text.chars().skip(count - (max - 1)).collect();
+    format!("…{tail}")
+}
+
+/// How many characters of a path fit in a modal's header beside `detail`, in a window
+/// `window_width` wide. The modal is as wide as its kind allows, less the window's margins.
+pub fn heading_path_chars(window_width: f32, modal: Modal, detail: &str) -> usize {
+    let card = modal
+        .width()
+        .min(px(window_width - 2. * f32::from(SPACE_20)));
+    let beside = f32::from(SPACE_12 + SPACE_6 + SPACE_8 + CONTROL_HEIGHT + SPACE_8)
+        + 2.
+        + detail.chars().count() as f32 * HEADING_TEXT_WIDTH;
+    ((f32::from(card) - beside) / HEADING_MONO_WIDTH)
+        .floor()
+        .max(8.) as usize
+}
+
+/// A header's title that is a path: the path in the code font, cut from the left to
+/// `path_chars`, then what it points at. Both are Muted, so the header reads as an address
+/// and not as a heading.
+pub fn path_heading(
+    path: &str,
+    detail: impl Into<SharedString>,
+    path_chars: usize,
+    skin: Skin,
+    ground: Ground,
+) -> Div {
+    let ink = skin.ink(Ink::Muted, skin.ground(ground));
+    div()
+        .flex()
+        .items_center()
+        .gap(SPACE_8)
+        .min_w_0()
+        .child(
+            div()
+                .min_w_0()
+                .ty(Ty::Body)
+                .mono()
+                .text_color(ink)
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .child(cut_left(path, path_chars)),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .ty(Ty::Body)
+                .text_color(ink)
+                .whitespace_nowrap()
+                .child(detail.into()),
+        )
 }
 
 /// An anchored overlay of rows, read as a menu.
@@ -703,4 +787,45 @@ pub fn empty(
         .ty(Ty::Body)
         .text_color(skin.ink(Ink::Muted, skin.ground(ground)))
         .child(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn a_path_that_fits_is_left_alone() {
+        assert_eq!(cut_left("src/lib.rs", 10), "src/lib.rs");
+        assert_eq!(cut_left("src/lib.rs", 40), "src/lib.rs");
+    }
+
+    #[test]
+    fn a_long_path_loses_its_start_and_keeps_its_end() {
+        let cut = cut_left("crates/ui/src/review_panels/thread.rs", 16);
+        assert_eq!(cut.chars().count(), 16);
+        assert!(cut.starts_with('…'));
+        assert!(cut.ends_with("els/thread.rs"));
+        assert_eq!(cut_left("abc", 0), "");
+        assert_eq!(cut_left("abcdef", 1), "…");
+    }
+
+    #[test]
+    fn cutting_counts_characters_not_bytes() {
+        assert_eq!(cut_left("src/é/ü.rs", 6), "…/ü.rs");
+    }
+
+    #[test]
+    fn a_narrow_window_budgets_fewer_path_characters() {
+        let wide = heading_path_chars(1360., Modal::Sheet, "Right · line 12");
+        let narrow = heading_path_chars(900., Modal::Sheet, "Right · line 12");
+        let small = heading_path_chars(600., Modal::Sheet, "Right · line 12");
+        assert_eq!(wide, narrow, "the sheet is 680 px wide in both");
+        assert!(small < narrow);
+        assert!(heading_path_chars(300., Modal::Sheet, "Right · line 12") >= 8);
+        assert!(
+            heading_path_chars(900., Modal::Sheet, "Right · lines 12–140")
+                < heading_path_chars(900., Modal::Sheet, "Left · line 1")
+        );
+    }
 }

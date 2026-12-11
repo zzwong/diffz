@@ -107,6 +107,7 @@ pub struct ListRow {
     detail: Option<SharedString>,
     leading: Option<AnyElement>,
     tail: Option<SharedString>,
+    tail_mono: bool,
     key: Option<SharedString>,
     opens: bool,
     cursor: bool,
@@ -130,6 +131,7 @@ pub fn list_row(id: impl Into<ElementId>, title: impl Into<SharedString>, skin: 
         detail: None,
         leading: None,
         tail: None,
+        tail_mono: false,
         key: None,
         opens: false,
         cursor: false,
@@ -178,6 +180,12 @@ impl ListRow {
 
     pub fn tail(mut self, tail: impl Into<SharedString>) -> Self {
         self.tail = Some(tail.into());
+        self
+    }
+
+    /// Draws the tail in the code font, for text that is code, such as a fence.
+    pub fn tail_mono(mut self) -> Self {
+        self.tail_mono = true;
         self
     }
 
@@ -351,6 +359,7 @@ impl ListRow {
                         .flex_shrink_0()
                         .ty(Ty::Caption)
                         .text_color(colors.detail)
+                        .when(self.tail_mono, |d| d.mono())
                         .whitespace_nowrap()
                         .child(tail),
                 )

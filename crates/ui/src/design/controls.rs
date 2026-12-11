@@ -12,7 +12,7 @@ use crate::icons::AppIcon;
 use crate::theme::{Ground, Ink, Skin, Tone};
 use gpui_kit::component::{
     Icon, IconName,
-    input::{Input, InputState},
+    input::{Input, InputState, Textarea, TextareaState},
     tooltip::Tooltip,
 };
 use gpui_kit::{Role, prelude::*, *};
@@ -1243,6 +1243,7 @@ pub struct Field {
     ground: Ground,
     icon: Option<IconName>,
     trailing: Option<SharedString>,
+    number: bool,
     shown: Shown,
 }
 
@@ -1260,6 +1261,7 @@ pub fn field(
         ground: Ground::Surface,
         icon: None,
         trailing: None,
+        number: false,
         shown: Shown::Live,
     }
 }
@@ -1278,6 +1280,13 @@ impl Field {
     /// A count or short note at the end, such as "12 of 40".
     pub fn trailing(mut self, text: impl Into<SharedString>) -> Self {
         self.trailing = Some(text.into());
+        self
+    }
+
+    /// A count the reader types or steps with Up and Down: the text is centred, and the
+    /// input's own minimum and maximum bound the steps.
+    pub fn number(mut self) -> Self {
+        self.number = true;
         self
     }
 
@@ -1318,17 +1327,23 @@ impl RenderOnce for Field {
         let focused = self.input.read(cx).focus_handle(cx).is_focused(window);
         let fill = self.skin.control(self.ground);
         let trailing_ink = self.skin.ink(Ink::Faint, fill);
+        let input = Input::new(&self.input)
+            .aria_label(self.label.clone())
+            .appearance(false)
+            .bordered(false)
+            .ty(Ty::Body)
+            .text_color(self.skin.ink(Ink::Text, fill));
+        let input = if self.number {
+            gpui_kit::base::NumberInput::new(&self.input)
+                .stepper(false)
+                .input(input.text_align(TextAlign::Center))
+                .accessibility_label(self.label.clone())
+                .into_any_element()
+        } else {
+            input.into_any_element()
+        };
         self.frame(focused)
-            .child(
-                div().flex_1().min_w_0().child(
-                    Input::new(&self.input)
-                        .aria_label(self.label.clone())
-                        .appearance(false)
-                        .bordered(false)
-                        .ty(Ty::Body)
-                        .text_color(self.skin.ink(Ink::Text, fill)),
-                ),
-            )
+            .child(div().flex_1().min_w_0().child(input))
             .when_some(self.trailing.clone(), |d, text| {
                 d.child(
                     div()
@@ -1338,6 +1353,240 @@ impl RenderOnce for Field {
                         .child(text),
                 )
             })
+    }
+}
+
+/// The frame around a Kit `Textarea`: the field's fill, line and focus ring, at the height
+/// of a few lines.
+#[derive(IntoElement)]
+pub struct TextArea {
+    id: ElementId,
+    label: SharedString,
+    input: Entity<TextareaState>,
+    skin: Skin,
+    ground: Ground,
+    readonly: bool,
+    shown: Shown,
+}
+
+pub fn text_area(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    input: &Entity<TextareaState>,
+    skin: Skin,
+) -> TextArea {
+    TextArea {
+        id: id.into(),
+        label: label.into(),
+        input: input.clone(),
+        skin,
+        ground: Ground::Surface,
+        readonly: false,
+        shown: Shown::Live,
+    }
+}
+
+impl TextArea {
+    pub fn on(mut self, ground: Ground) -> Self {
+        self.ground = ground;
+        self
+    }
+
+    /// The text can be read and selected but not changed.
+    pub fn readonly(mut self, readonly: bool) -> Self {
+        self.readonly = readonly;
+        self
+    }
+
+    pub fn shown(mut self, shown: Shown) -> Self {
+        self.shown = shown;
+        self
+    }
+
+    /// The frame, as assistive technology sees it: a group named like the input.
+    pub fn frame(&self, focused: bool) -> Stateful<Div> {
+        let skin = self.skin;
+        div()
+            .id(self.id.clone())
+            .role(Role::Group)
+            .aria_label(self.label.clone())
+            .h(TEXT_AREA_HEIGHT)
+            .px(SPACE_8)
+            .py(SPACE_4)
+            .rounded(RADIUS_MD)
+            .border_1()
+            .border_color(skin.border)
+            .bg(skin.control(self.ground))
+            .when(focused || self.shown == Shown::Focus, |d| {
+                d.shadow(focus_ring(skin, self.ground))
+            })
+    }
+}
+
+impl RenderOnce for TextArea {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focused = self.input.read(cx).focus_handle(cx).is_focused(window);
+        let fill = self.skin.control(self.ground);
+        self.frame(focused).child(
+            Textarea::new(&self.input)
+                .aria_label(self.label.clone())
+                .appearance(false)
+                .bordered(false)
+                .readonly(self.readonly)
+                .ty(Ty::Body)
+                .text_color(self.skin.ink(Ink::Text, fill))
+                .h_full(),
+        )
+    }
+}
+
+/// A bordered pane for what a text area holds once it is rendered. It has no fill, so
+/// Markdown drawn in it is solved against the ground itself.
+pub fn text_pane(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    skin: Skin,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Group)
+        .aria_label(label)
+        .min_h(TEXT_AREA_HEIGHT)
+        .p(SPACE_12)
+        .rounded(RADIUS_MD)
+        .border_1()
+        .border_color(skin.border)
+}
+
+/// How many cells a `SizeGrid` has along each side.
+pub const GRID_CELLS: usize = 5;
+
+/// What a click on a grid cell asks for: its column and row counts.
+pub type SizeHandler = Rc<dyn Fn(usize, usize, &mut Window, &mut App)>;
+/// Learns that the pointer entered (`true`) or left a cell, with the cell's column and row.
+pub type SizeHoverHandler = Rc<dyn Fn(usize, usize, bool, &mut Window, &mut App)>;
+
+/// The look of one grid cell: the corner of the chosen size is the cursor, the cells it
+/// covers are the accent tint and the rest are a plain control.
+pub fn grid_cell_colors(
+    column: usize,
+    row: usize,
+    columns: usize,
+    rows: usize,
+    skin: Skin,
+    ground: Ground,
+) -> (Hsla, Hsla) {
+    if column == columns && row == rows {
+        (skin.accent, skin.accent)
+    } else if column <= columns && row <= rows {
+        (
+            skin.tint(Tone::Accent, ground),
+            skin.tint_border(Tone::Accent, ground),
+        )
+    } else {
+        (skin.control(ground), skin.border)
+    }
+}
+
+/// A square of cells that chooses a size by pointing at its far corner, as for the columns
+/// and rows of a table. The cells are not tab stops: the same size is also typed or
+/// stepped in two fields beside it.
+#[derive(IntoElement)]
+pub struct SizeGrid {
+    id: ElementId,
+    label: SharedString,
+    skin: Skin,
+    ground: Ground,
+    columns: usize,
+    rows: usize,
+    on_pick: Option<SizeHandler>,
+    on_hover: Option<SizeHoverHandler>,
+}
+
+pub fn size_grid(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    columns: usize,
+    rows: usize,
+    skin: Skin,
+) -> SizeGrid {
+    SizeGrid {
+        id: id.into(),
+        label: label.into(),
+        skin,
+        ground: Ground::Surface,
+        columns,
+        rows,
+        on_pick: None,
+        on_hover: None,
+    }
+}
+
+impl SizeGrid {
+    pub fn on(mut self, ground: Ground) -> Self {
+        self.ground = ground;
+        self
+    }
+
+    pub fn on_pick(mut self, pick: impl Fn(usize, usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_pick = Some(Rc::new(pick));
+        self
+    }
+
+    pub fn on_hover(
+        mut self,
+        hover: impl Fn(usize, usize, bool, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_hover = Some(Rc::new(hover));
+        self
+    }
+}
+
+impl RenderOnce for SizeGrid {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let skin = self.skin;
+        let mut grid = div()
+            .id(self.id.clone())
+            .role(Role::Group)
+            .aria_label(self.label.clone())
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .gap(SPACE_4);
+        for row in 1..=GRID_CELLS {
+            let mut line = div().flex().gap(SPACE_4);
+            for column in 1..=GRID_CELLS {
+                let (fill, edge) =
+                    grid_cell_colors(column, row, self.columns, self.rows, skin, self.ground);
+                let mut cell = div()
+                    .id(ElementId::NamedChild(
+                        std::sync::Arc::new(self.id.clone()),
+                        SharedString::from(format!("cell-{row}-{column}")),
+                    ))
+                    .role(Role::Button)
+                    .aria_label(format!("{column} columns, {row} rows"))
+                    .size(CONTROL_HEIGHT)
+                    .rounded(RADIUS_SM)
+                    .border_1()
+                    .border_color(edge)
+                    .bg(fill);
+                if let Some(pick) = self.on_pick.clone() {
+                    cell = cell
+                        .cursor_pointer()
+                        // A press must not take focus from the text the table goes into.
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .on_click(move |_, window, cx| pick(column, row, window, cx));
+                }
+                if let Some(hover) = self.on_hover.clone() {
+                    cell = cell.on_hover(move |hovered, window, cx| {
+                        hover(column, row, *hovered, window, cx)
+                    });
+                }
+                line = line.child(cell);
+            }
+            grid = grid.child(line);
+        }
+        grid
     }
 }
 
@@ -1559,6 +1808,22 @@ mod tests {
         assert_eq!(on.hover, skin.tint_hover(Tone::Accent, Ground::Surface));
         let off = button_colors(ButtonStyle::Quiet, false, true, skin, Ground::Surface);
         assert_eq!(off.fill, gpui_kit::transparent_black());
+    }
+
+    #[test]
+    fn the_grid_marks_the_covered_cells_and_the_corner_of_the_size() {
+        for dark in [true, false] {
+            let skin = Skin::new(dark);
+            let on = Ground::Raised;
+            let corner = grid_cell_colors(3, 2, 3, 2, skin, on);
+            assert_eq!(corner, (skin.accent, skin.accent));
+            let covered = grid_cell_colors(1, 2, 3, 2, skin, on);
+            assert_eq!(covered.0, skin.tint(Tone::Accent, on));
+            let outside = grid_cell_colors(4, 1, 3, 2, skin, on);
+            assert_eq!(outside, (skin.control(on), skin.border));
+            let below = grid_cell_colors(1, 3, 3, 2, skin, on);
+            assert_eq!(below, outside);
+        }
     }
 
     #[gpui_kit::test]

@@ -3,7 +3,10 @@
 use super::Role;
 use super::*;
 use crate::theme::{Ground, Ink, Skin, Tone, ui_font};
-use gpui_kit::component::{Icon, IconName, input::InputState};
+use gpui_kit::component::{
+    Icon, IconName,
+    input::{InputState, TextareaState},
+};
 use gpui_kit::{Role as A11yRole, prelude::*, *};
 
 /// The candidates the weight specimen draws. The interface family comes first; the rest are
@@ -60,6 +63,11 @@ pub struct Gallery {
     find: Entity<InputState>,
     long: Entity<InputState>,
     picker_query: Entity<InputState>,
+    draft: Entity<TextareaState>,
+    draft_focus: Entity<TextareaState>,
+    draft_read_only: Entity<TextareaState>,
+    count: Entity<InputState>,
+    grid_size: (usize, usize),
     modal: Option<Modal>,
     modal_focus: FocusHandle,
     modal_return: Option<FocusHandle>,
@@ -147,6 +155,28 @@ impl Gallery {
                 cx,
             ),
             picker_query: input("Search commands…", "", window, cx),
+            draft: cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .rows(4)
+                    .placeholder("Leave a comment…")
+            }),
+            draft_focus: cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .rows(4)
+                    .default_value("This branch reads the cache twice.")
+            }),
+            draft_read_only: cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .rows(4)
+                    .default_value("Published on GitHub. It cannot be edited here.")
+            }),
+            count: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value("3")
+                    .min(1.)
+                    .max(20.)
+            }),
+            grid_size: (3, 2),
             modal: None,
             modal_focus: cx.focus_handle(),
             modal_return: None,
@@ -678,6 +708,95 @@ impl Gallery {
             ],
         );
 
+        let areas = block(
+            "text-area",
+            "Text area and pane",
+            None,
+            skin,
+            vec![
+                specimen(
+                    "Empty",
+                    Some("Four lines of Body text."),
+                    skin,
+                    div().w(px(440.)).max_w_full().child(
+                        text_area("area-empty", "Comment", &self.draft, skin).on(on),
+                    ),
+                ),
+                specimen(
+                    "Focused",
+                    None,
+                    skin,
+                    div().w(px(440.)).max_w_full().child(
+                        text_area("area-focus", "Comment", &self.draft_focus, skin)
+                            .shown(Shown::Focus)
+                            .on(on),
+                    ),
+                ),
+                specimen(
+                    "Read-only",
+                    None,
+                    skin,
+                    div().w(px(440.)).max_w_full().child(
+                        text_area("area-readonly", "Comment", &self.draft_read_only, skin)
+                            .readonly(true)
+                            .on(on),
+                    ),
+                ),
+                specimen(
+                    "Pane",
+                    Some("Holds the rendered text. No fill, so Markdown reads on the ground."),
+                    skin,
+                    div().w(px(440.)).max_w_full().child(
+                        text_pane("area-pane", "Preview", skin).child(
+                            gpui_kit::base::text::TextView::markdown(
+                                "area-pane-body",
+                                "**Heads up.** This branch reads the cache twice; see `cache::read`.",
+                            )
+                            .style(markdown_style(skin, on)),
+                        ),
+                    ),
+                ),
+            ],
+        );
+
+        let pick_size = Self::act(cx, |g, (columns, rows): (usize, usize), _, _| {
+            g.grid_size = (columns, rows)
+        });
+        let grids = block(
+            "size-grid",
+            "Size grid and number field",
+            None,
+            skin,
+            vec![
+                specimen(
+                    "Live",
+                    Some("Point at the far corner. The corner is the cursor."),
+                    skin,
+                    size_grid(
+                        "grid-live",
+                        "Table size",
+                        self.grid_size.0,
+                        self.grid_size.1,
+                        skin,
+                    )
+                    .on(on)
+                    .on_pick(move |columns, rows, window, cx| {
+                        pick_size((columns, rows), window, cx)
+                    }),
+                ),
+                specimen(
+                    "Number field",
+                    Some("Type a count, or step it with Up and Down."),
+                    skin,
+                    div().w(px(72.)).child(
+                        field("field-count", "Columns", &self.count, skin)
+                            .number()
+                            .on(on),
+                    ),
+                ),
+            ],
+        );
+
         let open = Self::act(cx, |g, open: bool, _, _| g.expanded = open);
         let disclosures = block(
             "disclosure",
@@ -728,6 +847,8 @@ impl Gallery {
             chips,
             marks,
             fields,
+            areas,
+            grids,
             disclosures,
         ]
     }
@@ -842,6 +963,18 @@ impl Gallery {
                         .leading(file_icon(skin.ink(Ink::Muted, fill)))
                         .detail("crates/ui/src · Modified")
                         .tail("+18 −4")],
+                ),
+            ),
+            specimen(
+                "Code in the tail",
+                None,
+                skin,
+                sample_list(
+                    skin,
+                    [lrow("row-code-tail", "Rust")
+                        .pickable()
+                        .tail("```rust")
+                        .tail_mono()],
                 ),
             ),
             specimen(
@@ -1039,6 +1172,23 @@ impl Gallery {
                                     .style(ButtonStyle::Quiet)
                                     .on(on),
                             )
+                            .on_close(|_, _| {}),
+                    ),
+                ),
+                specimen(
+                    "Path title",
+                    Some("A path cut from the left, then what it points at."),
+                    skin,
+                    div().w(px(440.)).max_w_full().child(
+                        panel_header("header-path", "Line comment", skin)
+                            .on(on)
+                            .selector(path_heading(
+                                "crates/ui/src/review_panels/thread.rs",
+                                "Right · line 164",
+                                28,
+                                skin,
+                                on,
+                            ))
                             .on_close(|_, _| {}),
                     ),
                 ),
