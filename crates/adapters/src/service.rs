@@ -351,6 +351,27 @@ impl WorkbenchServices for Services {
         }))
     }
 
+    fn findings(
+        &self,
+        target: &RemoteTarget,
+        cancel: Cancellation,
+    ) -> std::result::Result<diffz_core::discussion::FindingList, ServiceError> {
+        let _permit = self
+            .permit(&cancel)
+            .map_err(|e| ServiceError::from(e.to_string()))?;
+        if cancel.cancelled() {
+            return Err("Finding read cancelled".into());
+        }
+        let result = self
+            .provider_for(&target.provider)
+            .and_then(|p| p.findings(target, cancel.clone()))
+            .map_err(|e| ServiceError::from(e.to_string()))?;
+        if cancel.cancelled() {
+            return Err("Finding read cancelled".into());
+        }
+        Ok(result)
+    }
+
     fn source_lines(
         &self,
         target: &RemoteTarget,
