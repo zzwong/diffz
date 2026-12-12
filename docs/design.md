@@ -146,9 +146,10 @@ code font: `diff_label_size` is one point under it and `diff_glyph_size` two.
 
 A row can be current and under the cursor at once. Then the cursor look wins
 and the row keeps Semibold. Hover is the `control_hover` fill. Focus is the
-ring. None of these depends on animation. ListRow checks the title and detail
-inks on the resting fill as well as the hover fill. They stay stable when
-both read; on a mid-tone ground they can switch together with the fill.
+ring. None of these depends on animation. ListRow checks the title, detail
+and tail inks on the resting fill as well as the hover fill. They stay stable
+when both read. On a mid-tone ground they can switch with the fill, even
+when the row scrolls under a stationary pointer.
 
 Home's inbox follows the same split. The selected row is what the briefing
 shows, so it is current, the tint the sidebar's current row wears. It takes

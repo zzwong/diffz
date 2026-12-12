@@ -12,7 +12,7 @@ use gpui_kit::{Role, prelude::*, *};
 use std::{ops::Range, rc::Rc};
 
 /// Shared row treatment. The interactive inks are solved on the hover fill;
-/// ListRow checks its two label lines separately on the resting fill.
+/// ListRow also checks its title, detail and tail on the resting fill.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RowColors {
     pub fill: Option<Hsla>,
@@ -101,19 +101,6 @@ pub fn clean_matches(text: &str, ranges: &[Range<usize>]) -> Vec<Range<usize>> {
 
 /// The hover group of a row and its accessory, so both take the hover fill together.
 const ROW_GROUP: &str = "design-list-row";
-
-fn label_line(line: Div, id: &'static str, rest: Hsla, hover: Option<Hsla>) -> AnyElement {
-    let line = line.text_color(rest);
-    if let Some(ink) = hover.filter(|&ink| ink != rest) {
-        // Text takes its ink during layout, before the group's hitbox exists.
-        // Only lines that switch ink need to carry hover across passes.
-        line.id(id)
-            .group_hover(ROW_GROUP, move |s| s.text_color(ink))
-            .into_any_element()
-    } else {
-        line.into_any_element()
-    }
-}
 
 /// One row of a list, picker or menu.
 #[derive(IntoElement)]
@@ -353,13 +340,16 @@ impl ListRow {
 
     /// The pressable part of the row, as assistive technology sees it.
     pub fn main(&mut self) -> Stateful<Div> {
-        let skin = self.skin;
         let colors = self.colors();
-        let (title_ink, detail_ink) = self.resting_labels(colors);
-        let live = self.on_click.is_some() || self.accessory.is_some();
-        let title_line = |d| label_line(d, "row-title", title_ink, live.then_some(colors.title));
-        let detail_line =
-            |d| label_line(d, "row-detail", detail_ink, live.then_some(colors.detail));
+        self.main_with_labels(colors, self.resting_labels(colors))
+    }
+
+    fn main_with_labels(
+        &mut self,
+        colors: RowColors,
+        (title_ink, detail_ink): (Hsla, Hsla),
+    ) -> Stateful<Div> {
+        let skin = self.skin;
         let detail = self.disabled.clone().or_else(|| self.detail.clone());
         let two_lines = detail.is_some() || !self.chips.is_empty();
         let highlights: Vec<_> = clean_matches(&self.title, &self.matches)
@@ -474,8 +464,8 @@ impl ListRow {
                                         }
                                     })
                                     .whitespace_nowrap()
-                                    .child(title)
-                                    .map(title_line),
+                                    .text_color(title_ink)
+                                    .child(title),
                             ),
                     )
                     .when_some(detail, |d, detail| {
@@ -485,8 +475,8 @@ impl ListRow {
                                 .overflow_hidden()
                                 .text_ellipsis()
                                 .whitespace_nowrap()
-                                .child(detail)
-                                .map(detail_line),
+                                .text_color(detail_ink)
+                                .child(detail),
                         )
                     })
                     .when(!chips.is_empty(), |d| {
@@ -505,7 +495,7 @@ impl ListRow {
                     div()
                         .flex_shrink_0()
                         .ty(Ty::Caption)
-                        .text_color(colors.detail)
+                        .text_color(detail_ink)
                         .when(self.tail_mono, |d| d.mono())
                         .whitespace_nowrap()
                         .child(tail),
@@ -531,7 +521,6 @@ impl ListRow {
 
 impl RenderOnce for ListRow {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let skin = self.skin;
         let enabled = self.disabled.is_none();
         // In a menu the keyboard's place is the cursor pill, as in a picker, not a ring.
         let menu_item = self.role == Role::MenuItem;
@@ -550,10 +539,41 @@ impl RenderOnce for ListRow {
             self.cursor |= handle.is_focused(window);
             self.focus = Some(handle);
         }
-        let colors = self.colors();
+        let mut colors = self.colors();
+        let mut labels = self.resting_labels(colors);
+        if self.shown != Shown::Hover && self.on_click.is_none() && self.accessory.is_none() {
+            colors.hover = None;
+        }
+        if let Some(fill) = colors.hover
+            && labels != (colors.title, colors.detail)
+        {
+            // Group hover paints the current fill, but text layout only sees the last
+            // mouse move. Use one state for both when scrolling moves the row.
+            let key =
+                ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "row-hover".into());
+            let hover = window.use_keyed_state(key.clone(), cx, |_, _| false);
+            colors.hover = None;
+            if *hover.read(cx) {
+                colors.fill = Some(fill);
+                labels = (colors.title, colors.detail);
+            }
+            return self
+                .frame(colors, labels)
+                .id(key)
+                .on_hover(move |over, _, cx| hover.write(cx, *over))
+                .into_any_element();
+        }
+        self.frame(colors, labels).into_any_element()
+    }
+}
+
+impl ListRow {
+    fn frame(mut self, colors: RowColors, labels: (Hsla, Hsla)) -> Div {
+        let skin = self.skin;
+        let enabled = self.disabled.is_none();
         let ring = focus_ring(skin, self.ground);
         let shown = self.shown;
-        let mut main = self.main();
+        let mut main = self.main_with_labels(colors, labels);
         if let (true, Some(on_click)) = (enabled, self.on_click.clone()) {
             if !self.arrow_driven {
                 main = tab_stop(main, self.focus.as_ref());
@@ -562,7 +582,7 @@ impl RenderOnce for ListRow {
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(move |event, window, cx| on_click(event, window, cx));
-            main = if menu_item || self.arrow_driven {
+            main = if self.role == Role::MenuItem || self.arrow_driven {
                 main
             } else if shown == Shown::Focus {
                 main.shadow(ring)
@@ -570,13 +590,6 @@ impl RenderOnce for ListRow {
                 main.focus_visible(move |s| s.shadow(ring))
             };
         }
-        // A row nobody can press does not answer the pointer.
-        let colors = RowColors {
-            hover: colors.hover.filter(|_| {
-                shown == Shown::Hover || self.on_click.is_some() || self.accessory.is_some()
-            }),
-            ..colors
-        };
         let fill = match (shown, colors.hover) {
             (Shown::Hover, Some(hover)) => Some(hover),
             _ => colors.fill,
@@ -910,50 +923,82 @@ mod tests {
 
     #[gpui_kit::test]
     fn a_row_switches_ink_during_text_layout_and_switches_back(cx: &mut TestAppContext) {
+        use diffz_core::{palette::Palette, theme::Theme};
         use gpui_kit::test::TestWindowExt;
-        use std::cell::Cell;
 
-        #[derive(IntoElement)]
-        struct ReadInk(Rc<Cell<Hsla>>);
-        impl RenderOnce for ReadInk {
-            fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
-                self.0.set(window.text_style().color);
-                "Show in Diff"
+        struct Sample(Skin, bool);
+        impl Sample {
+            fn row(&self) -> ListRow {
+                list_row("row", "Evidence", self.0)
+                    .on(Ground::Raised)
+                    .current(self.1)
+                    .detail("Show in Diff")
+                    .tail("11")
+                    .on_click(|_, _, _| {})
             }
         }
-        struct Sample(Rc<Cell<Hsla>>);
         impl Render for Sample {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                let skin = Skin::new(true);
                 div()
-                    .child(div().id("outside").test_support().child("Files"))
-                    .child(
-                        div()
-                            .group(ROW_GROUP)
-                            .child(div().id("row").test_support().child(label_line(
-                                div().child(ReadInk(self.0.clone())),
-                                "row-detail",
-                                skin.text,
-                                Some(skin.base),
-                            ))),
-                    )
+                    .id("list")
+                    .h(px(120.))
+                    .overflow_y_scroll()
+                    .bg(self.0.raised)
+                    .child(div().id("outside").test_support().h(px(40.)))
+                    // Underlines inherit the shaped text's ink and are observable after paint.
+                    .child(div().underline().child(self.row()))
+                    .child(div().h(px(120.)))
             }
         }
-        let ink = Rc::new(Cell::new(Hsla::default()));
-        let (_, visual) = cx.add_window_view(|_, _| Sample(ink.clone()));
-        visual.update(|w, cx| {
-            let skin = Skin::new(true);
-            for (target, expected) in [
-                ("outside", skin.text),
-                ("row", skin.base),
-                ("outside", skin.text),
-            ] {
-                w.render_frame(cx);
-                w.hover(target, cx);
-                w.render_frame(cx);
-                assert_eq!(ink.get(), expected);
+        let palette = include_str!("../../../core/tests/fixtures/themes/gruvbox/colors.toml")
+            .replace("#504945", "#6c6c6c");
+        let skin = Skin::from_theme(&Theme::from_palette(Palette::parse(&palette).unwrap()));
+        for current in [false, true] {
+            let sample = Sample(skin, current);
+            let row = sample.row();
+            let colors = row.colors();
+            let check = |w: &Window, hovered: bool| {
+                let (title, detail) = if hovered {
+                    (colors.title, colors.detail)
+                } else {
+                    row.resting_labels(colors)
+                };
+                let lines = w.painted_underlines();
+                assert_eq!(lines.len(), 3, "title, detail and count: {lines:?}");
+                assert_eq!(lines.iter().filter(|l| l.color == title).count(), 1);
+                assert_eq!(lines.iter().filter(|l| l.color == detail).count(), 2);
+                assert_eq!(
+                    w.painted_quads()
+                        .iter()
+                        .any(|q| q.background.as_solid() == colors.hover),
+                    hovered
+                );
+            };
+            let (_, visual) = cx.add_window_view(|_, _| sample);
+            let position = visual.update(|w, cx| {
+                for target in ["outside", "row", "outside", "row"] {
+                    w.render_frame(cx);
+                    w.hover(target, cx);
+                    w.render_frame(cx);
+                    check(w, target == "row");
+                }
+                w.mouse_position()
+            });
+            for (dy, hovered) in [(-40., false), (40., true)] {
+                visual.simulate_event(ScrollEvent {
+                    position,
+                    delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+                    ..Default::default()
+                });
+                visual.run_until_parked();
+                visual.update(|w, cx| {
+                    w.render_frame(cx);
+                    assert_eq!(w.mouse_position(), position);
+                    assert_eq!(w.find("row").bounds().contains(&position), hovered);
+                    check(w, hovered);
+                });
             }
-        });
+        }
     }
 
     #[test]
