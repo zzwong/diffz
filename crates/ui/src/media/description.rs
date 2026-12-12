@@ -314,7 +314,7 @@ impl Description {
                 ),
                 Projected::Image {
                     picture, access, ..
-                } => Part::Image(Occurrence {
+                } => Part::Image(Box::new(Occurrence {
                     picture,
                     access,
                     focus: cx.focus_handle(),
@@ -323,7 +323,7 @@ impl Description {
                     consent: false,
                     press: Default::default(),
                     natural: None,
-                }),
+                })),
             })
             .collect();
     }
