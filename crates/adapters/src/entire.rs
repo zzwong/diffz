@@ -247,11 +247,11 @@ impl Login {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
         {
-            return Err("Entire returned an invalid login token; run entire login".into());
+            return Err("Entire returned an invalid login token; run entire login.".into());
         }
         let parts: Vec<_> = token.split('.').collect();
         if parts.len() != 3 || parts.iter().any(|p| p.is_empty()) {
-            return Err("Entire requires a login or service-account JWT; run entire login".into());
+            return Err("Entire requires a login or service-account JWT; run entire login.".into());
         }
         let payload = decode_base64url(parts[1])?;
         let claims: Value = serde_json::from_slice(&payload)
@@ -1450,7 +1450,11 @@ impl Comparison {
             .filter_map(|f| f.path().utf8().ok())
             .collect();
         if expected != actual {
-            warnings.push(format!("Entire file coverage disagrees: {} listed files, {} files in the diff. Some changed files may be unavailable.", expected.len(), actual.len()));
+            warnings.push(format!(
+                "Entire file coverage disagrees: {} listed, {} in the diff. Some changed files may be unavailable.",
+                diffz_core::plural::count(expected.len(), "file", "files"),
+                diffz_core::plural::count(actual.len(), "file", "files"),
+            ));
         }
         for file in &self.files {
             let path = RepoPath::new(file.path.as_bytes().to_vec())
@@ -1556,7 +1560,7 @@ impl EntireProvider {
     fn reader(&self) -> Result<&Arc<EntireReader>> {
         self.reader
             .as_ref()
-            .ok_or_else(|| "Install Entire CLI 0.12.2 or newer, then run entire login".into())
+            .ok_or_else(|| "Install Entire CLI 0.12.2 or newer, then run entire login.".into())
     }
 }
 impl ReviewProvider for EntireProvider {

@@ -260,10 +260,9 @@ impl Gallery {
                     .border_color(skin.border)
                     .children(picture.map(|p| image_fill(p.image.clone(), p.width, p.height))),
             )
-            .footer(key_hints(
+            .footer(key_hints_without_enter(
                 "gallery-viewer-keys",
-                &[("← →", "Before or after")],
-                "Close",
+                &[("← →", "Before or after"), ("Esc", "Close")],
                 skin,
                 Ground::Raised,
             ));

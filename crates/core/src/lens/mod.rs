@@ -125,8 +125,9 @@ pub(crate) fn run(
             let dropped = total - report.marks.len();
             if dropped > 0 {
                 report.problems.push(format!(
-                    "{}: {dropped} flags point outside this review",
-                    spec.id
+                    "{}: {} outside this review",
+                    spec.id,
+                    crate::plural::count(dropped, "flag points", "flags point")
                 ));
             }
         }

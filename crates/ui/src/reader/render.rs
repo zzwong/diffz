@@ -16,7 +16,7 @@ fn find_count(query_empty: bool, shown: usize, hits: usize) -> Option<String> {
     } else if shown < hits {
         Some(format!("{} of {hits}", shown + 1))
     } else {
-        Some(format!("{hits} matches"))
+        Some(diffz_core::plural::count(hits, "match", "matches"))
     }
 }
 
@@ -467,5 +467,6 @@ mod tests {
         // The index starts past the last hit, so nothing is shown yet.
         assert_eq!(find_count(false, 12, 12).as_deref(), Some("12 matches"));
         assert_eq!(find_count(false, 0, 0).as_deref(), Some("No matches"));
+        assert_eq!(find_count(false, 1, 1).as_deref(), Some("1 match"));
     }
 }

@@ -6,8 +6,8 @@ use super::state::{
 use crate::app::Workbench;
 use crate::design::{
     Button, ButtonStyle, NoticeTone, Role as Ty, SPACE_4, SPACE_8, SPACE_12, SPACE_16, TypeStyle,
-    button, card, chip, empty, icon_button, loading, notice, panel_header, section_heading,
-    sheet_shadow,
+    arrow_between, button, card, chip, empty, icon_button, loading, notice, panel_header,
+    section_heading, sheet_shadow,
 };
 use crate::theme::{Ground, Ink, Skin, Tone};
 use diffz_core::{
@@ -229,7 +229,7 @@ impl Workbench {
                     if let Some((head, base)) =
                         summary.head_ref.as_ref().zip(summary.base_ref.as_ref())
                     {
-                        facts = facts.child(div().mono().child(format!("{head} → {base}")));
+                        facts = facts.child(arrow_between(head, base, muted).mono());
                     }
                     if let Some((adds, dels)) = summary.additions.zip(summary.deletions) {
                         facts = facts.child(

@@ -4,6 +4,7 @@ use crate::{
     design::{
         BAR_HEIGHT, ButtonStyle, ICON_SIZE_SMALL, RADIUS_MD, ROW_HEIGHT, Role as Ty, SPACE_2,
         SPACE_4, SPACE_8, SPACE_12, TypeStyle, button, chip, field, icon_chip, row_colors, toggle,
+        with_pointer_tooltip,
     },
     icons::AppIcon,
     theme::{Ground, Ink, Skin, Tone},
@@ -12,7 +13,7 @@ use diffz_core::{
     annotation::Severity,
     patch::{ChangeKind, ContentKind},
 };
-use gpui_kit::component::{Icon, IconName, StyledExt, tooltip::Tooltip};
+use gpui_kit::component::{Icon, IconName, StyledExt};
 use gpui_kit::{prelude::*, *};
 use std::rc::Rc;
 
@@ -129,7 +130,6 @@ pub(super) fn file_row(
         .cursor_pointer()
         .when_some(colors.fill, |d, fill| d.bg(fill))
         .when_some(colors.hover, |d, hover| d.hover(move |s| s.bg(hover)))
-        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
         .on_click(move |_, window, cx| activate(window, cx))
         .child(
             div()
@@ -255,7 +255,7 @@ pub(super) fn file_row(
                 ("tree-comments", index),
                 AppIcon::MessageSquare,
                 row.comments.to_string(),
-                format!("{} comments", row.comments),
+                diffz_core::plural::count(row.comments, "comment", "comments"),
                 badge_tone(Some(Tone::Accent)),
                 skin,
                 ground,
@@ -266,7 +266,7 @@ pub(super) fn file_row(
                 ("tree-findings", index),
                 IconName::TriangleAlert,
                 count.to_string(),
-                format!("{count} findings"),
+                diffz_core::plural::count(count, "finding", "findings"),
                 badge_tone(severity_tone(severity)),
                 skin,
                 ground,
@@ -288,16 +288,18 @@ pub(super) fn file_row(
                         d.child(div().text_color(plus).child(format!("+{adds}")))
                             .child(div().text_color(minus).child(format!("−{dels}")))
                     })
-                    .child(
+                    .child(with_pointer_tooltip(
                         div()
                             .id(("tree-status", index))
                             .aria_label(word)
                             .text_color(tone_ink(tone))
-                            .tooltip(move |window, cx| Tooltip::new(word).build(window, cx))
                             .child(letter),
-                    ),
+                        word.into(),
+                        skin,
+                    )),
             )
         });
+    let main = with_pointer_tooltip(main, tooltip.into(), skin);
     let open = row.commit.as_ref().filter(|commit| commit.opens).map(|_| {
         button(("tree-open-commit", index), "Open", skin)
             .style(ButtonStyle::Quiet)
@@ -481,7 +483,7 @@ impl Workbench {
                 let e = entity.clone();
                 d.child(
                     div().h_flex().px(SPACE_12).pb(SPACE_8).child(
-                        toggle("group-by-commit", "Group Files by Commit", grouped, skin)
+                        toggle("group-by-commit", "Group files by commit", grouped, skin)
                             .on(ground)
                             .on_toggle(move |_, _, cx| {
                                 e.update(cx, |a, c| a.toggle_commit_groups(c))

@@ -76,30 +76,30 @@ impl Failure {
     pub(super) fn message(self) -> String {
         match self {
             Self::Unauthorized => {
-                "Entire did not accept this login; run entire login, then try again".into()
+                "Entire did not accept this login; run entire login, then try again.".into()
             }
-            Self::Forbidden => "Entire denied this login access to the repository; check the repository or project permissions, or switch logins with entire login".into(),
-            Self::NotFound(Some(Problem::RefNotFound)) => "Entire cannot find a branch or commit this Change needs; it may have been deleted, or the repository has no commits yet".into(),
-            Self::NotFound(Some(Problem::ObjectMissing)) => "Entire's replica has not caught up with this Change yet; try again in a minute".into(),
+            Self::Forbidden => "Entire denied this login access to the repository; check the repository or project permissions, or switch logins with entire login.".into(),
+            Self::NotFound(Some(Problem::RefNotFound)) => "Entire cannot find a branch or commit this Change needs; it may have been deleted, or the repository has no commits yet.".into(),
+            Self::NotFound(Some(Problem::ObjectMissing)) => "Entire's replica has not caught up with this Change yet; try again in a minute.".into(),
             Self::NotFound(Some(Problem::RepoGone)) => {
-                "The Entire repository is empty or has been deleted".into()
+                "The Entire repository is empty or has been deleted.".into()
             }
             Self::NotFound(Some(Problem::PathNotFound)) => {
-                "Entire cannot find this path at the captured revision".into()
+                "Entire cannot find this path at the captured revision.".into()
             }
-            Self::NotFound(None) => "Entire could not find this resource, or this login cannot read it; check the Change URL and your repository access".into(),
-            Self::MissingFile => "This file does not exist at the captured revision".into(),
+            Self::NotFound(None) => "Entire could not find this resource, or this login cannot read it; check the Change URL and your repository access.".into(),
+            Self::MissingFile => "This file does not exist at the captured revision.".into(),
             Self::RateLimited(after) => {
-                format!("Entire is rate limiting these reads; {}", try_again(after))
+                format!("Entire is rate limiting these reads; {}.", try_again(after))
             }
             Self::Unavailable(after) => format!(
-                "Entire is temporarily unavailable or its code host is rate limiting it; {}",
+                "Entire is temporarily unavailable or its code host is rate limiting it; {}.",
                 try_again(after)
             ),
             Self::Server(status) => {
-                format!("Entire could not answer this read (HTTP {status}); try again later")
+                format!("Entire could not answer this read (HTTP {status}); try again later.")
             }
-            Self::Refused(status) => format!("Entire refused this read (HTTP {status})"),
+            Self::Refused(status) => format!("Entire refused this read (HTTP {status})."),
         }
     }
 
@@ -266,8 +266,30 @@ mod tests {
     fn a_zero_retry_after_reads_as_a_moment() {
         assert_eq!(
             Failure::RateLimited(Some(0)).message(),
-            "Entire is rate limiting these reads; try again in a moment"
+            "Entire is rate limiting these reads; try again in a moment."
         );
+    }
+
+    #[test]
+    fn every_message_is_a_sentence_with_its_period() {
+        for failure in [
+            Failure::Unauthorized,
+            Failure::Forbidden,
+            Failure::NotFound(None),
+            Failure::NotFound(Some(Problem::RefNotFound)),
+            Failure::NotFound(Some(Problem::ObjectMissing)),
+            Failure::NotFound(Some(Problem::RepoGone)),
+            Failure::NotFound(Some(Problem::PathNotFound)),
+            Failure::MissingFile,
+            Failure::RateLimited(None),
+            Failure::Unavailable(Some(30)),
+            Failure::Server(500),
+            Failure::Refused(409),
+        ] {
+            let message = failure.message();
+            assert!(message.ends_with('.'), "{message}");
+            assert!(!message.ends_with(".."), "{message}");
+        }
     }
 
     #[test]

@@ -14,6 +14,7 @@ pub mod lens;
 pub mod media;
 pub mod palette;
 pub mod patch;
+pub mod plural;
 pub mod presentation;
 pub mod provider;
 pub mod registry;

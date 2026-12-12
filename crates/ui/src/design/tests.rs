@@ -25,6 +25,12 @@ fn assert_named(name: &str, el: &impl Element, role: Role) -> accesskit::Node {
 }
 
 #[gpui_kit::test]
+fn the_tooltip_card_is_a_tooltip_to_assistive_technology(_: &mut TestAppContext) {
+    let card = tooltip_card("tip", "Toggle file tree · Ctrl+B", Skin::new(true));
+    assert_eq!(node_of(&card).0, Some(Role::Tooltip));
+}
+
+#[gpui_kit::test]
 fn every_block_tells_assistive_technology_its_role_and_name(_: &mut TestAppContext) {
     let skin = Skin::new(true);
     let on = Ground::Raised;

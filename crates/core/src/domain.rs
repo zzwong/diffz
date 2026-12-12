@@ -43,10 +43,27 @@ pub enum Side {
     Right,
 }
 impl Side {
+    /// The form the hosting APIs and the saved outbox take. It never changes.
     pub fn api(self) -> &'static str {
         match self {
             Self::Left => "LEFT",
             Self::Right => "RIGHT",
+        }
+    }
+    /// The word an interface label uses.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Left => "Left",
+            Self::Right => "Right",
+        }
+    }
+    /// Where a comment or selection sits, as an interface says it: "Right · line 12" or
+    /// "Right · lines 12–14".
+    pub fn span(self, start: u32, end: u32) -> String {
+        if start == end {
+            format!("{} · line {start}", self.label())
+        } else {
+            format!("{} · lines {start}–{end}", self.label())
         }
     }
 }
@@ -720,6 +737,25 @@ impl Default for Settings {
             home: Default::default(),
             lenses_off: BTreeSet::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod side_tests {
+    use super::Side;
+
+    #[test]
+    fn the_label_is_sentence_case_and_the_api_form_is_unchanged() {
+        assert_eq!(Side::Left.label(), "Left");
+        assert_eq!(Side::Right.label(), "Right");
+        assert_eq!(Side::Left.api(), "LEFT");
+        assert_eq!(Side::Right.api(), "RIGHT");
+    }
+
+    #[test]
+    fn a_span_says_line_or_lines() {
+        assert_eq!(Side::Right.span(1021, 1021), "Right · line 1021");
+        assert_eq!(Side::Left.span(3, 5), "Left · lines 3–5");
     }
 }
 

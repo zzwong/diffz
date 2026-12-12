@@ -153,8 +153,9 @@ impl Registry {
                     let dropped = total - (found.len() - before);
                     if dropped > 0 {
                         problems.push(format!(
-                            "{}: {dropped} annotations point outside this review",
-                            annotator.id()
+                            "{}: {} outside this review",
+                            annotator.id(),
+                            crate::plural::count(dropped, "annotation points", "annotations point")
                         ));
                     }
                 }
@@ -423,7 +424,7 @@ mod tests {
         r.add_annotator(Arc::new(Stray));
         let (found, problems) = r.annotate(&s, &Default::default());
         assert_eq!(found.len(), 1);
-        assert_eq!(problems, ["stray: 1 annotations point outside this review"]);
+        assert_eq!(problems, ["stray: 1 annotation points outside this review"]);
     }
 
     struct Flagger;
