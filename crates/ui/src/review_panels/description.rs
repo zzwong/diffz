@@ -2,7 +2,7 @@ use super::{ContextKind, PanelList};
 use crate::{
     app::Workbench,
     design::{DescriptionImage, ImageMat, SPACE_8, description_text},
-    media::{Description, ImageState, Occurrence, Part, ViewerAt, project},
+    media::{Description, ImageState, Occurrence, Part, ViewerAt, project, projects_description},
     theme::Ground,
 };
 use diffz_core::review_details::description::{Access, Failure};
@@ -37,21 +37,7 @@ impl Workbench {
         }
         let Some(active) = &self.active else { return };
         let snapshot = active.snapshot.clone();
-        if self.media.description.is_some()
-            || snapshot.local.is_some()
-            || !snapshot.remote.as_ref().is_some_and(|r| {
-                r.provider.is_github()
-                    && r.repository.host == "github.com"
-                    && r.pr > 0
-                    && r.compare.is_none()
-                    && r.entire.is_none()
-            })
-            || snapshot
-                .overview
-                .description
-                .as_ref()
-                .is_none_or(|s| s.trim().is_empty())
-        {
+        if self.media.description.is_some() || !projects_description(&snapshot) {
             return;
         }
         self.media.store_for(&snapshot);

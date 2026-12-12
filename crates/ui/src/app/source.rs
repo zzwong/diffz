@@ -1,5 +1,5 @@
 use super::{shutdown::SaveState, *};
-use crate::review_panels::thread_roots;
+use crate::{media, review_panels::thread_roots};
 use diffz_core::{
     commits::group_by_commit, file_tree::RowGroup, lens::Report, review_details::Release,
 };
@@ -234,6 +234,20 @@ impl Workbench {
                 if app.open_generation != generation {
                     return;
                 }
+                let result = match result {
+                    Ok(offer)
+                        if refresh
+                            && app
+                                .active
+                                .as_ref()
+                                .is_some_and(|a| a.snapshot.id == offer.opened.snapshot.id) =>
+                    {
+                        app.offered = None;
+                        app.refresh_snapshot(offer.opened.snapshot, cx);
+                        return;
+                    }
+                    other => other,
+                };
                 app.loading = false;
                 app.loading_request = None;
                 // The old editor stays live while the source and lenses load. A choice
@@ -247,67 +261,13 @@ impl Workbench {
                 }
                 match result {
                     Ok(offer) if refresh => {
-                        if app.active.as_ref().is_some_and(|a| a.snapshot.id != offer.opened.snapshot.id) {
-                            app.offered = Some(offer);
-                            app.status = "New revision available. The snapshot on screen has not changed.".into();
-                            #[cfg(all(target_os = "linux", target_env = "gnu"))]
-                            if app.active.is_some() {
-                                app.trim_allocator_after_switch(cx);
-                            }
-                        } else {
-                            // Snapshot identity hashes the patch, so the lens reports on screen
-                            // still describe it.
-                            app.offered = None;
-                            let mut refreshed = offer.opened.snapshot;
-                            let blame = std::mem::take(&mut refreshed.overview.blame);
-                            let snapshot = Arc::new(refreshed);
-                            if let Some(description) = &app.media.description {
-                                cx.with_window(cx.entity_id(), |window, cx| {
-                                    if description.picture_focused(window)
-                                        || matches!(app.media.viewer, Some(crate::media::ViewerAt::Description(_)))
-                                    {
-                                        app.context_selector.focus(window, cx);
-                                    }
-                                });
-                            }
-                            if let Some(a) = &mut app.active {
-                                // A provider index can now name a different Details button.
-                                // Check focus while the old list still owns its controls.
-                                if a.snapshot.overview.checks != snapshot.overview.checks {
-                                    cx.with_window(cx.entity_id(), |window, cx| {
-                                        a.checks_list.return_focus(&app.context_selector, window, cx);
-                                    });
-                                }
-                                if app.media.refresh(&a.snapshot, &snapshot) {
-                                    cx.with_window(cx.entity_id(), |window, cx| {
-                                        app.diff_focus.focus(window, cx);
-                                    });
-                                }
-                                a.replace_snapshot(snapshot.clone(), blame);
-                            }
-                            if let Some(v) = &app.viewport {
-                                v.borrow_mut().snapshot = snapshot;
-                            }
-                            app.refresh_comparison(cx);
-                            #[cfg(all(target_os = "linux", target_env = "gnu"))]
-                            if app.active.is_some() {
-                                app.trim_allocator_after_switch(cx);
-                            }
-                            // The release list is read again, so indexes into the old one no longer hold.
-                            if app.release_filter.is_some() {
-                                cx.with_window(cx.entity_id(), |window, cx| {
-                                    if app.release_reset_focus.is_focused(window) {
-                                        app.context_selector.focus(window, cx);
-                                    }
-                                });
-                            }
-                            app.release_filter = None;
-                            app.release_notes.clear();
-                            app.filter_files(cx);
-                            app.load_releases(cx);
-                            app.mark_releases();
-                            app.fetch_blame(cx);
-                            app.status = "Source unchanged; comment list and review state refreshed without moving the view.".into();
+                        app.offered = Some(offer);
+                        app.status =
+                            "New revision available. The snapshot on screen has not changed."
+                                .into();
+                        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+                        if app.active.is_some() {
+                            app.trim_allocator_after_switch(cx);
                         }
                     }
                     Ok(mut offer) => {
@@ -334,7 +294,9 @@ impl Workbench {
                         if app.source_choices.is_some() {
                             app.media.suspend_panel();
                             app.panel = Panel::Open;
-                            cx.with_window(cx.entity_id(), |window, cx| app.panel_focus.focus(window, cx));
+                            cx.with_window(cx.entity_id(), |window, cx| {
+                                app.panel_focus.focus(window, cx)
+                            });
                             app.reveal_source_choice();
                         }
                         #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -355,6 +317,110 @@ impl Workbench {
         self.return_focus = None;
         self.focus_diff_after_install = true;
         cx.notify();
+    }
+
+    fn refresh_snapshot(&mut self, mut snapshot: Snapshot, cx: &mut Context<Self>) {
+        let blame = std::mem::take(&mut snapshot.overview.blame);
+        let snapshot = Arc::new(snapshot);
+        // An empty column would clamp the scroll offset. For identical content,
+        // prepare fresh sources before replacing the measured layout.
+        if self.media.description.is_some()
+            && self
+                .active
+                .as_ref()
+                .is_some_and(|a| a.snapshot.overview.description == snapshot.overview.description)
+            && media::projects_description(&snapshot)
+        {
+            let services = self.services.clone();
+            let generation = self.open_generation;
+            cx.spawn(async move |this, cx| {
+                let review = snapshot.clone();
+                let parts = cx
+                    .background_spawn(async move { media::project(&review, &*services) })
+                    .await;
+                let _ = this.update(cx, |app, cx| {
+                    if app.open_generation == generation {
+                        app.finish_refresh(snapshot, blame, Some(parts), cx);
+                    }
+                });
+            })
+            .detach();
+        } else {
+            self.finish_refresh(snapshot, blame, None, cx);
+        }
+    }
+
+    fn finish_refresh(
+        &mut self,
+        snapshot: Arc<Snapshot>,
+        blame: diffz_core::review_details::BlameRead,
+        parts: Option<Vec<media::Projected>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.loading = false;
+        self.loading_request = None;
+        cx.notify();
+        // A revision offered earlier can be accepted while the projection runs.
+        let Some(a) = &mut self.active else { return };
+        if a.snapshot.id != snapshot.id {
+            return;
+        }
+        let mut replacement = None;
+        if let Some(description) = &self.media.description {
+            if self
+                .return_focus
+                .as_ref()
+                .is_some_and(|f| description.owns_picture_focus(f))
+            {
+                self.return_focus = Some(self.context_selector.clone());
+            }
+            replacement = parts.map(|parts| description.refreshed(parts, cx));
+            cx.with_window(cx.entity_id(), |window, cx| {
+                if description.picture_focused(window)
+                    || matches!(self.media.viewer, Some(media::ViewerAt::Description(_)))
+                {
+                    self.context_selector.focus(window, cx);
+                }
+            });
+        }
+        // A provider index can now name a different Details button.
+        // Check focus while the old list still owns its controls.
+        if a.snapshot.overview.checks != snapshot.overview.checks {
+            cx.with_window(cx.entity_id(), |window, cx| {
+                a.checks_list
+                    .return_focus(&self.context_selector, window, cx);
+            });
+        }
+        if self.media.refresh(&a.snapshot, &snapshot) {
+            cx.with_window(cx.entity_id(), |window, cx| {
+                self.diff_focus.focus(window, cx)
+            });
+        }
+        self.media.description = replacement;
+        a.replace_snapshot(snapshot.clone(), blame);
+        self.refresh_comparison(cx);
+        if let Some(v) = &self.viewport {
+            v.borrow_mut().snapshot = snapshot;
+        }
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        self.trim_allocator_after_switch(cx);
+        // The release list is read again, so indexes into the old one no longer hold.
+        if self.release_filter.is_some() {
+            cx.with_window(cx.entity_id(), |window, cx| {
+                if self.release_reset_focus.is_focused(window) {
+                    self.context_selector.focus(window, cx);
+                }
+            });
+        }
+        self.release_filter = None;
+        self.release_notes.clear();
+        self.filter_files(cx);
+        self.load_releases(cx);
+        self.mark_releases();
+        self.fetch_blame(cx);
+        self.status =
+            "Source unchanged; comment list and review state refreshed without moving the view."
+                .into();
     }
 
     /// Every user-facing panel transition invalidates an outstanding source

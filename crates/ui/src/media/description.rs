@@ -91,6 +91,22 @@ pub(crate) enum Projected {
     Image(Picture, Access),
 }
 
+pub(crate) fn projects_description(snapshot: &Snapshot) -> bool {
+    snapshot.local.is_none()
+        && snapshot.remote.as_ref().is_some_and(|r| {
+            r.provider.is_github()
+                && r.repository.host == "github.com"
+                && r.pr > 0
+                && r.compare.is_none()
+                && r.entire.is_none()
+        })
+        && snapshot
+            .overview
+            .description
+            .as_ref()
+            .is_some_and(|s| !s.trim().is_empty())
+}
+
 pub(crate) fn project(
     snapshot: &Arc<Snapshot>,
     services: &dyn WorkbenchServices,
@@ -149,6 +165,25 @@ impl Description {
         self.parts
             .iter()
             .any(|part| matches!(part, Part::Image(p) if p.focus.is_focused(window)))
+    }
+
+    pub fn owns_picture_focus(&self, handle: &FocusHandle) -> bool {
+        self.parts
+            .iter()
+            .any(|part| matches!(part, Part::Image(p) if p.focus == *handle))
+    }
+
+    /// Only an identical body has the same occurrences in the same order.
+    /// Carry layout across the swap, never sources, presses, focus or consent.
+    pub fn refreshed(&self, parts: Vec<Projected>, cx: &App) -> Self {
+        let mut next = Self::new();
+        next.install(parts, cx);
+        for (old, new) in self.parts.iter().zip(&mut next.parts) {
+            if let (Part::Image(old), Part::Image(new)) = (old, new) {
+                new.natural = old.natural;
+            }
+        }
+        next
     }
 
     pub fn install(&mut self, parts: Vec<Projected>, cx: &App) {
