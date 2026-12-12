@@ -396,6 +396,88 @@ fn withheld_upload_labels_remain_prose_inside_an_author_link() {
     }
 }
 
+fn filtered_previews(raw: &str, excerpt: &str) -> [String; 2] {
+    let signed = |url: &str| url.contains("?jwt=");
+    assert_eq!(filter_media_excerpt(raw, signed), excerpt);
+    let stored = filter_media(raw, signed);
+    assert!(!stored.contains("DEMO"));
+    assert_eq!(filter_media(&stored, signed), stored);
+    let parts = blocks(&review(&stored));
+    let [Block::Text(text)] = parts.as_slice() else {
+        panic!("expected prose only: {stored}")
+    };
+    [text.clone(), super::super::visible_markdown(&stored)]
+}
+
+#[test]
+fn withheld_wrapper_keeps_adjacent_prose_out_of_reference_definitions() {
+    let shot = "https://private-user-images.githubusercontent.com/1/shot.PNG?jwt=DEMO";
+    let image = "![Grid](https://private-user-images.githubusercontent.com/1/grid.png?jwt=DEMO)";
+    let grid = format!("[{image}](#grid)");
+    let guide = "https://example.org/guide";
+    for (suffix, labels) in [
+        (format!(": {guide}"), vec![guide, "Guide"]),
+        ("(#other)".into(), vec!["Guide"]),
+    ] {
+        for paragraphs in [
+            format!("{shot}\n\n{grid}{suffix}"),
+            format!("{grid}{suffix}\n\n{shot}"),
+        ] {
+            let raw = format!("Screenshot:\n\n{paragraphs}\n\n[Guide]({guide})\n");
+            let excerpt = raw.replace(shot, UNAVAILABLE).replace(image, UNAVAILABLE);
+            for preview in filtered_previews(&raw, &excerpt) {
+                let root = markdown::to_mdast(&preview, &markdown::ParseOptions::gfm()).unwrap();
+                let doc = markup::Document::new(&root);
+                assert!(doc.definitions.is_empty(), "{preview}");
+                assert_eq!(root.to_string().matches(UNAVAILABLE).count(), 2);
+                assert!(root.to_string().contains(&format!("{UNAVAILABLE}{suffix}")));
+                // The bare guide URL after the colon was already an autolink.
+                let links: Vec<_> = doc
+                    .nodes
+                    .into_iter()
+                    .filter(|n| matches!(n, Node::Link(_) | Node::LinkReference(_)))
+                    .map(Node::to_string)
+                    .collect();
+                assert_eq!(links, labels);
+            }
+        }
+    }
+    let pair = "Before\n\n![A](https://example.org/a)\n\nAfter\n\n![B](https://example.org/b)";
+    let stored = filter_media(&format!("{pair}\n\n{grid}"), |url| url.contains("?jwt="));
+    let pictures = images(&review(&stored));
+    assert_eq!(pictures.len(), 2);
+    assert!(!pictures[0].paired_before);
+}
+
+#[test]
+fn withheld_wrapper_keeps_enclosed_video_lines_in_prose() {
+    let video = "https://github.com/user-attachments/assets/demo.mp4";
+    let shot = "https://private-user-images.githubusercontent.com/1/shot.PNG?jwt=DEMO";
+    for label in [
+        format!("{video}\n{shot}\ncaption"),
+        format!("caption\n{shot}\n{video}"),
+        format!("caption\n{video}\n{shot}\nend"),
+    ] {
+        let raw = format!("[{label}](#here)\n\n[Guide](https://example.org/guide)\n");
+        for preview in filtered_previews(&raw, &raw.replace(shot, UNAVAILABLE)) {
+            let root = markdown::to_mdast(&preview, &markdown::ParseOptions::gfm()).unwrap();
+            assert_eq!(
+                root.to_string(),
+                format!("{}Guide", label.replace(shot, UNAVAILABLE))
+            );
+            assert_eq!(parsed_links(&preview), ["https://example.org/guide"]);
+        }
+        let stored = filter_media(&format!("{raw}\n{video}"), |url| url.contains("?jwt="));
+        let parts = blocks(&review(&stored));
+        let [Block::WithVideos(passages)] = parts.as_slice() else {
+            panic!("expected the standalone video")
+        };
+        assert!(
+            matches!(passages.as_slice(), [Passage::Text(_), Passage::Video { offset, .. }] if *offset == stored.rfind(video).unwrap())
+        );
+    }
+}
+
 #[test]
 fn withheld_upload_labels_in_legacy_prose_preserve_other_links() {
     let raw = "[See\nhttps://demo:DEMO@github.com/user-attachments/assets/shot.png\nhere](#preview) and [Fix \\[Image unavailable\\]](#help)";

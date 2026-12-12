@@ -79,8 +79,7 @@ impl<'a> Document<'a> {
 }
 
 // Each gap records its projected byte offset and the cumulative bytes omitted.
-// This maps link boundaries back through hidden comments and replacements
-// forward through removed link delimiters without rescanning every range.
+// This maps link boundaries back through hidden comments without rescanning them.
 fn omit(text: &str, cuts: &[Range<usize>]) -> (String, Vec<(usize, usize)>) {
     let mut out = String::with_capacity(text.len());
     let mut gaps = Vec::with_capacity(cuts.len());
@@ -118,7 +117,8 @@ pub(super) fn unlink_withheld(mut text: String, mut inserted: Vec<usize>) -> Opt
             let i = gaps.partition_point(|&(pos, _)| pos <= at);
             at + if i == 0 { 0 } else { gaps[i - 1].1 }
         };
-        let mut cuts = Vec::new();
+        let mut edits = Vec::new();
+        let mut label_end = 0;
         for node in Document::new(&root).nodes {
             if !matches!(node, Node::Link(_) | Node::LinkReference(_)) {
                 continue;
@@ -128,42 +128,63 @@ pub(super) fn unlink_withheld(mut text: String, mut inserted: Vec<usize>) -> Opt
                 continue;
             };
             let start = original(range.start);
+            if start < label_end {
+                // GFM reports bare URLs inside the label as nested links. Escape
+                // the scheme so no line of the label becomes a standalone video.
+                if let Node::Link(link) = node
+                    && text[start..].starts_with("https://")
+                    && video::recognized(&link.url)
+                {
+                    let colon = start + "https".len();
+                    edits.push((colon..colon, "\\"));
+                }
+                continue;
+            }
             let end = original(span(last)?.end);
             let i = inserted.partition_point(|&p| p <= start);
             if inserted.get(i).is_some_and(|&p| p < end) && text[start..].starts_with('[') {
-                cuts.push(start..start + 1);
-                cuts.push(end..original(range.end - 1) + 1);
+                label_end = end;
+                // A link cannot span paragraphs. At the depth limit, anchor
+                // both ends of the split to keep inline pictures inline.
+                let boundary = if pass == MAX_PASSES {
+                    "&#x200B;\n\n&#x200B;"
+                } else {
+                    ""
+                };
+                edits.push((start..start + 1, boundary));
+                edits.push((end..original(range.end - 1) + 1, boundary));
+                // Punctuation outside the wrapper can now follow the label
+                // directly. Protect it before it can form a link or definition.
+                for &p in inserted[i..].iter().take_while(|&&p| p < end) {
+                    if text[p..].starts_with(UNAVAILABLE) {
+                        edits.push((p..p + UNAVAILABLE.len(), ESCAPED_UNAVAILABLE));
+                    }
+                }
             }
         }
-        if cuts.is_empty() {
+        if edits.is_empty() {
             return Some(text);
         }
-        // Removing a link can expose another around it. Keep the offsets in
-        // step with the retained prose and bound the number of reparses.
-        if pass == MAX_PASSES {
-            // A link cannot span paragraphs. Anchor both ends of each split
-            // so it cannot promote inline content to a standalone picture.
-            let mut out = String::new();
-            let mut kept = 0;
-            for cut in cuts {
-                out.push_str(&text[kept..cut.start]);
-                out.push_str("&#x200B;\n\n&#x200B;");
-                kept = cut.end;
+        // Removing a link can expose another around it. Carry the generated
+        // offsets through both deletions and escapes in the same pass.
+        edits.sort_unstable_by_key(|(range, _)| range.start);
+        edits.push((text.len()..text.len(), ""));
+        let mut out = String::with_capacity(text.len());
+        let mut kept = 0;
+        let mut positions = std::mem::take(&mut inserted).into_iter().peekable();
+        for (range, replacement) in edits {
+            while let Some(p) = positions.next_if(|&p| p <= range.start) {
+                if p >= kept {
+                    inserted.push(out.len() + (p - kept));
+                }
             }
-            out.push_str(&text[kept..]);
-            return Some(out);
-        }
-        let (out, gaps) = omit(&text, &cuts);
-        inserted.retain(|&p| !html::inside(&cuts, p));
-        for p in &mut inserted {
-            let i = cuts.partition_point(|cut| cut.end <= *p);
-            if i > 0 {
-                *p -= gaps[i - 1].1;
-            }
+            out.push_str(&text[kept..range.start]);
+            out.push_str(replacement);
+            kept = range.end;
         }
         text = out;
     }
-    None
+    Some(text)
 }
 
 pub(super) fn embedded(url: &str, image: bool) -> bool {
