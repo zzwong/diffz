@@ -29,6 +29,17 @@ impl WorkbenchServices for Queued {
     fn open(&self, _: OpenRequest, _: Cancellation) -> Result<Opened, ServiceError> {
         Ok(self.next.lock().unwrap().clone().expect("a queued review"))
     }
+    fn preview(&self, r: OpenRequest, c: Cancellation) -> Result<Opened, ServiceError> {
+        self.open(r, c)
+    }
+    fn accept_revision(
+        &self,
+        opened: &mut Opened,
+        initial: Preferences,
+    ) -> Result<(), ServiceError> {
+        opened.view.preferences = initial;
+        Ok(())
+    }
     fn save_draft(&self, _: Draft) -> Result<u64, ServiceError> {
         panic!("unexpected write")
     }
@@ -280,6 +291,26 @@ fn a_source_choice_installs_the_reports_for_its_snapshot(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+fn a_cancelled_refresh_cannot_offer_or_install_its_late_result(cx: &mut TestAppContext) {
+    let services = Arc::new(Queued::default());
+    *services.next.lock().unwrap() = Some(review("second.txt"));
+    let (window, workbench, _) = workbench(cx, services);
+    with(cx, window, &workbench, |app, _, cx| {
+        app.install(review("first.txt"), vec![], cx);
+        app.open(request(), true, cx);
+        assert!(app.loading);
+        app.cancel_source_selection();
+    });
+    cx.run_until_parked();
+    with(cx, window, &workbench, |app, _, _| {
+        assert_eq!(reviewing(app), "first.txt");
+        assert!(!app.loading && app.offered.is_none());
+        assert_eq!(app.active.as_ref().unwrap().view.revision, 0);
+        assert!(app.view_task.is_none());
+    });
+}
+
+#[gpui_kit::test]
 fn an_offered_revision_keeps_its_reports_until_accepted(cx: &mut TestAppContext) {
     let services = Arc::new(Queued::default());
     *services.next.lock().unwrap() = Some(review("first.txt"));
@@ -308,7 +339,8 @@ fn an_offered_revision_keeps_its_reports_until_accepted(cx: &mut TestAppContext)
         app.open(request(), true, cx)
     });
     cx.run_until_parked();
-    with(cx, window, &workbench, |app, _, cx| {
+    let installed = std::rc::Rc::new(std::cell::OnceCell::new());
+    let _subscription = with(cx, window, &workbench, |app, _, cx| {
         let offer = app.offered.as_ref().unwrap();
         assert_eq!(
             offer.opened.snapshot.patch.files[0].display_path(),
@@ -319,13 +351,24 @@ fn an_offered_revision_keeps_its_reports_until_accepted(cx: &mut TestAppContext)
         assert_eq!(app.lens_reports[0].summary, "run 1");
         assert_eq!(listed(app), both("first.txt"));
         saved(app);
+        let first = installed.clone();
+        let observer = cx.observe_self(move |app, _| {
+            if reviewing(app) == "second.txt" {
+                first.get_or_init(|| listed(app));
+            }
+        });
         app.accept_offer(cx);
-        assert_eq!(reviewing(app), "second.txt");
-        assert_eq!(app.lens_reports[0].summary, "run 3");
-        assert_eq!(listed(app), [("flagger".into(), "second.txt".into(), 3)]);
+        assert_eq!(reviewing(app), "first.txt", "wait for the store");
+        observer
     });
     cx.run_until_parked();
     with(cx, window, &workbench, |app, _, _| {
+        assert_eq!(reviewing(app), "second.txt");
+        assert_eq!(app.lens_reports[0].summary, "run 3");
+        assert_eq!(
+            installed.get().unwrap().as_slice(),
+            [("flagger".into(), "second.txt".into(), 3)]
+        );
         assert_eq!(listed(app), both("second.txt"));
     });
 }

@@ -399,19 +399,43 @@ impl Workbench {
         cx.notify();
     }
     pub fn accept_offer(&mut self, cx: &mut Context<Self>) {
+        if self.loading {
+            self.status = "Wait for the current operation before changing revisions.".into();
+            cx.notify();
+            return;
+        }
         if !self.can_switch_review(cx) {
             return;
         }
         if let Some(mut offer) = self.offered.take() {
+            let mut initial = Default::default();
             if let (Some(progress), Some(active)) = (offer.progress, &self.active) {
-                progress.apply(
-                    &active.snapshot.id,
-                    &active.view.preferences,
-                    &mut offer.opened.view.preferences,
-                );
+                progress.apply(&active.snapshot.id, &active.view.preferences, &mut initial);
             }
-            self.install(offer.opened, offer.reports, cx);
-            self.status="The new revision is active. Older drafts stay in their session; comments were not remapped.".into();
+            let services = self.services.clone();
+            self.busy = true;
+            cx.spawn(async move |this, cx| {
+                let (result, opened) = cx.background_spawn(async move {
+                    let result = services.accept_revision(&mut offer.opened, initial);
+                    (result, offer.opened)
+                }).await;
+                let _ = this.update(cx, |app, cx| {
+                    app.busy = false;
+                    match result {
+                        Err(e) => app.status = e.message,
+                        Ok(()) if app.handoff_blocker(cx).is_some() => {
+                            app.status = "Revision saved. Finish saving your changes before switching reviews.".into();
+                            app.refresh_recent(cx);
+                        }
+                        Ok(()) => {
+                            app.install(opened, offer.reports, cx);
+                            app.status = "The new revision is active. Older drafts stay in their session; comments were not remapped.".into();
+                        }
+                    }
+                    cx.notify();
+                });
+            }).detach();
+            cx.notify();
         }
     }
 }

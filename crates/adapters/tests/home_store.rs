@@ -229,6 +229,104 @@ fn an_older_view_round_trips_and_acceptance_leaves_it_alone() {
 }
 
 #[test]
+fn previews_and_resume_are_reads_and_revisiting_a_revision_restores_the_whole_view() {
+    use diffz_adapters::service::Services;
+    use diffz_core::{
+        progress::RevisionProgress,
+        provider::{Cancellation, WorkbenchServices},
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let services = Services::new(temp.path(), false).unwrap();
+    let path = temp.path().join("demo.patch");
+    let request = OpenRequest::Patch(path.clone());
+    let write = |limit| {
+        let patch: String = [("limits",limit),("retry",4),("timing",200)].into_iter().map(|(name,n)| {
+            format!("diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -1 +1 @@\n-old\n+{n}\n")
+        }).collect();
+        std::fs::write(&path, patch).unwrap();
+    };
+    write(32);
+    let mut a = services.open(request.clone(), Default::default()).unwrap();
+    let ids: Vec<_> = a
+        .snapshot
+        .patch
+        .files
+        .iter()
+        .map(|f| f.id.clone())
+        .collect();
+    a.view.selected_file = Some(ids[2].clone());
+    for id in &ids[..2] {
+        a.view.preferences.toggle_reviewed(id);
+    }
+    // Even revision zero can be a persisted view.
+    services.save_view(&a.snapshot.id, a.view.clone()).unwrap();
+    let conn = db(temp.path());
+    let version = || {
+        conn.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    let saved = || {
+        conn.query_row(
+            "SELECT data FROM views WHERE snapshot_id=?1",
+            [&a.snapshot.id.0],
+            |r| r.get::<_, String>(0),
+        )
+        .unwrap()
+    };
+    let original = saved();
+    let before = version();
+    write(64);
+    let cancel = Cancellation::default();
+    let mut b = services.preview(request.clone(), cancel.clone()).unwrap();
+    cancel.cancel();
+    assert!(services.preview(request.clone(), cancel).is_err());
+    let recent = services.recent().unwrap();
+    assert_eq!(recent.len(), 1);
+    assert_eq!(recent[0].id, a.snapshot.id);
+    let resume = services
+        .open(
+            OpenRequest::Resume(recent[0].id.clone()),
+            Default::default(),
+        )
+        .unwrap();
+    assert_eq!(resume.view.selected_file, a.view.selected_file);
+    assert_eq!(
+        version(),
+        before,
+        "no write while reading or dropping an offer or resuming"
+    );
+    let mut initial = Preferences::default();
+    RevisionProgress::compare(&a.snapshot, &b.snapshot, true)
+        .unwrap()
+        .apply(&a.snapshot.id, &a.view.preferences, &mut initial);
+    services.accept_revision(&mut b, initial).unwrap();
+    assert!(b.view.preferences.reviewed(&ids[1]));
+    assert!(b.view.preferences.changed_since_review.contains(&ids[0]));
+    b.view.preferences.toggle_reviewed(&ids[2]);
+    services.save_view(&b.snapshot.id, b.view.clone()).unwrap();
+    write(32);
+    let before = version();
+    let mut back = services.preview(request, Default::default()).unwrap();
+    assert_eq!(version(), before);
+    let mut initial = Preferences::default();
+    RevisionProgress::compare(&b.snapshot, &back.snapshot, true)
+        .unwrap()
+        .apply(&b.snapshot.id, &b.view.preferences, &mut initial);
+    assert!(initial.reviewed(&ids[2]));
+    services.accept_revision(&mut back, initial).unwrap();
+    assert_eq!(back.view.selected_file, a.view.selected_file);
+    assert_eq!(back.view.preferences.viewed, a.view.preferences.viewed);
+    assert_eq!(saved(), original);
+    assert!(
+        services
+            .recent()
+            .unwrap()
+            .iter()
+            .all(|r| (r.reviewed_files, r.total_files) == (2, 3))
+    );
+}
+
+#[test]
 fn a_local_git_origin_fills_in_the_local_path() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(temp.path()).unwrap();

@@ -113,6 +113,47 @@ fn advancing_into_a_collapsed_folder_reveals_the_next_file(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn restoring_a_selection_and_resuming_from_home_do_not_queue_a_view_write(cx: &mut TestAppContext) {
+    let (view, cx) = rooted_workbench(cx);
+    cx.update(|_, cx| {
+        view.update(cx, |app, cx| {
+            let mut saved = opened("a.rs", "a");
+            saved
+                .snapshot
+                .patch
+                .files
+                .extend(opened("b.rs", "b").snapshot.patch.files);
+            let id = saved.snapshot.id.clone();
+            saved.view.revision = 6;
+            saved.view.selected_file = Some(saved.snapshot.patch.files[1].id.clone());
+            saved
+                .view
+                .preferences
+                .toggle_reviewed(&saved.snapshot.patch.files[0].id);
+            app.install(saved, vec![], cx);
+            assert!(!app.unsaved());
+            app.showing_home = true;
+            let request = diffz_core::provider::OpenRequest::Fixture("demo".into());
+            app.last_request = Some(request.clone());
+            app.offered = Some(super::RevisionOffer {
+                opened: opened("new.rs", "new"),
+                reports: vec![],
+                progress: None,
+            });
+            app.open(diffz_core::provider::OpenRequest::Resume(id), false, cx);
+            assert!(!app.loading && !app.showing_home && app.offered.is_some());
+            assert_eq!(app.last_request, Some(request));
+            assert_eq!(selected(app), "b.rs");
+            assert_eq!(app.browser.cursor, 1);
+            let active = app.active.as_ref().unwrap();
+            assert_eq!(active.view.revision, 6);
+            assert_eq!(active.progress, (1, 2));
+            assert!(app.view_task.is_none());
+        })
+    });
+}
+
+#[gpui_kit::test]
 fn shift_file_keys_follow_brackets_only_in_the_diff(cx: &mut TestAppContext) {
     cx.update(commands::bind);
     let (view, cx) = rooted_workbench(cx);

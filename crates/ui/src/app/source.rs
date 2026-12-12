@@ -138,6 +138,18 @@ impl Workbench {
         if self.showing_home {
             self.home.briefing_cancel.cancel();
             self.home.briefing_loading = None;
+            // Continuing the reader is not a source switch. Keep its ref pair and any pending offer.
+            if !refresh
+                && matches!(&request, OpenRequest::Resume(id) if self.active.as_ref().is_some_and(|a| &a.snapshot.id == id))
+            {
+                self.set_panel(Panel::None);
+                self.showing_home = false;
+                cx.with_window(cx.entity_id(), |window, cx| {
+                    self.diff_focus.focus(window, cx)
+                });
+                cx.notify();
+                return;
+            }
         }
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
         self.cancel_allocator_trim();
@@ -169,7 +181,9 @@ impl Workbench {
         cx.spawn(async move |this, cx| {
             let result = match pending {
                 Some(task) => task.await,
-                None => cx.background_spawn(async move { services.open(job, cancel) }).await,
+                None => cx.background_spawn(async move {
+                    if refresh { services.preview(job, cancel) } else { services.open(job, cancel) }
+                }).await,
             };
             diffz_core::timing::mark("snapshot opened");
             // Lenses read the patch before the review is installed, so their marks are there at
@@ -450,6 +464,7 @@ impl Workbench {
 
     /// Shows `opened` with `reports`, the lens reports run on its patch.
     pub fn install(&mut self, opened: Opened, reports: Vec<Report>, cx: &mut Context<Self>) {
+        let resuming = matches!(&self.last_request, Some(OpenRequest::Resume(id)) if id == &opened.snapshot.id);
         let mut opened = opened;
         self.open_failure = None;
         let blame = std::mem::take(&mut opened.snapshot.overview.blame);
@@ -527,14 +542,24 @@ impl Workbench {
         self.sync_recent_progress();
         self.filter_files(cx);
         if let Some(id) = selected {
-            self.select_file(id, cx)
+            // Restoring a selection must not increment or rewrite the saved view.
+            self.show_file(id.clone(), cx);
+            self.browser.reveal(&id);
         }
         self.annotate(cx);
         if reread {
             self.load_conversation(cx);
         }
         self.read_revisions(cx);
-        self.load_releases(cx);
+        // Resume reads the saved compare. Fetching attribution would write back to that session.
+        if resuming {
+            if let Some(stale) = self.releases_pending.take() {
+                stale.cancel();
+            }
+        } else {
+            self.load_releases(cx);
+            self.fetch_blame(cx);
+        }
         self.start_profile_steps(cx);
         self.status =
             "Snapshot loaded. The source holds still until another revision is accepted on purpose."
@@ -693,6 +718,11 @@ impl Workbench {
         }
     }
     pub fn select_file(&mut self, id: FileId, cx: &mut Context<Self>) {
+        self.show_file(id, cx);
+        self.fetch_blame(cx);
+        self.schedule_view_save(cx);
+    }
+    fn show_file(&mut self, id: FileId, cx: &mut Context<Self>) {
         self.gesture.reset_boundary();
         self.cancel_scroll_gesture();
         self.remember_anchor();
@@ -728,8 +758,6 @@ impl Workbench {
         self.drag_start = None;
         self.mark_annotations();
         self.mark_releases();
-        self.fetch_blame(cx);
-        self.schedule_view_save(cx);
         self.highlight(id, cx);
         cx.notify();
     }

@@ -168,6 +168,12 @@ impl Store {
             .map_err(|_| "draft store lock was poisoned".into())
     }
     pub fn put_snapshot(&self, s: &Snapshot) -> Result<()> {
+        self.write_snapshot(s, None)
+    }
+    pub(crate) fn accept_snapshot(&self, s: &Snapshot, initial: &SavedView) -> Result<()> {
+        self.write_snapshot(s, Some(initial))
+    }
+    fn write_snapshot(&self, s: &Snapshot, initial: Option<&SavedView>) -> Result<()> {
         if !s.verify_identity() {
             return Err("snapshot identity and its source data do not agree".into());
         }
@@ -175,8 +181,28 @@ impl Store {
         let data = compress(serde_json::to_string(s)?.as_bytes())?;
         let mut c = self.db()?;
         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // A prior session can have no marks or even no view row. Neither invites inheritance.
+        let new_session = initial.is_some()
+            && !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM snapshots WHERE id=?1)",
+                [&s.id.0],
+                |row| row.get::<_, bool>(0),
+            )?;
         tx.execute("DELETE FROM snapshot_blame WHERE snapshot_id=?1", [&s.id.0])?;
         tx.execute("INSERT INTO snapshots(id,title,data) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET title=excluded.title,data=excluded.data,updated_at=unixepoch()",params![s.id.0,s.title,data])?;
+        if let Some(view) = initial {
+            if new_session {
+                tx.execute(
+                    "INSERT INTO views(snapshot_id,revision,data) VALUES(?1,?2,?3)",
+                    params![
+                        s.id.0,
+                        view.revision.min(i64::MAX as u64) as i64,
+                        serde_json::to_string(view)?
+                    ],
+                )?;
+            }
+            tx.execute("DELETE FROM hidden_recents WHERE snapshot_id=?1", [&s.id.0])?;
+        }
         let ids: Vec<_> = s.patch.files.iter().map(|f| &f.id.0).collect();
         let file_count = ids.len() as i64;
         tx.execute(

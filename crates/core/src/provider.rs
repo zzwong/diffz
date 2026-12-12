@@ -236,6 +236,22 @@ pub trait WorkbenchServices: Send + Sync {
     }
 
     fn open(&self, request: OpenRequest, cancel: Cancellation) -> Result<Opened, ServiceError>;
+    /// Read a refresh without publishing the result to Home or changing a saved session.
+    fn preview(
+        &self,
+        _request: OpenRequest,
+        _cancel: Cancellation,
+    ) -> Result<Opened, ServiceError> {
+        Err("This source cannot preview revisions.".into())
+    }
+    /// Inherited marks seed a new session only. A saved view wins as a whole.
+    fn accept_revision(
+        &self,
+        _opened: &mut Opened,
+        _initial: Preferences,
+    ) -> Result<(), ServiceError> {
+        Err("This source cannot save revisions.".into())
+    }
     /// The whole of `file` on `side` of `snapshot`, for lenses that parse files. Blocks on
     /// processes or the network. A read already running when `cancel` fires still finishes.
     fn read_file(

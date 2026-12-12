@@ -145,7 +145,7 @@ impl Services {
             return Err("read cancelled".into());
         }
         let snapshot = match request {
-            OpenRequest::Resume(id) => return self.store.opened(&id),
+            OpenRequest::Resume(id) => self.store.snapshot(&id)?,
             OpenRequest::Fixture(id) => {
                 let mut snapshot = Snapshot::with_origin(
                     format!("Fixture {id} · offline"),
@@ -219,8 +219,6 @@ impl Services {
                 .ok_or("Git was not found")?
                 .snapshot(&root, LocalMode::WorkingTree, cancel)?,
         };
-        self.store.put_snapshot(&snapshot)?;
-        self.store.show_recent(&snapshot.id)?;
         Ok(Opened {
             drafts: self.store.drafts(&snapshot.id)?,
             view: self.store.view(&snapshot.id)?,
@@ -592,7 +590,38 @@ impl WorkbenchServices for Services {
             .map_err(|e| ServiceError::from(e.to_string()))
     }
     fn open(&self, r: OpenRequest, c: Cancellation) -> std::result::Result<Opened, ServiceError> {
+        let resume = matches!(r, OpenRequest::Resume(_));
+        let opened = self.load(r, c.clone())?;
+        if c.cancelled() {
+            return Err("Opening cancelled.".into());
+        }
+        if !resume {
+            self.store.put_snapshot(&opened.snapshot)?;
+            self.store.show_recent(&opened.snapshot.id)?;
+        }
+        Ok(opened)
+    }
+    fn preview(
+        &self,
+        r: OpenRequest,
+        c: Cancellation,
+    ) -> std::result::Result<Opened, ServiceError> {
         self.load(r, c).map_err(Into::into)
+    }
+    fn accept_revision(
+        &self,
+        opened: &mut Opened,
+        initial: Preferences,
+    ) -> std::result::Result<(), ServiceError> {
+        let snapshot = &opened.snapshot;
+        let view = SavedView {
+            preferences: initial,
+            selected_file: snapshot.patch.files.first().map(|f| f.id.clone()),
+            ..Default::default()
+        };
+        self.store.accept_snapshot(snapshot, &view)?;
+        opened.view = self.store.view(&snapshot.id)?;
+        Ok(())
     }
     fn save_draft(&self, d: Draft) -> std::result::Result<u64, ServiceError> {
         self.store.save_draft(d).map_err(Into::into)
