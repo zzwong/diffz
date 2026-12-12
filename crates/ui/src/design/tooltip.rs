@@ -105,15 +105,38 @@ impl Render for Tip {
     }
 }
 
-/// Gives a control the tooltip `text`, under the control. The control reports its bounds for
-/// the tooltip to sit against, which adds one element to it.
+/// A button centred in the first bar must clear its bottom padding and the entire next bar.
+pub(super) fn next_bar_clearance() -> Pixels {
+    (BAR_HEIGHT - CONTROL_HEIGHT) / 2. + BAR_HEIGHT
+}
+
+/// Extend only the bottom of the anchor: if the card flips up, it still hugs the control.
+fn anchor(mut bounds: Bounds<Pixels>, clearance: Pixels) -> Bounds<Pixels> {
+    bounds.size.height += clearance;
+    bounds
+}
+
+/// Gives a control a tooltip immediately below it.
 pub fn with_tooltip<E>(el: E, text: SharedString, skin: Skin) -> E
+where
+    E: StatefulInteractiveElement + ParentElement + Sized,
+{
+    with_tooltip_clearance(el, text, skin, px(0.))
+}
+
+/// Leaves `clearance` below the control before the usual gap.
+pub(super) fn with_tooltip_clearance<E>(
+    el: E,
+    text: SharedString,
+    skin: Skin,
+    clearance: Pixels,
+) -> E
 where
     E: StatefulInteractiveElement + ParentElement + Sized,
 {
     let bounds = Rc::new(Cell::new(None));
     let seen = bounds.clone();
-    el.on_prepaint(move |b, _, _| seen.set(Some(b)))
+    el.on_prepaint(move |b, _, _| seen.set(Some(anchor(b, clearance))))
         .tooltip(move |window, cx| tip_view(text.clone(), skin, bounds.get(), window, cx))
 }
 
@@ -142,7 +165,7 @@ fn tip_view(
 
 #[cfg(test)]
 mod tests {
-    use super::{TIP_HEIGHT, split_hint, tooltip_shift};
+    use super::{TIP_HEIGHT, anchor, next_bar_clearance, split_hint, tooltip_shift};
     use gpui_kit::{Bounds, Pixels, Point, point, px, size};
 
     fn bounds(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
@@ -163,7 +186,20 @@ mod tests {
     }
 
     #[test]
-    fn a_title_bar_button_gets_its_tooltip_below_the_bar_buttons() {
+    fn only_a_button_that_requests_clearance_skips_the_next_bar() {
+        for y in [5., 205.] {
+            let button = bounds(100., y, 80., 26.);
+            let pointer = point(px(110.), px(y + 1.));
+            let extended = anchor(button, next_bar_clearance());
+            assert_eq!(card_top(extended, pointer, 900.), y + 71.);
+            assert_eq!(card_top(anchor(button, px(0.)), pointer, 900.), y + 30.);
+        }
+        let button = anchor(bounds(100., 205., 80., 26.), next_bar_clearance());
+        assert_eq!(card_top(button, point(px(110.), px(206.)), 290.), 175.);
+    }
+
+    #[test]
+    fn an_ordinary_button_gets_its_tooltip_below_the_bar_buttons() {
         let button = bounds(1200., 5., 80., 26.);
         for y in [6., 18., 30.] {
             let top = card_top(button, point(px(1240.), px(y)), 900.);

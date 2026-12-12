@@ -8,7 +8,7 @@ use crate::{
     commands::Command,
     design::{
         BAR_HEIGHT, ButtonStyle, ICON_SIZE, Role as Ty, SPACE_4, SPACE_8, SPACE_12, TypeStyle,
-        arrow, button, chip, icon_button, key_hint, with_arrows,
+        arrow, button, chip, icon_button, key_hint, review_title,
     },
     theme::{Ground, Ink, Skin, Tone},
 };
@@ -296,6 +296,7 @@ impl Workbench {
                                 bar_button("reader-home", "Home", skin, bar)
                                     .icon(AppIcon::ArrowLeft)
                                     .tooltip("Back to Home")
+                                    .tooltip_below_next_bar()
                                     .on_click(
                                         cx.listener(|a, _, w, c| a.command(Command::Home, w, c)),
                                     ),
@@ -321,6 +322,7 @@ impl Workbench {
                                             bar,
                                         )
                                         .tooltip(tip("Toggle file tree", Command::Files))
+                                        .tooltip_below_next_bar()
                                         .on_click(
                                             cx.listener(|a, _, w, c| {
                                                 a.command(Command::Files, w, c)
@@ -332,15 +334,7 @@ impl Workbench {
                             .when_some(state, |d, (label, tone)| {
                                 d.child(chip("state-chip", label, tone, skin, bar))
                             })
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_ellipsis()
-                                    .ty(Ty::Title)
-                                    .text_color(ink(Ink::Text))
-                                    .child(with_arrows(title, ink(Ink::Text))),
-                            )
+                            .child(review_title("review-title", title, ink(Ink::Text)).flex_1())
                             .when_some(author, |d, author| {
                                 d.child(
                                     div()
@@ -370,6 +364,7 @@ impl Workbench {
                             .child(
                                 bar_button("open", "Open", skin, bar)
                                     .tooltip(tip("Open source", Command::Open))
+                                    .tooltip_below_next_bar()
                                     .on_click(
                                         cx.listener(|a, _, w, c| a.command(Command::Open, w, c)),
                                     ),
@@ -382,6 +377,7 @@ impl Workbench {
                                         "Review summary and local drafts",
                                         Command::Preview,
                                     ))
+                                    .tooltip_below_next_bar()
                                     .on_click(
                                         cx.listener(|a, _, w, c| a.command(Command::Preview, w, c)),
                                     ),

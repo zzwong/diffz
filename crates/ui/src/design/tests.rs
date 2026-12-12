@@ -31,6 +31,33 @@ fn the_tooltip_card_is_a_tooltip_to_assistive_technology(_: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
+fn review_titles_keep_the_full_name_and_dividers_explain_their_keys(cx: &mut TestAppContext) {
+    let skin = Skin::new(true);
+    for text in [
+        "review",
+        "old →",
+        "a → b → c",
+        "projects/example · base…HEAD · a → b",
+    ] {
+        let ink = skin.ink(crate::theme::Ink::Text, skin.ground(Ground::Surface));
+        let title = review_title("title", text, ink).w(px(40.));
+        assert_eq!(
+            assert_named("title", &title, Role::Heading).label(),
+            Some(text)
+        );
+    }
+    cx.update(|cx| {
+        let splitter = panel_splitter("files", "File tree width", &cx.focus_handle(), skin);
+        let node = assert_named("divider", &splitter, Role::Splitter);
+        assert_eq!(node.label(), Some("File tree width"));
+        assert_eq!(
+            node.description(),
+            Some("Use Left and Right to resize the panel.")
+        );
+    });
+}
+
+#[gpui_kit::test]
 fn every_block_tells_assistive_technology_its_role_and_name(_: &mut TestAppContext) {
     let skin = Skin::new(true);
     let on = Ground::Raised;

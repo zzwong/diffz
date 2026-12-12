@@ -1391,6 +1391,45 @@ impl Gallery {
         let open_title = Self::act(cx, |g, _: (), window, cx| {
             g.open_menu(MenuAt::Title, window, cx)
         });
+        let ink = skin.ink(Ink::Text, skin.ground(on));
+        let bar = || div().flex().items_center().gap(SPACE_8).h(BAR_HEIGHT);
+        let review_bars = div()
+            .flex()
+            .flex_col()
+            .w(SAMPLE_ROW_WIDTH)
+            .max_w_full()
+            .child(
+                bar()
+                    .child(
+                        button("bar-review", "Review", skin)
+                            .on(on)
+                            .tooltip("Review summary and local drafts")
+                            .tooltip_below_next_bar(),
+                    )
+                    .child(
+                        review_title(
+                            "bar-range",
+                            "projects/example/reader · main…HEAD · e64a54f128fa → e720152854cb",
+                            ink,
+                        )
+                        .flex_1(),
+                    ),
+            )
+            .child(
+                bar()
+                    .child(
+                        button("bar-find", "Find", skin)
+                            .on(on)
+                            .tooltip("Find in diff · Ctrl+F"),
+                    )
+                    .child(
+                        div()
+                            .ty(Role::Body)
+                            .mono()
+                            .text_color(ink)
+                            .child("src/main.rs"),
+                    ),
+            );
         let headers = block(
             "panel-header",
             "Panel header",
@@ -1448,6 +1487,23 @@ impl Gallery {
                             ))
                             .on_close(|_, _| {}),
                     ),
+                ),
+                specimen(
+                    "Review bars",
+                    Some("Hover Review. Its tooltip clears Find and the file name below."),
+                    skin,
+                    review_bars,
+                ),
+                specimen(
+                    "Narrow range",
+                    Some("Both ends keep the part that distinguishes them."),
+                    skin,
+                    review_title(
+                        "narrow-range",
+                        "releases/stable/old → releases/stable/new",
+                        ink,
+                    )
+                    .w(LABEL_WIDTH),
                 ),
             ],
         );

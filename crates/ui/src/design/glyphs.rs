@@ -2,7 +2,8 @@
 //! no arrows, and the face fontconfig falls back to draws them too small to read, so an arrow
 //! in text is drawn as the icon a keycap uses.
 use super::controls::icon_el;
-use super::tokens::{ICON_SIZE_SMALL, SPACE_4};
+use super::tokens::{ICON_SIZE_SMALL, Role as Ty, SPACE_4};
+use super::type_style::TypeStyle;
 use crate::icons::AppIcon;
 use gpui_kit::component::Icon;
 use gpui_kit::{prelude::*, *};
@@ -36,6 +37,49 @@ pub fn with_arrows(text: &str, ink: Hsla) -> Div {
     arrow_row(pieces, ink)
 }
 
+/// A range ends in the two revisions. Give the destination its natural width, up to half
+/// the row, so the source loses its path before either revision loses its distinctive tail.
+pub fn review_title(id: &'static str, text: &str, ink: Hsla) -> Stateful<Div> {
+    let title = div()
+        .id(id)
+        .role(Role::Heading)
+        .aria_level(1)
+        .aria_label(text.to_owned())
+        .min_w_0()
+        .overflow_hidden()
+        .ty(Ty::Title)
+        .text_color(ink);
+    let parts = pieces(text);
+    match parts.as_slice() {
+        [from, to] if !from.is_empty() && !to.is_empty() => {
+            title.child(range_row(from.to_string(), to.to_string(), ink))
+        }
+        [_] => title
+            .text_ellipsis()
+            .whitespace_nowrap()
+            .child(text.to_owned()),
+        _ => title.child(arrow_row(parts, ink)),
+    }
+}
+
+fn range_row(from: impl IntoElement, to: impl IntoElement, ink: Hsla) -> Div {
+    let end = || {
+        div()
+            .min_w_0()
+            .overflow_hidden()
+            .text_ellipsis_start()
+            .whitespace_nowrap()
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(SPACE_4)
+        .min_w_0()
+        .child(end().child(from))
+        .child(arrow(ink).flex_shrink_0())
+        .child(end().flex_shrink_0().max_w(relative(0.5)).child(to))
+}
+
 /// `from` and `to` with the arrow icon between them, for two names a caller holds apart.
 pub fn arrow_between(from: &str, to: &str, ink: Hsla) -> Div {
     arrow_row(vec![from, to], ink)
@@ -63,7 +107,34 @@ fn arrow_row(pieces: Vec<&str>, ink: Hsla) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::pieces;
+    use super::{Ty, TypeStyle, pieces, range_row};
+    use gpui_kit::{Styled, StyledText, TestAppContext, black, point, px, size};
+
+    #[gpui_kit::test]
+    fn range_truncation_keeps_the_revision_tails_and_the_arrow_gap(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let cx = cx.add_empty_window();
+        let mut draw = |width: f32, from: &'static str, to: &'static str| {
+            let from = StyledText::new(from);
+            let to = StyledText::new(to);
+            let (a, b) = (from.layout().clone(), to.layout().clone());
+            cx.draw(point(px(0.), px(0.)), size(px(width), px(30.)), |_, _| {
+                range_row(from, to, black()).w(px(width)).ty(Ty::Title)
+            });
+            assert!(b.bounds().left() - a.bounds().right() >= super::ICON_SIZE_SMALL);
+            (a.text(), b.text())
+        };
+        let source = "projects/example/reader · base…HEAD · e64a54f128fa";
+        let dest = "e720152854cb";
+        let (a, b) = draw(800., source, dest);
+        assert_eq!((a.as_str(), b.as_str()), (source, dest));
+        let (a, b) = draw(300., source, dest);
+        assert!(a.starts_with('…') && a.ends_with("e64a54f128fa"), "{a}");
+        assert_eq!(b, dest);
+        let (a, b) = draw(140., "releases/stable/old", "releases/stable/new");
+        assert!(a.starts_with('…') && a.ends_with("old"), "{a}");
+        assert!(b.starts_with('…') && b.ends_with("new"), "{b}");
+    }
 
     #[test]
     fn text_without_an_arrow_is_one_untouched_piece() {

@@ -7,7 +7,7 @@
 //! (status marks, drawn static here).
 use super::a11y::Control;
 use super::tokens::{Role as Ty, *};
-use super::tooltip::with_tooltip;
+use super::tooltip::{next_bar_clearance, with_tooltip, with_tooltip_clearance};
 use super::type_style::TypeStyle;
 use crate::icons::AppIcon;
 use crate::theme::{Ground, Ink, Skin, Tone};
@@ -76,6 +76,30 @@ pub(crate) fn tab_stop(el: Stateful<Div>, handle: Option<&FocusHandle>) -> State
         Some(handle) => el.track_focus(&handle.clone().tab_stop(true)),
         None => el.focusable().tab_stop(true),
     }
+}
+
+/// The focus ring surrounds the same six-pixel strip that accepts a drag.
+pub fn panel_splitter(
+    id: &'static str,
+    name: &'static str,
+    focus: &FocusHandle,
+    skin: Skin,
+) -> Stateful<Div> {
+    let strip = div()
+        .id(id)
+        .role(Role::Splitter)
+        .aria_label(name)
+        .aria_description("Use Left and Right to resize the panel.")
+        .w(SPACE_6)
+        .h_full()
+        .flex_shrink_0()
+        .cursor_col_resize()
+        .hover(|s| s.bg(skin.accent));
+    with_ring(
+        tab_stop(strip, Some(focus)),
+        focus_ring(skin, Ground::Base),
+        Shown::Live,
+    )
 }
 
 pub(super) fn icon_el(icon: Icon, size: Pixels, color: Hsla) -> Icon {
@@ -231,6 +255,7 @@ pub struct Button {
     icon: Option<Icon>,
     a11y_label: Option<SharedString>,
     tooltip: Option<SharedString>,
+    tooltip_clearance: Pixels,
     key: Option<SharedString>,
     selected: Option<bool>,
     disabled: Option<SharedString>,
@@ -271,6 +296,7 @@ impl Button {
             icon: None,
             a11y_label: None,
             tooltip: None,
+            tooltip_clearance: px(0.),
             key: None,
             selected: None,
             disabled: None,
@@ -313,6 +339,12 @@ impl Button {
 
     pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
         self.tooltip = Some(text.into());
+        self
+    }
+
+    /// Keep the next bar of controls visible when this button is hovered.
+    pub fn tooltip_below_next_bar(mut self) -> Self {
+        self.tooltip_clearance = next_bar_clearance();
         self
     }
 
@@ -479,7 +511,7 @@ impl Button {
             el
         };
         let el = match &self.tooltip {
-            Some(text) => with_tooltip(el, text.clone(), skin),
+            Some(text) => with_tooltip_clearance(el, text.clone(), skin, self.tooltip_clearance),
             None => el,
         };
         Control::new(el, enabled)

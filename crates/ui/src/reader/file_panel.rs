@@ -133,32 +133,21 @@ impl Workbench {
             .resizing_panel
             .as_ref()
             .is_some_and(|state| state.left == left);
-        div()
-            .id(if left {
-                "resize-files"
-            } else {
-                "resize-overview"
-            })
+        let (id, name, focus) = if left {
+            ("resize-files", "File tree width", &self.files_resize_focus)
+        } else {
+            (
+                "resize-overview",
+                "Context panel width",
+                &self.overview_resize_focus,
+            )
+        };
+        crate::design::panel_splitter(id, name, focus, skin)
             .absolute()
             .top_0()
             .bottom_0()
             .when(left, |s| s.left(px(self.files_width - 3.)))
             .when(!left, |s| s.right(px(self.overview_width - 3.)))
-            .w(px(6.))
-            .h_full()
-            .flex_shrink_0()
-            .cursor_col_resize()
-            .track_focus(if left {
-                &self.files_resize_focus
-            } else {
-                &self.overview_resize_focus
-            })
-            .tab_stop(true)
-            .aria_label(if left {
-                "Change the file panel width using horizontal arrow keys."
-            } else {
-                "Change the overview panel width using horizontal arrow keys."
-            })
             .on_key_down(cx.listener(move |a, e: &KeyDownEvent, w, cx| {
                 let delta = match e.keystroke.key.as_str() {
                     "left" => -16.,
@@ -175,7 +164,6 @@ impl Workbench {
                 cx.notify();
             }))
             .when(active, |s| s.bg(skin.accent))
-            .hover(|s| s.bg(skin.accent))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |a, e: &MouseDownEvent, w, cx| {

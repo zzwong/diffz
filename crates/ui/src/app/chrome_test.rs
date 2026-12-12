@@ -3,7 +3,78 @@ use super::{
     rich_ownership_test::{offline_workbench, opened, rooted_workbench},
 };
 use crate::{chrome::footer_hints, commands::Command};
-use gpui_kit::{AppContext, Focusable, TestAppContext};
+use gpui_kit::{AppContext, Focusable, TestAppContext, px, size, test::TestWindowExt};
+
+#[gpui_kit::test]
+fn tab_reaches_both_dividers_and_arrows_only_resize_the_focused_panel(cx: &mut TestAppContext) {
+    let (view, cx) = rooted_workbench(cx);
+    for (width, height) in [(1360., 900.), (900., 620.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                app.install(opened("src/demo.rs", "new"), vec![], cx);
+                app.showing_home = false;
+                app.files_visible = true;
+                app.inspector_visible = true;
+                app.files_width = 180.;
+                app.overview_width = 280.;
+                app.diff_focus.focus(window, cx);
+            });
+            window.render_frame(cx);
+            let navigation = |app: &Workbench| {
+                let viewport = app.viewport.as_ref().unwrap().borrow();
+                (
+                    app.shown_kind(),
+                    app.browser.cursor,
+                    viewport.file.clone(),
+                    viewport
+                        .selection
+                        .as_ref()
+                        .map(|s| (s.start.clone(), s.end.clone())),
+                )
+            };
+            let original = navigation(view.read(cx));
+            for left in [true, false] {
+                let app = view.read(cx);
+                let focus = if left {
+                    &app.files_resize_focus
+                } else {
+                    &app.overview_resize_focus
+                }
+                .clone();
+                for _ in 0..32 {
+                    window.press("tab", cx);
+                    window.render_frame(cx);
+                    if focus.is_focused(window) {
+                        break;
+                    }
+                }
+                assert!(
+                    focus.is_focused(window),
+                    "Tab missed divider: left={left}, width={width}"
+                );
+                let (grow, shrink) = if left {
+                    ("right", "left")
+                } else {
+                    ("left", "right")
+                };
+                for key in [grow, shrink, shrink] {
+                    window.press(key, cx);
+                    window.render_frame(cx);
+                    let app = view.read(cx);
+                    let expected = match (left, key == grow) {
+                        (true, true) => (196., 280.),
+                        (false, true) => (180., 296.),
+                        _ => (180., 280.),
+                    };
+                    assert_eq!((app.files_width, app.overview_width), expected);
+                    assert!(focus.is_focused(window));
+                    assert_eq!(navigation(app), original);
+                }
+            }
+        });
+    }
+}
 
 fn footer_labels(
     app: &Workbench,
