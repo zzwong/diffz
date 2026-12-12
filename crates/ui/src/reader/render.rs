@@ -431,7 +431,7 @@ impl Render for Workbench {
                     .file_keys
                     .key_down(event, w, a.media.load_focus.is_focused(w));
                 if let Some(d) = &mut a.media.description {
-                    d.keys.key_down(event, w, d.picture_focused(w));
+                    d.keys.key_down(event, w, d.action_focused(w));
                 }
                 a.handle_keys(event, w, c);
             }))
@@ -441,7 +441,7 @@ impl Render for Workbench {
                     .file_keys
                     .key_up(key, w, a.media.load_focus.is_focused(w));
                 if let Some(d) = &mut a.media.description {
-                    d.keys.key_up(key, w, d.picture_focused(w));
+                    d.keys.key_up(key, w, d.action_focused(w));
                 }
             }))
             .on_action(cx.listener(|a, _: &commands::Home, w, c| a.command(Command::Home, w, c)))

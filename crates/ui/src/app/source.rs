@@ -415,7 +415,7 @@ impl Workbench {
         // A dialog can outlive its opener. Resolve both kinds of focus before
         // the old rows disappear, without taking the keyboard from the dialog.
         let expired = |f: &FocusHandle| {
-            description.is_some_and(|d| d.owns_picture_focus(f))
+            description.is_some_and(|d| d.owns_focus(f))
                 || a.evidence_files.values().any(|old| old == f)
         };
         if self.return_focus.as_ref().is_some_and(expired) {

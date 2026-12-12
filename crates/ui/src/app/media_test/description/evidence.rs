@@ -436,6 +436,34 @@ fn evidence_omits_movies_without_joining_across_them(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_video_card_separates_pictures_without_becoming_an_evidence_source(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let video = "https://user-images.githubusercontent.com/42/sunset.mp4";
+    let body = PAIR.replace("\n\n", &format!("\n\n{video}\n\n"));
+    let (app, v) = open(cx, &body, blobs.clone());
+    let offset = body.find(video).unwrap();
+    v.update(|w, _| assert!(w.find(("video-open", offset)).visible()));
+    evidence(&app, v);
+    v.update(|w, cx| {
+        let a = app.read(cx);
+        let description = a.media.description.as_ref().unwrap();
+        assert_eq!(a.kind_count(ContextKind::Evidence), Some(3));
+        assert_eq!(description.pictures.as_deref(), Some([0, 2].as_slice()));
+        assert_eq!(description.pair(0), None);
+        assert!(w.find(("evidence-source", 2usize)).visible());
+        w.click(("evidence-source", 2usize), cx);
+    });
+    settle(v);
+    v.update(|w, cx| {
+        assert_eq!(app.read(cx).shown_kind(), ContextKind::Description);
+        assert_eq!(w.find(("description-item", 2usize)).focused(), Some(true));
+        assert!(w.find(("description-action", 2usize)).visible());
+    });
+    assert!(blobs.images.lock().unwrap().is_empty());
+    assert!(blobs.reads.lock().unwrap().is_empty());
+}
+
+#[gpui_kit::test]
 fn evidence_movie_suffixes_are_path_only(cx: &mut TestAppContext) {
     let blobs = Arc::new(Blobs::default());
     let body = [

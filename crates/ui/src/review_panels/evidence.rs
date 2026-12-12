@@ -155,7 +155,7 @@ impl Workbench {
         title: String,
         list: &PanelList,
         item: super::scroll::PanelItem,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let skin = self.skin();
         let p = description.image(i).unwrap();

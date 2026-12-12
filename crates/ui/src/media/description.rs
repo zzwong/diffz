@@ -58,7 +58,16 @@ impl PictureKeys {
 
 pub(crate) enum Part {
     Prose(Vec<Section>),
-    Image(Occurrence),
+    Image(Box<Occurrence>),
+}
+
+impl Part {
+    fn text_only(&self) -> bool {
+        match self {
+            Self::Prose(parts) => parts.iter().all(|part| matches!(part, Section::Text(_))),
+            Self::Image(_) => false,
+        }
+    }
 }
 
 pub(crate) enum Section {
@@ -75,11 +84,10 @@ pub(crate) struct Occurrence {
     // Keep the original byte span alongside the surrounding Markdown headings.
     pub picture: Picture,
     pub focus: FocusHandle,
-    pub press: PromptPress,
     pub source_focus: FocusHandle,
     pub access: Access,
     pub consent: bool,
-    pub press: crate::design::PromptPress,
+    pub press: PromptPress,
     // Decoded dimensions survive texture eviction, so the list doesn't jump.
     pub natural: Option<(u32, u32)>,
 }
@@ -250,7 +258,7 @@ impl Description {
         self.any_action(|focus| focus.is_focused(window))
     }
 
-    pub fn any_action(&self, matches: impl Fn(&FocusHandle) -> bool) -> bool {
+    fn any_action(&self, matches: impl Fn(&FocusHandle) -> bool) -> bool {
         self.parts.iter().any(|part| match part {
             Part::Image(p) => matches(&p.focus),
             Part::Prose(sections) => sections
@@ -259,10 +267,12 @@ impl Description {
         })
     }
 
-    pub fn owns_picture_focus(&self, handle: &FocusHandle) -> bool {
-        self.any_action(|focus| focus == handle) || self.parts
-            .iter()
-            .any(|part| matches!(part, Part::Image(p) if p.focus == *handle || p.source_focus == *handle))
+    pub fn owns_focus(&self, handle: &FocusHandle) -> bool {
+        self.any_action(|focus| focus == handle)
+            || self
+                .parts
+                .iter()
+                .any(|part| matches!(part, Part::Image(p) if p.source_focus == *handle))
     }
 
     /// Only an identical body has the same occurrences in the same order.
@@ -318,7 +328,6 @@ impl Description {
                     picture,
                     access,
                     focus: cx.focus_handle(),
-                    press: PromptPress::default(),
                     source_focus: cx.focus_handle(),
                     consent: false,
                     press: Default::default(),
@@ -350,9 +359,7 @@ impl Description {
             let [before, after] = [pair[0], pair[1]];
             (pair.contains(&index)
                 && self.image(before)?.picture.paired_before
-                && self.parts[before + 1..after]
-                    .iter()
-                    .all(|part| matches!(part, Part::Text(_))))
+                && self.parts[before + 1..after].iter().all(Part::text_only))
             .then_some([before, after])
         })
     }
