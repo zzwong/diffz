@@ -114,6 +114,11 @@ pub struct Gallery {
     still_focus: [FocusHandle; 3],
     still_anchors: [AnchorSlot; 3],
     description_focus: [FocusHandle; 2],
+    video_focus: FocusHandle,
+    video_anchor: AnchorSlot,
+    video_pressed: bool,
+    video_press: PromptPress,
+    load_press: PromptPress,
     description_anchor: AnchorSlot,
     description_loaded: bool,
     animation_focus: [FocusHandle; 2],
@@ -204,6 +209,11 @@ impl Gallery {
             .detach();
             handle
         });
+        let video_focus = cx.focus_handle();
+        cx.on_focus(&video_focus, window, |g, _, cx| {
+            g.reveal_sample(&g.video_anchor, cx)
+        })
+        .detach();
         let description_focus = [cx.focus_handle(), cx.focus_handle()];
         for handle in &description_focus {
             cx.on_focus(handle, window, |g, _, cx| {
@@ -293,6 +303,11 @@ impl Gallery {
             still_anchors: Default::default(),
             description_focus,
             description_anchor: AnchorSlot::new(),
+            video_focus,
+            video_anchor: AnchorSlot::new(),
+            video_pressed: false,
+            video_press: PromptPress::default(),
+            load_press: PromptPress::default(),
             description_loaded: false,
             animation_focus,
             animation_pane: AnchorSlot::new(),
@@ -2140,6 +2155,7 @@ impl Gallery {
                 .animation_focus
                 .iter()
                 .chain(&self.description_focus)
+                .chain([&self.video_focus])
                 .chain(&self.still_focus)
                 .chain(&self.playback_focus)
                 .chain([&self.reduced_focus])

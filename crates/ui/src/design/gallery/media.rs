@@ -216,6 +216,7 @@ impl Gallery {
         );
         let states = vec![
             self.description_specimen(&before, cx),
+            self.video_specimen(cx),
             specimen(
                 "Changed",
                 Some("The checker marks transparent pixels. A size change is named above."),
@@ -569,6 +570,17 @@ mod tests {
             cx.simulate_keystrokes("escape");
             check(&mut cx);
         }
+        away(&mut cx);
+        cx.simulate_keystrokes("tab");
+        cx.update(|w, c| {
+            w.render_frame(c);
+            let g = gallery.read(c);
+            assert!(g.video_focus.is_focused(w));
+            let sample = g.video_anchor.bounds().unwrap();
+            assert_eq!(g.scroll.bounds().intersect(&sample), sample);
+            w.press("enter", c);
+            assert!(gallery.read(c).video_pressed);
+        });
         for (key, index, side) in [
             ("tab", 0, MediaSide::Before),
             ("tab", 1, MediaSide::After),
@@ -789,6 +801,8 @@ mod tests {
             cx.simulate_keystrokes("tab");
             assert!(cx.update(|w, c| gallery.read(c).description_focus[index].is_focused(w)));
         }
+        cx.simulate_keystrokes("tab");
+        assert!(cx.update(|w, c| gallery.read(c).video_focus.is_focused(w)));
         // Three still cards and two Copy Path actions precede the animations.
         cx.simulate_keystrokes("tab tab tab tab tab");
         for (side, arrow, other) in [

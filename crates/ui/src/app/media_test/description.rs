@@ -3,6 +3,7 @@ mod foreground;
 mod geometry;
 mod mixed;
 mod refresh;
+mod video;
 use super::*;
 use crate::review_panels::ContextKind;
 use gpui_kit::{ScrollDelta, Task, Window, point, px, size};

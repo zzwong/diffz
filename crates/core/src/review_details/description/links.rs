@@ -179,8 +179,23 @@ fn destination(url: &str) -> Option<String> {
 
 // Removing a hidden comment or splitting a paragraph can change the next parse.
 // Never promote that parse to a picture or leave a resource for the renderer.
-pub(super) fn checked(text: String) -> String {
-    if let Ok(root) = markdown::to_mdast(&text, &markdown::ParseOptions::gfm())
+pub(super) fn checked(mut text: String, continued: bool) -> String {
+    let options = markdown::ParseOptions::gfm();
+    let mut root = markdown::to_mdast(&text, &options);
+    // A continuation was inline content, not the start of a definition,
+    // list, fence or other block. Anchor the paragraph with zero-width text
+    // only when splitting changed its kind, then check the actual rendering.
+    if continued
+        && let Ok(tree) = &root
+        && !matches!(
+            tree.children().and_then(|c| c.first()),
+            Some(Node::Paragraph(_))
+        )
+    {
+        text.insert_str(0, "&#x200B;");
+        root = markdown::to_mdast(&text, &options);
+    }
+    if let Ok(root) = root
         && Document::new(&root).nodes.iter().all(|node| match node {
             Node::Image(_) | Node::ImageReference(_) => false,
             Node::Html(h) => {
