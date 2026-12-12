@@ -690,6 +690,11 @@ impl Overlay {
         self
     }
 
+    /// Index the next child will have in the body's scroll handle.
+    pub(crate) fn next_body_index(&self) -> usize {
+        self.children.len()
+    }
+
     pub fn track_scroll(mut self, scroll: &ScrollHandle) -> Self {
         self.scroll = Some(scroll.clone());
         self

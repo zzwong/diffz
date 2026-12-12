@@ -394,10 +394,12 @@ impl Workbench {
             frame = frame.child(thread);
         }
         if source.is_some() && !reading {
-            frame = frame.children(
+            let toolbar = frame.next_body_index();
+            frame = frame.track_scroll(&self.composer.body_scroll).children(
                 self.comment_composer(self.busy || selected.is_some_and(|d| d.published), cx),
             );
             let error = selected.and_then(|d| self.draft_error(d));
+            let warning = error.is_some();
             if let Some(message) = error {
                 frame = frame.child(
                     notice(
@@ -409,6 +411,8 @@ impl Workbench {
                     .on(on),
                 );
             }
+            self.composer
+                .reveal_body(toolbar, width, warning, window, cx);
             let retry = selected.is_some_and(|d| !d.is_saved() && !self.draft_pending(d));
             let discard_reason = selected.filter(|d| !d.is_saved()).map(|_| {
                 if retry {
@@ -465,6 +469,7 @@ impl Workbench {
                 .when(retry, |row| {
                     row.child(
                         button("retry-line-save", "Retry Saving", skin)
+                            .focus_handle(&self.composer.retry_focus)
                             .on(on)
                             .on_click(cx.listener(|a, _, w, c| a.retry_selected(w, c))),
                     )

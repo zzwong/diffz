@@ -278,8 +278,10 @@ impl Workbench {
         let palette_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search commands…"));
         let draft_input = cx.new(|cx| {
+            // Kit treats rows as a minimum. The flexible field can shrink to two
+            // lines; a larger minimum puts the caret outside its scroll viewport.
             TextareaState::new(window, cx)
-                .rows(4)
+                .rows(2)
                 .placeholder("Leave a comment…")
         });
         let table_columns_input = cx.new(|cx| {

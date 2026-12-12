@@ -11,8 +11,21 @@ pub(crate) struct TableButtons {
     pub insert: FocusHandle,
 }
 
+#[derive(PartialEq)]
+struct BodyTarget {
+    viewport: Size<Pixels>,
+    width: Pixels,
+    index: usize,
+    cursor: usize,
+    warning: bool,
+}
+
 pub(crate) struct ComposerState {
     pub table_buttons: TableButtons,
+    pub toolbar_focus: FocusHandle,
+    pub retry_focus: FocusHandle,
+    pub body_scroll: ScrollHandle,
+    body_target: Option<BodyTarget>,
     pub draft_input: Entity<TextareaState>,
     pub table_columns_input: Entity<InputState>,
     pub table_rows_input: Entity<InputState>,
@@ -41,6 +54,10 @@ impl ComposerState {
         cx: &App,
     ) -> Self {
         Self {
+            toolbar_focus: cx.focus_handle(),
+            retry_focus: cx.focus_handle(),
+            body_scroll: ScrollHandle::new(),
+            body_target: None,
             table_buttons: TableButtons {
                 back: cx.focus_handle(),
                 fewer: std::array::from_fn(|_| cx.focus_handle()),
@@ -63,6 +80,45 @@ impl ComposerState {
             comment_slash_range: None,
             comment_slash_query: String::new(),
             comment_slash_index: 0,
+        }
+    }
+
+    pub fn reveal_body(
+        &mut self,
+        toolbar: usize,
+        width: Pixels,
+        warning: bool,
+        window: &Window,
+        cx: &App,
+    ) {
+        let input = self.draft_input.read(cx);
+        // The toolbar, field and optional warning are consecutive body children.
+        let index = if self.toolbar_focus.contains_focused(window, cx) {
+            toolbar
+        } else if warning && self.retry_focus.is_focused(window) {
+            toolbar + 2
+        } else if input.focus_handle(cx).is_focused(window) && self.comment_slash.is_none() {
+            toolbar + 1
+        } else {
+            self.body_target = None;
+            return;
+        };
+        let target = BodyTarget {
+            viewport: window.viewport_size(),
+            width,
+            index,
+            cursor: input.cursor(),
+            warning,
+        };
+        // A redraw alone must not undo a wheel scroll to the notes or warning.
+        if self.body_target.as_ref() != Some(&target) {
+            if index == toolbar + 1 && !warning {
+                // Include the bottom padding so the focus ring clears the footer.
+                self.body_scroll.scroll_to_bottom();
+            } else {
+                self.body_scroll.scroll_to_item(index);
+            }
+            self.body_target = Some(target);
         }
     }
 
@@ -89,6 +145,8 @@ impl ComposerState {
     }
 
     pub fn reset(&mut self) {
+        self.body_scroll = ScrollHandle::new();
+        self.body_target = None;
         self.menu_scroll = ScrollHandle::new();
         self.reply_controls.clear();
         self.reading_thread = false;

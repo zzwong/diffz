@@ -232,14 +232,15 @@ fn composer_delayed_discard_only_changes_its_own_review_and_draft(cx: &mut TestA
     });
 }
 
-#[gpui_kit::test]
-fn composer_upward_selection_includes_all_notes_and_keeps_the_field_above_the_warning(
+fn annotated_range(
     cx: &mut TestAppContext,
-) {
+    find: bool,
+) -> (Entity<Workbench>, &mut VisualTestContext) {
     let (app, cx) = context_lines(cx);
     cx.update(|w, c| {
         app.update(c, |a, c| {
             a.annotate_cancel.cancel();
+            a.find_visible = find;
             a.annotator_results = (6..=9)
                 .map(|line| Annotation {
                     anchor: Anchor::Lines {
@@ -263,6 +264,77 @@ fn composer_upward_selection_includes_all_notes_and_keeps_the_field_above_the_wa
         });
         w.render_frame(c);
     });
+    (app, cx)
+}
+
+#[gpui_kit::test]
+fn composer_reveals_the_focused_field_with_find_after_resize_and_picker_return(
+    cx: &mut TestAppContext,
+) {
+    let (app, cx) = annotated_range(cx, true);
+    let visible = |cx: &mut VisualTestContext| {
+        let body = cx.update(|w, c| {
+            w.render_frame(c);
+            let editor = &app.read(c).composer;
+            let input = editor.draft_input.read(c);
+            assert!(input.focus_handle(c).is_focused(w));
+            let caret = input.prepaint_caret_geometry().unwrap().cursor_bounds();
+            let body = editor.body_scroll.bounds();
+            assert!(
+                caret.top() >= body.top() && caret.bottom() <= body.bottom(),
+                "caret {caret:?} outside body {body:?}"
+            );
+            body
+        });
+        assert!(body.bottom() <= cx.debug_bounds("draft-status").unwrap().top());
+        inside(cx, body, &["comment-draft"]);
+    };
+    cx.simulate_keystrokes("c");
+    visible(cx);
+    cx.simulate_keystrokes("a enter b enter c");
+    visible(cx);
+    cx.update(|_, c| assert_eq!(draft(app.read(c)).body, "a\nb\nc"));
+    cx.simulate_resize(size(px(780.), px(520.)));
+    visible(cx);
+    cx.simulate_keystrokes("tab shift-tab");
+    visible(cx);
+    cx.simulate_keystrokes("space / enter tab");
+    cx.update(|w, c| {
+        assert!(
+            app.read(c)
+                .composer
+                .table_columns_input
+                .read(c)
+                .focus_handle(c)
+                .is_focused(w)
+        )
+    });
+    cx.simulate_keystrokes("escape");
+    visible(cx);
+    cx.simulate_keystrokes("d");
+    cx.update(|_, c| {
+        assert_eq!(
+            app.read(c).composer.comment_slash,
+            Some(SlashMenu::Commands)
+        )
+    });
+    cx.simulate_keystrokes("escape space d");
+    visible(cx);
+    cx.simulate_keystrokes("shift-tab");
+    let body = cx.update(|w, c| {
+        w.render_frame(c);
+        let editor = &app.read(c).composer;
+        assert!(editor.toolbar_focus.contains_focused(w, c));
+        editor.body_scroll.bounds()
+    });
+    inside(cx, body, &["comment-toolbar"]);
+}
+
+#[gpui_kit::test]
+fn composer_upward_selection_includes_all_notes_and_keeps_the_field_above_the_warning(
+    cx: &mut TestAppContext,
+) {
+    let (app, cx) = annotated_range(cx, false);
     cx.simulate_keystrokes("c h i");
     cx.update(|w, c| {
         app.update(c, |a, c| {
@@ -300,6 +372,8 @@ fn composer_upward_selection_includes_all_notes_and_keeps_the_field_above_the_wa
         assert!(bounds.size.height > px(0.));
         bottom = bounds.bottom();
     }
+    let body = cx.update(|_, c| app.read(c).composer.body_scroll.bounds());
+    inside(cx, body, &["comment-draft"]);
     let field = cx.debug_bounds("comment-draft").unwrap();
     assert!(
         field.size.height >= crate::design::TEXT_AREA_HEIGHT - crate::design::ROW_HEIGHT_TWO_LINE
@@ -323,4 +397,14 @@ fn composer_upward_selection_includes_all_notes_and_keeps_the_field_above_the_wa
     let warning = cx.debug_bounds("line-save-failed").unwrap();
     assert!(cx.debug_bounds("comment-draft").unwrap().bottom() < warning.top());
     assert!(warning.bottom() < cx.debug_bounds("draft-status").unwrap().top());
+    inside(cx, body, &["comment-draft", "line-save-failed"]);
+    cx.simulate_resize(size(px(780.), px(520.)));
+    cx.simulate_keystrokes("tab");
+    let body = cx.update(|w, c| {
+        w.render_frame(c);
+        let editor = &app.read(c).composer;
+        assert!(editor.retry_focus.is_focused(w));
+        editor.body_scroll.bounds()
+    });
+    inside(cx, body, &["line-save-failed"]);
 }

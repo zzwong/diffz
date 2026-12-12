@@ -571,6 +571,7 @@ impl Workbench {
         // The reason is for assistive technology; the status line already says why.
         let read_only = "The comment is read-only.";
         let mut toolbar = div()
+            .track_focus(&self.composer.toolbar_focus)
             .debug_selector(|| "comment-toolbar".into())
             .flex()
             .flex_wrap()

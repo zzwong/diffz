@@ -366,13 +366,16 @@ pane and row report their bounds in the same prepaint pass. The form opens
 or the row is absent, it docks at the bottom. It stays 8 px inside the usable
 pane and no wider than a sheet. If the pane cannot fit a 320 px form, the
 form extends over Files, stopping before the inspector. It still follows the
-row vertically. If a resize leaves less room even there, the overlay inspector
-stays hidden until dismissal.
+row vertically. If a resize leaves less room even there, the inspector stays
+hidden until it fits again or the form closes. This applies to docked and
+overlaid inspectors. The path and footer use the resulting card width.
 A flexible text area can give up one two-line row (44 px) when a wrapped
 toolbar would otherwise force the form to dock. The toolbar, field and notices
 share the scrolling body so the field keeps its minimum height and a warning
-cannot cover it. A click outside dismisses
-without activating what is underneath. The wheel still scrolls the pane
+cannot cover it. The body reveals the focused field after a resize or a
+return from a menu. Tab to Retry Saving to reveal the warning. Scrolling
+by hand still lets you read the notes. A click outside dismisses without
+activating what is underneath. The wheel still scrolls the pane
 outside the form.
 
 A `toolbar_menu` replaces the form footer so covered actions cannot take
@@ -380,9 +383,11 @@ focus. It asks for 360 px of form height, or 380 px for a nested form,
 limited by the pane. It measures the toolbar and form together, opens on
 the side with more room, shifts inward and scrolls long lists inside its
 frame. The textarea drives the cursor in a slash list. In the table picker,
-Tab enters Columns and Shift-Tab enters Rows. Tab then stays in the picker.
+Tab enters Columns and Shift-Tab enters Rows. Both then cycle through Back,
+the steppers, the fields and Insert, skipping disabled controls.
 In Saved replies, Tab reaches the selected reply’s Remove button. Its icon
-uses the cursor row’s `on_accent` ink. Removing a reply returns focus to the
+uses the cursor row’s `on_accent` ink. When Back has focus, Save This Draft
+does not show the cursor. Removing a reply returns focus to the
 textarea and reveals the next reply, or the previous one at the end.
 Esc closes the picker and returns to the textarea before it closes the form.
 
