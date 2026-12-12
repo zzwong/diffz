@@ -2,7 +2,8 @@
 use super::*;
 use crate::app::Workbench;
 use crate::design::{
-    NoticeTone, RADIUS_MD, SPACE_12, button, fill_overlay, image_fill, key_hints, notice,
+    NoticeTone, RADIUS_MD, SPACE_12, button, fill_overlay, image_fill, key_hints_without_enter,
+    notice,
 };
 use crate::theme::Ground;
 use gpui_kit::{prelude::*, *};
@@ -137,9 +138,9 @@ impl Workbench {
             .into_any_element(),
         };
         let hints: &[(&str, &str)] = if both {
-            &[("← →", "Before or after")]
+            &[("← →", "Before or after"), ("Esc", "Close")]
         } else {
-            &[]
+            &[("Esc", "Close")]
         };
         let close = cx.listener(|this, _: &(), window, cx| this.close_viewer(window, cx));
         Some(
@@ -158,10 +159,9 @@ impl Workbench {
                         .flex_col()
                         .child(body),
                 )
-                .footer(key_hints(
+                .footer(key_hints_without_enter(
                     "viewer-keys",
                     hints,
-                    "Close",
                     skin,
                     Ground::Raised,
                 ))

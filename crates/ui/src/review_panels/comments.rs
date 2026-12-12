@@ -28,7 +28,22 @@ pub(super) fn thread_roots(snapshot: &Snapshot) -> Vec<&ThreadComment> {
 
 /// `1 message`, `3 messages`.
 fn messages(count: usize) -> String {
-    format!("{count} message{}", if count == 1 { "" } else { "s" })
+    diffz_core::plural::count(count, "message", "messages")
+}
+
+/// The line under the Comments list: what the review holds.
+fn saved_counts(drafts: usize, threads: usize, conversation: usize) -> String {
+    use diffz_core::plural::count;
+    format!(
+        "{} saved locally · {} · {}",
+        count(drafts, "draft", "drafts"),
+        count(threads, "review thread", "review threads"),
+        count(
+            conversation,
+            "conversation comment",
+            "conversation comments"
+        ),
+    )
 }
 
 impl Workbench {
@@ -69,11 +84,10 @@ impl Workbench {
             );
         }
         let roots = thread_roots(&active.snapshot);
-        let mut summary = format!(
-            "{} drafts saved locally · {} review threads · {} conversation comments",
+        let mut summary = saved_counts(
             active.drafts.len(),
             roots.len(),
-            active.snapshot.overview.conversation.len()
+            active.snapshot.overview.conversation.len(),
         );
         if let Some(secs) = active.snapshot.overview.captured_at {
             summary.push_str(&format!(
@@ -115,7 +129,7 @@ impl Workbench {
                     let line_label = if d.is_file_level() {
                         "file comment".to_string()
                     } else {
-                        format!("{} {}", d.side.api(), d.line)
+                        d.side.span(d.line, d.line)
                     };
                     let mut entry = Item::new(("overview-draft", index), "Local draft");
                     entry.label = format!("Draft {path}:{line_label}").into();
@@ -247,11 +261,23 @@ pub(super) fn press(
 
 #[cfg(test)]
 mod tests {
-    use super::messages;
+    use super::{messages, saved_counts};
 
     #[test]
     fn a_thread_counts_its_messages_in_the_right_number() {
         assert_eq!(messages(1), "1 message");
         assert_eq!(messages(3), "3 messages");
+    }
+
+    #[test]
+    fn the_saved_counts_agree_with_each_number() {
+        assert_eq!(
+            saved_counts(1, 1, 1),
+            "1 draft saved locally · 1 review thread · 1 conversation comment"
+        );
+        assert_eq!(
+            saved_counts(0, 2, 3),
+            "0 drafts saved locally · 2 review threads · 3 conversation comments"
+        );
     }
 }

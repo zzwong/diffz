@@ -4,9 +4,10 @@
 //! card and row follow its `settings_window/kit.rs`.
 use super::controls::{ClickHandler, Shown, focus_ring, keycap_drawn, tab_stop};
 use super::tokens::{Role as Ty, *};
+use super::tooltip::with_pointer_tooltip;
 use super::type_style::TypeStyle;
 use crate::theme::{Ground, Ink, Skin, Tone};
-use gpui_kit::component::{Icon, IconName, tooltip::Tooltip};
+use gpui_kit::component::{Icon, IconName};
 use gpui_kit::{Role, prelude::*, *};
 use std::{ops::Range, rc::Rc};
 
@@ -546,7 +547,7 @@ impl RenderOnce for ListRow {
                 d.group_hover(ROW_GROUP, move |s| s.bg(hover))
             })
             .when_some(self.tooltip.take(), |d, text| {
-                d.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
+                with_pointer_tooltip(d, text, skin)
             });
         let control = crate::design::a11y::Control::new(main, enabled);
         div()

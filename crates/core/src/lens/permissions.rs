@@ -344,7 +344,8 @@ fn summary(widen: usize, unknown: usize) -> String {
             if n == 1 { "changes" } else { "change" }
         ),
         (_, n) => format!(
-            "{widens}. {n} more {} an agent permission list the hunk does not show",
+            "{widens}. {n} more {} {} an agent permission list the hunk does not show",
+            lines(n),
             if n == 1 { "changes" } else { "change" }
         ),
     }
@@ -1312,7 +1313,12 @@ mod tests {
         );
         assert_eq!(
             summary(2, 1),
-            "2 lines widen what an agent or workflow may do. 1 more changes an agent \
+            "2 lines widen what an agent or workflow may do. 1 more line changes an agent \
+             permission list the hunk does not show"
+        );
+        assert_eq!(
+            summary(1, 3),
+            "1 line widens what an agent or workflow may do. 3 more lines change an agent \
              permission list the hunk does not show"
         );
     }

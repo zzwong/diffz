@@ -7,18 +7,22 @@ pub mod a11y;
 pub mod controls;
 pub mod frames;
 pub mod gallery;
+pub mod glyphs;
 pub mod markdown;
 pub mod media;
 pub mod rows;
 #[cfg(test)]
 mod tests;
 mod tokens;
+pub mod tooltip;
 mod type_style;
 
 pub use controls::*;
 pub use frames::*;
+pub use glyphs::*;
 pub use markdown::*;
 pub use media::*;
 pub use rows::*;
 pub use tokens::*;
+pub use tooltip::*;
 pub use type_style::TypeStyle;

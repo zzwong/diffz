@@ -7,13 +7,13 @@
 //! (status marks, drawn static here).
 use super::a11y::Control;
 use super::tokens::{Role as Ty, *};
+use super::tooltip::with_tooltip;
 use super::type_style::TypeStyle;
 use crate::icons::AppIcon;
 use crate::theme::{Ground, Ink, Skin, Tone};
 use gpui_kit::component::{
     Icon, IconName,
     input::{Input, InputState, Textarea, TextareaState},
-    tooltip::Tooltip,
 };
 use gpui_kit::{Role, prelude::*, *};
 use std::{rc::Rc, time::Duration};
@@ -78,7 +78,7 @@ pub(crate) fn tab_stop(el: Stateful<Div>, handle: Option<&FocusHandle>) -> State
     }
 }
 
-fn icon_el(icon: Icon, size: Pixels, color: Hsla) -> Icon {
+pub(super) fn icon_el(icon: Icon, size: Pixels, color: Hsla) -> Icon {
     icon.size(size).text_color(color)
 }
 
@@ -479,10 +479,7 @@ impl Button {
             el
         };
         let el = match &self.tooltip {
-            Some(text) => {
-                let text = text.clone();
-                el.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
-            }
+            Some(text) => with_tooltip(el, text.clone(), skin),
             None => el,
         };
         Control::new(el, enabled)
@@ -1066,8 +1063,8 @@ pub fn key_hints(
     hint_row(id, hints, Some(enter), skin, ground)
 }
 
-/// The footer for a moment when Enter does nothing the dialog can name, such as in a text box
-/// where it starts a new line.
+/// The footer for a moment when Enter has no words of its own, such as in a text box where it
+/// starts a new line, or in a viewer where it only repeats what Esc names.
 pub fn key_hints_without_enter(
     id: impl Into<ElementId>,
     hints: &[(&str, &str)],
@@ -1206,10 +1203,7 @@ impl KeyHint {
             el
         };
         let el = match &self.tooltip {
-            Some(text) => {
-                let text = text.clone();
-                el.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
-            }
+            Some(text) => with_tooltip(el, text.clone(), skin),
             None => el,
         };
         Control::new(el, true)
