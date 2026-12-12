@@ -126,6 +126,11 @@ impl Workbench {
         let previous = description.visible.clone();
         let this = cx.weak_entity();
         column
+            .on_key_down(cx.listener(|app, event, window, _| {
+                if let Some(d) = &mut app.media.description {
+                    d.keys.arm(event, window);
+                }
+            }))
             .on_children_prepainted(move |bounds, window, cx| {
                 let clip = window.content_mask().bounds;
                 let visible: Vec<_> = eligible

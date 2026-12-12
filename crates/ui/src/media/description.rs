@@ -2,7 +2,7 @@
 use super::*;
 use crate::review_panels::PanelList;
 use diffz_core::review_details::description::{Access, Block, Failure, Picture, Source, blocks};
-use gpui_kit::{KeyDownEvent, SharedString, Window};
+use gpui_kit::{KeyDownEvent, KeyboardButton, SharedString, Window};
 use std::sync::RwLock;
 
 pub(crate) struct Description {
@@ -17,20 +17,30 @@ pub(crate) struct Description {
 pub(crate) struct PictureKeys {
     enter: bool,
     space: bool,
+    armed: Option<KeyboardButton>,
 }
 
 impl PictureKeys {
-    fn held(&mut self, key: &str) -> Option<&mut bool> {
+    fn button(key: &str) -> Option<KeyboardButton> {
         match key {
-            "enter" => Some(&mut self.enter),
-            "space" => Some(&mut self.space),
+            "enter" => Some(KeyboardButton::Enter),
+            "space" => Some(KeyboardButton::Space),
             _ => None,
         }
     }
 
-    pub fn release(&mut self, key: &str) {
-        if let Some(held) = self.held(key) {
-            *held = false;
+    fn held(&mut self, button: KeyboardButton) -> &mut bool {
+        match button {
+            KeyboardButton::Enter => &mut self.enter,
+            KeyboardButton::Space => &mut self.space,
+        }
+    }
+
+    /// Only a down that bubbled through the picture's disclosure guard can
+    /// complete a click. GPUI's own pending click tracks focus, not the key.
+    pub fn arm(&mut self, event: &KeyDownEvent, window: &Window) {
+        if !event.is_held && !window.default_prevented() && !event.keystroke.modifiers.modified() {
+            self.armed = Self::button(&event.keystroke.key);
         }
     }
 }
@@ -110,16 +120,30 @@ impl Description {
     /// Even an unmarked second down must not arm GPUI's click on release.
     /// Track the whole window, but only suppress clicks on our own controls.
     pub fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window) {
-        if let Some(held) = self.keys.held(&event.keystroke.key)
+        self.keys.armed = None;
+        if let Some(button) = PictureKeys::button(&event.keystroke.key)
             && !event.is_held
-            && std::mem::replace(held, true)
-            && self
-                .parts
-                .iter()
-                .any(|part| matches!(part, Part::Image(p) if p.focus.is_focused(window)))
+            && std::mem::replace(self.keys.held(button), true)
+            && self.picture_focused(window)
         {
             window.prevent_default();
         }
+    }
+
+    pub fn key_up(&mut self, key: &str, window: &mut Window) {
+        let armed = self.keys.armed.take();
+        if let Some(button) = PictureKeys::button(key) {
+            *self.keys.held(button) = false;
+            if armed != Some(button) && self.picture_focused(window) {
+                window.prevent_default();
+            }
+        }
+    }
+
+    fn picture_focused(&self, window: &Window) -> bool {
+        self.parts
+            .iter()
+            .any(|part| matches!(part, Part::Image(p) if p.focus.is_focused(window)))
     }
 
     pub fn install(&mut self, parts: Vec<Projected>, cx: &App) {

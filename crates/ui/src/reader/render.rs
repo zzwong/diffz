@@ -430,9 +430,9 @@ impl Render for Workbench {
                 }
                 a.handle_keys(event, w, c);
             }))
-            .capture_key_up(cx.listener(|a, event: &KeyUpEvent, _, _| {
+            .capture_key_up(cx.listener(|a, event: &KeyUpEvent, w, _| {
                 if let Some(d) = &mut a.media.description {
-                    d.keys.release(&event.keystroke.key);
+                    d.key_up(&event.keystroke.key, w);
                 }
             }))
             .on_action(cx.listener(|a, _: &commands::Home, w, c| a.command(Command::Home, w, c)))

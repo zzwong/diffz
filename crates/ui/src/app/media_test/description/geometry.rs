@@ -232,6 +232,26 @@ fn key_release_elsewhere_does_not_arm_or_disable_a_prompt(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn a_clipped_press_cannot_complete_an_earlier_key_down(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let (_, v) = open(cx, &mixed(), blobs.clone());
+    v.update(|w, cx| {
+        w.press("tab", cx);
+        w.press("tab", cx);
+        down(w, cx, "enter", false);
+        w.scroll(PANEL, ScrollDelta::Pixels(point(px(0.), px(-900.))), cx);
+        assert!(!w.find(("description-host", 0usize)).visible());
+        down(w, cx, "space", false);
+        prompt(w, 0, FIRST);
+        up(w, cx, "space");
+        up(w, cx, "enter");
+        prompt(w, 0, FIRST);
+    });
+    settle(v);
+    assert!(blobs.images.lock().unwrap().is_empty());
+}
+
+#[gpui_kit::test]
 fn a_keyboard_reveal_does_not_swallow_a_separate_click(cx: &mut TestAppContext) {
     let blobs = Arc::new(Blobs::default());
     let (app, v) = open(cx, &mixed(), blobs.clone());
