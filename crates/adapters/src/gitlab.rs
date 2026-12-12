@@ -1,4 +1,5 @@
 //! glab transport for a chosen host. Reads have limits; uncertain writes stay one-shot.
+mod placement;
 use crate::{
     Result,
     check_collection::{nonempty, read_rows},
@@ -733,27 +734,27 @@ impl GitlabReader {
         let files = self.pages(a, &format!("{}/diffs", a.root()), c.clone())?;
         let paths: std::collections::BTreeSet<_> =
             patch.files.iter().map(|f| f.display_path()).collect();
-        let listed: std::collections::BTreeSet<_> = files
+        let listed: std::collections::BTreeMap<_, _> = files
             .iter()
             .map(|f| {
                 let new = f["new_path"].as_str().unwrap_or("");
-                if paths.contains(new) {
+                let path = if paths.contains(new) {
                     new
                 } else {
                     f["old_path"].as_str().unwrap_or("")
-                }
+                };
+                (path, f)
             })
             .collect();
         if files.len() != patch.files.len()
             || listed.len() != paths.len()
-            || listed.iter().any(|p| !paths.contains(*p))
+            || listed.keys().any(|p| !paths.contains(*p))
             || files
                 .iter()
                 .any(|f| f["too_large"] == true || f["collapsed"] == true)
         {
             return Err("GitLab did not provide every diff file; review was refused".into());
         }
-        drop(files);
         let discussions = self.pages(a, &format!("{}/discussions", a.root()), c.clone())?;
         let mut overview = Overview {
             description: m["description"].as_str().map(str::to_owned),
@@ -767,8 +768,11 @@ impl GitlabReader {
             ..Default::default()
         };
         self.read_decision(a, c.clone(), &mut overview);
-        let comments = discussion_comments(&discussions, &mut overview);
+        let mut comments = discussion_comments(&discussions, &mut overview);
         drop(discussions);
+        placement::check(&mut comments, &patch.files, &listed);
+        drop(listed);
+        drop(files);
         overview.check_collection = Some(CheckCollection::Complete);
         // Validate before filtering: a missing SHA is not evidence of another revision.
         let mut pipelines = read_rows(

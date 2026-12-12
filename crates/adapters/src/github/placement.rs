@@ -1,9 +1,10 @@
 //! A moved anchor can contradict the current listing even when the
 //! comment's historical excerpt no longer describes the loaded patch.
 use super::{Result, blob, thread};
+use crate::placement::{RowConflicts, empty_blob};
 use diffz_core::{
     domain::{Side, ThreadComment, same_object_id},
-    patch::{ChangeKind, FileChange, ParseLimits, PatchReport, parse_patch},
+    patch::{ChangeKind, FileChange, PatchReport},
 };
 use serde_json::Value;
 use std::{cell::OnceCell, collections::HashMap};
@@ -62,8 +63,7 @@ struct Evidence {
     file_conflict: bool,
     wrong_source: bool,
     empty_head: bool,
-    left: Vec<u32>,
-    right: Vec<u32>,
+    rows: RowConflicts,
 }
 
 impl Evidence {
@@ -72,6 +72,7 @@ impl Evidence {
         let Some(entry) = listing.entries.get(path) else {
             // Only a reconstructed patch must have a corresponding listing.
             evidence.file_conflict = fallback;
+            evidence.rows = RowConflicts::new(file, None, None);
             return evidence;
         };
         let Some(entry) = entry else {
@@ -114,55 +115,29 @@ impl Evidence {
                     .is_none_or(|old| old.bytes() != p.as_bytes())
             });
         evidence.empty_head = blob::empty_head(file, listing);
-        // A 406 reconstruction already uses this exact text. Otherwise compare
-        // only counted rows, never hunk boundaries or amounts of context.
-        if !fallback
-            && let Some(text) = entry["patch"].as_str()
-            && text.starts_with("@@ ")
-            && text.len() <= ParseLimits::default().max_bytes
-            && let Ok(listed) = parse_patch(
-                format!("diff --git a/f b/f\n{text}").as_bytes(),
-                ParseLimits::default(),
-            )
-            && let [current] = listed.files.as_slice()
-        {
-            evidence.left = disagreements(file, current, Side::Left);
-            evidence.right = disagreements(file, current, Side::Right);
-        }
+        // A 406 reconstruction already uses this exact text. The listing
+        // can still identify an empty blob even without a raw index line.
+        let text = if fallback {
+            None
+        } else {
+            entry["patch"].as_str()
+        };
+        let listed_side = if file.new_path.is_none() {
+            Side::Left
+        } else {
+            Side::Right
+        };
+        let empty = entry["sha"]
+            .as_str()
+            .is_some_and(empty_blob)
+            .then_some(listed_side);
+        evidence.rows = RowConflicts::new(file, text, empty);
         evidence
     }
 
     fn conflicts(&self, side: Side, start: u32, end: u32) -> bool {
-        let lines = match side {
-            Side::Left => &self.left,
-            Side::Right => &self.right,
-        };
         self.file_conflict
             || (side == Side::Left && self.wrong_source)
-            || lines
-                .get(lines.partition_point(|&n| n < start))
-                .is_some_and(|&n| n <= end)
+            || self.rows.overlaps(side, start, end)
     }
-}
-
-// Both parsers enforce increasing coordinates. Merge once per side and
-// keep only the disagreements, so even overlapping ranges need no row scan.
-fn disagreements(raw: &FileChange, listed: &FileChange, side: Side) -> Vec<u32> {
-    fn lines(file: &FileChange, side: Side) -> impl Iterator<Item = (u32, &str)> {
-        file.hunks
-            .iter()
-            .flat_map(|h| &h.rows)
-            .filter_map(move |row| Some((row.number(side)?, row.text.as_ref())))
-    }
-    let mut other = lines(listed, side).peekable();
-    let mut conflicts = Vec::new();
-    for (line, text) in lines(raw, side) {
-        while other.next_if(|&(n, _)| n < line).is_some() {}
-        if let Some((_, expected)) = other.next_if(|&(n, _)| n == line)
-            && text != expected
-        {
-            conflicts.push(line);
-        }
-    }
-    conflicts
 }

@@ -340,6 +340,10 @@ mod stable_listing {
     // Use a fresh reader and database for every split response, even when
     // the raw patch and both metadata samples stay exactly the same.
     fn check(diff: &str, files: &[Value], left: bool, right: bool) {
+        check_range(diff, files, left, right, left);
+    }
+
+    fn check_range(diff: &str, files: &[Value], left: bool, right: bool, range_valid: bool) {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
         let reader = review_reader(dir);
@@ -371,7 +375,7 @@ mod stable_listing {
                     13,
                     Side::Left,
                     3,
-                    left && file.line(Side::Left, 3).is_some(),
+                    range_valid && file.line(Side::Left, 3).is_some(),
                 ),
             ] {
                 let point = SourcePoint {
@@ -460,6 +464,44 @@ mod stable_listing {
         check(&current, &[], true, true);
         check(&current, &[json!({"filename":"a.rs"})], true, true);
         check(&current, &[entry("modified", Some("tax.rs"))], false, true);
+    }
+
+    #[test]
+    fn current_listing_checks_row_kind_and_paired_context_coordinates() {
+        let current = raw("a.rs", "", "price");
+        let mut listed = entry("modified", None);
+        listed["patch"] = json!("@@ -2 +9 @@\n     price()");
+        check(&current, &[listed.clone()], false, true);
+        listed["patch"] = json!("@@ -9 +2 @@\n     final_price()");
+        check(&current, &[listed.clone()], true, false);
+        listed["patch"] = json!("@@ -9 +3 @@\n }");
+        check_range(&current, &[listed], true, true, false);
+    }
+
+    #[test]
+    fn current_listing_empty_blob_cannot_supply_a_line() {
+        let current = raw("a.rs", "", "price");
+        let no_index = current
+            .lines()
+            .filter(|line| !line.starts_with("index "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let empty = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
+        check_range(
+            &no_index,
+            &[json!({"filename":"a.rs","sha":empty})],
+            true,
+            false,
+            false,
+        );
+        check(
+            &no_index,
+            &[json!({"filename":"a.rs","sha":&empty[..7]})],
+            true,
+            true,
+        );
+        let raw_empty = current.replace(HEAD_BLOB, empty);
+        check_range(&raw_empty, &[], true, false, false);
     }
 
     #[test]
