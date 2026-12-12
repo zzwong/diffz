@@ -4,7 +4,7 @@
 //! lens's file half reads them through [`RevisionFiles`] and does no I/O of its own.
 use crate::{
     domain::{FileId, RepoPath, Side, Snapshot},
-    patch::{ChangeKind, ContentKind, FileChange, OMITTED_TEXT, RowKind},
+    patch::{ChangeKind, ContentKind, FileChange, RowKind},
     provider::Cancellation,
 };
 use std::{collections::HashMap, sync::Arc};
@@ -114,7 +114,7 @@ pub fn from_patch(file: &FileChange, side: Side) -> Option<FileRead> {
         return None;
     }
     let hunk = match file.hunks.as_slice() {
-        [] if is_empty(file, side) => return Some(FileRead::Text("".into())),
+        [] if file.is_empty_on(side) => return Some(FileRead::Text("".into())),
         [hunk] => hunk,
         _ => return None,
     };
@@ -137,33 +137,6 @@ pub fn from_patch(file: &FileChange, side: Side) -> Option<FileRead> {
         return Some(FileRead::TooLarge);
     }
     Some(FileRead::Text(text.into()))
-}
-
-/// Git's object IDs for an empty blob, in SHA-1 and SHA-256.
-const EMPTY_BLOBS: [&str; 2] = [
-    "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
-    "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813",
-];
-/// Whether a text file with no hunks is empty on `side`. Git writes no hunk for an empty file,
-/// but hosted patches also drop the hunks of a file whose text the provider left out, and mark
-/// it with [`OMITTED_TEXT`]. An object ID other than the empty blob's also means there is text.
-fn is_empty(file: &FileChange, side: Side) -> bool {
-    if file
-        .metadata
-        .iter()
-        .any(|line| line.ends_with(OMITTED_TEXT))
-    {
-        return false;
-    }
-    let oid = match side {
-        Side::Left => file.old_oid.as_deref(),
-        Side::Right => file.new_oid.as_deref(),
-    };
-    oid.is_none_or(|oid| {
-        let oid = oid.to_ascii_lowercase();
-        // Git abbreviates object IDs to at least 4 digits.
-        oid.len() >= 4 && EMPTY_BLOBS.iter().any(|empty| empty.starts_with(&oid))
-    })
 }
 
 /// Read-only access to the files a lens claimed, one map per side, keyed by the path the file

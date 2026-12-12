@@ -28,10 +28,15 @@ fn status(kind: ChangeKind) -> (&'static str, &'static str, Tone) {
     }
 }
 
-/// Line counts a file shows beside its name. A binary or submodule change has no lines to
-/// count, so it shows none.
-fn line_counts(content: ContentKind, additions: usize, deletions: usize) -> Option<(usize, usize)> {
-    (content == ContentKind::Text).then_some((additions, deletions))
+/// Line counts a file shows beside its name, here and in the reader's header. A file that
+/// changed no lines, whatever it is, shows none: a mode change, an empty file, a binary or a
+/// submodule would only say "+0 −0".
+pub(super) fn line_counts(
+    content: ContentKind,
+    additions: usize,
+    deletions: usize,
+) -> Option<(usize, usize)> {
+    (content == ContentKind::Text && additions + deletions > 0).then_some((additions, deletions))
 }
 
 fn severity_tone(severity: Severity) -> Option<Tone> {
@@ -180,21 +185,42 @@ pub(super) fn file_row(
                             .child(row.prefix.clone()),
                     )
                 })
-                .child(
-                    div()
+                // The name is never squeezed by its directories or by an old name, since those
+                // shrink first. When it alone is wider than the row it is cut in the middle,
+                // which keeps a file's extension. A commit's subject is prose and is cut at the
+                // end.
+                .child({
+                    let label = div()
                         .min_w_0()
                         .flex_shrink_0()
-                        .truncate()
-                        .child(row.label.clone()),
-                )
+                        .max_w_full()
+                        .overflow_hidden()
+                        .whitespace_nowrap();
+                    if row.commit.is_some() {
+                        label.text_ellipsis()
+                    } else {
+                        label.text_ellipsis_middle()
+                    }
+                    .child(row.label.clone())
+                })
                 .when_some(row.old_name.clone(), |d, name| {
+                    // An icon, since the code font has no arrow glyph and a fallback face draws
+                    // one too small and low.
                     d.child(
                         div()
+                            .h_flex()
+                            .items_center()
                             .min_w_0()
-                            .truncate()
+                            .overflow_hidden()
+                            .gap(SPACE_2)
                             .ml(SPACE_4)
                             .text_color(faint)
-                            .child(format!("← {name}")),
+                            .child(
+                                Icon::from(AppIcon::ArrowLeft)
+                                    .size(ICON_SIZE_SMALL)
+                                    .flex_shrink_0(),
+                            )
+                            .child(div().min_w_0().truncate().child(name)),
                     )
                 }),
         )
@@ -682,10 +708,14 @@ mod tests {
     }
 
     #[test]
-    fn a_binary_file_shows_no_counts_and_a_text_file_does() {
+    fn a_file_shows_counts_only_when_text_lines_changed() {
         assert_eq!(line_counts(ContentKind::Text, 3, 1), Some((3, 1)));
+        assert_eq!(line_counts(ContentKind::Text, 2, 0), Some((2, 0)));
+        assert_eq!(line_counts(ContentKind::Text, 0, 4), Some((0, 4)));
         assert_eq!(line_counts(ContentKind::Binary, 0, 0), None);
         assert_eq!(line_counts(ContentKind::Submodule, 0, 0), None);
+        // A mode change or an empty file: no line changed.
+        assert_eq!(line_counts(ContentKind::Text, 0, 0), None);
     }
 
     #[test]

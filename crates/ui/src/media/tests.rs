@@ -150,7 +150,7 @@ fn an_image_path_git_diffs_as_text_keeps_its_lines() {
     }
     assert_eq!(
         note_for(&local, &files[2]).as_deref(),
-        Some("Renamed from old.png, contents unchanged (100% similar)")
+        Some("Renamed from old.png. The contents are unchanged (100% similar).")
     );
 }
 
