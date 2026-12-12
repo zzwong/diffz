@@ -234,6 +234,16 @@ impl Skin {
         c(self.ink_rgb(ink, to_rgb(fill)))
     }
 
+    /// Prefer the existing interactive ink only if it also clears the reading
+    /// threshold on the actual row fill. Otherwise start from the theme role.
+    pub(crate) fn row_ink(self, preferred: Hsla, role: Ink, fill: Hsla) -> Hsla {
+        if to_rgb(preferred).contrast_ratio(to_rgb(fill)) >= READ_RATIO {
+            preferred
+        } else {
+            self.ink(role, fill)
+        }
+    }
+
     /// A tone colour as text on `fill`, solved to read at 4.5:1.
     pub fn tone_ink(self, tone: Tone, fill: Hsla) -> Hsla {
         let fill = to_rgb(fill);
@@ -719,15 +729,25 @@ mod tests {
 
     #[test]
     fn evidence_sources_and_pair_labels_contrast_with_their_actual_fills() {
-        let palette = include_str!("../../core/tests/fixtures/themes/gruvbox/colors.toml")
-            .replace("#504945", "#69615c");
-        let palette = diffz_core::palette::Palette::parse(&palette).unwrap();
-        let custom = Skin::from_theme(&Theme::from_palette(palette));
+        let custom = |selection: &str| {
+            let palette = include_str!("../../core/tests/fixtures/themes/gruvbox/colors.toml")
+                .replace("#504945", selection);
+            let palette = diffz_core::palette::Palette::parse(&palette).unwrap();
+            Skin::from_theme(&Theme::from_palette(palette))
+        };
+        let mid = custom("#6c6c6c");
+        assert_eq!(to_rgb(mid.raised), Rgb(108, 108, 108));
+        assert_eq!(
+            to_rgb(mid.tint(Tone::Accent, Ground::Raised)),
+            Rgb(111, 119, 117)
+        );
+        let custom = custom("#69615c");
         assert_eq!(to_rgb(custom.raised), Rgb(105, 97, 92));
         for (dark, skin) in [
             (false, Skin::new(false)),
             (true, Skin::new(true)),
             (true, custom),
+            (true, mid),
         ] {
             let check = |ink, fill, min| {
                 let ratio = to_rgb(ink).contrast_ratio(to_rgb(fill));
@@ -738,14 +758,36 @@ mod tests {
                 );
                 assert!(ratio >= min);
             };
-            for source in crate::review_panels::evidence_rows(skin) {
+            for (i, source) in crate::review_panels::evidence_rows(skin)
+                .into_iter()
+                .enumerate()
+            {
                 let row = source.colors();
-                for fill in [row.fill.unwrap_or(skin.raised), row.hover.unwrap()] {
-                    check(row.title, fill, 4.5);
-                    check(row.detail, fill, 4.5);
+                let rest = row.fill.unwrap_or(skin.raised);
+                let hover = row.hover.unwrap();
+                let (title, detail) = source.resting_labels(row);
+                eprintln!("source {i}: rest/focus then hover");
+                check(title, rest, 4.5);
+                check(detail, rest, 4.5);
+                check(row.title, hover, 4.5);
+                check(row.detail, hover, 4.5);
+                if skin.raised == Skin::new(dark).raised {
+                    assert_eq!((title, detail), (row.title, row.detail));
+                    assert_ne!(title, detail);
                 }
             }
-            for ground in [Ground::Surface, Ground::Raised] {
+            use crate::design::{ButtonStyle, button_colors};
+            for style in [ButtonStyle::Quiet, ButtonStyle::Neutral] {
+                let button = button_colors(style, false, true, skin, Ground::Base);
+                let fill = if style == ButtonStyle::Quiet {
+                    skin.base
+                } else {
+                    button.fill
+                };
+                check(button.ink, fill, 4.5);
+                check(button.hover_ink, button.hover, 4.5);
+            }
+            for ground in Ground::ALL {
                 let fill = skin.ground(ground);
                 check(skin.ink(Ink::Text, fill), fill, 4.5);
                 check(skin.ink(Ink::Muted, fill), fill, 4.5);

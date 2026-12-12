@@ -11,8 +11,8 @@ use gpui_kit::component::{Icon, IconName};
 use gpui_kit::{Role, prelude::*, *};
 use std::{ops::Range, rc::Rc};
 
-/// The colours of a row in one state. Inks for a resting row are solved against its hover
-/// fill, the weaker of the two, so they read on both.
+/// Shared row treatment. The interactive inks are solved on the hover fill;
+/// ListRow checks its two label lines separately on the resting fill.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RowColors {
     pub fill: Option<Hsla>,
@@ -101,6 +101,19 @@ pub fn clean_matches(text: &str, ranges: &[Range<usize>]) -> Vec<Range<usize>> {
 
 /// The hover group of a row and its accessory, so both take the hover fill together.
 const ROW_GROUP: &str = "design-list-row";
+
+fn label_line(line: Div, id: &'static str, rest: Hsla, hover: Option<Hsla>) -> AnyElement {
+    let line = line.text_color(rest);
+    if let Some(ink) = hover.filter(|&ink| ink != rest) {
+        // Text takes its ink during layout, before the group's hitbox exists.
+        // Only lines that switch ink need to carry hover across passes.
+        line.id(id)
+            .group_hover(ROW_GROUP, move |s| s.text_color(ink))
+            .into_any_element()
+    } else {
+        line.into_any_element()
+    }
+}
 
 /// One row of a list, picker or menu.
 #[derive(IntoElement)]
@@ -325,10 +338,28 @@ impl ListRow {
         )
     }
 
+    /// Keep a stable ink across hover when it reads on both fills. On mid-tone
+    /// grounds the two fills can require opposite ends of the palette.
+    pub(crate) fn resting_labels(&self, colors: RowColors) -> (Hsla, Hsla) {
+        if self.shown == Shown::Hover || colors.hover.is_none() {
+            return (colors.title, colors.detail);
+        }
+        let fill = colors.fill.unwrap_or_else(|| self.skin.ground(self.ground));
+        (
+            self.skin.row_ink(colors.title, Ink::Text, fill),
+            self.skin.row_ink(colors.detail, Ink::Muted, fill),
+        )
+    }
+
     /// The pressable part of the row, as assistive technology sees it.
     pub fn main(&mut self) -> Stateful<Div> {
         let skin = self.skin;
         let colors = self.colors();
+        let (title_ink, detail_ink) = self.resting_labels(colors);
+        let live = self.on_click.is_some() || self.accessory.is_some();
+        let title_line = |d| label_line(d, "row-title", title_ink, live.then_some(colors.title));
+        let detail_line =
+            |d| label_line(d, "row-detail", detail_ink, live.then_some(colors.detail));
         let detail = self.disabled.clone().or_else(|| self.detail.clone());
         let two_lines = detail.is_some() || !self.chips.is_empty();
         let highlights: Vec<_> = clean_matches(&self.title, &self.matches)
@@ -434,7 +465,6 @@ impl ListRow {
                                     .min_w_0()
                                     .ty(self.title_role)
                                     .font_weight(colors.weight)
-                                    .text_color(colors.title)
                                     .overflow_hidden()
                                     .map(|d| {
                                         if self.path {
@@ -444,18 +474,19 @@ impl ListRow {
                                         }
                                     })
                                     .whitespace_nowrap()
-                                    .child(title),
+                                    .child(title)
+                                    .map(title_line),
                             ),
                     )
                     .when_some(detail, |d, detail| {
                         d.child(
                             div()
                                 .ty(Ty::Caption)
-                                .text_color(colors.detail)
                                 .overflow_hidden()
                                 .text_ellipsis()
                                 .whitespace_nowrap()
-                                .child(detail),
+                                .child(detail)
+                                .map(detail_line),
                         )
                     })
                     .when(!chips.is_empty(), |d| {
@@ -874,6 +905,75 @@ mod tests {
             assert!(row.path);
             assert_eq!(row.title.as_str(), full);
             assert_eq!(row.tooltip.as_deref(), Some(full.as_str()));
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_row_switches_ink_during_text_layout_and_switches_back(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt;
+        use std::cell::Cell;
+
+        #[derive(IntoElement)]
+        struct ReadInk(Rc<Cell<Hsla>>);
+        impl RenderOnce for ReadInk {
+            fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+                self.0.set(window.text_style().color);
+                "Show in Diff"
+            }
+        }
+        struct Sample(Rc<Cell<Hsla>>);
+        impl Render for Sample {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let skin = Skin::new(true);
+                div()
+                    .child(div().id("outside").test_support().child("Files"))
+                    .child(
+                        div()
+                            .group(ROW_GROUP)
+                            .child(div().id("row").test_support().child(label_line(
+                                div().child(ReadInk(self.0.clone())),
+                                "row-detail",
+                                skin.text,
+                                Some(skin.base),
+                            ))),
+                    )
+            }
+        }
+        let ink = Rc::new(Cell::new(Hsla::default()));
+        let (_, visual) = cx.add_window_view(|_, _| Sample(ink.clone()));
+        visual.update(|w, cx| {
+            let skin = Skin::new(true);
+            for (target, expected) in [
+                ("outside", skin.text),
+                ("row", skin.base),
+                ("outside", skin.text),
+            ] {
+                w.render_frame(cx);
+                w.hover(target, cx);
+                w.render_frame(cx);
+                assert_eq!(ink.get(), expected);
+            }
+        });
+    }
+
+    #[test]
+    fn built_in_list_states_keep_stable_title_and_detail_inks() {
+        for skin in [Skin::new(true), Skin::new(false)] {
+            for on in Ground::ALL {
+                for current in [false, true] {
+                    let row = || list_row("sample", "File", skin).on(on).current(current);
+                    for sample in [
+                        row(),
+                        row().shown(Shown::Hover),
+                        row().shown(Shown::Focus),
+                        row().cursor(true),
+                        row().disabled("Unavailable"),
+                    ] {
+                        let colors = sample.colors();
+                        assert_eq!(sample.resting_labels(colors), (colors.title, colors.detail));
+                    }
+                }
+            }
         }
     }
 
