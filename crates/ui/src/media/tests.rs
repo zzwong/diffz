@@ -289,6 +289,45 @@ fn an_image_path_git_diffs_as_text_keeps_its_lines() {
 }
 
 #[test]
+fn a_refresh_hint_never_replaces_known_file_contents_or_changes() {
+    let snapshot = hosted(&["file.png"]);
+    let report = parse_patch(
+        concat!(
+            "diff --git a/new.png b/new.png\nnew file mode 100644\nindex 0000000..e69de29\n",
+            "diff --git a/mode.png b/mode.png\nold mode 100644\nnew mode 100755\n",
+            "diff --git a/text.png b/text.png\n@@ -1 +1 @@\n-old\n+new\n",
+        )
+        .as_bytes(),
+        Default::default(),
+    )
+    .unwrap();
+    for file in &report.files {
+        assert_eq!(note_for(&snapshot, file), file.empty_note());
+    }
+    let mut file = parse_patch(
+        b"diff --git a/new.png b/new.png\nnew file mode 100644\n",
+        Default::default(),
+    )
+    .unwrap()
+    .files
+    .remove(0);
+    file.metadata.push(format!(
+        "8-line change; GitHub {}",
+        diffz_core::patch::OMITTED_TEXT
+    ));
+    assert!(note_for(&snapshot, &file).unwrap().contains("left out"));
+    file.metadata.clear();
+    file.image_proof = Some(diffz_core::patch::ImageProof::new(
+        &snapshot.id,
+        &file.id,
+        false,
+        Some(Side::Right),
+    ));
+    assert_eq!(note_for(&snapshot, &file).as_deref(), Some("Empty file."));
+    assert!(!candidate(&snapshot, &file));
+}
+
+#[test]
 fn a_renamed_image_reads_each_side_from_its_own_path() {
     let local = local_patch(concat!(
         "diff --git a/old.png b/new.png
@@ -545,12 +584,15 @@ fn facts_are_shown_only_when_known() {
 #[test]
 fn a_size_change_is_named_only_when_both_sides_are_drawn() {
     assert_eq!(
-        dimension_change(&ready(800, 600, 1), &ready(1024, 768, 1)).as_deref(),
+        dimension_change(&ready(800, 600, 1), &ready(1024, 768, 1), false).as_deref(),
         Some("Dimensions changed: 800 × 600 → 1024 × 768")
     );
-    assert_eq!(dimension_change(&ready(8, 6, 1), &ready(8, 6, 2)), None);
     assert_eq!(
-        dimension_change(&ImageState::Missing, &ready(8, 6, 2)),
+        dimension_change(&ready(8, 6, 1), &ready(8, 6, 2), false),
+        None
+    );
+    assert_eq!(
+        dimension_change(&ImageState::Missing, &ready(8, 6, 2), false),
         None
     );
 }

@@ -310,7 +310,23 @@ fn only_unique_matching_patch_and_listing_identities_allow_reads() {
 fn known_empty_images_keep_the_empty_note_without_a_read() {
     let dir = tempfile::tempdir().unwrap();
     let (services, snapshot) = scenario(dir.path(), "empty");
+    let snapshot = services
+        .open(OpenRequest::Resume(snapshot.id), Cancellation::default())
+        .unwrap()
+        .snapshot;
+    assert!(snapshot.verify_identity());
     let file = &snapshot.patch.files[0];
+    let proof = file
+        .image_proof
+        .as_ref()
+        .expect("the listing proved the empty blob");
+    assert!(proof.matches(&snapshot.id, &file.id) && proof.empty_on(Side::Right));
+    assert_eq!(
+        diffz_core::revisions::from_patch(file, Side::Right)
+            .unwrap()
+            .text(),
+        Some("")
+    );
     assert_eq!(file.empty_note().as_deref(), Some("Empty file."));
     assert_eq!(file.content, ContentKind::Text);
     assert!(matches!(

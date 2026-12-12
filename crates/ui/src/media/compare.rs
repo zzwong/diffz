@@ -1,6 +1,6 @@
 //! The 2-up compare shown in place of the diff rows for a changed image.
 use super::*;
-use crate::app::Workbench;
+use crate::app::{Panel, Workbench};
 use crate::design::{
     MEDIA_STACK_BELOW, MediaBody, SPACE_8, SPACE_12, SPACE_16, button, media_card, media_note,
     media_pair, note, reveal_media_bounds,
@@ -8,7 +8,7 @@ use crate::design::{
 use crate::theme::Ground;
 use diffz_core::domain::Snapshot;
 use gpui_kit::{prelude::*, *};
-use std::cell::Cell;
+use std::{cell::Cell, rc::Rc};
 
 const REDIRECT_NOTE: &str = "GitHub CLI may follow redirects to other hosts.";
 
@@ -65,15 +65,54 @@ impl Workbench {
         if !candidate(&snapshot, file) {
             return None;
         }
+        let width = self.diff_pane_width(window);
+        let compact = width < MEDIA_STACK_BELOW / 2.;
+        let mode = if compact {
+            file.mode_change()
+                .map(|(old, new)| format!("Mode: {old} → {new}"))
+        } else {
+            file.mode_change_note()
+        };
         let store = self.media.store_for(&snapshot);
         if snapshot.remote.is_some() && !store.allowed(&file_id) {
             store.select(&file_id);
             let generation = store.generation();
             let skin = self.skin();
+            let consent = div()
+                .size_full()
+                .max_w(width)
+                .min_w_0()
+                .min_h_0()
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .items_start()
+                .p(SPACE_16)
+                .gap(SPACE_12)
+                .bg(skin.base);
+            // Two wide panels can leave less than a button's width. Do not
+            // leave a tab stop behind a panel, even during a file-tree peek.
+            if width < px(180.) || self.files_peek.shown() {
+                return Some(
+                    consent
+                        .child(note(
+                            "image-room",
+                            "Close a panel to load images.",
+                            skin,
+                            Ground::Base,
+                        ))
+                        .into_any_element(),
+                );
+            }
+            let visible = Rc::new(Cell::new(false));
+            let disclosed = visible.clone();
             let load = load_images_button(&file.display_path(), skin)
                 .focus_handle(&self.media.load_focus)
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    if let Some(store) = &mut this.media.store
+                    if disclosed.get()
+                        && this.panel == Panel::None
+                        && !this.files_peek.shown()
+                        && let Some(store) = &mut this.media.store
                         && store.allow(generation, &file_id)
                     {
                         this.diff_focus.focus(window, cx);
@@ -81,25 +120,29 @@ impl Workbench {
                     }
                 }));
             return Some(
-                div()
+                consent
+                    // A stack of source warnings can clip even a focused button.
+                    // Keyboard activation and clicks require the same painted disclosure.
+                    .on_children_prepainted(move |bounds, window, _| {
+                        let mask = window.content_mask().bounds;
+                        visible.set(bounds.iter().all(|b| b.intersect(&mask) == *b));
+                    })
                     .id("image-consent")
                     .track_focus(&self.diff_focus)
                     .key_context("WorkbenchDiff")
-                    .size_full()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .items_start()
-                    .p(SPACE_16)
-                    .gap(SPACE_12)
-                    .bg(skin.base)
-                    .when_some(file.mode_change_note(), |d, mode| {
-                        d.child(media_note(Some(mode), skin, Ground::Base))
+                    .when_some(mode, |d, mode| {
+                        d.child(media_note(Some(mode), skin, Ground::Base).flex_shrink_0())
                     })
-                    .child(note("image-redirects", REDIRECT_NOTE, skin, Ground::Base))
+                    .child(
+                        note("image-redirects", REDIRECT_NOTE, skin, Ground::Base)
+                            .debug_selector(|| "image-redirects".into())
+                            .w_full()
+                            .flex_shrink_0(),
+                    )
                     .child(
                         div()
                             .id("image-load-action")
+                            .flex_shrink_0()
                             .debug_selector(|| "load-images".into())
                             .child(load),
                     )
@@ -156,10 +199,10 @@ impl Workbench {
                     }))
                 })
         };
-        let stacked = self.diff_pane_width(window) < f32::from(MEDIA_STACK_BELOW);
+        let stacked = width < MEDIA_STACK_BELOW;
         let mut lines = Vec::new();
-        lines.extend(file.mode_change_note());
-        let dimensions = dimension_change(&before, &after);
+        lines.extend(mode);
+        let dimensions = dimension_change(&before, &after, compact);
         let bytes = byte_change(&before, &after);
         // The arrow row elides its trailing text. Keep the byte count out of
         // that row when the pane is too narrow to place the cards side by side.
@@ -182,17 +225,22 @@ impl Workbench {
             .children(lines.into_iter().map(|line| {
                 media_note(Some(line.clone()), skin, Ground::Base).debug_selector(|| line)
             }));
-        let pair = media_pair(
-            card(Side::Left, &before, cx),
-            card(Side::Right, &after, cx),
-            stacked,
-        );
+        let before_card = card(Side::Left, &before, cx);
+        let after_card = card(Side::Right, &after, cx);
+        // With the context panel floating, keep stacked previews at single-card
+        // width so widening the column doesn't push the second landscape below it.
+        let floating = self.inspector_visible && f32::from(window.viewport_size().width) < 1100.;
+        let pair = media_pair(before_card, after_card, stacked).when(stacked && floating, |pair| {
+            pair.max_w(MEDIA_STACK_BELOW / 2. - SPACE_16 * 2.)
+                .self_center()
+        });
         Some(
             div()
                 .id("image-compare")
                 .track_focus(&self.diff_focus)
                 .key_context("WorkbenchDiff")
                 .size_full()
+                .max_w(width)
                 .min_w_0()
                 .min_h_0()
                 .overflow_y_scroll()
@@ -212,20 +260,19 @@ impl Workbench {
     }
 
     /// The width the diff pane gets beside the panels that are open.
-    fn diff_pane_width(&self, window: &Window) -> f32 {
-        let window_width = f32::from(window.viewport_size().width);
+    fn diff_pane_width(&self, window: &Window) -> Pixels {
+        // A floating panel covers just as much of the picture as a docked one.
         let files = if self.files_visible {
             self.files_width
         } else {
             0.
         };
-        // Below this width the context panel floats over the diff instead of taking room.
-        let inspector = if self.inspector_visible && window_width >= 1100. {
+        let inspector = if self.inspector_visible {
             self.overview_width
         } else {
             0.
         };
-        window_width - files - inspector
+        (window.viewport_size().width - px(files + inspector)).max(px(0.))
     }
 
     pub(crate) fn run_media_jobs(

@@ -520,6 +520,7 @@ impl Workbench {
 /// with a sentence of what happened to the file, whatever the file is.
 pub(crate) fn file_note(id: &'static str, note: String, skin: Skin) -> AnyElement {
     div()
+        .debug_selector(|| note.clone())
         .max_w(PICKER_WIDTH)
         .child(notice(id, NoticeTone::Neutral, note, skin).on(Ground::Base))
         .into_any_element()

@@ -102,6 +102,26 @@ pub(crate) fn unavailable_sentence(snapshot: &Snapshot, file: &FileChange) -> Op
 
 /// The reader's note for a file with no lines.
 pub(crate) fn note_for(snapshot: &Snapshot, file: &FileChange) -> Option<String> {
+    // Older per-file patches use the same headers for an empty file and an
+    // image. Neither an empty addition nor unchanged contents follow from that.
+    if file.content == ContentKind::Text
+        && file.hunks.is_empty()
+        && file.metadata.is_empty()
+        && file.mode_change().is_none()
+        && file.old_oid.is_none()
+        && file.new_oid.is_none()
+        && file.image_proof.is_none()
+        && snapshot
+            .remote
+            .as_ref()
+            .is_some_and(|t| t.provider.is_github() && t.pr != 0)
+        && format_from_path(&file.display_path()).is_some()
+    {
+        let key = crate::commands::display_key("primary-r");
+        return Some(format!(
+            "This review cannot verify the image. Refresh with {key} to check GitHub."
+        ));
+    }
     match unavailable_sentence(snapshot, file) {
         Some(reason) => file.empty_note_with_binary(&reason),
         None => file.empty_note(),
@@ -245,13 +265,14 @@ pub(crate) fn size_change(old: u64, new: u64) -> String {
 }
 
 /// The line above a compare when both sides are drawn at different sizes.
-pub(crate) fn dimension_change(before: &ImageState, after: &ImageState) -> Option<String> {
+fn dimension_change(before: &ImageState, after: &ImageState, compact: bool) -> Option<String> {
     match (before, after) {
         (ImageState::Ready(a), ImageState::Ready(b))
             if (a.facts.width, a.facts.height) != (b.facts.width, b.facts.height) =>
         {
+            let label = if compact { "" } else { "Dimensions changed: " };
             Some(format!(
-                "Dimensions changed: {} → {}",
+                "{label}{} → {}",
                 dimensions(&a.facts),
                 dimensions(&b.facts)
             ))
@@ -440,6 +461,26 @@ impl MediaView {
         if let Some(mut store) = self.store.take() {
             self.retired.extend(store.close());
         }
+    }
+
+    /// The source ID fixes file order and paths, but not the supplemental listing.
+    /// Return focus to the reader if the viewer lost its evidence.
+    pub fn refresh(&mut self, old: &Snapshot, new: &Snapshot) -> bool {
+        let Some(store) = &mut self.store else {
+            return false;
+        };
+        let mut closed_viewer = false;
+        for (before, after) in old.patch.files.iter().zip(&new.patch.files) {
+            if before.image_proof == after.image_proof {
+                continue;
+            }
+            store.invalidate(&after.id, candidate(new, after));
+            if self.viewer.as_ref().is_some_and(|at| at.file == after.id) {
+                self.viewer = None;
+                closed_viewer = true;
+            }
+        }
+        closed_viewer
     }
 
     /// The store for `snapshot`, made on first use.

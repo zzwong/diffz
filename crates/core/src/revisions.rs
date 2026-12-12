@@ -103,6 +103,10 @@ pub fn github_image<'a>(
         && commit(&target.comparison_base)
         && commit(&target.head)
         && proof.matches(&snapshot.id, &file.id)
+        // A truncation still has an earlier version. An empty addition or
+        // deletion has nothing to preview on either side.
+        && !(file.kind == ChangeKind::Added && proof.empty_on(Side::Right))
+        && !(file.kind == ChangeKind::Deleted && proof.empty_on(Side::Left))
         && file.content != ContentKind::Submodule
         && file.hunks.is_empty()
         && !file
@@ -156,7 +160,10 @@ pub fn from_patch(file: &FileChange, side: Side) -> Option<FileRead> {
         (ChangeKind::Added, Side::Right) | (ChangeKind::Deleted, Side::Left) => true,
         _ => false,
     };
-    if file.image_proof.is_some() && file.content == ContentKind::Text {
+    if file.image_proof.is_some()
+        && file.content == ContentKind::Text
+        && !(whole && file.is_empty_on(side))
+    {
         // A header-only candidate is neither a complete empty file nor a proven text path.
         return Some(FileRead::Unavailable(
             "The patch has no text for this image candidate.".into(),

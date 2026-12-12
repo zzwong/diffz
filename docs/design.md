@@ -275,6 +275,14 @@ state directory and opens no review.
   button or Tab to it and press Enter. The action covers both sides of
   this file until you close or replace the review. Opening the same review
   again requires a new choice. No image bytes or choices enter saved state.
+  Refresh checks the listing again. If the evidence changes, the reader
+  closes that file’s viewer and replaces its previews and size facts.
+  Other files keep their previews and choices. If the file loses eligibility,
+  loading it again requires a new choice.
+  The disclosure and cards use the space outside the context panel even
+  when it floats. If two panels leave too little room for the action,
+  close one to see Load Images. Keyboard and pointer activation both
+  require a visible disclosure.
   The Caption above the cards gives the file size change when both byte
   counts are known, including a zero change. Subtract before rounding.
   In a stacked comparison, dimensions and the byte change get separate
@@ -299,7 +307,9 @@ state directory and opens no review.
   file listing must confirm the patch paths. A move without a previous path
   in the per-file fallback can show only the new version. A zero-line entry
   can suggest an image, but only the bytes establish its format. Known empty
-  additions keep their empty-file note. A truncated file shows 0 B on the
+  additions keep their empty-file note. For an older header-only entry
+  without evidence, the reader gives the shortcut to refresh from GitHub.
+  A truncated file shows 0 B on the
   empty side and the decrease once the other size is known. An API metadata
   response is not the file and gives no byte count.
   A denied read or a file GitHub could not find gets a notice on its own side, not an

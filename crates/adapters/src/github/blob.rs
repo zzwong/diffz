@@ -60,12 +60,16 @@ pub(super) fn match_images(snapshot: &mut Snapshot, listing: &[Value], fallback:
         }
         let head_only = file.kind == ChangeKind::Modified && entry["status"] != "modified";
         let empty = if entry["sha"].as_str().is_some_and(is_empty_blob) {
-            // A new or deleted empty file has no image on either side. A truncation
-            // still has an earlier version and an exact byte count at the head.
-            if matches!(file.kind, ChangeKind::Added | ChangeKind::Deleted) || head_only {
+            // Keep affirmative evidence of an empty file. The fallback header
+            // alone looks identical for a nonempty image and an empty file.
+            if head_only {
                 continue;
             }
-            Some(Side::Right)
+            Some(if file.kind == ChangeKind::Deleted {
+                Side::Left
+            } else {
+                Side::Right
+            })
         } else {
             None
         };
