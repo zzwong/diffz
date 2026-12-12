@@ -2,6 +2,9 @@
 //! of cards a changed image is compared in, and the surface that paints a decoded image.
 //! Textures follow rex-ox's `images.rs` at 62522270: BGRA pixels with a replicated border.
 mod mat;
+mod description;
+pub(crate) use description::*;
+
 use super::controls::{ClickHandler, Shown, focus_ring, tab_stop};
 use super::frames::{
     AnchorSlot, NoticeTone, Overlay, fill_overlay, notice, path_heading, path_room,

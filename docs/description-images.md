@@ -1,6 +1,10 @@
 # GitHub description images
 
-Opening a review does not request an image. The description still shows links and text. In a new GitHub description, `[Image unavailable]` replaces inline image data and recognized signed destinations before the review is saved. Home filters the same body before taking a text excerpt. Resuming a saved review does not filter or rewrite it. A fresh provider read still updates the snapshot under its existing identity.
+In a GitHub.com pull request, Description shows standalone PNG and JPEG screenshots between paragraphs. A visible GitHub attachment loads automatically. For other supported hosts the card names the host and waits for Load. Click a picture or press Enter to see it fitted to the window. Esc returns to the picture. Inline and table images stay text or links.
+
+The panel requests only pictures that intersect its scroll clip. Closing it cancels pending requests. A viewer keeps its picture while the panel scrolls. Switching or refreshing the review clears consent and invalidates outstanding work, even at the same head. The file pair and description share two read and decode slots and a 192 MiB texture budget including borders. If retiring offscreen pictures is not enough, a notice replaces a preview rather than requesting it repeatedly.
+
+In a new GitHub description, `[Image unavailable]` replaces inline image data and recognized signed destinations before the review is saved. Home filters the same body before taking a text excerpt. Resuming a saved review does not filter or rewrite it. A fresh provider read still updates the snapshot under its existing identity.
 
 The filter uses original Markdown spans and the first matching reference definition. It replaces a sensitive image or alternate source, including its title or attributes, and removes sensitive definitions. It checks `src`, `srcset`, links around thumbnails and Markdown images inside HTML even when the reader cannot display them. These checks never authorize an image read.
 
@@ -22,7 +26,7 @@ The projection resolves reference links before splitting the text. Inline and ta
 - `Attachment`: a caller can request the picture with `read_description_image(current, source, None, cancel)`.
 - `Load { host, .. }`: show that exact host and a Load action. Only on activation pass `Some(prompt)` for that occurrence. Never remember consent by host or reuse it on refresh.
 
-The reader checks the current GitHub.com pull request, reference and policy again. Cancel work when replacing a review and discard stale results. The result is encoded bytes or a fixed `Failure`, not a decoded picture. Pass the bytes through `media::decode` with the default budget on the shared decode queue. Do not persist or log the result, the address or response headers. No view calls the reader yet.
+The reader checks the current GitHub.com pull request, reference and policy again. Cancel work when replacing a review and discard stale results. The result is encoded bytes or a fixed `Failure`, not a decoded picture. Pass the bytes through `media::decode` with the default budget on the shared decode queue. Do not persist or log the result, the address or response headers. The Description panel supplies the prompt only for an occurrence the reader has activated.
 
 ## Transport limits
 

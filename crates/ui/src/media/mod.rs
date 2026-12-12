@@ -3,6 +3,8 @@
 mod compare;
 mod comparison;
 mod pixels;
+mod description;
+pub(crate) use description::*;
 mod playback;
 mod store;
 mod viewer;
@@ -342,17 +344,18 @@ pub(crate) fn load(services: &dyn WorkbenchServices, snapshot: &Snapshot, job: &
     if job.cancel.cancelled() || job.selection.cancelled() {
         return Outcome::Cancelled;
     }
-    if let Some(file) = snapshot.file(&job.key.file) {
-        if revisions::lacks_side(file, job.key.side) {
+    let ImageKey::File { file, side } = &job.key else {
+        return Outcome::Cancelled;
+    };
+    if let Some(file) = snapshot.file(file) {
+        if revisions::lacks_side(file, *side) {
             return Outcome::Missing;
         }
-        if unknown_path(file, job.key.side) {
+        if unknown_path(file, *side) {
             return Outcome::Failed("GitHub did not provide the previous path.".into());
         }
     }
     let budget = Budget::default();
-    // A hosted read may still be waiting for a provider permit when the user moves on.
-    // The store also cancels this selection when the review closes.
     let cancel = if snapshot.remote.is_some() {
         &job.selection
     } else {
@@ -360,8 +363,8 @@ pub(crate) fn load(services: &dyn WorkbenchServices, snapshot: &Snapshot, job: &
     };
     let read = services.read_blob(
         snapshot,
-        &job.key.file,
-        job.key.side,
+        file,
+        *side,
         budget.source_bytes,
         cancel.clone(),
     );
@@ -381,13 +384,17 @@ pub(crate) fn load(services: &dyn WorkbenchServices, snapshot: &Snapshot, job: &
         BlobRead::Cancelled => return Outcome::Cancelled,
         BlobRead::Unavailable(reason) => return Outcome::Failed(reason),
     };
+    decode(bytes, job, budget, is_local(snapshot))
+}
+
+fn decode(bytes: Vec<u8>, job: &Job, budget: Budget, local: bool) -> Outcome {
     let size = bytes.len() as u64;
     if job.cancel.cancelled() {
         return Outcome::Cancelled;
     }
     match media::decode_preview(&bytes, &budget, &job.selection) {
         Ok(decoded) => {
-            let source_digest = (is_local(snapshot)
+            let source_digest = (local
                 && decoded.animated
                 && media::animation::eligible(decoded.facts).is_ok())
             .then(|| diffz_core::domain::digest(&[&bytes]));
@@ -419,10 +426,13 @@ pub(crate) fn load(services: &dyn WorkbenchServices, snapshot: &Snapshot, job: &
 
 /// The viewer's place: which file and side it shows, and the card it was opened from.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ViewerAt {
-    pub file: FileId,
-    pub side: Side,
-    pub from: Side,
+pub(crate) enum ViewerAt {
+    File {
+        file: FileId,
+        side: Side,
+        from: Side,
+    },
+    Description(usize),
 }
 
 /// The workbench's images: the open review's store, the viewer and the focus handles of the
@@ -431,6 +441,8 @@ pub(crate) struct MediaView {
     pub store: Option<MediaStore>,
     compare: comparison::Comparison,
     slots: DecodeSlots,
+    pub description: Option<Description>,
+    transport: Arc<std::sync::RwLock<()>>,
     generation: u64,
     pub viewer: Option<ViewerAt>,
     pub load_focus: FocusHandle,
@@ -455,6 +467,8 @@ impl MediaView {
         Self {
             store: None,
             compare: comparison::Comparison::new(cx),
+            description: None,
+            transport: Arc::default(),
             slots: cx.default_global::<DecodeSlots>().clone(),
             generation: 0,
             viewer: None,
@@ -505,11 +519,18 @@ impl MediaView {
     pub fn close(&mut self) {
         self.generation += 1;
         self.stop_playback();
+        self.description = None;
         self.viewer = None;
         self.reset_comparison();
         if let Some(mut store) = self.store.take() {
             self.retired.extend(store.close());
         }
+    }
+
+    /// Wait for the process runner to reap cancelled children before exiting.
+    pub fn shutdown(&mut self) {
+        self.close();
+        drop(self.transport.write());
     }
 
     /// The source ID fixes file order and paths, but not the supplemental listing.
@@ -525,7 +546,7 @@ impl MediaView {
                 continue;
             }
             reset_pair |= store.invalidate(&after.id, candidate(new, after));
-            if self.viewer.as_ref().is_some_and(|at| at.file == after.id) {
+            if matches!(self.viewer.as_ref(), Some(ViewerAt::File {file, ..}) if *file == after.id) {
                 self.viewer = None;
                 closed_viewer = true;
             }
@@ -585,6 +606,12 @@ impl MediaView {
             Side::Left => &self.before_focus,
             Side::Right => &self.after_focus,
         }
+    }
+}
+
+impl Drop for MediaView {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 
