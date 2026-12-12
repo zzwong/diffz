@@ -761,15 +761,15 @@ impl Workbench {
         self.read_revisions(cx);
         // Release and attribution saves must follow the install that replaces their metadata.
         self.promote_active(installation, cx);
-        // Resume reads the saved compare. Fetching attribution would write back to that session.
+        // Resume keeps the saved release list, but an earlier attribution read may not have finished.
         if installation == Installation::Resume {
             if let Some(stale) = self.releases_pending.take() {
                 stale.cancel();
             }
         } else {
             self.load_releases(cx);
-            self.fetch_blame(cx);
         }
+        self.fetch_blame(cx);
         if reread {
             self.load_conversation(cx);
         }
@@ -1483,19 +1483,13 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn github_direct_parent_opens_first_step_using_its_merge_base() {
-        use diffz_adapters::github::{GithubReader, GithubRules, GithubTarget};
-        use diffz_core::provider::{Cancellation, ReviewRules};
+    fn compare_reader(dir: &std::path::Path) -> diffz_adapters::github::GithubReader {
         use std::{
             io::Write,
             process::{Command, Stdio},
         };
 
-        // The fixture is A -> v1 -> merge, with base merged as merge's second parent.
-        // base is an ancestor of merge, but is not an ancestor of v1.
-        let dir = tempfile::tempdir().unwrap();
-        let program = dir.path().join("fake-gh");
+        let program = dir.join("fake-gh");
         // Write in a child process so parallel tests cannot inherit a write fd for this script.
         let mut writer = Command::new("/bin/sh")
             .args(["-c", r#"cat > "$1" && chmod 700 "$1""#, "sh"])
@@ -1510,7 +1504,155 @@ mod tests {
             .write_all(include_str!("testdata/release_step_github.py").as_bytes())
             .unwrap();
         assert!(writer.wait().unwrap().success());
-        let reader = GithubReader::new(program);
+        diffz_adapters::github::GithubReader::new(program)
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn resuming_a_local_review_cancels_the_previous_release_read(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use crate::app::{
+            Installation,
+            rich_ownership_test::{offline_workbench, opened},
+        };
+        use diffz_adapters::github::GithubTarget;
+        use gpui_kit::AppContext;
+
+        let dir = tempfile::tempdir().unwrap();
+        let GithubTarget::Compare(target) =
+            GithubTarget::parse("https://github.com/example/project/compare/base..head").unwrap()
+        else {
+            panic!("expected compare");
+        };
+        let mut prior = opened("feature.txt", "feature");
+        prior.snapshot = compare_reader(dir.path())
+            .compare(&target, Default::default())
+            .unwrap();
+        let (window, workbench) = offline_workbench(cx);
+        cx.update_window(window, |_, _, cx| {
+            workbench.update(cx, |app, cx| {
+                app.install(prior, vec![], cx);
+                let stale = app.releases_pending.clone().unwrap();
+                app.install_review(opened("local.rs", "new"), vec![], Installation::Resume, cx);
+                assert!(stale.cancelled());
+                assert!(app.releases_pending.is_none() && !app.blame_busy);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn cold_resume_reads_only_missing_release_attribution(cx: &mut gpui_kit::TestAppContext) {
+        use crate::app::rich_ownership_test::offline_workbench;
+        use diffz_adapters::{github::GithubProvider, service::Services};
+        use diffz_core::{
+            domain::{Draft, DraftId, Side},
+            provider::{SavedView, WorkbenchServices},
+        };
+        use gpui_kit::AppContext;
+        use std::{fs, sync::Arc};
+
+        let dir = tempfile::tempdir().unwrap();
+        let calls = dir.path().join("calls");
+        let mut services = Services::new(&dir.path().join("state"), false).unwrap();
+        let reader = Arc::new(compare_reader(dir.path()));
+        services.register(Arc::new(GithubProvider::new(Some(reader))), false);
+        let services = Arc::new(services);
+        let request = OpenRequest::Remote {
+            provider: ProviderId::GITHUB,
+            address: "https://github.com/example/project/compare/base..head".into(),
+        };
+        let mut snapshot = services.open(request, Default::default()).unwrap().snapshot;
+        let resume = OpenRequest::Resume(snapshot.id.clone());
+        let file = snapshot.patch.files[0].id.clone();
+        let mut view = SavedView {
+            revision: 7,
+            selected_file: Some(file.clone()),
+            ..Default::default()
+        };
+        view.preferences.toggle_reviewed(&file);
+        services.save_view(&snapshot.id, view.clone()).unwrap();
+        services
+            .save_draft(Draft {
+                id: DraftId("note".into()),
+                snapshot: snapshot.id.clone(),
+                file: file.clone(),
+                side: Side::Right,
+                start_line: 1,
+                line: 1,
+                file_level: false,
+                body: "Keep this note.".into(),
+                version: 1,
+                saved_version: 0,
+                published: false,
+            })
+            .unwrap();
+        let saved = || {
+            services
+                .preview(resume.clone(), Default::default())
+                .unwrap()
+        };
+        let drafts = serde_json::to_value(saved().drafts).unwrap();
+        let view = serde_json::to_value(view).unwrap();
+
+        // A close can interrupt either the release listing or the later attribution read.
+        for (has_releases, expected_calls) in [(false, ""), (true, "graphql\n"), (true, "")] {
+            if has_releases && snapshot.overview.releases.is_empty() {
+                snapshot = services.releases(&snapshot, Default::default()).unwrap();
+                assert_eq!(snapshot.overview.releases.len(), 2);
+            }
+            fs::write(&calls, "").unwrap();
+            let (window, workbench) = offline_workbench(cx);
+            cx.update_window(window, |_, _, cx| {
+                workbench.update(cx, |app, cx| {
+                    app.services = services.clone();
+                    app.open(resume.clone(), false, cx);
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+            assert_eq!(fs::read_to_string(&calls).unwrap(), expected_calls);
+            cx.update_window(window, |_, _, cx| {
+                let app = workbench.read(cx);
+                assert!(app.releases_pending.is_none() && !app.blame_busy);
+                let active = app.active.as_ref().unwrap();
+                assert_eq!(active.progress, (1, 1));
+                assert_eq!(serde_json::to_value(&active.view).unwrap(), view);
+                assert_eq!(serde_json::to_value(&active.drafts).unwrap(), drafts);
+                assert!(app.view_task.is_none());
+                let viewport = app.viewport.as_ref().unwrap().borrow();
+                assert_eq!(viewport.file, file);
+                let mark = viewport.releases.get(&(Side::Right, 1));
+                assert_eq!(mark.and_then(|m| m.release), has_releases.then_some(0));
+            })
+            .unwrap();
+            let mut back = saved();
+            assert_eq!(
+                back.snapshot.overview.blame.remove("feature.txt").is_some(),
+                has_releases
+            );
+            assert_eq!(
+                serde_json::to_value(back.snapshot).unwrap(),
+                serde_json::to_value(&snapshot).unwrap()
+            );
+            assert_eq!(serde_json::to_value(back.view).unwrap(), view);
+            assert_eq!(serde_json::to_value(back.drafts).unwrap(), drafts);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn github_direct_parent_opens_first_step_using_its_merge_base() {
+        use diffz_adapters::github::{GithubRules, GithubTarget};
+        use diffz_core::provider::{Cancellation, ReviewRules};
+
+        // The fixture is A -> v1 -> merge, with base merged as merge's second parent.
+        // base is an ancestor of merge, but is not an ancestor of v1.
+        let dir = tempfile::tempdir().unwrap();
+        let reader = compare_reader(dir.path());
         let GithubTarget::Compare(parent) =
             GithubTarget::parse("https://github.com/example/project/compare/base..head").unwrap()
         else {
