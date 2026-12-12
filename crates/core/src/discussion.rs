@@ -206,6 +206,7 @@ pub struct ConversationRow {
     pub finding: Option<Finding>,
     /// The thread that selecting the row loads.
     pub discussion_id: Option<String>,
+    /// Resolution of the discussion itself, never the finding's workflow status.
     pub resolved: bool,
     /// Set by `place_rows` for findings.
     pub placement: Option<Placement>,
@@ -276,7 +277,7 @@ pub fn conversation(findings: &FindingList, discussions: &DiscussionList) -> Vec
             discussion_id: thread
                 .map(|d| d.id.clone())
                 .or_else(|| f.discussion_id.clone()),
-            resolved: f.status == "resolved",
+            resolved: thread.is_some_and(|d| d.resolved),
             finding: Some(f.clone()),
             placement: None,
         });
@@ -446,6 +447,20 @@ mod tests {
         assert_eq!(joined.last_activity, "2026-11-10T00:00:00Z");
         assert_eq!(rows[2].kind, ConversationKind::Discussion);
         assert_eq!(rows[2].group, ConversationGroup::Discussions);
+    }
+
+    #[test]
+    fn only_a_discussion_summary_can_resolve_a_thread() {
+        let mut f = finding("f", "resolved", "current", Value::Null, None);
+        f.discussion_id = Some("d".into());
+        assert!(!lists(vec![f.clone()], vec![])[0].resolved);
+        let mut d = discussion("d", "review_comment", Some("f"));
+        assert!(!lists(vec![f.clone()], vec![d.clone()])[0].resolved);
+        f.status = "open".into();
+        d.resolved = true;
+        let joined = lists(vec![f], vec![d]);
+        assert!(joined[0].resolved);
+        assert!(joined[0].shown(AuthorFilter::All, FindingFilter::OpenCurrent));
     }
 
     #[test]

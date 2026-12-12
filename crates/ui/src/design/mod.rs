@@ -5,6 +5,7 @@
 //! shows every block.
 pub mod a11y;
 pub mod controls;
+pub mod excerpt;
 pub mod frames;
 pub mod gallery;
 pub mod glyphs;
@@ -18,6 +19,7 @@ pub mod tooltip;
 mod type_style;
 
 pub use controls::*;
+pub use excerpt::*;
 pub use frames::*;
 pub use glyphs::*;
 pub use markdown::*;

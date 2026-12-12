@@ -1393,7 +1393,56 @@ impl Gallery {
                 ),
             ],
         );
-        vec![rows, containers]
+        use diffz_core::{
+            domain::{Side, Snapshot},
+            patch::parse_patch,
+            registry::Registry,
+        };
+        use std::sync::Arc;
+        let patch = parse_patch(b"diff --git a/options.rs b/options.rs\n--- a/options.rs\n+++ b/options.rs\n@@ -9,3 +9,3 @@\n fn limit() -> usize {\n-\tlet max = 8;\n+\tlet max = 16;\n     max\n", Default::default()).unwrap();
+        let snapshot = Arc::new(Snapshot::new("Options".into(), patch, None, vec![]));
+        let registry = Arc::new(Registry::builtin());
+        let sample = |id, side, line| {
+            div().w(SAMPLE_ROW_WIDTH).max_w_full().child(excerpt(
+                id,
+                Some(Excerpt::new(
+                    &snapshot,
+                    &registry,
+                    &snapshot.patch.files[0].id,
+                    side,
+                    line,
+                    line,
+                )),
+                skin,
+            ))
+        };
+        let excerpts = block(
+            "excerpts",
+            "Code excerpt",
+            None,
+            skin,
+            vec![
+                specimen(
+                    "Before",
+                    Some("Removed line and context."),
+                    skin,
+                    sample("old-code", Side::Left, 10),
+                ),
+                specimen(
+                    "After",
+                    Some("Added line and context."),
+                    skin,
+                    sample("new-code", Side::Right, 10),
+                ),
+                specimen(
+                    "Outside the hunk",
+                    None,
+                    skin,
+                    sample("missing-code", Side::Right, 20),
+                ),
+            ],
+        );
+        vec![rows, containers, excerpts]
     }
 
     fn reveal_sample(&self, anchor: &AnchorSlot, cx: &mut Context<Self>) {

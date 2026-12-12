@@ -514,18 +514,36 @@ pub fn thread_location(
     snapshot: &crate::domain::Snapshot,
     comment: &crate::domain::ThreadComment,
 ) -> ThreadLocation {
-    let Some(file) = snapshot
-        .patch
-        .files
-        .iter()
-        .find(|file| file.display_path() == comment.path)
-    else {
-        return ThreadLocation::Outdated;
-    };
     let Some(side) = comment.side else {
         return ThreadLocation::Outdated;
     };
-    if let Some(line) = comment.line.filter(|_| comment.file_level != Some(true)) {
+    let line = comment.line.filter(|_| comment.file_level != Some(true));
+    let mut files = snapshot.patch.files.iter().filter(|file| {
+        if line.is_none() {
+            return file.display_path() == comment.path;
+        }
+        let path = match side {
+            Side::Left => &file.old_path,
+            Side::Right => &file.new_path,
+        };
+        path.as_ref()
+            .is_some_and(|p| p.bytes() == comment.path.as_bytes())
+    });
+    let Some(file) = files.next() else {
+        return ThreadLocation::Outdated;
+    };
+    if files.next().is_some() {
+        return ThreadLocation::Outdated;
+    }
+    if let Some(line) = line {
+        // Both providers pin the comparison by its head, even on a removed line.
+        let current = match &snapshot.remote {
+            Some(remote) => !remote.head.is_empty() && comment.commit_id == remote.head,
+            None => comment.commit_id.is_empty(),
+        };
+        if !current {
+            return ThreadLocation::Outdated;
+        }
         let point = crate::domain::SourcePoint {
             snapshot: snapshot.id.clone(),
             file: file.id.clone(),

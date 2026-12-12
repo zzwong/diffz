@@ -326,7 +326,13 @@ impl Workbench {
                         .track_scroll(&self.thread_scroll)
                         .overflow_y_scroll()
                 });
+            let mut roots = super::comments::thread_roots(&active.snapshot);
             for c in comments {
+                // A reply can precede its root in the provider's list.
+                if let Some(root) = roots.remove(&c.root_id) {
+                    let location = thread_location(&active.snapshot, root);
+                    thread = thread.children(self.thread_excerpt(root, &location));
+                }
                 thread = thread.child(
                     div()
                         .id(("line-thread-comment", c.id as usize))

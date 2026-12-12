@@ -193,6 +193,9 @@ impl Workbench {
                                         a.checks_list.return_focus(&app.context_selector, window, cx);
                                     });
                                 }
+                                cx.with_window(cx.entity_id(), |window, cx| {
+                                    a.comments_list.return_focus(&app.context_selector, window, cx);
+                                });
                                 a.snapshot = snapshot.clone();
                                 a.blame = blame;
                             }
@@ -415,10 +418,18 @@ impl Workbench {
             .filter(|f| opened.snapshot.file(f).is_some())
             .or_else(|| opened.snapshot.patch.files.first().map(|f| f.id.clone()));
         self.verdict = opened.view.review_verdict.unwrap_or(Verdict::Comment);
+        if let Some(active) = &self.active {
+            cx.with_window(cx.entity_id(), |window, cx| {
+                active
+                    .comments_list
+                    .return_focus(&self.context_selector, window, cx);
+            });
+        }
         self.active = Some(Active {
             snapshot: Arc::new(opened.snapshot),
             expanded_checks: Default::default(),
             checks_list: crate::review_panels::PanelList::new(cx),
+            comments_list: crate::review_panels::PanelList::new(cx),
             blame,
             drafts: opened.drafts,
             view: opened.view,

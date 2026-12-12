@@ -241,6 +241,14 @@ state directory and opens no review.
   tooltip and an accessory button, `section_label`, `SectionHeading`, `Card`
   (`flat` drops its frame for a surface that already is a card, such as a
   popover) and `Row`.
+- `excerpt.rs`: `excerpt` shows code above a thread, never a control inside
+  its opener. It takes a verified line range on one side of one loaded hunk.
+  Show the target and at most one neighbour either side, keeping the end of
+  a long range. Give the target's number stronger ink. Use the diff's signs,
+  four-column tabs, syntax spans and word changes, with the colours solved
+  against each line or changed word. Keep long lines inside the card. A line
+  without a verified anchor says the excerpt is unavailable. A file comment
+  has no excerpt. See Rows for both sides and the unavailable state.
 - `frames.rs`: `PanelHeader`, `TitleSelector` (a panel's title as a control
   that opens a menu of the panel's kinds), `Overlay` (a centred modal, Picker
   560 px or Sheet 680 px wide, a fill overlay that covers the window less 24 px
@@ -341,7 +349,9 @@ and a new kind of list copies it.
   author, a time, a place, rendered Markdown and their own actions, which the
   one title line and one detail line of a row cannot hold. They keep the
   card's ground, line and radius, so the panel still reads as one container
-  family.
+  family. Only a discussion Entire explicitly reports as resolved starts as
+  a disclosure. Its button precedes the content it opens; Tab reveals the
+  focused control and Left and Right still change the panel kind.
 - "Nothing to show" is always `panel_empty`, and a wait is `panel_loading`. A
   `note` is extra information beside content, such as where the rows came
   from. A gap the reader has to act on is a `notice`.

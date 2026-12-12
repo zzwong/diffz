@@ -145,7 +145,11 @@ fn changing_context_from_close_keeps_close_focused(cx: &mut TestAppContext) {
 }
 
 fn assert_revealed(window: &Window, id: impl Into<ElementId>) {
-    let viewport = window.find("overview-scroll-checks").bounds();
+    assert_visible_focus(window, "overview-scroll-checks", id);
+}
+
+pub(super) fn assert_visible_focus(window: &Window, list: &'static str, id: impl Into<ElementId>) {
+    let viewport = window.find(list).bounds();
     let control = window.find(id);
     assert_eq!(control.focused(), Some(true), "{:?}", control.path());
     let ring = control.bounds().dilate(px(3.));
@@ -153,6 +157,71 @@ fn assert_revealed(window: &Window, id: impl Into<ElementId>) {
         control.visible() && viewport.intersect(&ring) == ring,
         "{ring:?} outside {viewport:?}"
     );
+}
+
+#[gpui_kit::test]
+fn scrolled_threads_open_by_keyboard_and_return_to_the_visible_opener(cx: &mut TestAppContext) {
+    use diffz_core::domain::{Side, ThreadComment};
+    cx.update(crate::commands::bind);
+    let (workbench, visual) = rooted_workbench(cx);
+    visual.simulate_resize(size(px(900.), px(620.)));
+    visual.update(|window, cx| {
+        let mut review = opened("a.rs", &"long_name".repeat(150));
+        review.snapshot.comments = (1..=12)
+            .map(|id| ThreadComment {
+                id,
+                root_id: id,
+                path: "a.rs".into(),
+                side: Some(Side::Right),
+                line: Some(1),
+                start_line: None,
+                file_level: None,
+                body: "Resolved.".into(),
+                author: "Bo".into(),
+                commit_id: String::new(),
+                created_at: None,
+            })
+            .collect();
+        workbench.update(cx, |app, cx| {
+            app.install(review, vec![], cx);
+            app.inspector_visible = true;
+            app.overview_width = 280.;
+            app.choose_kind(ContextKind::Comments, window, cx);
+        });
+        settle(window, cx);
+        let list = "overview-scroll-comments";
+        let first = ("overview-thread", 0usize);
+        window.press("down", cx);
+        window.press("down", cx);
+        assert_visible_focus(window, list, first);
+        window.scroll(list, ScrollDelta::Pixels(point(px(0.), px(-650.))), cx);
+        assert!(!window.find(first).visible());
+        for index in 1..=6usize {
+            // Go to line and Open thread are siblings of the preview.
+            window.press("tab", cx);
+            window.press("tab", cx);
+            window.press("tab", cx);
+            assert_visible_focus(window, list, ("overview-thread", index));
+        }
+        let opener = window.focused(cx).unwrap();
+        window.press("enter", cx);
+        settle(window, cx);
+        assert!(workbench.read(cx).panel_focus.contains_focused(window, cx));
+        assert_eq!(workbench.read(cx).thread_root, Some(7));
+        window.press("escape", cx);
+        settle(window, cx);
+        assert!(opener.is_focused(window));
+        assert_visible_focus(window, list, ("overview-thread", 6usize));
+        for index in (0..6usize).rev() {
+            for _ in 0..3 {
+                window.press("shift-tab", cx);
+            }
+            assert_visible_focus(window, list, ("overview-thread", index));
+        }
+        window.press("right", cx);
+        assert!(workbench.read(cx).context_selector.is_focused(window));
+        assert_eq!(workbench.read(cx).shown_kind(), ContextKind::Checks);
+    });
 }
 
 fn narrow_checks(

@@ -267,6 +267,37 @@ fn legacy_thread_without_anchor_kind_deserializes() {
 }
 
 #[test]
+fn legacy_line_threads_require_the_exact_side_path_and_revision() {
+    use diffz_core::domain::*;
+    let patch = parse_patch(b"diff --git a/old.rs b/new.rs\nrename from old.rs\nrename to new.rs\n--- a/old.rs\n+++ b/new.rs\n@@ -2 +2,2 @@\n-old\n+new\n+extra\n", ParseLimits::default()).unwrap();
+    let mut snapshot = Snapshot::new("test".into(), patch, None, vec![comment(1, 1, "old.rs")]);
+    let mut value = serde_json::to_value(&snapshot).unwrap();
+    let stored = value["comments"][0].as_object_mut().unwrap();
+    stored.remove("file_level");
+    stored.remove("created_at");
+    snapshot = serde_json::from_value(value).unwrap();
+    assert!(snapshot.verify_identity());
+    let mut c = snapshot.comments[0].clone();
+    c.side = Some(Side::Left);
+    c.line = Some(2);
+    assert!(matches!(
+        thread_location(&snapshot, &c),
+        ThreadLocation::Line(_)
+    ));
+    c.line = Some(3);
+    assert_eq!(thread_location(&snapshot, &c), ThreadLocation::Outdated);
+    c.side = Some(Side::Right);
+    assert_eq!(thread_location(&snapshot, &c), ThreadLocation::Outdated);
+    c.path = "new.rs".into();
+    assert!(matches!(
+        thread_location(&snapshot, &c),
+        ThreadLocation::Line(_)
+    ));
+    c.commit_id = "unverified".into();
+    assert_eq!(thread_location(&snapshot, &c), ThreadLocation::Outdated);
+}
+
+#[test]
 fn file_thread_from_an_older_head_is_outdated() {
     use diffz_core::domain::*;
     let mut snapshot = Snapshot::new(
@@ -321,6 +352,19 @@ fn file_thread_from_an_older_head_is_outdated() {
     };
     assert_eq!(thread_location(&snapshot, &root), ThreadLocation::Outdated);
     assert!(thread_roots_at(&snapshot, &point).is_empty());
+    let mut line = root;
+    line.file_level = Some(false);
+    line.line = Some(12);
+    for side in [Side::Left, Side::Right] {
+        line.side = Some(side);
+        for revision in ["", "old-head", "base", "new-head"] {
+            line.commit_id = revision.into();
+            assert_eq!(
+                matches!(thread_location(&snapshot, &line), ThreadLocation::Line(_)),
+                revision == "new-head"
+            );
+        }
+    }
 }
 
 #[test]
