@@ -738,15 +738,19 @@ pub(super) mod workbench_tests {
         });
     }
 
-    fn discussions(n: usize) -> super::Rows {
-        let list = DiscussionList {
+    fn discussion_list(n: usize) -> DiscussionList {
+        DiscussionList {
             items: (0..n).map(|i| serde_json::from_value(serde_json::json!({
                 "id": format!("d{i}"), "trail_id":"change", "title":"Fixed?", "kind":"general",
                 "resolved":true, "message_count":1, "created_at":"", "updated_at":"2026-11-09T00:00:00Z",
                 "participants":null,"created_by_identity":null,"resolved_by_identity":null,"review_comment":null
             })).unwrap()).collect(),
             has_more:false, event_cursors:vec![],
-        };
+        }
+    }
+
+    fn discussions(n: usize) -> super::Rows {
+        let list = discussion_list(n);
         let rows = conversation(
             &FindingList {
                 items: vec![],
@@ -757,6 +761,145 @@ pub(super) mod workbench_tests {
             &list,
         );
         super::Rows { rows, more: false }
+    }
+
+    #[gpui_kit::test]
+    fn same_head_refresh_stays_lazy_on_untouched_resumed_or_unrelated_reviews(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::app::rich_ownership_test::{Offline, rooted_workbench};
+        use diffz_core::provider::OpenRequest;
+        use std::sync::Arc;
+
+        let (app, visual) = rooted_workbench(cx);
+        let review = entire_review();
+        visual.update(|_, cx| app.update(cx, |a, cx| a.install(review.clone(), vec![], cx)));
+        let mut other = review.clone();
+        other.snapshot.remote.as_mut().unwrap().pr += 1;
+        for (request, next) in [
+            (OpenRequest::Fixture("Untouched".into()), review.clone()),
+            (OpenRequest::Resume(review.snapshot.id.clone()), review),
+            (OpenRequest::Fixture("Another Change".into()), other),
+        ] {
+            visual.update(|_, cx| {
+                app.update(cx, |a, cx| {
+                    a.services = Arc::new(Offline {
+                        next: Some(next),
+                        discussions: Some(discussion_list(1)),
+                    });
+                    let active = a.active.as_mut().unwrap();
+                    active.view_ack = active.view.revision;
+                    let refresh = !matches!(request, OpenRequest::Resume(_));
+                    a.open(request, refresh, cx);
+                    assert!(a.loading);
+                })
+            });
+            visual.run_until_parked();
+            visual.update(|_, cx| {
+                app.update(cx, |a, _| {
+                    assert!(!a.loading && a.offered.is_none());
+                    assert!(matches!(a.conversation.list, Load::NotLoaded));
+                    // The next transition must not inherit this review's opt-in.
+                    a.conversation.list = Load::Loaded(discussions(1));
+                })
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn same_head_refresh_reopens_the_discussion_and_retires_old_reads(cx: &mut TestAppContext) {
+        use crate::app::rich_ownership_test::{Offline, rooted_workbench};
+        use crate::review_panels::ContextKind;
+        use diffz_core::provider::OpenRequest;
+        use std::sync::Arc;
+
+        let (app, visual) = rooted_workbench(cx);
+        let review = entire_review();
+        let id = review.snapshot.id.clone();
+        let head = review.snapshot.remote.as_ref().unwrap().head.as_str();
+        let key = format!("resolved-{}-d0", id.0);
+        let mut reopened = discussion_list(1);
+        reopened.items[0].resolved = false;
+        reopened.items[0].updated_at = "2026-11-10T00:00:00Z".into();
+        let refresh = |a: &mut super::Workbench, cx: &mut gpui_kit::Context<super::Workbench>| {
+            let active = a.active.as_mut().unwrap();
+            active.view_ack = active.view.revision;
+            a.open(OpenRequest::Fixture("Change".into()), true, cx);
+            assert!(a.loading, "{}", a.status);
+        };
+        visual.update(|window, cx| {
+            app.update(cx, |a, cx| {
+                a.services = Arc::new(Offline {
+                    next: Some(review.clone()),
+                    discussions: Some(discussion_list(1)),
+                });
+                a.install(review.clone(), vec![], cx);
+                a.inspector_visible = true;
+                a.choose_kind(ContextKind::Comments, window, cx);
+                a.load_conversation(cx);
+            });
+        });
+        visual.run_until_parked();
+        let detail = visual.update(|window, cx| {
+            assert!(app.read(cx).conversation.visible()[0].1.resolved);
+            window.render_frame(cx);
+            for _ in 0..5 {
+                window.press("tab", cx);
+            }
+            crate::app::context_panel_test::assert_visible_focus(
+                window,
+                "overview-scroll-comments",
+                key.clone(),
+            );
+            app.update(cx, |a, cx| {
+                let (ticket, _) = a.conversation.select(0, &id, head).unwrap();
+                a.services = Arc::new(Offline {
+                    next: Some(review.clone()),
+                    discussions: Some(reopened),
+                });
+                refresh(a, cx);
+                ticket
+            })
+        });
+        visual.run_until_parked();
+        let old_list = visual.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(detail.cancel.cancelled());
+            assert!(app.read(cx).context_selector.is_focused(window));
+            assert!(window.try_find(key).is_none());
+            assert!(
+                window
+                    .try_find(("entire-conversation-row", 0usize))
+                    .is_some()
+            );
+            app.update(cx, |a, cx| {
+                let state = &mut a.conversation;
+                assert!(!state.visible()[0].1.resolved);
+                assert!(!state.is_selected(&id, 0));
+                assert!(matches!(state.thread, Load::NotLoaded));
+                state.select(0, &id, head).unwrap();
+                let stale = DiscussionDetail {
+                    discussion: discussion_list(1).items.remove(0),
+                    messages: vec![],
+                    event_cursor: "old".into(),
+                };
+                assert!(!state.finish_thread(&detail, Some((&id, head)), Ok(stale)));
+                let pending = state.begin(&id, head);
+                refresh(a, cx);
+                pending
+            })
+        });
+        visual.run_until_parked();
+        visual.update(|_, cx| {
+            app.update(cx, |a, _| {
+                assert!(old_list.cancel.cancelled());
+                assert!(
+                    !a.conversation
+                        .finish(&old_list, Some((&id, head)), Ok(discussions(1)))
+                );
+                assert!(!a.conversation.visible()[0].1.resolved);
+            })
+        });
     }
 
     #[gpui_kit::test]

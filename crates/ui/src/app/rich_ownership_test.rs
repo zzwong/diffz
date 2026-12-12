@@ -5,10 +5,38 @@ use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext, WindowOptions};
 use std::{path::PathBuf, rc::Rc, sync::Arc};
 
-struct Offline;
+#[derive(Default)]
+pub(super) struct Offline {
+    pub next: Option<Opened>,
+    pub discussions: Option<diffz_core::discussion::DiscussionList>,
+}
 impl WorkbenchServices for Offline {
+    fn findings(
+        &self,
+        _: &RemoteTarget,
+        _: Cancellation,
+    ) -> Result<diffz_core::discussion::FindingList, ServiceError> {
+        if self.discussions.is_none() {
+            return Err("This provider cannot read findings".into());
+        }
+        Ok(diffz_core::discussion::FindingList {
+            items: vec![],
+            has_more: false,
+            event_cursors: vec![],
+            versions: vec![],
+        })
+    }
+    fn discussions(
+        &self,
+        _: &RemoteTarget,
+        _: Cancellation,
+    ) -> Result<diffz_core::discussion::DiscussionList, ServiceError> {
+        self.discussions
+            .clone()
+            .ok_or_else(|| "This provider cannot read discussions".into())
+    }
     fn open(&self, _: OpenRequest, _: Cancellation) -> Result<Opened, ServiceError> {
-        panic!("unexpected open")
+        Ok(self.next.clone().expect("unexpected open"))
     }
     fn save_draft(&self, _: Draft) -> Result<u64, ServiceError> {
         panic!("unexpected write")
@@ -83,7 +111,7 @@ pub(super) fn offline_workbench(cx: &mut TestAppContext) -> (AnyWindowHandle, En
         gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
             cx.new(|cx| {
                 Workbench::new(
-                    Arc::new(Offline),
+                    Arc::new(Offline::default()),
                     Arc::new(Registry::default()),
                     None,
                     None,
@@ -107,7 +135,7 @@ pub(super) fn rooted_workbench(
     let (_, cx) = cx.add_window_view(move |window, cx| {
         let app = cx.new(|cx| {
             Workbench::new(
-                Arc::new(Offline),
+                Arc::new(Offline::default()),
                 Arc::new(Registry::default()),
                 None,
                 None,

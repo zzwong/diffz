@@ -382,6 +382,7 @@ impl Workbench {
         self.loading = false;
         self.loading_request = None;
         cx.notify();
+        let reread = self.should_reload_conversation(&snapshot);
         // A revision offered earlier can be accepted while the projection runs.
         let Some(a) = &mut self.active else { return };
         if a.snapshot.id != snapshot.id {
@@ -423,6 +424,13 @@ impl Workbench {
         }
         self.media.description = replacement;
         a.replace_snapshot(snapshot, blame, self.viewport.as_deref());
+        // Discussions can reopen without a new patch or head.
+        if reread {
+            self.load_conversation(cx);
+        } else if self.conversation.wanted() {
+            self.conversation.reset();
+            self.merge_annotations();
+        }
         self.refresh_comparison(cx);
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
         self.trim_allocator_after_switch(cx);
@@ -616,6 +624,16 @@ impl Workbench {
         true
     }
 
+    fn should_reload_conversation(&self, next: &Snapshot) -> bool {
+        self.conversation.wanted()
+            && self
+                .active
+                .as_ref()
+                .and_then(|a| a.snapshot.remote.as_ref())
+                .zip(next.remote.as_ref())
+                .is_some_and(|(a, b)| conversation::same_change(a, b))
+    }
+
     #[cfg(test)]
     pub(super) fn install(&mut self, opened: Opened, reports: Vec<Report>, cx: &mut Context<Self>) {
         self.install_review(opened, reports, Installation::Fresh, cx);
@@ -629,17 +647,11 @@ impl Workbench {
         installation: Installation,
         cx: &mut Context<Self>,
     ) {
+        // Resume never inherits a live discussion read, even for the same Change.
+        let reread = installation == Installation::Fresh && self.should_reload_conversation(&opened.snapshot);
         self.open_failure = None;
         let blame = std::mem::take(&mut opened.snapshot.overview.blame);
         let replacing = self.active.is_some();
-        // A refresh of the same Change reads its findings again and places them on the new head.
-        let reread = self.conversation.wanted()
-            && self
-                .active
-                .as_ref()
-                .and_then(|a| a.snapshot.remote.as_ref())
-                .zip(opened.snapshot.remote.as_ref())
-                .is_some_and(|(a, b)| conversation::same_change(a, b));
         let ack = opened.view.revision;
         let selected = opened
             .view
@@ -719,9 +731,6 @@ impl Workbench {
             self.browser.reveal(&id);
         }
         self.annotate(cx);
-        if reread {
-            self.load_conversation(cx);
-        }
         self.read_revisions(cx);
         // Release and attribution saves must follow the install that replaces their metadata.
         self.promote_active(installation, cx);
@@ -733,6 +742,9 @@ impl Workbench {
         } else {
             self.load_releases(cx);
             self.fetch_blame(cx);
+        }
+        if reread {
+            self.load_conversation(cx);
         }
         self.start_profile_steps(cx);
         self.status =
