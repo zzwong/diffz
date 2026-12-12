@@ -18,27 +18,32 @@ pub type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// A local range can fill the panel on its own. Give the short revisions
 /// their own line rather than dividing its width with the repository path.
-pub fn review_title(title: &str, skin: Skin, ground: Ground) -> Stateful<Div> {
+pub fn description_title(
+    name: &str,
+    revisions: Option<&str>,
+    skin: Skin,
+    ground: Ground,
+) -> Stateful<Div> {
     let ink = skin.ink(Ink::Text, skin.ground(ground));
+    let title = revisions.map_or_else(|| name.to_owned(), |pair| format!("{name} · {pair}"));
     let heading = div()
-        .id("review-title")
+        .id("description-title")
         .role(Role::Heading)
         .aria_level(2)
-        .aria_label(title.to_owned())
+        .aria_label(title)
         .px(TEXT_EDGE)
         .ty(Ty::Title)
         .text_color(ink)
-        .whitespace_normal();
-    if let Some((name, revisions)) = title.rsplit_once(" · ")
-        && revisions.contains(super::ARROW)
-    {
-        heading.child(super::with_arrows(name, ink)).child(
+        .whitespace_normal()
+        .child(super::wrapping_arrows(name, ink));
+    if let Some(revisions) = revisions {
+        heading.child(
             super::with_arrows(revisions, ink)
-                .id("review-revisions")
+                .id("description-revisions")
                 .test_support(),
         )
     } else {
-        heading.child(super::with_arrows(title, ink))
+        heading
     }
 }
 

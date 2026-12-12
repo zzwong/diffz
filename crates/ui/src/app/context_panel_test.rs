@@ -481,11 +481,16 @@ fn a_long_local_title_gives_both_revisions_the_full_panel_width(cx: &mut TestApp
     let mut review = opened("greeting.txt", "Hello");
     let title = "/projects/examples/greeting/demo · base…main · f07109fd1b3c → 1d968710fb72";
     review.snapshot.title = title.into();
+    review.snapshot.local = Some(diffz_core::domain::LocalRepository {
+        root: "/projects/examples/greeting/demo".into(),
+        capture: diffz_core::domain::LocalCapture::Compare,
+        base: Some("f07109fd1b3c0000000000000000000000000000".into()),
+    });
     let (_, visual) = description(review, cx);
     visual.update(|window, _| {
-        let heading = window.find("review-title");
+        let heading = window.find("description-title");
         assert_eq!(heading.label(), Some(title));
-        let revisions = window.find("review-revisions").bounds();
+        let revisions = window.find("description-revisions").bounds();
         assert!(revisions.top() > heading.bounds().top());
         assert_eq!(
             revisions.size.width,
@@ -497,6 +502,47 @@ fn a_long_local_title_gives_both_revisions_the_full_panel_width(cx: &mut TestApp
         );
         assert_eq!(heading.bounds().intersect(&revisions), revisions);
     });
+}
+
+#[gpui_kit::test]
+fn hosted_arrows_wrap_without_losing_the_title_repository_or_number(cx: &mut TestAppContext) {
+    use diffz_core::domain::ProviderId;
+    for (provider, title) in [
+        (
+            ProviderId::GITLAB,
+            "Migrate storage from our local caches → shared storage with automatic retries · team/sub/repo !7",
+        ),
+        (
+            ProviderId::GITHUB,
+            "Review · cache → queue → shared storage with automatic retries · team/repo #42",
+        ),
+        (
+            ProviderId::GITHUB,
+            "Compare the imported examples for team/repo #42 · f07109fd1b3c → 1d968710fb72",
+        ),
+    ] {
+        let mut review = entire_review();
+        review.snapshot.remote.as_mut().unwrap().provider = provider;
+        review.snapshot.title = title.into();
+        let (_, visual) = description(review, cx);
+        visual.update(|window, _| {
+            let heading = window.find("description-title");
+            assert!(window.try_find("description-revisions").is_none());
+            let painted = gpui_kit::base::test_support::texts(window);
+            let words: Vec<_> = painted
+                .iter()
+                .filter(|t| t.path().starts_with(heading.path()) && t.visible())
+                .map(|t| {
+                    assert_eq!(heading.bounds().intersect(&t.bounds()), t.bounds());
+                    t.text()
+                })
+                .collect();
+            assert_eq!(words.join(" "), title);
+            assert!(
+                heading.bounds().size.height >= px(crate::design::Role::Title.line_height() * 2.)
+            );
+        });
+    }
 }
 
 fn release_review() -> Opened {

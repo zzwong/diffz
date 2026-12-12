@@ -1596,8 +1596,9 @@ impl Gallery {
                             skin,
                             on,
                         ))
-                        .child(review_title(
-                            "greeting · main…shorter-greeting · f07109fd1b3c → 1d968710fb72",
+                        .child(description_title(
+                            "greeting · main…shorter-greeting",
+                            Some("f07109fd1b3c → 1d968710fb72"),
                             skin,
                             on,
                         ))
@@ -1609,6 +1610,17 @@ impl Gallery {
                                     .on_click(move |_, window, cx| reset((), window, cx)),
                             ),
                         ),
+                ),
+                specimen(
+                    "Hosted title",
+                    Some("The title wraps around the arrow and keeps the review number."),
+                    skin,
+                    div().id("hosted-title").w(px(280.)).p(SPACE_12).child(description_title(
+                        "Move local caches → shared storage with automatic retries · team/repo !7",
+                        None,
+                        skin,
+                        on,
+                    )),
                 ),
                 specimen(
                     "Path title",

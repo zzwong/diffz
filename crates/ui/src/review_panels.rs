@@ -2,13 +2,13 @@ use crate::{
     app::Workbench,
     commands::Command,
     design::{
-        SPACE_8, SPACE_12, list_row, markdown, menu, menu_row, panel_empty, panel_header,
-        panel_summary, review_title, section_heading, summary_cell, title_selector,
+        SPACE_8, SPACE_12, description_title, list_row, markdown, menu, menu_row, panel_empty,
+        panel_header, panel_summary, section_heading, summary_cell, title_selector,
     },
     theme::Ground,
 };
 use diffz_core::{
-    domain::{ProviderId, Snapshot},
+    domain::{LocalCapture, ProviderId, Snapshot},
     plural::count,
     review_details::{ReviewDecision, visible_markdown},
 };
@@ -28,6 +28,22 @@ pub(crate) use kind::ContextKind;
 use kind::{kinds_for, resolve, step};
 pub(crate) use lists::CheckGroup;
 pub(crate) use scroll::PanelList;
+
+/// Only LocalGit appends a pair of short object IDs. Hosted titles are free text.
+fn title_parts(snapshot: &Snapshot) -> (&str, Option<&str>) {
+    let title = snapshot.title.as_str();
+    if let Some(local) = &snapshot.local
+        && local.capture == LocalCapture::Compare
+        && let Some((name, pair)) = title.rsplit_once(" · ")
+        && let Some((base, head)) = pair.split_once(" → ")
+        && [base, head]
+            .iter()
+            .all(|id| id.len() == 12 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return (name, Some(pair));
+    }
+    (title, None)
+}
 
 /// A check result is not a review decision. A closed or draft review keeps
 /// its lifecycle state even if the snapshot also carries an earlier verdict.
@@ -285,12 +301,13 @@ impl Workbench {
             ))
         });
         let summary = panel_summary(status, sentence, cells, skin, on);
+        let (title, revisions) = title_parts(&active.snapshot);
         let mut out = vec![
             active
                 .description_list
                 .item("review-summary", summary)
                 .into_any_element(),
-            review_title(&active.snapshot.title, skin, on)
+            description_title(title, revisions, skin, on)
                 .test_support()
                 .into_any_element(),
         ];

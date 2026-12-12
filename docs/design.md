@@ -53,7 +53,7 @@ Each rule can be checked by reading the code or the screen.
 11. Copy: actions are Title Case and end in "…" when they ask for more
     input. Labels are sentence case. No UPPERCASE labels. A count agrees with
     its number ("1 match", "2 matches"; `diffz_core::plural::count`). A sentence
-    ends in a period. An arrow in text goes through `with_arrows`.
+    ends in a period. An arrow in text uses the shared icon in `glyphs.rs`.
 12. A change that moves pixels comes with matched before and after
     screenshots.
 
@@ -333,9 +333,10 @@ findings or discussions. Check results never stand in for a review decision.
 An individual vote says “Approval recorded”, not that the review is approved.
 A read-only compare says checks were not captured, not that none were reported.
 The count and caption use inks solved for the current fill. Keyboard focus
-adds a ring without changing that fill. Below the shortcuts, `review_title`
-wraps the repository and range and gives the two short revisions a full
-line with the shared arrow. When Show All Files disappears on activation or refresh,
+adds a ring without changing that fill. Below the shortcuts, `description_title`
+uses `wrapping_arrows` to keep the full title, repository and review number
+visible. Only a local comparison gives its short revisions a separate line
+with `with_arrows`. When Show All Files disappears on activation or refresh,
 focus returns to the selector if the action had focus.
 
 In Checks, a saved fact, including a gate that Entire reports as stale, uses

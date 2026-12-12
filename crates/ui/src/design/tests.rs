@@ -82,7 +82,12 @@ fn every_block_tells_assistive_technology_its_role_and_name(_: &mut TestAppConte
     let skin = Skin::new(true);
     let on = Ground::Raised;
     let title = "greeting · main…shorter · f07109fd1b3c → 1d968710fb72";
-    let heading = review_title(title, skin, on);
+    let heading = description_title(
+        "greeting · main…shorter",
+        Some("f07109fd1b3c → 1d968710fb72"),
+        skin,
+        on,
+    );
     assert_eq!(
         assert_named("review title", &heading, Role::Heading).label(),
         Some(title)
