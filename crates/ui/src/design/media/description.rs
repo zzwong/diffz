@@ -168,7 +168,7 @@ impl PromptPress {
 
 /// A clipped press reveals the prompt without arming GPUI.
 #[derive(Clone)]
-struct Prompt {
+pub(super) struct Prompt {
     layout: Rc<std::cell::RefCell<Option<PromptLayout>>>,
     scroll: ScrollHandle,
     focus: Option<FocusHandle>,
@@ -176,7 +176,11 @@ struct Prompt {
 }
 
 impl Prompt {
-    fn new(scroll: ScrollHandle, focus: Option<&FocusHandle>, press: PromptPress) -> Self {
+    pub(super) fn new(
+        scroll: ScrollHandle,
+        focus: Option<&FocusHandle>,
+        press: PromptPress,
+    ) -> Self {
         Self {
             layout: Default::default(),
             scroll,
@@ -185,7 +189,7 @@ impl Prompt {
         }
     }
 
-    fn measure(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    pub(super) fn measure(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         let layout = PromptLayout {
             tip: crate::design::tooltip::watch_tip(window, cx),
             bounds,
@@ -220,7 +224,7 @@ impl Prompt {
         false
     }
 
-    fn guard(&self, action: Stateful<Div>) -> Stateful<Div> {
+    pub(super) fn guard(&self, action: Stateful<Div>) -> Stateful<Div> {
         let keyboard = self.clone();
         let pointer = self.clone();
         action
@@ -244,7 +248,7 @@ impl Prompt {
             })
     }
 
-    fn click(
+    pub(super) fn click(
         &self,
         activate: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {

@@ -333,9 +333,11 @@ state directory and opens no review.
   label visible. For GIF and WebP, both views start with the first canvas
   before disposal, with transparent space around an inset frame. The cards
   never play.
-  The Media gallery opens the viewer from the Changed, Focused and
-  Animation specimens. Tab and Shift-Tab reveal the focused card, and
-  Esc brings the opener back into view.
+  The Media gallery opens the viewer from Changed, Focused, Animation
+  and Reduced. Tab, Shift-Tab and window resize reveal the focused card,
+  including a notice with Copy Path. Esc brings the opener back into view.
+  If scrolling hides the notice, Enter or Space reveals it without copying.
+  Shared scale follows the controls and has no tab stops.
   Before decoding WebP, diffz bounds simultaneous allocation requests against
   128 MiB per decode, including 4 MiB of scratch allowance. The 16 MiB input
   limit is separate. This is not a process memory limit. The decoder holds

@@ -123,16 +123,27 @@ const PANE_WIDTH: Pixels = px(800.);
 
 impl Gallery {
     /// Reveal the pane's padding too so the focus ring stays inside the clip.
-    pub(super) fn reveal_media(&mut self, window: &mut Window, _: &mut Context<Self>) {
-        let slot = if self.reduced_focus.is_focused(window) {
-            &self.reduced_pane
+    pub(super) fn reveal_media(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.playback_focus.iter().any(|h| h.is_focused(window)) {
+            return self.reveal_sample(&self.playback_anchor, cx);
+        }
+        let bounds = if self.reduced_focus.is_focused(window) {
+            self.reduced_pane.bounds()
+        } else if self.animation_focus.iter().any(|h| h.is_focused(window)) {
+            self.animation_pane.bounds()
         } else {
-            &self.animation_pane
+            self.still_focus
+                .iter()
+                .zip(&self.still_anchors)
+                .chain(self.copy_focus.iter().zip(&self.copy_anchors))
+                .find(|(focus, _)| focus.is_focused(window))
+                .and_then(|(_, anchor)| anchor.bounds())
+                .map(|card| card.dilate(SPACE_8))
         };
-        let Some(pane) = slot.bounds() else {
-            return;
-        };
-        reveal_media_bounds(&self.scroll, pane, window);
+        if let Some(bounds) = bounds {
+            reveal_media_bounds(&self.scroll, bounds, window);
+            cx.notify();
+        }
     }
 
     pub(super) fn media_page(&mut self, cx: &mut Context<Self>) -> Vec<Div> {
@@ -197,17 +208,23 @@ impl Gallery {
                 side,
             )
         };
-        let notice_card = |id: &'static str, side: MediaSide, text: &'static str, copy: bool| {
-            media_card(
-                id,
-                side,
-                MediaBody::Notice {
-                    text: text.into(),
-                    copy_path: copy.then(|| PATH.into()),
-                },
-                skin,
-            )
-        };
+        let notice_card =
+            |id: &'static str, side: MediaSide, text: &'static str, copy: Option<usize>| {
+                media_card(
+                    id,
+                    side,
+                    MediaBody::Notice {
+                        text: text.into(),
+                        copy_path: copy.map(|_| PATH.into()),
+                    },
+                    skin,
+                )
+                .when_some(copy, |card, index| {
+                    card.focus_handle(&self.copy_focus[index])
+                        .measured_by(&self.copy_anchors[index])
+                        .in_scroll(&self.scroll)
+                })
+            };
         let change = format!(
             "Dimensions changed: {} × {} → {} × {} · {}",
             before.facts.width,
@@ -282,7 +299,7 @@ impl Gallery {
                             "media-added-before",
                             MediaSide::Before,
                             "No earlier version",
-                            false,
+                            None,
                         ),
                         image("media-added-after", MediaSide::After, &after, "JPEG"),
                         false,
@@ -301,7 +318,7 @@ impl Gallery {
                             "media-large",
                             MediaSide::Before,
                             "diffz can’t reduce an interlaced PNG.",
-                            true,
+                            Some(0),
                         )
                         .facts("1200 × 20000 · 1.4 MB")
                         .kind("PNG"),
@@ -309,7 +326,7 @@ impl Gallery {
                             "media-corrupt",
                             MediaSide::After,
                             "Couldn't decode this PNG.",
-                            true,
+                            Some(1),
                         )
                         .facts("12 KB")
                         .kind("PNG"),
@@ -384,6 +401,22 @@ impl Gallery {
                 .debug_selector(|| "reduced-pane".into()),
             ),
             specimen(
+                "Narrow notice",
+                Some("Copy Path sits below the explanation when a panel leaves little room."),
+                skin,
+                pane(
+                    skin,
+                    MEDIA_STACK_BELOW / 2.,
+                    notice_card(
+                        "media-denied",
+                        MediaSide::Before,
+                        "GitHub denied access to this image.",
+                        Some(2),
+                    )
+                    .compact(),
+                ),
+            ),
+            specimen(
                 "Shared scale",
                 Some(
                     "The same length represents the same number of original pixels, even with a reduced preview.",
@@ -397,22 +430,6 @@ impl Gallery {
                         image("media-reduced-side", MediaSide::After, &tall, "PNG"),
                         false,
                     ),
-                ),
-            ),
-            specimen(
-                "Narrow notice",
-                Some("Copy Path sits below the explanation when a panel leaves little room."),
-                skin,
-                pane(
-                    skin,
-                    MEDIA_STACK_BELOW / 2.,
-                    notice_card(
-                        "media-denied",
-                        MediaSide::Before,
-                        "GitHub denied access to this image.",
-                        true,
-                    )
-                    .compact(),
                 ),
             ),
         ];
@@ -514,6 +531,7 @@ impl Gallery {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+    use gpui_kit::test::TestWindowExt;
 
     #[test]
     fn the_changed_specimen_exposes_the_checker_around_the_picture() {
@@ -525,7 +543,6 @@ mod tests {
 
     #[gpui_kit::test]
     fn still_cards_reveal_on_tab_reverse_tab_and_viewer_return(cx: &mut TestAppContext) {
-        use gpui_kit::test::TestWindowExt;
         cx.update(gpui_kit::init);
         let (window, gallery) = cx.update(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
@@ -682,6 +699,140 @@ mod tests {
         let gallery = handle.borrow_mut().take().unwrap();
         cx.update(|window, _| window.activate_window());
         (gallery, cx)
+    }
+
+    fn paint(cx: &mut VisualTestContext) {
+        cx.update(|w, c| w.render_frame(c));
+        cx.run_until_parked();
+        cx.update(|w, c| w.render_frame(c));
+    }
+
+    fn tab_from_reduced(gallery: &Entity<Gallery>, cx: &mut VisualTestContext) {
+        cx.simulate_resize(size(px(1360.), px(900.)));
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            w.render_frame(c);
+            gallery.read(c).reduced_focus.clone().focus(w, c);
+        });
+        paint(cx);
+        cx.simulate_keystrokes("tab");
+        paint(cx);
+    }
+
+    #[gpui_kit::test]
+    fn tab_reveals_copy_path_and_keeps_focus_visible_across_resize(cx: &mut TestAppContext) {
+        let (gallery, cx) = media_gallery(cx);
+        tab_from_reduced(&gallery, cx);
+        let copy = gallery.read_with(cx, |g, _| g.copy_focus[2].clone());
+        let check = |cx: &mut VisualTestContext| {
+            paint(cx);
+            assert!(cx.update(|w, _| copy.is_focused(w)));
+            let ring = cx
+                .debug_bounds("media-denied-copy-path")
+                .unwrap()
+                .dilate(px(3.));
+            let pane = gallery.read_with(cx, |g, _| g.scroll.bounds());
+            assert_eq!(pane.intersect(&ring), ring);
+        };
+        check(cx);
+        for viewport in [size(px(900.), px(620.)), size(px(1360.), px(900.))] {
+            cx.simulate_resize(viewport);
+            check(cx);
+            cx.simulate_keystrokes("shift-tab");
+            paint(cx);
+            assert!(cx.update(|w, c| gallery.read(c).reduced_focus.is_focused(w)));
+            let reduced = cx.debug_bounds("reduced-pane").unwrap();
+            let pane = gallery.read_with(cx, |g, _| g.scroll.bounds());
+            assert_eq!(pane.intersect(&reduced), reduced);
+            cx.simulate_keystrokes("tab");
+            check(cx);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn hidden_copy_path_needs_a_fresh_visible_press(cx: &mut TestAppContext) {
+        let (gallery, cx) = media_gallery(cx);
+        tab_from_reduced(&gallery, cx);
+        let scroll = gallery.read_with(cx, |g, _| g.scroll.clone());
+        let button =
+            |cx: &mut VisualTestContext| cx.debug_bounds("media-denied-copy-path").unwrap();
+        for (key, clipped) in [("enter", false), ("space", true)] {
+            if clipped {
+                cx.simulate_resize(size(px(900.), px(620.)));
+                paint(cx);
+            }
+            let pane = scroll.bounds();
+            let dy = if clipped {
+                pane.bottom() - button(cx).center().y
+            } else {
+                px(1000.)
+            };
+            cx.simulate_event(ScrollEvent {
+                position: pane.center(),
+                delta: ScrollDelta::Pixels(point(px(0.), dy)),
+                ..Default::default()
+            });
+            paint(cx);
+            assert!(button(cx).bottom() > pane.bottom());
+            assert_eq!(button(cx).top() < pane.bottom(), clipped);
+            cx.update(|_, c| c.write_to_clipboard(ClipboardItem::new_string("unchanged".into())));
+            let keystroke = Keystroke::parse(key).unwrap();
+            for is_held in [false, true, true] {
+                cx.simulate_event(KeyDownEvent {
+                    keystroke: keystroke.clone(),
+                    is_held,
+                    prefer_character_input: false,
+                });
+                paint(cx);
+            }
+            cx.simulate_event(KeyUpEvent {
+                keystroke: keystroke.clone(),
+            });
+            paint(cx);
+            let clipboard = |cx: &mut VisualTestContext| {
+                cx.update(|_, c| c.read_from_clipboard().unwrap().text().unwrap())
+            };
+            assert_eq!(clipboard(cx), "unchanged");
+            let ring = button(cx).dilate(px(3.));
+            assert_eq!(pane.intersect(&ring), ring);
+            // Scrolling away and back must cancel a press that started visibly.
+            let offset = scroll.offset();
+            cx.simulate_keystrokes(key);
+            scroll.set_offset(Point::default());
+            paint(cx);
+            scroll.set_offset(offset);
+            paint(cx);
+            cx.simulate_event(KeyUpEvent {
+                keystroke: keystroke.clone(),
+            });
+            assert_eq!(clipboard(cx), "unchanged");
+            cx.simulate_keystrokes(key);
+            paint(cx);
+            cx.simulate_event(KeyUpEvent { keystroke });
+            assert_eq!(clipboard(cx), PATH);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn focused_still_follows_resize(cx: &mut TestAppContext) {
+        let (gallery, cx) = media_gallery(cx);
+        cx.simulate_resize(size(px(1360.), px(900.)));
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            w.render_frame(c);
+            gallery.read(c).still_focus[0].clone().focus(w, c);
+        });
+        paint(cx);
+        cx.simulate_keystrokes("tab");
+        paint(cx);
+        cx.simulate_resize(size(px(900.), px(620.)));
+        paint(cx);
+        cx.update(|w, c| {
+            let g = gallery.read(c);
+            assert!(g.still_focus[1].is_focused(w));
+            let ring = g.still_anchors[1].bounds().unwrap().dilate(px(3.));
+            assert_eq!(g.scroll.bounds().intersect(&ring), ring);
+        });
     }
 
     #[gpui_kit::test]

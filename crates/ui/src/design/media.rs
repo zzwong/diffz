@@ -16,7 +16,7 @@ use super::type_style::TypeStyle;
 use super::{button, chip};
 use crate::theme::{Ground, Ink, Skin, Tone};
 use diffz_core::media::{Decoded, ImageFacts, ImageFormat, PreviewSize};
-use gpui_kit::component::{Sizable, spinner::Spinner};
+use gpui_kit::component::{ElementExt, Sizable, spinner::Spinner};
 use gpui_kit::{RenderImage, Role, prelude::*, *};
 pub(crate) use mat::{Swipe, comparison_mat};
 use std::{rc::Rc, sync::Arc};
@@ -554,6 +554,7 @@ impl RenderOnce for MediaCard {
                 .border_1()
                 .border_color(skin.border)
         };
+        let mut copy_prompt = None;
         let body = match self.body {
             MediaBody::Image {
                 image,
@@ -597,15 +598,43 @@ impl RenderOnce for MediaCard {
                 )
                 .on(on);
                 let copy = copy_path.map(|path| {
-                    button(
-                        ElementId::NamedChild(id, "copy-path".into()),
+                    let copy = button(
+                        ElementId::NamedChild(id.clone(), "copy-path".into()),
                         "Copy Path",
                         skin,
                     )
                     .on(on)
                     .a11y_label(format!("Copy Path for {}: {path}", side.label()))
-                    .when_some(self.focus.as_ref(), |b, focus| b.focus_handle(focus))
-                    .copies(path)
+                    .when_some(self.focus.as_ref(), |b, focus| b.focus_handle(focus));
+                    let Some(scroll) = self.scroll.as_ref() else {
+                        return copy.copies(path).into_any_element();
+                    };
+                    // Gate the write itself, not just the confirmation. The notice
+                    // and button must stay in view from press through release.
+                    let press = window.use_keyed_state(
+                        ElementId::NamedChild(id.clone(), "copy-press".into()),
+                        cx,
+                        |_, _| PromptPress::default(),
+                    );
+                    let state = window.use_keyed_state(
+                        ElementId::NamedChild(id, "copy-state".into()),
+                        cx,
+                        |_, _| super::controls::CopyFeedback::default(),
+                    );
+                    let prompt = description::Prompt::new(
+                        scroll.clone(),
+                        self.focus.as_ref(),
+                        press.read(cx).clone(),
+                    );
+                    let control = copy.control(state.read(cx).showing()).into_enabled();
+                    let action = prompt
+                        .guard(control)
+                        .on_click(prompt.click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(path.to_string()));
+                            state.update(cx, |feedback, cx| feedback.copied(cx));
+                        }));
+                    copy_prompt = Some(prompt);
+                    action.test_support().into_any_element()
                 });
                 match copy {
                     Some(copy) if self.compact => div()
@@ -718,6 +747,9 @@ impl RenderOnce for MediaCard {
             )
             .child(body)
             .children(facts)
+            .when_some(copy_prompt, |frame, prompt| {
+                frame.on_prepaint(move |bounds, window, cx| prompt.measure(bounds, window, cx))
+            })
             .when_some(self.measure.as_ref(), |frame, slot| {
                 frame.relative().child(slot.probe())
             });
