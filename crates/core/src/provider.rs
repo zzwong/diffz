@@ -244,6 +244,15 @@ pub trait WorkbenchServices: Send + Sync {
     ) -> Result<Opened, ServiceError> {
         Err("This source cannot preview revisions.".into())
     }
+    /// Replace metadata for the active snapshot only. In-memory sources need no write.
+    fn save_refresh(
+        &self,
+        _current: &SnapshotId,
+        _snapshot: &Snapshot,
+        _cancel: &Cancellation,
+    ) -> Result<(), ServiceError> {
+        Ok(())
+    }
     /// Inherited marks seed a new session only. A saved view wins as a whole.
     fn accept_revision(
         &self,

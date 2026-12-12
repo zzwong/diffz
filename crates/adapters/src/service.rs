@@ -606,7 +606,27 @@ impl WorkbenchServices for Services {
         r: OpenRequest,
         c: Cancellation,
     ) -> std::result::Result<Opened, ServiceError> {
-        self.load(r, c).map_err(Into::into)
+        let opened = self.load(r, c.clone())?;
+        if c.cancelled() {
+            return Err("Refresh cancelled.".into());
+        }
+        Ok(opened)
+    }
+    fn save_refresh(
+        &self,
+        current: &SnapshotId,
+        snapshot: &Snapshot,
+        cancel: &Cancellation,
+    ) -> std::result::Result<(), ServiceError> {
+        if &snapshot.id != current {
+            return Err("A different revision needs explicit acceptance.".into());
+        }
+        if cancel.cancelled() {
+            return Err("Refresh cancelled.".into());
+        }
+        self.store
+            .refresh_snapshot(snapshot, cancel)
+            .map_err(|e| ServiceError::from(format!("Could not save the refreshed snapshot: {e}")))
     }
     fn accept_revision(
         &self,

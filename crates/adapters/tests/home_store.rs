@@ -278,6 +278,11 @@ fn previews_and_resume_are_reads_and_revisiting_a_revision_restores_the_whole_vi
     write(64);
     let cancel = Cancellation::default();
     let mut b = services.preview(request.clone(), cancel.clone()).unwrap();
+    assert!(
+        services
+            .save_refresh(&a.snapshot.id, &b.snapshot, &cancel)
+            .is_err()
+    );
     cancel.cancel();
     assert!(services.preview(request.clone(), cancel).is_err());
     let recent = services.recent().unwrap();
@@ -324,6 +329,82 @@ fn previews_and_resume_are_reads_and_revisiting_a_revision_restores_the_whole_vi
             .iter()
             .all(|r| (r.reviewed_files, r.total_files) == (2, 3))
     );
+}
+
+#[test]
+fn same_id_refresh_is_atomic_and_does_not_write_views_or_drafts() {
+    use diffz_adapters::service::Services;
+    use diffz_core::{
+        provider::{Cancellation, WorkbenchServices},
+        review_details::ReviewDecision,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let mut snapshot = remote_snapshot("saved");
+    let id = snapshot.id.clone();
+    let mut view = SavedView {
+        revision: 5,
+        selected_file: Some(snapshot.patch.files[0].id.clone()),
+        ..Default::default()
+    };
+    view.preferences
+        .toggle_reviewed(view.selected_file.as_ref().unwrap());
+    {
+        let store = Store::open(temp.path()).unwrap();
+        store.put_snapshot(&snapshot).unwrap();
+        store.save_view(&id, &view).unwrap();
+        store.save_draft(draft("note", &snapshot)).unwrap();
+    }
+    let services = Services::new(temp.path(), false).unwrap();
+    let conn = db(temp.path());
+    let saved = || {
+        conn.query_row(
+            "SELECT v.data,d.data FROM views v JOIN drafts d USING(snapshot_id)",
+            [],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .unwrap()
+    };
+    let original = saved();
+    snapshot.overview.decision = Some(ReviewDecision::Approved);
+    snapshot.title = "New title".into();
+    // Comparing saved bytes alone would miss a redundant write of the same view or draft.
+    conn.execute_batch(
+        "CREATE TRIGGER reject_view BEFORE UPDATE ON views
+             BEGIN SELECT RAISE(ABORT,'unexpected view write'); END;
+         CREATE TRIGGER reject_draft BEFORE UPDATE ON drafts
+             BEGIN SELECT RAISE(ABORT,'unexpected draft write'); END;
+         CREATE TRIGGER reject_refresh AFTER UPDATE ON snapshots
+             BEGIN SELECT RAISE(ABORT,'refresh refused'); END;",
+    )
+    .unwrap();
+    let error = services
+        .save_refresh(&id, &snapshot, &Default::default())
+        .unwrap_err();
+    assert!(
+        error.message.contains("refresh refused"),
+        "{}",
+        error.message
+    );
+    conn.execute_batch("DROP TRIGGER reject_refresh;").unwrap();
+    let cancel = Cancellation::default();
+    cancel.cancel();
+    assert!(services.save_refresh(&id, &snapshot, &cancel).is_err());
+    let resume = || {
+        services
+            .open(OpenRequest::Resume(id.clone()), Default::default())
+            .unwrap()
+    };
+    assert_eq!(resume().snapshot.overview.decision, None);
+    assert_eq!(services.recent().unwrap()[0].title, "saved");
+    services
+        .save_refresh(&id, &snapshot, &Default::default())
+        .unwrap();
+    assert_eq!(
+        resume().snapshot.overview.decision,
+        Some(ReviewDecision::Approved)
+    );
+    assert_eq!(services.recent().unwrap()[0].title, "New title");
+    assert_eq!(saved(), original);
 }
 
 #[test]

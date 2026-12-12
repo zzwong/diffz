@@ -174,6 +174,9 @@ impl Workbench {
             .filter(|_| refresh)
             .map(|a| a.snapshot.clone());
         let same_request = self.last_request.as_ref() == Some(&request);
+        // A local Resume only rereads the saved snapshot. It has no fresh metadata to write.
+        let refresh_store =
+            (refresh && !matches!(request, OpenRequest::Resume(_))).then(|| services.clone());
         self.loading = true;
         self.open_failure = None;
         self.status = Self::opening_status(&request);
@@ -189,15 +192,22 @@ impl Workbench {
             // Lenses read the patch before the review is installed, so their marks are there at
             // first paint. Every way a snapshot reaches `install` passes through here.
             let result = match result {
-                Ok(opened) => Ok(cx
+                Ok(opened) => cx
                     .background_spawn(async move {
                         let reports = registry.project(&opened.snapshot, &lens_cancel);
+                        // Finish cancellable projection before committing. A failed save leaves
+                        // the reader on the same metadata it would restore after a restart.
+                        if let (Some(store), Some(old)) = (refresh_store, &previous)
+                            && old.id == opened.snapshot.id
+                        {
+                            store.save_refresh(&old.id, &opened.snapshot, &lens_cancel)?;
+                        }
                         let progress = previous.and_then(|old| {
                             diffz_core::progress::RevisionProgress::compare(&old, &opened.snapshot, same_request)
                         });
-                        RevisionOffer { opened, reports, progress }
+                        Ok(RevisionOffer { opened, reports, progress })
                     })
-                    .await),
+                    .await,
                 Err(e) => Err(e),
             };
             diffz_core::timing::mark("lenses");

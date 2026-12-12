@@ -2,7 +2,7 @@
 use crate::{AdapterError, Result};
 use diffz_core::{
     domain::*,
-    provider::{Opened, RecentSession, ReviewRules, SavedView},
+    provider::{Cancellation, Opened, RecentSession, ReviewRules, SavedView},
     review::*,
     review_details::{BlameRead, Blamed, releases_key, reviewed_progress},
 };
@@ -14,6 +14,13 @@ use std::{
     sync::Mutex,
     time::Duration,
 };
+
+fn encode_snapshot(s: &Snapshot) -> Result<Vec<u8>> {
+    if !s.verify_identity() {
+        return Err("snapshot identity and its source data do not agree".into());
+    }
+    compress(serde_json::to_string(s)?.as_bytes())
+}
 
 fn compress(bytes: &[u8]) -> Result<Vec<u8>> {
     use std::io::Write;
@@ -173,12 +180,32 @@ impl Store {
     pub(crate) fn accept_snapshot(&self, s: &Snapshot, initial: &SavedView) -> Result<()> {
         self.write_snapshot(s, Some(initial))
     }
-    fn write_snapshot(&self, s: &Snapshot, initial: Option<&SavedView>) -> Result<()> {
-        if !s.verify_identity() {
-            return Err("snapshot identity and its source data do not agree".into());
+    /// A refresh can replace a saved snapshot's metadata, never create a session or seed a view.
+    pub(crate) fn refresh_snapshot(&self, s: &Snapshot, cancel: &Cancellation) -> Result<()> {
+        let data = encode_snapshot(s)?;
+        let mut c = self.db()?;
+        let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if cancel.cancelled() {
+            return Err("Refresh cancelled.".into());
         }
+        if tx.execute(
+            "UPDATE snapshots SET title=?2,data=?3,updated_at=unixepoch() WHERE id=?1",
+            params![s.id.0, s.title, data],
+        )? != 1
+        {
+            return Err("The saved snapshot is no longer available.".into());
+        }
+        // Release numbering can change even when the patch is identical.
+        tx.execute("DELETE FROM snapshot_blame WHERE snapshot_id=?1", [&s.id.0])?;
+        if cancel.cancelled() {
+            return Err("Refresh cancelled.".into());
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    fn write_snapshot(&self, s: &Snapshot, initial: Option<&SavedView>) -> Result<()> {
         // Encoding a large patch must not hold up settings and other readers of the store.
-        let data = compress(serde_json::to_string(s)?.as_bytes())?;
+        let data = encode_snapshot(s)?;
         let mut c = self.db()?;
         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
         // A prior session can have no marks or even no view row. Neither invites inheritance.
