@@ -1,10 +1,12 @@
 use crate::{
     app::{Panel, Workbench},
     commands::Command,
+    comment_editor::SlashMenu,
     design::{
-        AnchorSlot, ButtonStyle, Modal, NoticeTone, RADIUS_SM, Role as Ty, SPACE_4, SPACE_8,
-        SPACE_12, TEXT_PANE_MAX_HEIGHT, TypeStyle as _, button, empty, floating,
-        heading_path_chars, markdown, modal, notice, path_heading,
+        ANCHORED_MARGIN, AnchorSlot, ButtonStyle, FLOATING_MIN_WIDTH, Modal, NoticeTone,
+        PICKER_WIDTH, RADIUS_SM, Role as Ty, SPACE_4, SPACE_8, SPACE_12, TEXT_PANE_MAX_HEIGHT,
+        TypeStyle as _, button, empty, floating, heading_path_chars, markdown, modal, notice,
+        path_heading,
     },
     theme::{Ground, Ink},
 };
@@ -263,6 +265,9 @@ impl Workbench {
             if self.inspector_visible {
                 width -= self.overview_width;
             }
+            if px(width) < FLOATING_MIN_WIDTH + ANCHORED_MARGIN * 2. && self.files_visible {
+                width += self.files_width;
+            }
             floating("line-comment", title, pane, row, skin)
         }
         .focus(&self.panel_focus)
@@ -389,86 +394,96 @@ impl Workbench {
             frame = frame.child(
                 self.comment_composer(self.busy || selected.is_some_and(|d| d.published), cx),
             );
-            let failed = selected.is_some_and(|d| !d.is_saved())
-                && self.status.starts_with("Draft NOT saved:");
-            if failed {
+            let error = selected.and_then(|d| self.draft_error(d));
+            if let Some(message) = error {
                 frame = frame.child(
                     notice(
                         "line-save-failed",
                         NoticeTone::Warning,
-                        self.status.clone(),
+                        message.to_owned(),
                         skin,
                     )
                     .on(on),
                 );
             }
+            let retry = selected.is_some_and(|d| !d.is_saved() && !self.draft_pending(d));
             let status = if selected.is_some_and(|d| d.published) {
                 "Published comment"
-            } else if failed {
+            } else if error.is_some() || retry {
                 "Not saved"
-            } else if selected.is_some_and(|d| !d.is_saved()) {
+            } else if selected.is_some_and(|d| self.draft_pending(d)) {
                 "Saving draft…"
             } else if selected.is_some() {
                 "Draft saved locally"
             } else {
                 "Drafts remain on this device until you submit a review"
             };
-            let confirming = self.discard_candidate.as_ref() == self.selected_draft.as_ref();
+            let confirming =
+                selected.is_some_and(|d| self.discard_candidate.as_ref() == Some(&d.id));
+            let actions = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_end()
+                .gap(SPACE_8)
+                .when(selected.is_some_and(|d| !d.published), |row| {
+                    row.child(
+                        button(
+                            "discard-line",
+                            if confirming {
+                                "Confirm Discard"
+                            } else {
+                                "Discard"
+                            },
+                            skin,
+                        )
+                        .style(if confirming {
+                            ButtonStyle::Danger
+                        } else {
+                            ButtonStyle::Quiet
+                        })
+                        .on(on)
+                        .on_click(cx.listener(|a, _, w, c| {
+                            a.discard_selected(c);
+                            if a.busy {
+                                a.command(Command::Cancel, w, c);
+                            }
+                        })),
+                    )
+                })
+                .when(retry, |row| {
+                    row.child(
+                        button("retry-line-save", "Retry Saving", skin)
+                            .on(on)
+                            .on_click(cx.listener(|a, _, w, c| a.retry_selected(w, c))),
+                    )
+                })
+                .child(
+                    button("done-line", "Done", skin)
+                        .style(ButtonStyle::Primary)
+                        .on(on)
+                        .tooltip(format!(
+                            "Close · {}",
+                            crate::commands::display_key("primary-enter")
+                        ))
+                        .on_click(cx.listener(|a, _, w, c| a.command(Command::Cancel, w, c))),
+                );
+            let stack = px(width) < PICKER_WIDTH && (retry || confirming);
             frame = frame.footer(
                 div()
                     .flex()
-                    .items_center()
                     .gap(SPACE_8)
+                    .when(stack, |d| d.flex_col())
+                    .when(!stack, |d| d.items_center())
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
+                            .debug_selector(|| "draft-status".into())
+                            .when(!stack, |d| d.flex_1().min_w_0())
                             .ty(Ty::Caption)
                             .text_color(skin.ink(Ink::Muted, skin.ground(on)))
                             .child(status),
                     )
-                    .when(selected.is_some_and(|d| !d.published), |row| {
-                        row.child(
-                            button(
-                                "discard-line",
-                                if confirming {
-                                    "Confirm Discard"
-                                } else {
-                                    "Discard"
-                                },
-                                skin,
-                            )
-                            .style(if confirming {
-                                ButtonStyle::Danger
-                            } else {
-                                ButtonStyle::Quiet
-                            })
-                            .on(on)
-                            .on_click(cx.listener(|a, _, w, c| {
-                                a.discard_selected(c);
-                                if a.busy {
-                                    a.command(Command::Cancel, w, c);
-                                }
-                            })),
-                        )
-                    })
-                    .when(selected.is_some_and(|d| !d.is_saved()), |row| {
-                        row.child(
-                            button("retry-line-save", "Retry Saving", skin)
-                                .on(on)
-                                .on_click(cx.listener(|a, _, _, c| a.retry_saves(c))),
-                        )
-                    })
-                    .child(
-                        button("done-line", "Done", skin)
-                            .style(ButtonStyle::Primary)
-                            .on(on)
-                            .tooltip(format!(
-                                "Close · {}",
-                                crate::commands::display_key("primary-enter")
-                            ))
-                            .on_click(cx.listener(|a, _, w, c| a.command(Command::Cancel, w, c))),
-                    ),
+                    .child(actions),
             );
         } else if source.is_none() {
             frame = frame.child(empty(
@@ -480,6 +495,35 @@ impl Workbench {
         }
         div()
             .id("line-comment-layer")
+            // The textarea binds Tab as indentation. Enter the nested scope before
+            // the floating form can move focus behind it. Lists use arrows instead.
+            .when_some(menu, |layer, step| {
+                let enter =
+                    move |a: &mut Self, backwards, w: &mut Window, c: &mut Context<Self>| {
+                        if step == SlashMenu::Table {
+                            let field = if backwards {
+                                &a.composer.table_rows_input
+                            } else {
+                                &a.composer.table_columns_input
+                            };
+                            field.read(c).focus_handle(c).focus(w, c);
+                        } else {
+                            a.escape_panel(w, c);
+                        }
+                        c.stop_propagation();
+                    };
+                layer
+                    .capture_action(cx.listener(
+                        move |a, _: &gpui_kit::component::input::IndentInline, w, c| {
+                            enter(a, false, w, c)
+                        },
+                    ))
+                    .capture_action(cx.listener(
+                        move |a, _: &gpui_kit::component::input::OutdentInline, w, c| {
+                            enter(a, true, w, c)
+                        },
+                    ))
+            })
             .absolute()
             .inset_0()
             .when(reading, |d| {

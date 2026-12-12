@@ -781,6 +781,7 @@ impl Segmented {
                 std::sync::Arc::new(self.id.clone()),
                 SharedString::from(format!("segment-{ix}")),
             ))
+            .debug_selector(|| format!("{}-{ix}", self.id))
             .role(Role::RadioButton)
             .aria_label(name)
             .aria_toggled(if chosen {
@@ -1813,6 +1814,7 @@ impl RenderOnce for SizeGrid {
             .id(self.id.clone())
             .role(Role::Group)
             .aria_label(self.label.clone())
+            .debug_selector(|| self.id.to_string())
             .flex()
             .flex_col()
             .flex_shrink_0()

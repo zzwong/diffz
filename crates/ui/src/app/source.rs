@@ -435,6 +435,7 @@ impl Workbench {
             .filter(|f| opened.snapshot.file(f).is_some())
             .or_else(|| opened.snapshot.patch.files.first().map(|f| f.id.clone()));
         self.verdict = opened.view.review_verdict.unwrap_or(Verdict::Comment);
+        self.draft_saves.clear();
         self.active = Some(Active {
             thread_roots: thread_roots(&opened.snapshot),
             snapshot: Arc::new(opened.snapshot),

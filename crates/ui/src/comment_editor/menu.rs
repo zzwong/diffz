@@ -5,7 +5,7 @@ use crate::design::{
     menu, menu_row, size_grid,
 };
 use crate::theme::{Ground, Ink};
-use gpui_kit::component::IconName;
+use gpui_kit::{base::FocusTrapElement, component::IconName};
 
 /// The count a table dimension takes after a step of `delta`, kept inside what a table
 /// allows.
@@ -52,6 +52,7 @@ impl Workbench {
                 )
         };
         div()
+            .debug_selector(|| axis.into())
             .flex()
             .flex_col()
             .gap(SPACE_2)
@@ -111,9 +112,8 @@ impl Workbench {
             .into_any_element()
     }
 
-    /// The slash menu, anchored under the toolbar's slash button. The text area keeps
-    /// focus while it is open, so the cursor row follows the menu keys and not the
-    /// rows' own focus.
+    /// The menu follows the slash button above or below the toolbar. The textarea
+    /// drives the cursor until Tab or a click moves focus into the picker.
     pub(crate) fn comment_slash_menu(
         &self,
         menu_step: SlashMenu,
@@ -161,6 +161,8 @@ impl Workbench {
         .on_dismiss(dismiss);
         let mut rows = div()
             .id("comment-menu-rows")
+            .debug_selector(|| "comment-menu-rows".into())
+            .min_h_0()
             .flex()
             .flex_col()
             .gap(SPACE_2)
@@ -235,6 +237,8 @@ impl Workbench {
                         div()
                             .flex()
                             .items_start()
+                            .flex_wrap()
+                            .flex_shrink_0()
                             .gap(SPACE_12)
                             .px(SPACE_4)
                             .child(
@@ -263,8 +267,9 @@ impl Workbench {
                             .flex()
                             .items_center()
                             .justify_end()
+                            .flex_shrink_0()
                             .px(SPACE_4)
-                            .pt(SPACE_4)
+                            .py(SPACE_8)
                             .child({
                                 let insert = button(
                                     "insert-table",
@@ -379,7 +384,7 @@ impl Workbench {
             }
         }
         overlay
-            .child(rows)
+            .child(rows.focus_trap("comment-menu-rows", &self.composer.menu_focus))
             .footer(key_hints("comment-menu-keys", hints, enter, skin, on))
     }
 }

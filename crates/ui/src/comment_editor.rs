@@ -160,6 +160,7 @@ impl Workbench {
     }
 
     fn format_comment(&mut self, action: Format, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_comment_preview(false, window, cx);
         let edit = {
             let input = self.composer.draft_input.read(cx);
             let text = input.value();
@@ -255,6 +256,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         self.composer.comment_slash_index = 0;
+        self.composer.menu_scroll.scroll_to_item(0);
         match cmd {
             SlashCommand::Table => {
                 self.composer.table_hover_dimensions = None;
@@ -277,7 +279,11 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> bool {
         let mods = event.keystroke.modifiers;
-        if mods.platform || mods.control || mods.alt {
+        if mods.platform
+            || mods.control
+            || mods.alt
+            || self.composer.menu_focus.contains_focused(window, cx)
+        {
             return false;
         }
         match event.keystroke.key.as_str() {
@@ -566,6 +572,7 @@ impl Workbench {
             .on(on)
             .on_click(cx.listener(|a, _, w, c| {
                 a.set_comment_preview(false, w, c);
+                a.composer.draft_input.read(c).focus_handle(c).focus(w, c);
                 a.composer.comment_slash = if a.composer.comment_slash.is_some() {
                     None
                 } else {

@@ -1,10 +1,302 @@
 use super::{
-    Panel,
+    Panel, Workbench,
     rich_ownership_test::{opened, rooted_workbench},
 };
 use crate::{commands, comment_editor::SlashMenu};
-use diffz_core::domain::{Side, ThreadComment};
-use gpui_kit::{Focusable, TestAppContext, point, px, size, test::TestWindowExt};
+use diffz_core::domain::{Draft, Side, SourcePoint, ThreadComment};
+use gpui_kit::{
+    Bounds, Entity, Focusable, Pixels, TestAppContext, VisualTestContext, point, px, size,
+    test::TestWindowExt,
+};
+
+fn compose(cx: &mut TestAppContext, inspector: f32) -> (Entity<Workbench>, &mut VisualTestContext) {
+    cx.update(commands::bind);
+    let (app, cx) = rooted_workbench(cx);
+    cx.simulate_resize(size(px(900.), px(620.)));
+    cx.update(|window, cx| {
+        let review = opened("a.rs", "new");
+        let target = SourcePoint {
+            snapshot: review.snapshot.id.clone(),
+            file: review.snapshot.patch.files[0].id.clone(),
+            side: Side::Right,
+            line: 1,
+            byte_column: 0,
+        };
+        app.update(cx, |a, cx| {
+            a.install(review, vec![], cx);
+            a.showing_home = false;
+            a.files_visible = true;
+            a.inspector_visible = true;
+            a.overview_width = inspector;
+            a.viewport
+                .as_ref()
+                .unwrap()
+                .borrow_mut()
+                .select_source_line(target);
+            a.diff_focus.focus(window, cx);
+        });
+        window.render_frame(cx);
+    });
+    cx.simulate_keystrokes("c");
+    cx.update(|w, c| w.render_frame(c));
+    (app, cx)
+}
+
+fn inside(cx: &mut VisualTestContext, outer: Bounds<Pixels>, names: &[&'static str]) {
+    for &name in names {
+        let b = cx
+            .debug_bounds(name)
+            .unwrap_or_else(|| panic!("missing {name}"));
+        assert!(
+            b.size.width > px(0.)
+                && b.size.height > px(0.)
+                && b.left() >= outer.left()
+                && b.right() <= outer.right()
+                && b.top() >= outer.top()
+                && b.bottom() <= outer.bottom(),
+            "{name}: {b:?} outside {outer:?}"
+        );
+    }
+}
+
+fn draft(a: &Workbench) -> &Draft {
+    &a.active.as_ref().unwrap().drafts[0]
+}
+
+#[gpui_kit::test]
+fn composer_table_tab_and_space_cannot_discard_the_saved_draft(cx: &mut TestAppContext) {
+    let (app, cx) = compose(cx, 280.);
+    cx.simulate_keystrokes("k e e p space t h i s space /");
+    cx.update(|w, c| {
+        app.update(c, |a, c| {
+            let d = draft(a).clone();
+            assert_eq!(d.body, "keep this /");
+            let generation = a.draft_saves[&d.id].generation;
+            a.finish_draft_save(&d.snapshot, &d.id, d.version, generation, Ok(d.version));
+            c.notify();
+        });
+        w.render_frame(c);
+    });
+    cx.simulate_keystrokes("enter");
+    cx.update(|w, c| w.render_frame(c));
+    for width in [400., 280.] {
+        cx.update(|w, c| {
+            app.update(c, |a, c| {
+                a.overview_width = width;
+                c.notify();
+            });
+            w.render_frame(c);
+        });
+        let form = cx.debug_bounds("line-comment").unwrap();
+        assert!(form.right() <= cx.debug_bounds("inspector-overlay").unwrap().left());
+        if width == 400. {
+            assert_eq!(form.bottom(), px(576.));
+        }
+        inside(cx, form, &["comment-slash-menu"]);
+        let menu = cx.debug_bounds("comment-slash-menu").unwrap();
+        inside(cx, menu, &["comment-menu-rows"]);
+        let rows = cx.debug_bounds("comment-menu-rows").unwrap();
+        inside(
+            cx,
+            rows,
+            &[
+                "comment-menu-back",
+                "comment-table-grid",
+                "columns",
+                "rows",
+                "table-more-0",
+                "table-more-1",
+                "insert-table",
+            ],
+        );
+        assert!(cx.debug_bounds("discard-line").is_none());
+        assert!(cx.debug_bounds("done-line").is_none());
+        assert!(
+            cx.debug_bounds("insert-table").unwrap().top()
+                > cx.debug_bounds("comment-table-grid").unwrap().bottom()
+        );
+    }
+    for key in [
+        "tab",
+        "space",
+        "space",
+        "shift-tab",
+        "shift-tab",
+        "shift-tab",
+        "tab",
+        "tab",
+        "tab",
+    ] {
+        cx.simulate_keystrokes(key);
+        cx.update(|w, c| {
+            w.render_frame(c);
+            let a = app.read(c);
+            assert!(a.composer.menu_focus.contains_focused(w, c), "{key}");
+            assert_eq!(a.composer.comment_slash, Some(SlashMenu::Table));
+            assert!(a.discard_candidate.is_none());
+            assert_eq!(draft(a).body, "keep this /");
+            assert!(draft(a).is_saved());
+        });
+    }
+    cx.simulate_resize(size(px(780.), px(520.)));
+    cx.update(|w, c| {
+        app.update(c, |a, c| {
+            a.overview_width = 520.;
+            c.notify();
+        });
+        w.render_frame(c);
+    });
+    assert!(cx.debug_bounds("inspector-overlay").is_none());
+    let rows = cx.debug_bounds("comment-menu-rows").unwrap();
+    inside(cx, rows, &["columns", "rows", "insert-table"]);
+    cx.simulate_keystrokes("escape");
+    cx.update(|w, c| {
+        w.render_frame(c);
+        assert!(
+            app.read(c)
+                .composer
+                .draft_input
+                .read(c)
+                .focus_handle(c)
+                .is_focused(w)
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn composer_format_from_preview_keeps_workbench_shortcuts_and_escape_in_the_form(
+    cx: &mut TestAppContext,
+) {
+    let (app, cx) = compose(cx, 280.);
+    cx.simulate_keystrokes("h i");
+    for (name, preview) in [("comment-mode-1", true), ("comment-format-1", false)] {
+        let at = cx.debug_bounds(name).unwrap().center();
+        cx.simulate_click(at, Default::default());
+        cx.update(|w, c| {
+            w.render_frame(c);
+            let a = app.read(c);
+            assert_eq!(a.composer.comment_preview, preview);
+            assert!(a.panel_focus.contains_focused(w, c));
+        });
+    }
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-i cmd-b tab"
+    } else {
+        "ctrl-i ctrl-b tab"
+    });
+    cx.update(|w, c| {
+        let a = app.read(c);
+        assert!(a.files_visible && a.inspector_visible);
+        assert!(a.panel_focus.contains_focused(w, c));
+        assert!(draft(a).body.contains("****"));
+    });
+    cx.simulate_keystrokes("escape");
+    cx.update(|w, c| assert!(app.read(c).diff_focus.is_focused(w)));
+}
+
+#[gpui_kit::test]
+fn composer_failed_save_survives_confirmation_dismissal_and_stale_completions(
+    cx: &mut TestAppContext,
+) {
+    let (app, cx) = compose(cx, 280.);
+    cx.simulate_keystrokes("h i");
+    let (d, generation) = cx.update(|w, c| {
+        let result = app.update(c, |a, c| {
+            let d = draft(a).clone();
+            let generation = a.draft_saves[&d.id].generation;
+            assert!(a.draft_pending(&d));
+            a.finish_draft_save(
+                &d.snapshot,
+                &d.id,
+                d.version,
+                generation,
+                Err("Disk full".into()),
+            );
+            a.status = "Another message.".into();
+            assert!(a.footer_status().contains("Disk full"));
+            assert!(!a.draft_pending(&d));
+            let mut other = d.clone();
+            other.id.0.push_str("-other");
+            a.active.as_mut().unwrap().drafts.push(other.clone());
+            a.save_draft(other.clone(), c);
+            assert!(a.draft_error(&other).is_none());
+            a.finish_draft_save(
+                &other.snapshot,
+                &other.id,
+                other.version,
+                a.draft_saves[&other.id].generation,
+                Ok(other.version),
+            );
+            assert!(a.footer_status().contains("Disk full"));
+            c.notify();
+            (d, generation)
+        });
+        w.render_frame(c);
+        result
+    });
+    for width in [280., 400.] {
+        cx.update(|w, c| {
+            app.update(c, |a, c| {
+                a.overview_width = width;
+                c.notify();
+            });
+            w.render_frame(c);
+        });
+        let discard = cx.debug_bounds("discard-line").unwrap();
+        cx.simulate_click(discard.center(), Default::default());
+        cx.update(|w, c| {
+            w.render_frame(c);
+            let a = app.read(c);
+            assert_eq!(a.discard_candidate.as_ref(), Some(&d.id));
+            assert!(a.draft_error(draft(a)).unwrap().contains("Disk full"));
+        });
+        let form = cx.debug_bounds("line-comment").unwrap();
+        assert!(form.right() <= cx.debug_bounds("inspector-overlay").unwrap().left());
+        inside(
+            cx,
+            form,
+            &[
+                "discard-line",
+                "retry-line-save",
+                "done-line",
+                "draft-status",
+            ],
+        );
+        let status = cx.debug_bounds("draft-status").unwrap();
+        assert!(status.size.height <= px(16.));
+        assert!(status.bottom() < cx.debug_bounds("discard-line").unwrap().top());
+        cx.simulate_keystrokes("escape");
+        cx.update(|w, c| {
+            w.render_frame(c);
+            assert!(app.read(c).discard_candidate.is_none());
+        });
+        cx.simulate_keystrokes("c");
+        cx.update(|w, c| {
+            w.render_frame(c);
+            assert!(app.read(c).footer_status().contains("Disk full"));
+        });
+    }
+    let retry = cx.debug_bounds("retry-line-save").unwrap().center();
+    cx.simulate_click(retry, Default::default());
+    cx.update(|_, c| {
+        app.update(c, |a, c| {
+            assert!(a.draft_pending(&d));
+            let next = a.draft_saves[&d.id].generation;
+            assert!(next > generation);
+            a.finish_draft_save(&d.snapshot, &d.id, d.version, generation, Ok(d.version));
+            assert!(a.footer_status().contains("Disk full"));
+            a.edit_draft("later".into(), c);
+            a.finish_draft_save(&d.snapshot, &d.id, d.version, next, Err("stale".into()));
+            assert!(a.footer_status().contains("Disk full"));
+            let latest = draft(a).version;
+            let current = a.draft_saves[&d.id].generation;
+            a.finish_draft_save(&d.snapshot, &d.id, latest, current, Ok(latest));
+            assert!(draft(a).is_saved());
+            assert!(a.draft_error(draft(a)).is_none());
+            assert!(!a.footer_status().contains("Disk full"));
+        })
+    });
+}
 
 #[gpui_kit::test]
 fn composer_marker_focus_and_both_escape_actions(cx: &mut TestAppContext) {

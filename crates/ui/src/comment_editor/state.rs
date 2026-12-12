@@ -11,8 +11,9 @@ pub(crate) struct ComposerState {
     pub table_columns: usize,
     pub table_rows: usize,
     pub table_hover_dimensions: Option<(usize, usize)>,
-    /// Where the toolbar's slash button was drawn, which the slash menu opens under.
+    /// The toolbar button the menu follows when the form moves or wraps.
     pub slash_anchor: AnchorSlot,
+    pub menu_focus: FocusHandle,
     pub menu_scroll: ScrollHandle,
     pub reading_thread: bool,
     pub comment_preview: bool,
@@ -27,6 +28,7 @@ impl ComposerState {
         draft_input: Entity<TextareaState>,
         table_columns_input: Entity<InputState>,
         table_rows_input: Entity<InputState>,
+        menu_focus: FocusHandle,
     ) -> Self {
         Self {
             draft_input,
@@ -36,6 +38,7 @@ impl ComposerState {
             table_rows: 2,
             table_hover_dimensions: None,
             slash_anchor: AnchorSlot::new(),
+            menu_focus,
             menu_scroll: ScrollHandle::new(),
             reading_thread: false,
             comment_preview: false,
@@ -109,7 +112,7 @@ mod interaction_tests {
             let draft = cx.new(|cx| TextareaState::new(window, cx));
             let columns = cx.new(|cx| InputState::new(window, cx));
             let rows = cx.new(|cx| InputState::new(window, cx));
-            Harness(ComposerState::new(draft, columns, rows))
+            Harness(ComposerState::new(draft, columns, rows, cx.focus_handle()))
         });
         window
             .update(cx, |harness, window, cx| {

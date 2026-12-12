@@ -45,8 +45,14 @@ pub(super) fn form(
         .child(
             canvas(
                 move |_, window, cx| {
-                    let pane = pane.take_bounds()?;
-                    let row = row.take_bounds().filter(|b| b.intersects(&pane));
+                    let mut pane = pane.take_bounds()?;
+                    let mut row = row.take_bounds().filter(|b| b.intersects(&pane));
+                    // Borrow space over Files rather than hiding controls behind the inspector.
+                    if pane.size.width < FLOATING_MIN_WIDTH + ANCHORED_MARGIN * 2. {
+                        pane.size.width = pane.right();
+                        pane.origin.x = px(0.);
+                        row = None;
+                    }
                     let room = pane.inset(ANCHORED_MARGIN);
                     let width = room.size.width.min(SHEET_WIDTH);
                     let height = room.size.height;
@@ -101,7 +107,9 @@ pub(super) fn menu(
             let below = menu_room_in_sheet(target.bottom(), Some(bounds));
             let above = target.top() - room.top() - ANCHORED_GAP;
             let up = above > below;
-            let height = above.max(below).min(room.size.height);
+            // Prefer the clearer side, but slide past the anchor before clipping a
+            // control. Only content taller than the form itself needs to scroll.
+            let height = room.size.height.min(ANCHORED_MAX_HEIGHT);
             let width = room.size.width.min(ANCHORED_MAX_WIDTH);
             let mut card = card
                 .min_w(ANCHORED_MIN_WIDTH.min(width))

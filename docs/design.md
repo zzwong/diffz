@@ -364,15 +364,21 @@ an overlay, with the floating card's radius and shadows and no dimming. The
 pane and row report their bounds in the same prepaint pass. The form opens
 4 px below the whole row, including wraps, then tries above. If neither fits
 or the row is absent, it docks at the bottom. It stays 8 px inside the usable
-pane and no wider than a sheet. A flexible text area can give up one two-line
-row (44 px) when a wrapped toolbar would otherwise force the form to dock.
-A click outside dismisses without activating
-what is underneath. The wheel still scrolls the pane outside the form.
+pane and no wider than a sheet. If the pane cannot fit a 320 px form, the
+dock extends over Files, stopping before the inspector. If a resize leaves
+less room even there, the overlay inspector stays hidden until dismissal.
+A flexible text area can give up one two-line row (44 px) when a wrapped
+toolbar would otherwise force the form to dock. A click outside dismisses
+without activating what is underneath. The wheel still scrolls the pane
+outside the form.
 
-A `toolbar_menu` stays inside the form and its focus trap. While open it asks
-for at least 360 px of form height, limited by the pane. It measures the
-current toolbar and form together, shifts inward at the sides, opens upward
-when there is more room above, and scrolls long lists inside its frame.
+A `toolbar_menu` replaces the form footer so covered actions cannot take
+focus. It asks for 360 px of form height, or 380 px for a nested form,
+limited by the pane. It measures the toolbar and form together, opens on
+the side with more room, shifts inward and scrolls long lists inside its
+frame. The textarea drives the cursor in a slash list. In the table picker,
+Tab enters Columns and Shift-Tab enters Rows. Tab then stays in the picker.
+Esc closes the picker and returns to the textarea before it closes the form.
 
 A keycap draws arrows and Enter as icons. Noto Sans has no arrow glyphs,
 and the face fontconfig falls back to draws them too small to read at the

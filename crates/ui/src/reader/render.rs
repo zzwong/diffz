@@ -1,7 +1,7 @@
 use super::*;
 use crate::design::{
-    BAR_HEIGHT, ButtonStyle, NoticeTone, PICKER_WIDTH, Role as Ty, SPACE_8, SPACE_12, TypeStyle,
-    button, field, notice,
+    ANCHORED_MARGIN, BAR_HEIGHT, ButtonStyle, FLOATING_MIN_WIDTH, NoticeTone, PICKER_WIDTH,
+    Role as Ty, SPACE_8, SPACE_12, TypeStyle, button, field, notice,
 };
 use crate::theme::Ground;
 use gpui_kit::component::IconName;
@@ -116,8 +116,15 @@ impl Render for Workbench {
         }
         // Image cards and the comment form use the space beside the panels.
         let overlay_inspector = !self.showing_home && self.layout_panels(window);
+        // A wide inspector can survive a resize to a much smaller window. Put it
+        // aside only if even the full dock beside it cannot hold the controls.
+        let show_overlay = overlay_inspector
+            && (self.panel != Panel::Line
+                || self.thread_root.is_some()
+                || window.viewport_size().width - px(self.overview_width)
+                    >= FLOATING_MIN_WIDTH + ANCHORED_MARGIN * 2.);
         let placement = (self.panel == Panel::Line).then(|| LinePlacement {
-            covered: if overlay_inspector {
+            covered: if show_overlay {
                 px(self.overview_width)
             } else {
                 px(0.)
@@ -175,7 +182,7 @@ impl Render for Workbench {
             if self.inspector_visible && !overlay_inspector {
                 body = body.child(self.panel_divider(false, cx));
             }
-            if overlay_inspector {
+            if show_overlay {
                 body = body.child(
                     div()
                         .debug_selector(|| "inspector-overlay".into())

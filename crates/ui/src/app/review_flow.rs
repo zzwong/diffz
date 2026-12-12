@@ -1,5 +1,13 @@
 use super::*;
 
+#[derive(Default)]
+pub(super) struct DraftSave {
+    // Retrying a failed write starts a new attempt at the same draft version.
+    pub(super) generation: u64,
+    pending: Option<Task<()>>,
+    error: Option<String>,
+}
+
 impl Workbench {
     pub fn new_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_line_comment(false, window, cx);
@@ -230,10 +238,13 @@ impl Workbench {
     }
     pub fn save_draft(&mut self, draft: Draft, cx: &mut Context<Self>) {
         let id = draft.id.clone();
-        let key = id.clone();
+        let save = self.draft_saves.entry(id.clone()).or_default();
+        save.generation += 1;
+        let generation = save.generation;
+        let version = draft.version;
         let services = self.services.clone();
         let snapshot = draft.snapshot.clone();
-        let task = cx.spawn(async move |this, cx| {
+        save.pending = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(180))
                 .await;
@@ -241,36 +252,79 @@ impl Workbench {
                 .background_spawn(async move { services.save_draft(draft) })
                 .await;
             let _ = this.update(cx, |app, cx| {
-                if let Some(d) = app
-                    .active
-                    .as_mut()
-                    .filter(|a| a.snapshot.id == snapshot)
-                    .and_then(|a| a.drafts.iter_mut().find(|d| d.id == id))
-                {
-                    match result {
-                        Ok(version) => {
-                            diffz_core::session::acknowledge_save(d, version);
-                            if app.status.starts_with("Draft NOT saved:")
-                                && app
-                                    .active
-                                    .as_ref()
-                                    .is_some_and(|a| a.drafts.iter().all(Draft::is_saved))
-                            {
-                                app.status = "All drafts saved locally.".into();
-                            }
-                        }
-                        Err(e) => {
-                            app.status = format!(
-                                "Draft NOT saved: {}. The text is still in memory.",
-                                e.message
-                            )
-                        }
-                    }
-                }
+                app.finish_draft_save(&snapshot, &id, version, generation, result);
                 cx.notify();
             });
-        });
-        self.save_tasks.insert(key, task);
+        }));
+    }
+
+    pub(super) fn finish_draft_save(
+        &mut self,
+        snapshot: &SnapshotId,
+        id: &DraftId,
+        version: u64,
+        generation: u64,
+        result: Result<u64, ServiceError>,
+    ) {
+        let Some(save) = self.draft_saves.get_mut(id) else {
+            return;
+        };
+        let Some(draft) = self
+            .active
+            .as_mut()
+            .filter(|a| &a.snapshot.id == snapshot)
+            .and_then(|a| a.drafts.iter_mut().find(|d| &d.id == id))
+        else {
+            return;
+        };
+        if draft.version != version || save.generation != generation || save.pending.is_none() {
+            return;
+        }
+        save.pending = None;
+        match result {
+            Ok(saved) => {
+                diffz_core::session::acknowledge_save(draft, saved);
+                if draft.is_saved() {
+                    save.error = None;
+                }
+            }
+            Err(e) => {
+                save.error = Some(format!(
+                    "Draft not saved: {}. The text is still in memory.",
+                    e.message
+                ))
+            }
+        }
+    }
+
+    pub(crate) fn draft_error(&self, draft: &Draft) -> Option<&str> {
+        self.draft_saves.get(&draft.id)?.error.as_deref()
+    }
+
+    pub(crate) fn draft_pending(&self, draft: &Draft) -> bool {
+        self.draft_saves
+            .get(&draft.id)
+            .is_some_and(|save| save.pending.is_some())
+    }
+
+    pub(crate) fn footer_status(&self) -> &str {
+        if let Some(error) = self
+            .active
+            .as_ref()
+            .and_then(|a| a.drafts.iter().find_map(|d| self.draft_error(d)))
+        {
+            error
+        } else if self.active.as_ref().is_some_and(|a| {
+            a.drafts
+                .iter()
+                .any(|d| !d.is_saved() && !self.draft_pending(d))
+        }) {
+            "Draft not saved."
+        } else if self.unsaved() {
+            "Saving…"
+        } else {
+            &self.status
+        }
     }
     pub fn discard_selected(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.selected_draft.clone() else {
@@ -278,7 +332,6 @@ impl Workbench {
         };
         if self.discard_candidate.as_ref() != Some(&id) {
             self.discard_candidate = Some(id);
-            self.status = "Click Confirm discard; that deletes this local draft.".into();
             cx.notify();
             return;
         }
@@ -308,6 +361,7 @@ impl Workbench {
                         if let Some(a) = &mut app.active {
                             a.drafts.retain(|d| d.id != id);
                         }
+                        app.draft_saves.remove(&id);
                         app.selected_draft = None;
                         app.discard_candidate = None;
                         app.prepared = None;
@@ -320,18 +374,33 @@ impl Workbench {
         })
         .detach();
     }
-    pub fn retry_saves(&mut self, cx: &mut Context<Self>) {
-        let drafts = self.active.as_ref().map_or_else(Vec::new, |a| {
-            a.drafts
-                .iter()
-                .filter(|d| !d.is_saved())
-                .cloned()
-                .collect::<Vec<_>>()
-        });
-        for d in drafts {
-            self.save_draft(d, cx)
+    pub fn retry_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = self
+            .active
+            .as_ref()
+            .and_then(|a| {
+                a.drafts
+                    .iter()
+                    .find(|d| Some(&d.id) == self.selected_draft.as_ref() && !d.is_saved())
+            })
+            .cloned()
+        else {
+            return;
+        };
+        // Retry leaves the focus tree while the write is pending.
+        if self.composer.comment_preview {
+            self.panel_focus.focus(window, cx);
+        } else {
+            self.composer
+                .draft_input
+                .read(cx)
+                .focus_handle(cx)
+                .focus(window, cx);
         }
+        self.discard_candidate = None;
+        self.save_draft(draft, cx);
         self.schedule_view_save(cx);
+        cx.notify();
     }
     pub fn prepare(&mut self, cx: &mut Context<Self>) {
         if self.busy {

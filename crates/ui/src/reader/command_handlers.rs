@@ -2,6 +2,10 @@ use super::*;
 
 impl Workbench {
     pub fn command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        // Workbench bindings can run even when a field owns the keyboard.
+        if self.panel == Panel::Line && command != Command::Cancel {
+            return;
+        }
         // The viewer covers the window, so whatever a command opens would sit hidden under it.
         if command != Command::Cancel && self.media.viewer.is_some() {
             self.close_viewer(window, cx);
@@ -261,6 +265,8 @@ impl Workbench {
                     self.set_panel(Panel::None);
                     self.line_context = None;
                     self.selected_draft = None;
+                    self.discard_candidate = None;
+                    self.composer.comment_slash = None;
                     self.thread_root = None;
                     self.return_focus
                         .take()

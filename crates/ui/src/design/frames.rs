@@ -666,8 +666,13 @@ impl Overlay {
     /// inside the form's focus trap.
     pub fn toolbar_menu(mut self, mut menu: Overlay) -> Self {
         menu.contained = true;
+        // Leave space around a nested form's action when the toolbar wraps.
+        self.min_height = Some(if menu.role == Role::Dialog {
+            SHEET_WITH_MENU_HEIGHT + SPACE_20
+        } else {
+            SHEET_WITH_MENU_HEIGHT
+        });
         self.toolbar_menu = Some(menu.into_any_element());
-        self.min_height = Some(SHEET_WITH_MENU_HEIGHT);
         self
     }
 
@@ -697,6 +702,7 @@ impl Overlay {
         let skin = self.skin;
         let base = div()
             .id(self.id.clone())
+            .debug_selector(|| self.id.to_string())
             .role(self.role)
             .aria_label(self.title.clone())
             .occlude()
@@ -820,7 +826,10 @@ impl RenderOnce for Overlay {
         if let Some(slot) = self.measure.take() {
             card = card.relative().child(slot.probe());
         }
-        if let Some(footer) = self.footer.take() {
+        // A covered action must not remain in the focus or accessibility tree.
+        if self.toolbar_menu.is_none()
+            && let Some(footer) = self.footer.take()
+        {
             card = card.child(
                 div()
                     .flex_shrink_0()

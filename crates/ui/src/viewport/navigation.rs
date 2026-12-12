@@ -455,9 +455,16 @@ mod selection_navigation_tests {
             p.side = Side::Right;
             p.line = 23;
             assert_eq!(Some(old), v.source_row_bounds(&unified, &p));
-            let mut folded = unified.clone();
-            folded.rows.retain(|r| r.row.old_number != Some(12));
-            assert!(v.source_row_bounds(&folded, &p).is_none());
+            let mut context = p.clone();
+            context.line = 19;
+            v.insert_context(0, true, 9, 19, vec!["hidden".into()]);
+            let expanded = v.frame(bounds, window);
+            assert!(v.source_row_bounds(&expanded, &context).is_some());
+            // Switching layouts folds expanded context back into the hunk gap.
+            v.configure(true, false, 14.);
+            let folded = v.frame(bounds, window);
+            assert!(v.source_row_bounds(&folded, &context).is_none());
+            assert!(v.source_row_bounds(&folded, &p).is_some());
             let mut outside = bounds;
             outside.size.height = px(30.);
             let short = v.frame(outside, window);

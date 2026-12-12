@@ -129,6 +129,8 @@ pub fn backdrop() -> gpui_kit::Hsla {
 /// Widths of a modal overlay, and the range an anchored one takes by its content.
 pub const PICKER_WIDTH: Pixels = px(560.);
 pub const SHEET_WIDTH: Pixels = px(680.);
+/// Room for a size grid, two steppers and the menu and form insets.
+pub const FLOATING_MIN_WIDTH: Pixels = px(320.);
 pub const ANCHORED_MIN_WIDTH: Pixels = px(240.);
 pub const ANCHORED_MAX_WIDTH: Pixels = px(360.);
 /// Space kept between an anchored overlay and the window's edges, and between it and its
