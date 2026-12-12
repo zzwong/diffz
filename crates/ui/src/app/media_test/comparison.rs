@@ -135,6 +135,33 @@ fn repeated_file_shortcuts_leave_either_slider_for_the_mounted_diff(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+fn swipe_and_rail_apply_the_first_motion_and_final_release_only_to_the_pressed_track(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::{Modifiers, MouseButton, point};
+    let (view, mut cx) = narrow(cx);
+    cx.simulate_keystrokes("right");
+    for selector in ["swipe-surface", "slider-rail"] {
+        let bounds = cx.debug_bounds(selector).unwrap();
+        let read =
+            |cx: &VisualTestContext| view.read_with(cx, |app, _| app.media.comparison_percent());
+        let far = point(px(800.), bounds.center().y);
+        cx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
+        assert_eq!(read(&cx), 50);
+        cx.simulate_mouse_move(far, MouseButton::Left, Modifiers::default());
+        assert_eq!(read(&cx), 100);
+        cx.simulate_mouse_up(
+            point(px(100.), far.y),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        assert_eq!(read(&cx), 0);
+        cx.simulate_mouse_move(bounds.center(), None, Modifiers::default());
+        assert_eq!(read(&cx), 0);
+    }
+}
+
+#[gpui_kit::test]
 fn two_maximized_panels_leave_the_modes_and_rail_in_reach(cx: &mut TestAppContext) {
     let (view, mut cx) = narrow(cx);
     view.update(&mut cx, |app, c| {

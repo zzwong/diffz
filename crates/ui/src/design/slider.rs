@@ -1,57 +1,75 @@
 //! A labelled percentage range. The thumb and the keyboard share one stop.
 use super::{
-    AnchorSlot, CONTROL_HEIGHT, RADIUS_MD, Role as Ty, SPACE_2, SPACE_8, TOGGLE_KNOB, TypeStyle,
-    focus_ring, tab_stop,
+    CONTROL_HEIGHT, RADIUS_MD, Role as Ty, SPACE_2, SPACE_8, TOGGLE_KNOB, TypeStyle, focus_ring,
+    tab_stop,
 };
 use crate::theme::{Ground, Ink, Skin};
 use gpui_kit::{prelude::*, *};
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 pub(crate) type SetPercent = Rc<dyn Fn(u8, &mut Window, &mut App)>;
 
-#[derive(PartialEq)]
-struct DragPercent(FocusHandle, ElementId);
-
-/// A scrub surface can share the slider's keyboard stop. GPUI delivers drag moves
-/// in capture even outside the hit box; only the originating track should act.
+/// A scrub surface can share the slider's keyboard stop. Capture from the press,
+/// without waiting for GPUI's drag threshold or a second motion event.
 pub(crate) fn scrub(
     element: Stateful<Div>,
     focus: &FocusHandle,
     set: SetPercent,
     track: impl Fn(Bounds<Pixels>) -> Bounds<Pixels> + 'static,
 ) -> Stateful<Div> {
-    let anchor = AnchorSlot::new();
-    let id = Element::id(&element).expect("a scrub track needs a stable id");
-    let owner = DragPercent(focus.clone(), id.clone());
-    let press = focus.clone();
-    let drag = DragPercent(focus.clone(), id);
-    let update = Rc::new(
-        move |x: Pixels, bounds, window: &mut Window, cx: &mut App| {
-            let bounds = track(bounds);
-            if bounds.size.width > px(0.) {
-                let fraction = (x - bounds.left()) / bounds.size.width;
-                set((fraction.clamp(0., 1.) * 100.).round() as u8, window, cx);
-            }
+    let focus = focus.clone();
+    let capture = canvas(
+        |bounds, window, cx| {
+            let pressed = window.use_keyed_state("scrubbing", cx, |_, _| Cell::new(false));
+            (
+                window.insert_hitbox(bounds, HitboxBehavior::Normal),
+                pressed,
+            )
         },
-    );
-    let start = update.clone();
-    element
-        .relative()
-        .child(anchor.probe())
-        .cursor_col_resize()
-        .on_mouse_down(MouseButton::Left, move |e, window, cx| {
-            press.focus(window, cx);
-            if let Some(bounds) = anchor.bounds() {
-                start(e.position.x, bounds, window, cx);
+        move |bounds, (hit, pressed), window, _| {
+            let bounds = track(bounds);
+            if bounds.size.width <= px(0.) {
+                return;
             }
-            cx.stop_propagation();
-        })
-        .on_drag(drag, |_, _, _, cx| cx.new(|_| Empty))
-        .on_drag_move(move |e: &DragMoveEvent<DragPercent>, window, cx| {
-            if e.drag(cx) == &owner {
-                update(e.event.position.x, e.bounds, window, cx);
-            }
-        })
+            let update = Rc::new(move |x: Pixels, w: &mut Window, c: &mut App| {
+                let fraction = (x - bounds.left()) / bounds.size.width;
+                set((fraction.clamp(0., 1.) * 100.).round() as u8, w, c);
+            });
+            let start = update.clone();
+            let down = pressed.clone();
+            window.on_mouse_event(move |e: &MouseDownEvent, phase, w, c| {
+                if phase.bubble() && e.button == MouseButton::Left && hit.is_hovered(w) {
+                    down.read(c).set(true);
+                    focus.focus(w, c);
+                    start(e.position.x, w, c);
+                    c.stop_propagation();
+                }
+            });
+            let drag = update.clone();
+            let active = pressed.clone();
+            window.on_mouse_event(move |e: &MouseMoveEvent, phase, w, c| {
+                if phase.capture() && active.read(c).get() {
+                    if e.pressed_button == Some(MouseButton::Left) {
+                        drag(e.position.x, w, c);
+                    } else {
+                        active.read(c).set(false);
+                    }
+                }
+            });
+            window.on_mouse_event(move |e: &MouseUpEvent, phase, w, c| {
+                if phase.capture()
+                    && e.button == MouseButton::Left
+                    && pressed.read(c).replace(false)
+                {
+                    update(e.position.x, w, c);
+                    c.stop_propagation();
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0();
+    element.relative().cursor_col_resize().child(capture)
 }
 
 fn rail(mut bounds: Bounds<Pixels>) -> Bounds<Pixels> {

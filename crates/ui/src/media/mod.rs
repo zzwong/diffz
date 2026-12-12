@@ -557,6 +557,11 @@ impl MediaView {
     }
 
     #[cfg(test)]
+    pub fn comparison_percent(&self) -> u8 {
+        self.compare.percent
+    }
+
+    #[cfg(test)]
     pub fn comparison_output(&self) -> Option<Arc<RenderImage>> {
         self.compare.output().map(|o| o.image.clone())
     }

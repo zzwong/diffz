@@ -67,6 +67,12 @@ fn slider_reveals_its_range_in_both_directions_and_captures_the_drag(cx: &mut Te
     let center = rail.center();
     let outside = point(rail.right() + px(10.), rail.bottom() + px(80.));
     cx.simulate_mouse_down(center, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(outside, MouseButton::Left, Modifiers::default());
+    assert_eq!(gallery.read_with(&cx, |g, _| g.range.value), 100);
+    let left = point(rail.left() - px(10.), outside.y);
+    cx.simulate_mouse_up(left, MouseButton::Left, Modifiers::default());
+    assert_eq!(gallery.read_with(&cx, |g, _| g.range.value), 0);
+    cx.simulate_mouse_down(center, MouseButton::Left, Modifiers::default());
     assert_eq!(gallery.read_with(&cx, |g, _| g.range.value), 50);
     cx.simulate_mouse_move(
         center + point(px(10.), px(0.)),
