@@ -123,6 +123,14 @@ impl WorkbenchServices for Blobs {
                 return BlobRead::Bytes(vec![]);
             }
         }
+        if path == "wide.jpg" {
+            use image::{ExtendedColorType, ImageEncoder, codecs::jpeg::JpegEncoder};
+            let mut bytes = Vec::new();
+            JpegEncoder::new(&mut bytes)
+                .write_image(&vec![128; 10000 * 1100], 10000, 1100, ExtendedColorType::L8)
+                .unwrap();
+            return BlobRead::Bytes(bytes);
+        }
         if path == "portrait.png" && side == Side::Left {
             use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
             let mut bytes = Vec::new();

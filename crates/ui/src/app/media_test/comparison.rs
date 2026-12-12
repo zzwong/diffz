@@ -297,6 +297,143 @@ fn reader_copy_requires_a_fresh_visible_press_beside_a_tall_webp(cx: &mut TestAp
     }
 }
 
+#[gpui_kit::test]
+fn reader_copy_fits_one_sided_refusals_across_the_stack_breakpoint(cx: &mut TestAppContext) {
+    let deleted = local_patch(
+        "deleted",
+        "diff --git a/wide.jpg b/wide.jpg\ndeleted file mode 100644\nindex 1111111..0000000\nBinary files a/wide.jpg and /dev/null differ\n",
+    );
+    for (review, side, frame, explanation, selector) in [
+        (
+            added("wide.jpg"),
+            Side::Right,
+            "media-card-after",
+            "media-notice-after",
+            "image-side-1-copy-path",
+        ),
+        (
+            deleted,
+            Side::Left,
+            "media-card-before",
+            "media-notice-before",
+            "image-side-0-copy-path",
+        ),
+    ] {
+        let (window, view) = workbench(cx, Arc::new(Blobs::default()));
+        cx.update(crate::commands::bind);
+        let mut cx = VisualTestContext::from_window(window, cx);
+        cx.update(|w, c| {
+            w.activate_window();
+            view.update(c, |app, c| {
+                app.install(review, vec![], c);
+                app.files_visible = true;
+                app.files_width = 282.;
+                app.inspector_visible = false;
+            });
+            w.render_frame(c);
+        });
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            let app = view.read(c);
+            let store = app.media.store.as_ref().unwrap();
+            assert!(matches!(
+                store.state(&key(app, side)),
+                Some(ImageState::Refused {
+                    error: diffz_core::media::MediaError::TooLarge { .. },
+                    ..
+                })
+            ));
+            app.diff_focus.clone().focus(w, c);
+        });
+        paint_cards(&mut cx);
+        cx.simulate_keystrokes("tab");
+        for find in [false, true] {
+            view.update(&mut cx, |app, c| {
+                app.find_visible = find;
+                c.notify();
+            });
+            // One pixel either side of stacking and of two 320 px columns.
+            for width in [519., 520., 687., 688.] {
+                cx.simulate_resize(size(px(282. + width), px(520.)));
+                paint_cards(&mut cx);
+                cx.update(|w, c| assert!(view.read(c).media.card_focus(side).is_focused(w)));
+                let pane = cx.debug_bounds("comparison-cards").unwrap();
+                assert_eq!(pane.size.width, px(width));
+                let card = cx.debug_bounds(frame).unwrap();
+                let button = cx.debug_bounds(selector).unwrap();
+                let ring = button.dilate(px(3.));
+                assert_eq!(
+                    pane.intersect(&card),
+                    card,
+                    "{side:?} {width} find={find} {pane:?}"
+                );
+                assert_eq!(card.intersect(&ring), ring);
+                let notice = cx.debug_bounds(explanation);
+                assert_eq!(notice.is_some(), (520. ..688.).contains(&width));
+                if let Some(notice) = notice {
+                    assert!(notice.bottom() < ring.top());
+                }
+                // With Find open the stacked pair can scroll far enough to
+                // clip the outer card while leaving the button visible.
+                let clip = (find && width == 519.).then(|| {
+                    let scroll = view.read_with(&cx, |a, _| a.media.compare_scroll.clone());
+                    let y = if side == Side::Left { -1000. } else { 0. };
+                    (scroll, px(y))
+                });
+                check_refusal_copy(&mut cx, frame, selector, clip);
+            }
+        }
+    }
+}
+
+fn check_refusal_copy(
+    cx: &mut VisualTestContext,
+    frame: &'static str,
+    selector: &'static str,
+    clip: Option<(gpui_kit::ScrollHandle, gpui_kit::Pixels)>,
+) {
+    for click in [false, true] {
+        sentinel(cx);
+        let activate = |cx: &mut VisualTestContext| {
+            if click {
+                let target = cx.debug_bounds(selector).unwrap().center();
+                cx.simulate_click(target, Default::default());
+            } else {
+                enter(cx);
+            }
+        };
+        if let Some((scroll, y)) = &clip {
+            let pane = scroll.bounds();
+            scroll.set_offset(gpui_kit::point(px(0.), *y));
+            paint_cards(cx);
+            let clipped = cx.debug_bounds(frame).unwrap();
+            assert_ne!(pane.intersect(&clipped), clipped);
+            activate(cx);
+            paint_cards(cx);
+            assert_eq!(clipboard(cx), "unchanged");
+            let revealed = cx.debug_bounds(frame).unwrap();
+            assert_eq!(pane.intersect(&revealed), revealed);
+        }
+        activate(cx);
+        assert_eq!(clipboard(cx), "wide.jpg");
+        sentinel(cx);
+        if click {
+            let target = cx.debug_bounds(selector).unwrap().center();
+            cx.simulate_mouse_up(target, gpui_kit::MouseButton::Left, Default::default());
+        } else {
+            cx.simulate_event(KeyUpEvent {
+                keystroke: Keystroke::parse("enter").unwrap(),
+            });
+        }
+        assert_eq!(clipboard(cx), "unchanged");
+        // Measure Copy Path rather than the shorter Copied label.
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(3));
+        cx.run_until_parked();
+        paint_cards(cx);
+    }
+}
+
 fn maximize_panels(view: &Entity<Workbench>, cx: &mut VisualTestContext) {
     view.update(cx, |app, c| {
         app.files_width = 405.;

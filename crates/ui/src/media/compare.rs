@@ -4,8 +4,8 @@ use super::*;
 use crate::app::{Panel, Workbench};
 use crate::design::{
     MEDIA_STACK_BELOW, MediaBody, SEGMENT_TRACK_HEIGHT, SPACE_8, SPACE_12, SPACE_16, Segment,
-    SetPercent, Swipe, button, comparison_mat, loading, media_card, media_note, media_pair, note,
-    segmented, slider,
+    SetPercent, Swipe, button, compact_pair_notices, comparison_mat, loading, media_card,
+    media_note, media_pair, note, segmented, slider,
 };
 use crate::theme::Ground;
 use diffz_core::domain::Snapshot;
@@ -25,6 +25,7 @@ struct PairLayout {
     stacked: bool,
     floating: bool,
     compact: bool,
+    compact_notice: bool,
     inset: Pixels,
 }
 
@@ -298,11 +299,14 @@ impl Workbench {
                         | ImageState::DeviceRejected { .. }
                 )
             });
+        let inset = if tight { SPACE_8 } else { SPACE_16 };
+        let stacked = width < MEDIA_STACK_BELOW;
         let layout = PairLayout {
-            stacked: width < MEDIA_STACK_BELOW,
+            stacked,
             floating,
             compact,
-            inset: if tight { SPACE_8 } else { SPACE_16 },
+            compact_notice: !stacked && compact_pair_notices(width - inset * 2.),
+            inset,
         };
         let skin = self.skin();
         let availability = eligible(&before, &after);
@@ -428,7 +432,10 @@ impl Workbench {
             );
             let current = current.clone();
             let card = media_card(("image-side", side as usize), shown, body, skin)
-                .when(layout.compact_cards(), |card| card.compact())
+                .when(
+                    layout.compact_cards() || (copy && layout.compact_notice),
+                    |card| card.compact(),
+                )
                 .a11y_label(a11y_label(shown, &path, state))
                 .focus_handle(self.media.card_focus(side))
                 .measured_by(&self.media.cards[side as usize])

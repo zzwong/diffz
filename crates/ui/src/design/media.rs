@@ -898,6 +898,14 @@ impl PairFit {
     }
 }
 
+/// An inline Copy Path leaves too little room for a long refusal in a
+/// column narrower than the reader's 320 px minimum. Keep the whole card
+/// visible at minimum window height, even with Find open.
+pub(crate) fn compact_pair_notices(pair_width: Pixels) -> bool {
+    let column = (pair_width - SPACE_16) / 2.;
+    column < px(320.)
+}
+
 /// The two cards of a changed image, side by side, or one above the other when `stacked`.
 pub fn media_pair(mut before: MediaCard, mut after: MediaCard, stacked: bool) -> Div {
     if let (Some((a, ca)), Some((b, cb))) =
