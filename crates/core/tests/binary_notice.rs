@@ -34,31 +34,80 @@ fn a_binary_file_shows_no_notice_row_beside_its_one_message() {
 }
 
 #[test]
-fn a_binary_file_with_a_mode_change_still_says_so() {
-    let found = notices(
-        "diff --git a/tool b/tool\nold mode 100644\nnew mode 100755\nindex 1..2\nBinary files a/tool and b/tool differ\n",
+fn a_binary_file_with_a_mode_change_says_so_in_its_one_note() {
+    let report = parse_patch(
+        b"diff --git a/tool b/tool\nold mode 100644\nnew mode 100755\nindex 1..2\nBinary files a/tool and b/tool differ\n",
+        ParseLimits::default(),
+    )
+    .unwrap();
+    let file = &report.files[0];
+    assert!(rows(file, false).is_empty());
+    assert_eq!(
+        file.empty_note().as_deref(),
+        Some(
+            "Binary file. diffz does not open binary content. The file mode changed (100644 → 100755)."
+        )
     );
-    assert_eq!(found[0], ["Executable permission added"]);
 }
 
 #[test]
-fn only_a_text_file_without_hunks_is_called_metadata_only() {
-    let found = notices(
-        "diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n\
-         diff --git a/a b/b\nsimilarity index 100%\nrename from a\nrename to b\n\
-         diff --git a/i.png b/i.png\nindex 1..2 100644\nBinary files a/i.png and b/i.png differ\n\
-         diff --git a/e b/e\nindex 1..2 100644\n",
-    );
+fn a_file_with_no_lines_gets_one_plain_note_and_no_notice_rows() {
+    let report = parse_patch(
+        b"diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n\
+          diff --git a/a b/b\nsimilarity index 100%\nrename from a\nrename to b\n\
+          diff --git a/e b/e\nnew file mode 100644\nindex 0000000..e69de29\n\
+          diff --git a/g b/g\ndeleted file mode 100644\nindex e69de29..0000000\n\
+          diff --git a/same b/same\nindex 1..2 100644\n",
+        ParseLimits::default(),
+    )
+    .unwrap();
+    let notes: Vec<_> = report.files.iter().map(|f| f.empty_note()).collect();
     assert_eq!(
-        found[0],
+        notes,
         [
-            "Executable permission added",
-            "Modified: metadata-only change"
+            Some("Only the file mode changed (100644 → 100755).".to_string()),
+            Some("Renamed from a. The contents are unchanged (100% similar).".to_string()),
+            Some("Empty file.".to_string()),
+            Some("Empty file.".to_string()),
+            None,
         ]
     );
-    assert_eq!(found[1], ["Renamed: metadata-only change"]);
-    assert!(found[2].is_empty(), "{:?}", found[2]);
-    assert!(found[3].is_empty(), "{:?}", found[3]);
+    for file in &report.files {
+        assert!(rows(file, false).is_empty(), "{}", file.display_path());
+    }
+}
+
+#[test]
+fn notes_and_notices_are_sentences_not_debug_output() {
+    let report = parse_patch(
+        b"diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n\
+          diff --git a/e b/e\nnew file mode 100755\nindex 0000000..e69de29\n\
+          diff --git a/m b/m\nold mode 100644\nnew mode 100755\n--- a/m\n+++ b/m\n@@ -1 +1 @@\n-x\n+y\n",
+        ParseLimits::default(),
+    )
+    .unwrap();
+    for file in &report.files {
+        let mut texts: Vec<String> = file.empty_note().into_iter().collect();
+        texts.extend(rows(file, false).into_iter().filter_map(|row| match row {
+            DisplayRow::Notice(text) => Some(text),
+            _ => None,
+        }));
+        for text in texts {
+            assert!(!text.contains("metadata-only"), "{text}");
+            assert!(
+                !text.starts_with("Added:") && !text.starts_with("Modified:"),
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_text_file_with_lines_keeps_its_mode_notice_row() {
+    let found = notices(
+        "diff --git a/m b/m\nold mode 100644\nnew mode 100755\n--- a/m\n+++ b/m\n@@ -1 +1 @@\n-x\n+y\n",
+    );
+    assert_eq!(found[0], ["Executable permission added"]);
 }
 
 #[test]

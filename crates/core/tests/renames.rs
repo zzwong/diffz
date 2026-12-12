@@ -49,7 +49,7 @@ fn pure_rename_explains_the_empty_reader() {
     assert_eq!(f.similarity(), Some(100));
     assert_eq!(
         f.empty_note().unwrap(),
-        "Renamed from old.md, contents unchanged (100% similar)"
+        "Renamed from old.md. The contents are unchanged (100% similar)."
     );
 }
 
@@ -63,17 +63,32 @@ fn copy_mode_and_binary_notes() {
     );
     assert_eq!(
         r.files[0].empty_note().unwrap(),
-        "Copied from a, contents unchanged (100% similar)"
+        "Copied from a. The contents are unchanged (100% similar)."
     );
     assert_eq!(
         r.files[1].empty_note().unwrap(),
-        "Mode changed 100644 → 100755"
+        "Only the file mode changed (100644 → 100755)."
     );
     assert_eq!(
         r.files[2].empty_note().unwrap(),
         "Binary file. diffz does not open binary content."
     );
     assert_eq!(r.files[3].empty_note(), None);
+}
+
+#[test]
+fn only_an_empty_blob_is_called_an_empty_file() {
+    let r = parse(
+        "diff --git a/e b/e\nnew file mode 100644\nindex 0000000..e69de29\n\
+         diff --git a/gone b/gone\ndeleted file mode 100644\nindex 1a2b3c4..0000000\n\
+         diff --git a/was-empty b/was-empty\ndeleted file mode 100644\nindex e69de29..0000000\n",
+    );
+    assert_eq!(r.files[0].empty_note().unwrap(), "Empty file.");
+    assert_eq!(
+        r.files[1].empty_note().unwrap(),
+        "This file has no text to show."
+    );
+    assert_eq!(r.files[2].empty_note().unwrap(), "Empty file.");
 }
 
 #[test]

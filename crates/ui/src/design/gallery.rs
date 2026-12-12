@@ -3,7 +3,7 @@
 use super::Role;
 use super::*;
 use crate::icons::AppIcon;
-use crate::theme::{Ground, Ink, Skin, Tone, ui_font};
+use crate::theme::{Ground, Ink, Skin, Tone, code_font, ui_font};
 use gpui_kit::component::{
     Icon, IconName,
     input::{InputState, TextareaState},
@@ -113,7 +113,7 @@ pub fn launch_gallery(activation_token: Option<String>) {
         .with_assets(crate::icons::Assets)
         .run(|cx| {
             gpui_kit::init(cx);
-            crate::theme::configure_typography(cx);
+            crate::theme::configure_typography(cx, None);
             crate::app::apply_appearance(true, None, None, cx);
             cx.activate(true);
             let options = WindowOptions {
@@ -1490,6 +1490,23 @@ impl Gallery {
         let interface = ui_font();
         let mut families = vec![interface];
         families.extend(SPECIMEN_FAMILIES.into_iter().filter(|f| *f != interface));
+        let column = |family: &'static str, sample: &'static str| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(SPACE_2)
+                .children(SPECIMEN_WEIGHTS.map(|(name, weight)| {
+                    div()
+                        .font_family(family)
+                        .text_size(px(13.))
+                        .line_height(px(20.))
+                        .font_weight(weight)
+                        .text_color(skin.ink(Ink::Text, fill))
+                        .child(format!("{name} — {sample}"))
+                }))
+        };
+        let code = code_font();
+        let code_report = weight_report(&text_system, code);
         let specimens = families
             .into_iter()
             .map(|family| {
@@ -1503,23 +1520,15 @@ impl Gallery {
                     label,
                     Some(&report),
                     skin,
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(SPACE_2)
-                        .children(SPECIMEN_WEIGHTS.map(|(name, weight)| {
-                            div()
-                                .font_family(family)
-                                .text_size(px(13.))
-                                .line_height(px(20.))
-                                .font_weight(weight)
-                                .text_color(skin.ink(Ink::Text, fill))
-                                .child(format!(
-                                    "{name} — The reviewer decides whether a change should land"
-                                ))
-                        })),
+                    column(family, "The reviewer decides whether a change should land"),
                 )
             })
+            .chain([specimen(
+                format!("{code} (code)"),
+                Some(&code_report),
+                skin,
+                column(code, "src/chrome/files.rs <- a1b2c3d -> HEAD"),
+            )])
             .collect();
         let weights = block("weights", "Weight specimen at 13 px", None, skin, specimens);
 

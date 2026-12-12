@@ -1,11 +1,11 @@
 use crate::{
     app::{Panel, PanelResizeState, Workbench},
     commands::{self, Command},
-    design::{ButtonStyle, NoticeTone, PICKER_WIDTH, SPACE_12, SPACE_20, button, empty, notice},
+    design::{ButtonStyle, NoticeTone, PICKER_WIDTH, SPACE_8, SPACE_12, SPACE_20, button, notice},
     theme::{Ground, Skin},
     viewport::ContextRequest,
 };
-use diffz_core::{domain::*, patch::ContentKind, provider::OpenRequest};
+use diffz_core::{domain::*, provider::OpenRequest};
 use gpui_kit::component::StyledExt;
 use gpui_kit::{prelude::*, *};
 
@@ -229,6 +229,13 @@ impl Workbench {
 
     fn reader(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let Some(v) = self.viewport.clone() else {
+            if let Some(failure) = &self.open_failure {
+                return self.open_failure_body(
+                    failure.request.clone(),
+                    failure.message.clone(),
+                    cx,
+                );
+            }
             return div()
                 .track_focus(&self.diff_focus)
                 .v_flex()
@@ -264,10 +271,9 @@ impl Workbench {
         let skin = self.skin();
         let note = {
             let v = v.borrow();
-            v.snapshot.file(&v.file).and_then(|f| {
-                crate::media::note_for(&v.snapshot, f)
-                    .map(|note| (note, f.content == ContentKind::Binary))
-            })
+            v.snapshot
+                .file(&v.file)
+                .and_then(|f| crate::media::note_for(&v.snapshot, f))
         };
         div()
             .id("source-viewport")
@@ -414,7 +420,7 @@ impl Workbench {
                 )
                 .size_full(),
             )
-            .when_some(note, |d, (note, binary)| {
+            .when_some(note, |d, note| {
                 d.child(
                     div()
                         .absolute()
@@ -423,28 +429,65 @@ impl Workbench {
                         .items_center()
                         .justify_center()
                         .px(SPACE_20)
-                        .child(file_note("source-note", note, binary, skin)),
+                        .child(file_note("source-note", note, skin)),
                 )
             })
             .into_any_element()
     }
 }
 
-/// The one message a file with nothing to draw gets, centred in the view. A binary file's is
-/// a notice; the others say a sentence of what happened to the file.
-pub(crate) fn file_note(id: &'static str, note: String, binary: bool, skin: Skin) -> AnyElement {
-    let ground = Ground::Base;
-    if binary {
+impl Workbench {
+    /// What the body says when an open failed and no review is on screen: the source's own
+    /// message, and the two things the user can do about it.
+    fn open_failure_body(
+        &self,
+        request: OpenRequest,
+        message: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let skin = self.skin();
+        let ground = Ground::Base;
+        let actions = div()
+            .h_flex()
+            .gap(SPACE_8)
+            .child(
+                button("open-failure-retry", "Try Again", skin)
+                    .on(ground)
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.open(request.clone(), false, cx)),
+                    ),
+            )
+            .child(
+                button("open-failure-open", "Open Another Source…", skin)
+                    .style(ButtonStyle::Quiet)
+                    .on(ground)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.command(commands::Command::Open, window, cx)
+                    })),
+            );
         div()
-            .max_w(PICKER_WIDTH)
-            .child(notice(id, NoticeTone::Neutral, note, skin).on(ground))
-            .into_any_element()
-    } else {
-        empty(id, note, skin, ground)
-            .max_w(PICKER_WIDTH)
-            .text_center()
+            .track_focus(&self.diff_focus)
+            .size_full()
+            .p(SPACE_20)
+            .child(
+                div().max_w(PICKER_WIDTH).child(
+                    notice("open-failure", NoticeTone::Danger, message, skin)
+                        .title("Could not open this source")
+                        .on(ground)
+                        .action(actions),
+                ),
+            )
             .into_any_element()
     }
+}
+
+/// The one message a file with nothing to draw gets, centred in the view: a neutral notice
+/// with a sentence of what happened to the file, whatever the file is.
+pub(crate) fn file_note(id: &'static str, note: String, skin: Skin) -> AnyElement {
+    div()
+        .max_w(PICKER_WIDTH)
+        .child(notice(id, NoticeTone::Neutral, note, skin).on(Ground::Base))
+        .into_any_element()
 }
 
 #[cfg(test)]

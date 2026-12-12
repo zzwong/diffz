@@ -131,6 +131,108 @@ fn duplicate_open_keeps_the_original_request_and_cancels_the_home_briefing(
 }
 
 #[gpui_kit::test]
+fn a_failed_open_with_no_review_keeps_its_cause_for_the_body_until_the_next_open(
+    cx: &mut TestAppContext,
+) {
+    let (window, workbench) = offline_workbench(cx);
+    let request = OpenRequest::Remote {
+        provider: ProviderId::GITHUB,
+        address: "owner/repo#123".into(),
+    };
+    cx.update_window(window, |_, _, cx| {
+        workbench.update(cx, |app, cx| {
+            assert!(app.open_failure.is_none());
+            app.open_pending(
+                request.clone(),
+                false,
+                Some((
+                    Cancellation::default(),
+                    Task::ready(Err(ServiceError::from("Select a login first."))),
+                )),
+                cx,
+            );
+            assert!(app.open_failure.is_none(), "nothing failed while it opens");
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, _, cx| {
+        workbench.update(cx, |app, cx| {
+            assert_eq!(app.status, "Select a login first.");
+            let failure = app.open_failure.as_ref().expect("the failure is kept");
+            assert_eq!(failure.message, "Select a login first.");
+            assert_eq!(failure.request, request);
+            app.open_pending(
+                request.clone(),
+                false,
+                Some((
+                    Cancellation::default(),
+                    Task::ready(Ok(opened("file.rs", "new"))),
+                )),
+                cx,
+            );
+            assert!(app.open_failure.is_none(), "a new open clears it");
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, _, cx| {
+        assert!(workbench.read(cx).active.is_some());
+        assert!(workbench.read(cx).open_failure.is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_failed_open_over_a_review_leaves_the_review_alone(cx: &mut TestAppContext) {
+    let (window, workbench) = offline_workbench(cx);
+    let request = OpenRequest::Remote {
+        provider: ProviderId::GITHUB,
+        address: "owner/repo#123".into(),
+    };
+    cx.update_window(window, |_, _, cx| {
+        workbench.update(cx, |app, cx| {
+            app.open_pending(
+                request.clone(),
+                false,
+                Some((
+                    Cancellation::default(),
+                    Task::ready(Ok(opened("file.rs", "new"))),
+                )),
+                cx,
+            );
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, _, cx| {
+        workbench.update(cx, |app, cx| {
+            // The helper's review has an unsaved view, which would block the second open.
+            let active = app.active.as_mut().unwrap();
+            active.view_ack = active.view.revision;
+            app.open_pending(
+                request.clone(),
+                false,
+                Some((
+                    Cancellation::default(),
+                    Task::ready(Err(ServiceError::from("Could not reach the host."))),
+                )),
+                cx,
+            );
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, _, cx| {
+        let app = workbench.read(cx);
+        assert_eq!(app.status, "Could not reach the host.");
+        assert!(app.active.is_some());
+        assert!(app.open_failure.is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn home_loading_labels_follow_the_active_source_and_idle_home_requests_no_frame(
     cx: &mut TestAppContext,
 ) {

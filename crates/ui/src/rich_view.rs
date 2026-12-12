@@ -3,13 +3,12 @@
 //! Read-only; commenting and selection live in the source view.
 use crate::{
     app::Workbench,
-    design::{Role as Ty, SPACE_8, SPACE_20, TypeStyle, empty, markdown_style_sized},
+    design::{Role as Ty, SPACE_8, SPACE_20, TypeStyle, markdown_style_sized},
     reader::file_note,
     theme::{Ground, Ink, Skin, Tone},
     viewport::{BAR, thumb_color, vertical_thumb},
 };
 use diffz_core::domain::{FileId, SnapshotId};
-use diffz_core::patch::ContentKind;
 use diffz_core::rich::{RichBlock, RichItem, RichKind, rich_diff};
 use gpui_kit::base::text::TextView;
 use gpui_kit::component::StyledExt;
@@ -154,10 +153,7 @@ impl Workbench {
         if items.is_empty() {
             let note = self.viewport.as_ref().and_then(|v| {
                 let v = v.borrow();
-                v.snapshot.file(&v.file).and_then(|f| {
-                    f.empty_note()
-                        .map(|note| (note, f.content == ContentKind::Binary))
-                })
+                v.snapshot.file(&v.file).and_then(|f| f.empty_note())
             });
             return container
                 .flex()
@@ -165,14 +161,12 @@ impl Workbench {
                 .justify_center()
                 .px(SPACE_20)
                 .child(match note {
-                    Some((note, binary)) => file_note("rich-note", note, binary, skin),
-                    None => empty(
+                    Some(note) => file_note("rich-note", note, skin),
+                    None => file_note(
                         "rich-empty",
-                        "This file has nothing to render.",
+                        "This file has nothing to render.".into(),
                         skin,
-                        Ground::Base,
-                    )
-                    .into_any_element(),
+                    ),
                 })
                 .into_any_element();
         }

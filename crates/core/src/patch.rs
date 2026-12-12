@@ -93,6 +93,11 @@ pub struct FileChange {
     pub hunks: Vec<Hunk>,
     pub metadata: Vec<String>,
 }
+/// Git's object IDs for an empty blob, in SHA-1 and SHA-256.
+const EMPTY_BLOBS: [&str; 2] = [
+    "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+    "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813",
+];
 impl FileChange {
     pub fn path(&self) -> &RepoPath {
         self.new_path
@@ -148,16 +153,47 @@ impl FileChange {
             None => format!("{host} left out the text of this change."),
         })
     }
-    /// Why the reader has no lines to show for this file, if that is so.
+    /// Whether a text file with no hunks is empty on `side`. Git writes no hunk for an empty
+    /// file, but hosted patches also drop the hunks of a file whose text the provider left out,
+    /// and mark it with [`OMITTED_TEXT`]. An object ID other than the empty blob's also means
+    /// there is text.
+    pub fn is_empty_on(&self, side: Side) -> bool {
+        if self
+            .metadata
+            .iter()
+            .any(|line| line.ends_with(OMITTED_TEXT))
+        {
+            return false;
+        }
+        let oid = match side {
+            Side::Left => self.old_oid.as_deref(),
+            Side::Right => self.new_oid.as_deref(),
+        };
+        oid.is_none_or(|oid| {
+            let oid = oid.to_ascii_lowercase();
+            // Git abbreviates object IDs to at least 4 digits.
+            oid.len() >= 4 && EMPTY_BLOBS.iter().any(|empty| empty.starts_with(&oid))
+        })
+    }
+    /// Why the reader has no lines to show for this file, if that is so. Always a plain
+    /// sentence: the reader shows it as the file's only content.
     pub fn empty_note(&self) -> Option<String> {
         if !self.hunks.is_empty() {
             return None;
         }
+        let mode_change = match (&self.old_mode, &self.new_mode) {
+            (Some(old), Some(new)) if old != new => Some((old, new)),
+            _ => None,
+        };
+        let with_mode = |note: String| match mode_change {
+            Some((old, new)) => format!("{note} The file mode changed ({old} → {new})."),
+            None => note,
+        };
         if self.content == ContentKind::Binary {
-            return Some(BINARY_NOTE.into());
+            return Some(with_mode(BINARY_NOTE.into()));
         }
         if self.content == ContentKind::Submodule {
-            return Some("Submodule changed".into());
+            return Some("Submodule changed.".into());
         }
         if let Some(note) = self.omitted_text_note() {
             return Some(note);
@@ -167,14 +203,25 @@ impl FileChange {
             .map_or(String::new(), |n| format!(" ({n}% similar)"));
         let from = self.moved_from().map(RepoPath::display);
         match (self.kind, from) {
-            (ChangeKind::Renamed, Some(p)) => {
-                Some(format!("Renamed from {p}, contents unchanged{similar}"))
-            }
-            (ChangeKind::Copied, Some(p)) => {
-                Some(format!("Copied from {p}, contents unchanged{similar}"))
-            }
-            _ => match (&self.old_mode, &self.new_mode) {
-                (Some(a), Some(b)) if a != b => Some(format!("Mode changed {a} → {b}")),
+            (ChangeKind::Renamed, Some(p)) => Some(with_mode(format!(
+                "Renamed from {p}. The contents are unchanged{similar}."
+            ))),
+            (ChangeKind::Copied, Some(p)) => Some(with_mode(format!(
+                "Copied from {p}. The contents are unchanged{similar}."
+            ))),
+            _ => match (mode_change, self.kind) {
+                (Some((old, new)), _) => {
+                    Some(format!("Only the file mode changed ({old} → {new})."))
+                }
+                (None, ChangeKind::Added) if self.is_empty_on(Side::Right) => {
+                    Some("Empty file.".into())
+                }
+                (None, ChangeKind::Deleted) if self.is_empty_on(Side::Left) => {
+                    Some("Empty file.".into())
+                }
+                (None, ChangeKind::Added | ChangeKind::Deleted) => {
+                    Some("This file has no text to show.".into())
+                }
                 _ => None,
             },
         }

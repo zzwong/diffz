@@ -91,6 +91,12 @@ pub(crate) struct Active {
     pub view: SavedView,
     pub view_ack: u64,
 }
+/// An open that failed before any review was on screen: what was asked for, and the
+/// message the source gave back.
+pub(crate) struct OpenFailure {
+    pub request: OpenRequest,
+    pub message: String,
+}
 pub(crate) struct ThemeEntry {
     pub name: String,
     pub reference: String,
@@ -155,6 +161,8 @@ pub(crate) struct Workbench {
     pub theme_task: Option<Task<()>>,
     pub loading: bool,
     pub(crate) loading_request: Option<OpenRequest>,
+    /// Why the last open failed while no review was on screen, so the body can say so.
+    pub(crate) open_failure: Option<OpenFailure>,
     pub busy: bool,
     pub prepared: Option<PreparedReview>,
     pub verdict: Verdict,
@@ -477,6 +485,7 @@ impl Workbench {
             theme_task: None,
             loading: false,
             loading_request: None,
+            open_failure: None,
             busy: false,
             prepared: None,
             verdict: Verdict::Comment,
@@ -828,7 +837,7 @@ pub fn launch(services: Arc<dyn WorkbenchServices>, mut options: LaunchOptions) 
             cx.on_action(|_: &commands::Quit, cx| cx.quit());
             cx.set_menus(commands::menus());
             cx.activate(true);
-            crate::theme::configure_typography(cx);
+            crate::theme::configure_typography(cx, options.font_family.as_deref());
             Theme::change(ThemeMode::Dark, None, cx);
             Theme::update(cx, |theme| {
                 theme.cursor_blink = theme.cursor_blink.with_idle_timeout(Duration::from_secs(5));
