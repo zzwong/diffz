@@ -205,7 +205,10 @@ impl Workbench {
         let body = if let (ImageState::Ready(a), ImageState::Ready(b)) = (&before, &after)
             && compare.mode != Mode::Pair
         {
-            self.composite(a, b, &paths[1], cx).into_any_element()
+            // Scope both pressed surfaces to this visit to the mode and pair.
+            self.composite(a, b, &paths[1], cx)
+                .id(("comparison-control", compare.epoch))
+                .into_any_element()
         } else {
             self.side_by_side(&file_id, &paths, [&before, &after], stacked, window, cx)
                 .into_any_element()
@@ -333,8 +336,12 @@ impl Workbench {
             .p(SPACE_16);
         let mut swipe = None;
         if matches!(mode, Mode::Swipe | Mode::Onion) {
+            let epoch = state.epoch;
             let update = cx.listener(move |view, percent: &u8, _, cx| {
-                view.change_comparison(mode, *percent, cx)
+                // Events can still arrive from the previous frame before a redraw.
+                if view.media.compare.epoch == epoch {
+                    view.change_comparison(mode, *percent, cx);
+                }
             });
             let set: SetPercent = Rc::new(move |v, w, c| update(&v, w, c));
             let label = if mode == Mode::Swipe {

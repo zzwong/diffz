@@ -170,6 +170,41 @@ fn swipe_and_rail_apply_the_first_motion_and_final_release_only_to_the_pressed_t
 }
 
 #[gpui_kit::test]
+fn stale_drags_cannot_transfer_or_resume_after_returning(cx: &mut TestAppContext) {
+    use gpui_kit::{Modifiers, MouseButton, point};
+    for (surface, keys, move_first) in [
+        ("slider-rail", "shift-tab right", false),
+        ("slider-rail", "shift-tab right", true),
+        ("slider-rail", "shift-tab right left", true),
+        ("swipe-surface", "shift-tab right left", true),
+        ("slider-rail", "] tab right", true),
+        ("slider-rail", "] [ tab right", true),
+    ] {
+        let (view, mut cx) = narrow(cx);
+        cx.simulate_keystrokes("right");
+        let percent =
+            |cx: &VisualTestContext| view.read_with(cx, |app, _| app.media.comparison_percent());
+        let bounds = cx.debug_bounds(surface).unwrap();
+        let press = point(bounds.left() + bounds.size.width / 4., bounds.center().y);
+        cx.simulate_mouse_down(press, MouseButton::Left, Modifiers::default());
+        assert!(percent(&cx) < 40);
+        for key in keys.split_whitespace() {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+        }
+        assert!(cx.debug_bounds("slider-rail").is_some(), "{keys}");
+        assert_eq!(percent(&cx), 50);
+        if move_first {
+            let far = point(bounds.right(), press.y);
+            cx.simulate_mouse_move(far, MouseButton::Left, Modifiers::default());
+            assert_eq!(percent(&cx), 50, "move after {keys}");
+        }
+        cx.simulate_mouse_up(press, MouseButton::Left, Modifiers::default());
+        assert_eq!(percent(&cx), 50, "release after {keys}");
+    }
+}
+
+#[gpui_kit::test]
 fn two_maximized_panels_leave_the_modes_and_rail_in_reach(cx: &mut TestAppContext) {
     let (view, mut cx) = narrow(cx);
     view.update(&mut cx, |app, c| {

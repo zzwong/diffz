@@ -243,7 +243,8 @@ state directory and opens no review.
   drag past its bounds to reach either end. Only the pressed surface tracks
   movement, from the first motion through release. The thumb and focus ring use the
   ring ink on the actual ground; the rail uses Muted. Try it on Media in the
-  gallery. A second drag surface can share that keyboard stop.
+  gallery. A second drag surface can share that keyboard stop. Changing
+  comparison mode or file ends a drag, even when returning before release.
 - `rows.rs`: `ListRow` with the cursor, current and chosen looks above (its tail
   can be set in the code font), match letters, one or several keycaps, a check
   for the row in use, an optional code prefix (a short SHA), a line of chips, a
