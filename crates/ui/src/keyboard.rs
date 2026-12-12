@@ -75,6 +75,9 @@ impl Workbench {
             {
                 Some(NO_REVIEW)
             }
+            Command::NextFile | Command::PreviousFile if self.showing_home => {
+                Some("Return to the review first.")
+            }
             Command::Wrap | Command::Split | Command::ZoomIn | Command::ZoomOut
                 if self.viewport.is_none() =>
             {

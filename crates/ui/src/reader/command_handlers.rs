@@ -233,7 +233,9 @@ impl Workbench {
                 self.diff_focus.focus(window, cx);
             }
             Command::NextFile | Command::PreviousFile => {
-                self.step_file(command == Command::NextFile, cx);
+                if self.command_blocked(command).is_none() {
+                    self.step_file(command == Command::NextFile, cx);
+                }
             }
             Command::Keys => {
                 if self.panel == Panel::Keys {

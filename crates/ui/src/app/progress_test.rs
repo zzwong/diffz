@@ -297,6 +297,33 @@ fn restoring_a_selection_and_resuming_from_home_do_not_queue_a_view_write(cx: &m
 }
 
 #[gpui_kit::test]
+fn filtered_file_commands_do_not_move_the_reader_under_home(cx: &mut TestAppContext) {
+    let (view, cx) = rooted_workbench(cx);
+    cx.update(|window, cx| {
+        view.update(cx, |app, cx| {
+            install(app, cx);
+            app.filter_input
+                .update(cx, |input, cx| input.set_value("b.rs", window, cx));
+            app.filter_files(cx);
+            assert_eq!(app.browser.visible_files.len(), 1);
+            app.command(Command::Home, window, cx);
+            app.command(Command::Palette, window, cx);
+            for command in [Command::NextFile, Command::PreviousFile] {
+                assert!(app.command_blocked(command).is_some());
+                app.command(command, window, cx);
+                assert_eq!(selected(app), "a.rs");
+                assert!(app.view_task.is_none());
+            }
+            app.command(Command::Cancel, window, cx);
+            app.command(Command::Cancel, window, cx);
+            assert!(app.command_blocked(Command::NextFile).is_none());
+            app.command(Command::NextFile, window, cx);
+            assert_eq!(selected(app), "b.rs");
+        });
+    });
+}
+
+#[gpui_kit::test]
 fn shift_file_keys_follow_brackets_only_in_the_diff(cx: &mut TestAppContext) {
     cx.update(commands::bind);
     let (view, cx) = rooted_workbench(cx);
