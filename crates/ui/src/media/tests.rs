@@ -98,8 +98,12 @@ fn reduced_cards_describe_the_source_but_retire_by_padded_preview_bytes() {
     assert!(a11y_label(MediaSide::After, "tall.png", &state).contains("600 by 10000 pixels"));
     assert!(a11y_label(MediaSide::After, "tall.png", &state).ends_with(", reduced preview"));
     assert_eq!(
-        dimension_change(&ready(3, 2, 1), &state).unwrap(),
+        dimension_change(&ready(3, 2, 1), &state, false).unwrap(),
         "Dimensions changed: 3 × 2 → 600 × 10000"
+    );
+    assert_eq!(
+        dimension_change(&ready(3, 2, 1), &state, true).unwrap(),
+        "3 × 2 → 600 × 10000"
     );
 
     let one = crate::design::texture_bytes(246, 4096);
