@@ -35,6 +35,7 @@ pub fn panel_summary(
                 .role(Role::Heading)
                 .aria_level(2)
                 .aria_label(status)
+                .test_support()
                 .px(TEXT_EDGE)
                 .ty(Ty::Heading)
                 .text_color(skin.ink(Ink::Text, skin.ground(ground)))
@@ -50,6 +51,25 @@ pub fn panel_summary(
         )
 }
 
+struct SummaryColors {
+    fill: Hsla,
+    count: Hsla,
+    caption: Hsla,
+}
+
+fn summary_colors(skin: Skin, ground: Ground, hovered: bool) -> SummaryColors {
+    let fill = if hovered {
+        skin.control_hover(ground)
+    } else {
+        skin.control(ground)
+    };
+    SummaryColors {
+        fill,
+        count: skin.ink(Ink::Text, fill),
+        caption: skin.ink(Ink::Muted, fill),
+    }
+}
+
 /// Stack the count over its label so three buttons fit a narrow panel.
 pub fn summary_cell(
     id: impl Into<ElementId>,
@@ -59,8 +79,11 @@ pub fn summary_cell(
     ground: Ground,
     click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let hover = skin.control_hover(ground);
+    const GROUP: &str = "summary-cell";
+    let rest = summary_colors(skin, ground, false);
+    let hover = summary_colors(skin, ground, true);
     let cell = div()
+        .group(GROUP)
         .id(id)
         .role(Role::Button)
         .aria_label(format!("{label}: {count}"))
@@ -72,20 +95,22 @@ pub fn summary_cell(
         .justify_center()
         .min_h(ROW_HEIGHT_TWO_LINE)
         .rounded(RADIUS_MD)
-        .bg(skin.control(ground))
-        .hover(move |s| s.bg(hover))
+        .bg(rest.fill)
+        .hover(move |s| s.bg(hover.fill))
         .cursor_pointer()
         .on_click(click)
         .child(
             div()
                 .ty(Ty::Heading)
-                .text_color(skin.ink(Ink::Text, hover))
+                .text_color(rest.count)
+                .group_hover(GROUP, move |s| s.text_color(hover.count))
                 .child(count.to_string()),
         )
         .child(
             div()
                 .ty(Ty::Caption)
-                .text_color(skin.ink(Ink::Muted, hover))
+                .text_color(rest.caption)
+                .group_hover(GROUP, move |s| s.text_color(hover.caption))
                 .child(label),
         );
     with_ring(tab_stop(cell, None), focus_ring(skin, ground), Shown::Live)
@@ -1142,6 +1167,27 @@ pub fn loading(
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn summary_inks_read_on_the_fill_inside_the_focus_ring_and_under_the_pointer() {
+        use crate::theme::to_rgb;
+        use diffz_core::theme::Theme;
+        let theme = Theme::parse(
+            "[skin]\nbase = \"#000000\"\nsurface = \"#666666\"\ntext = \"#ffffff\"\nmuted = \"#bebebe\"\n",
+            std::path::Path::new("."),
+        ).unwrap();
+        let skin = Skin::from_theme(&theme);
+        let on = Ground::Surface;
+        for hovered in [false, true] {
+            let colors = summary_colors(skin, on, hovered);
+            for ink in [colors.count, colors.caption] {
+                let ratio = to_rgb(ink).contrast_ratio(to_rgb(colors.fill));
+                assert!(ratio >= 4.5, "hovered={hovered}: {ratio}");
+            }
+        }
+        let ring = focus_ring(skin, on);
+        assert!(to_rgb(ring[0].color).contrast_ratio(to_rgb(ring[1].color)) >= 3.0);
+    }
 
     #[test]
     fn a_path_that_fits_is_left_alone() {
