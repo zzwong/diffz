@@ -56,6 +56,42 @@ pub(crate) enum ImageMat {
     Ready(PicturePreview),
 }
 
+/// A press belongs to one continuously exposed prompt, not merely the same
+/// rectangle at its two ends. Prepaint can interrupt it without a model update.
+#[derive(Clone, Default)]
+pub(crate) struct PromptPress(Rc<Exposure>);
+
+#[derive(Default)]
+struct Exposure {
+    generation: std::cell::Cell<u64>,
+    pointer: std::cell::Cell<Option<u64>>,
+    keyboard: std::cell::Cell<Option<u64>>,
+}
+
+impl PromptPress {
+    pub fn interrupt(&self) {
+        self.0.generation.set(self.0.generation.get() + 1);
+    }
+
+    pub fn pointer_down(&self) {
+        self.0.pointer.set(Some(self.0.generation.get()));
+    }
+
+    pub fn key_down(&self, event: &KeyDownEvent) {
+        if activation(event) && !event.is_held {
+            self.0.keyboard.set(Some(self.0.generation.get()));
+        }
+    }
+
+    pub fn accepts(&self, event: &ClickEvent) -> bool {
+        let press = match event {
+            ClickEvent::Keyboard(_) => self.0.keyboard.take(),
+            _ => self.0.pointer.take(),
+        };
+        press == Some(self.0.generation.get())
+    }
+}
+
 pub(crate) struct PicturePreview {
     pub image: Arc<RenderImage>,
     pub facts: ImageFacts,

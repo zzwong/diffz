@@ -308,7 +308,9 @@ state directory and opens no review.
   The disclosure and cards use the space outside the context panel even
   when it floats. If two panels leave too little room for the action,
   close one to see Load Images. Keyboard and pointer activation both
-  require a visible disclosure. The refresh shortcut uses the same
+  require a visible disclosure throughout the press. Clipping the warning
+  or button cancels the press even if it returns before release.
+  The refresh shortcut uses the same
   unobscured width. Narrow cards stack Copy Path below the notice
   and give the icon’s column to the explanation. The format chip wraps
   below the dimensions and file size when they cannot share a line.
@@ -469,7 +471,8 @@ state directory and opens no review.
   height that also applies while loading, after success and after refusal.
   Restoring Load on refresh leaves later pictures in place. The full host
   and Load must fit together in the scroll viewport throughout the press,
-  clear of overlays and tooltips. A modal,
+  clear of overlays and tooltips. Scrolling away and back requires a fresh
+  click or key press. A modal,
   panel change or inactive window interrupts the press. Activating a clipped
   prompt only focuses it and brings it into view. Holding Enter or Space
   continues an accepted press without counting as another one. Each action has its own focus stop. Resizing or reflow reveals the

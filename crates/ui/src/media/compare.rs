@@ -167,6 +167,8 @@ impl Workbench {
                     && !app.files_peek.shown()
             };
             let painted = foreground(self);
+            let press = self.media.file_press.clone();
+            let cover = tip.clone();
             let disclosed = move |app: &Self, window: &Window| {
                 painted
                     && foreground(app)
@@ -180,8 +182,7 @@ impl Workbench {
             let load = load_images_button(&file.display_path(), skin)
                 .focus_handle(&self.media.load_focus)
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                    let pressed = std::mem::take(&mut this.media.file_pointer);
-                    if (matches!(event, ClickEvent::Keyboard(_)) || pressed)
+                    if this.media.file_press.accepts(event)
                         && disclosed(this, window)
                         && this
                             .active
@@ -200,13 +201,17 @@ impl Workbench {
                     // Keyboard activation and clicks require the same painted disclosure.
                     .on_children_prepainted(move |bounds, window, _| {
                         let mask = window.content_mask().bounds;
-                        measured.set(
-                            bounds
-                                .iter()
-                                .copied()
-                                .reduce(|a, b| a.union(&b))
-                                .filter(|b| b.intersect(&mask) == *b),
-                        );
+                        let prompt = bounds
+                            .iter()
+                            .copied()
+                            .reduce(|a, b| a.union(&b))
+                            .filter(|b| b.intersect(&mask) == *b);
+                        if !painted
+                            || prompt.is_none_or(|b| cover.get().is_some_and(|t| t.intersects(&b)))
+                        {
+                            press.interrupt();
+                        }
+                        measured.set(prompt);
                     })
                     .id("image-consent")
                     .test_support()
@@ -229,12 +234,17 @@ impl Workbench {
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |a, _, w, _| {
-                                    a.media.file_pointer = pointer(a, w);
+                                    if pointer(a, w) {
+                                        a.media.file_press.pointer_down();
+                                    } else {
+                                        a.media.file_press.interrupt();
+                                    }
                                 }),
                             )
                             .on_key_down(cx.listener(move |a, event, w, _| {
                                 if keyboard(a, w) {
                                     a.media.file_keys.arm(event, w);
+                                    a.media.file_press.key_down(event);
                                 }
                             }))
                             .flex_shrink_0()

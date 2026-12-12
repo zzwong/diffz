@@ -79,6 +79,7 @@ pub(crate) struct Occurrence {
     pub source_focus: FocusHandle,
     pub access: Access,
     pub consent: bool,
+    pub press: crate::design::PromptPress,
     // Decoded dimensions survive texture eviction, so the list doesn't jump.
     pub natural: Option<(u32, u32)>,
 }
@@ -320,6 +321,7 @@ impl Description {
                     press: PromptPress::default(),
                     source_focus: cx.focus_handle(),
                     consent: false,
+                    press: Default::default(),
                     natural: None,
                 }),
             })
@@ -380,7 +382,7 @@ impl MediaView {
 
     pub fn interrupt_file_press(&mut self) {
         self.file_keys.armed = None;
-        self.file_pointer = false;
+        self.file_press.interrupt();
     }
 
     pub fn suspend_description(&mut self) {

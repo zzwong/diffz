@@ -498,6 +498,102 @@ fn evidence_last_heading_uses_unprojected_competition_without_extra_requests(
 }
 
 #[gpui_kit::test]
+fn evidence_and_description_wheel_round_trips_require_a_fresh_press(cx: &mut TestAppContext) {
+    for panel in [PANEL, "overview-scroll-description"] {
+        for keyboard in [false, true] {
+            let blobs = Arc::new(Blobs::default());
+            let body = "![Same](https://images.example.org/same)\n\n".repeat(10);
+            let (app, v) = open(cx, &body, blobs.clone());
+            if panel == PANEL {
+                evidence(&app, v);
+            }
+            let button = ("description-action", 0usize);
+            let at = v.update(|w, cx| {
+                if panel == PANEL {
+                    for _ in 0..3 {
+                        w.press("tab", cx);
+                    }
+                } else {
+                    first_picture(w, cx);
+                }
+                w.find(button).bounds().center()
+            });
+            if keyboard {
+                v.update(|w, cx| geometry::down(w, cx, "space", false));
+            } else {
+                v.simulate_mouse_down(at, MouseButton::Left, Default::default());
+            }
+            for delta in [-900., 900.] {
+                v.update(|w, cx| {
+                    w.scroll(panel, ScrollDelta::Pixels(point(px(0.), px(delta))), cx)
+                });
+                settle(v);
+                v.update(|w, _| assert_eq!(w.find(button).visible(), delta > 0.));
+            }
+            v.update(|w, _| assert_eq!(w.find(button).bounds().center(), at));
+            if keyboard {
+                v.update(|w, cx| {
+                    geometry::down(w, cx, "space", true);
+                    geometry::up(w, cx, "space");
+                });
+            } else {
+                v.simulate_mouse_up(at, MouseButton::Left, Default::default());
+            }
+            settle(v);
+            assert!(
+                blobs.images.lock().unwrap().is_empty(),
+                "{panel}, keyboard={keyboard}"
+            );
+            v.update(|w, cx| {
+                if keyboard {
+                    w.press("space", cx);
+                } else {
+                    w.click(button, cx);
+                }
+            });
+            settle(v);
+            assert_eq!(blobs.images.lock().unwrap().len(), 1);
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn evidence_file_disclosure_cannot_be_clipped_mid_press(cx: &mut TestAppContext) {
+    for keyboard in [false, true] {
+        let blobs = Arc::new(Blobs::default());
+        let (app, v) = open(cx, PAIR, blobs.clone());
+        let at = v.debug_bounds("load-images").unwrap().center();
+        if keyboard {
+            v.update(|w, cx| {
+                app.read(cx).media.load_focus.clone().focus(w, cx);
+                geometry::down(w, cx, "enter", false);
+            });
+        } else {
+            v.simulate_mouse_down(at, MouseButton::Left, Default::default());
+        }
+        v.simulate_resize(size(px(900.), px(140.)));
+        settle(v);
+        v.simulate_resize(size(px(900.), px(620.)));
+        settle(v);
+        assert_eq!(v.debug_bounds("load-images").unwrap().center(), at);
+        if keyboard {
+            v.update(|w, cx| geometry::up(w, cx, "enter"));
+        } else {
+            v.simulate_mouse_up(at, MouseButton::Left, Default::default());
+        }
+        settle(v);
+        assert!(blobs.reads.lock().unwrap().is_empty());
+        if keyboard {
+            v.update(|w, cx| w.press("enter", cx));
+        } else {
+            click_load(v);
+        }
+        settle(v);
+        assert_eq!(blobs.reads.lock().unwrap().len(), 2);
+    }
+}
+
+#[gpui_kit::test]
 fn evidence_round_trip_during_a_press_cannot_approve_the_returned_prompt(cx: &mut TestAppContext) {
     let blobs = Arc::new(Blobs::default());
     let body = "![Same](https://images.example.org/same)\n\n".repeat(9);
