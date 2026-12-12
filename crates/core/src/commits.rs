@@ -409,6 +409,53 @@ mod tests {
     }
 
     #[test]
+    fn sibling_edits_of_the_base_keep_the_import_and_deletion() {
+        let names = [("h", None), ("n", None)];
+        let mut import = commit("import", Some("fork"), &[("h", Some("g")), ("n", None)]);
+        import.files[1].added = true;
+        import.other_parents.push("base".into());
+        let mut drop = commit("drop", Some("import"), &names);
+        drop.files.iter_mut().for_each(|f| f.deleted = true);
+        let edit = commit("edit", Some("base"), &names);
+        let restore = commit("restore", Some("edit"), &names);
+        let mut join = commit("join", Some("drop"), &[]);
+        join.other_parents.push("restore".into());
+        let files = [
+            (FileId("guide".into()), "h".into(), ChangeKind::Deleted),
+            (FileId("notes".into()), "n".into(), ChangeKind::Deleted),
+        ];
+        let mut reuse = commit("reuse", Some("join"), &names);
+        reuse.files.iter_mut().for_each(|f| f.added = true);
+        reuse.other_parents.push("other".into());
+        let mut remove = commit("remove", Some("reuse"), &names);
+        remove.files.iter_mut().for_each(|f| f.deleted = true);
+        let mut commits = [import, drop, edit, restore, join, reuse, remove];
+        for _ in 0..2 {
+            for count in [5, 7] {
+                let groups = commits_by_path_at_base(&commits[..count], &files, Some("base"));
+                for (id, ..) in &files {
+                    assert_eq!(groups[id], [0, 1, 2, 3]);
+                }
+            }
+            commits[..4].rotate_left(2);
+        }
+    }
+
+    #[test]
+    fn merging_an_already_inherited_base_cannot_revive_a_deleted_original() {
+        let mut first = commit("first", Some("base"), &[("n", None)]);
+        first.files[0].deleted = true;
+        let mut replace = commit("replace", Some("first"), &[("n", None)]);
+        replace.files[0].added = true;
+        replace.other_parents.push("base".into());
+        let mut drop = commit("drop", Some("replace"), &[("n", None)]);
+        drop.files[0].deleted = true;
+        let files = [(FileId("original".into()), "n".into(), ChangeKind::Deleted)];
+        let groups = commits_by_path_at_base(&[first, replace, drop], &files, Some("base"));
+        assert_eq!(groups[&files[0].0], [0]);
+    }
+
+    #[test]
     fn a_partial_history_cannot_identify_competing_imports_by_name_alone() {
         let mut commits = Vec::new();
         for i in 1..=COMMIT_LIMIT {

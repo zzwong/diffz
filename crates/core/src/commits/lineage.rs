@@ -184,8 +184,11 @@ pub(super) fn commits_by_path_at_base(
             }
         };
         // Truncation also hides parents. Only an exact base edge identifies
-        // the revision whose names the range deletions use.
-        let base_side = links.unlisted_side.filter(|&sha| Some(sha) == range_base);
+        // the revision whose names the range deletions use. If the first
+        // parent already descends from that base, a new addition is a reuse.
+        let base_side = links
+            .unlisted_side
+            .filter(|&sha| Some(sha) == range_base && sha != paths.base);
         let mut shared = HashSet::new();
         if !links.sides.is_empty() && !c.files.is_empty() {
             shared = ancestors(links.first, &graph);
@@ -245,33 +248,39 @@ pub(super) fn commits_by_path_at_base(
     let mut seen = vec![None; commits.len()];
     for (file, (id, name, kind)) in files.iter().enumerate() {
         let mut indexes = Vec::new();
-        let mut include = |origin, indexes: &mut Vec<usize>| {
-            if let Some(touched) = touches.get(&origin) {
-                for &i in touched {
-                    if seen[i] != Some(file) {
-                        seen[i] = Some(file);
-                        indexes.push(i);
-                    }
+        let mut include = |origin| {
+            let Some(touched) = touches.get(&origin) else {
+                return false;
+            };
+            for &i in touched {
+                if seen[i] != Some(file) {
+                    seen[i] = Some(file);
+                    indexes.push(i);
                 }
             }
+            true
         };
         if *kind == ChangeKind::Deleted {
-            // A known first-parent deletion takes precedence over a later import.
+            // A sibling can edit the same base file directly. Only a match
+            // at a different boundary competes with the imported lineage.
+            let mut conflict = false;
             for &revision in &bases {
-                include(Origin { revision, name }, &mut indexes);
+                if include(Origin { revision, name }) && Some(revision) != range_base {
+                    conflict = true;
+                }
             }
-            if indexes.is_empty()
+            if !conflict
                 && let Some(revision) = range_base
                 && let Some(origins) = imports.get(&Origin { revision, name })
             {
                 for &origin in origins {
-                    include(origin, &mut indexes);
+                    include(origin);
                 }
             }
         } else {
             for &i in &tips {
                 if let Some((_, origin)) = states[i].lookup(name, &states) {
-                    include(origin, &mut indexes);
+                    include(origin);
                 }
             }
         }

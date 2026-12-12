@@ -1072,6 +1072,62 @@ fn parallel_imports_of_the_same_base_keep_both_deletions() {
 }
 
 #[test]
+fn sibling_edits_of_the_base_keep_the_import_and_deletion() {
+    let d = repository();
+    let root = d.path();
+    commit_file(root, "g", "guide\n", &["fork"]);
+    git(root, &["branch", "feature"]);
+    git(root, &["mv", "g", "h"]);
+    commit_file(root, "n", "notes\n", &["advance"]);
+    let base = head_oid(root);
+    git(root, &["checkout", "feature"]);
+    commit_file(root, "f", "work\n", &["work"]);
+    git(root, &["merge", "--no-ff", "main", "-m", "import"]);
+    git(root, &["branch", "join-first"]);
+    let delete = || {
+        git(root, &["rm", "h", "n"]);
+        git(root, &["commit", "-m", "delete"]);
+    };
+    delete();
+    let deleted = head_oid(root);
+    let before = compare(root, "main", "feature");
+    assert_eq!(before.local.as_ref().unwrap().base.as_ref(), Some(&base));
+    assert_deleted_groups(&before, &["h", "n"], &[Some("delete"), Some("import")]);
+
+    git(root, &["checkout", "-b", "topic", "main"]);
+    for name in ["h", "n"] {
+        std::fs::write(root.join(name), "temporary\n").unwrap();
+    }
+    git(root, &["commit", "-am", "edit"]);
+    git(root, &["restore", "--source=main", "h", "n"]);
+    git(root, &["commit", "-am", "restore"]);
+    for branch in ["feature", "join-first"] {
+        git(root, &["checkout", branch]);
+        git(root, &["merge", "--no-ff", "topic", "-m", "join"]);
+        if branch == "join-first" {
+            delete();
+        }
+        git(root, &["diff", "--exit-code", &deleted, "HEAD"]);
+        let s = compare(root, "main", branch);
+        assert_eq!(s.local.as_ref().unwrap().base.as_ref(), Some(&base));
+        let list = s.overview.commits.as_ref().unwrap();
+        assert!(!list.truncated);
+        let join = list.commits.iter().find(|c| c.subject == "join").unwrap();
+        assert!(join.files.is_empty());
+        assert_deleted_groups(
+            &s,
+            &["h", "n"],
+            &[
+                Some("delete"),
+                Some("edit"),
+                Some("import"),
+                Some("restore"),
+            ],
+        );
+    }
+}
+
+#[test]
 fn parallel_imports_of_different_base_files_do_not_share_a_deletion() {
     let d = repository();
     let root = d.path();
