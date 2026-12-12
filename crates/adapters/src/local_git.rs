@@ -1,4 +1,5 @@
 //! Git input is read-only. It does not check out files, alter the index, run hooks, textconv, or diff drivers.
+pub(crate) mod scope;
 use crate::{
     Result,
     process::{ProcessRequest, Runner},
@@ -32,10 +33,14 @@ pub enum LocalMode {
 }
 pub struct LocalGit {
     program: PathBuf,
+    pinned_since: Option<std::time::Instant>,
 }
 impl LocalGit {
     pub fn new(program: PathBuf) -> Self {
-        Self { program }
+        Self {
+            program,
+            pinned_since: None,
+        }
     }
     pub fn program(&self) -> &Path {
         &self.program
@@ -60,8 +65,15 @@ impl LocalGit {
             "-C",
         ]);
         r.args.push(root.as_os_str().into());
-        r.args.extend(args);
         r.deadline = Duration::from_secs(60);
+        if let Some(start) = self.pinned_since {
+            Self::restrict(&mut r);
+            r.deadline = r
+                .deadline
+                .checked_sub(start.elapsed())
+                .ok_or("Git comparison deadline exceeded")?;
+        }
+        r.args.extend(args);
         for key in [
             "GIT_DIR",
             "GIT_WORK_TREE",
@@ -224,6 +236,7 @@ impl LocalGit {
                     vec![],
                     format!("git:{root:?}:{common}:{head_oid}"),
                 );
+                s.local_head = Some(head_oid.clone());
                 // The root and fixed object IDs distinguish sessions with matching patch text.
                 s.title
                     .push_str(&format!(" · {} → {}", &common[..12], &head_oid[..12]));

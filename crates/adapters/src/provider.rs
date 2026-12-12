@@ -10,6 +10,10 @@ use serde_json::Value;
 use std::sync::Arc;
 
 pub trait ReviewProvider: Send + Sync {
+    /// Use the registered transport, never a separate PATH lookup for a saved review.
+    fn github_scope_reader(&self) -> Option<&crate::github::GithubReader> {
+        None
+    }
     fn discussions(
         &self,
         _target: &RemoteTarget,

@@ -1,5 +1,8 @@
 //! The GUI receives typed services instead of subprocesses or SQL handles.
 use crate::review_details::description::{Access, Failure, Source};
+use crate::scope::{
+    LocalAction, ReviewScope, ScopeOptions, ScopeResult, ScopedComparison, Unavailable,
+};
 use crate::{anchor::ViewportAnchor, domain::*, patch::FileChange, review::*};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -267,6 +270,33 @@ pub trait WorkbenchServices: Send + Sync {
         _cancel: Cancellation,
     ) -> Result<Opened, ServiceError> {
         Err("This source cannot preview revisions.".into())
+    }
+    fn scope_options(
+        &self,
+        _snapshot: &Snapshot,
+        _cancel: Cancellation,
+    ) -> ScopeResult<ScopeOptions> {
+        Err(Unavailable::Unsupported)
+    }
+    /// Everything drops the projection without a read, even for unsupported sources.
+    fn compare_scope(
+        &self,
+        _snapshot: &Snapshot,
+        scope: ReviewScope,
+        _cancel: Cancellation,
+    ) -> ScopeResult<Option<ScopedComparison>> {
+        match scope {
+            ReviewScope::Everything => Ok(None),
+            _ => Err(Unavailable::Unsupported),
+        }
+    }
+    fn local_review(
+        &self,
+        _snapshot: &Snapshot,
+        _action: LocalAction,
+        _cancel: Cancellation,
+    ) -> ScopeResult<()> {
+        Err(Unavailable::Unsupported)
     }
     /// Replace metadata for the active snapshot only. In-memory sources need no write.
     fn save_refresh(

@@ -1,4 +1,7 @@
 //! SQLite stores durable acknowledgements. One file lock keeps concurrent UI writers apart.
+mod history;
+#[cfg(test)]
+mod history_tests;
 use crate::{AdapterError, Result};
 use diffz_core::{
     domain::*,
@@ -135,6 +138,7 @@ impl Store {
         }
         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(include_str!("schema.sql"))?;
+        history::migrate(&tx)?;
         tx.commit()?;
         let s = Self {
             conn: Mutex::new(c),
@@ -692,6 +696,13 @@ impl Store {
         Ok(serde_json::from_str(&raw)?)
     }
     pub fn transition(&self, e: &OutboxEntry, rules: &dyn ReviewRules) -> Result<()> {
+        if e.prepared.target.provider.is_github() && e.state == OutboxState::Confirmed {
+            return Err("GitHub confirmation requires a verified outbox result".into());
+        }
+        self.write_transition(e, Some(rules))
+    }
+    /// Only the outbox has matched the provider response and comments to the payload.
+    pub(crate) fn record_outcome(&self, e: &OutboxEntry, rules: &dyn ReviewRules) -> Result<()> {
         self.write_transition(e, Some(rules))
     }
     /// Skips re-verification; only for moves that leave the stored review byte-identical.
@@ -704,7 +715,8 @@ impl Store {
             |r| r.get(0),
         )?;
         let old: OutboxEntry = serde_json::from_str(&raw)?;
-        if old.prepared.fingerprint != e.prepared.fingerprint
+        if old.prepared.id != e.prepared.id
+            || old.prepared.fingerprint != e.prepared.fingerprint
             || rules.is_some_and(|r| !e.prepared.verify(r))
         {
             return Err("outbox payload changed after preview".into());
@@ -716,9 +728,17 @@ impl Store {
             "UPDATE outbox SET state=?1,data=?2,updated_at=unixepoch() WHERE id=?3",
             params![e.state.as_str(), serde_json::to_string(e)?, e.prepared.id.0],
         )?;
+        history::transition(&tx, e)?;
         if e.state == OutboxState::Confirmed {
-            if e.remote_id.is_none() {
-                return Err("the confirmed review lacks its remote evidence ID".into());
+            let id = e
+                .remote_id
+                .ok_or("the confirmed review lacks its remote evidence ID")?;
+            if e.prepared.target.provider.is_github()
+                && (id == 0
+                    || old.remote_id.is_some_and(|known| known != id)
+                    || old.baseline_review_ids.contains(&id))
+            {
+                return Err("the remote evidence ID does not match this send".into());
             }
             for comment in &e.prepared.comments {
                 let data: Option<String> = tx

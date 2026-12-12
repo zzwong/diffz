@@ -1,6 +1,7 @@
 //! Publication records durable outcomes conservatively. No state permits an automatic retry.
 use crate::{
     Result,
+    github::scope::GithubKey,
     provider::{ReviewRemote, SendOutcome},
     store::Store,
 };
@@ -39,11 +40,16 @@ impl Outbox {
                     .into(),
             );
         }
+        let key = GithubKey::new(&p.target).ok();
+        if p.target.provider.is_github() && key.is_none() {
+            return Err("the pull request identity could not be verified".into());
+        }
         // A pending result for this PR and account also blocks a new UUID from sending again.
         if self.store.outbox()?.iter().any(|x| {
             x.prepared.id != p.id
-                && same_pr(&x.prepared.target, &p.target)
                 && matches!(x.state, OutboxState::UnknownOutcome | OutboxState::InFlight)
+                && (same_pr(&x.prepared.target, &p.target)
+                    || (key.is_some() && GithubKey::new(&x.prepared.target).ok() == key))
         }) {
             return Err("this PR already has an operation whose result is unresolved".into());
         }
@@ -97,6 +103,12 @@ impl Outbox {
             SendOutcome::Accepted(response) => {
                 entry.remote_id = response["id"].as_u64();
                 let verified = match entry.remote_id {
+                    Some(id)
+                        if p.target.provider.is_github()
+                            && (id == 0 || entry.baseline_review_ids.contains(&id)) =>
+                    {
+                        false
+                    }
                     Some(id) => self
                         .remote
                         .comments(&p.target, id)
@@ -115,7 +127,7 @@ impl Outbox {
                 }
             }
         }
-        self.store.transition(&entry, &*self.rules)?;
+        self.store.record_outcome(&entry, &*self.rules)?;
         Ok(entry)
     }
     pub fn reconcile(&self, id: &OperationId) -> Result<OutboxEntry> {
@@ -124,16 +136,29 @@ impl Outbox {
         if e.state != OutboxState::UnknownOutcome {
             return Ok(e);
         }
-        let account = self.remote.current(&e.prepared.target)?.account;
-        if account != e.prepared.target.account {
+        let target = &e.prepared.target;
+        if target.provider.is_github() && GithubKey::new(target).is_err() {
+            return Err("reconciliation requires a verified pull request identity".into());
+        }
+        let current = self.remote.current(target)?;
+        if current.account != target.account {
             return Err(
                 "reconciliation requires the account that originally sent this review".into(),
             );
+        }
+        // A later revision or closure is fine. A reassigned slug is not the same PR.
+        if target.provider.is_github()
+            && (!same_pr(target, &current) || current.compare.is_some() || current.entire.is_some())
+        {
+            return Err("reconciliation requires the original repository and pull request".into());
         }
         let reviews = self.remote.reviews(&e.prepared.target)?;
         let mut matches = vec![];
         for r in reviews {
             let Some(id) = r["id"].as_u64() else { continue };
+            if target.provider.is_github() && (id == 0 || e.baseline_review_ids.contains(&id)) {
+                continue;
+            }
             if let Some(known) = e.remote_id {
                 if known != id {
                     continue;
@@ -154,7 +179,7 @@ impl Outbox {
             e.state = OutboxState::Confirmed;
             e.remote_id = Some(matches[0]);
             e.diagnostic = None;
-            self.store.transition(&e, &*self.rules)?;
+            self.store.record_outcome(&e, &*self.rules)?;
         }
         // With zero or several matches, keep UnknownOutcome and provide no resend route.
         Ok(e)

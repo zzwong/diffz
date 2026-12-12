@@ -1,0 +1,598 @@
+#![cfg(unix)]
+#[path = "support/fake_cli.rs"]
+mod fake_cli;
+use diffz_adapters::{
+    github::{GithubProvider, GithubReader},
+    service::Services,
+};
+use diffz_core::{
+    commits::empty_tree,
+    domain::*,
+    provider::*,
+    review::*,
+    scope::{Unavailable::*, *},
+};
+use rusqlite::Connection;
+use std::{fs, path::PathBuf, process::Command, sync::Arc};
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    ids: serde_json::Value,
+}
+impl Fixture {
+    fn new(fmt: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let gh = dir.path().join("gh");
+        fake_cli::write_executable(&gh, include_str!("support/fake_scope.py"));
+        assert!(
+            Command::new(gh)
+                .args(["setup", fmt])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let ids = serde_json::from_slice(&fs::read(dir.path().join("ids")).unwrap()).unwrap();
+        Self { dir, ids }
+    }
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+    fn set(&self, name: &str, value: &str) {
+        fs::write(self.path(name), value).unwrap()
+    }
+    fn calls(&self) -> String {
+        fs::read_to_string(self.path("calls")).unwrap()
+    }
+    fn services(&self, writes: bool) -> Services {
+        let mut s = Services::new(&self.path("state"), writes).unwrap();
+        s.register(
+            Arc::new(GithubProvider::new(Some(Arc::new(GithubReader::new(
+                self.path("gh"),
+            ))))),
+            writes,
+        );
+        s
+    }
+    fn oid(&self, name: &str) -> Oid {
+        Oid::parse(self.ids[name].as_str().unwrap()).unwrap()
+    }
+    fn range(&self, l: &str, h: &str) -> ReviewScope {
+        ReviewScope::Range {
+            from: self.oid(l),
+            to: self.oid(h),
+        }
+    }
+    fn pr(&self, s: &Services, head: &str) -> Snapshot {
+        self.set("head", head);
+        s.open(pr(), cancel()).unwrap().snapshot
+    }
+    fn local(&self, s: &Services, base: &str, head: &str) -> Snapshot {
+        s.open(
+            OpenRequest::LocalGit {
+                root: self.path("repo"),
+                base: base.into(),
+                head: head.into(),
+            },
+            cancel(),
+        )
+        .unwrap()
+        .snapshot
+    }
+    fn db(&self) -> Connection {
+        Connection::open(self.path("state/review.sqlite3")).unwrap()
+    }
+}
+fn cancel() -> Cancellation {
+    Cancellation::default()
+}
+fn pr() -> OpenRequest {
+    OpenRequest::Remote {
+        provider: ProviderId::GITHUB,
+        address: "demo/delta#7".into(),
+    }
+}
+fn draft(snapshot: &Snapshot) -> Draft {
+    Draft {
+        id: DraftId("comment".into()),
+        snapshot: snapshot.id.clone(),
+        file: snapshot.patch.files[0].id.clone(),
+        side: Side::Right,
+        start_line: 1,
+        line: 1,
+        file_level: false,
+        body: "saved text".into(),
+        version: 1,
+        saved_version: 1,
+        published: false,
+    }
+}
+fn publish(s: &Services, shot: &Snapshot, verdict: Verdict) -> OutboxEntry {
+    let p = s
+        .prepare(&shot.id, vec![], verdict, "review".into())
+        .unwrap();
+    s.publish(p).unwrap()
+}
+fn since(s: &Services, shot: &Snapshot) -> Completion {
+    s.scope_options(shot, cancel()).unwrap().since.unwrap()
+}
+fn names(s: &Services, shot: &Snapshot, request: ReviewScope) -> Vec<String> {
+    let result = s.compare_scope(shot, request, cancel()).unwrap().unwrap();
+    assert_eq!(result.source, shot.id);
+    result
+        .patch
+        .files
+        .iter()
+        .map(|f| f.display_path())
+        .collect()
+}
+fn done(s: &Services, shot: &Snapshot, expected: Option<Completion>) -> ScopeResult<()> {
+    s.local_review(shot, LocalAction::Done { expected }, cancel())
+}
+
+#[test]
+fn confirmed_heads_survive_preview_lost_response_reconciliation_and_pruning() {
+    let f = Fixture::new("sha1");
+    let s = f.services(true);
+    let b = f.pr(&s, "B");
+    assert_eq!(
+        s.scope_options(&b, cancel()).unwrap().since,
+        Err(NoCompletion)
+    );
+    assert_eq!(
+        publish(&s, &b, Verdict::Approve).state,
+        OutboxState::Confirmed
+    );
+    f.set("head", "C");
+    let preview = s.preview(pr(), cancel()).unwrap().snapshot;
+    let first = since(&s, &preview);
+    assert_eq!(first.head, f.oid("B"));
+    assert_eq!(
+        names(&s, &preview, ReviewScope::Since(first.clone())),
+        ["later"]
+    );
+    assert_eq!(s.recent().unwrap().len(), 1);
+    let c = f.pr(&s, "C");
+    f.set("fault", "lost");
+    let lost = publish(&s, &c, Verdict::RequestChanges);
+    assert_eq!(lost.state, OutboxState::UnknownOutcome);
+    let again = s
+        .prepare(&c.id, vec![], Verdict::Comment, "other".into())
+        .unwrap();
+    assert!(s.publish(again).is_err());
+    drop(s);
+    let s = f.services(false);
+    let d = f.pr(&s, "D");
+    let mut view = SavedView {
+        revision: 2,
+        review_summary: "unsent".into(),
+        ..Default::default()
+    };
+    view.preferences
+        .viewed
+        .insert(d.patch.files[0].id.0.clone(), true);
+    s.save_view(&d.id, view).unwrap();
+    s.save_draft(draft(&d)).unwrap();
+    assert_eq!(since(&s, &d), first);
+    for fault in ["account", "id", "number", "route"] {
+        f.set("fault", fault);
+        assert!(s.reconcile(lost.prepared.id.clone()).is_err(), "{fault}");
+        assert_eq!(s.scope_options(&d, cancel()).unwrap_err(), Changed);
+    }
+    f.set("fault", "closed");
+    for _ in 0..2 {
+        assert_eq!(
+            s.reconcile(lost.prepared.id.clone()).unwrap().state,
+            OutboxState::Confirmed
+        );
+    }
+    assert_eq!(f.calls().matches("POST ").count(), 2);
+    let second = since(&s, &d);
+    assert_eq!(second.head, f.oid("C"));
+    assert!(first.sequence < second.sequence);
+    assert_eq!(
+        s.compare_scope(&d, ReviewScope::Since(first), cancel())
+            .unwrap_err(),
+        Stale
+    );
+    let db = f.db();
+    let version = || {
+        db.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before = version();
+    assert_eq!(names(&s, &d, ReviewScope::Since(second.clone())), ["last"]);
+    assert_eq!(names(&s, &d, f.range("B", "D")), ["last", "later"]);
+    assert!(
+        s.compare_scope(&d, ReviewScope::Everything, cancel())
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(before, version());
+    drop(s);
+    let store = diffz_adapters::store::Store::open(&f.path("state")).unwrap();
+    assert!(store.prune(0).unwrap() > 0);
+    assert!(store.snapshot(&b.id).is_err());
+    assert_eq!(store.view(&d.id).unwrap().review_summary, "unsent");
+    assert!(!store.drafts(&d.id).unwrap()[0].published);
+    drop(store);
+    let s = f.services(false);
+    assert_eq!(since(&s, &d), second);
+    assert_eq!(s.recent().unwrap()[0].reviewed_files, 1);
+}
+
+#[test]
+fn only_verified_submissions_advance_the_head_and_a_partial_list_does_not_disable_since() {
+    let f = Fixture::new("sha1");
+    let s = f.services(true);
+    let b = f.pr(&s, "B");
+    f.set("fault", "reject");
+    assert_eq!(
+        publish(&s, &b, Verdict::Comment).state,
+        OutboxState::Rejected
+    );
+    assert_eq!(
+        s.scope_options(&b, cancel()).unwrap().since,
+        Err(NoCompletion)
+    );
+    f.set("fault", "");
+    assert_eq!(
+        publish(&s, &b, Verdict::Comment).state,
+        OutboxState::Confirmed
+    );
+    let c = f.pr(&s, "C");
+    assert_eq!(
+        publish(&s, &c, Verdict::RequestChanges).state,
+        OutboxState::Confirmed
+    );
+    let latest = since(&s, &c);
+    assert_eq!(latest.head, f.oid("C"));
+    assert!(names(&s, &c, ReviewScope::Since(latest.clone())).is_empty());
+    let d = f.pr(&s, "D");
+    f.set("fault", "unverified");
+    assert_eq!(
+        publish(&s, &d, Verdict::Approve).state,
+        OutboxState::UnknownOutcome
+    );
+    f.set("fault", "partial");
+    let options = s.scope_options(&d, cancel()).unwrap();
+    assert_eq!(options.since, Ok(latest.clone()));
+    assert_eq!(options.commits, Err(Incomplete));
+    assert_eq!(names(&s, &d, ReviewScope::Since(latest)), ["last"]);
+}
+
+#[test]
+fn exact_pairs_or_refusal_never_a_substitute_or_a_per_file_fallback() {
+    let f = Fixture::new("sha1");
+    let s = f.services(false);
+    let m = f.pr(&s, "M");
+    let options = s.scope_options(&m, cancel()).unwrap();
+    assert_eq!(options.single_commit(&f.oid("M")), Ok(f.range("D", "M")));
+    for (l, h, paths) in [
+        ("D", "M", vec!["side"]),
+        ("X", "M", vec!["already", "last", "later"]),
+    ] {
+        assert_eq!(names(&s, &m, f.range(l, h)), paths);
+    }
+    assert_eq!(
+        s.compare_scope(&m, f.range("D", "X"), cancel())
+            .unwrap_err(),
+        NotAncestor
+    );
+    let end = f.pr(&s, "F");
+    assert!(names(&s, &end, f.range("D", "E")).is_empty());
+    assert_eq!(
+        names(&s, &end, f.range("E", "F")),
+        ["empty", "later", "moved", "picture"]
+    );
+    f.set("fault", "rename");
+    assert_eq!(
+        s.compare_scope(&end, f.range("E", "F"), cancel())
+            .unwrap_err(),
+        Unverified
+    );
+    for fault in [
+        "identity moved",
+        "missing parent",
+        "wrong parent",
+        "duplicate",
+        "tree",
+        "blob",
+        "size",
+        "inaccessible",
+        "wrong head",
+        "wrong base",
+        "wrong merge",
+        "zero",
+        "cap",
+        "count",
+        "missing text",
+        "exit",
+        "path",
+        "status",
+        "text",
+        "406",
+        "broken",
+    ] {
+        f.set("fault", fault);
+        f.set("calls", "");
+        assert!(
+            s.compare_scope(&m, f.range("B", "C"), cancel()).is_err(),
+            "{fault}"
+        );
+        let calls = f.calls();
+        assert!(!calls.contains("/files"));
+        let asked = matches!(fault, "path" | "blob" | "text" | "406" | "broken");
+        assert_eq!(
+            calls.matches(" diff").count(),
+            usize::from(asked),
+            "{fault}: {calls}"
+        );
+        if asked {
+            assert!(calls.contains(&format!(
+                "/compare/{}...{} diff",
+                f.oid("B").as_str(),
+                f.oid("C").as_str()
+            )));
+        }
+    }
+    f.set("calls", "");
+    let token = cancel();
+    token.cancel();
+    assert_eq!(
+        s.compare_scope(&m, f.range("B", "C"), token).unwrap_err(),
+        Cancelled
+    );
+    assert!(f.calls().is_empty());
+    f.set("fault", "block");
+    std::thread::scope(|threads| {
+        let stop = cancel();
+        let signal = stop.clone();
+        let read = threads.spawn(|| s.compare_scope(&m, f.range("B", "C"), signal));
+        let start = std::time::Instant::now();
+        while !f.path("waiting").exists() && start.elapsed().as_secs() < 5 {
+            std::thread::sleep(std::time::Duration::from_millis(10))
+        }
+        stop.cancel();
+        assert_eq!(read.join().unwrap().unwrap_err(), Cancelled);
+        assert!(f.path("waiting").exists());
+    });
+    assert!(!f.calls().contains(" diff"));
+}
+
+#[test]
+fn unsupported_sources_missing_keys_and_rewritten_heads_have_distinct_reasons() {
+    let f = Fixture::new("sha1");
+    let s = f.services(true);
+    let b = f.pr(&s, "B");
+    assert_eq!(
+        publish(&s, &b, Verdict::Approve).state,
+        OutboxState::Confirmed
+    );
+    let r = f.pr(&s, "R");
+    f.set("calls", "");
+    let options = s.scope_options(&r, cancel()).unwrap();
+    assert_eq!(options.since, Err(NotAncestor));
+    assert!(options.commits.is_ok());
+    assert_eq!(done(&s, &r, None), Err(Unsupported));
+    assert!(!f.calls().contains(" diff"));
+    for kind in 0..8 {
+        let mut t = b.remote.clone().unwrap();
+        match kind {
+            0 => t.pr = 0,
+            1 => t.account.clear(),
+            2 => t.repository.id = 0,
+            3 => t.repository.host.clear(),
+            4 => t.repository.owner = "../other".into(),
+            5 => t.provider = ProviderId::GITLAB,
+            6 => {
+                t.compare = Some(CompareRefs {
+                    base: "A".into(),
+                    head: "B".into(),
+                    direct: false,
+                })
+            }
+            _ => t.provider = ProviderId::ENTIRE,
+        }
+        let invalid = Snapshot::new("same".into(), b.patch.clone(), Some(t), vec![]);
+        assert_eq!(
+            s.scope_options(&invalid, cancel()).unwrap_err(),
+            if kind < 5 {
+                MissingIdentity
+            } else {
+                Unsupported
+            }
+        );
+    }
+    let patch = Snapshot::new("local".into(), b.patch.clone(), None, vec![]);
+    assert_eq!(s.scope_options(&patch, cancel()).unwrap_err(), Unsupported);
+    for capture in [LocalCapture::Staged, LocalCapture::WorkingTree] {
+        let mut local = f.local(&s, "A", "B");
+        local.local.as_mut().unwrap().capture = capture;
+        assert_eq!(done(&s, &local, None), Err(Unsupported));
+    }
+    for oid in ["HEAD", "--all", "HEAD~1", "e720152", &"0".repeat(40)] {
+        assert!(Oid::parse(oid).is_err());
+    }
+}
+
+#[test]
+fn local_chains_need_an_explicit_link_and_a_current_tip() {
+    let f = Fixture::new("sha1");
+    let s = f.services(false);
+    let preview = s
+        .preview(
+            OpenRequest::LocalGit {
+                root: f.path("repo"),
+                base: "A".into(),
+                head: "B".into(),
+            },
+            cancel(),
+        )
+        .unwrap()
+        .snapshot;
+    assert_eq!(done(&s, &preview, None), Err(Stale));
+    let b = f.local(&s, "A", "B");
+    done(&s, &b, None).unwrap();
+    assert_eq!(done(&s, &b, None), Err(Stale));
+    let first = since(&s, &b);
+    let r = f.local(&s, "A", "R");
+    let link =
+        |shot: &Snapshot| s.local_review(shot, LocalAction::Continue(first.clone()), cancel());
+    assert_eq!(link(&r), Err(NotAncestor));
+    assert_eq!(
+        s.scope_options(&r, cancel()).unwrap().since,
+        Err(NoCompletion)
+    );
+    let other = f.local(&s, "B", "D");
+    assert_eq!(link(&other), Err(Stale));
+    let c = f.local(&s, "A", "C");
+    let mut d = f.local(&s, "A", "D");
+    assert_eq!(
+        s.scope_options(&d, cancel()).unwrap().since,
+        Err(NoCompletion)
+    );
+    link(&c).unwrap();
+    link(&d).unwrap();
+    d.overview.commits.as_mut().unwrap().truncated = true;
+    d.local_head = None;
+    let choices = s.scope_options(&d, cancel()).unwrap();
+    assert_eq!(choices.commits, Err(Incomplete));
+    assert_eq!(choices.since, Ok(first.clone()));
+    assert_eq!(
+        names(&s, &d, ReviewScope::Since(first.clone())),
+        ["last", "later"]
+    );
+    done(&s, &c, Some(first.clone())).unwrap();
+    assert_eq!(done(&s, &d, Some(first)), Err(Stale));
+    drop(s);
+    let s = f.services(false);
+    let second = since(&s, &d);
+    assert_eq!(second.head, f.oid("C"));
+    assert_eq!(names(&s, &d, ReviewScope::Since(second.clone())), ["last"]);
+    done(&s, &d, Some(second)).unwrap();
+    assert!(names(&s, &d, ReviewScope::Since(since(&s, &d))).is_empty());
+    assert_eq!(
+        s.scope_options(&c, cancel()).unwrap().since,
+        Err(NotAncestor)
+    );
+    assert!(s.outbox().unwrap().is_empty());
+}
+
+#[test]
+fn exact_tree_diff_survives_a_raw_repository_path_and_replace_refs() {
+    use std::os::unix::ffi::OsStrExt;
+    let f = Fixture::new("sha1");
+    let s = f.services(false);
+    let hosted = f.pr(&s, "F");
+    let projection = s
+        .compare_scope(&hosted, f.range("C", "F"), cancel())
+        .unwrap()
+        .unwrap();
+    let root = f.dir.path().join(std::ffi::OsStr::from_bytes(b"work:\xff"));
+    fs::rename(f.path("repo"), &root).unwrap();
+    let shot = s
+        .open(
+            OpenRequest::LocalGit {
+                root: root.clone(),
+                base: "A".into(),
+                head: "F".into(),
+            },
+            cancel(),
+        )
+        .unwrap()
+        .snapshot;
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        out.stdout
+    };
+    // The removal of `later` cannot be recovered by filtering A..F.
+    assert!(
+        !shot
+            .patch
+            .files
+            .iter()
+            .any(|file| file.display_path() == "later")
+    );
+    let bytes = git(&["diff", "--full-index", "-M", "C", "F", "--"]);
+    let exact = diffz_core::patch::parse_patch(&bytes, Default::default()).unwrap();
+    git(&["replace", "F", "X"]);
+    let local = s
+        .compare_scope(&shot, f.range("C", "F"), cancel())
+        .unwrap()
+        .unwrap();
+    for patch in [local.patch, projection.patch] {
+        assert_eq!(
+            serde_json::to_value(&*patch).unwrap(),
+            serde_json::to_value(&exact).unwrap()
+        );
+    }
+    done(&s, &shot, None).unwrap();
+    drop(s);
+    let s = f.services(false);
+    let saved = s.open(OpenRequest::Resume(shot.id), cancel()).unwrap();
+    assert_eq!(since(&s, &saved.snapshot).head, f.oid("F"));
+}
+
+#[test]
+fn local_objects_not_titles_or_array_neighbors_define_a_range() {
+    for fmt in ["sha1", "sha256"] {
+        let f = Fixture::new(fmt);
+        let s = f.services(false);
+        let mut m = f.local(&s, "A", "M");
+        m.title = "D".into();
+        assert_eq!(names(&s, &m, f.range("D", "M")), ["side"]);
+        assert_eq!(
+            names(&s, &m, f.range("X", "M")),
+            ["already", "last", "later"]
+        );
+        assert_eq!(
+            s.compare_scope(&m, f.range("D", "X"), cancel())
+                .unwrap_err(),
+            NotAncestor
+        );
+        assert_eq!(
+            s.compare_scope(&m, f.range("B", "R"), cancel())
+                .unwrap_err(),
+            Changed
+        );
+        let end = f.local(&s, "A", "F");
+        assert_eq!(
+            names(&s, &end, f.range("E", "F")),
+            ["empty", "later", "moved", "picture"]
+        );
+        assert!(names(&s, &end, f.range("D", "E")).is_empty());
+        let base = empty_tree(f.oid("A").as_str().len()).unwrap();
+        let root = f.local(&s, base, "A");
+        assert_eq!(
+            names(
+                &s,
+                &root,
+                ReviewScope::Range {
+                    from: Oid::parse(base).unwrap(),
+                    to: f.oid("A")
+                }
+            ),
+            ["seed"]
+        );
+        m.local_head = Some("HEAD".into());
+        assert_eq!(s.scope_options(&m, cancel()).unwrap_err(), Changed);
+        m.local_head = None;
+        m.overview.commits = None;
+        assert_eq!(
+            s.scope_options(&m, cancel()).unwrap().commits,
+            Err(Incomplete)
+        );
+        f.set("repo/.git/shallow", &format!("{}\n", f.oid("B").as_str()));
+        assert_eq!(s.scope_options(&m, cancel()).unwrap_err(), Changed);
+        fs::remove_file(f.path("repo/.git/shallow")).unwrap();
+        let id = f.oid("M");
+        let sha = id.as_str();
+        fs::remove_file(f.path(&format!("repo/.git/objects/{}/{}", &sha[..2], &sha[2..]))).unwrap();
+        assert_eq!(done(&s, &m, None), Err(Changed));
+    }
+}
