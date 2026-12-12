@@ -278,7 +278,9 @@ form takes `max_height` for the room the window has, and scrolls past it.
 A sheet with a menu hanging from its toolbar takes `min_height` while the menu
 is open (`SHEET_WITH_MENU_HEIGHT`, 360 px), and the menu's `max_height` is
 what is left of the sheet below its anchor (`menu_room_in_sheet`), so the
-menu opens inside the sheet's frame. The backdrop is black at 45%.
+menu opens inside the sheet's frame. The sheet reports where it was last drawn
+(`measured_by`), so a sheet taller than that minimum, with notes or a thread
+above the composer, gives the menu the extra room. The backdrop is black at 45%.
 
 A keycap draws arrows and Enter as icons. Noto Sans has no arrow glyphs,
 and the face fontconfig falls back to draws them too small to read at the

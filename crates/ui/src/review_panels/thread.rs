@@ -249,6 +249,7 @@ impl Workbench {
         let this = cx.entity().downgrade();
         let mut frame = modal("line-comment", title, Modal::Sheet, skin)
             .focus(&self.panel_focus)
+            .measured_by(&self.composer.sheet_bounds)
             // The slash menu hangs from the toolbar and opens inside the sheet.
             .when(menu.is_some(), |frame| {
                 frame.min_height(SHEET_WITH_MENU_HEIGHT)

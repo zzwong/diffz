@@ -152,10 +152,13 @@ impl Workbench {
         }
         .esc_handled_elsewhere()
         .on_dismiss(dismiss);
-        // The sheet is at least tall enough for the menu while it is open; a menu longer than
-        // that scrolls inside it.
+        // The sheet is at least tall enough for the menu while it is open, and taller with notes
+        // above the composer; a menu longer than the room scrolls inside it.
         let overlay = match self.composer.slash_anchor.bounds() {
-            Some(anchor) => overlay.max_height(menu_room_in_sheet(anchor.bottom())),
+            Some(anchor) => overlay.max_height(menu_room_in_sheet(
+                anchor.bottom(),
+                self.composer.sheet_bounds.bounds(),
+            )),
             None => overlay,
         };
         let mut rows = div().flex().flex_col().gap(SPACE_2);

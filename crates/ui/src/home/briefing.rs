@@ -399,7 +399,7 @@ impl Workbench {
                     } else if self.home.offline {
                         body = body.child(div().mt(SPACE_12).child(note(
                             "brief-offline",
-                            "You are offline, so this briefing is not loaded. Use Retry on Home when the connection is back.",
+                            "You are offline, so this briefing is not loaded. Reconnect, then use Refresh.",
                             skin,
                             ground,
                         )));

@@ -126,6 +126,7 @@ impl Workbench {
     pub(crate) fn enter_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.showing_home = true;
         self.panel = Panel::None;
+        self.home.keyboard_cursor = false;
         // What the status bar says about the review being left is not about Home. Without a
         // review the status is the welcome line or a failure the user still needs.
         if self.active.is_some() {
