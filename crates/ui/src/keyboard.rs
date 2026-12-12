@@ -341,7 +341,7 @@ impl Workbench {
                 _ => return,
             }
             self.panel_focus.focus(window, cx);
-            self.reveal_appearance();
+            self.reveal_appearance(window, cx);
             cx.stop_propagation();
             cx.notify();
             return;

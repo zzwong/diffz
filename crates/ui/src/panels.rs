@@ -70,7 +70,7 @@ impl Workbench {
         };
         self.open(request, false, cx);
     }
-    pub fn panel_view(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub fn panel_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let skin = self.skin();
         let title = match self.panel {
             Panel::Markers => return self.marker_panel_view(window, cx),
@@ -93,7 +93,7 @@ impl Workbench {
                 let focused = self.panel_focus.is_focused(window);
                 let layout = (window.viewport_size(), focused);
                 if self.appearance_layout.replace(layout) != Some(layout) && focused {
-                    self.reveal_appearance();
+                    self.reveal_appearance(window, cx);
                 }
                 self.appearance_panel(&mut body, focused, skin, cx)
             }

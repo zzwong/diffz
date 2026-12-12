@@ -50,6 +50,7 @@ impl Workbench {
             .collect();
         self.appearance_scroll = ScrollHandle::new();
         self.appearance_layout = None;
+        self.appearance_reveal_pending = false;
         self.appearance_index = self
             .settings
             .theme
@@ -72,7 +73,26 @@ impl Workbench {
             + usize::from(index >= Self::INSTALLED_START)
     }
 
-    pub(crate) fn reveal_appearance(&self) {
+    fn appearance_visible(&self, index: usize, window: &Window) -> bool {
+        let scroll = &self.appearance_scroll;
+        let item = Self::appearance_item(index);
+        self.appearance_layout.map(|(size, _)| size) == Some(window.viewport_size())
+            && scroll.bounds_for_item(item).is_some_and(|row| {
+                let offset = scroll.offset().y;
+                row.top() + offset >= scroll.bounds().top()
+                    && row.bottom() + offset <= scroll.bounds().bottom()
+            })
+    }
+
+    pub(crate) fn reveal_appearance(&mut self, window: &mut Window, cx: &Context<Self>) {
+        // Key dispatch can lay out the scrolled row before the display shows it.
+        // Scroll immediately, but ignore queued activations until the frame tick.
+        if !self.appearance_reveal_pending
+            && !self.appearance_visible(self.appearance_index, window)
+        {
+            self.appearance_reveal_pending = true;
+            cx.on_next_frame(window, |a, _, _| a.appearance_reveal_pending = false);
+        }
         let scroll = &self.appearance_scroll;
         // Start at the setting heading, then let prepaint scroll it away only
         // if the new viewport is too short to show the first choice as well.
@@ -88,21 +108,13 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.panel != Panel::Themes {
+        if self.panel != Panel::Themes || self.appearance_reveal_pending {
             return;
         }
-        let item = Self::appearance_item(index);
-        let scroll = &self.appearance_scroll;
-        let visible = scroll.bounds_for_item(item).is_some_and(|row| {
-            let offset = scroll.offset().y;
-            row.top() + offset >= scroll.bounds().top()
-                && row.bottom() + offset <= scroll.bounds().bottom()
-        });
-        if !visible || self.appearance_layout.map(|(size, _)| size) != Some(window.viewport_size())
-        {
+        if !self.appearance_visible(index, window) {
             self.appearance_index = index;
             self.panel_focus.focus(window, cx);
-            self.reveal_appearance();
+            self.reveal_appearance(window, cx);
             cx.notify();
             return;
         }
@@ -387,6 +399,7 @@ mod tests {
                 a.command(Command::Themes, w, c);
             });
             w.render_frame(c);
+            w.simulate_next_frame(c);
         });
         cx.simulate_keystrokes("home enter");
         let target = cx.update(|w, c| {
@@ -396,6 +409,7 @@ mod tests {
                 a.command(Command::Themes, w, c);
             });
             w.render_frame(c);
+            w.simulate_next_frame(c);
             let scroll = &view.read(c).appearance_scroll;
             scroll
                 .bounds_for_item(Workbench::appearance_item(2))
@@ -412,6 +426,16 @@ mod tests {
         });
     }
 
+    fn sample_themes(count: usize) -> Vec<super::ThemeEntry> {
+        (1..=count)
+            .map(|n| super::ThemeEntry {
+                name: format!("Example-{n:02}"),
+                reference: format!("example-{n:02}"),
+                theme: None,
+            })
+            .collect()
+    }
+
     #[gpui_kit::test]
     fn home_reveals_the_icon_heading_with_the_first_choice(cx: &mut TestAppContext) {
         let (view, cx) = rooted_workbench(cx);
@@ -419,21 +443,19 @@ mod tests {
         cx.update(|w, c| {
             view.update(c, |a, c| {
                 a.command(Command::Themes, w, c);
-                a.themes = (1..=18)
-                    .map(|n| super::ThemeEntry {
-                        name: format!("Sample-{n}"),
-                        reference: format!("sample-{n}"),
-                        theme: None,
-                    })
-                    .collect();
+                a.themes = sample_themes(18);
             });
             w.render_frame(c);
         });
         cx.simulate_keystrokes("end");
-        cx.update(|_, c| assert!(view.read(c).appearance_scroll.offset().y < px(0.)));
-        cx.simulate_keystrokes("home");
+        cx.update(|w, c| {
+            w.simulate_next_frame(c);
+            assert!(view.read(c).appearance_scroll.offset().y < px(0.));
+        });
+        cx.simulate_keystrokes("home enter");
         cx.update(|_, c| {
             let a = view.read(c);
+            assert_eq!(a.panel, Panel::Themes);
             let scroll = &a.appearance_scroll;
             assert_eq!(a.appearance_index, 0);
             assert_eq!(a.settings.file_icon_color, FileIconColor::Selected);
@@ -443,6 +465,77 @@ mod tests {
                 .unwrap();
             assert!(heading.top() + scroll.offset().y >= scroll.bounds().top());
             assert!(first.bottom() + scroll.offset().y <= scroll.bounds().bottom());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn queued_keys_cannot_apply_an_icon_choice_before_its_reveal(cx: &mut TestAppContext) {
+        use gpui_kit::{KeyDownEvent, KeyUpEvent, Keystroke, ScrollDelta, point};
+
+        let (view, cx) = rooted_workbench(cx);
+        cx.simulate_resize(size(px(900.), px(620.)));
+        cx.update(|w, c| {
+            view.update(c, |a, c| {
+                a.command(Command::Themes, w, c);
+                a.themes = sample_themes(23);
+            });
+            w.render_frame(c);
+        });
+        cx.simulate_keystrokes("home down down");
+        let down = |key| KeyDownEvent {
+            keystroke: Keystroke::parse(key).unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        let up = |key| KeyUpEvent {
+            keystroke: Keystroke::parse(key).unwrap(),
+        };
+        let never = Workbench::appearance_item(2);
+        for (first, second) in [("enter", "space"), ("space", "enter"), ("enter", "enter")] {
+            cx.update(|w, c| {
+                let delta = ScrollDelta::Pixels(point(px(0.), px(-400.)));
+                w.scroll(("appearance", 2usize), delta, c);
+                w.simulate_next_frame(c);
+                let a = view.read(c);
+                assert_eq!(a.appearance_index, 2);
+                let scroll = &a.appearance_scroll;
+                let row = scroll.bounds_for_item(never).unwrap();
+                assert!(row.bottom() + scroll.offset().y < scroll.bounds().top());
+            });
+            cx.simulate_event(down(first));
+            if first == second {
+                cx.simulate_event(up(first));
+            }
+            // Dispatch can update layout between keys without presenting a frame.
+            cx.simulate_event(down(second));
+            if first == second {
+                cx.simulate_event(up(second));
+            }
+            cx.update(|w, c| {
+                let a = view.read(c);
+                assert_eq!(a.settings.file_icon_color, FileIconColor::Selected);
+                assert_eq!(a.panel, Panel::Themes);
+                let scroll = &a.appearance_scroll;
+                let row = scroll.bounds_for_item(never).unwrap();
+                assert!(row.top() + scroll.offset().y >= scroll.bounds().top());
+                assert!(row.bottom() + scroll.offset().y <= scroll.bounds().bottom());
+                w.simulate_next_frame(c);
+            });
+            if first != second {
+                cx.simulate_event(up(second));
+                cx.simulate_event(up(first));
+            }
+            cx.update(|_, c| {
+                let a = view.read(c);
+                assert_eq!(a.settings.file_icon_color, FileIconColor::Selected);
+                assert_eq!(a.panel, Panel::Themes);
+            });
+        }
+        cx.simulate_keystrokes("space");
+        cx.update(|_, c| {
+            let a = view.read(c);
+            assert_eq!(a.settings.file_icon_color, FileIconColor::Never);
+            assert_eq!(a.panel, Panel::None);
         });
     }
 
@@ -469,9 +562,11 @@ mod tests {
             assert!(last.bottom() + scroll.offset().y <= scroll.bounds().bottom());
             scroll.set_offset(Default::default());
             w.render_frame(c);
+            w.simulate_next_frame(c);
         });
         cx.simulate_keystrokes("enter");
-        cx.update(|_, c| {
+        cx.update(|w, c| {
+            w.simulate_next_frame(c);
             let a = view.read(c);
             assert!(a.panel == Panel::Themes && a.dark);
             assert!(a.appearance_scroll.offset().y < px(0.));
