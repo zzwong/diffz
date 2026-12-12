@@ -298,9 +298,6 @@ impl Workbench {
                             app.status = "Source unchanged; comment list and review state refreshed without moving the view.".into();
                         }
                     }
-                    Ok(_) if matches!(request, OpenRequest::Resume(_)) && (app.unsaved() || app.busy) => {
-                        app.status = "Save your outstanding changes before the source switches.".into();
-                    }
                     Ok(offer) => {
                         app.last_request = Some(request);
                         app.install(offer.opened, offer.reports, cx);
