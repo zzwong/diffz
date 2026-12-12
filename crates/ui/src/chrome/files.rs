@@ -92,10 +92,16 @@ pub(super) struct FileRow {
 /// the badges it has: the list is virtual, but a large review still draws a screenful.
 pub(super) fn file_row(
     row: &FileRow,
+    width: f32,
     skin: Skin,
     on_activate: impl Fn(&mut Window, &mut App) + 'static,
     on_open_commit: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    // Deep folders and badges must leave room for the filename even in a 180 px tree.
+    let indent = (row.depth as f32 * 12.).min((width - 168.).max(0.));
+    let room = width - indent;
+    let compact = room < 220.;
+    let badges = row.comments > 0 || row.findings.is_some() || row.release.is_some();
     let ground = Ground::Surface;
     let colors = row_colors(row.cursor, row.current, true, Ty::Body, skin, ground);
     // Inks are solved on the row's hover fill, the weaker of its two, so they read on both.
@@ -139,7 +145,7 @@ pub(super) fn file_row(
         .px(SPACE_8)
         .h_flex()
         .items_center()
-        .gap(SPACE_8)
+        .gap(if compact { SPACE_4 } else { SPACE_8 })
         .rounded(RADIUS_MD)
         .cursor_pointer()
         .when_some(colors.fill, |d, fill| d.bg(fill))
@@ -182,6 +188,7 @@ pub(super) fn file_row(
                 .flex()
                 .flex_row()
                 .flex_nowrap()
+                .debug_selector(move || format!("tree-name-{index}"))
                 .items_center()
                 .flex_1()
                 .min_w_0()
@@ -249,7 +256,7 @@ pub(super) fn file_row(
                 )
             }))
         })
-        .when_some(row.release.clone(), |d, badge| {
+        .when_some(row.release.clone().filter(|_| !compact), |d, badge| {
             d.child(
                 chip(
                     ("tree-release", index),
@@ -288,10 +295,18 @@ pub(super) fn file_row(
         })
         .when_some(row.kind, |d, kind| {
             let (letter, word, tone) = status(kind);
-            let (label, tone) = if row.changed_since_review {
-                ("Changed since reviewed", Tone::Warn)
+            let (label, word, tone) = if row.changed_since_review {
+                let full = "Changed since reviewed";
+                let label = if compact && badges {
+                    "!"
+                } else if room < 264. || badges {
+                    "Changed"
+                } else {
+                    full
+                };
+                (label, full, Tone::Warn)
             } else {
-                (letter, tone)
+                (letter, word, tone)
             };
             let (plus, minus) = if row.reviewed || row.cursor {
                 (muted, muted)
@@ -304,7 +319,7 @@ pub(super) fn file_row(
                     .gap(SPACE_4)
                     .ty(Ty::Caption)
                     .when_some(
-                        row.counts.filter(|_| !row.changed_since_review),
+                        row.counts.filter(|_| !row.changed_since_review && !compact),
                         |d, (adds, dels)| {
                             d.child(div().text_color(plus).child(format!("+{adds}")))
                                 .child(div().text_color(minus).child(format!("−{dels}")))
@@ -334,7 +349,7 @@ pub(super) fn file_row(
         .items_center()
         .h(ROW_HEIGHT)
         .w_full()
-        .pl(SPACE_4 + px(row.depth as f32 * 12.))
+        .pl(SPACE_4 + px(indent))
         .pr(SPACE_4)
         .child(main)
         .children(open)
@@ -432,7 +447,14 @@ impl Workbench {
         });
         let (done, total) = self.active.as_ref().map_or((0, 0), |a| a.progress);
         let hidden = self.browser.hide_reviewed;
+        let width = self.files_width;
+        let narrow = width < 232.;
         let shown = diffz_core::plural::count(self.browser.visible_files.len(), "file", "files");
+        let summary = if hidden {
+            "Reviewed files hidden".to_string()
+        } else {
+            format!("{shown} shown")
+        };
         let has_commits = snapshot
             .as_ref()
             .and_then(|s| s.overview.commits.as_ref())
@@ -462,15 +484,20 @@ impl Workbench {
                     .ty(Ty::Caption)
                     .text_color(muted)
                     .child(
-                        button("switch-review", "Recent reviews", skin)
-                            .style(ButtonStyle::Quiet)
-                            .on(ground)
-                            .icon(IconName::RotateCw)
-                            .tooltip(tip(
-                                "Go from one saved PR or merge request to another",
-                                Command::Recent,
-                            ))
-                            .on_click(cx.listener(|a, _, w, c| a.show_recents(w, c))),
+                        button(
+                            "switch-review",
+                            if narrow { "Recent" } else { "Recent reviews" },
+                            skin,
+                        )
+                        .a11y_label("Recent reviews")
+                        .style(ButtonStyle::Quiet)
+                        .on(ground)
+                        .icon(IconName::RotateCw)
+                        .tooltip(tip(
+                            "Go from one saved PR or merge request to another",
+                            Command::Recent,
+                        ))
+                        .on_click(cx.listener(|a, _, w, c| a.show_recents(w, c))),
                     )
                     .child(div().flex_1())
                     .child(progress_label(done, total)),
@@ -506,17 +533,34 @@ impl Workbench {
                     .gap(SPACE_4)
                     .ty(Ty::Caption)
                     .text_color(muted)
-                    .child(div().flex_1().min_w_0().truncate().child(if hidden {
-                        "Reviewed files hidden".to_string()
-                    } else {
-                        format!("{shown} shown")
-                    }))
+                    .child(
+                        div()
+                            .id("filter-summary")
+                            .role(Role::Label)
+                            .aria_label(summary.clone())
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(if !narrow {
+                                summary
+                            } else if hidden {
+                                "Unreviewed".into()
+                            } else {
+                                shown
+                            }),
+                    )
                     .child(
                         button(
-                            "filter-reviewed",
+                            // The tooltip belongs to the action, keyboard focus to the control.
+                            if hidden {
+                                "show-all-files"
+                            } else {
+                                "filter-reviewed"
+                            },
                             if hidden { "Show All" } else { "Hide Reviewed" },
                             skin,
                         )
+                        .focus_handle(&self.browser.reviewed_filter_focus)
                         .style(ButtonStyle::Quiet)
                         .on(ground)
                         .tooltip(if hidden {
@@ -531,11 +575,18 @@ impl Workbench {
                 let e = entity.clone();
                 d.child(
                     div().h_flex().px(SPACE_12).pb(SPACE_8).child(
-                        toggle("group-by-commit", "Group files by commit", grouped, skin)
-                            .on(ground)
-                            .on_toggle(move |_, _, cx| {
-                                e.update(cx, |a, c| a.toggle_commit_groups(c))
-                            }),
+                        toggle(
+                            "group-by-commit",
+                            if narrow {
+                                "Group by commit"
+                            } else {
+                                "Group files by commit"
+                            },
+                            grouped,
+                            skin,
+                        )
+                        .on(ground)
+                        .on_toggle(move |_, _, cx| e.update(cx, |a, c| a.toggle_commit_groups(c))),
                     ),
                 )
             })
@@ -664,6 +715,7 @@ impl Workbench {
                     let commit_index = commit.map(|(i, _, _)| i);
                     file_row(
                         &spec,
+                        width,
                         skin,
                         move |w, c| {
                             activate.update(c, |a, c| a.activate_tree(index, w, c, true));
@@ -684,7 +736,22 @@ impl Workbench {
         self.browser.hide_reviewed = !self.browser.hide_reviewed;
         self.filter_files(cx);
         if let Some(v) = &self.viewport {
-            let id = v.borrow().file.clone();
+            let mut id = v.borrow().file.clone();
+            if self.browser.hide_reviewed
+                && !self.browser.visible_files.contains(&id)
+                && let Some(first) = self.browser.visible_files.first().cloned()
+            {
+                if self
+                    .active
+                    .as_ref()
+                    .and_then(|a| a.snapshot.file(&first))
+                    .is_some_and(|f| self.browser.expand_for(f))
+                {
+                    self.filter_files(cx);
+                }
+                self.select_file(first.clone(), cx);
+                id = first;
+            }
             self.browser.reveal(&id);
         }
         cx.notify();
@@ -756,7 +823,13 @@ mod tests {
 
     impl Render for Probe {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            counted(file_row(&self.0, Skin::new(true), |_, _| {}, |_, _| {}))
+            counted(file_row(
+                &self.0,
+                282.,
+                Skin::new(true),
+                |_, _| {},
+                |_, _| {},
+            ))
         }
     }
 
@@ -783,6 +856,35 @@ mod tests {
                 }
             ) <= PLAIN_ROW_NODES
         );
+    }
+
+    #[gpui_kit::test]
+    fn a_changed_file_keeps_its_name_slot_at_minimum_tree_width(cx: &mut TestAppContext) {
+        struct Narrow;
+        impl Render for Narrow {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let row = FileRow {
+                    index: 0,
+                    depth: 1,
+                    changed_since_review: true,
+                    label: "download_limits_for_delayed_background_requests.rs".into(),
+                    prefix: "src/config/long/directories/".into(),
+                    ..plain_row()
+                };
+                div().w(px(180.)).child(counted(file_row(
+                    &row,
+                    180.,
+                    Skin::new(true),
+                    |_, _| {},
+                    |_, _| {},
+                )))
+            }
+        }
+        cx.update(gpui_kit::init);
+        let (_, cx) = cx.add_window_view(|_, _| Narrow);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("tree-name-0").unwrap().size.width >= px(72.));
+        assert!(take()[0] <= PLAIN_ROW_NODES);
     }
 
     #[gpui_kit::test]

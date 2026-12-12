@@ -283,6 +283,10 @@ pub fn menus() -> Vec<Menu> {
     ]
 }
 pub fn bind(cx: &mut App) {
+    cx.bind_keys(bindings());
+}
+
+fn bindings() -> impl IntoIterator<Item = KeyBinding> {
     macro_rules! primary {
         ($key:literal) => {
             if cfg!(target_os = "macos") {
@@ -292,7 +296,7 @@ pub fn bind(cx: &mut App) {
             }
         };
     }
-    cx.bind_keys([
+    [
         KeyBinding::new(primary!("shift-o"), Recent, Some("Workbench")),
         KeyBinding::new(primary!("o"), Open, Some("Workbench")),
         // A focused text field binds paste in its own, deeper context, so this one applies
@@ -325,7 +329,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new(primary!("-"), ZoomOut, Some("WorkbenchDiff")),
         KeyBinding::new("escape", Cancel, Some("Workbench")),
         KeyBinding::new(primary!("q"), Quit, None),
-    ]);
+    ]
 }
 /// Return the platform-specific shortcut text for `command`, when defined.
 pub fn shortcut(command: Command) -> Option<String> {
@@ -371,6 +375,21 @@ mod tests {
     }
     #[test]
     fn diff_file_aliases_leave_the_other_bindings_alone() {
+        let bindings = super::bindings().into_iter().collect::<Vec<_>>();
+        for expected in [
+            super::KeyBinding::new("shift-j", super::NextFile, Some("WorkbenchDiff")),
+            super::KeyBinding::new("]", super::NextFile, Some("WorkbenchDiff")),
+            super::KeyBinding::new("shift-k", super::PreviousFile, Some("WorkbenchDiff")),
+            super::KeyBinding::new("[", super::PreviousFile, Some("WorkbenchDiff")),
+        ] {
+            let mut matches = bindings
+                .iter()
+                .filter(|b| b.keystrokes() == expected.keystrokes());
+            let binding = matches.next().expect("file shortcut registered");
+            assert_eq!(binding.action().name(), expected.action().name());
+            assert_eq!(binding.predicate(), expected.predicate());
+            assert!(matches.next().is_none(), "duplicate file shortcut");
+        }
         for alias in [super::NEXT_FILE_ALIAS, super::PREVIOUS_FILE_ALIAS] {
             for (command, _, key) in COMMANDS {
                 assert_ne!(alias, *key, "collision with {command:?}");

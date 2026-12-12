@@ -9,11 +9,12 @@ use gpui_kit::{Focusable, TestAppContext, test::TestWindowExt};
 fn install(app: &mut Workbench, cx: &mut gpui_kit::Context<Workbench>) {
     let mut source = opened("a.rs", "a");
     for name in ["b.rs", "c.rs", "d.txt"] {
-        source
-            .snapshot
-            .patch
-            .files
-            .extend(opened(name, "next").snapshot.patch.files);
+        source.snapshot.patch.files.extend(
+            opened(name, "next\n@@ -30 +30 @@\n-before\n+after")
+                .snapshot
+                .patch
+                .files,
+        );
     }
     source.snapshot.overview.releases.push(Release {
         tag: Some("v1".into()),
@@ -85,6 +86,60 @@ fn tree_space_wraps_skips_marks_and_keeps_focus_when_the_last_row_disappears(
             assert_eq!(app.browser.visible_files.len(), 1);
             assert_eq!(app.active.as_ref().unwrap().progress, (2, 4));
         });
+    });
+}
+
+#[gpui_kit::test]
+fn hiding_the_selected_file_keeps_navigation_and_filter_focus(cx: &mut TestAppContext) {
+    cx.update(commands::bind);
+    let (view, cx) = rooted_workbench(cx);
+    cx.update(|window, cx| {
+        view.update(cx, |app, cx| {
+            install(app, cx);
+            app.toggle_reviewed(cx);
+            app.select_file(app.browser.visible_files[0].clone(), cx);
+            app.browser.reviewed_filter_focus.focus(window, cx);
+        });
+        window.render_frame(cx);
+    });
+    for hidden in [true, false, true] {
+        cx.update(|window, cx| {
+            assert!(
+                view.read(cx)
+                    .browser
+                    .reviewed_filter_focus
+                    .is_focused(window)
+            );
+            window.press("enter", cx);
+            window.render_frame(cx);
+            let app = view.read(cx);
+            assert_eq!(app.browser.hide_reviewed, hidden);
+            assert!(app.browser.reviewed_filter_focus.is_focused(window));
+            assert_eq!(selected(app), "b.rs");
+            assert_eq!(app.browser.rows[app.browser.cursor].label, "b.rs");
+        });
+    }
+    cx.update(|window, cx| view.update(cx, |app, cx| app.diff_focus.focus(window, cx)));
+    for (key, path) in [
+        ("shift-j", "c.rs"),
+        ("[", "b.rs"),
+        ("]", "c.rs"),
+        ("shift-k", "b.rs"),
+    ] {
+        cx.simulate_keystrokes(key);
+        cx.update(|_, cx| assert_eq!(selected(view.read(cx)), path));
+    }
+    cx.update(|window, cx| {
+        view.update(cx, |app, cx| {
+            app.filter_input
+                .update(cx, |input, cx| input.set_value(".rs", window, cx));
+            app.filter_release(Some(0), cx);
+            assert_eq!(app.browser.visible_files.len(), 1);
+            app.filter_release(None, cx);
+            assert_eq!(app.status, "Release filter cleared.");
+            assert_eq!(app.browser.visible_files.len(), 2);
+            assert_eq!(app.active.as_ref().unwrap().progress, (1, 4));
+        })
     });
 }
 
@@ -170,11 +225,28 @@ fn shift_file_keys_follow_brackets_only_in_the_diff(cx: &mut TestAppContext) {
         ("shift-k", "b.rs"),
         ("[", "a.rs"),
         ("shift-j", "b.rs"),
-        ("j k n p alt-z", "b.rs"),
+        ("j", "b.rs"),
+        ("k", "b.rs"),
     ] {
         cx.simulate_keystrokes(keys);
         cx.update(|_, cx| assert_eq!(selected(view.read(cx)), file, "{keys}"));
     }
+    for (key, status) in [("n", "Hunk 2 of 2"), ("p", "Hunk 1 of 2")] {
+        cx.simulate_keystrokes(key);
+        cx.update(|_, cx| {
+            assert_eq!(view.read(cx).status, status);
+            assert_eq!(selected(view.read(cx)), "b.rs");
+        });
+    }
+    let before = cx.update(|_, cx| view.read(cx).viewport.as_ref().unwrap().borrow().wrap);
+    cx.simulate_keystrokes("alt-z");
+    cx.update(|_, cx| {
+        assert_ne!(
+            view.read(cx).viewport.as_ref().unwrap().borrow().wrap,
+            before
+        );
+        assert_eq!(selected(view.read(cx)), "b.rs");
+    });
     for target in [
         "tree", "overview", "find", "palette", "summary", "filter", "home",
     ] {
@@ -193,6 +265,27 @@ fn shift_file_keys_follow_brackets_only_in_the_diff(cx: &mut TestAppContext) {
         for key in ["shift-j", "shift-k", "]", "["] {
             cx.simulate_keystrokes(key);
             cx.update(|_, cx| assert_eq!(selected(view.read(cx)), "b.rs", "{target}: {key}"));
+        }
+        if target == "home" {
+            cx.update(|window, cx| {
+                view.update(cx, |app, cx| {
+                    app.home.nav = crate::home::state::HomeNav::Continue;
+                    app.home.focus.focus(window, cx);
+                    app.recent = ["a", "b"]
+                        .map(|id| {
+                            serde_json::from_value(serde_json::json!({"id": id,"title":id}))
+                                .unwrap()
+                        })
+                        .to_vec();
+                    assert_eq!(app.home_rows(cx).len(), 2);
+                    cx.notify();
+                });
+                window.render_frame(cx);
+            });
+            for (key, index) in [("j", 1), ("k", 0)] {
+                cx.simulate_keystrokes(key);
+                cx.update(|_, cx| assert_eq!(view.read(cx).home.selected, index));
+            }
         }
         cx.update(|window, cx| {
             view.update(cx, |app, cx| {

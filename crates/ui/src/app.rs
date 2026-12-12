@@ -592,7 +592,10 @@ impl Workbench {
             revisions_cancel: Cancellation::default(),
             draft_saves: HashMap::new(),
             view_task: None,
-            browser: FileBrowserState::new(cx.focus_handle().tab_stop(true)),
+            browser: FileBrowserState::new(
+                cx.focus_handle().tab_stop(true),
+                cx.focus_handle().tab_stop(true),
+            ),
             panel_focus: cx.focus_handle().tab_stop(false),
             focus_diff_after_install: false,
             return_focus: None,

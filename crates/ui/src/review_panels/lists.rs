@@ -561,7 +561,7 @@ impl Workbench {
             heading = heading.action(
                 list.item(
                     "release-reset",
-                    button("release-all", "Show All Files", skin)
+                    button("release-all", "Clear Release Filter", skin)
                         .focus_handle(&self.release_reset_focus)
                         .style(ButtonStyle::Quiet)
                         .on(on)
@@ -619,7 +619,7 @@ impl Workbench {
             if !r.files.is_empty() {
                 row = row
                     .tooltip(if selected {
-                        "Show every file again".to_string()
+                        "Clear the release filter".to_string()
                     } else {
                         format!("Narrow the file tree to the files {name} touched")
                     })

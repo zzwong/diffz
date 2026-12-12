@@ -661,7 +661,7 @@ impl Workbench {
         };
         self.open(request, false, cx);
     }
-    /// Narrows the tree to the files release `index` touched, or shows every file again.
+    /// Change only the release filter. The query and reviewed filter still apply.
     pub fn filter_release(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
         self.release_filter = index;
         self.filter_files(cx);
@@ -684,7 +684,7 @@ impl Workbench {
                 ),
                 r.name("the head")
             ),
-            None => "Showing every changed file.".into(),
+            None => "Release filter cleared.".into(),
         };
         cx.notify();
     }

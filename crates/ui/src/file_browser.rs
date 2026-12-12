@@ -20,12 +20,13 @@ pub(crate) struct FileBrowserState {
     pub hide_reviewed: bool,
     pub cursor: usize,
     pub focus: FocusHandle,
+    pub reviewed_filter_focus: FocusHandle,
     pub list: ListState,
     pub visible_files: Vec<FileId>,
 }
 
 impl FileBrowserState {
-    pub(crate) fn new(focus: FocusHandle) -> Self {
+    pub(crate) fn new(focus: FocusHandle, reviewed_filter_focus: FocusHandle) -> Self {
         Self {
             grouped: None,
             rows: Arc::new(vec![]),
@@ -33,6 +34,7 @@ impl FileBrowserState {
             hide_reviewed: false,
             cursor: 0,
             focus,
+            reviewed_filter_focus,
             list: ListState::new(0, ListAlignment::Top, px(200.)),
             visible_files: vec![],
         }
