@@ -193,12 +193,15 @@ fn composer_pending_discard_blocks_marker_list_thread_and_keyboard_until_complet
                     side: Some(p.side),
                     line: Some(p.line),
                     start_line: None,
+                    start_side: None,
+                    gitlab_refs: None,
                     file_level: None,
                     body: "Check this.".into(),
                     author: "Demo".into(),
                     commit_id: String::new(),
                     created_at: None,
                 });
+            active.threads = diffz_core::review_details::ThreadIndex::new(&active.snapshot);
             active.drafts.push(Draft {
                 id: DraftId("discard".into()),
                 snapshot: p.snapshot,
@@ -236,6 +239,17 @@ fn composer_pending_discard_blocks_marker_list_thread_and_keyboard_until_complet
         cx.update(|w, c| w.render_frame(c));
         cx.simulate_click(marker, Default::default());
         cx.update(|_, c| assert!(app.read(c).panel == Panel::None));
+        cx.simulate_keystrokes("enter");
+        cx.update(|_, c| assert!(app.read(c).panel == Panel::None));
+        cx.simulate_keystrokes("down shift-up");
+        cx.update(|_, c| {
+            let view = app.read(c).viewport.as_ref().unwrap().borrow();
+            let selection = view.selection.as_ref().unwrap();
+            assert_eq!((selection.start.line, selection.end.line), (6, 5));
+        });
+        cx.simulate_keystrokes("enter");
+        cx.update(|_, c| assert!(app.read(c).panel == Panel::None));
+        cx.simulate_click(marker, Default::default());
         cx.simulate_keystrokes("c");
         cx.update(|w, c| {
             app.update(c, |a, c| {

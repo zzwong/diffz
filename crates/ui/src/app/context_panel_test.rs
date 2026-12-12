@@ -752,7 +752,11 @@ fn changing_context_from_close_keeps_close_focused(cx: &mut TestAppContext) {
 }
 
 fn assert_revealed(window: &Window, id: impl Into<ElementId>) {
-    let viewport = window.find("overview-scroll-checks").bounds();
+    assert_visible_focus(window, "overview-scroll-checks", id);
+}
+
+pub(super) fn assert_visible_focus(window: &Window, list: &'static str, id: impl Into<ElementId>) {
+    let viewport = window.find(list).bounds();
     let control = window.find(id);
     assert_eq!(control.focused(), Some(true), "{:?}", control.path());
     let ring = control.bounds().dilate(px(3.));
@@ -760,6 +764,549 @@ fn assert_revealed(window: &Window, id: impl Into<ElementId>) {
         control.visible() && viewport.intersect(&ring) == ring,
         "{ring:?} outside {viewport:?}"
     );
+}
+
+fn threaded_review() -> Opened {
+    use diffz_core::domain::{Side, ThreadComment};
+    let mut review = opened("a.rs", &"long_name".repeat(150));
+    review.snapshot.comments = (1..=12)
+        .map(|id| ThreadComment {
+            id,
+            root_id: id,
+            path: "a.rs".into(),
+            side: Some(Side::Right),
+            line: Some(1),
+            start_line: None,
+            start_side: None,
+            gitlab_refs: None,
+            file_level: None,
+            body: "Resolved.".into(),
+            author: "Bo".into(),
+            commit_id: String::new(),
+            created_at: None,
+        })
+        .collect();
+    review
+}
+
+#[gpui_kit::test]
+fn jump_then_enter_reads_the_marked_line_and_refresh_removes_stale_markers(
+    cx: &mut TestAppContext,
+) {
+    use diffz_core::domain::Side;
+    cx.update(crate::commands::bind);
+    let (app, visual) = rooted_workbench(cx);
+    let review = || {
+        let mut r = threaded_review();
+        r.snapshot.comments.truncate(1);
+        r.snapshot.comments[0].side = Some(Side::Left);
+        r
+    };
+    visual.update(|window, cx| {
+        app.update(cx, |a, cx| {
+            a.install(review(), vec![], cx);
+            a.jump_to_thread(1, window, cx);
+            assert!(
+                a.viewport
+                    .as_ref()
+                    .unwrap()
+                    .borrow()
+                    .comment_lines
+                    .contains(&(Side::Left, 1))
+            );
+        });
+        settle(window, cx);
+        window.press("enter", cx);
+        settle(window, cx);
+        assert!(window.find("thread-code-1").visible());
+        assert!(app.read(cx).composer.reading_thread);
+        assert!(window.try_find("comment-draft").is_none());
+        assert!(app.read(cx).panel_focus.contains_focused(window, cx));
+        window.press("escape", cx);
+        assert!(app.read(cx).diff_focus.is_focused(window));
+    });
+    // A jump schedules a view save. Refresh waits for it to finish.
+    visual
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(300));
+    visual.run_until_parked();
+    let mut stale = review();
+    stale.snapshot.comments[0].commit_id = "unknown".into();
+    refresh(&app, stale, visual);
+    visual.update(|window, cx| {
+        assert!(
+            app.read(cx)
+                .viewport
+                .as_ref()
+                .unwrap()
+                .borrow()
+                .comment_lines
+                .is_empty()
+        );
+        app.update(cx, |a, cx| a.show_thread(1, window, cx));
+        settle(window, cx);
+        assert!(window.find("thread-code-1").visible());
+        assert!(app.read(cx).line_context.is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn files_and_comments_navigate_the_same_index_until_source_replacement(cx: &mut TestAppContext) {
+    use diffz_adapters::fixtures;
+    use diffz_core::{
+        domain::{Side, Snapshot},
+        patch::parse_patch,
+    };
+
+    cx.update(crate::commands::bind);
+    let (app, visual) = rooted_workbench(cx);
+    visual.update(|window, cx| {
+        let mut review = opened("src/review.rs", "new");
+        let patch = parse_patch(fixtures::patch("F18").unwrap(), Default::default()).unwrap();
+        review.snapshot = Snapshot::new("Review".into(), patch, None, vec![]);
+        fixtures::decorate(&mut review.snapshot, "F18");
+        let source = review.snapshot.patch.files[0].id.clone();
+        let other = review.snapshot.patch.files[1].id.clone();
+        app.update(cx, |a, cx| {
+            a.install(review, vec![], cx);
+            a.files_visible = true;
+            a.inspector_visible = true;
+            a.browser.cursor = a
+                .browser
+                .rows
+                .iter()
+                .position(|r| r.file.as_ref() == Some(&other))
+                .unwrap();
+            a.browser.focus.focus(window, cx);
+        });
+        settle(window, cx);
+        window.press("enter", cx);
+        settle(window, cx);
+        let check = |a: &Workbench, marked: bool| {
+            let active = a.active.as_ref().unwrap();
+            let view = a.viewport.as_ref().unwrap().borrow();
+            assert!(std::sync::Arc::ptr_eq(&active.snapshot, &view.snapshot));
+            assert_eq!(view.comment_lines.contains(&(Side::Right, 12)), marked);
+            assert_eq!(view.comment_lines.len(), usize::from(marked));
+        };
+        check(app.read(cx), false);
+        assert_eq!(app.read(cx).viewport.as_ref().unwrap().borrow().file, other);
+        app.update(cx, |a, cx| a.choose_kind(ContextKind::Comments, window, cx));
+        settle(window, cx);
+        assert_eq!(app.read(cx).kind_count(ContextKind::Comments), Some(2));
+        assert_eq!(
+            app.read(cx).active.as_ref().unwrap().threads.counts()["src/review.rs"],
+            1
+        );
+        for key in ["down", "down", "tab", "enter"] {
+            window.press(key, cx);
+        }
+        settle(window, cx);
+        check(app.read(cx), true);
+        assert_eq!(
+            app.read(cx).viewport.as_ref().unwrap().borrow().file,
+            source
+        );
+        assert!(app.read(cx).diff_focus.is_focused(window));
+        window.press("enter", cx);
+        settle(window, cx);
+        assert!(
+            window
+                .within("line-comment")
+                .find("thread-code-6001")
+                .visible()
+        );
+        assert!(window.find(("line-thread-comment", 6002usize)).visible());
+        window.press("escape", cx);
+        app.update(cx, |a, cx| a.install(opened("other.rs", "new"), vec![], cx));
+        settle(window, cx);
+        check(app.read(cx), false);
+        assert_eq!(app.read(cx).kind_count(ContextKind::Comments), Some(0));
+        assert!(
+            app.read(cx)
+                .active
+                .as_ref()
+                .unwrap()
+                .threads
+                .counts()
+                .is_empty()
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn gutter_reader_keeps_interleaved_replies_under_their_own_excerpt(cx: &mut TestAppContext) {
+    cx.update(crate::commands::bind);
+    let (app, visual) = rooted_workbench(cx);
+    visual.update(|window, cx| {
+        let mut review = threaded_review();
+        let comments = &mut review.snapshot.comments;
+        comments.truncate(4);
+        // A reply arrives before its root. Preserve that order and the first
+        // appearance of each thread rather than sorting by provider ID.
+        comments[0].root_id = 3;
+        comments[3].root_id = 3;
+        app.update(cx, |a, cx| {
+            a.install(review, vec![], cx);
+            a.jump_to_thread(3, window, cx);
+        });
+        settle(window, cx);
+        window.press("enter", cx);
+        settle(window, cx);
+        let message = |id: usize| window.find(("line-thread-comment", id)).bounds().top();
+        let tops = [
+            window.find("thread-code-3").bounds().top(),
+            message(1),
+            message(3),
+            message(4),
+            window.find("thread-code-2").bounds().top(),
+            message(2),
+        ];
+        assert!(tops.windows(2).all(|p| p[0] < p[1]), "{tops:?}");
+    });
+}
+
+#[gpui_kit::test]
+fn scrolled_threads_open_by_keyboard_and_return_to_the_visible_opener(cx: &mut TestAppContext) {
+    cx.update(crate::commands::bind);
+    let (workbench, visual) = rooted_workbench(cx);
+    visual.simulate_resize(size(px(900.), px(620.)));
+    visual.update(|window, cx| {
+        workbench.update(cx, |app, cx| {
+            app.install(threaded_review(), vec![], cx);
+            app.inspector_visible = true;
+            app.overview_width = 280.;
+            app.choose_kind(ContextKind::Comments, window, cx);
+        });
+        settle(window, cx);
+        let list = "overview-scroll-comments";
+        let first = ("overview-thread", 0usize);
+        window.press("down", cx);
+        window.press("down", cx);
+        assert_visible_focus(window, list, first);
+        window.scroll(list, ScrollDelta::Pixels(point(px(0.), px(-650.))), cx);
+        assert!(!window.find(first).visible());
+        for index in 1..=6usize {
+            // Go to line and Open thread are siblings of the preview.
+            window.press("tab", cx);
+            window.press("tab", cx);
+            window.press("tab", cx);
+            assert_visible_focus(window, list, ("overview-thread", index));
+        }
+        let opener = window.focused(cx).unwrap();
+        window.press("enter", cx);
+        settle(window, cx);
+        assert!(workbench.read(cx).panel_focus.contains_focused(window, cx));
+        assert_eq!(workbench.read(cx).thread_root, Some(7));
+        window.press("escape", cx);
+        settle(window, cx);
+        assert!(opener.is_focused(window));
+        assert_visible_focus(window, list, ("overview-thread", 6usize));
+        for index in (0..6usize).rev() {
+            for _ in 0..3 {
+                window.press("shift-tab", cx);
+            }
+            assert_visible_focus(window, list, ("overview-thread", index));
+        }
+        window.press("right", cx);
+        assert!(workbench.read(cx).context_selector.is_focused(window));
+        assert_eq!(workbench.read(cx).shown_kind(), ContextKind::Checks);
+    });
+}
+
+#[gpui_kit::test]
+fn resize_keeps_a_wheel_hidden_thread_out_of_view_and_inert(cx: &mut TestAppContext) {
+    let (app, visual) = narrow_comments(threaded_review(), cx);
+    let list = "overview-scroll-comments";
+    let first = ("overview-thread", 0usize);
+    let offset = |w: &Window| w.find(first).bounds().top() - w.find(list).bounds().top();
+    visual.simulate_resize(size(px(900.), px(900.)));
+    let away = visual.update(|w, cx| {
+        settle(w, cx);
+        assert_visible_focus(w, list, first);
+        w.scroll(list, ScrollDelta::Pixels(point(px(0.), px(-720.))), cx);
+        settle(w, cx);
+        assert!(!w.find(first).visible());
+        offset(w)
+    });
+    visual.simulate_resize(size(px(900.), px(620.)));
+    visual.update(|w, cx| {
+        settle(w, cx);
+        assert_eq!(offset(w), away);
+        assert!(!w.find(first).visible());
+        w.press("enter", cx);
+        settle(w, cx);
+        assert!(app.read(cx).thread_root.is_none());
+        assert_eq!(offset(w), away);
+        w.press("home", cx);
+        assert_visible_focus(w, list, first);
+    });
+}
+
+#[gpui_kit::test]
+fn thread_focus_survives_resize_reflow_and_keyboard_paging(cx: &mut TestAppContext) {
+    cx.update(crate::commands::bind);
+    let (app, visual) = rooted_workbench(cx);
+    let list = "overview-scroll-comments";
+    let card = |i: usize| ("overview-thread", i);
+    visual.simulate_resize(size(px(900.), px(900.)));
+    visual.update(|window, cx| {
+        app.update(cx, |a, cx| {
+            a.install(threaded_review(), vec![], cx);
+            a.overview_width = 280.;
+            a.inspector_visible = true;
+            a.choose_kind(ContextKind::Comments, window, cx);
+        });
+        settle(window, cx);
+        window.press("down", cx);
+        window.press("down", cx);
+        for _ in 0..18 {
+            window.press("tab", cx);
+        }
+        assert_visible_focus(window, list, card(6));
+        window.simulate_mouse_move(point(px(450.), px(300.)), cx);
+    });
+    visual.simulate_resize(size(px(900.), px(620.)));
+    visual.update(|window, cx| {
+        settle(window, cx);
+        assert_visible_focus(window, list, card(6));
+        // Content above the opener can grow without resizing the viewport.
+        app.update(cx, |a, cx| {
+            let active = a.active.as_mut().unwrap();
+            let snapshot = std::sync::Arc::make_mut(&mut active.snapshot);
+            for c in &mut snapshot.comments[..6] {
+                c.body = "a longer message that wraps ".repeat(6);
+            }
+            cx.notify();
+        });
+        settle(window, cx);
+        assert_visible_focus(window, list, card(6));
+        for width in [400., 280.] {
+            app.update(cx, |a, cx| {
+                a.overview_width = width;
+                cx.notify();
+            });
+            settle(window, cx);
+            assert_visible_focus(window, list, card(6));
+        }
+        for (key, expected) in [
+            ("home", Some(0)),
+            ("pagedown", None),
+            ("end", Some(11)),
+            ("pageup", None),
+        ] {
+            window.press(key, cx);
+            settle(window, cx);
+            let i = (0..12)
+                .find(|&i| window.find(card(i)).focused() == Some(true))
+                .expect("focused card");
+            if let Some(index) = expected {
+                assert_eq!(i, index);
+            } else {
+                assert!((1..11).contains(&i));
+            }
+            assert_visible_focus(window, list, card(i));
+            window.press("enter", cx);
+            settle(window, cx);
+            assert_eq!(app.read(cx).thread_root, Some(i as u64 + 1));
+            assert!(app.read(cx).panel_focus.contains_focused(window, cx));
+            window.press("escape", cx);
+            settle(window, cx);
+            assert_visible_focus(window, list, card(i));
+        }
+    });
+}
+
+fn narrow_comments(
+    review: Opened,
+    cx: &mut TestAppContext,
+) -> (Entity<Workbench>, &mut VisualTestContext) {
+    cx.update(crate::commands::bind);
+    let (app, visual) = rooted_workbench(cx);
+    visual.simulate_resize(size(px(900.), px(620.)));
+    visual.update(|w, cx| {
+        app.update(cx, |a, cx| {
+            a.install(review, vec![], cx);
+            a.overview_width = 280.;
+            a.inspector_visible = true;
+            a.choose_kind(ContextKind::Comments, w, cx);
+        });
+        settle(w, cx);
+        w.press("down", cx);
+        w.press("down", cx);
+        assert_visible_focus(w, "overview-scroll-comments", ("overview-thread", 0usize));
+    });
+    (app, visual)
+}
+
+fn threads_then_conversation(threads: usize, comments: u64) -> Opened {
+    let mut review = threaded_review();
+    review.snapshot.comments.truncate(threads);
+    review.snapshot.overview.conversation = (1..=comments)
+        .map(|id| diffz_core::review_details::ConversationComment {
+            id,
+            author: "Reader".into(),
+            body: format!("General question {id}."),
+            created_at: None,
+        })
+        .collect();
+    review
+}
+
+#[gpui_kit::test]
+fn paging_from_the_last_thread_into_conversation_keeps_focus_usable(cx: &mut TestAppContext) {
+    let (app, visual) = narrow_comments(threads_then_conversation(3, 10), cx);
+    visual.update(|w, cx| {
+        let list = "overview-scroll-comments";
+        let third = ("overview-thread", 2usize);
+        for _ in 0..6 {
+            w.press("tab", cx);
+        }
+        assert_visible_focus(w, list, third);
+        w.press("pagedown", cx);
+        settle(w, cx);
+        let clipped = w.find(third).bounds();
+        let viewport = w.find(list).bounds();
+        assert!(clipped.top() < viewport.top() && clipped.center().y >= viewport.top());
+        assert_eq!(
+            w.find(third).focused(),
+            Some(false),
+            "{clipped:?} in {viewport:?}"
+        );
+        assert_eq!(w.find(list).focused(), Some(true));
+        w.press("enter", cx);
+        assert!(app.read(cx).thread_root.is_none());
+        w.press("pagedown", cx);
+        settle(w, cx);
+        let end = w.find(third).bounds();
+        assert!(end.bottom() < viewport.top());
+        assert_eq!(w.find(list).focused(), Some(true));
+        w.press("end", cx);
+        settle(w, cx);
+        assert_eq!(w.find(third).bounds(), end);
+        assert_eq!(w.find(list).focused(), Some(true));
+        w.press("pageup", cx);
+        settle(w, cx);
+        assert_visible_focus(w, list, third);
+        w.press("enter", cx);
+        assert_eq!(app.read(cx).thread_root, Some(3));
+        w.press("escape", cx);
+        settle(w, cx);
+        assert_visible_focus(w, list, third);
+        let returned = w.find(third).bounds();
+        w.press("pageup", cx);
+        settle(w, cx);
+        assert!(w.find(third).bounds().top() > returned.top());
+        assert_visible_focus(w, list, ("overview-thread", 1usize));
+        w.press("home", cx);
+        settle(w, cx);
+        assert_visible_focus(w, list, ("overview-thread", 0usize));
+    });
+}
+
+#[gpui_kit::test]
+fn passive_pages_and_wheel_reading_do_not_activate_hidden_threads(cx: &mut TestAppContext) {
+    for key in ["end", "wheel"] {
+        let (app, visual) = narrow_comments(threads_then_conversation(1, 16), cx);
+        visual.update(|w, cx| {
+            let list = "overview-scroll-comments";
+            let first = ("overview-thread", 0usize);
+            if key == "end" {
+                w.press(key, cx);
+            } else {
+                w.scroll(list, ScrollDelta::Pixels(point(px(0.), px(-650.))), cx);
+            }
+            settle(w, cx);
+            let away = w.find(first).bounds();
+            assert!(!w.find(first).visible());
+            for key in ["enter", "space"] {
+                w.press(key, cx);
+                settle(w, cx);
+                assert!(app.read(cx).thread_root.is_none());
+                assert_eq!(w.find(first).bounds(), away);
+                assert_eq!(w.find(list).focused(), Some(true));
+            }
+            w.press("home", cx);
+            assert_visible_focus(w, list, first);
+            w.press("enter", cx);
+            assert_eq!(app.read(cx).thread_root, Some(1));
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn clicking_a_different_opener_returns_to_that_control(cx: &mut TestAppContext) {
+    let mut review = threaded_review();
+    review.snapshot.patch.files[0].hunks[0].rows[1].text = "new".into();
+    let (app, visual) = narrow_comments(review, cx);
+    visual.update(|w, cx| {
+        let second = ("overview-thread", 1usize);
+        let list = "overview-scroll-comments";
+        for opener in [
+            ElementId::from(second),
+            ElementId::NamedChild(std::sync::Arc::new(second.into()), "action-1".into()),
+        ] {
+            w.click(opener.clone(), cx);
+            settle(w, cx);
+            assert_eq!(app.read(cx).thread_root, Some(2));
+            assert!(app.read(cx).panel_focus.contains_focused(w, cx));
+            w.press("escape", cx);
+            settle(w, cx);
+            assert_visible_focus(w, list, opener.clone());
+            w.press("enter", cx);
+            assert_eq!(app.read(cx).thread_root, Some(2));
+            w.press("escape", cx);
+            settle(w, cx);
+            assert_visible_focus(w, list, opener);
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn replacing_a_comments_page_resets_scroll_and_keyboard_focus(cx: &mut TestAppContext) {
+    let mut review = threaded_review();
+    for id in 13..=25 {
+        let mut c = review.snapshot.comments[0].clone();
+        c.id = id;
+        c.root_id = id;
+        review.snapshot.comments.push(c);
+    }
+    let (app, visual) = narrow_comments(review, cx);
+    visual.update(|w, cx| {
+        let list = "overview-scroll-comments";
+        for first in [20usize, 0] {
+            for key in ["end", "tab", "tab", "tab"] {
+                w.press(key, cx);
+            }
+            // Native callbacks can run before the replacement page is laid
+            // out. `press` would force a render immediately after key-up.
+            use gpui_kit::{InputEvent, KeyDownEvent, KeyUpEvent, Keystroke};
+            let keystroke = Keystroke::parse_with_os("enter", cx.platform_info().os).unwrap();
+            w.dispatch_event(
+                KeyDownEvent {
+                    keystroke: keystroke.clone(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            w.dispatch_event(KeyUpEvent { keystroke }.to_platform_input(), cx);
+            w.simulate_next_frame(cx);
+            settle(w, cx);
+            w.simulate_next_frame(cx);
+            settle(w, cx);
+            assert_visible_focus(w, list, ("overview-thread", first));
+            assert!(
+                w.find(("overview-thread", first)).bounds().top()
+                    < w.find(list).bounds().center().y
+            );
+            w.press("enter", cx);
+            assert_eq!(app.read(cx).thread_root, Some(first as u64 + 1));
+            w.press("escape", cx);
+            settle(w, cx);
+        }
+    });
 }
 
 fn narrow_checks(

@@ -111,6 +111,8 @@ fn body_refresh_preserves_the_file_viewer_but_never_shares_consent(cx: &mut Test
         side: None,
         line: None,
         start_line: None,
+        start_side: None,
+        gitlab_refs: None,
         file_level: Some(true),
         body: "Looks good.".into(),
         author: "Demo".into(),

@@ -206,6 +206,9 @@ pub struct ConversationRow {
     pub finding: Option<Finding>,
     /// The thread that selecting the row loads.
     pub discussion_id: Option<String>,
+    /// Resolution can change without a new message or a change to the finding.
+    pub discussion_updated_at: Option<String>,
+    /// Resolution of the discussion itself, never the finding's workflow status.
     pub resolved: bool,
     /// Set by `place_rows` for findings.
     pub placement: Option<Placement>,
@@ -229,16 +232,49 @@ impl ConversationRow {
     }
 }
 
+impl DiscussionSummary {
+    /// A missing reverse link does not contradict the finding's explicit ID.
+    pub fn agrees_with(&self, finding: &Finding) -> bool {
+        self.trail_id == finding.trail_id
+            && self
+                .review_comment_id
+                .as_ref()
+                .is_none_or(|id| *id == finding.id)
+    }
+}
+
 /// Joins findings with their reply threads, so each appears once, and orders
 /// the rows by group and most recent activity.
 pub fn conversation(findings: &FindingList, discussions: &DiscussionList) -> Vec<ConversationRow> {
+    let mut claims = std::collections::HashMap::new();
+    for id in findings
+        .items
+        .iter()
+        .filter_map(|f| f.discussion_id.as_deref())
+    {
+        *claims.entry(id).or_insert(0) += 1;
+    }
     let mut joined = std::collections::HashSet::new();
     let mut rows = Vec::with_capacity(findings.items.len() + discussions.items.len());
     for f in &findings.items {
-        let thread = discussions.items.iter().find(|d| {
-            f.discussion_id.as_deref() == Some(d.id.as_str())
-                || d.review_comment_id.as_deref() == Some(f.id.as_str())
-        });
+        // An explicit ID can still load messages outside the bounded list.
+        // Never substitute another discussion or hide a disputed summary.
+        let (discussion_id, thread) = if let Some(id) = &f.discussion_id {
+            let summary = discussions.items.iter().find(|d| d.id == *id);
+            if summary.is_some_and(|d| claims[id.as_str()] != 1 || !d.agrees_with(f)) {
+                (None, None)
+            } else {
+                (Some(id.clone()), summary)
+            }
+        } else {
+            let mut candidates = discussions.items.iter().filter(|d| {
+                d.review_comment_id.as_ref() == Some(&f.id) && d.trail_id == f.trail_id
+            });
+            let thread = candidates
+                .next()
+                .filter(|d| candidates.next().is_none() && !claims.contains_key(d.id.as_str()));
+            (thread.map(|d| d.id.clone()), thread)
+        };
         if let Some(d) = thread {
             joined.insert(d.id.as_str());
         }
@@ -273,10 +309,9 @@ pub fn conversation(findings: &FindingList, discussions: &DiscussionList) -> Vec
                 .and_then(|d| d.last_message_at.clone())
                 .filter(|at| *at > f.updated_at)
                 .unwrap_or_else(|| f.updated_at.clone()),
-            discussion_id: thread
-                .map(|d| d.id.clone())
-                .or_else(|| f.discussion_id.clone()),
-            resolved: f.status == "resolved",
+            discussion_id,
+            discussion_updated_at: thread.map(|d| d.updated_at.clone()),
+            resolved: thread.is_some_and(|d| d.resolved),
             finding: Some(f.clone()),
             placement: None,
         });
@@ -313,6 +348,7 @@ pub fn conversation(findings: &FindingList, discussions: &DiscussionList) -> Vec
                 .unwrap_or_else(|| d.updated_at.clone()),
             finding: None,
             discussion_id: Some(d.id.clone()),
+            discussion_updated_at: Some(d.updated_at.clone()),
             resolved: d.resolved,
             placement: None,
         });
@@ -446,6 +482,77 @@ mod tests {
         assert_eq!(joined.last_activity, "2026-11-10T00:00:00Z");
         assert_eq!(rows[2].kind, ConversationKind::Discussion);
         assert_eq!(rows[2].group, ConversationGroup::Discussions);
+    }
+
+    #[test]
+    fn explicit_links_win_in_either_order_and_ambiguous_threads_stay_readable() {
+        let mut f = finding("f", "open", "current", Value::Null, None);
+        let mut one = discussion("one", "review_comment", Some("f"));
+        one.resolved = true;
+        let three = discussion("three", "review_comment", Some("f"));
+        for summaries in [
+            vec![one.clone(), three.clone()],
+            vec![three.clone(), one.clone()],
+        ] {
+            f.discussion_id = Some("three".into());
+            let rows = lists(vec![f.clone()], summaries.clone());
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0].discussion_id.as_deref(), Some("three"));
+            assert!(!rows[0].resolved);
+            assert_eq!(rows[1].discussion_id.as_deref(), Some("one"));
+            assert!(rows[1].resolved);
+            f.discussion_id = None;
+            let rows = lists(vec![f.clone()], summaries);
+            assert_eq!(rows.len(), 3);
+            assert!(!rows[0].resolved && rows[0].discussion_id.is_none());
+            for id in ["one", "three"] {
+                assert!(
+                    rows[1..]
+                        .iter()
+                        .any(|r| r.discussion_id.as_deref() == Some(id))
+                );
+            }
+        }
+        f.discussion_id = Some("three".into());
+        let rows = lists(vec![f.clone()], vec![one.clone()]);
+        assert_eq!(rows[0].discussion_id.as_deref(), Some("three"));
+        assert!(!rows[0].resolved);
+        assert_eq!(rows[1].discussion_id.as_deref(), Some("one"));
+        one.review_comment_id = Some("other".into());
+        f.discussion_id = Some("one".into());
+        let rows = lists(vec![f.clone()], vec![one.clone()]);
+        assert!(!rows[0].resolved && rows[0].discussion_id.is_none());
+        assert_eq!(rows[1].discussion_id.as_deref(), Some("one"));
+        one.review_comment_id = None;
+        let mut other = f.clone();
+        other.id = "other".into();
+        let rows = lists(vec![f.clone(), other.clone()], vec![]);
+        assert!(
+            rows.iter()
+                .all(|r| !r.resolved && r.discussion_id.as_deref() == Some("one"))
+        );
+        let rows = lists(vec![f, other], vec![one]);
+        assert_eq!(rows.len(), 3);
+        assert!(
+            rows[..2]
+                .iter()
+                .all(|r| !r.resolved && r.discussion_id.is_none())
+        );
+        assert_eq!(rows[2].discussion_id.as_deref(), Some("one"));
+    }
+
+    #[test]
+    fn only_a_discussion_summary_can_resolve_a_thread() {
+        let mut f = finding("f", "resolved", "current", Value::Null, None);
+        f.discussion_id = Some("d".into());
+        assert!(!lists(vec![f.clone()], vec![])[0].resolved);
+        let mut d = discussion("d", "review_comment", Some("f"));
+        assert!(!lists(vec![f.clone()], vec![d.clone()])[0].resolved);
+        f.status = "open".into();
+        d.resolved = true;
+        let joined = lists(vec![f], vec![d]);
+        assert!(joined[0].resolved);
+        assert!(joined[0].shown(AuthorFilter::All, FindingFilter::OpenCurrent));
     }
 
     #[test]

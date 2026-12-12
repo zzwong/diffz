@@ -1,7 +1,11 @@
-pub mod description;
-use crate::domain::{Side, ThreadComment};
+use crate::{
+    domain::{FileId, Side, Snapshot, SourcePoint, ThreadComment},
+    patch::SideRows,
+};
 use serde::{Deserialize, Serialize};
-use std::ops::Range;
+use std::{collections::HashMap, ops::Range};
+
+pub mod description;
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Overview {
     pub description: Option<String>,
@@ -395,20 +399,6 @@ pub fn short_timestamp(rfc3339: &str) -> String {
         rfc3339.to_owned()
     }
 }
-pub fn threads_at(comments: &[ThreadComment], path: &str, side: Side, line: u32) -> Vec<u64> {
-    let mut roots = Vec::new();
-    for c in comments {
-        if c.path == path
-            && c.side == Some(side)
-            && c.line
-                .is_some_and(|end| (c.start_line.unwrap_or(end)..=end).contains(&line))
-            && !roots.contains(&c.root_id)
-        {
-            roots.push(c.root_id);
-        }
-    }
-    roots
-}
 /// Counts root threads with `id == root_id`. Comments whose `id != root_id` are replies and do not affect path totals.
 pub fn thread_counts(comments: &[ThreadComment]) -> std::collections::BTreeMap<String, usize> {
     let mut counts = std::collections::BTreeMap::new();
@@ -612,41 +602,146 @@ pub enum ThreadLocation {
     Outdated,
 }
 
-pub fn thread_location(
-    snapshot: &crate::domain::Snapshot,
-    comment: &crate::domain::ThreadComment,
-) -> ThreadLocation {
-    let Some(file) = snapshot
-        .patch
-        .files
-        .iter()
-        .find(|file| file.display_path() == comment.path)
-    else {
-        return ThreadLocation::Outdated;
+fn verified_comparison(snapshot: &crate::domain::Snapshot, comment: &ThreadComment) -> bool {
+    use crate::domain::{ProviderId, same_object_id};
+    let Some(remote) = &snapshot.remote else {
+        return comment.commit_id.is_empty();
     };
+    if !same_object_id(&comment.commit_id, &remote.head) {
+        return false;
+    }
+    if remote.provider == ProviderId::GITLAB {
+        return comment.gitlab_refs.as_ref().is_some_and(|refs| {
+            same_object_id(&refs.base_sha, &remote.comparison_base)
+                && same_object_id(&refs.start_sha, &remote.target_tip)
+        });
+    }
+    remote.provider.is_github()
+}
+
+pub fn thread_location(snapshot: &Snapshot, comment: &ThreadComment) -> ThreadLocation {
+    resolve(snapshot, comment, &mut HashMap::new())
+}
+
+fn resolve(
+    snapshot: &Snapshot,
+    comment: &ThreadComment,
+    validated: &mut HashMap<(usize, usize, Side), Option<SideRows>>,
+) -> ThreadLocation {
     let Some(side) = comment.side else {
         return ThreadLocation::Outdated;
     };
-    if let Some(line) = comment.line.filter(|_| comment.file_level != Some(true)) {
-        let point = crate::domain::SourcePoint {
+    if !verified_comparison(snapshot, comment)
+        || comment.start_side != comment.start_line.map(|_| side)
+        || comment
+            .start_line
+            .is_some_and(|n| n == 0 || comment.line.is_none_or(|end| n > end))
+    {
+        return ThreadLocation::Outdated;
+    }
+    let line = comment.line.filter(|_| comment.file_level != Some(true));
+    // GitHub addresses both sides by the path in the file list. GitLab
+    // positions carry the corresponding side's path, including on renames.
+    let listed = line.is_none()
+        || snapshot
+            .remote
+            .as_ref()
+            .is_some_and(|r| r.provider.is_github());
+    let other = match side {
+        Side::Left => Side::Right,
+        Side::Right => Side::Left,
+    };
+    let mut files = snapshot.patch.files.iter().enumerate().filter(|(_, file)| {
+        if let Some(path) = comment
+            .gitlab_refs
+            .as_ref()
+            .and_then(|r| r.other_path.as_ref())
+        {
+            // GitLab repeats the listed path on the absent side of an add/delete.
+            let expected = match other {
+                Side::Left => &file.old_path,
+                Side::Right => &file.new_path,
+            };
+            if expected.as_ref().unwrap_or_else(|| file.path()).bytes() != path.as_bytes() {
+                return false;
+            }
+        }
+        if listed {
+            return file.path().bytes() == comment.path.as_bytes();
+        }
+        let path = match side {
+            Side::Left => &file.old_path,
+            Side::Right => &file.new_path,
+        };
+        path.as_ref()
+            .is_some_and(|p| p.bytes() == comment.path.as_bytes())
+    });
+    let Some((index, file)) = files.next() else {
+        return ThreadLocation::Outdated;
+    };
+    if files.next().is_some() {
+        return ThreadLocation::Outdated;
+    }
+    if let Some(line) = line {
+        let Some(hunk) = file.range_hunk(side, comment.start_line.unwrap_or(line), line) else {
+            return ThreadLocation::Outdated;
+        };
+        let mut offset = |side, line| {
+            validated
+                .entry((index, hunk, side))
+                .or_insert_with(|| SideRows::index(&file.hunks[hunk], side))
+                .as_ref()?
+                .offset(line)
+        };
+        if offset(side, line).is_none() {
+            return ThreadLocation::Outdated;
+        }
+        if let Some(refs) = &comment.gitlab_refs {
+            // Two coordinates assert a single context row, not two independent
+            // in-range lines (even adjacent removal/addition rows can share a number).
+            for (here, there, code) in [
+                (comment.line, refs.other_line, &refs.line_code),
+                (
+                    comment.start_line,
+                    refs.other_start_line,
+                    &refs.start_line_code,
+                ),
+            ] {
+                if there.is_none() && code.is_none() {
+                    continue;
+                }
+                let Some(i) = here.and_then(|n| offset(side, n)) else {
+                    return ThreadLocation::Outdated;
+                };
+                let row = &file.hunks[hunk].rows[i];
+                if code.as_ref().is_some_and(|code| {
+                    *code != crate::domain::GitlabRefs::code(file.path().bytes(), row)
+                }) || there.is_some_and(|n| {
+                    file.range_hunk(other, n, n) != Some(hunk)
+                        || offset(other, n) != Some(i)
+                        || row.kind != crate::patch::RowKind::Context
+                }) {
+                    return ThreadLocation::Outdated;
+                }
+            }
+        }
+        return ThreadLocation::Line(SourcePoint {
             snapshot: snapshot.id.clone(),
             file: file.id.clone(),
             side,
             line,
             byte_column: 0,
-        };
-        return if snapshot.validate_point(&point).is_ok() {
-            ThreadLocation::Line(point)
-        } else {
-            ThreadLocation::Outdated
-        };
+        });
     }
     if side != Side::Right
         || !comment.file_level.unwrap_or(comment.line.is_none())
-        || snapshot
-            .remote
-            .as_ref()
-            .is_some_and(|remote| comment.commit_id != remote.head)
+        || comment.gitlab_refs.as_ref().is_some_and(|r| {
+            r.other_line.is_some()
+                || r.other_start_line.is_some()
+                || r.line_code.is_some()
+                || r.start_line_code.is_some()
+        })
+        || comment.start_line.is_some()
     {
         return ThreadLocation::Outdated;
     }
@@ -659,42 +754,132 @@ pub fn thread_location(
     })
 }
 
-pub fn thread_roots_at(
-    snapshot: &crate::domain::Snapshot,
-    point: &crate::domain::SourcePoint,
-) -> Vec<u64> {
-    let Some(file) = snapshot.file(&point.file) else {
-        return vec![];
-    };
-    let path = file.display_path();
-    if point.side == Side::Right && point.line == 0 {
-        let mut roots = Vec::new();
-        for comment in &snapshot.comments {
-            if comment.path == path
-                && matches!(thread_location(snapshot, comment), ThreadLocation::File(_))
-                && !roots.contains(&comment.root_id)
-            {
-                roots.push(comment.root_id);
+/// Built once per comment load, including refreshes that keep the patch ID.
+/// A reply cannot move its root or make an outdated thread look current.
+pub struct ThreadIndex {
+    by_root: HashMap<u64, usize>,
+    groups: Vec<ThreadGroup>,
+    counts: std::sync::Arc<HashMap<String, usize>>,
+}
+
+/// Indices in the loaded comment list, never in the snapshot identity.
+pub struct ThreadGroup {
+    pub root: usize,
+    pub messages: Vec<usize>,
+    location: ThreadLocation,
+}
+
+impl ThreadIndex {
+    pub fn new(snapshot: &Snapshot) -> Self {
+        let mut validated = HashMap::new();
+        let mut by_root = HashMap::new();
+        let mut groups = Vec::new();
+        for (i, c) in snapshot.comments.iter().enumerate() {
+            let index = *by_root.entry(c.root_id).or_insert_with(|| {
+                groups.push(ThreadGroup {
+                    root: i,
+                    messages: vec![],
+                    location: ThreadLocation::Outdated,
+                });
+                groups.len() - 1
+            });
+            let group = &mut groups[index];
+            group.messages.push(i);
+            if c.id == c.root_id {
+                group.root = i;
+                group.location = resolve(snapshot, c, &mut validated);
             }
         }
-        return roots;
+        let counts = Self::file_counts(snapshot, &groups).into();
+        Self {
+            by_root,
+            groups,
+            counts,
+        }
     }
-    let mut roots = threads_at(&snapshot.comments, &path, point.side, point.line);
-    if let Some(row) = file
-        .line(point.side, point.line)
-        .filter(|r| r.kind == crate::patch::RowKind::Context)
-    {
-        let other = match point.side {
-            Side::Left => row.new_line.map(|n| (Side::Right, n)),
-            Side::Right => row.old_line.map(|n| (Side::Left, n)),
-        };
-        if let Some((side, line)) = other {
-            for root in threads_at(&snapshot.comments, &path, side, line) {
-                if !roots.contains(&root) {
-                    roots.push(root);
+
+    pub fn counts(&self) -> std::sync::Arc<HashMap<String, usize>> {
+        self.counts.clone()
+    }
+
+    /// Count a verified old-path thread on the file it opens. Unplaced
+    /// threads still count under their original path, without guessing a move.
+    fn file_counts(snapshot: &Snapshot, groups: &[ThreadGroup]) -> HashMap<String, usize> {
+        let mut counts = HashMap::new();
+        for group in groups {
+            let root = &snapshot.comments[group.root];
+            if root.id != root.root_id {
+                continue;
+            }
+            let path = match &group.location {
+                ThreadLocation::File(p) | ThreadLocation::Line(p) if p.side == Side::Left => {
+                    snapshot.file(&p.file).map(|f| f.display_path())
                 }
-            }
+                _ => None,
+            };
+            *counts
+                .entry(path.unwrap_or_else(|| root.path.clone()))
+                .or_default() += 1;
         }
+        counts
     }
-    roots
+
+    pub fn groups(&self) -> &[ThreadGroup] {
+        &self.groups
+    }
+
+    pub fn group(&self, root: u64) -> Option<&ThreadGroup> {
+        self.by_root.get(&root).map(|i| &self.groups[*i])
+    }
+
+    pub fn location(&self, root: u64) -> ThreadLocation {
+        self.group(root)
+            .map(|g| g.location.clone())
+            .unwrap_or(ThreadLocation::Outdated)
+    }
+
+    pub fn markers(&self, file: &FileId) -> std::collections::HashSet<(Side, u32)> {
+        self.groups
+            .iter()
+            .filter_map(|group| match &group.location {
+                ThreadLocation::Line(p) if &p.file == file => Some((p.side, p.line)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn roots_at(&self, snapshot: &Snapshot, point: &SourcePoint) -> Vec<u64> {
+        if snapshot.id != point.snapshot {
+            return vec![];
+        }
+        let Some(file) = snapshot.file(&point.file) else {
+            return vec![];
+        };
+        let context = file
+            .line(point.side, point.line)
+            .filter(|r| r.kind == crate::patch::RowKind::Context);
+        self.groups
+            .iter()
+            .filter_map(|group| {
+                let c = snapshot.comments.get(group.root)?;
+                let matches = match &group.location {
+                    ThreadLocation::Line(p) if p.file == point.file => {
+                        let n = if p.side == point.side {
+                            point.line
+                        } else {
+                            context?.number(p.side)?
+                        };
+                        (c.start_line.unwrap_or(p.line)..=p.line).contains(&n)
+                    }
+                    ThreadLocation::File(p) => p == point,
+                    _ => false,
+                };
+                matches.then_some(c.id)
+            })
+            .collect()
+    }
+}
+
+pub fn thread_roots_at(snapshot: &Snapshot, point: &SourcePoint) -> Vec<u64> {
+    ThreadIndex::new(snapshot).roots_at(snapshot, point)
 }

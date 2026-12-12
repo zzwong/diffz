@@ -72,6 +72,8 @@ pub fn decorate(snapshot: &mut diffz_core::domain::Snapshot, id: &str) {
             side: Some(Side::Right),
             line: Some(12),
             start_line: None,
+            start_side: None,
+            gitlab_refs: None,
             file_level: Some(false),
             body: body.into(),
             author: author.into(),
