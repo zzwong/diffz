@@ -66,6 +66,38 @@ pub struct Span {
     pub bytes: Range<usize>,
     pub token: Token,
 }
+/// Highlight one side as a unit so a short excerpt inherits multiline syntax
+/// from the rest of the same hunk, just like the viewport.
+pub fn highlight_hunk(
+    registry: &crate::registry::Registry,
+    path: &str,
+    hunk: &crate::patch::Hunk,
+    side: crate::domain::Side,
+    cancel: &AtomicUsize,
+) -> impl Iterator<Item = (u32, Vec<Span>)> {
+    let rows = hunk
+        .rows
+        .iter()
+        .filter_map(move |row| row.number(side).map(|n| (n, &*row.text)));
+    // Apply the syntax budget before joining source lines into another buffer.
+    let bytes = rows
+        .clone()
+        .map(|(_, text)| text.len() + 1)
+        .sum::<usize>()
+        .saturating_sub(1);
+    let spans = if bytes > 256 * 1024 {
+        Vec::new()
+    } else {
+        let source = rows
+            .clone()
+            .map(|(_, text)| text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        registry.highlight(path, &source, cancel)
+    };
+    rows.map(|(n, _)| n).zip(spans)
+}
+
 pub struct BuiltinGrammars;
 #[cfg(feature = "wasm")]
 pub use enabled::WasmGrammar;

@@ -84,6 +84,7 @@ pub(super) struct Item {
     pub chips: Vec<(SharedString, Option<Tone>)>,
     /// A path with the text that follows it, such as the line.
     pub place: Option<(String, String)>,
+    pub excerpt: Option<crate::design::CodeExcerpt>,
     pub body: Option<Body>,
     /// Grey lines under the body.
     pub notes: Vec<String>,
@@ -103,6 +104,7 @@ impl Item {
             time: None,
             chips: Vec::new(),
             place: None,
+            excerpt: None,
             body: None,
             notes: Vec::new(),
             selected: false,
@@ -112,7 +114,7 @@ impl Item {
     }
 }
 
-pub(super) fn item(item: Item, skin: Skin, budget: usize) -> AnyElement {
+pub(super) fn item(item: Item, skin: Skin, budget: usize, list: &super::PanelList) -> AnyElement {
     let on = Ground::Raised;
     let resting = if item.selected {
         skin.tint(Tone::Accent, on)
@@ -166,7 +168,10 @@ pub(super) fn item(item: Item, skin: Skin, budget: usize) -> AnyElement {
     }
 
     let mut main = div()
-        .id(item.id.clone())
+        .id(ElementId::NamedChild(
+            std::sync::Arc::new(id.clone()),
+            "content".into(),
+        ))
         .role(if pressable {
             A11yRole::Button
         } else {
@@ -193,6 +198,7 @@ pub(super) fn item(item: Item, skin: Skin, budget: usize) -> AnyElement {
                 .child(path_tail(path, suffix, budget)),
         );
     }
+    main = main.children(item.excerpt);
     match item.body {
         Some(Body::Markdown(id, source)) => {
             main = main.child(markdown(id, source, skin, on).selectable(!pressable));
@@ -230,6 +236,13 @@ pub(super) fn item(item: Item, skin: Skin, budget: usize) -> AnyElement {
         }
         main = with_ring(main, focus_ring(skin, on), Shown::Live);
     }
+    let main = if pressable {
+        list.item(item.id, main)
+            .expanded(item.selected)
+            .into_any_element()
+    } else {
+        main.into_any_element()
+    };
     let frame = div()
         .flex()
         .flex_col()
@@ -256,7 +269,13 @@ pub(super) fn item(item: Item, skin: Skin, budget: usize) -> AnyElement {
                 .gap(SPACE_4)
                 .px(SPACE_8)
                 .pb(SPACE_8)
-                .children(item.footer),
+                .children(item.footer.into_iter().enumerate().map(|(i, button)| {
+                    let action = ElementId::NamedChild(
+                        std::sync::Arc::new(id.clone()),
+                        format!("action-{i}").into(),
+                    );
+                    list.item(action, button)
+                })),
         )
         .into_any_element()
 }

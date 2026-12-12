@@ -407,6 +407,9 @@ impl Workbench {
                     .return_focus(&self.context_selector, window, cx);
             });
         }
+        cx.with_window(cx.entity_id(), |window, cx| {
+            a.comments_list.return_focus(&self.context_selector, window, cx);
+        });
         if self.media.refresh(&a.snapshot, &snapshot) {
             cx.with_window(cx.entity_id(), |window, cx| {
                 self.diff_focus.focus(window, cx)
@@ -644,6 +647,13 @@ impl Workbench {
         self.verdict = opened.view.review_verdict.unwrap_or(Verdict::Comment);
         self.draft_saves.clear();
         self.browser.hide_reviewed = false;
+        if let Some(active) = &self.active {
+            cx.with_window(cx.entity_id(), |window, cx| {
+                active
+                    .comments_list
+                    .return_focus(&self.context_selector, window, cx);
+            });
+        }
         self.active = Some(Active {
             thread_roots: thread_roots(&opened.snapshot),
             progress: Active::count_progress(&opened.snapshot, &opened.view),
@@ -652,6 +662,7 @@ impl Workbench {
             description_list: crate::review_panels::PanelList::new(cx),
             checks_list: crate::review_panels::PanelList::new(cx),
             sessions_list: crate::review_panels::PanelList::new(cx),
+            comments_list: crate::review_panels::PanelList::new(cx),
             blame,
             drafts: opened.drafts,
             view: opened.view,
