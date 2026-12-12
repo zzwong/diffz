@@ -29,6 +29,7 @@ impl Render for Workbench {
         {
             self.diff_focus.focus(window, cx);
         }
+        self.media.restore_diff_focus(&self.diff_focus, window, cx);
         for image in self.media.take_retired() {
             cx.drop_image(image, Some(window));
         }
@@ -143,7 +144,7 @@ impl Render for Workbench {
         let alternate = if self.rich_active() {
             Some(self.rich_view(cx))
         } else {
-            self.image_compare(window, cx)
+            self.image_compare(overlay_inspector, window, cx)
         };
         source = source.child(match (alternate, placement.as_ref()) {
             // Rendered content has a pane but no measured source rows.

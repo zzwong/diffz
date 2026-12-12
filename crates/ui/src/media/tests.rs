@@ -125,6 +125,63 @@ fn reduced_cards_describe_the_source_but_retire_by_padded_preview_bytes() {
     assert_eq!(store.close().len(), 2);
 }
 
+#[test]
+fn comparison_needs_two_equal_unreduced_stills() {
+    use comparison::eligible;
+    let full = ready(40, 20, 10);
+    let ImageState::Ready(mut small) = ready(20, 10, 8) else {
+        unreachable!()
+    };
+    small.facts.width = 40;
+    small.facts.height = 20;
+    let reduced = ImageState::Ready(small);
+    assert!(eligible(&full, &full).is_ok());
+    for (a, b) in [(&full, &reduced), (&reduced, &full), (&reduced, &reduced)] {
+        assert!(eligible(a, b).unwrap_err().contains("reduced"));
+    }
+    assert!(
+        eligible(&full, &ready(40, 21, 10))
+            .unwrap_err()
+            .contains("equal sizes")
+    );
+    assert!(
+        eligible(&full, &ImageState::Missing)
+            .unwrap_err()
+            .contains("both")
+    );
+    let ImageState::Ready(mut animated) = full.clone() else {
+        unreachable!()
+    };
+    animated.animated = true;
+    assert!(eligible(&full, &ImageState::Ready(animated)).is_err());
+}
+
+#[test]
+fn pair_identity_includes_each_texture_the_file_and_the_generation() {
+    use comparison::PairId;
+    let snapshot = review(&["a.png", "b.png"], true);
+    let image = || match ready(4, 3, 20) {
+        ImageState::Ready(r) => r,
+        _ => unreachable!(),
+    };
+    let a = image();
+    let b = image();
+    let pair = |generation, file: &FileId, left: &Ready, right: &Ready| {
+        let mut store = MediaStore::new(snapshot.id.clone(), generation, RETAINED_BYTES);
+        for (job, ready) in store.show(file).into_iter().zip([left, right]) {
+            store.finish(generation, &job.key, Outcome::Decoded(ready.clone()));
+        }
+        PairId::current(&store, file).unwrap()
+    };
+    let file = &snapshot.patch.files[0].id;
+    let original = pair(1, file, &a, &b);
+    assert!(original == pair(1, file, &a, &b));
+    assert!(original != pair(2, file, &a, &b));
+    assert!(original != pair(1, &snapshot.patch.files[1].id, &a, &b));
+    assert!(original != pair(1, file, &image(), &b));
+    assert!(original != pair(1, file, &a, &image()));
+}
+
 #[gpui_kit::test]
 fn replacing_a_review_does_not_release_running_decodes(cx: &mut gpui_kit::TestAppContext) {
     use smol::{block_on, future::poll_once};

@@ -1767,6 +1767,7 @@ dependencies = [
  "diffz-core",
  "gpui-kit",
  "image",
+ "png 0.18.1",
  "serde_json",
  "smol",
  "tempfile",

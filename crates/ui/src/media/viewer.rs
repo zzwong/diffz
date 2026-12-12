@@ -160,7 +160,7 @@ impl Workbench {
         let mut label = a11y_label(shown, &path, &state);
         let footer = if let ImageState::Ready(ready) = &state
             && is_local(&snapshot)
-            && ready.animated
+            && matches!(detail, PreviewNote::FirstFrame)
         {
             let player = &self.media.playback;
             let reason = player.refusal.clone().or_else(|| {
@@ -219,7 +219,8 @@ impl Workbench {
                         .min_h_0()
                         .flex()
                         .flex_col()
-                        .child(body),
+                        .child(body)
+                        .test_support(),
                 )
                 .footer(footer)
                 .into_any_element(),

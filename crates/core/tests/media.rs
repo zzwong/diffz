@@ -382,5 +382,32 @@ fn an_animated_png_decodes_as_its_default_image() {
     animated.extend(chunk(b"fdAT", &second));
     animated.extend_from_slice(&plain[plain.len() - 12..]);
     let decoded = ok(&animated);
+    assert!(decoded.animated);
+    assert!(!ok(&plain).animated);
     assert_eq!(decoded.rgba, ok(&plain).rgba);
+}
+
+fn apng_with_poster(side: u32, interlaced: bool) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut info = png::Info::with_size(side, side);
+    info.interlaced = interlaced;
+    let mut encoder = png::Encoder::with_info(&mut bytes, info).unwrap();
+    encoder.set_animated(2, 0).unwrap();
+    encoder.set_sep_def_img(true).unwrap();
+    let mut writer = encoder.write_header().unwrap();
+    for gray in [40, 90, 140] {
+        writer
+            .write_image_data(&vec![gray; (side * side) as usize])
+            .unwrap();
+    }
+    writer.finish().unwrap();
+    bytes
+}
+
+#[test]
+fn interlaced_apng_keeps_its_separate_default_image() {
+    // A single pixel has the same scanline in Adam7 and non-interlaced PNGs.
+    let decoded = ok(&apng_with_poster(1, true));
+    assert!(decoded.animated);
+    assert_eq!(decoded.rgba, [40, 40, 40, 255]);
 }

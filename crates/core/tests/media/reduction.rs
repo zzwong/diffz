@@ -87,6 +87,31 @@ fn samples_pixel_centres_in_both_axes_under_either_output_limit() {
 }
 
 #[test]
+fn reduced_apng_samples_only_the_default_image_and_keeps_the_animation_flag() {
+    let bytes = apng_with_poster(4, false);
+    let image = preview(&bytes, &small()).unwrap();
+    assert!(image.animated);
+    assert_eq!(
+        image.facts.full_size(),
+        PreviewSize {
+            width: 4,
+            height: 4
+        }
+    );
+    assert_eq!(
+        image.preview,
+        PreviewSize {
+            width: 2,
+            height: 2
+        }
+    );
+    assert_eq!(image.rgba, [40, 40, 40, 255].repeat(4));
+    // Once IDAT ends the preview does not depend on the animation stream.
+    let frame = bytes.windows(4).position(|w| w == b"fcTL").unwrap();
+    assert_eq!(preview(&bytes[..frame + 4], &small()).unwrap(), image);
+}
+
+#[test]
 fn refuses_excessive_work_before_image_data_or_row_allocation() {
     for (w, h) in [
         (u32::MAX, u32::MAX),

@@ -1,6 +1,7 @@
 //! Images as the interface shows them: the card that holds one version of an image, the pair
 //! of cards a changed image is compared in, and the surface that paints a decoded image.
 //! Textures follow rex-ox's `images.rs` at 62522270: BGRA pixels with a replicated border.
+mod mat;
 use super::controls::{ClickHandler, Shown, focus_ring, tab_stop};
 use super::frames::{
     AnchorSlot, NoticeTone, Overlay, fill_overlay, notice, path_heading, path_room,
@@ -11,9 +12,10 @@ use super::tokens::{Role as Ty, *};
 use super::type_style::TypeStyle;
 use super::{button, chip};
 use crate::theme::{Ground, Ink, Skin, Tone};
-use diffz_core::media::{Decoded, ImageFacts, PreviewSize};
+use diffz_core::media::{Decoded, ImageFacts, ImageFormat, PreviewSize};
 use gpui_kit::component::{Sizable, spinner::Spinner};
 use gpui_kit::{RenderImage, Role, prelude::*, *};
+pub(crate) use mat::{Swipe, comparison_mat};
 use std::{rc::Rc, sync::Arc};
 
 /// Texels of replicated edge pixels around each texture. GPUI draws an image from a tile in a
@@ -67,15 +69,59 @@ pub fn fit(image: Size<f32>, area: Size<f32>) -> Size<f32> {
     size(image.width * scale, image.height * scale)
 }
 
+/// A failed atlas insertion has no key to retire. Share the failure across
+/// surfaces and derived textures rather than retrying on every new image ID.
+#[derive(Clone, Default)]
+pub(crate) struct Presentation(Rc<std::cell::Cell<bool>>);
+
+impl Presentation {
+    pub(crate) fn failed(&self) -> bool {
+        self.0.get()
+    }
+}
+
+#[cfg(test)]
+pub(crate) struct RejectPaint(pub std::cell::RefCell<Vec<usize>>);
+#[cfg(test)]
+impl Global for RejectPaint {}
+
+pub(crate) fn paint_notice(skin: Skin) -> Div {
+    div()
+        .w_full()
+        .debug_selector(|| "image-paint-notice".into())
+        .child(
+            notice(
+                "image-paint-notice",
+                NoticeTone::Neutral,
+                "This device couldn’t display the preview.",
+                skin,
+            )
+            .on(Ground::Base),
+        )
+}
+
 type PaintResult = Box<dyn FnOnce(bool, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
-pub struct ImageSurface {
+pub(crate) struct ImageSurface {
+    presentation: Option<Presentation>,
     image: Arc<RenderImage>,
     preview: PreviewSize,
     skin: Skin,
     fill: bool,
     on_paint: Option<PaintResult>,
+    checker: bool,
+}
+
+/// Paint the unpadded image fitted and centred in `bounds`.
+fn paint_fitted(surface: ImageSurface, bounds: Bounds<Pixels>, window: &mut Window) -> bool {
+    let Some((dest, whole)) = fitted_bounds(surface.preview, bounds, window) else {
+        return true;
+    };
+    if surface.checker {
+        mat::checker(dest, surface.skin, window);
+    }
+    paint_texture(surface.image, dest, whole, window)
 }
 
 /// The visible destination and the matching rectangle for the padded texture.
@@ -115,13 +161,14 @@ fn fitted_bounds(
     Some((dest, whole))
 }
 
-/// Paint the unpadded image fitted and centred in `bounds`.
-fn paint_fitted(surface: ImageSurface, bounds: Bounds<Pixels>, window: &mut Window) -> bool {
-    let Some((dest, whole)) = fitted_bounds(surface.preview, bounds, window) else {
-        return true;
-    };
+fn paint_texture(
+    image: Arc<RenderImage>,
+    dest: Bounds<Pixels>,
+    whole: Bounds<Pixels>,
+    window: &mut Window,
+) -> bool {
     window
-        .paint_image(dest, whole, Corners::default(), surface.image, 0, false)
+        .paint_image(dest, whole, Corners::default(), image, 0, false)
         .is_ok()
 }
 
@@ -138,43 +185,47 @@ impl ImageSurface {
         cx: &mut App,
         paint: impl FnOnce(Self, Bounds<Pixels>, &mut Window) -> bool + 'static,
     ) -> Div {
-        // The atlas may reject a padded texture even when the canvas fits the decode limit.
-        // Remember that failure only for this image while the surface stays mounted.
-        let failed = window.use_keyed_state(("image-paint", self.image.id.0), cx, |_, _| false);
-        if *failed.read(cx) {
-            return div()
-                .w_full()
-                .debug_selector(|| "image-paint-notice".into())
-                .child(
-                    notice(
-                        "image-paint-notice",
-                        NoticeTone::Neutral,
-                        "This device couldn’t display the preview.",
-                        self.skin,
-                    )
-                    .on(Ground::Base),
-                );
+        let presentation = self.presentation.clone().unwrap_or_else(|| {
+            window
+                .use_keyed_state(("image-paint", self.image.id.0), cx, |_, _| {
+                    Presentation::default()
+                })
+                .read(cx)
+                .clone()
+        });
+        if presentation.failed() {
+            return paint_notice(self.skin);
         }
         let PreviewSize { width, height } = self.preview;
         let fill = self.fill;
+        let checker = self.checker;
         let surface = canvas(
             |_, _, _| (),
             move |bounds, _, window, cx| {
-                if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
+                // The other card or the viewer can paint in this same frame.
+                if presentation.failed()
+                    || bounds.size.width <= px(0.)
+                    || bounds.size.height <= px(0.)
+                {
                     return;
                 }
+                #[cfg(test)]
+                let paint = |surface: Self, bounds, window: &mut Window| {
+                    if let Some(reject) = cx.try_global::<RejectPaint>() {
+                        reject.0.borrow_mut().push(surface.image.id.0);
+                        false
+                    } else {
+                        paint(surface, bounds, window)
+                    }
+                };
                 let report = self.on_paint.take();
                 let painted = paint(self, bounds, window);
                 if let Some(report) = report {
                     window.defer(cx, move |window, cx| report(painted, window, cx));
                 }
                 if !painted {
-                    window.defer(cx, move |_, cx| {
-                        failed.update(cx, |failed, cx| {
-                            *failed = true;
-                            cx.notify();
-                        })
-                    });
+                    presentation.0.set(true);
+                    window.defer(cx, |window, _| window.refresh());
                 }
             },
         )
@@ -182,13 +233,16 @@ impl ImageSurface {
         if fill {
             return div().size_full().child(surface);
         }
-        // Layout derives height before clamping width. Apply the ratio inside the clamp.
-        div().w_full().max_w(px(width as f32)).child(
-            div()
-                .w_full()
-                .aspect_ratio(width as f32 / height as f32)
-                .child(surface),
-        )
+        // Only the spacer has an aspect ratio. A minimum on that node would
+        // expand its width to thousands of pixels for a single-row image.
+        div()
+            .relative()
+            .w_full()
+            .max_w(px(width as f32))
+            .min_h(px(1. / window.scale_factor()))
+            .when(checker, |d| d.debug_selector(|| "checker-image".into()))
+            .child(div().w_full().aspect_ratio(width as f32 / height as f32))
+            .child(surface.absolute().inset_0())
     }
 }
 
@@ -213,13 +267,20 @@ impl RenderOnce for ImageSurface {
 }
 
 /// A decoded image fitted inside the viewer, centred and never enlarged.
-pub fn image_fill(image: Arc<RenderImage>, preview: PreviewSize, skin: Skin) -> ImageSurface {
+pub(crate) fn image_fill(
+    image: Arc<RenderImage>,
+    preview: PreviewSize,
+    skin: Skin,
+    presentation: Option<Presentation>,
+) -> ImageSurface {
     ImageSurface {
+        presentation,
         image,
         preview,
         skin,
         fill: true,
         on_paint: None,
+        checker: false,
     }
 }
 
@@ -254,21 +315,24 @@ impl MediaSide {
     }
 }
 
-/// The compare and viewers without playback show only the first canvas.
+/// GIF and WebP previews show the first canvas. An APNG can have a separate poster.
 pub const FIRST_FRAME: &str = "Animation · first frame only";
 
 #[derive(Clone, Copy)]
 pub enum PreviewNote {
     None,
     FirstFrame,
+    DefaultImage,
     Animation,
-    Reduced(ImageFacts),
+    Reduced { facts: ImageFacts, animated: bool },
 }
 
 impl PreviewNote {
     pub fn new(facts: ImageFacts, preview: PreviewSize, animated: bool) -> Self {
         if preview != facts.full_size() {
-            Self::Reduced(facts)
+            Self::Reduced { facts, animated }
+        } else if animated && facts.format == ImageFormat::Png {
+            Self::DefaultImage
         } else if animated {
             Self::FirstFrame
         } else {
@@ -280,21 +344,23 @@ impl PreviewNote {
         match self {
             Self::None => None,
             Self::FirstFrame => Some(FIRST_FRAME),
+            Self::DefaultImage => Some("Animation · default image only"),
             Self::Animation => Some("Animation"),
-            Self::Reduced(_) => Some("Reduced"),
+            Self::Reduced { animated: true, .. } => Some("Reduced · APNG default image"),
+            Self::Reduced { .. } => Some("Reduced"),
         }
     }
 }
 
 fn viewer_detail(side: MediaSide, note: PreviewNote) -> String {
     let side = side.label();
-    match note {
-        PreviewNote::None => format!("· {side}"),
-        PreviewNote::FirstFrame => format!("· {side} · {FIRST_FRAME}"),
-        PreviewNote::Animation => format!("· {side} · Animation"),
-        PreviewNote::Reduced(facts) => {
-            format!("· {side} · Reduced · {} × {}", facts.width, facts.height)
-        }
+    let Some(label) = note.chip() else {
+        return format!("· {side}");
+    };
+    if let PreviewNote::Reduced { facts, .. } = note {
+        format!("· {side} · {label} · {} × {}", facts.width, facts.height)
+    } else {
+        format!("· {side} · {label}")
     }
 }
 
@@ -353,6 +419,7 @@ pub struct MediaCard {
     measure: Option<AnchorSlot>,
     compact: bool,
     shown: Shown,
+    presentation: Option<Presentation>,
 }
 
 pub fn media_card(
@@ -374,10 +441,16 @@ pub fn media_card(
         measure: None,
         compact: false,
         shown: Shown::Live,
+        presentation: None,
     }
 }
 
 impl MediaCard {
+    pub(crate) fn presentation(mut self, presentation: Presentation) -> Self {
+        self.presentation = Some(presentation);
+        self
+    }
+
     /// What assistive technology reads for the card, such as
     /// "Before: logo.png, 800 by 600 pixels, 17.4 KB".
     pub fn a11y_label(mut self, label: impl Into<SharedString>) -> Self {
@@ -425,7 +498,7 @@ impl MediaCard {
 }
 
 impl RenderOnce for MediaCard {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, _: &mut App) -> impl IntoElement {
         let skin = self.skin;
         let on = Ground::Raised;
         let fill = skin.ground(on);
@@ -438,6 +511,7 @@ impl RenderOnce for MediaCard {
         let mat = move || {
             div()
                 .debug_selector(|| format!("media-mat-{}", side.label().to_lowercase()))
+                .overflow_hidden()
                 .w_full()
                 .flex()
                 .flex_col()
@@ -453,20 +527,22 @@ impl RenderOnce for MediaCard {
             MediaBody::Image {
                 image,
                 preview,
-                note: PreviewNote::Reduced(_),
-            } => mat()
-                .h(REDUCED_MAT_HEIGHT)
-                .child(image_fill(image, preview, skin))
-                .into_any_element(),
-            MediaBody::Image { image, preview, .. } => mat()
-                .child(ImageSurface {
-                    image,
-                    preview,
-                    skin,
-                    fill: false,
-                    on_paint: None,
-                })
-                .into_any_element(),
+                note,
+            } => {
+                let reduced = matches!(note, PreviewNote::Reduced { .. });
+                mat()
+                    .when(reduced, |m| m.h(REDUCED_MAT_HEIGHT))
+                    .child(ImageSurface {
+                        presentation: self.presentation,
+                        image,
+                        preview,
+                        skin,
+                        fill: reduced,
+                        on_paint: None,
+                        checker: !matches!(note, PreviewNote::FirstFrame | PreviewNote::Animation),
+                    })
+                    .into_any_element()
+            }
             MediaBody::Loading => mat()
                 .h(if self.compact {
                     MEDIA_PLACEHOLDER_HEIGHT / 2.
@@ -584,13 +660,28 @@ impl RenderOnce for MediaCard {
                     .text_color(skin.tone_ink(self.side.tone(), fill))
                     .child(self.side.label())
                     .when_some(note, |d, label| {
-                        d.flex().flex_wrap().items_center().gap(SPACE_8).child(chip(
+                        let note = chip(
                             ElementId::NamedChild(Arc::new(self.id.clone()), "preview-note".into()),
                             label,
                             None,
                             skin,
                             on,
-                        ))
+                        )
+                        .when(self.compact, |note| {
+                            // Stretch the text across the chip so it wraps at the card edge.
+                            note.flex_col()
+                                .items_stretch()
+                                .justify_center()
+                                .max_w_full()
+                                .h_auto()
+                                .min_h(KEYCAP_HEIGHT)
+                                .whitespace_normal()
+                        });
+                        d.flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(SPACE_8)
+                            .child(note.test_support())
                     }),
             )
             .child(body)
@@ -600,10 +691,7 @@ impl RenderOnce for MediaCard {
             });
         if let (true, Some(open)) = (opens, self.on_open.clone()) {
             let ring = focus_ring(skin, Ground::Base);
-            if self.focus.is_none() {
-                frame = tab_stop(frame, None);
-            }
-            frame = frame
+            frame = tab_stop(frame, self.focus.as_ref())
                 .cursor_pointer()
                 .on_click(move |event, window, cx| open(event, window, cx));
             frame = if self.shown == Shown::Focus {
@@ -611,6 +699,17 @@ impl RenderOnce for MediaCard {
             } else {
                 frame.focus_visible(move |s| s.shadow(ring))
             };
+        }
+        #[cfg(test)]
+        if opens && self.focus.as_ref().is_some_and(|f| f.is_focused(_window)) {
+            // The test platform builds no accessibility tree. Inspect the actual
+            // mounted focus target, not a separate model of its description.
+            let mut node = accesskit::Node::new(frame.a11y_role().unwrap());
+            frame.write_a11y_info(&mut node);
+            assert_eq!(node.role(), Role::Image);
+            assert_eq!(node.label(), Some(self.label.as_ref()));
+            assert!(node.supports_action(accesskit::Action::Focus));
+            assert!(node.supports_action(accesskit::Action::Click));
         }
         frame
             .test_support()
@@ -684,7 +783,27 @@ mod tests {
         assert_eq!(other, "· Before");
         assert!(room < path_room(width, &other));
     }
-    use diffz_core::media::ImageFormat;
+
+    #[test]
+    fn apng_notes_name_the_default_image_even_when_reduced() {
+        let facts = ImageFacts {
+            format: ImageFormat::Png,
+            width: 600,
+            height: 10000,
+        };
+        let full = PreviewNote::new(facts, facts.full_size(), true);
+        assert_eq!(full.chip(), Some("Animation · default image only"));
+        let preview = PreviewSize {
+            width: 246,
+            height: 4096,
+        };
+        let reduced = PreviewNote::new(facts, preview, true);
+        assert_eq!(reduced.chip(), Some("Reduced · APNG default image"));
+        assert_eq!(
+            viewer_detail(MediaSide::Before, reduced),
+            "· Before · Reduced · APNG default image · 600 × 10000"
+        );
+    }
 
     #[test]
     fn an_image_is_fitted_and_never_enlarged() {
@@ -759,11 +878,64 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_single_row_stays_inside_the_mat_after_layout(cx: &mut TestAppContext) {
+        struct Row(Arc<RenderImage>);
+        impl Render for Row {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let surface = ImageSurface {
+                    presentation: None,
+                    image: self.0.clone(),
+                    preview: PreviewSize {
+                        width: 8190,
+                        height: 1,
+                    },
+                    skin: Skin::new(true),
+                    on_paint: None,
+                    checker: true,
+                    fill: false,
+                };
+                div().w(px(316.)).child(surface.render_with(
+                    window,
+                    cx,
+                    |surface, bounds, window| {
+                        assert_eq!(bounds.size.width, px(316.));
+                        assert!(bounds.size.height * window.scale_factor() >= px(1.));
+                        paint_fitted(surface, bounds, window)
+                    },
+                ))
+            }
+        }
+        let image = texture(&Decoded {
+            facts: ImageFacts {
+                format: ImageFormat::Png,
+                width: 8190,
+                height: 1,
+            },
+            preview: PreviewSize {
+                width: 8190,
+                height: 1,
+            },
+            rgba: vec![255; 8190 * 4],
+            animated: false,
+        })
+        .unwrap();
+        let (_, cx) = cx.add_window_view(|_, _| Row(image.clone()));
+        for scale in [1., 1.25, 2.] {
+            cx.simulate_scale_factor_change(scale);
+            cx.update(|w, c| {
+                w.draw(c).clear(c);
+                assert!(w.has_image_atlas_entry(&image));
+            });
+        }
+    }
+
+    #[gpui_kit::test]
     fn a_padded_texture_that_does_not_fit_the_atlas_shows_a_notice(cx: &mut TestAppContext) {
         struct LimitedAtlas(Arc<RenderImage>);
         impl Render for LimitedAtlas {
             fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 ImageSurface {
+                    presentation: None,
                     image: self.0.clone(),
                     preview: PreviewSize {
                         width: self.0.size(0).width.0 as u32 - 2 * TEXTURE_BORDER,
@@ -772,6 +944,7 @@ mod tests {
                     skin: Skin::new(true),
                     fill: false,
                     on_paint: None,
+                    checker: false,
                 }
                 .render_with(window, cx, |surface, bounds, window| {
                     surface.image.size(0).width.0 <= 8192 && paint_fitted(surface, bounds, window)
