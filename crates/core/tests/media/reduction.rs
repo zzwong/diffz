@@ -133,6 +133,29 @@ fn refuses_excessive_work_before_image_data_or_row_allocation() {
 }
 
 #[test]
+fn near_limit_exif_does_not_change_the_preview() {
+    let bytes = png(4, 4);
+    let expected = preview(&bytes, &small()).unwrap();
+    // Both placements can leave the chunk buffer and its EXIF copy live together.
+    for at in [33, bytes.len() - 12] {
+        let mut file = bytes[..at].to_vec();
+        file.extend(chunk(b"eXIf", &vec![0; 900 * 1024]));
+        file.extend_from_slice(&bytes[at..]);
+        assert_eq!(preview(&file, &small()).unwrap(), expected);
+    }
+}
+
+#[test]
+fn invalid_headers_never_supply_dimensions_for_a_reduction() {
+    for width in [8, 32_769] {
+        let mut bytes = png_header(width, 8);
+        assert_eq!(preview(&bytes[..24], &small()), Err(MediaError::Corrupt));
+        bytes[32] ^= 1;
+        assert_eq!(preview(&bytes, &small()), Err(MediaError::Corrupt));
+    }
+}
+
+#[test]
 fn no_full_decode_for_interlace_other_formats_or_corrupt_streams() {
     let mut header = png_header(4, 4)[16..29].to_vec();
     header[12] = 1;
@@ -146,10 +169,13 @@ fn no_full_decode_for_interlace_other_formats_or_corrupt_streams() {
         Err(MediaError::TooLarge { .. })
     ));
     let mut bytes = png(8, 8);
+    let damaged = MediaError::CorruptPng {
+        facts: facts(&bytes).unwrap(),
+    };
     for cut in [33, bytes.len() / 2, bytes.len() - 1] {
-        assert_eq!(preview(&bytes[..cut], &small()), Err(MediaError::Corrupt));
+        assert_eq!(preview(&bytes[..cut], &small()), Err(damaged.clone()));
     }
     let crc = bytes.len() - 13;
     bytes[crc] ^= 1;
-    assert_eq!(preview(&bytes, &small()), Err(MediaError::Corrupt));
+    assert_eq!(preview(&bytes, &small()), Err(damaged));
 }

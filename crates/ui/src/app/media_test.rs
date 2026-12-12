@@ -17,6 +17,7 @@ use std::{
 };
 
 const PNG: &[u8] = include_bytes!("../../gallery/before.png");
+const TALL: &[u8] = include_bytes!("../../gallery/tall.png");
 const JPEG: &[u8] = include_bytes!("../../gallery/after.jpg");
 const GIF: &[u8] = include_bytes!("../../gallery/dusk.gif");
 const WEBP: &[u8] = include_bytes!("../../gallery/night.webp");
@@ -47,6 +48,8 @@ impl WorkbenchServices for Blobs {
         }
         let bytes = match (s.title.as_str(), side) {
             ("first", _) => PNG,
+            ("damaged", Side::Left) => &TALL[..24],
+            ("damaged", Side::Right) => &TALL[..TALL.len() - 1],
             ("stills", Side::Left) => GIF,
             ("stills", Side::Right) => WEBP,
             _ => JPEG,
@@ -583,6 +586,31 @@ fn the_keyboard_opens_switches_and_closes_the_viewer(cx: &mut TestAppContext) {
             "one Esc closes the palette"
         );
         assert!(app.media.card_focus(Side::Left).is_focused(window));
+    });
+}
+
+#[gpui_kit::test]
+fn damaged_screenshots_show_only_validated_dimensions(cx: &mut TestAppContext) {
+    let (window, workbench) = workbench(cx, Arc::new(Blobs::default()));
+    cx.update_window(window, |_, window, cx| {
+        workbench.update(cx, |app, cx| {
+            app.install(local("damaged", &names("shot", 1)), vec![], cx)
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    workbench.read_with(cx, |app, _| {
+        let store = app.media.store.as_ref().unwrap();
+        for (side, expected) in [(Side::Left, "24 B"), (Side::Right, "600 × 10000 · 6.2 KB")] {
+            let state = store.state(&key(app, side)).unwrap();
+            assert_eq!(
+                crate::media::sentence(state, crate::media::media_side(side), "shot.png")
+                    .as_deref(),
+                Some("Couldn't decode this PNG.")
+            );
+            assert_eq!(crate::media::facts_line(state).as_deref(), Some(expected));
+        }
     });
 }
 

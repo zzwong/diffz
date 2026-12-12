@@ -295,9 +295,15 @@ state directory and opens no review.
   samples pixel centres by row, up to 4096 px on a side and 4 million output
   pixels. The 16 MiB file limit still applies. Reduction stops at 64 million
   source pixels, 131072 rows or 256 KiB per row at eight bytes per pixel.
-  The decoder skips text and colour profiles and budgets 1 MiB for chunk
-  data and the output row. The store counts the padded texture, not the
+  If decoding fails after the PNG header passes validation, the card keeps
+  the original dimensions. The store counts the padded texture, not the
   original bitmap.
+
+  The PNG decoder skips text and ICC profiles. Its 1 MiB limit covers chunk
+  buffer growth and the output row. The initial buffer and metadata copies,
+  including one EXIF copy as large as the buffer, bring the allowance for
+  these payloads to 2 MiB plus 2 KiB per reduction. This excludes the file,
+  rolling inflate and filter buffers, preview pixels and allocator overhead.
 - `markdown.rs`: the rendered-Markdown style for descriptions and comments, and
   `markdown`, which applies it at the body size.
 - `a11y.rs`: the disabled state that assistive technology reads, and the

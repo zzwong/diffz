@@ -3,12 +3,17 @@ use super::{Budget, Decoded, ImageFacts, MediaError, MediaError::Corrupt, Previe
 use png::{BitDepth, ColorType, Decoder, DecodingError, Limits, Transformations};
 use std::io::Cursor;
 
-// png's Limits covers metadata and the output row, not its rolling inflate/filter buffer.
-// Bound that separately by the widest possible raw row (RGBA16, plus one filter byte).
+// Bound the rolling inflate/filter buffer by the widest raw row (RGBA16 plus a filter byte).
 const MAX_ROW_BYTES: u64 = 256 * 1024;
 const MAX_ROWS: u32 = 131_072;
 const MAX_SOURCE_PIXELS: u64 = 64_000_000;
-const DECODER_BYTES: usize = 1024 * 1024;
+
+// png 0.18.1 charges chunk buffer growth and the output row to Limits. Its stream
+// decoder starts with 128 uncharged bytes and can clone one eXIf into Info, at
+// most the buffer size. With text and ICC skipped, start_chunk caps the remaining
+// copies (PLTE, tRNS, sBIT, bKGD) at 768 + 256 + 4 + 6 bytes. Allow 2 MiB + 2 KiB
+// for these payloads together, not counting the preview or rolling buffers.
+const PNG_LIMIT_BYTES: usize = 1024 * 1024;
 
 // Leave room for a padded copy and keep even the long edge below an 8192-texel atlas.
 const PREVIEW_SIDE: u32 = 4096;
@@ -57,33 +62,35 @@ pub(super) fn decode(
     budget: &Budget,
     mut cancelled: impl FnMut() -> bool,
 ) -> Result<Decoded, MediaError> {
-    let preview = fit(facts, budget)?;
-    let refused = |error| match error {
-        DecodingError::LimitsExceeded => MediaError::PngLimit { facts },
-        _ => Corrupt,
-    };
     let mut decoder = Decoder::new_with_limits(
         Cursor::new(bytes),
         Limits {
-            bytes: DECODER_BYTES,
+            bytes: PNG_LIMIT_BYTES,
         },
     );
     decoder.set_ignore_text_chunk(true);
     decoder.set_ignore_iccp_chunk(true);
     decoder.ignore_checksums(false);
     decoder.set_transformations(Transformations::ALPHA | Transformations::STRIP_16);
-    let header = decoder.read_header_info().map_err(refused)?;
+    // The cheap size probe stops before the rest of IHDR and its checksum.
+    let header = decoder.read_header_info().map_err(|_| Corrupt)?;
     if header.size() != (facts.width, facts.height) {
         return Err(Corrupt);
     }
+    let preview = fit(facts, budget)?;
     if header.interlaced {
         return Err(MediaError::InterlacedPng { facts });
     }
+    let damaged = || MediaError::CorruptPng { facts };
+    let refused = |error| match error {
+        DecodingError::LimitsExceeded => MediaError::PngLimit { facts },
+        _ => damaged(),
+    };
     let mut reader = decoder.read_info().map_err(refused)?;
     let channels = match reader.output_color_type() {
         (ColorType::Rgba, BitDepth::Eight) => 4,
         (ColorType::GrayscaleAlpha, BitDepth::Eight) => 2,
-        _ => return Err(Corrupt),
+        _ => return Err(damaged()),
     };
     let len = (preview.width * preview.height * 4) as usize;
     let mut rgba = Vec::with_capacity(len);
@@ -92,10 +99,10 @@ pub(super) fn decode(
         if cancelled() {
             return Err(MediaError::Cancelled);
         }
-        let row = reader.next_row().map_err(refused)?.ok_or(Corrupt)?;
+        let row = reader.next_row().map_err(refused)?.ok_or_else(damaged)?;
         let data = row.data();
         if data.len() != channels * facts.width as usize {
-            return Err(Corrupt);
+            return Err(damaged());
         }
         if next == preview.height || y != sample(next, facts.height, preview.height) {
             continue;
@@ -113,7 +120,7 @@ pub(super) fn decode(
     }
     // Consume even the rows below the last sample and verify the stream through IEND.
     if rgba.len() != len || reader.next_row().map_err(refused)?.is_some() {
-        return Err(Corrupt);
+        return Err(damaged());
     }
     reader.finish().map_err(refused)?;
     Ok(Decoded {

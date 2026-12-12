@@ -109,6 +109,9 @@ pub enum MediaError {
     InterlacedPng { facts: ImageFacts },
     #[error("This PNG exceeds the limits for a reduced preview.")]
     PngLimit { facts: ImageFacts },
+    /// Reduction failed after the decoder verified the PNG header and its checksum.
+    #[error("Couldn't decode this PNG.")]
+    CorruptPng { facts: ImageFacts },
     #[error("diffz can’t safely preview this WebP within its memory limit.")]
     WebPWorkspace { facts: ImageFacts },
     #[error("Only PNG, JPEG, GIF and WebP images can be shown.")]

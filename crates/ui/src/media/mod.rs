@@ -164,6 +164,7 @@ pub(crate) fn sentence(state: &ImageState, side: MediaSide, path: &str) -> Optio
                 format_bytes(budget.source_bytes)
             ),
             MediaError::InterlacedPng { .. }
+            | MediaError::CorruptPng { .. }
             | MediaError::PngLimit { .. }
             | MediaError::WebPWorkspace { .. } => error.to_string(),
             MediaError::Corrupt => match format.or_else(|| format_from_path(path)) {
@@ -183,6 +184,7 @@ pub(crate) fn facts_line(state: &ImageState) -> Option<String> {
         ImageState::Refused { error, bytes, .. } => match error {
             MediaError::TooLarge { facts }
             | MediaError::InterlacedPng { facts }
+            | MediaError::CorruptPng { facts }
             | MediaError::PngLimit { facts }
             | MediaError::WebPWorkspace { facts } => (Some(*facts), *bytes),
             _ => (None, *bytes),
@@ -206,6 +208,7 @@ pub(crate) fn kind(state: &ImageState) -> Option<&'static str> {
             error:
                 MediaError::TooLarge { facts }
                 | MediaError::InterlacedPng { facts }
+                | MediaError::CorruptPng { facts }
                 | MediaError::PngLimit { facts }
                 | MediaError::WebPWorkspace { facts },
             ..
