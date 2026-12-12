@@ -562,6 +562,7 @@ impl Workbench {
                 list.item(
                     "release-reset",
                     button("release-all", "Show All Files", skin)
+                        .focus_handle(&self.release_reset_focus)
                         .style(ButtonStyle::Quiet)
                         .on(on)
                         .tooltip("Stop narrowing the file tree to one release")

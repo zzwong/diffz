@@ -499,8 +499,7 @@ fn a_long_local_title_gives_both_revisions_the_full_panel_width(cx: &mut TestApp
     });
 }
 
-#[gpui_kit::test]
-fn description_reveals_release_actions_and_notes(cx: &mut TestAppContext) {
+fn release_review() -> Opened {
     let mut review = entire_review();
     let remote = review.snapshot.remote.as_mut().unwrap();
     remote.provider = diffz_core::domain::ProviderId::GITHUB;
@@ -525,7 +524,40 @@ fn description_reveals_release_actions_and_notes(cx: &mut TestAppContext) {
         shas: vec![],
     }];
     review.snapshot.overview.description = Some("More details. ".repeat(160));
-    let (app, visual) = description(review, cx);
+    review
+}
+
+#[gpui_kit::test]
+fn refreshing_returns_only_the_disappearing_release_reset_to_the_selector(cx: &mut TestAppContext) {
+    for on_reset in [true, false] {
+        let (app, visual) = description(release_review(), cx);
+        visual.update(|window, cx| {
+            for key in ["down", "down", "tab", "tab", "tab", "enter", "shift-tab"] {
+                window.press(key, cx);
+            }
+            assert_eq!(window.find("release-reset").focused(), Some(true));
+            if !on_reset {
+                window.press("shift-tab", cx);
+                assert_eq!(window.find("review-summary").focused(), Some(true));
+            }
+        });
+        refresh(&app, release_review(), visual);
+        visual.update(|window, cx| {
+            assert!(window.try_find("release-reset").is_none());
+            if on_reset {
+                assert!(app.read(cx).context_selector.is_focused(window));
+                window.press("right", cx);
+                assert_eq!(app.read(cx).shown_kind(), ContextKind::Comments);
+            } else {
+                assert_eq!(window.find("review-summary").focused(), Some(true));
+            }
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn description_reveals_release_actions_and_notes(cx: &mut TestAppContext) {
+    let (app, visual) = description(release_review(), cx);
     visual.update(|window, cx| {
         for key in ["down", "down", "tab", "tab"] {
             window.press(key, cx);

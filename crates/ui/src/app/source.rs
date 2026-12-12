@@ -217,6 +217,13 @@ impl Workbench {
                                 app.trim_allocator_after_switch(cx);
                             }
                             // The release list is read again, so indexes into the old one no longer hold.
+                            if app.release_filter.is_some() {
+                                cx.with_window(cx.entity_id(), |window, cx| {
+                                    if app.release_reset_focus.is_focused(window) {
+                                        app.context_selector.focus(window, cx);
+                                    }
+                                });
+                            }
                             app.release_filter = None;
                             app.release_notes.clear();
                             app.filter_files(cx);
