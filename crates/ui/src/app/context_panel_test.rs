@@ -1100,9 +1100,24 @@ fn replacing_a_comments_page_resets_scroll_and_keyboard_focus(cx: &mut TestAppCo
     visual.update(|w, cx| {
         let list = "overview-scroll-comments";
         for first in [20usize, 0] {
-            for key in ["end", "tab", "tab", "tab", "enter"] {
+            for key in ["end", "tab", "tab", "tab"] {
                 w.press(key, cx);
             }
+            // Native callbacks can run before the replacement page is laid
+            // out. `press` would force a render immediately after key-up.
+            use gpui_kit::{InputEvent, KeyDownEvent, KeyUpEvent, Keystroke};
+            let keystroke = Keystroke::parse_with_os("enter", cx.platform_info().os).unwrap();
+            w.dispatch_event(
+                KeyDownEvent {
+                    keystroke: keystroke.clone(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            w.dispatch_event(KeyUpEvent { keystroke }.to_platform_input(), cx);
+            w.simulate_next_frame(cx);
             settle(w, cx);
             w.simulate_next_frame(cx);
             settle(w, cx);

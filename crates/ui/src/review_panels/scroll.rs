@@ -14,6 +14,7 @@ pub(crate) struct PanelList {
     pub(super) focus: FocusHandle,
     pub(super) scroll: ScrollHandle,
     targets: Option<Targets>,
+    page_changed: Rc<Cell<bool>>,
 }
 
 impl PanelList {
@@ -22,6 +23,7 @@ impl PanelList {
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             targets: None,
+            page_changed: Default::default(),
         }
     }
 
@@ -48,13 +50,22 @@ impl PanelList {
     pub(super) fn reset_page(&self, window: &mut Window, cx: &mut App) {
         self.scroll.set_offset(Default::default());
         self.focus.focus(window, cx);
-        self.begin_frame();
+        self.page_changed.set(true);
+    }
+
+    fn restore_page_focus(&self, window: &mut Window) {
+        if !self.page_changed.replace(false) {
+            return;
+        }
+        // Native frame callbacks scheduled from the pager click run *before*
+        // layout. Schedule from the replacement list, once its targets exist.
         let list = self.clone();
         window.on_next_frame(move |window, cx| {
             if list.focus.is_focused(window) {
                 list.focus_visible("home", px(0.), window, cx);
             }
         });
+        window.request_animation_frame();
     }
 
     fn focus_visible(&self, key: &str, shift: Pixels, window: &mut Window, cx: &mut App) {
@@ -239,6 +250,7 @@ impl RenderOnce for PanelItem {
                 if let Some((targets, handle)) = &target {
                     targets.borrow_mut().push((handle.clone(), control));
                 }
+                self.list.restore_page_focus(window);
                 let scroll = &self.list.scroll;
                 let viewport = scroll.bounds();
                 shown.set(fits(control, viewport, px(0.)));
