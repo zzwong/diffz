@@ -350,9 +350,10 @@ mod installation;
 
 #[gpui_kit::test]
 fn platform_quit_flushes_edits_before_the_debounce(cx: &mut TestAppContext) {
-    let (_dir, services, view, cx) = offered(cx);
-    cx.update(|_, c| view.update(c, |app, c| app.toggle_reviewed(c)));
-    cx.simulate_keystrokes("shift-c x");
+    let (_dir, services, view, visual) = offered(cx);
+    visual.update(|_, c| view.update(c, |app, c| app.toggle_reviewed(c)));
+    visual.simulate_keystrokes("shift-c x");
+    // Quitting drops the visual context. Run shutdown from its owning test app.
     cx.quit();
     let recent = services.recent().unwrap();
     assert_eq!((recent[0].reviewed_files, recent[0].draft_count), (1, 1));
