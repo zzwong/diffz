@@ -85,6 +85,53 @@ fn only_compare_snapshots_reserve_the_revision_pair(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_long_author_keeps_header_actions_and_their_focus_rings_in_view(cx: &mut TestAppContext) {
+    use diffz_core::{domain::ProviderId, review_details::ReviewDecision};
+
+    let (view, cx) = rooted_workbench(cx);
+    let author = "W".repeat(96);
+    let label = format!("by {author}");
+    for dark in [true, false] {
+        for decision in [
+            Some(ReviewDecision::Approved),
+            Some(ReviewDecision::ChangesRequested),
+            None,
+        ] {
+            cx.update(|_, cx| {
+                view.update(cx, |app, cx| {
+                    let mut review = super::conversation::workbench_tests::entire_review();
+                    review.snapshot.remote.as_mut().unwrap().provider = ProviderId::GITLAB;
+                    review.snapshot.overview.author = Some(author.clone());
+                    review.snapshot.overview.decision = decision;
+                    app.install(review, vec![], cx);
+                    app.showing_home = false;
+                    app.dark = dark;
+                });
+            });
+            for (width, height) in [(900., 620.), (1360., 900.), (780., 520.)] {
+                cx.simulate_resize(size(px(width), px(height)));
+                cx.update(|window, cx| {
+                    window.render_frame(cx);
+                    let mut edge = px(0.);
+                    for id in ["reader-home", "files", "open", "preview"] {
+                        let ring = window.find(id).bounds().dilate(px(3.));
+                        assert!(
+                            ring.left() >= edge && ring.right() <= px(width),
+                            "{id} at {width} with {decision:?}: {ring:?}"
+                        );
+                        edge = ring.right();
+                    }
+                    let byline = window.find("review-author");
+                    assert_eq!(byline.label(), Some(label.as_str()));
+                    assert!(byline.visible());
+                    assert!(byline.bounds().right() < window.find("open").bounds().left());
+                });
+            }
+        }
+    }
+}
+
+#[gpui_kit::test]
 fn the_reader_keeps_the_path_progress_and_overview_inside_the_toolbar(cx: &mut TestAppContext) {
     let (view, cx) = rooted_workbench(cx);
     for (width, tree, panel) in [
