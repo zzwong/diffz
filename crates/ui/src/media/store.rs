@@ -134,9 +134,13 @@ pub(crate) struct Job {
 
 struct Entry {
     state: ImageState,
+    presentation: crate::design::Presentation,
     /// When the image was last on screen, from the store's own clock.
     shown: u64,
 }
+
+/// A charge for one padded output, from dispatch through its last paint.
+pub(super) struct Reservation(u64);
 
 pub(crate) struct MediaStore {
     snapshot: SnapshotId,
@@ -198,11 +202,13 @@ impl MediaStore {
     }
 
     /// Listing evidence can change without changing the patch or the user's choice.
-    pub(super) fn invalidate(&mut self, file: &FileId, eligible: bool) {
+    /// Return whether the visible comparison also needs to be reset.
+    pub(super) fn invalidate(&mut self, file: &FileId, eligible: bool) -> bool {
         if !eligible {
             self.allowed.remove(file);
         }
-        if self.on_screen.as_ref() == Some(file) {
+        let current = self.on_screen.as_ref() == Some(file);
+        if current {
             self.selection.cancel();
             self.selection = Cancellation::default();
             self.waiting.clear();
@@ -213,6 +219,7 @@ impl MediaStore {
                 side,
             });
         }
+        current
     }
 
     /// Invalidate both queues at selection time, even when the next file has no image.
@@ -262,6 +269,7 @@ impl MediaStore {
                         key.clone(),
                         Entry {
                             state: ImageState::Pending,
+                            presentation: Default::default(),
                             shown: self.clock,
                         },
                     );
@@ -297,9 +305,9 @@ impl MediaStore {
         }
         // A refresh removed this entry. Even a successful decode belongs to the
         // old evidence. The next frame can now schedule the replacement.
-        let Some(entry) = self.entries.get_mut(key) else {
+        if !self.entries.contains_key(key) {
             return self.start();
-        };
+        }
         let state = match outcome {
             Outcome::Decoded(ready) => {
                 self.retained += held(&ready.image);
@@ -326,7 +334,29 @@ impl MediaStore {
             Outcome::Cancelled => None,
         };
         match state {
-            Some(state) => entry.state = state,
+            Some(state) => {
+                // The first side may have failed before its peer finished decoding.
+                // Equal padded sizes share one outcome, including on a cached revisit.
+                let other = ImageKey {
+                    file: key.file.clone(),
+                    side: match key.side {
+                        Side::Left => Side::Right,
+                        Side::Right => Side::Left,
+                    },
+                };
+                let presentation = match (&state, self.ready(&other)) {
+                    (ImageState::Ready(a), Some(b)) if a.image.size(0) == b.image.size(0) => {
+                        self.presentation(&other)
+                    }
+                    _ => Default::default(),
+                };
+                let entry = self.entries.get_mut(key).expect("pending image");
+                entry.presentation = presentation;
+                if let ImageState::Ready(old) = std::mem::replace(&mut entry.state, state) {
+                    self.retained -= held(&old.image);
+                    self.retired.push(old.image);
+                }
+            }
             None => {
                 self.entries.remove(key);
             }
@@ -339,18 +369,22 @@ impl MediaStore {
     pub fn reserve_playback(&mut self, bytes: u64) -> bool {
         self.reserved = bytes;
         self.trim();
-        if self.retained + bytes > self.limit {
+        if self.over_limit() {
             self.reserved = 0;
             return false;
         }
         true
     }
 
+    fn over_limit(&self) -> bool {
+        self.retained + self.reserved > self.limit
+    }
+
     /// Retires the images shown least recently until the rest fit the limit. The file on
     /// screen keeps its images: two of them always fit, since each side is capped well
     /// under half the limit.
     fn trim(&mut self) {
-        while self.retained + self.reserved > self.limit {
+        while self.over_limit() {
             let oldest = self
                 .entries
                 .iter()
@@ -376,11 +410,39 @@ impl MediaStore {
         }
     }
 
+    pub(super) fn reserve(&mut self, bytes: u64) -> Option<Reservation> {
+        if self.closed || self.cancel.cancelled() || bytes > self.limit {
+            return None;
+        }
+        self.retained += bytes;
+        self.trim();
+        if self.over_limit() {
+            self.retained -= bytes;
+            return None;
+        }
+        Some(Reservation(bytes))
+    }
+
+    pub(super) fn retire_derived(
+        &mut self,
+        reservation: Reservation,
+        image: Option<Arc<RenderImage>>,
+    ) {
+        self.retained -= reservation.0;
+        if let Some(image) = image {
+            debug_assert_eq!(held(&image), reservation.0);
+            self.retired.push(image);
+        }
+    }
+
+    pub(super) fn presentation(&self, key: &ImageKey) -> crate::design::Presentation {
+        self.entries[key].presentation.clone()
+    }
+
     pub fn state(&self, key: &ImageKey) -> Option<&ImageState> {
         self.entries.get(key).map(|entry| &entry.state)
     }
 
-    #[cfg(test)]
     pub fn ready(&self, key: &ImageKey) -> Option<&Ready> {
         match self.state(key)? {
             ImageState::Ready(ready) => Some(ready),
@@ -614,6 +676,30 @@ mod tests {
         for side in [Side::Left, Side::Right] {
             assert!(store.ready(&key("current.gif", side)).is_some());
         }
+    }
+
+    #[test]
+    fn derived_and_playback_reservations_share_the_limit_in_either_order() {
+        let one = texture_bytes(10, 10);
+        let mut store = MediaStore::new(SnapshotId("s".into()), 1, one * 4);
+        let jobs = store.show(&FileId("current.png".into()));
+        finish_all(&mut store, jobs, || picture(10, 10));
+
+        assert!(store.reserve_playback(one * 2));
+        assert!(store.reserve(one).is_none());
+        assert_eq!(store.retained(), one * 2);
+        assert_eq!(store.playback_reserved(), one * 2);
+        assert!(store.take_retired().is_empty());
+
+        assert!(store.reserve_playback(0));
+        let derived = store.reserve(one).unwrap();
+        assert!(!store.reserve_playback(one * 2));
+        assert_eq!(store.playback_reserved(), 0);
+        assert!(store.reserve_playback(one));
+        assert_eq!(store.retained() + store.playback_reserved(), store.limit);
+        store.retire_derived(derived, None);
+        assert_eq!(store.retained(), one * 2);
+        assert_eq!(store.live(), 2);
     }
 
     #[test]

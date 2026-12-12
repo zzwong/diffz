@@ -226,6 +226,7 @@ impl Workbench {
                             if let Some(v) = &app.viewport {
                                 v.borrow_mut().snapshot = snapshot;
                             }
+                            app.refresh_comparison(cx);
                             #[cfg(all(target_os = "linux", target_env = "gnu"))]
                             if app.active.is_some() {
                                 app.trim_allocator_after_switch(cx);

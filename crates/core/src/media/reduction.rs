@@ -87,6 +87,7 @@ pub(super) fn decode(
         _ => damaged(),
     };
     let mut reader = decoder.read_info().map_err(refused)?;
+    let animated = reader.info().animation_control.is_some();
     let channels = match reader.output_color_type() {
         (ColorType::Rgba, BitDepth::Eight) => 4,
         (ColorType::GrayscaleAlpha, BitDepth::Eight) => 2,
@@ -118,16 +119,19 @@ pub(super) fn decode(
         }
         next += 1;
     }
-    // Consume even the rows below the last sample and verify the stream through IEND.
+    // Finish the default image, including rows below the last sample. Only stills
+    // can be checked through IEND without walking later animation chunks.
     if rgba.len() != len || reader.next_row().map_err(refused)?.is_some() {
         return Err(damaged());
     }
-    reader.finish().map_err(refused)?;
+    if !animated {
+        reader.finish().map_err(refused)?;
+    }
     Ok(Decoded {
         facts,
         preview,
         rgba,
-        animated: false,
+        animated,
     })
 }
 

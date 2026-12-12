@@ -1,0 +1,637 @@
+use super::*;
+use gpui_kit::{KeyUpEvent, Keystroke, px, size};
+
+fn narrow(cx: &mut TestAppContext) -> (Entity<Workbench>, VisualTestContext) {
+    narrow_with(cx, "first", 2)
+}
+
+fn narrow_with(
+    cx: &mut TestAppContext,
+    title: &str,
+    count: usize,
+) -> (Entity<Workbench>, VisualTestContext) {
+    let (window, view) = workbench(cx, Arc::new(Blobs::default()));
+    cx.update(crate::commands::bind);
+    let mut cx = VisualTestContext::from_window(window, cx);
+    cx.simulate_resize(size(px(900.), px(620.)));
+    cx.update(|window, cx| {
+        window.activate_window();
+        view.update(cx, |app, cx| {
+            app.install(local(title, &names("shot", count)), vec![], cx);
+            app.files_visible = true;
+            app.files_width = 220.;
+            app.inspector_visible = true;
+            app.overview_width = 280.;
+        });
+        window.render_frame(cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        view.read(cx).diff_focus.clone().focus(window, cx);
+        window.render_frame(cx);
+    });
+    cx.simulate_keystrokes("tab");
+    (view, cx)
+}
+
+#[gpui_kit::test]
+fn tab_in_both_directions_and_escape_reveal_the_named_opener(cx: &mut TestAppContext) {
+    let (view, mut cx) = narrow(cx);
+    let visible = |cx: &mut VisualTestContext, side| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let app = view.read(cx);
+            assert!(app.media.card_focus(side).is_focused(window));
+        });
+        let card = cx
+            .debug_bounds(match side {
+                Side::Left => "media-card-before",
+                Side::Right => "media-card-after",
+            })
+            .unwrap();
+        let pane = cx.debug_bounds("comparison-cards").unwrap();
+        let overlay = cx.debug_bounds("inspector-overlay").unwrap();
+        assert_eq!(pane.size.width, px(400.));
+        assert!(
+            card.top() >= pane.top() + px(3.) && card.bottom() <= pane.bottom() - px(3.),
+            "{card:?} not revealed in {pane:?}"
+        );
+        assert!(card.right() + px(3.) < overlay.left());
+    };
+    cx.simulate_keystrokes("tab tab");
+    visible(&mut cx, Side::Right);
+    cx.simulate_keystrokes("shift-tab");
+    visible(&mut cx, Side::Left);
+    cx.simulate_keystrokes("tab enter");
+    cx.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse("enter").unwrap(),
+    });
+    cx.update(|window, cx| {
+        let media = &view.read(cx).media;
+        assert_eq!(media.viewer.as_ref().unwrap().from, Side::Right);
+        assert!(media.viewer_focus.contains_focused(window, cx));
+    });
+    cx.simulate_keystrokes("left escape");
+    visible(&mut cx, Side::Right);
+}
+
+#[gpui_kit::test]
+fn resizing_reveals_after_without_another_key_but_wheel_scroll_wins(cx: &mut TestAppContext) {
+    use gpui_kit::{ScrollDelta, ScrollEvent, point};
+    let (view, mut cx) = narrow_with(cx, "tall full size", 1);
+    cx.simulate_keystrokes("tab tab");
+    let measure = |cx: &mut VisualTestContext| {
+        cx.update(|w, c| {
+            w.render_frame(c);
+            w.simulate_next_frame(c);
+            w.render_frame(c);
+            assert!(view.read(c).media.after_focus.is_focused(w));
+        });
+        let card = cx.debug_bounds("media-card-after").unwrap();
+        let pane = cx.debug_bounds("comparison-cards").unwrap();
+        (card, pane)
+    };
+    for (width, height) in [(900., 620.), (1360., 900.), (900., 620.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        let (card, pane) = measure(&mut cx);
+        assert!(card.size.height > pane.size.height);
+        assert!((card.top() - pane.top() - crate::design::SPACE_8).abs() <= px(1.));
+    }
+    let (card, pane) = measure(&mut cx);
+    cx.simulate_event(ScrollEvent {
+        position: pane.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(150.25))),
+        ..Default::default()
+    });
+    assert!((measure(&mut cx).0.top() - card.top() - px(150.25)).abs() < px(1.));
+    cx.simulate_keystrokes("shift-tab tab");
+    assert_eq!(measure(&mut cx).0.top(), card.top());
+}
+
+#[gpui_kit::test]
+fn unequal_stills_keep_the_checker_without_extra_modes(cx: &mut TestAppContext) {
+    let (_, mut cx) = narrow_with(cx, "unequal", 1);
+    assert!(cx.debug_bounds("wrapped-segment-0").is_none());
+    assert!(cx.debug_bounds("checker-image").is_some());
+}
+
+#[gpui_kit::test]
+fn reduced_pngs_keep_their_original_facts_without_comparison_controls(cx: &mut TestAppContext) {
+    let (view, mut cx) = narrow_with(cx, "tall", 1);
+    assert!(
+        cx.debug_bounds("Comparison needs full resolution, not reduced previews.")
+            .is_some()
+    );
+    assert!(cx.debug_bounds("wrapped-segment-0").is_none());
+    cx.simulate_keystrokes("right end");
+    cx.update(|w, c| {
+        let app = view.read(c);
+        assert!(app.media.before_focus.is_focused(w));
+        let store = app.media.store.as_ref().unwrap();
+        for side in [Side::Left, Side::Right] {
+            let ready = store.ready(&key(app, side)).unwrap();
+            assert_eq!((ready.facts.width, ready.facts.height), (600, 10000));
+            assert_eq!((ready.preview.width, ready.preview.height), (246, 4096));
+            assert!(w.has_image_atlas_entry(&ready.image));
+        }
+        assert!(app.media.comparison_output().is_none());
+        assert_eq!(
+            store.retained(),
+            2 * crate::design::texture_bytes(246, 4096)
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn copy_path_on_an_oversized_file_keeps_both_file_shortcuts(cx: &mut TestAppContext) {
+    let (view, mut cx) = narrow_with(cx, "oversized", 3);
+    assert!(cx.debug_bounds("image-side-0-copy-path").is_some());
+    cx.update(|w, c| assert!(view.read(c).media.before_focus.is_focused(w)));
+    for index in [1, 2] {
+        cx.simulate_keystrokes("]");
+        cx.update(|w, c| {
+            let app = view.read(c);
+            assert_eq!(
+                key(app, Side::Left).file,
+                app.active.as_ref().unwrap().snapshot.patch.files[index].id
+            );
+            assert!(app.diff_focus.is_focused(w));
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn repeated_file_shortcuts_leave_either_slider_for_the_mounted_diff(cx: &mut TestAppContext) {
+    for title in ["first", "mixed"] {
+        let (view, mut cx) = narrow_with(cx, title, 3);
+        let check = |cx: &mut VisualTestContext, index: usize| {
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                w.render_frame(c);
+                let app = view.read(c);
+                assert_eq!(
+                    key(app, Side::Left).file,
+                    app.active.as_ref().unwrap().snapshot.patch.files[index].id
+                );
+                assert!(app.diff_focus.is_focused(w));
+            });
+        };
+        cx.simulate_keystrokes("right tab ] ]");
+        check(&mut cx, 2);
+        cx.simulate_keystrokes("tab right right tab");
+        assert!(cx.debug_bounds("percent-slider").is_some());
+        cx.simulate_keystrokes("[ [");
+        check(&mut cx, 0);
+        if title == "mixed" {
+            cx.simulate_keystrokes("tab ]");
+            check(&mut cx, 1);
+            assert!(cx.debug_bounds("checker-image").is_some());
+            cx.simulate_keystrokes("tab");
+            cx.update(|w, c| assert!(view.read(c).media.after_focus.is_focused(w)));
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn swipe_and_rail_apply_the_first_motion_and_final_release_only_to_the_pressed_track(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::{Modifiers, MouseButton, point};
+    let (view, mut cx) = narrow(cx);
+    cx.simulate_keystrokes("right");
+    for selector in ["swipe-surface", "slider-rail"] {
+        let bounds = cx.debug_bounds(selector).unwrap();
+        let read =
+            |cx: &VisualTestContext| view.read_with(cx, |app, _| app.media.comparison_percent());
+        let far = point(px(800.), bounds.center().y);
+        cx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
+        assert_eq!(read(&cx), 50);
+        cx.simulate_mouse_move(far, MouseButton::Left, Modifiers::default());
+        assert_eq!(read(&cx), 100);
+        cx.simulate_mouse_up(
+            point(px(100.), far.y),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        assert_eq!(read(&cx), 0);
+        cx.simulate_mouse_move(bounds.center(), None, Modifiers::default());
+        assert_eq!(read(&cx), 0);
+    }
+}
+
+#[gpui_kit::test]
+fn stale_drags_cannot_transfer_or_resume_after_returning(cx: &mut TestAppContext) {
+    use gpui_kit::{Modifiers, MouseButton, point};
+    for (surface, keys, move_first) in [
+        ("slider-rail", "shift-tab right", false),
+        ("slider-rail", "shift-tab right", true),
+        ("slider-rail", "shift-tab right left", true),
+        ("swipe-surface", "shift-tab right left", true),
+        ("slider-rail", "] tab right", true),
+        ("slider-rail", "] [ tab right", true),
+    ] {
+        let (view, mut cx) = narrow(cx);
+        cx.simulate_keystrokes("right");
+        let percent =
+            |cx: &VisualTestContext| view.read_with(cx, |app, _| app.media.comparison_percent());
+        let bounds = cx.debug_bounds(surface).unwrap();
+        let press = point(bounds.left() + bounds.size.width / 4., bounds.center().y);
+        cx.simulate_mouse_down(press, MouseButton::Left, Modifiers::default());
+        assert!(percent(&cx) < 40);
+        for key in keys.split_whitespace() {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+        }
+        assert!(cx.debug_bounds("slider-rail").is_some(), "{keys}");
+        assert_eq!(percent(&cx), 50);
+        if move_first {
+            let far = point(bounds.right(), press.y);
+            cx.simulate_mouse_move(far, MouseButton::Left, Modifiers::default());
+            assert_eq!(percent(&cx), 50, "move after {keys}");
+        }
+        cx.simulate_mouse_up(press, MouseButton::Left, Modifiers::default());
+        assert_eq!(percent(&cx), 50, "release after {keys}");
+    }
+}
+
+#[gpui_kit::test]
+fn two_maximized_panels_leave_the_modes_and_rail_in_reach(cx: &mut TestAppContext) {
+    let (view, mut cx) = narrow(cx);
+    view.update(&mut cx, |app, c| {
+        app.files_width = 405.;
+        app.overview_width = 405.;
+        c.notify();
+    });
+    cx.simulate_keystrokes("right tab end");
+    for width in [900., 780.] {
+        cx.simulate_resize(size(px(width), px(520.)));
+        cx.update(|w, c| w.render_frame(c));
+        let overlay = cx.debug_bounds("inspector-overlay").unwrap();
+        for selector in [
+            "wrapped-segment-0",
+            "wrapped-segment-1",
+            "wrapped-segment-2",
+            "wrapped-segment-3",
+            "percent-slider",
+            "swipe-surface",
+        ] {
+            let child = cx.debug_bounds(selector).expect(selector);
+            assert!(child.right() + px(3.) < overlay.left());
+        }
+        assert!(cx.debug_bounds("slider-rail").unwrap().size.width > px(100.));
+    }
+}
+
+#[gpui_kit::test]
+fn reinstall_cancels_pending_output_and_drops_painted_output(cx: &mut TestAppContext) {
+    let (view, mut cx) = narrow(cx);
+    let held = cx.update(|_, c| crate::media::hold_decode_slots(c));
+    cx.simulate_keystrokes("end");
+    let one = crate::design::texture_bytes(320, 200);
+    let refresh = |cx: &mut VisualTestContext| {
+        cx.update(|w, c| {
+            view.update(c, |app, c| {
+                let store = app.media.store.as_ref().unwrap();
+                assert_eq!(store.retained(), one * 3);
+                let next = local("first", &names("shot", 2));
+                assert_eq!(store.snapshot(), &next.snapshot.id);
+                app.install(next, vec![], c);
+            });
+            w.render_frame(c);
+        })
+    };
+    refresh(&mut cx);
+    drop(held);
+    cx.run_until_parked();
+    cx.update(|w, c| {
+        w.render_frame(c);
+        let app = view.read(c);
+        assert!(app.media.comparison_output().is_none());
+        assert_eq!(app.media.store.as_ref().unwrap().retained(), one * 2);
+        app.diff_focus.clone().focus(w, c);
+    });
+    cx.simulate_keystrokes("tab end");
+    cx.run_until_parked();
+    let output = cx.update(|w, c| {
+        w.render_frame(c);
+        let output = view.read(c).media.comparison_output().unwrap();
+        assert!(w.has_image_atlas_entry(&output));
+        output
+    });
+    refresh(&mut cx);
+    cx.update(|w, _| assert!(!w.has_image_atlas_entry(&output)));
+}
+
+fn refresh(view: &Entity<Workbench>, cx: &mut VisualTestContext) {
+    let previous = view.update(cx, |app, cx| {
+        let next = local("first", &names("shot", 2));
+        let active = app.active.as_mut().unwrap();
+        let previous = active.snapshot.clone();
+        assert_eq!(previous.id, next.snapshot.id);
+        // The debounced view save hasn't run on the test clock.
+        active.view_ack = active.view.revision;
+        app.open_pending(
+            OpenRequest::LocalWorktree("/var/empty/repo".into()),
+            true,
+            Some((Cancellation::default(), gpui_kit::Task::ready(Ok(next)))),
+            cx,
+        );
+        assert!(app.loading, "{}", app.status);
+        previous
+    });
+    cx.run_until_parked();
+    cx.update(|w, c| {
+        w.render_frame(c);
+        let app = view.read(c);
+        assert!(!app.loading && app.offered.is_none());
+        assert!(!Arc::ptr_eq(
+            &previous,
+            &app.active.as_ref().unwrap().snapshot
+        ));
+    });
+}
+
+#[gpui_kit::test]
+fn same_snapshot_refresh_restarts_only_derived_work(cx: &mut TestAppContext) {
+    let (view, mut cx) = narrow(cx);
+    let originals = |cx: &VisualTestContext| {
+        view.read_with(cx, |app, _| {
+            let store = app.media.store.as_ref().unwrap();
+            [Side::Left, Side::Right].map(|side| store.ready(&key(app, side)).unwrap().image.id)
+        })
+    };
+    let images = originals(&cx);
+    let held = cx.update(|_, c| crate::media::hold_decode_slots(c));
+    cx.simulate_keystrokes("right right tab right");
+    cx.run_until_parked();
+    let (epoch, old) = view.read_with(&cx, |app, _| app.media.comparison_job());
+    assert!(!old.cancelled());
+    refresh(&view, &mut cx);
+    assert!(old.cancelled());
+    assert_eq!(originals(&cx), images);
+    let one = crate::design::texture_bytes(320, 200);
+    view.read_with(&cx, |app, _| {
+        let (next_epoch, new) = app.media.comparison_job();
+        assert_ne!(epoch, next_epoch);
+        assert!(!new.cancelled());
+        assert!(app.media.comparison_output().is_none());
+        assert_eq!(app.media.comparison_percent(), 51);
+        assert_eq!(app.media.store.as_ref().unwrap().retained(), one * 3);
+    });
+    drop(held);
+    cx.run_until_parked();
+    let output = cx.update(|w, c| {
+        w.render_frame(c);
+        let output = view.read(c).media.comparison_output().unwrap();
+        assert!(w.has_image_atlas_entry(&output));
+        output
+    });
+    refresh(&view, &mut cx);
+    assert_eq!(originals(&cx), images);
+    cx.update(|w, c| {
+        assert!(!w.has_image_atlas_entry(&output));
+        let media = &view.read(c).media;
+        assert_ne!(media.comparison_output().unwrap().id, output.id);
+        assert_eq!(media.store.as_ref().unwrap().retained(), one * 3);
+    });
+}
+
+#[gpui_kit::test]
+fn hosted_modes_use_only_the_consented_pair_and_drop_it_on_proof_loss(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let (window, view) = workbench(cx, blobs.clone());
+    cx.update(crate::commands::bind);
+    let mut cx = VisualTestContext::from_window(window, cx);
+    cx.simulate_resize(size(px(900.), px(620.)));
+    let mut snapshot = pr_with_previous_path(true);
+    snapshot.title = "first".into();
+    show_pr(&mut cx, &view, snapshot.clone());
+    cx.simulate_keystrokes("tab right end");
+    assert!(cx.debug_bounds("image-redirects").is_some());
+    assert!(cx.debug_bounds("wrapped-segment-0").is_none());
+    assert!(blobs.reads.lock().unwrap().is_empty());
+    click_load(&mut cx);
+    assert_eq!(blobs.hosted_reads.lock().unwrap().len(), 2);
+    let one = crate::design::texture_bytes(320, 200);
+    for keys in ["tab right", "right", "right"] {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        cx.update(|w, c| w.render_frame(c));
+        for line in [
+            "Size change: 0 B",
+            "Before: 320 × 200 · 1.8 KB · PNG",
+            "After: 320 × 200 · 1.8 KB · PNG",
+        ] {
+            assert!(cx.debug_bounds(line).is_some(), "{line}");
+        }
+        assert_eq!(blobs.reads.lock().unwrap().len(), 2);
+    }
+    let mask = cx.update(|w, c| {
+        let output = view.read(c).media.comparison_output().unwrap();
+        assert!(w.has_image_atlas_entry(&output));
+        output
+    });
+    let held = cx.update(|_, c| crate::media::hold_decode_slots(c));
+    refresh_pr(&mut cx, &view, &blobs, snapshot.clone());
+    cx.update(|w, _| assert!(!w.has_image_atlas_entry(&mask)));
+    for keys in ["left", "right", "left left right", "end", "left tab right"] {
+        let (_, previous) = view.read_with(&cx, |app, _| app.media.comparison_job());
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        assert!(previous.cancelled());
+        view.read_with(&cx, |app, _| {
+            assert!(app.media.comparison_output().is_none());
+            assert_eq!(app.media.store.as_ref().unwrap().retained(), one * 3);
+        });
+    }
+    let (_, pending) = view.read_with(&cx, |app, _| app.media.comparison_job());
+    let mut lost = snapshot.clone();
+    lost.patch.files[0].image_proof = None;
+    refresh_pr(&mut cx, &view, &blobs, lost);
+    assert!(pending.cancelled());
+    drop(held);
+    cx.run_until_parked();
+    cx.update(|w, c| {
+        let app = view.read(c);
+        assert!(app.diff_focus.is_focused(w));
+        assert_eq!(app.media.store.as_ref().unwrap().retained(), 0);
+        assert!(app.media.comparison_output().is_none());
+    });
+    refresh_pr(&mut cx, &view, &blobs, snapshot);
+    assert!(cx.debug_bounds("load-images").is_some());
+    assert!(cx.debug_bounds("percent-slider").is_none());
+    assert_eq!(blobs.reads.lock().unwrap().len(), 2);
+}
+
+#[gpui_kit::test]
+fn unknown_previous_path_has_no_copy_action_or_size_delta(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let (window, view) = workbench(cx, blobs.clone());
+    let mut cx = VisualTestContext::from_window(window, cx);
+    show_pr(&mut cx, &view, pr_with_previous_path(false));
+    click_load(&mut cx);
+    cx.update(|w, c| w.render_frame(c));
+    assert_eq!(
+        *blobs.reads.lock().unwrap(),
+        [("dusk.png".to_string(), Side::Right)]
+    );
+    assert!(cx.debug_bounds("media-card-before").is_some());
+    assert!(cx.debug_bounds("media-facts-before").is_none());
+    assert!(cx.debug_bounds("media-facts-after").is_some());
+    assert!(cx.debug_bounds("image-side-0-copy-path").is_none());
+    assert!(cx.debug_bounds("Size change: 0 B").is_none());
+    assert!(cx.debug_bounds("Comparison needs both images.").is_none());
+}
+
+#[gpui_kit::test]
+fn rejected_output_retires_once_and_stays_rejected_across_modes_and_remounts(
+    cx: &mut TestAppContext,
+) {
+    use crate::design::RejectPaint;
+    let (view, mut cx) = narrow(cx);
+    let frame = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|w, c| w.render_frame(c));
+    };
+    cx.simulate_keystrokes("right right tab");
+    frame(&mut cx);
+    let rejected = cx.update(|w, c| {
+        let output = view.read(c).media.comparison_output().unwrap();
+        assert!(w.has_image_atlas_entry(&output));
+        c.set_global(RejectPaint(Default::default()));
+        w.render_frame(c);
+        output
+    });
+    refresh(&view, &mut cx);
+    let one = crate::design::texture_bytes(320, 200);
+    for keys in [
+        "right",
+        "left",
+        "home",
+        "end",
+        "shift-tab end",
+        "home right",
+        "home",
+        "tab enter",
+    ] {
+        frame(&mut cx);
+        assert!(cx.debug_bounds("image-paint-notice").is_some());
+        cx.simulate_keystrokes(keys);
+        frame(&mut cx);
+        cx.update(|w, c| {
+            assert_eq!(*c.global::<RejectPaint>().0.borrow(), [rejected.id.0]);
+            assert!(!w.has_image_atlas_entry(&rejected));
+            let media = &view.read(c).media;
+            assert_eq!(media.store.as_ref().unwrap().retained(), one * 2);
+            assert!(media.comparison_output().is_none());
+        });
+    }
+    cx.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse("enter").unwrap(),
+    });
+    frame(&mut cx);
+    assert!(view.read_with(&cx, |app, _| app.media.viewer.is_some()));
+    cx.simulate_keystrokes("right escape");
+    cx.update(|_, c| {
+        assert_eq!(
+            c.remove_global::<RejectPaint>().0.into_inner(),
+            [rejected.id.0]
+        )
+    });
+    let select = |cx: &mut VisualTestContext, index: usize| {
+        view.update(cx, |app, c| {
+            let file = app.active.as_ref().unwrap().snapshot.patch.files[index]
+                .id
+                .clone();
+            app.select_file(file, c);
+        });
+        frame(cx);
+    };
+    select(&mut cx, 1);
+    assert!(cx.debug_bounds("image-paint-notice").is_none());
+    cx.update(|w, c| view.read(c).diff_focus.clone().focus(w, c));
+    cx.simulate_keystrokes("tab end");
+    frame(&mut cx);
+    assert!(view.read_with(&cx, |app, _| app.media.comparison_output().is_some()));
+    select(&mut cx, 0);
+    assert!(cx.debug_bounds("image-paint-notice").is_some());
+    assert_eq!(
+        view.read_with(&cx, |app, _| app.media.store.as_ref().unwrap().retained()),
+        4 * one
+    );
+}
+
+#[gpui_kit::test]
+fn a_rejected_card_blocks_its_peer_and_derived_paints(cx: &mut TestAppContext) {
+    use crate::design::RejectPaint;
+    let (view, mut cx) = narrow(cx);
+    cx.update(|w, c| {
+        c.set_global(RejectPaint(Default::default()));
+        w.render_frame(c);
+    });
+    for keys in ["right", "right tab", "right", "shift-tab end"] {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            w.render_frame(c);
+            assert_eq!(c.global::<RejectPaint>().0.borrow().len(), 1);
+            assert_eq!(
+                view.read(c).media.store.as_ref().unwrap().retained(),
+                2 * crate::design::texture_bytes(320, 200)
+            );
+        });
+        assert!(cx.debug_bounds("image-paint-notice").is_some());
+    }
+}
+
+#[gpui_kit::test]
+fn keyboard_modes_charge_a_single_texture_and_release_it_on_switch(cx: &mut TestAppContext) {
+    let (view, mut cx) = narrow(cx);
+    let one = crate::design::texture_bytes(320, 200);
+    let drawn = |cx: &mut VisualTestContext, n| {
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            w.render_frame(c);
+            let media = &view.read(c).media;
+            assert_eq!(media.store.as_ref().unwrap().retained(), one * n);
+            let output = media.comparison_output();
+            if let Some(image) = &output {
+                assert!(w.has_image_atlas_entry(image));
+            }
+            output
+        })
+    };
+    cx.simulate_keystrokes("right tab home right end");
+    let rail = cx.debug_bounds("percent-slider").unwrap();
+    let swipe = cx.debug_bounds("swipe-surface").unwrap();
+    assert!(rail.right() < px(620.) && swipe.right() < px(620.));
+    assert!(drawn(&mut cx, 2).is_none());
+    cx.simulate_keystrokes("shift-tab right tab");
+    let blend = drawn(&mut cx, 3).unwrap();
+    cx.simulate_keystrokes("home");
+    assert!(drawn(&mut cx, 2).is_none());
+    cx.update(|w, _| assert!(!w.has_image_atlas_entry(&blend)));
+    cx.simulate_keystrokes("end");
+    assert!(drawn(&mut cx, 2).is_none());
+    cx.simulate_keystrokes("shift-tab right");
+    let mask = drawn(&mut cx, 3).unwrap();
+    assert!(
+        mask.as_bytes(0)
+            .unwrap()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|p| *p == [0, 0, 0, 255])
+    );
+    cx.update(|w, c| {
+        view.update(c, |app, c| {
+            let id = app.active.as_ref().unwrap().snapshot.patch.files[1]
+                .id
+                .clone();
+            app.select_file(id, c);
+            assert_eq!(app.media.store.as_ref().unwrap().retained(), 2 * one);
+        });
+        w.render_frame(c);
+        assert!(!w.has_image_atlas_entry(&mask));
+    });
+}

@@ -1,6 +1,7 @@
 //! Changed images in a local review: the file on screen is read and nothing else, a review
 //! replaced while its images decode keeps none of them, and closing a review takes its images
 //! out of the window's atlas.
+mod comparison;
 use super::Workbench;
 use crate::media::{ImageKey, ImageState};
 use diffz_core::{
@@ -84,7 +85,10 @@ impl WorkbenchServices for Blobs {
             return BlobRead::Bytes(bytes.clone());
         }
         let bytes = match (s.title.as_str(), side) {
-            ("first", _) | ("mode", Side::Left) => PNG,
+            ("oversized", _) if path == "shot-0.png" => {
+                return BlobRead::TooLarge { bytes: cap + 1 };
+            }
+            ("first" | "oversized", _) | ("mode", Side::Left) => PNG,
             ("refused before", Side::Left) | ("refused after", Side::Right) => {
                 &TALL[..TALL.len() - 1]
             }
@@ -105,6 +109,25 @@ impl WorkbenchServices for Blobs {
             ("metadata", Side::Left) => {
                 return BlobRead::Unavailable("GitHub could not return the image.".into());
             }
+            ("tall full size", _) => {
+                use image::ImageEncoder;
+                let mut out = Vec::new();
+                image::codecs::png::PngEncoder::new(&mut out)
+                    .write_image(
+                        &vec![0; 600 * 1600 * 4],
+                        600,
+                        1600,
+                        image::ExtendedColorType::Rgba8,
+                    )
+                    .unwrap();
+                return BlobRead::Bytes(out);
+            }
+            ("mixed", Side::Left) if s.file(file).unwrap().display_path() == "shot-1.png" => {
+                return BlobRead::Missing;
+            }
+            ("unequal", Side::Left) | ("mixed", _) => PNG,
+            ("apng", _) => return BlobRead::Bytes(playback::apng(side, 300, 200)),
+            ("tall apng", _) => return BlobRead::Bytes(playback::apng(side, 320, 9000)),
             ("stills", Side::Left) => GIF,
             ("stills", Side::Right) => WEBP,
             _ => JPEG,
@@ -848,7 +871,7 @@ fn a_narrow_pr_keeps_the_mode_and_gives_the_size_change_its_own_line(cx: &mut Te
             .debug_bounds("The file mode changed (100644 → 100755).")
             .expect("mode is visible even if a side fails");
         assert_eq!(mode.size.width, px(332. - 32.));
-        let bytes = visual.debug_bounds("Size change: +2.3 KB");
+        let bytes = visual.debug_bounds("Size change: +3.3 KB");
         if title == "mode" {
             let dims = visual
                 .debug_bounds("Dimensions changed: 320 × 200 → 384 × 240")
@@ -1541,7 +1564,7 @@ fn floating_context_leaves_the_disclosure_action_caption_and_both_images_visible
         }
         assert_eq!(std::mem::take(&mut *blobs.reads.lock().unwrap()).len(), 2);
         visual.update(|window, cx| window.render_frame(cx));
-        let bytes = visual.debug_bounds("Size change: +2.3 KB").unwrap();
+        let bytes = visual.debug_bounds("Size change: +3.3 KB").unwrap();
         let before = visual.debug_bounds("media-mat-before").unwrap();
         let after = visual.debug_bounds("media-mat-after").unwrap();
         assert!(bytes.bottom() <= before.top() && before.bottom() < after.top());

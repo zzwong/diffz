@@ -1,9 +1,11 @@
-//! The 2-up compare shown in place of the diff rows for a changed image.
+//! Changed-file comparison. Only the selected pair participates in the extra modes.
+use super::comparison::{Mode, PairId, eligible};
 use super::*;
 use crate::app::{Panel, Workbench};
 use crate::design::{
-    MEDIA_STACK_BELOW, MediaBody, SPACE_8, SPACE_12, SPACE_16, button, media_card, media_note,
-    media_pair, note, reveal_media_bounds,
+    MEDIA_STACK_BELOW, MediaBody, SEGMENT_TRACK_HEIGHT, SPACE_8, SPACE_12, SPACE_16, Segment,
+    SetPercent, Swipe, button, comparison_mat, loading, media_card, media_note, media_pair, note,
+    segmented, slider,
 };
 use crate::theme::Ground;
 use diffz_core::domain::Snapshot;
@@ -16,6 +18,59 @@ fn load_images_button(path: &str, skin: crate::theme::Skin) -> crate::design::Bu
     button("load-github-images", "Load Images", skin)
         .on(Ground::Base)
         .a11y_label(format!("Load Images for {path}. {REDIRECT_NOTE}"))
+}
+
+struct PairLayout {
+    stacked: bool,
+    floating: bool,
+    compact: bool,
+    inset: Pixels,
+}
+
+impl PairLayout {
+    fn compact_cards(&self) -> bool {
+        self.compact || (self.stacked && self.floating)
+    }
+
+    fn caption(
+        &self,
+        mode_change: Option<String>,
+        [before, after]: [&ImageState; 2],
+        composite: bool,
+        skin: crate::theme::Skin,
+    ) -> Stateful<Div> {
+        let mut lines = Vec::from_iter(mode_change);
+        // The arrow row elides its trailing text. Keep the delta on a separate line when stacked.
+        match (
+            dimension_change(before, after, self.compact),
+            byte_change(before, after),
+        ) {
+            (Some(d), Some(b)) if !self.stacked => lines.push(format!("{d} · {b}")),
+            (d, b) => lines.extend(d.into_iter().chain(b)),
+        }
+        if composite {
+            for (side, state) in [(MediaSide::Before, before), (MediaSide::After, after)] {
+                if let (Some(facts), Some(kind)) = (facts_line(state), kind(state)) {
+                    lines.push(format!("{}: {facts} · {kind}", side.label()));
+                }
+            }
+        }
+        div()
+            .id("image-change")
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .when(!lines.is_empty(), |d| {
+                d.role(Role::Status).aria_label(lines.join(" · "))
+            })
+            // Keep the After mat in place when only one side exists.
+            .when(lines.is_empty(), |d| {
+                d.child(media_note(None::<String>, skin, Ground::Base))
+            })
+            .children(lines.into_iter().map(|line| {
+                media_note(Some(line.clone()), skin, Ground::Base).debug_selector(|| line)
+            }))
+    }
 }
 
 impl Workbench {
@@ -37,7 +92,7 @@ impl Workbench {
             let top = window.pixel_snap(card.top() - slots[0].top());
             let layout = Some((side, top, card.size.height, scroll.bounds().size.height));
             if previous.read(cx).replace(layout) != layout {
-                reveal_media_bounds(&scroll, card.dilate(SPACE_8), window);
+                crate::design::reveal_media_bounds(&scroll, card.dilate(SPACE_8), window);
             }
         })
     }
@@ -46,17 +101,10 @@ impl Workbench {
     /// `None` for every other file. Only local comparisons start without an action.
     pub(crate) fn image_compare(
         &mut self,
+        floating: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        // A reused tab stop can regain focus when a pending side finishes loading.
-        // Keep that old focus from scrolling a different file to its After card.
-        if std::mem::take(&mut self.media.reset_card_focus)
-            && (self.media.before_focus.is_focused(window)
-                || self.media.after_focus.is_focused(window))
-        {
-            self.diff_focus.focus(window, cx);
-        }
         let (snapshot, file_id) = {
             let v = self.viewport.as_ref()?.borrow();
             (v.snapshot.clone(), v.file.clone())
@@ -149,7 +197,6 @@ impl Workbench {
                     .into_any_element(),
             );
         }
-        let paths = [side_path(file, Side::Left), side_path(file, Side::Right)];
         let jobs = store.show(&file_id);
         self.run_media_jobs(&snapshot, jobs, cx);
         let state = |side: Side| {
@@ -166,22 +213,103 @@ impl Workbench {
                 .unwrap_or(ImageState::Pending)
         };
         let (before, after) = (state(Side::Left), state(Side::Right));
-        let stacked = width < MEDIA_STACK_BELOW;
-        let floating = self.inspector_visible && f32::from(window.viewport_size().width) < 1100.;
-        // A floating panel also caps the pair at single-card width below.
-        let compact_cards = snapshot.remote.is_some() && (compact || (stacked && floating));
-        let tight = compact_cards
-            && compact
-            && [&before, &after]
+        let sides = [&before, &after];
+        let tight = compact
+            && sides
                 .iter()
                 .any(|state| matches!(state, ImageState::Failed(_) | ImageState::Refused { .. }));
+        let layout = PairLayout {
+            stacked: width < MEDIA_STACK_BELOW,
+            floating,
+            compact,
+            inset: if tight { SPACE_8 } else { SPACE_16 },
+        };
+        let skin = self.skin();
+        let availability = eligible(&before, &after);
+        let store = self.media.store.as_mut()?;
+        let pair = availability
+            .is_ok()
+            .then(|| PairId::current(store, &file_id))
+            .flatten();
+        let compare = &mut self.media.compare;
+        if compare.pair != pair {
+            compare.reset(store, pair);
+        }
+        let compare = &self.media.compare;
+        // The dimension line explains unequal sizes when a floating panel leaves little room.
+        // Missing and refused sides already have specific notices.
+        let reason = match (sides, availability) {
+            ([ImageState::Ready(a), ImageState::Ready(b)], Err(why))
+                if !layout.compact_cards() || a.facts.full_size() == b.facts.full_size() =>
+            {
+                Some(why)
+            }
+            _ => None,
+        };
+        let reserve_picker = is_local(&snapshot)
+            && sides
+                .iter()
+                .any(|s| matches!(s, ImageState::Pending | ImageState::Missing));
+        let header = div()
+            .flex()
+            .flex_col()
+            .px(layout.inset)
+            .pt(layout.inset)
+            .gap(SPACE_8)
+            .flex_shrink_0()
+            .when(availability.is_ok() || reserve_picker, |d| {
+                // Reserve the picker row while decoding and for one-sided local files.
+                d.child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .min_h(SEGMENT_TRACK_HEIGHT)
+                        .when(availability.is_ok(), |d| d.child(self.mode_picker(cx))),
+                )
+            })
+            .when_some(reason, |d, why| {
+                d.child(note("compare-why", why, skin, Ground::Base).debug_selector(|| why.into()))
+            })
+            .child(layout.caption(mode, sides, compare.mode != Mode::Pair, skin));
+        let body = if let [ImageState::Ready(a), ImageState::Ready(b)] = sides
+            && compare.mode != Mode::Pair
+        {
+            // Scope both pressed surfaces to this visit to the mode and pair.
+            self.composite(a, b, file, cx)
+                .id(("comparison-control", compare.epoch))
+                .into_any_element()
+        } else {
+            self.side_by_side(file, sides, layout, window, cx)
+                .into_any_element()
+        };
+        let pane = div()
+            .id("image-compare")
+            .track_focus(&self.diff_focus)
+            .key_context("WorkbenchDiff")
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .max_w(width)
+            .bg(skin.base)
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(body);
+        Some(pane.into_any_element())
+    }
+
+    fn side_by_side(
+        &self,
+        file: &FileChange,
+        [before, after]: [&ImageState; 2],
+        layout: PairLayout,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let skin = self.skin();
         let card = |side: Side, state: &ImageState, cx: &mut Context<Self>| {
             let shown = media_side(side);
-            let path = match side {
-                Side::Left => &paths[0],
-                Side::Right => &paths[1],
-            };
+            let path = side_path(file, side);
             let body = match state {
                 ImageState::Ready(ready) => MediaBody::Image {
                     image: ready.image.clone(),
@@ -190,81 +318,169 @@ impl Workbench {
                 },
                 ImageState::Pending => MediaBody::Loading,
                 other => MediaBody::Notice {
-                    text: sentence(other, shown, path).unwrap_or_default().into(),
+                    text: sentence(other, shown, &path).unwrap_or_default().into(),
                     copy_path: (!matches!(other, ImageState::Missing) && !unknown_path(file, side))
                         .then(|| SharedString::from(path.clone())),
                 },
             };
-            let file = file_id.clone();
+            let file = file.id.clone();
             media_card(("image-side", side as usize), shown, body, skin)
-                .when(compact_cards, |card| card.compact())
-                .a11y_label(a11y_label(shown, path, state))
+                .when(layout.compact_cards(), |card| card.compact())
+                .a11y_label(a11y_label(shown, &path, state))
                 .focus_handle(self.media.card_focus(side))
                 .measured_by(&self.media.cards[side as usize])
                 .when_some(facts_line(state), |c, facts| c.facts(facts))
                 .when_some(kind(state), |c, kind| c.kind(kind))
                 .when(matches!(state, ImageState::Ready(_)), |c| {
-                    c.on_open(cx.listener(move |this, _, window, cx| {
-                        this.open_viewer(file.clone(), side, window, cx)
-                    }))
+                    let presentation = self.media.store.as_ref().unwrap().presentation(&ImageKey {
+                        file: file.clone(),
+                        side,
+                    });
+                    c.presentation(presentation)
+                        .on_open(cx.listener(move |this, _, window, cx| {
+                            this.open_viewer(file.clone(), side, window, cx)
+                        }))
                 })
         };
-        let mut lines = Vec::new();
-        lines.extend(mode);
-        let dimensions = dimension_change(&before, &after, compact);
-        let bytes = byte_change(&before, &after);
-        // The arrow row elides its trailing text. Keep the byte count out of
-        // that row when the pane is too narrow to place the cards side by side.
-        match (dimensions, bytes) {
-            (Some(d), Some(b)) if !stacked => lines.push(format!("{d} · {b}")),
-            (d, b) => lines.extend(d.into_iter().chain(b)),
-        }
-        let label = lines.join(" · ");
-        let caption = div()
-            .id("image-change")
-            .flex()
-            .flex_col()
-            .when(!lines.is_empty(), |d| {
-                d.role(Role::Status).aria_label(label)
-            })
-            // Reserve the caption even when only one side exists.
-            .when(lines.is_empty(), |d| {
-                d.child(media_note(None::<String>, skin, Ground::Base))
-            })
-            .children(lines.into_iter().map(|line| {
-                media_note(Some(line.clone()), skin, Ground::Base).debug_selector(|| line)
-            }));
-        let before_card = card(Side::Left, &before, cx);
-        let after_card = card(Side::Right, &after, cx);
-        // With the context panel floating, keep stacked previews at single-card
-        // width so widening the column doesn't push the second landscape below it.
-        let pair = media_pair(before_card, after_card, stacked).when(stacked && floating, |pair| {
+        let pair = media_pair(
+            card(Side::Left, before, cx),
+            card(Side::Right, after, cx),
+            layout.stacked,
+        )
+        .when(layout.stacked && layout.floating, |pair| {
             pair.max_w(MEDIA_STACK_BELOW / 2. - SPACE_16 * 2.)
                 .self_center()
         });
-        Some(
-            div()
-                .id("image-compare")
-                .track_focus(&self.diff_focus)
-                .key_context("WorkbenchDiff")
-                .size_full()
-                .max_w(width)
-                .min_w_0()
-                .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(&self.media.compare_scroll)
-                .bg(skin.base)
-                .child(
-                    div()
-                        .p(if tight { SPACE_8 } else { SPACE_16 })
-                        .flex()
-                        .flex_col()
-                        .gap(SPACE_12)
-                        .child(caption)
-                        .child(self.reveal_focused_card(pair, window, cx)),
-                )
-                .into_any_element(),
-        )
+        div()
+            .id("comparison-cards")
+            .debug_selector(|| "comparison-cards".into())
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.media.compare_scroll)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .px(layout.inset)
+                    .pt(SPACE_12)
+                    .pb(layout.inset)
+                    .child(self.reveal_focused_card(pair, window, cx)),
+            )
+    }
+
+    fn mode_picker(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let compare = &self.media.compare;
+        let pick = cx.listener(|view, ix: &usize, window, cx| {
+            view.media.compare.mode_focus.focus(window, cx);
+            if view.media.compare.mode != Mode::ALL[*ix] {
+                view.change_comparison(Mode::ALL[*ix], 50, cx);
+            }
+        });
+        segmented("compare-modes", "Image comparison", self.skin())
+            .on(Ground::Base)
+            .wrap()
+            .segments(Mode::ALL.map(|m| Segment::new(m.label())))
+            .chosen(compare.mode as usize)
+            .focus_handle(&compare.mode_focus)
+            .on_pick(move |ix, w, c| pick(&ix, w, c))
+    }
+
+    fn composite(&self, a: &Ready, b: &Ready, file: &FileChange, cx: &mut Context<Self>) -> Div {
+        let skin = self.skin();
+        let state = &self.media.compare;
+        let mode = state.mode;
+        let t = state.percent;
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap(SPACE_8)
+            .p(SPACE_16);
+        let mut swipe = None;
+        if matches!(mode, Mode::Swipe | Mode::Onion) {
+            let epoch = state.epoch;
+            let update = cx.listener(move |view, percent: &u8, _, cx| {
+                // Events can still arrive from the previous frame before a redraw.
+                if view.media.compare.epoch == epoch {
+                    view.change_comparison(mode, *percent, cx);
+                }
+            });
+            let set: SetPercent = Rc::new(move |v, w, c| update(&v, w, c));
+            let label = if mode == Mode::Swipe {
+                swipe = Some(Swipe {
+                    after: b.image.clone(),
+                    divider: t,
+                    focus: state.range_focus.clone(),
+                    set: set.clone(),
+                });
+                "Before"
+            } else {
+                "After"
+            };
+            body = body.child(slider(
+                "compare-percent",
+                label,
+                t,
+                &state.range_focus,
+                skin,
+                Ground::Base,
+                set,
+            ));
+        }
+        if state.presentation.failed() {
+            return body.child(crate::design::paint_notice(skin));
+        }
+        let mut label = format!(
+            "{}: Before: {}, After: {}",
+            mode.label(),
+            side_path(file, Side::Left),
+            side_path(file, Side::Right)
+        );
+        let image = match (mode, t) {
+            (Mode::Swipe, _) | (Mode::Onion, 0) => a.image.clone(),
+            (Mode::Onion, 100) => b.image.clone(),
+            _ => {
+                let Some(output) = state.output() else {
+                    return if state.pending() {
+                        body.child(loading(
+                            "comparing",
+                            "Comparing images…",
+                            skin,
+                            Ground::Base,
+                        ))
+                    } else {
+                        body.child(note(
+                            "compare-limit",
+                            "The comparison exceeds the image memory limit.",
+                            skin,
+                            Ground::Base,
+                        ))
+                    };
+                };
+                if mode == Mode::Difference {
+                    let count = pixels::summary(output.changed, a.facts.pixels());
+                    label.push_str(&format!(", {count}"));
+                    body = body.child(note(
+                        "changed-pixels",
+                        format!("{count} · White marks changes."),
+                        skin,
+                        Ground::Base,
+                    ));
+                }
+                output.image.clone()
+            }
+        };
+        body.child(comparison_mat(
+            image,
+            a.preview,
+            label,
+            swipe,
+            skin,
+            state.presentation.clone(),
+        ))
     }
 
     /// The width the diff pane gets beside the panels that are open.

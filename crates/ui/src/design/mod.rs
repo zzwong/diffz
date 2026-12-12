@@ -12,6 +12,7 @@ pub mod markdown;
 pub mod media;
 mod playback;
 pub mod rows;
+pub mod slider;
 #[cfg(test)]
 mod tests;
 mod tokens;
@@ -25,6 +26,7 @@ pub use markdown::*;
 pub use media::*;
 pub use playback::*;
 pub use rows::*;
+pub(crate) use slider::*;
 pub use tokens::*;
 pub use tooltip::*;
 pub use type_style::TypeStyle;

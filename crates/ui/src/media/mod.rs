@@ -1,13 +1,15 @@
 //! Changed images in local and GitHub PR reviews: which files are drawn, the store that reads
 //! and decodes them, the 2-up compare shown in place of the diff rows, and the viewer.
 mod compare;
+mod comparison;
+mod pixels;
 mod playback;
 mod store;
 mod viewer;
 
 pub(crate) use store::*;
 
-use crate::design::{AnchorSlot, MediaSide};
+use crate::design::{AnchorSlot, MediaSide, PreviewNote};
 use diffz_core::{
     domain::{FileId, Side, Snapshot},
     media::{self, Budget, ImageFacts, ImageFormat, MediaError, format_from_path},
@@ -310,10 +312,12 @@ fn image_label(side: MediaSide, path: &str, state: &ImageState, animation: &str)
             ready.facts.height,
             format_bytes(ready.bytes),
             match ready.note() {
-                crate::design::PreviewNote::FirstFrame | crate::design::PreviewNote::Animation =>
-                    animation,
-                crate::design::PreviewNote::Reduced(_) => ", reduced preview",
-                crate::design::PreviewNote::None => "",
+                PreviewNote::FirstFrame | PreviewNote::Animation => animation,
+                PreviewNote::DefaultImage => ", animation, default image only",
+                PreviewNote::Reduced { animated: true, .. } =>
+                    ", animation, reduced default image only",
+                PreviewNote::Reduced { .. } => ", reduced preview",
+                PreviewNote::None => "",
             }
         ),
         ImageState::Pending => format!("{}: {path}, loading", side.label()),
@@ -425,6 +429,7 @@ pub(crate) struct ViewerAt {
 /// two cards, which the viewer gives focus back to.
 pub(crate) struct MediaView {
     pub store: Option<MediaStore>,
+    compare: comparison::Comparison,
     slots: DecodeSlots,
     generation: u64,
     pub viewer: Option<ViewerAt>,
@@ -449,6 +454,7 @@ impl MediaView {
     pub fn new(cx: &mut App) -> Self {
         Self {
             store: None,
+            compare: comparison::Comparison::new(cx),
             slots: cx.default_global::<DecodeSlots>().clone(),
             generation: 0,
             viewer: None,
@@ -470,6 +476,9 @@ impl MediaView {
     }
 
     fn reset_comparison(&mut self) {
+        if let Some(store) = &mut self.store {
+            self.compare.reset(store, None);
+        }
         self.compare_scroll.set_offset(Default::default());
         self.reset_card_focus = true;
     }
@@ -510,11 +519,12 @@ impl MediaView {
             return false;
         };
         let mut closed_viewer = false;
+        let mut reset_pair = false;
         for (before, after) in old.patch.files.iter().zip(&new.patch.files) {
             if before.image_proof == after.image_proof {
                 continue;
             }
-            store.invalidate(&after.id, candidate(new, after));
+            reset_pair |= store.invalidate(&after.id, candidate(new, after));
             if self.viewer.as_ref().is_some_and(|at| at.file == after.id) {
                 self.viewer = None;
                 closed_viewer = true;
@@ -522,6 +532,9 @@ impl MediaView {
         }
         if closed_viewer {
             self.stop_playback();
+        }
+        if reset_pair {
+            self.reset_comparison();
         }
         closed_viewer
     }
@@ -545,9 +558,20 @@ impl MediaView {
     pub fn take_retired(&mut self) -> Vec<Arc<RenderImage>> {
         let mut out = std::mem::take(&mut self.retired);
         if let Some(store) = &mut self.store {
+            self.compare.retire_failed(store);
             out.extend(store.take_retired());
         }
         out
+    }
+
+    #[cfg(test)]
+    pub fn comparison_percent(&self) -> u8 {
+        self.compare.percent
+    }
+
+    #[cfg(test)]
+    pub fn comparison_output(&self) -> Option<Arc<RenderImage>> {
+        self.compare.output().map(|o| o.image.clone())
     }
 
     /// Images decoded and not yet retired.

@@ -174,6 +174,14 @@ impl Gallery {
             let open = open.clone();
             card.on_open(move |_, window, cx| open((pair, side), window, cx))
         };
+        let still = |index: usize, card: MediaCard, side| {
+            opens(
+                card.focus_handle(&self.still_focus[index])
+                    .measured_by(&self.still_anchors[index]),
+                Pair::Settings,
+                side,
+            )
+        };
         let notice_card = |id: &'static str, side: MediaSide, text: &'static str, copy: bool| {
             media_card(
                 id,
@@ -196,7 +204,7 @@ impl Gallery {
         let states = vec![
             specimen(
                 "Changed",
-                Some("Old beside new on the page ground. A size change is named above."),
+                Some("The checker marks transparent pixels. A size change is named above."),
                 skin,
                 pane(
                     skin,
@@ -207,14 +215,14 @@ impl Gallery {
                         .gap(SPACE_12)
                         .child(media_note(Some(change), skin, Ground::Base))
                         .child(media_pair(
-                            opens(
+                            still(
+                                0,
                                 image("media-before", MediaSide::Before, &before, "PNG"),
-                                Pair::Settings,
                                 MediaSide::Before,
                             ),
-                            opens(
+                            still(
+                                1,
                                 image("media-after", MediaSide::After, &after, "JPEG"),
-                                Pair::Settings,
                                 MediaSide::After,
                             ),
                             false,
@@ -229,9 +237,9 @@ impl Gallery {
                     skin,
                     PANE_WIDTH,
                     media_pair(
-                        opens(
+                        still(
+                            2,
                             image("media-focus", MediaSide::Before, &before, "PNG"),
-                            Pair::Settings,
                             MediaSide::Before,
                         )
                         .shown(Shown::Focus),
@@ -375,7 +383,10 @@ impl Gallery {
                 ),
             ),
         ];
-        vec![block("media", "Media card", None, skin, states)]
+        vec![
+            self.range_sample(cx),
+            block("media", "Media card", None, skin, states),
+        ]
     }
 
     /// The viewer over the gallery: the window less a margin, the picture fitted inside.
@@ -422,7 +433,12 @@ impl Gallery {
                     .bg(skin.ground(Ground::Base))
                     .border_1()
                     .border_color(skin.border)
-                    .child(image_fill(picture.image.clone(), picture.preview, skin)),
+                    .child(image_fill(
+                        picture.image.clone(),
+                        picture.preview,
+                        skin,
+                        None,
+                    )),
             )
             .footer(key_hints_without_enter(
                 "gallery-viewer-keys",
@@ -445,6 +461,101 @@ impl Gallery {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn the_changed_specimen_exposes_the_checker_around_the_picture() {
+        let before = Picture::decode(BEFORE).unwrap();
+        let pixels = before.image.as_bytes(0).unwrap().as_chunks::<4>().0;
+        assert!(pixels.iter().any(|p| p[3] == 0));
+        assert!(pixels.iter().any(|p| p[3] == 255));
+    }
+
+    #[gpui_kit::test]
+    fn still_cards_reveal_on_tab_reverse_tab_and_viewer_return(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt;
+        cx.update(gpui_kit::init);
+        let (window, gallery) = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| {
+                    let mut gallery = Gallery::new(window, cx);
+                    gallery.page = Page::Media;
+                    gallery
+                })
+            })
+            .unwrap()
+        });
+        let mut cx = VisualTestContext::from_window(window, cx);
+        cx.simulate_resize(size(px(900.), px(620.)));
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            w.activate_window();
+            gallery.read(c).range.focus.clone().focus(w, c);
+            w.render_frame(c);
+        });
+        let away = |cx: &mut VisualTestContext| {
+            cx.update(|w, c| {
+                gallery.read(c).scroll.set_offset(point(px(0.), px(-1300.)));
+                w.render_frame(c);
+                assert!(gallery.read(c).scroll.offset().y < px(-1000.));
+            });
+        };
+        let visible = |cx: &mut VisualTestContext| {
+            let viewport = cx.update(|w, c| {
+                w.render_frame(c);
+                gallery.read(c).scroll.bounds()
+            });
+            let card = cx.update(|w, c| {
+                let g = gallery.read(c);
+                let focused = g.still_focus.iter().position(|f| f.is_focused(w)).unwrap();
+                g.still_anchors[focused].bounds().unwrap()
+            });
+            assert!(
+                card.top() >= viewport.top() + px(3.)
+                    && card.bottom() <= viewport.bottom() - px(3.),
+                "{card:?} outside {viewport:?}"
+            );
+        };
+        for (key, index, side) in [
+            ("tab", 0, MediaSide::Before),
+            ("tab", 1, MediaSide::After),
+            ("tab", 2, MediaSide::Before),
+            ("shift-tab", 1, MediaSide::After),
+            ("shift-tab", 0, MediaSide::Before),
+        ] {
+            if index != 2 {
+                away(&mut cx);
+            }
+            cx.simulate_keystrokes(key);
+            let opener = gallery.read_with(&cx, |g, _| g.still_focus[index].clone());
+            assert!(cx.update(|w, _| opener.is_focused(w)));
+            visible(&mut cx);
+            cx.simulate_keystrokes("enter");
+            cx.simulate_event(KeyUpEvent {
+                keystroke: Keystroke::parse("enter").unwrap(),
+            });
+            cx.update(|w, c| {
+                let g = gallery.read(c);
+                assert_eq!(g.viewer, Some((Pair::Settings, side)));
+                assert!(g.viewer_focus.contains_focused(w, c));
+            });
+            away(&mut cx);
+            cx.simulate_keystrokes("escape");
+            cx.update(|w, c| {
+                assert!(gallery.read(c).viewer.is_none());
+                assert!(opener.is_focused(w));
+            });
+            visible(&mut cx);
+        }
+        cx.update(|w, c| {
+            gallery.update(c, |g, c| {
+                g.pick_page(Page::Controls, w, c);
+                assert!(g.focus.is_focused(w));
+                g.pick_page(Page::Media, w, c);
+            });
+            w.render_frame(c);
+            assert_eq!(gallery.read(c).scroll.offset().y, px(0.));
+        });
+    }
 
     fn media_gallery(cx: &mut TestAppContext) -> (Entity<Gallery>, &mut VisualTestContext) {
         use std::{cell::RefCell, rc::Rc};
@@ -578,7 +689,8 @@ mod tests {
             });
         };
         let at = |cx: &mut VisualTestContext| gallery.read_with(cx, |g, _| g.viewer);
-        cx.simulate_keystrokes("tab tab tab tab tab tab tab");
+        // The slider is the first stop on the page after the gallery chrome.
+        cx.simulate_keystrokes("tab tab tab tab tab tab tab tab");
         for (side, arrow, other) in [
             (MediaSide::Before, "right", MediaSide::After),
             (MediaSide::After, "left", MediaSide::Before),

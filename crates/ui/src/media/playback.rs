@@ -129,7 +129,19 @@ impl Workbench {
     pub(super) fn viewer_surface(&self, ready: &Ready, cx: &mut Context<Self>) -> ImageSurface {
         let player = &self.media.playback;
         let image = player.image.as_ref().unwrap_or(&ready.image);
-        let surface = image_fill(image.clone(), ready.preview, self.skin());
+        // Share a still's device refusal across cards and the viewer. A failed
+        // animation frame must not poison the still that replaces it.
+        let presentation = if player.image.is_none() {
+            self.media.viewer.as_ref().and_then(|at| {
+                Some(self.media.store.as_ref()?.presentation(&ImageKey {
+                    file: at.file.clone(),
+                    side: at.side,
+                }))
+            })
+        } else {
+            None
+        };
+        let surface = image_fill(image.clone(), ready.preview, self.skin(), presentation);
         if ready.source_digest.is_none() || player.refusal.is_some() {
             return surface;
         }

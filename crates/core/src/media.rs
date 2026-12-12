@@ -143,7 +143,8 @@ pub struct Decoded {
     /// The dimensions of `rgba`. Only `facts.full_size()` represents full resolution.
     pub preview: PreviewSize,
     pub rgba: Vec<u8>,
-    /// A GIF with another image or a WebP with the animation feature.
+    /// A PNG or WebP with animation metadata, or a GIF with another image.
+    /// The default PNG image need not be part of the animation.
     pub animated: bool,
 }
 
@@ -333,10 +334,12 @@ fn decode_checked(
         ImageError::Unsupported(_) => MediaError::Unsupported,
         _ => MediaError::Corrupt,
     };
+    let mut animated = false;
     let image = match facts.format {
         ImageFormat::Png => {
             let decoder = PngDecoder::with_limits(Cursor::new(bytes), limits).map_err(refused)?;
             agree(&decoder, &facts)?;
+            animated = decoder.is_apng().map_err(refused)?;
             image::DynamicImage::from_decoder(decoder).map_err(refused)?
         }
         ImageFormat::Jpeg => {
@@ -356,6 +359,6 @@ fn decode_checked(
         facts,
         preview: facts.full_size(),
         rgba: rgba.into_raw(),
-        animated: false,
+        animated,
     })
 }

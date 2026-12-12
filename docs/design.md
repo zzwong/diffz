@@ -141,7 +141,8 @@ code font: `diff_label_size` is one point under it and `diff_glyph_size` two.
 - **Current** is what the main view is showing: the open file, the active
   thread. It is the accent `tint` with `Text` ink, in Semibold.
 - **Chosen** is a segment selected in a set. It is a solid accent fill in
-  Semibold, with `on_accent` ink.
+  Semibold, with `chosen_ink`: `on_accent` when it reads at 4.5:1, otherwise
+  solved against the accent fill.
 
 A row can be current and under the cursor at once. Then the cursor look wins
 and the row keeps Semibold. Hover is the `control_hover` fill. Focus is the
@@ -235,6 +236,15 @@ state directory and opens no review.
   side solves the ring against its own ground, `Surface` on the panel and
   `Base` on the page. In Frames, Tab scrolls the divider into view. Drag it
   or use Left and Right.
+- `slider.rs`: `slider` is a single tab stop with a visible label and a
+  percentage. It exposes a named slider with the current value, bounds 0 and
+  100, step 1 and value actions. Left and Down subtract one point, Right and
+  Up add one, and Home and End jump to the ends. Press the rail to jump or
+  drag past its bounds to reach either end. Only the pressed surface tracks
+  movement, from the first motion through release. The thumb and focus ring use the
+  ring ink on the actual ground; the rail uses Muted. Try it on Media in the
+  gallery. A second drag surface can share that keyboard stop. Changing
+  comparison mode or file ends a drag, even when returning before release.
 - `rows.rs`: `ListRow` with the cursor, current and chosen looks above (its tail
   can be set in the code font), match letters, one or several keycaps, a check
   for the row in use, an optional code prefix (a short SHA), a line of chips, a
@@ -283,7 +293,7 @@ state directory and opens no review.
   when it floats. If two panels leave too little room for the action,
   close one to see Load Images. Keyboard and pointer activation both
   require a visible disclosure. The refresh shortcut uses the same
-  unobscured width. Narrow GitHub cards stack Copy Path below the notice
+  unobscured width. Narrow cards stack Copy Path below the notice
   and give the icon’s column to the explanation. The format chip wraps
   below the dimensions and file size when they cannot share a line.
   Both loading indicators share the height of one full-sized placeholder.
@@ -293,13 +303,18 @@ state directory and opens no review.
   lines. A concurrent file mode change keeps its own line even when a
   preview fails. A missing side has no size. Equal sizes do not imply equal
   images.
-  Only an animated GIF or WebP
-  gets the neutral “Animation · first frame only” chip beside the side name.
+  Animated PNGs show only the default image, which can differ from the
+  first animation frame. The cards and viewer identify it even when reduced.
+  These files have no playback or still-image comparison controls.
+  Animated GIFs and WebPs get the neutral “Animation · first frame only”
+  chip beside the side name.
   The viewer shortens the path from the left to keep the side and animation
-  label visible. Both views start with the first canvas before disposal,
-  with transparent space around an inset frame. The cards never play.
-  Tab reveals the focused animation card in the Media gallery, and Esc
-  brings the opener back into view.
+  label visible. For GIF and WebP, both views start with the first canvas
+  before disposal, with transparent space around an inset frame. The cards
+  never play.
+  The Media gallery opens the viewer from the Changed, Focused and
+  Animation specimens. Tab and Shift-Tab reveal the focused card, and
+  Esc brings the opener back into view.
   Before decoding WebP, diffz checks a conservative upper bound against a
   separate 128 MiB working memory limit per decode. The estimate for decoding
   tables can rule out even small, valid lossless frames or compressed alpha
@@ -375,9 +390,10 @@ state directory and opens no review.
   focused controls, but the wheel can still scroll them out of view.
 
   Playback is available only for local GIFs. In a GitHub pull request,
-  Load Images shows only the first frame of an animation, even in the
-  viewer. The viewer offers no playback controls, and playback shortcuts
-  never read the file again. A change to the file’s listing evidence
+  Load Images shows only the default image of an animated PNG or the
+  first frame of an animated GIF or WebP, even in the viewer. The viewer
+  offers no playback controls, and playback shortcuts never read the file
+  again. A change to the file’s listing evidence
   closes its viewer and cancels any pending work for the old evidence.
 
   In a local review, only Play or the first step reads the GIF again.
@@ -396,6 +412,36 @@ state directory and opens no review.
   WebP stays still: the codec can allocate from a later frame’s dimensions
   before checking them, and even the checked still workspace exceeds the
   playback allowance.
+
+- `media/mat.rs`: changed still images start side by side. Only equal original
+  dimensions and two full-resolution textures enable the other modes. The
+  segmented choice stays above the scrolling cards and wraps in a narrow pane.
+  Image comparisons reserve room for the controls even when the context panel
+  floats. Tab and Shift-Tab reveal the focused card, including on return from
+  the viewer. Layout changes reveal it again, but wheel scrolling stays put.
+  Switching files from a comparison control or Copy Path returns focus to
+  the diff so the next file shortcut still works. Changes to the file mode
+  and size stay visible. Swipe, Onion Skin and Difference also show
+  each side’s dimensions, byte size and format there. A reduced preview
+  keeps its original dimensions but never enables these modes.
+  A checker of Base and its control hover fill marks transparent pixels inside
+  each fitted still, even for an added file or unequal sizes. A thin fit keeps
+  at least one device pixel on each axis inside the mat. Swipe clips both
+  versions at the same divider without changing their fit. The line disappears
+  if the image is too narrow to show both the divider and the picture.
+  Drag the picture or adjust the Before slider. Onion Skin varies the share
+  of After, mixing colour weighted by alpha and returning straight pixels;
+  its endpoints use the originals. Difference marks a pixel white if any
+  straight colour or alpha byte differs and black otherwise. Its count and
+  percentage exclude the replicated border. Blend and difference run off the
+  interface thread and charge a single padded result to the review's image
+  budget. Switching modes uses the two decoded images without reading the
+  files again. Refreshing an unchanged review replaces the comparison
+  result, not the decoded originals. If the listing changes the evidence for
+  this file, the reader discards the result and resets to Side by Side.
+  If the device rejects a texture, matching sides, the viewer and derived
+  modes share the failure while the pair is retained. The notice replaces
+  the image, the result is retired and adjustments do not retry.
 - `markdown.rs`: the rendered-Markdown style for descriptions and comments, and
   `markdown`, which applies it at the body size.
 - `a11y.rs`: the disabled state that assistive technology reads, and the

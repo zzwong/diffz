@@ -206,6 +206,12 @@ impl Skin {
         c(self.on_rgb(self.spec.accent))
     }
 
+    /// Keep the usual solid accent ink unless a custom fill needs more contrast.
+    pub(crate) fn chosen_ink(self) -> Hsla {
+        let fill = to_rgb(self.accent);
+        c(self.solve(self.on_rgb(fill), fill, READ_RATIO))
+    }
+
     /// A solid `accent` fill under the pointer. It moves away from `on_accent`, so the text
     /// on it gains contrast rather than losing it.
     pub fn accent_hover(self) -> Hsla {
@@ -655,6 +661,32 @@ mod tests {
             );
             assert_eq!(to_rgb(skin.on(c(Rgb(255, 255, 255)))), darkest);
             assert_eq!(to_rgb(skin.on(c(Rgb(0, 0, 0)))), lightest);
+        }
+    }
+
+    #[test]
+    fn comparison_controls_contrast_with_their_actual_fills() {
+        let check = |ink, fill, minimum| {
+            let ratio = to_rgb(ink).contrast_ratio(to_rgb(fill));
+            assert!(ratio >= minimum, "{ink:?} on {fill:?} is {ratio}:1");
+        };
+        let mut spec = SkinSpec::builtin(Mode::Dark);
+        spec.accent = Rgb(116, 116, 116);
+        let custom = Skin::build(&spec, true, |t| spec.token(t));
+        assert!(to_rgb(custom.on_accent()).contrast_ratio(spec.accent) < READ_RATIO);
+        for skin in [Skin::new(true), Skin::new(false), custom] {
+            for ground in [Ground::Raised, Ground::Base] {
+                let fill = skin.ground(ground);
+                check(skin.ink(Ink::Text, fill), fill, 4.5);
+                check(skin.ink(Ink::Muted, fill), fill, 4.5);
+                check(skin.focus_ring(ground), fill, 3.);
+            }
+            for chosen in [false, true] {
+                let colors = crate::design::segment_colors(chosen, skin, Ground::Base);
+                let fill = colors.fill.unwrap_or_else(|| skin.control(Ground::Base));
+                check(colors.ink, fill, 4.5);
+                check(colors.hover_ink, colors.hover.unwrap_or(fill), 4.5);
+            }
         }
     }
 
