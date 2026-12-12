@@ -80,6 +80,8 @@ impl PicturePreview {
 pub(crate) struct DescriptionImage<'a> {
     pub index: usize,
     pub name: &'a str,
+    /// A short occurrence and side label that fits even a tall, narrow mat.
+    pub identity: Option<&'a str>,
     pub dimensions: Option<(u32, u32)>,
     pub host: Option<&'a str>,
     pub mat: ImageMat,
@@ -141,20 +143,22 @@ struct Exposure {
 }
 
 impl PromptPress {
-    fn interrupt(&self) {
+    pub fn interrupt(&self) {
         self.0.pointer.set(false);
         self.0.keyboard.set(false);
     }
 
-    fn pointer_down(&self) {
+    pub fn pointer_down(&self) {
         self.0.pointer.set(true);
     }
 
-    fn key_down(&self) {
-        self.0.keyboard.set(true);
+    pub fn key_down(&self, event: &KeyDownEvent) {
+        if activation(event) && !event.is_held {
+            self.0.keyboard.set(true);
+        }
     }
 
-    fn accepts(&self, event: &ClickEvent) -> bool {
+    pub fn accepts(&self, event: &ClickEvent) -> bool {
         match event {
             ClickEvent::Keyboard(_) => self.0.keyboard.take(),
             _ => self.0.pointer.take(),
@@ -225,7 +229,7 @@ impl Prompt {
                     if event.is_held || !keyboard.disclosed(window, cx) {
                         window.prevent_default();
                     } else {
-                        keyboard.press.key_down();
+                        keyboard.press.key_down(event);
                     }
                 }
             })
@@ -306,7 +310,17 @@ impl DescriptionImage<'_> {
         let lines = self
             .host
             .map_or(0, |host| host.len().div_ceil(HOST_COLUMNS));
-        let disclosure = ROW_HEIGHT_TWO_LINE + px(Ty::Caption.line_height() * lines as f32);
+        let identity = self.identity.map(|text| {
+            caption(text.into())
+                .id(("description-identity", i))
+                .aria_label(text.to_owned())
+                .flex_shrink_0()
+                .test_support()
+        });
+        let mut disclosure = ROW_HEIGHT_TWO_LINE + px(Ty::Caption.line_height() * lines as f32);
+        if identity.is_some() && self.host.is_some() {
+            disclosure += px(Ty::Caption.line_height()) + SPACE_4;
+        }
         let mut frame = card(("description-image", i), name.to_owned(), skin)
             .frame()
             // A ratio transfers the height limits back to width unless both
@@ -327,10 +341,12 @@ impl DescriptionImage<'_> {
             ImageMat::Pending => frame
                 .aria_label(format!("Loading {name}"))
                 .focus_visible(move |s| s.shadow(ring))
+                .children(identity)
                 .child(caption("Loading image…".into())),
             ImageMat::Failed(why) => frame
                 .aria_label(format!("{name}: {why}"))
                 .focus_visible(move |s| s.shadow(ring))
+                .children(identity)
                 .child(caption(why)),
             ImageMat::Load(scroll, press) => {
                 let host = self.host.expect("Load requires a disclosed host");
@@ -344,7 +360,7 @@ impl DescriptionImage<'_> {
                     .on_click(prompt.click(activate));
                 frame
                     .aria_label(format!("{name} from {host}"))
-                    // Measure the host and action together, not the surrounding mat.
+                    // Require the identity, full host and action to be visible together.
                     .child(
                         div()
                             .flex()
@@ -352,6 +368,7 @@ impl DescriptionImage<'_> {
                             .items_center()
                             .flex_shrink_0()
                             .gap(SPACE_4)
+                            .children(identity)
                             .child(
                                 caption(label)
                                     .whitespace_nowrap()
@@ -365,7 +382,11 @@ impl DescriptionImage<'_> {
                                     .child(load),
                             )
                             .on_children_prepainted(move |children, window, cx| {
-                                let bounds = children[0].union(&children[1].dilate(SPACE_4));
+                                let (action, labels) = children.split_last().unwrap();
+                                let mut bounds = action.dilate(SPACE_4);
+                                for label in labels {
+                                    bounds = bounds.union(label);
+                                }
                                 prompt.measure(bounds, window, cx);
                             }),
                     )
@@ -388,6 +409,7 @@ impl DescriptionImage<'_> {
                             .flex_col()
                             .items_center()
                             .gap(SPACE_4)
+                            .children(identity)
                             .child(
                                 div()
                                     .w_full()
@@ -411,6 +433,87 @@ impl DescriptionImage<'_> {
             }
         }
     }
+}
+
+/// Evidence compares two independent occurrences. Each keeps its own fit,
+/// accessible name and preview caveat, even at the minimum window width.
+pub(crate) fn picture_pair_overlay(
+    pictures: [(&str, Result<PicturePreview, String>); 2],
+    skin: Skin,
+) -> Overlay {
+    let columns = ["Before", "After"]
+        .into_iter()
+        .zip(pictures)
+        .enumerate()
+        .map(|(index, (side, (name, picture)))| {
+            let (label, detail, surface) = match picture {
+                Ok(picture) => {
+                    let facts = picture.facts;
+                    (
+                        picture.label(&format!(
+                            "{side}: {name}, {} by {} pixels",
+                            facts.width, facts.height
+                        )),
+                        picture.label(&format!("{} × {}", facts.width, facts.height)),
+                        picture.surface(skin).into_any_element(),
+                    )
+                }
+                Err(message) => (
+                    format!("{side}: {name}, {message}"),
+                    message,
+                    div().into_any_element(),
+                ),
+            };
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(SPACE_8)
+                .child(
+                    div()
+                        .ty(Ty::Heading)
+                        .text_color(skin.ink(Ink::Text, skin.raised))
+                        .child(side),
+                )
+                .child(
+                    div()
+                        .id(("pair-picture", index))
+                        .role(Role::Image)
+                        .aria_label(label)
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .p(SPACE_12)
+                        .rounded(RADIUS_MD)
+                        .bg(skin.base)
+                        .border_1()
+                        .border_color(skin.border)
+                        .child(surface)
+                        .test_support(),
+                )
+                .child(crate::design::note(
+                    ("pair-detail", index),
+                    detail,
+                    skin,
+                    Ground::Raised,
+                ))
+        });
+    fill_overlay("picture-pair", "Before and after", skin)
+        .child(
+            div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .gap(SPACE_12)
+                .children(columns),
+        )
+        .footer(crate::design::key_hints_without_enter(
+            "picture-keys",
+            &[("Esc", "Close")],
+            skin,
+            Ground::Raised,
+        ))
 }
 
 /// A standalone picture has no comparison side or side-switching shortcut.
@@ -485,6 +588,7 @@ mod tests {
             let image = DescriptionImage {
                 index: 2,
                 name: "Settings",
+                identity: None,
                 dimensions: None,
                 host: None,
                 mat: ImageMat::Ready(PicturePreview {

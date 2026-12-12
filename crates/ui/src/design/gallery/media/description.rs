@@ -63,7 +63,12 @@ impl Gallery {
                 (index < 3 || matches!(mat, ImageMat::Ready(..))).then_some((320, 200));
             let block = DescriptionImage {
                 index,
-                name: "Canvas",
+                name: if index == 4 {
+                    "1. Before · Canvas"
+                } else {
+                    "Canvas"
+                },
+                identity: (index == 4).then_some("1. Before"),
                 dimensions,
                 host: (index == 4).then_some("images.example.org"),
                 mat,
@@ -77,7 +82,12 @@ impl Gallery {
                     handle.focus(window, cx);
                 } else {
                     g.viewer_return = Some(handle.clone());
-                    g.viewer = Some((Pair::Description, MediaSide::Before));
+                    let pair = if index == 4 {
+                        Pair::Evidence
+                    } else {
+                        Pair::Description
+                    };
+                    g.viewer = Some((pair, MediaSide::Before));
                     g.viewer_focus.focus(window, cx);
                 }
             });
@@ -90,7 +100,7 @@ impl Gallery {
         specimen(
             "Description",
             Some(
-                "A declared size holds its space. Load uses a bundled image. Enter opens it; Esc returns here.",
+                "A declared size holds its space. Load uses a bundled image. Open it to compare Before and After. Esc returns here.",
             ),
             skin,
             row,

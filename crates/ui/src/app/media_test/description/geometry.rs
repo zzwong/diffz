@@ -4,9 +4,22 @@ use gpui_kit::{App, Bounds, InputEvent, KeyDownEvent, KeyUpEvent, Keystroke, Pix
 const PANEL: &str = "overview-scroll-description";
 
 fn prompt(w: &Window, index: usize, host: &str) -> Bounds<Pixels> {
+    let name = format!("{}. Canvas", index + 1);
+    assert_eq!(
+        w.find(("description-identity", index)).label(),
+        Some(format!("Image {}", index + 1).as_str())
+    );
+    named_prompt(w, index, host, &name)
+}
+
+fn named_prompt(w: &Window, index: usize, host: &str, name: &str) -> Bounds<Pixels> {
     let viewport = w.find(PANEL).bounds();
     let mat = w.find(("description-image", index));
-    assert_eq!(mat.label(), Some(format!("Canvas from {host}").as_str()));
+    assert_eq!(mat.label(), Some(format!("{name} from {host}").as_str()));
+    assert_eq!(
+        w.find(("description-load", index)).label(),
+        Some(format!("Load {name} from {host}").as_str())
+    );
     let label = w.find(("description-host", index)).bounds();
     let ring = w
         .find(("description-action", index))
@@ -38,7 +51,7 @@ fn extreme_declared_and_decoded_ratios_fit_the_panel(cx: &mut TestAppContext) {
             let (_, v) = open(cx, &body, blobs.clone());
             v.update(|w, cx| {
                 first_picture(w, cx);
-                let frame = prompt(w, 0, "images.example.org");
+                let frame = named_prompt(w, 0, "images.example.org", "Canvas");
                 if declared {
                     assert_eq!(frame.size, expected);
                 }
@@ -410,7 +423,7 @@ fn long_disclosure_cannot_authorize_until_the_prompt_fits(cx: &mut TestAppContex
     settle(v);
     assert!(blobs.images.lock().unwrap().is_empty());
     v.update(|w, cx| {
-        prompt(w, 0, &host);
+        named_prompt(w, 0, &host, "Canvas");
         assert!(w.find(("description-host", 0usize)).bounds().size.height >= px(240.));
         w.press("enter", cx);
     });

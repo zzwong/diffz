@@ -51,7 +51,7 @@ fn settle(window: &mut Window, cx: &mut gpui_kit::App) {
 fn the_selector_names_each_kind_whether_or_not_the_pointer_is_on_the_panel(
     cx: &mut TestAppContext,
 ) {
-    for (review, count) in [(opened("a.rs", "new"), 4), (with_sessions(), 5)] {
+    for (review, count) in [(opened("a.rs", "new"), 5), (with_sessions(), 6)] {
         let (window, workbench) = offline_workbench(cx);
         cx.update_window(window, |_, window, cx| {
             workbench.update(cx, |app, cx| {
@@ -163,6 +163,9 @@ fn summary_cells_fit_the_narrow_panel_and_return_focus_to_its_title(cx: &mut Tes
             assert!(app.read(cx).context_selector.is_focused(window));
         }
         window.press("right", cx);
+        assert_eq!(app.read(cx).shown_kind(), ContextKind::Evidence);
+        window.press("right", cx);
+        assert_eq!(app.read(cx).shown_kind(), ContextKind::Description);
         window.press("down", cx);
         window.press("down", cx);
         window.press("right", cx);
@@ -608,6 +611,45 @@ fn release_review() -> Opened {
     }];
     review.snapshot.overview.description = Some("More details. ".repeat(160));
     review
+}
+
+#[gpui_kit::test]
+fn a_release_row_keeps_focus_when_enter_applies_and_clears_the_filter(cx: &mut TestAppContext) {
+    use diffz_core::{palette::Palette, theme::Theme};
+
+    // The middle two palettes switch hover treatments when the row becomes current.
+    for selection in ["#504945", "#696969", "#6a6a6a", "#6c6c6c"] {
+        let palette = include_str!("../../../core/tests/fixtures/themes/gruvbox/colors.toml")
+            .replace("#504945", selection);
+        let (app, visual) = description(release_review(), cx);
+        visual.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.theme = Some(Theme::from_palette(Palette::parse(&palette).unwrap()));
+                cx.notify();
+            });
+            settle(window, cx);
+            for key in ["down", "down", "tab", "tab", "tab"] {
+                window.press(key, cx);
+            }
+            // A strong handle would keep the row's implicit focus alive for the test.
+            let focus = window.focused(cx).unwrap().downgrade();
+            for expected in [Some(0), None] {
+                window.press("enter", cx);
+                settle(window, cx);
+                assert_eq!(app.read(cx).release_filter, expected, "{selection}");
+                assert!(
+                    focus.upgrade().is_some_and(|f| f.is_focused(window)),
+                    "{selection}"
+                );
+                assert_description_ring(window, ("release", 0usize));
+            }
+            for expected in [Some(0), None] {
+                window.click(("release", 0usize), cx);
+                settle(window, cx);
+                assert_eq!(app.read(cx).release_filter, expected, "{selection}");
+            }
+        });
+    }
 }
 
 #[gpui_kit::test]

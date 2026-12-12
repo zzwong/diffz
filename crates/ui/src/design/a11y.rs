@@ -21,6 +21,15 @@ impl Control {
         self.inner
     }
 
+    /// Enabled controls use the inner element's accessibility node unchanged.
+    pub fn observed(self) -> AnyElement {
+        #[cfg(test)]
+        if self.enabled {
+            return self.inner.test_support().into_any_element();
+        }
+        self.into_any_element()
+    }
+
     pub fn enabled(&self) -> bool {
         self.enabled
     }

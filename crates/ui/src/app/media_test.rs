@@ -65,7 +65,9 @@ impl WorkbenchServices for Blobs {
             .split('/')
             .next()
             .unwrap();
-        if host != "example.org" {
+        if host == "localhost" {
+            Access::Blocked
+        } else if host != "example.org" {
             Access::Load {
                 host: host.into(),
                 source: source.clone(),

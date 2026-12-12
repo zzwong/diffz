@@ -594,7 +594,7 @@ impl RenderOnce for Button {
             }
         }
         let Some(reason) = self.disabled.clone() else {
-            return control.into_any_element();
+            return control.observed();
         };
         match self.reason {
             ReasonAt::Below => div()

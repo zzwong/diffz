@@ -413,7 +413,12 @@ fn repeated_images_around_video_keep_their_source_consent_and_accessible_opener(
             revealed(w, i);
             let opener = w.find(("description-image", i));
             assert_eq!(opener.role(), Some(Role::Button));
-            assert_eq!(opener.label(), Some("Open Canvas"));
+            let label = if i == 0 {
+                "Open 1. Canvas"
+            } else {
+                "Open 2. After · Canvas"
+            };
+            assert_eq!(opener.label(), Some(label));
         });
     }
 }
