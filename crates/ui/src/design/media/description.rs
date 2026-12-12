@@ -382,8 +382,11 @@ impl DescriptionImage<'_> {
                                     .child(load),
                             )
                             .on_children_prepainted(move |children, window, cx| {
-                                let bounds =
-                                    children[0].union(&children.last().unwrap().dilate(SPACE_4));
+                                let (action, labels) = children.split_last().unwrap();
+                                let mut bounds = action.dilate(SPACE_4);
+                                for label in labels {
+                                    bounds = bounds.union(label);
+                                }
                                 prompt.measure(bounds, window, cx);
                             }),
                     )

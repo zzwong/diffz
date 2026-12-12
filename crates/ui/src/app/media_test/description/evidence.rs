@@ -741,6 +741,73 @@ fn evidence_and_description_wheel_round_trips_require_a_fresh_press(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+fn evidence_host_edge_covered_on_enter_requires_a_fresh_press(cx: &mut TestAppContext) {
+    check_host_edge_obstruction(cx, false);
+}
+
+#[gpui_kit::test]
+fn evidence_host_edge_covered_while_holding_enter_cancels_the_press(cx: &mut TestAppContext) {
+    check_host_edge_obstruction(cx, true);
+}
+
+fn check_host_edge_obstruction(cx: &mut TestAppContext, already_pressed: bool) {
+    let blobs = Arc::new(Blobs::default());
+    let pair = PAIR.replace("images.example.org", "www.screenshots.example.org");
+    let (app, v) = open(cx, &format!("{pair}\n\n{pair}"), blobs.clone());
+    evidence(&app, v);
+    v.update(|w, cx| {
+        for _ in 0..7 {
+            w.press("tab", cx);
+        }
+        let i = 2usize;
+        visible(w, i);
+        let identity = w.find(("description-identity", i));
+        assert_eq!(identity.label(), Some("3. Before"));
+        let action = w
+            .find(("description-action", i))
+            .bounds()
+            .dilate(crate::design::SPACE_4);
+        let host = w.find(("description-host", i)).bounds();
+        // Cover only the part of the host that extends past both other children.
+        let mut edge = host;
+        edge.size.width = (identity.bounds().union(&action).left() - host.left()) / 2.;
+        assert!(edge.size.width > px(0.));
+        let tip = crate::design::watch_tip(w, cx);
+        if already_pressed {
+            geometry::down(w, cx, "enter", false);
+            tip.set(Some(edge));
+            w.refresh();
+            w.render_frame(cx);
+            tip.set(None);
+            geometry::up(w, cx, "enter");
+        } else {
+            tip.set(Some(edge));
+            w.press("enter", cx);
+            tip.set(None);
+        }
+    });
+    settle(v);
+    v.update(|w, cx| {
+        let d = app.read(cx).media.description.as_ref().unwrap();
+        assert!(!d.image(2).unwrap().consent);
+        assert!(blobs.images.lock().unwrap().is_empty());
+        visible(w, 2);
+        w.press("enter", cx);
+    });
+    settle(v);
+    v.update(|_, cx| {
+        let d = app.read(cx).media.description.as_ref().unwrap();
+        let chosen = d.image(2).unwrap();
+        assert!(chosen.consent);
+        assert!(!d.image(0).unwrap().consent);
+        assert_eq!(
+            blobs.images.lock().unwrap().as_slice(),
+            std::slice::from_ref(&chosen.picture.source)
+        );
+    });
+}
+
+#[gpui_kit::test]
 fn evidence_file_disclosure_cannot_be_clipped_mid_press(cx: &mut TestAppContext) {
     for keyboard in [false, true] {
         let blobs = Arc::new(Blobs::default());
