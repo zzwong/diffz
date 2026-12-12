@@ -185,6 +185,73 @@ fn composer_table_tab_and_space_cannot_discard_the_saved_draft(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
+fn composer_table_cycles_enabled_controls_and_activates_the_focused_one(cx: &mut TestAppContext) {
+    let (app, cx) = compose(cx, 280.);
+    cx.simulate_keystrokes("/ enter");
+    let stops = cx.update(|w, c| {
+        w.render_frame(c);
+        let editor = &app.read(c).composer;
+        let buttons = &editor.table_buttons;
+        [
+            buttons.back.clone(),
+            buttons.fewer[0].clone(),
+            editor.table_columns_input.read(c).focus_handle(c),
+            buttons.more[0].clone(),
+            buttons.fewer[1].clone(),
+            editor.table_rows_input.read(c).focus_handle(c),
+            buttons.more[1].clone(),
+            buttons.insert.clone(),
+        ]
+    });
+    let step = |cx: &mut VisualTestContext, key, index: usize| {
+        press(cx, key);
+        cx.update(|w, c| {
+            w.render_frame(c);
+            assert!(
+                stops[index].is_focused(w),
+                "{key} should reach stop {index}"
+            );
+            assert!(app.read(c).discard_candidate.is_none());
+        });
+        assert!(cx.debug_bounds("discard-line").is_none());
+    };
+    for index in [2, 3, 4, 5, 6, 7, 0, 1, 2] {
+        step(cx, "tab", index);
+    }
+    for index in [1, 0, 7, 6, 5, 4, 3, 2] {
+        step(cx, "shift-tab", index);
+    }
+    cx.simulate_keystrokes("end backspace");
+    for index in [3, 4, 5, 6, 0] {
+        step(cx, "tab", index);
+    }
+    step(cx, "shift-tab", 6);
+    step(cx, "tab", 0);
+    press(cx, "enter");
+    cx.update(|w, c| {
+        w.render_frame(c);
+        assert_eq!(
+            app.read(c).composer.comment_slash,
+            Some(SlashMenu::Commands)
+        );
+    });
+    cx.simulate_keystrokes("enter");
+    step(cx, "shift-tab", 5);
+    step(cx, "tab", 6);
+    step(cx, "space", 6);
+    cx.update(|_, c| assert_eq!(app.read(c).composer.table_rows, 3));
+    step(cx, "tab", 7);
+    press(cx, "enter");
+    cx.update(|w, c| {
+        let a = app.read(c);
+        assert!(a.composer.comment_slash.is_none());
+        assert!(a.composer.draft_input.read(c).focus_handle(c).is_focused(w));
+        assert!(draft(a).body.contains("Column 3"));
+        assert_eq!(draft(a).body.lines().count(), 5);
+    });
+}
+
+#[gpui_kit::test]
 fn composer_format_from_preview_keeps_workbench_shortcuts_and_escape_in_the_form(
     cx: &mut TestAppContext,
 ) {
@@ -360,6 +427,7 @@ fn composer_tab_reaches_remove_and_keeps_the_next_reply_in_view(cx: &mut TestApp
             let index = if key == "tab" { 0 } else { 30 };
             assert!(a.composer.reply_controls[index].is_focused(w));
             assert_eq!(a.composer.comment_slash_index, index);
+            assert_eq!(a.composer.reply_cursor(w), (index != 0).then_some(index));
         });
         let rows = cx.debug_bounds("comment-menu-rows").unwrap();
         inside(cx, rows, &[name]);

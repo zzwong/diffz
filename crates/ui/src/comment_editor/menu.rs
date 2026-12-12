@@ -55,6 +55,11 @@ impl Workbench {
             let name = if delta < 0 { "Fewer" } else { "More" };
             icon_button((id, side), icon, format!("{name} {axis}"), skin)
                 .style(ButtonStyle::Quiet)
+                .focus_handle(if delta < 0 {
+                    &self.composer.table_buttons.fewer[side]
+                } else {
+                    &self.composer.table_buttons.more[side]
+                })
                 .on(on)
                 .on_click(
                     cx.listener(move |a, _, w, c| a.step_table_dimension(columns, delta, w, c)),
@@ -101,6 +106,8 @@ impl Workbench {
         let mut back = button("comment-menu-back", "Back", skin);
         if self.composer.comment_slash == Some(SlashMenu::Replies) {
             back = back.focus_handle(&self.composer.reply_controls[0]);
+        } else if self.composer.comment_slash == Some(SlashMenu::Table) {
+            back = back.focus_handle(&self.composer.table_buttons.back);
         }
         div()
             .flex()
@@ -212,7 +219,19 @@ impl Workbench {
                 }
             }
             SlashMenu::Table => {
-                hints = &[("←↑→↓", "Resize"), ("Esc", "Close")];
+                if self.composer.menu_focus.contains_focused(window, cx) {
+                    hints = &[("Tab", "Move"), ("Esc", "Close")];
+                    let buttons = &self.composer.table_buttons;
+                    if buttons.back.is_focused(window) {
+                        enter = "Back";
+                    } else if buttons.fewer.iter().any(|h| h.is_focused(window)) {
+                        enter = "Decrease";
+                    } else if buttons.more.iter().any(|h| h.is_focused(window)) {
+                        enter = "Increase";
+                    }
+                } else {
+                    hints = &[("←↑→↓", "Resize"), ("Esc", "Close")];
+                }
                 let columns = self.composer.table_columns;
                 let rows_count = self.composer.table_rows;
                 let (preview_columns, preview_rows) = self
@@ -290,6 +309,7 @@ impl Workbench {
                                     skin,
                                 )
                                 .style(ButtonStyle::Primary)
+                                .focus_handle(&self.composer.table_buttons.insert)
                                 .on(on)
                                 .on_click(cx.listener(|a, _, w, c| {
                                     if let Some((columns, rows)) = a.valid_table_dimensions(c) {
@@ -338,7 +358,7 @@ impl Workbench {
                     .arrow_driven()
                     .pickable()
                     .leading(Icon::new(IconName::Plus).size(ICON_SIZE))
-                    .cursor(index == 0);
+                    .cursor(self.composer.reply_cursor(window) == Some(0));
                 rows = rows.child(menu_row(if can_save {
                     save.detail("Reuse it in another review")
                         .on_click(cx.listener(|a, _, w, c| a.save_comment_reply(w, c)))

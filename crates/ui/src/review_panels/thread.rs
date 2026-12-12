@@ -512,31 +512,35 @@ impl Workbench {
         }
         div()
             .id("line-comment-layer")
-            // The textarea binds Tab as indentation. Enter the nested scope before
-            // the floating form can move focus behind it or a reply's Remove button.
+            // Single-line inputs also bind Tab to indentation. Only the textarea
+            // enters the picker; inside it, follow the rendered, enabled tab stops.
             .when_some(menu, |layer, step| {
-                let enter =
-                    move |a: &mut Self, backwards, w: &mut Window, c: &mut Context<Self>| {
-                        if step == SlashMenu::Table {
-                            let field = if backwards {
-                                &a.composer.table_rows_input
-                            } else {
-                                &a.composer.table_columns_input
-                            };
-                            field.read(c).focus_handle(c).focus(w, c);
-                        } else if step == SlashMenu::Replies {
-                            let count = a.settings.saved_replies.len();
-                            let index = match a.composer.comment_slash_index {
-                                0 if backwards => count,
-                                0 => count.min(1),
-                                current => current,
-                            };
-                            a.composer.reply_controls[index].focus(w, c);
+                let enter = move |a: &mut Self,
+                                  backwards,
+                                  w: &mut Window,
+                                  c: &mut Context<Self>| {
+                    if a.composer.menu_focus.contains_focused(w, c) {
+                        crate::design::a11y::cycle_focus(&a.composer.menu_focus, backwards, w, c);
+                    } else if step == SlashMenu::Table {
+                        let field = if backwards {
+                            &a.composer.table_rows_input
                         } else {
-                            a.escape_panel(w, c);
-                        }
-                        c.stop_propagation();
-                    };
+                            &a.composer.table_columns_input
+                        };
+                        field.read(c).focus_handle(c).focus(w, c);
+                    } else if step == SlashMenu::Replies {
+                        let count = a.settings.saved_replies.len();
+                        let index = match a.composer.comment_slash_index {
+                            0 if backwards => count,
+                            0 => count.min(1),
+                            current => current,
+                        };
+                        a.composer.reply_controls[index].focus(w, c);
+                    } else {
+                        a.escape_panel(w, c);
+                    }
+                    c.stop_propagation();
+                };
                 layer
                     .capture_action(cx.listener(
                         move |a, _: &gpui_kit::component::input::IndentInline, w, c| {

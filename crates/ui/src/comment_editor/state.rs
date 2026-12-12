@@ -4,7 +4,15 @@ use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::*;
 use std::ops::Range;
 
+pub(crate) struct TableButtons {
+    pub back: FocusHandle,
+    pub fewer: [FocusHandle; 2],
+    pub more: [FocusHandle; 2],
+    pub insert: FocusHandle,
+}
+
 pub(crate) struct ComposerState {
+    pub table_buttons: TableButtons,
     pub draft_input: Entity<TextareaState>,
     pub table_columns_input: Entity<InputState>,
     pub table_rows_input: Entity<InputState>,
@@ -30,9 +38,15 @@ impl ComposerState {
         draft_input: Entity<TextareaState>,
         table_columns_input: Entity<InputState>,
         table_rows_input: Entity<InputState>,
-        menu_focus: FocusHandle,
+        cx: &App,
     ) -> Self {
         Self {
+            table_buttons: TableButtons {
+                back: cx.focus_handle(),
+                fewer: std::array::from_fn(|_| cx.focus_handle()),
+                more: std::array::from_fn(|_| cx.focus_handle()),
+                insert: cx.focus_handle(),
+            },
             draft_input,
             table_columns_input,
             table_rows_input,
@@ -40,7 +54,7 @@ impl ComposerState {
             table_rows: 2,
             table_hover_dimensions: None,
             slash_anchor: AnchorSlot::new(),
-            menu_focus,
+            menu_focus: cx.focus_handle(),
             menu_scroll: ScrollHandle::new(),
             reply_controls: Vec::new(),
             reading_thread: false,
@@ -50,6 +64,11 @@ impl ComposerState {
             comment_slash_query: String::new(),
             comment_slash_index: 0,
         }
+    }
+
+    pub fn reply_cursor(&self, window: &Window) -> Option<usize> {
+        // Back shares index zero with Save but is not a reply-list action.
+        (!self.reply_controls[0].is_focused(window)).then_some(self.comment_slash_index)
     }
 
     pub fn sync_reply_focus(&mut self, window: &Window) {
@@ -133,7 +152,7 @@ mod interaction_tests {
             let draft = cx.new(|cx| TextareaState::new(window, cx));
             let columns = cx.new(|cx| InputState::new(window, cx));
             let rows = cx.new(|cx| InputState::new(window, cx));
-            Harness(ComposerState::new(draft, columns, rows, cx.focus_handle()))
+            Harness(ComposerState::new(draft, columns, rows, cx))
         });
         window
             .update(cx, |harness, window, cx| {

@@ -453,12 +453,7 @@ impl Workbench {
             filter_input,
             find_input,
             palette_input,
-            composer: ComposerState::new(
-                draft_input,
-                table_columns_input,
-                table_rows_input,
-                cx.focus_handle(),
-            ),
+            composer: ComposerState::new(draft_input, table_columns_input, table_rows_input, cx),
             summary_input,
             export_input,
             diff_focus: cx.focus_handle().tab_stop(true),
