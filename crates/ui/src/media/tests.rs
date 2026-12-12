@@ -74,6 +74,7 @@ fn ready(width: u32, height: u32, bytes: u64) -> ImageState {
         facts: decoded.facts,
         preview: decoded.preview,
         animated: decoded.animated,
+        source_digest: None,
         bytes,
     })
 }
@@ -87,6 +88,7 @@ fn reduced_cards_describe_the_source_but_retire_by_padded_preview_bytes() {
         facts: decoded.facts,
         preview: decoded.preview,
         animated: false,
+        source_digest: None,
         bytes: bytes.len() as u64,
     };
     let state = ImageState::Ready(picture());

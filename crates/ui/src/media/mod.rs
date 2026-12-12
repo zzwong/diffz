@@ -1,6 +1,7 @@
 //! Changed images in local and GitHub PR reviews: which files are drawn, the store that reads
 //! and decodes them, the 2-up compare shown in place of the diff rows, and the viewer.
 mod compare;
+mod playback;
 mod store;
 mod viewer;
 
@@ -297,6 +298,10 @@ fn dimension_change(before: &ImageState, after: &ImageState, compact: bool) -> O
 
 /// What assistive technology reads for a side: "Before: logo.png, 800 by 600 pixels, 17.4 KB".
 pub(crate) fn a11y_label(side: MediaSide, path: &str, state: &ImageState) -> String {
+    image_label(side, path, state, ", animation, first frame only")
+}
+
+fn image_label(side: MediaSide, path: &str, state: &ImageState, animation: &str) -> String {
     match state {
         ImageState::Ready(ready) => format!(
             "{}: {path}, {} by {} pixels, {}{}",
@@ -305,7 +310,8 @@ pub(crate) fn a11y_label(side: MediaSide, path: &str, state: &ImageState) -> Str
             ready.facts.height,
             format_bytes(ready.bytes),
             match ready.note() {
-                crate::design::PreviewNote::FirstFrame => ", animation, first frame only",
+                crate::design::PreviewNote::FirstFrame | crate::design::PreviewNote::Animation =>
+                    animation,
                 crate::design::PreviewNote::Reduced(_) => ", reduced preview",
                 crate::design::PreviewNote::None => "",
             }
@@ -377,6 +383,10 @@ pub(crate) fn load(services: &dyn WorkbenchServices, snapshot: &Snapshot, job: &
     }
     match media::decode_preview(&bytes, &budget, &job.selection) {
         Ok(decoded) => {
+            let source_digest = (is_local(snapshot)
+                && decoded.animated
+                && media::animation::eligible(decoded.facts).is_ok())
+            .then(|| diffz_core::domain::digest(&[&bytes]));
             drop(bytes);
             match crate::design::texture(&decoded) {
                 Some(image) => Outcome::Decoded(Ready {
@@ -384,6 +394,7 @@ pub(crate) fn load(services: &dyn WorkbenchServices, snapshot: &Snapshot, job: &
                     facts: decoded.facts,
                     preview: decoded.preview,
                     animated: decoded.animated,
+                    source_digest,
                     bytes: size,
                 }),
                 None => Outcome::Refused {
@@ -424,6 +435,11 @@ pub(crate) struct MediaView {
     pub before_focus: FocusHandle,
     pub after_focus: FocusHandle,
     pub viewer_focus: FocusHandle,
+    playback: playback::Playback,
+    #[cfg(test)]
+    pub playback_pulls: usize,
+    pub(crate) playback_focus: [FocusHandle; 3],
+    playback_gate: Arc<smol::lock::Mutex<()>>,
     /// Decoded bytes a review keeps; tests lower it to make retiring happen.
     pub limit: u64,
     retired: Vec<Arc<RenderImage>>,
@@ -443,6 +459,11 @@ impl MediaView {
             before_focus: cx.focus_handle(),
             after_focus: cx.focus_handle(),
             viewer_focus: cx.focus_handle(),
+            playback: Default::default(),
+            #[cfg(test)]
+            playback_pulls: 0,
+            playback_focus: std::array::from_fn(|_| cx.focus_handle()),
+            playback_gate: Default::default(),
             limit: RETAINED_BYTES,
             retired: Vec::new(),
         }
@@ -454,6 +475,10 @@ impl MediaView {
     }
 
     pub fn select(&mut self, file: &FileId) {
+        if self.viewer.as_ref().is_some_and(|at| at.file != *file) {
+            self.stop_playback();
+            self.viewer = None;
+        }
         if let Some(store) = &mut self.store
             && store.select(file)
         {
@@ -470,6 +495,7 @@ impl MediaView {
     /// be dropped, and every decoded image waits for `release`.
     pub fn close(&mut self) {
         self.generation += 1;
+        self.stop_playback();
         self.viewer = None;
         self.reset_comparison();
         if let Some(mut store) = self.store.take() {
@@ -493,6 +519,9 @@ impl MediaView {
                 self.viewer = None;
                 closed_viewer = true;
             }
+        }
+        if closed_viewer {
+            self.stop_playback();
         }
         closed_viewer
     }

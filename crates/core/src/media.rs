@@ -6,6 +6,7 @@
 //! decoder is refused as damaged. The PNG decoder also gets an allocation limit, so a header
 //! that understates what the file expands to is refused there. The JPEG decoder takes no
 //! allocation limit, only the limit on each side. Nothing here knows about the interface.
+pub mod animation;
 mod gif;
 mod reduction;
 mod webp;

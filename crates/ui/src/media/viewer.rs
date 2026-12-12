@@ -2,8 +2,8 @@
 use super::*;
 use crate::app::Workbench;
 use crate::design::{
-    NoticeTone, RADIUS_MD, SPACE_12, button, image_fill, key_hints_without_enter, media_overlay,
-    notice,
+    NoticeTone, PlaybackAction, PreviewNote, RADIUS_MD, SPACE_12, button, key_hints_without_enter,
+    media_overlay, note, notice, playback_controls,
 };
 use crate::theme::Ground;
 use gpui_kit::{prelude::*, *};
@@ -16,6 +16,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.media.stop_playback();
         self.media.viewer = Some(ViewerAt {
             file,
             side,
@@ -27,6 +28,7 @@ impl Workbench {
 
     /// Closes the viewer and gives focus back to the card it was opened from.
     pub(crate) fn close_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.media.stop_playback();
         if let Some(at) = self.media.viewer.take() {
             self.media.card_focus(at.from).clone().focus(window, cx);
         }
@@ -49,11 +51,13 @@ impl Workbench {
     }
 
     /// Shows `side` when the file has a version there.
-    fn viewer_side(&mut self, side: Side, cx: &mut Context<Self>) {
+    fn viewer_side(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
         let Some(at) = self.media.viewer.clone() else {
             return;
         };
         if at.side != side && self.viewer_state(&at, side) != ImageState::Missing {
+            self.media.stop_playback();
+            self.media.viewer_focus.focus(window, cx);
             self.media.viewer = Some(ViewerAt { side, ..at });
             cx.notify();
         }
@@ -71,11 +75,14 @@ impl Workbench {
             return false;
         }
         match event.keystroke.key.as_str() {
+            "left" => self.viewer_side(Side::Left, window, cx),
+            "right" => self.viewer_side(Side::Right, window, cx),
+            // A focused button handles activation on key-up. The overlay traps Tab.
+            "space" | "enter" if !self.media.viewer_focus.is_focused(window) => return false,
             "enter" => self.close_viewer(window, cx),
-            "left" => self.viewer_side(Side::Left, cx),
-            "right" => self.viewer_side(Side::Right, cx),
-            // The viewer holds the only stops while it is open.
-            "tab" => self.media.viewer_focus.focus(window, cx),
+            "space" => self.playback_action(PlaybackAction::Toggle, window, cx),
+            "." => self.playback_action(PlaybackAction::Step, window, cx),
+            "r" => self.playback_action(PlaybackAction::Restart, window, cx),
             _ => return false,
         }
         true
@@ -94,6 +101,7 @@ impl Workbench {
             .filter(|_| on_screen.as_ref() == Some(&at.file))
         else {
             // The file changed under the viewer, through the palette or a new revision.
+            self.media.stop_playback();
             self.media.viewer = None;
             return None;
         };
@@ -116,7 +124,7 @@ impl Workbench {
                 .bg(skin.ground(Ground::Base))
                 .border_1()
                 .border_color(skin.border)
-                .child(image_fill(ready.image.clone(), ready.preview, skin))
+                .child(self.viewer_surface(ready, cx))
                 .into_any_element(),
             other => notice(
                 "viewer-notice",
@@ -144,12 +152,61 @@ impl Workbench {
             &[("Esc", "Close")]
         };
         let close = cx.listener(|this, _: &(), window, cx| this.close_viewer(window, cx));
-        let note = match &state {
+        let keys = key_hints_without_enter("viewer-keys", hints, skin, Ground::Raised);
+        let mut detail = match &state {
             ImageState::Ready(ready) => ready.note(),
-            _ => crate::design::PreviewNote::None,
+            _ => PreviewNote::None,
+        };
+        let mut label = a11y_label(shown, &path, &state);
+        let footer = if let ImageState::Ready(ready) = &state
+            && is_local(&snapshot)
+            && ready.animated
+        {
+            let player = &self.media.playback;
+            let reason = player.refusal.clone().or_else(|| {
+                media::animation::eligible(ready.facts)
+                    .err()
+                    .map(|e| e.to_string())
+            });
+            let left = if let Some(reason) = reason {
+                note("playback-limits", reason, skin, Ground::Raised)
+                    .test_support()
+                    .into_any_element()
+            } else if player.painted_still != Some(ready.image.id) {
+                div().into_any_element()
+            } else {
+                detail = PreviewNote::Animation;
+                label = image_label(
+                    shown,
+                    &path,
+                    &state,
+                    &format!(", animation, {}", player.state.label()),
+                );
+                let action = cx.listener(|this, action: &PlaybackAction, window, cx| {
+                    this.playback_action(*action, window, cx)
+                });
+                playback_controls(
+                    player.state,
+                    &self.media.playback_focus,
+                    skin,
+                    move |a, w, cx| action(&a, w, cx),
+                )
+                .into_any_element()
+            };
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(SPACE_12)
+                .child(left)
+                .child(keys)
+                .into_any_element()
+        } else {
+            keys.into_any_element()
         };
         Some(
-            media_overlay("image-viewer", &path, shown, note, skin, window)
+            media_overlay("image-viewer", &path, shown, detail, skin, window)
                 .focus(&self.media.viewer_focus)
                 .esc_handled_elsewhere()
                 .on_dismiss(move |window, cx| close(&(), window, cx))
@@ -157,19 +214,14 @@ impl Workbench {
                     div()
                         .id("viewer-image")
                         .role(Role::Image)
-                        .aria_label(a11y_label(shown, &path, &state))
+                        .aria_label(label)
                         .flex_1()
                         .min_h_0()
                         .flex()
                         .flex_col()
                         .child(body),
                 )
-                .footer(key_hints_without_enter(
-                    "viewer-keys",
-                    hints,
-                    skin,
-                    Ground::Raised,
-                ))
+                .footer(footer)
                 .into_any_element(),
         )
     }

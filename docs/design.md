@@ -295,11 +295,11 @@ state directory and opens no review.
   images.
   Only an animated GIF or WebP
   gets the neutral “Animation · first frame only” chip beside the side name.
-  The viewer shortens the path from the left to keep the side and the
-  first-frame limit visible. Both views show the first canvas before
-  disposal, with transparent space around an inset frame. The Media gallery
-  opens the same viewer from either animation card. Tab reveals the focused
-  card, and Esc brings the opener back into view.
+  The viewer shortens the path from the left to keep the side and animation
+  label visible. Both views start with the first canvas before disposal,
+  with transparent space around an inset frame. The cards never play.
+  Tab reveals the focused animation card in the Media gallery, and Esc
+  brings the opener back into view.
   Before decoding WebP, diffz checks a conservative upper bound against a
   separate 128 MiB working memory limit per decode. The estimate for decoding
   tables can rule out even small, valid lossless frames or compressed alpha
@@ -351,6 +351,51 @@ state directory and opens no review.
   including one EXIF copy as large as the buffer, bring the allowance for
   these payloads to 2 MiB plus 2 KiB per reduction. This excludes the file,
   rolling inflate and filter buffers, preview pixels and allocator overhead.
+
+- `playback.rs`: the local changed-file viewer keeps Play or Pause, Next
+  Frame and Restart in its fixed footer. The first button is Neutral, the
+  others Quiet, and the frame label uses Caption in Muted on Raised. Tab
+  reaches all three. The viewer enables playback only after it draws its
+  own still. It waits for each frame to paint before pulling the next one.
+  If a frame cannot be displayed, playback stops and the viewer restores
+  the still with a reason. Enter or Space presses the focused button. With focus
+  on the viewer, Space plays or pauses. Period steps and R returns to frame
+  one without playing. Pause keeps the time left on the current frame.
+  Step skips that wait and pauses on the next frame with its full delay.
+  Stepping past the end returns to frame one. Playback stops on the last
+  frame, marked “Ended”. Play starts a new pass.
+  While a frame awaits paint confirmation, only the latest input counts.
+  Next Frame, Restart and Play from Ended wait for a successful paint and
+  take precedence over an expired timer. Pause and resume take effect
+  immediately and clear any waiting action. A failed paint, hiding the
+  window, leaving the viewer or changing the side, file or review discards
+  both the action and the stream. The Media gallery demonstrates these
+  control states without a clock or a second decoder. Period and R work
+  while a sample button has focus. Tab and window resize reveal the
+  focused controls, but the wheel can still scroll them out of view.
+
+  Playback is available only for local GIFs. In a GitHub pull request,
+  Load Images shows only the first frame of an animation, even in the
+  viewer. The viewer offers no playback controls, and playback shortcuts
+  never read the file again. A change to the file’s listing evidence
+  closes its viewer and cancels any pending work for the old evidence.
+
+  In a local review, only Play or the first step reads the GIF again.
+  The bytes must match the preview digest. Each pass reads at most 16 MiB,
+  with at most 8192 px on a side, 2.1 million pixels per canvas, 300 frames
+  and 250 million canvas pixels total. ICC and XMP metadata are each limited to 1 MiB.
+  The scheduled delay is at least 40 ms. A pull composes one canvas;
+  only a pull already in flight can finish after Pause. A timer
+  holds no decode slot. Of the review’s 192 MiB, playback reserves 64 MiB
+  for the encoded source, metadata, indexed scratch, two RGBA canvases
+  and two bordered textures during replacement. This is a retention budget,
+  not a limit on process or GPU memory. The viewer retires successfully
+  keyed atlas textures, but a failed insertion can leave the renderer with
+  an allocation that has no key to remove. On refusal the viewer shows the
+  first frame with the reason.
+  WebP stays still: the codec can allocate from a later frame’s dimensions
+  before checking them, and even the checked still workspace exceeds the
+  playback allowance.
 - `markdown.rs`: the rendered-Markdown style for descriptions and comments, and
   `markdown`, which applies it at the body size.
 - `a11y.rs`: the disabled state that assistive technology reads, and the

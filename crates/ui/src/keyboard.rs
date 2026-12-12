@@ -129,8 +129,11 @@ impl Workbench {
         if self.panel == Panel::Line && self.handle_comment_menu_key(event, window, cx) {
             return;
         }
-        if self.panel == Panel::None && self.viewer_key(event, window, cx) {
-            cx.stop_propagation();
+        if self.panel == Panel::None && self.media.viewer.is_some() {
+            // Let focused controls receive Enter and Space, but never run reader keys.
+            if self.viewer_key(event, window, cx) {
+                cx.stop_propagation();
+            }
             return;
         }
         if self.panel == Panel::None

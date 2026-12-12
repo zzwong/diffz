@@ -335,6 +335,7 @@ impl Gallery {
                 .child(self.animation_pane.probe())
                 .debug_selector(|| "animation-pane".into()),
             ),
+            self.playback_sample(cx),
             specimen(
                 "Reduced",
                 Some("The preview fits the mat. The dimensions describe the original PNG."),
@@ -445,8 +446,7 @@ mod tests {
     use super::*;
     use core::prelude::v1::test;
 
-    #[gpui_kit::test]
-    fn animation_cards_open_their_own_pair_and_return_to_the_opener(cx: &mut TestAppContext) {
+    fn media_gallery(cx: &mut TestAppContext) -> (Entity<Gallery>, &mut VisualTestContext) {
         use std::{cell::RefCell, rc::Rc};
         cx.update(gpui_kit::init);
         let handle = Rc::new(RefCell::new(None));
@@ -462,11 +462,83 @@ mod tests {
             gpui_kit::base::Root::new(content, window, cx)
         });
         let gallery = handle.borrow_mut().take().unwrap();
-        let window = cx.update(|window, _| {
-            window.activate_window();
-            window.window_handle()
+        cx.update(|window, _| window.activate_window());
+        (gallery, cx)
+    }
+
+    #[gpui_kit::test]
+    fn focused_playback_follows_resize_but_not_the_wheel(cx: &mut TestAppContext) {
+        use gpui_kit::test::{TestQueryExt, TestWindowExt};
+        let (gallery, cx) = media_gallery(cx);
+        cx.simulate_resize(size(px(1360.), px(900.)));
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            gallery.read(cx).playback_focus[0].clone().focus(w, cx);
+            w.render_frame(cx);
         });
-        cx.simulate_window_resize(window, size(px(900.), px(620.)));
+        let press = |cx: &mut VisualTestContext, key: &'static str| {
+            cx.simulate_keystrokes(key);
+            cx.simulate_event(KeyUpEvent {
+                keystroke: Keystroke::parse(key).unwrap(),
+            });
+            cx.run_until_parked();
+        };
+        let painted = |cx: &mut VisualTestContext, index: usize, label: &str| {
+            cx.update(|w, cx| {
+                w.render_frame(cx);
+                assert!(gallery.read(cx).playback_focus[index].is_focused(w));
+                assert!(w.find_by_label(label).visible());
+            });
+            // Include the shortcut instructions beside the buttons.
+            let sample = cx.debug_bounds("playback-specimen").unwrap();
+            let viewport = gallery.read_with(cx, |g, _| g.scroll.bounds());
+            assert!(
+                sample.top() >= viewport.top()
+                    && sample.bottom() <= viewport.bottom()
+                    && sample.left() >= viewport.left()
+                    && sample.right() <= viewport.right(),
+                "{sample:?} outside {viewport:?}"
+            );
+        };
+        cx.simulate_keystrokes("tab");
+        press(cx, "space");
+        painted(cx, 1, "Paused · Frame 2");
+        cx.simulate_resize(size(px(900.), px(620.)));
+        cx.update(|w, cx| w.render_frame(cx));
+        cx.run_until_parked();
+        painted(cx, 1, "Paused · Frame 2");
+        press(cx, "enter");
+        painted(cx, 1, "Ended · Frame 3");
+        cx.simulate_event(ScrollEvent {
+            position: point(px(420.), px(360.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(500.))),
+            modifiers: Default::default(),
+            touch_phase: TouchPhase::Moved,
+            source: ScrollSource::Pointer,
+        });
+        cx.run_until_parked();
+        for _ in 0..2 {
+            cx.update(|w, cx| w.render_frame(cx));
+        }
+        let viewport = gallery.read_with(cx, |g, _| g.scroll.bounds());
+        assert!(cx.debug_bounds("playback-sample").unwrap().top() > viewport.bottom());
+        cx.simulate_keystrokes("shift-tab");
+        painted(cx, 0, "Ended · Frame 3");
+        press(cx, "r");
+        painted(cx, 0, "Frame 1");
+        press(cx, ".");
+        painted(cx, 0, "Paused · Frame 2");
+        cx.simulate_keystrokes("shift-tab");
+        press(cx, "r");
+        cx.simulate_keystrokes("tab");
+        painted(cx, 0, "Paused · Frame 2");
+    }
+
+    #[gpui_kit::test]
+    fn animation_cards_open_their_own_pair_and_return_to_the_opener(cx: &mut TestAppContext) {
+        let (gallery, cx) = media_gallery(cx);
+        cx.simulate_resize(size(px(900.), px(620.)));
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
@@ -529,14 +601,38 @@ mod tests {
             assert!(cx.update(|window, _| opener.is_focused(window)));
             assert!(visible(cx, "animation-pane"), "Esc must reveal {side:?}");
         }
+        let controls_visible = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let controls = cx.debug_bounds("playback-sample").unwrap();
+            let viewport = gallery.read_with(cx, |g, _| g.scroll.bounds());
+            controls.top() >= viewport.top() && controls.bottom() <= viewport.bottom()
+        };
+        for (key, index) in [("tab", 0), ("tab", 1), ("shift-tab", 0)] {
+            scroll_away(cx, "playback-sample");
+            assert!(!controls_visible(cx));
+            cx.simulate_keystrokes(key);
+            assert!(controls_visible(cx), "{key} must reveal playback controls");
+            assert!(
+                cx.update(|window, cx| gallery.read(cx).playback_focus[index].is_focused(window))
+            );
+        }
+        enter(cx);
+        cx.update(|window, cx| {
+            use gpui_kit::test::{TestQueryExt, TestWindowExt};
+            window.render_frame(cx);
+            assert!(window.find_by_label("Playing · Frame 1").visible());
+        });
         cx.simulate_keystrokes("shift-tab");
+        scroll_away(cx, "animation-pane");
+        cx.simulate_keystrokes("shift-tab");
+        assert!(visible(cx, "animation-pane"));
         enter(cx);
         assert_eq!(at(cx), Some((Pair::Animation, MediaSide::Before)));
         cx.simulate_keystrokes("right");
         assert_eq!(at(cx), Some((Pair::Animation, MediaSide::After)));
         cx.simulate_keystrokes("escape");
 
-        cx.simulate_keystrokes("tab tab");
+        cx.simulate_keystrokes("tab tab tab tab tab");
         assert!(visible(cx, "reduced-pane"));
         enter(cx);
         cx.simulate_keystrokes("left");

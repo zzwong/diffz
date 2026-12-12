@@ -29,10 +29,33 @@ pub(super) fn decode(
     if u32::from(decoder.width()) != facts.width || u32::from(decoder.height()) != facts.height {
         return Err(Corrupt);
     }
-    let frame = decoder
+    decoder
         .next_frame_info()
         .map_err(|_| Corrupt)?
         .ok_or(Corrupt)?;
+    let mut rgba = vec![0; len];
+    draw(&mut decoder, facts, &mut rgba, cancel)?;
+    // A loop extension is not evidence of another image. Stop at its descriptor.
+    let animated = match decoder.next_frame_info().map_err(|_| Corrupt)? {
+        Some(frame) if frame.width == 0 || frame.height == 0 => return Err(Corrupt),
+        next => next.is_some(),
+    };
+    Ok(Decoded {
+        facts,
+        preview: facts.full_size(),
+        rgba,
+        animated,
+    })
+}
+
+/// Paint the current rectangle onto the canvas left by the previous disposal.
+pub(super) fn draw(
+    decoder: &mut gif::Decoder<impl Read>,
+    facts: ImageFacts,
+    rgba: &mut [u8],
+    cancel: &Cancellation,
+) -> Result<(), MediaError> {
+    let frame = decoder.current_frame_info().ok_or(Corrupt)?;
     let (left, top) = (usize::from(frame.left), usize::from(frame.top));
     let (width, height) = (usize::from(frame.width), usize::from(frame.height));
     let transparent = frame.transparent;
@@ -47,9 +70,7 @@ pub(super) fn decode(
         .read_into_buffer(&mut indices)
         .map_err(|_| Corrupt)?;
     let palette = decoder.palette().map_err(|_| Corrupt)?;
-    let mut rgba = vec![0; len];
     let (canvas, _) = rgba.as_chunks_mut::<4>();
-    // The first image sits on transparent pixels. Disposal only affects the next frame.
     for (y, row) in indices.chunks_exact(width).enumerate() {
         if cancel.cancelled() {
             return Err(MediaError::Cancelled);
@@ -63,16 +84,5 @@ pub(super) fn decode(
             }
         }
     }
-    // A version string or a loop extension is not evidence of another image. Stop at
-    // the second descriptor; next_frame_info skips sub-blocks without decoding pixels.
-    let animated = match decoder.next_frame_info().map_err(|_| Corrupt)? {
-        Some(frame) if frame.width == 0 || frame.height == 0 => return Err(Corrupt),
-        next => next.is_some(),
-    };
-    Ok(Decoded {
-        facts,
-        preview: facts.full_size(),
-        rgba,
-        animated,
-    })
+    Ok(())
 }
