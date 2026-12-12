@@ -74,6 +74,26 @@ fn provider_markdown_still_hides_real_metadata_and_html_images() {
     );
 }
 #[test]
+fn quoted_attributes_do_not_open_hidden_regions() {
+    for tag in [
+        r#"<img alt="<!--" src="grid.png">"#,
+        "<IMG title='a > b <!--' src='grid.png'>",
+        "<img\nalt='<!--'\nsrc='grid.png'>",
+    ] {
+        let body = format!("Before {tag} after.<!-- secret -->\n\nReview the changes below.");
+        assert_eq!(
+            visible_markdown(&body),
+            "Before [image] after.\n\nReview the changes below."
+        );
+    }
+    let text = "<span title='<!--'>Visible</span>";
+    assert_eq!(visible_markdown(&format!("{text}<!-- hidden `code`")), text);
+    assert_eq!(
+        visible_markdown("Start <!-- <img alt='<!--'> hidden\n\nStill hidden"),
+        "Start "
+    );
+}
+#[test]
 fn provider_markdown_suppresses_images_created_by_comment_removal() {
     assert_eq!(
         visible_markdown("!<!-- hidden -->[alt](sample.png)"),
