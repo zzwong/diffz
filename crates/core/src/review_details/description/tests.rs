@@ -1,0 +1,416 @@
+use super::*;
+use crate::{
+    domain::Snapshot,
+    patch::{ParseLimits, parse_patch},
+};
+
+fn review(raw: &str) -> Arc<Snapshot> {
+    let mut snapshot = Snapshot::new(
+        "Demo".into(),
+        parse_patch(b"", ParseLimits::default()).unwrap(),
+        None,
+        vec![],
+    );
+    snapshot.overview.description = Some(raw.into());
+    Arc::new(snapshot)
+}
+
+fn images(review: &Arc<Snapshot>) -> Vec<Picture> {
+    blocks(review)
+        .into_iter()
+        .filter_map(|b| match b {
+            Block::Image(p) => Some(p),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn positions_are_original_bytes_and_references_are_per_occurrence_and_open_review() {
+    let html = r#"<img width="320" height='200' alt="Café" src="https://example.org/a" />"#;
+    let md = "![Controls](https://example.org/a)";
+    let raw = format!("Héllo\r\n\r\n{html}\r\n\r\nBetween\r\n\r\n{md}\r\n\r\nAfter");
+    let current = review(&raw);
+    let parts = blocks(&current);
+    let [
+        Block::Text(a),
+        Block::Image(first),
+        Block::Text(b),
+        Block::Image(second),
+        Block::Text(c),
+    ] = parts.as_slice()
+    else {
+        panic!("wrong segmentation")
+    };
+    assert_eq!(
+        (a.trim(), b.trim(), c.trim()),
+        ("Héllo", "Between", "After")
+    );
+    assert_eq!(&raw[first.span.clone()], html);
+    assert_eq!(&raw[second.span.clone()], md);
+    assert_eq!(first.alt, "Café");
+    assert_eq!(second.alt, "Controls");
+    assert_eq!(first.dimensions, Some((320, 200)));
+    assert_eq!(second.dimensions, None);
+    assert_eq!(
+        first.source.address(&current),
+        Some("https://example.org/a")
+    );
+    assert_eq!(first.source, images(&current)[0].source);
+    assert_ne!(first.source, second.source);
+    assert!(second.source.address(&review(&raw)).is_none());
+}
+
+#[test]
+fn no_hidden_nested_joined_or_ambiguous_candidates() {
+    let image = "![alt](https://example.org/a)";
+    for raw in [
+        format!("```md\n{image}\n```"),
+        format!("    {image}"),
+        format!("`{image}`"),
+        format!("<!--\n\n{image}\n\n-->"),
+        format!("a <!--\n\n{image}"),
+        format!("a <!--\n\n{image}\n\n-->\n\nAfter"),
+        format!("> {image}"),
+        format!("- {image}"),
+        format!("|x|\n|---|\n|{image}|"),
+        format!("x {image}"),
+        format!("[{image}](https://example.org)"),
+        "!<!-- -->[x](https://example.org)".into(),
+        "![x](data:image/png;base64,AA)".into(),
+        "![v](https://example.org/x.SVG?a)".into(),
+        "![x](https://example.org/&#97;)".into(),
+        "![x](https://example.org/%2Fa)".into(),
+        "https://example.org/a".into(),
+        "<img width='1' height='2' width='3' src='https://example.org/a'>".into(),
+        "<img width='8192' height='8192' src='https://example.org/a'>".into(),
+        "<img width='1' height='0' src='https://example.org/a'>".into(),
+        "<img width='+1' height='1' src='https://example.org/a'>".into(),
+        "<img width='1' height='2' src='https://example.org/a' onload='x'>".into(),
+        "<img width='1' height='2' src='https://example.org/a'> tail".into(),
+        "<img width='1' src='https://example.org/a'>".into(),
+    ] {
+        assert!(images(&review(&raw)).is_empty(), "{raw}");
+    }
+}
+
+#[test]
+fn preserve_links_and_literal_examples_without_granting_reads() {
+    let raw = "|x|\n|---|\n|![a](https://example.org/a)|\n\n```md\n![a](demo)\n```\n\n<!-- hide -->\n\nInline <img src='https://example.org/b'> and ![c](https://example.org/c)";
+    let parts = blocks(&review(raw));
+    let [Block::Text(t)] = parts.as_slice() else {
+        panic!()
+    };
+    assert!(t.contains("|[image: a](https://example.org/a)|"));
+    assert!(t.contains("```md\n![a](demo)\n```"));
+    assert!(!t.contains("hide"));
+    assert!(
+        t.contains("Inline [image](https://example.org/b) and [image: c](https://example.org/c)")
+    );
+}
+
+#[test]
+fn legacy_embedded_images_do_not_become_clickable_links() {
+    let current =
+        review("Inline ![a](data:image/png;base64,DEMO)\n\n`![code](data:image/png;base64,AA)`");
+    let parts = blocks(&current);
+    let [Block::Text(t)] = parts.as_slice() else {
+        panic!()
+    };
+    assert_eq!(
+        t,
+        "Inline [Image unavailable]\n\n`![code](data:image/png;base64,AA)`"
+    );
+}
+
+fn parsed_links(raw: &str) -> Vec<String> {
+    let mut links = Vec::new();
+    for block in blocks(&review(raw)) {
+        let Block::Text(text) = block else { continue };
+        let tree = markdown::to_mdast(&text, &markdown::ParseOptions::gfm()).unwrap();
+        let mut stack = vec![&tree];
+        while let Some(node) = stack.pop() {
+            match node {
+                Node::Link(link) => links.push(link.url.clone()),
+                Node::LinkReference(_) => panic!("unresolved fallback: {text}"),
+                Node::Image(_) | Node::ImageReference(_) => panic!("image resource: {text}"),
+                Node::Html(h) => assert!(!h.value.to_ascii_lowercase().contains("<img"), "{text}"),
+                _ => (),
+            }
+            if let Some(children) = node.children() {
+                stack.extend(children.iter().rev());
+            }
+        }
+    }
+    links
+}
+
+#[test]
+fn resolve_references_before_splitting_and_parse_the_actual_links() {
+    let raw = "[**Guide**][docs]\n\n| Name |\n| --- |\n| ![Grid][grid] |\n\n![a](https://example.org/a.png)\n\n[docs]: https://example.org/help\n[grid]: https://example.org/grid.png";
+    assert_eq!(images(&review(raw)).len(), 1);
+    assert_eq!(
+        parsed_links(raw),
+        ["https://example.org/help", "https://example.org/grid.png"]
+    );
+    let raw = "[Grid]: https://example.org/grid.png 'One'\n[Grid]: https://example.org/wrong\n\n![a](https://example.org/a.png)\n\nInline ![Grid][] or ![Grid], [Grid][] and [Grid].";
+    assert_eq!(parsed_links(raw), ["https://example.org/grid.png"; 4]);
+}
+
+#[test]
+fn table_html_queries_and_fallback_labels_cannot_create_resources() {
+    let raw = "| Name |\n| --- |\n| <img alt='Grid' src='https://example.org/grid.png?size=2&amp;raw=true'> |\n\nInline <IMG alt='a > b' SRC = 'https://example.org/other.png'> and ![alt](https://example.org/a(b).png \"Title\").";
+    assert_eq!(
+        parsed_links(raw),
+        [
+            "https://example.org/grid.png?size=2&raw=true",
+            "https://example.org/other.png",
+            "https://example.org/a(b).png"
+        ]
+    );
+    let raw = "Inline ![Grid][g] and <img src='data:image/png;base64,DEMO'>.\n\n[g]: data:image/png;base64,DEMO";
+    assert!(parsed_links(raw).is_empty());
+    let parts = blocks(&review(raw));
+    let [Block::Text(t)] = parts.as_slice() else {
+        panic!()
+    };
+    assert_eq!(
+        t.trim(),
+        "Inline [Image unavailable] and [Image unavailable]."
+    );
+    assert_eq!(
+        parsed_links("`metadata:,value` [notes](data:text/plain,hello)"),
+        ["data:text/plain,hello"]
+    );
+    let joined = "<i<!-- -->mg src='https://example.org/a'>\n\n!<!-- -->[x](https://example.org/a)\n\n`![code](demo)`";
+    // GFM recognizes the first URL (including the trailing quote and angle)
+    // as a bare link in the original prose, not as an HTML attribute.
+    assert_eq!(
+        parsed_links(joined),
+        ["https://example.org/a'>", "https://example.org/a"]
+    );
+    assert!(images(&review(joined)).is_empty());
+    assert_eq!(
+        parsed_links("[![alt](https://example.org/image)](https://example.org/guide)"),
+        ["https://example.org/guide"]
+    );
+}
+
+#[test]
+fn hidden_definitions_and_alt_comments_stay_hidden() {
+    let raw = "Start <!-- hidden\n\n[docs]: https://example.org/secret\n\n-->\n\n[Guide][docs] ![Grid][docs] and ![a <!-- secret -->b](https://example.org/a)";
+    assert_eq!(parsed_links(raw), ["https://example.org/a"]);
+    let parts = blocks(&review(raw));
+    let [Block::Text(text)] = parts.as_slice() else {
+        panic!()
+    };
+    assert!(!text.contains("secret"));
+}
+
+#[test]
+fn unavailable_occurrences_are_inert_after_ingest_and_projection() {
+    let raw = "First ![Poster](https://example.org/author's.png?sig=demo \"title\") and <img src='data:image/png;base64,DEMO'> and ![Grid].\n\n[Grid]: data:image/svg+xml,(x)DEMO\n\n[Image unavailable]: https://example.org/not-an-image";
+    let stored = filter_media(raw, |url| url.ends_with("?sig=demo"));
+    assert!(parsed_links(&stored).is_empty());
+    assert!(images(&review(&stored)).is_empty());
+    let parts = blocks(&review(&stored));
+    let [Block::Text(text)] = parts.as_slice() else {
+        panic!()
+    };
+    let root = markdown::to_mdast(text, &markdown::ParseOptions::gfm()).unwrap();
+    assert_eq!(
+        root.to_string().trim(),
+        "First [Image unavailable] and [Image unavailable] and [Image unavailable]."
+    );
+}
+
+#[test]
+fn hidden_comments_do_not_join_placeholders_to_links_in_either_preview() {
+    for (raw, expected, expected_links) in [
+        (
+            "![Grid](data:image/png,DEMO)<!-- draft -->(now).",
+            "[Image unavailable] (now).",
+            vec![],
+        ),
+        (
+            "Wait!<!-- a -->![Grid](data:image/png,DEMO)<!-- b --><!-- c -->(now).",
+            "Wait! [Image unavailable] (now).",
+            vec![],
+        ),
+        (
+            "[Note]<!-- a -->![Grid](data:image/png,DEMO)<!-- b -->[info](guide).",
+            "[Note] [Image unavailable] [info](guide).",
+            vec!["guide"],
+        ),
+    ] {
+        let stored = filter_media(raw, |_| false);
+        let parts = blocks(&review(&stored));
+        let [Block::Text(text)] = parts.as_slice() else {
+            panic!()
+        };
+        for preview in [super::super::visible_markdown(&stored), text.clone()] {
+            let tree = markdown::to_mdast(&preview, &markdown::ParseOptions::gfm()).unwrap();
+            let links: Vec<_> = markup::Document::new(&tree)
+                .nodes
+                .into_iter()
+                .filter_map(|node| match node {
+                    Node::Link(l) => Some(l.url.as_str()),
+                    Node::LinkReference(_) | Node::Image(_) | Node::ImageReference(_) => {
+                        panic!("unexpected resource")
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(links, expected_links);
+            assert_eq!(preview, expected);
+            assert_eq!(tree.to_string(), expected.replace("[info](guide)", "info"));
+        }
+    }
+}
+
+#[test]
+fn nested_images_never_grant_a_read_or_hide_sensitive_destinations() {
+    let stable = "![Toolbar ![Grid](a.png)](https://example.org/grid.png)";
+    assert_eq!(filter_media(stable, |_| false), stable);
+    assert!(images(&review(stable)).is_empty());
+    assert_eq!(parsed_links(stable), ["https://example.org/grid.png"]);
+    let nested = "![A ![B ![C](data:image/png,DEMO)](b) ![D](https://example.org/d?sig=demo)](https://example.org/a)";
+    let safe = filter_media(nested, |u| u.ends_with("?sig=demo"));
+    assert_eq!(
+        safe,
+        "![A ![B [Image unavailable]](b) [Image unavailable]](https://example.org/a)"
+    );
+    assert!(images(&review(&safe)).is_empty());
+    let reference = "![![Preview][grid]](a.png)\n\n[grid]: https://example.org/full?sig=demo";
+    assert_eq!(
+        filter_media(reference, |u| u.ends_with("?sig=demo")),
+        "![[Image unavailable]](a.png)\n\n"
+    );
+    let example = "![Toolbar `![example](data:image/png,example)`](https://example.org/a)";
+    assert_eq!(filter_media(example, |_| false), example);
+}
+
+#[test]
+fn hidden_image_examples_also_withhold_nested_data() {
+    let raw = "<!-- ![A ![B](data:image/png,DEMO)](a) -->";
+    assert_eq!(
+        filter_media(raw, |_| false),
+        "<!-- ![A [Image unavailable]](a) -->"
+    );
+}
+
+#[test]
+fn deep_image_and_html_nesting_stays_text_only() {
+    let raw = format!(
+        "{}![Grid](data:image/png,DEMO){}",
+        "![outer ".repeat(256),
+        "](https://example.org/grid.png)".repeat(256)
+    );
+    let stored = filter_media(&raw, |_| false);
+    assert!(!stored.contains("DEMO"));
+    assert!(images(&review(&stored)).is_empty());
+    let signed = raw.replace("data:image/png,DEMO", "https://example.org/a?sig=DEMO");
+    assert!(!filter_media(&signed, |u| u.contains("?sig=")).contains("DEMO"));
+    let stable = raw.replace("data:image/png,DEMO", "preview.png?size=2");
+    assert!(filter_media(&stable, |_| false) == stable);
+    let wrapped = format!(
+        "{}\n\n![Grid](https://example.org/a)\n\n{}",
+        "<aside>".repeat(4096),
+        "</aside>".repeat(4096)
+    );
+    assert!(images(&review(&wrapped)).is_empty());
+}
+
+#[test]
+fn punctuation_stays_prose_through_both_description_projections() {
+    let hidden = filter_media(
+        "Wait!<!-- hidden -->![grid](data:image/png,DEMO)(later)",
+        |_| false,
+    );
+    assert_eq!(
+        super::super::visible_markdown(&hidden),
+        "Wait! [Image unavailable] (later)"
+    );
+    assert!(parsed_links(&hidden).is_empty());
+    for (raw, expected) in [
+        (
+            "Wait!![x](data:image/png,DEMO)(later).",
+            "Wait! [Image unavailable] (later).",
+        ),
+        (
+            "Wait!<img src='data:image/png,DEMO'>[later].",
+            "Wait! [Image unavailable] [later].",
+        ),
+        (
+            "[Note]![x](data:image/png,DEMO).",
+            "[Note] [Image unavailable].",
+        ),
+    ] {
+        let stored = filter_media(raw, |_| false);
+        assert_eq!(stored, expected);
+        assert_eq!(super::super::visible_markdown(&stored), expected);
+        assert!(matches!(&blocks(&review(&stored))[..], [Block::Text(t)] if t == expected));
+        assert!(parsed_links(&stored).is_empty());
+    }
+}
+
+#[test]
+fn mixed_markup_never_grants_reads_or_unhides_comments() {
+    for raw in [
+        "<picture><source srcset='data:image/png,DEMO'><img width='2' height='3' src='https://example.org/thumb'></picture>",
+        "<picture>\n\n<source srcset='data:image/png,DEMO'>\n\n<img width='2' height='3' src='https://example.org/thumb'>\n\n</picture>",
+        "<a href='data:image/png,DEMO'>\n\n![thumb](https://example.org/thumb)\n\n</a>",
+        "<p align='center'>\n\n![thumb](https://example.org/thumb)\n\n</p>",
+        "<a href='data:image/png,DEMO'><img width='2' height='3' src='https://example.org/thumb'></a>",
+        "[![grid](https://example.org/thumb)](data:image/png,DEMO)",
+        "<p>![grid](https://example.org/thumb)</p>",
+        "<img alt='<!--' src='https://example.org/thumb'>\n\n<!-- hidden\n\n![grid](https://example.org/thumb)",
+    ] {
+        let stored = filter_media(raw, |_| false);
+        assert!(!stored.contains("DEMO"));
+        assert!(images(&review(&stored)).is_empty());
+        assert!(!super::super::visible_markdown(&stored).contains("hidden"));
+        parsed_links(&stored);
+    }
+}
+
+#[test]
+fn old_embedded_link_destinations_do_not_erase_labels_in_projected_text() {
+    for raw in [
+        "See [**Guide**](data:image/png,DEMO).",
+        "See [**Guide**][full].\n\n[full]: data:image/png,DEMO",
+    ] {
+        let parts = blocks(&review(raw));
+        let [Block::Text(text)] = parts.as_slice() else {
+            panic!()
+        };
+        assert!(text.contains("**Guide**"));
+        assert!(!text.contains("DEMO"));
+        assert!(parsed_links(raw).is_empty());
+    }
+}
+
+#[test]
+fn repeated_references_cannot_expand_beyond_the_projection_budget() {
+    let raw = format!(
+        "{}\n\n[g]: https://example.org/{}",
+        "![g] ".repeat(1000),
+        "a".repeat(3000)
+    );
+    let parts = blocks(&review(&raw));
+    assert!(matches!(parts.as_slice(), [Block::Text(s)] if s == "Markdown preview unavailable"));
+}
+
+#[test]
+fn bounded_body_markup_and_occurrences() {
+    let many = "![a](https://example.org/a)\n\n".repeat(MAX_IMAGES + 1);
+    assert_eq!(images(&review(&many)).len(), MAX_IMAGES);
+    assert!(images(&review(&(many + &"x".repeat(MAX_BODY)))).is_empty());
+    assert!(
+        images(&review(&format!(
+            "![a](https://example.org/{})",
+            "x".repeat(MAX_MARKUP)
+        )))
+        .is_empty()
+    );
+}

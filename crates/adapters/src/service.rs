@@ -3,7 +3,7 @@ use crate::{
     Result,
     entire::{EntireProvider, EntireReader, TrailAddress},
     fixtures,
-    github::{GithubProvider, GithubReader, GithubTarget},
+    github::{GithubProvider, GithubReader, GithubTarget, attachments},
     gitlab::{GitlabProvider, GitlabReader, GitlabTarget},
     local_git::{LocalGit, LocalMode},
     outbox::Outbox,
@@ -16,6 +16,7 @@ use diffz_core::{
     patch::{ParseLimits, parse_patch},
     provider::*,
     review::*,
+    review_details::description::{Access, Failure, Source},
     revisions::{self, BlobRead, FileRead},
 };
 use std::{
@@ -28,7 +29,11 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(all(test, unix))]
+mod attachment_tests;
+
 pub struct Services {
+    attachments: attachments::Client,
     store: Arc<Store>,
     providers: Vec<Arc<dyn ReviewProvider>>,
     outboxes: HashMap<ProviderId, Outbox>,
@@ -42,6 +47,7 @@ pub struct Services {
     gh_reader: Option<Arc<GithubReader>>,
     glab_reader: Option<Arc<GitlabReader>>,
 }
+const MAX_READS: usize = 4;
 struct Permit<'a>(&'a (Mutex<usize>, Condvar));
 impl Drop for Permit<'_> {
     fn drop(&mut self) {
@@ -73,6 +79,7 @@ impl Services {
             .ok()
             .map(|p| Arc::new(EntireReader::new(p)));
         let mut services = Self {
+            attachments: attachments::Client::default(),
             store,
             providers: vec![],
             outboxes: HashMap::new(),
@@ -119,7 +126,7 @@ impl Services {
         cancel: &Cancellation,
     ) -> Result<Permit<'a>> {
         let mut count = reads.0.lock().map_err(|_| "read gate poisoned")?;
-        while *count >= 4 {
+        while *count >= MAX_READS {
             if cancel.cancelled() {
                 return Err("read cancelled before execution".into());
             }
@@ -265,6 +272,27 @@ impl SourceChoices for StoredChoices {
 }
 
 impl WorkbenchServices for Services {
+    fn description_access(&self, current: &Arc<Snapshot>, source: &Source) -> Access {
+        attachments::access(current, source)
+    }
+    fn read_description_image(
+        &self,
+        current: &Arc<Snapshot>,
+        source: &Source,
+        load: Option<Access>,
+        cancel: Cancellation,
+    ) -> std::result::Result<Vec<u8>, Failure> {
+        // Never queue an optional image behind unrelated provider operations.
+        let mut count = self.reads.0.lock().map_err(|_| Failure::Unavailable)?;
+        if *count >= MAX_READS {
+            return Err(Failure::Unavailable);
+        }
+        *count += 1;
+        drop(count);
+        let _permit = Permit(&self.reads);
+        self.attachments.fetch(current, source, load, cancel)
+    }
+
     fn discussions(
         &self,
         target: &RemoteTarget,

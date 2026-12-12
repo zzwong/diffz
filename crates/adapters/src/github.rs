@@ -1,4 +1,6 @@
 //! gh CLI transport: fixed host and account, capped pagination, immutable PR snapshots that stay coherent.
+pub(crate) mod attachments;
+pub(crate) mod description;
 use crate::{
     AdapterError, Result,
     process::{ProcessOutput, ProcessRequest, Runner, stderr_excerpt},
@@ -324,6 +326,8 @@ fn number(v: &Value, path: &str) -> Result<u64> {
         .ok_or_else(|| format!("GitHub response is missing {path}").into())
 }
 
+const ACCEPT_DIFF: &str = "Accept: application/vnd.github.diff";
+
 #[derive(Clone)]
 pub struct GithubReader {
     program: PathBuf,
@@ -367,7 +371,24 @@ impl GithubReader {
             r.stdin = serde_json::to_vec(body)?;
         }
         let output = Runner::run(r, cancel)?;
-        decode_http(&output.stdout).map_err(|_| incomplete_http("gh", &output))
+        decode_http(&output.stdout).map_err(|_| {
+            // A failed metadata request can echo the unfiltered description on stderr.
+            if endpoint.contains("/pulls/")
+                && endpoint
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|id| id.parse::<u64>().is_ok())
+            {
+                let representation = if accept == ACCEPT_DIFF {
+                    "diff"
+                } else {
+                    "metadata"
+                };
+                AdapterError::Message(format!("GitHub pull request {representation} unavailable."))
+            } else {
+                incomplete_http("gh", &output)
+            }
+        })
     }
     pub fn source(
         &self,
@@ -613,14 +634,7 @@ impl GithubReader {
                     let account =
                         (attempt == 0).then(|| s.spawn(|| self.account(&a.host, cancel.clone())));
                     let raw = s.spawn(|| {
-                        self.request(
-                            &a.host,
-                            &root,
-                            "GET",
-                            None,
-                            "Accept: application/vnd.github.diff",
-                            cancel.clone(),
-                        )
+                        self.request(&a.host, &root, "GET", None, ACCEPT_DIFF, cancel.clone())
                     });
                     let files =
                         s.spawn(|| self.pages(&a.host, &format!("{root}/files"), cancel.clone()));
@@ -717,7 +731,7 @@ impl GithubReader {
                     "GitHub serves no unified diff past 300 files. This review then comes via the per-file endpoint, and GitHub had already omitted the text for {omitted} of those files."
                 ));
             }
-            overview.description = after["body"].as_str().map(str::to_owned);
+            overview.description = after["body"].as_str().map(description::for_storage);
             overview.author = after["user"]["login"].as_str().map(str::to_owned);
             s.overview = overview;
             s.overview.decision = diffz_core::review_details::review_decision(
@@ -822,14 +836,7 @@ impl GithubReader {
             _ => return Err("GitHub's compare response has no commits to pin the head to".into()),
         };
         let pinned = range(&base, &head);
-        let raw = self.request(
-            &a.host,
-            &pinned,
-            "GET",
-            None,
-            "Accept: application/vnd.github.diff",
-            cancel.clone(),
-        )?;
+        let raw = self.request(&a.host, &pinned, "GET", None, ACCEPT_DIFF, cancel.clone())?;
         let files = named["files"].as_array().cloned().unwrap_or_default();
         let from_files = raw.status == 406;
         let body = match raw.status {

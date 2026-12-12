@@ -107,6 +107,20 @@ fn drain(
 pub struct Runner;
 impl Runner {
     pub fn run(request: ProcessRequest, cancel: Cancellation) -> Result<ProcessOutput> {
+        Self::execute(request, cancel, false)
+    }
+    /// Do not inherit proxy settings, credentials, config paths or a repository cwd.
+    pub(crate) fn run_isolated(
+        request: ProcessRequest,
+        cancel: Cancellation,
+    ) -> Result<ProcessOutput> {
+        Self::execute(request, cancel, true)
+    }
+    fn execute(
+        request: ProcessRequest,
+        cancel: Cancellation,
+        isolated: bool,
+    ) -> Result<ProcessOutput> {
         if cancel.cancelled() {
             return Err("process cancelled".into());
         }
@@ -134,6 +148,9 @@ impl Runner {
             .env("GH_PAGER", "cat")
             .env("PAGER", "cat")
             .env("NO_COLOR", "1");
+        if isolated {
+            cmd.env_clear().current_dir("/");
+        }
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;

@@ -1,5 +1,7 @@
+pub mod description;
 use crate::domain::{Side, ThreadComment};
 use serde::{Deserialize, Serialize};
+use std::ops::Range;
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Overview {
     pub description: Option<String>,
@@ -401,26 +403,76 @@ pub fn reviewed_progress(
 }
 /// Use this field solely for display; retain the unmodified provider body separately for export and identity.
 pub fn visible_markdown(body: &str) -> String {
-    let Some(code) = markdown_code_ranges(body) else {
+    let Some(code) = markdown::to_mdast(body, &markdown::ParseOptions::gfm())
+        .ok()
+        .and_then(|root| code_ranges(&root))
+    else {
         return "Markdown preview unavailable".into();
     };
+    let (visible, kept) = visible_with(body, &code, &comment_ranges(body, &code), None);
+    finish_text(visible, kept)
+}
+
+// An incomplete comment can hide later blocks, even code and link definitions.
+fn comment_ranges(body: &str, code: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut comments = vec![];
+    let mut end = 0;
+    for (at, _) in body.match_indices('<') {
+        if at < end {
+            continue;
+        }
+        let i = code.partition_point(|r| r.end <= at);
+        if code.get(i).is_some_and(|r| r.contains(&at)) {
+            continue;
+        }
+        if !body[at..].starts_with("<!--") {
+            if let Some(len) = description::html::tag_len(&body[at..]) {
+                end = at + len;
+            }
+            continue;
+        }
+        end = body[at + 4..]
+            .find("-->")
+            .map_or(body.len(), |i| at + 4 + i + 3);
+        comments.push(at..end);
+    }
+    comments
+}
+
+// A structured projection handles images at original, visible positions only.
+type Project<'a> = dyn FnMut(usize, &mut String) -> Option<usize> + 'a;
+fn visible_with(
+    body: &str,
+    code: &[Range<usize>],
+    comments: &[Range<usize>],
+    mut project: Option<&mut Project<'_>>,
+) -> (String, Vec<Range<usize>>) {
     let mut visible = String::with_capacity(body.len());
     let mut kept_code = Vec::new();
     let (mut at, mut line_end, mut next_code) = (0, 0, 0);
-    let (mut hidden, mut comment_gap) = (false, false);
+    let mut comments = comments.iter().peekable();
+    let mut comment_gap = false;
     while at < body.len() {
         while next_code < code.len() && code[next_code].end <= at {
             next_code += 1;
         }
-        // Preserve the legacy hidden-comment policy even for an incomplete
-        // inline comment: its hidden state continues across later code ranges.
-        if !hidden && code.get(next_code).is_some_and(|range| range.start == at) {
+        while comments.peek().is_some_and(|r| r.end <= at) {
+            comments.next();
+        }
+        if let Some(comment) = comments.next_if(|r| r.contains(&at)) {
+            at = comment.end;
+            comment_gap = true;
+            continue;
+        }
+        if code.get(next_code).is_some_and(|range| range.start == at) {
             let range = &code[next_code];
             let text = &body[range.clone()];
             separate_code_delimiters(&mut visible, text, comment_gap);
             let start = visible.len();
             visible.push_str(text);
-            kept_code.push(start..visible.len());
+            if project.is_none() {
+                kept_code.push(start..visible.len());
+            }
             comment_gap = false;
             at = range.end;
             continue;
@@ -429,30 +481,47 @@ pub fn visible_markdown(body: &str) -> String {
             line_end = body[at..].find('\n').map_or(body.len(), |i| at + i + 1);
         }
         let rest = &body[at..line_end];
-        if hidden {
-            if let Some(i) = rest.find("-->") {
-                at += i + 3;
-                hidden = false;
-            } else {
-                at = line_end;
-            }
-        } else if rest.starts_with("<!--") {
-            hidden = true;
-            comment_gap = true;
-            at += 4;
-        } else if rest
-            .get(..4)
-            .is_some_and(|s| s.eq_ignore_ascii_case("<img"))
+        if let Some(end) = project
+            .as_mut()
+            .and_then(|replace| replace(at, &mut visible))
         {
-            if let Some(i) = rest.find('>') {
+            comment_gap = false;
+            at = end;
+        } else if project.is_none()
+            && rest
+                .get(..4)
+                .is_some_and(|s| s.eq_ignore_ascii_case("<img"))
+        {
+            if let Some(len) = description::html::tag_len(&body[at..]) {
                 visible.push_str("[image]");
                 comment_gap = false;
-                at += i + 1;
+                at += len;
             } else {
                 at = line_end;
             }
         } else {
             separate_code_delimiters(&mut visible, rest, comment_gap);
+            // A hidden gap can expose either delimiter of a link or image.
+            if comment_gap
+                && ((visible.ends_with(['!', ']']) && rest.starts_with(description::UNAVAILABLE))
+                    || (visible.ends_with(description::UNAVAILABLE)
+                        && rest.starts_with(['(', '[', ':'])))
+            {
+                visible.push(' ');
+            } else if comment_gap && project.is_some() {
+                // A removed comment must not join the two halves of an image opener.
+                if visible.ends_with('!') && rest.starts_with('[') {
+                    visible.push_str("<!---->");
+                } else if let Some((i, _)) = visible
+                    .char_indices()
+                    .rev()
+                    .take(3)
+                    .find(|&(_, c)| c == '<')
+                    && "<img".starts_with(&visible[i..].to_ascii_lowercase())
+                {
+                    visible.replace_range(i..i + 1, "&lt;");
+                }
+            }
             let c = rest.chars().next().unwrap();
             visible.push(c);
             comment_gap = false;
@@ -460,6 +529,10 @@ pub fn visible_markdown(body: &str) -> String {
         }
     }
 
+    (visible, kept_code)
+}
+
+fn finish_text(visible: String, kept_code: Vec<Range<usize>>) -> String {
     // Comment removal can join `!` and `[` into an image opener. Keep the
     // existing final replacement, but use original code's output ranges so
     // preprocessing cannot reinterpret and then rewrite a literal example.
@@ -485,10 +558,9 @@ fn separate_code_delimiters(out: &mut String, next: &str, comment_gap: bool) {
 
 /// Byte ranges from the same Markdown parser the desktop renderer uses. Walking
 /// the tree, rather than scanning fences, also covers code nested in lists/quotes.
-fn markdown_code_ranges(body: &str) -> Option<Vec<std::ops::Range<usize>>> {
+fn code_ranges(root: &markdown::mdast::Node) -> Option<Vec<Range<usize>>> {
     use markdown::mdast::Node;
-    let root = markdown::to_mdast(body, &markdown::ParseOptions::gfm()).ok()?;
-    let mut pending = vec![&root];
+    let mut pending = vec![root];
     let mut ranges = Vec::new();
     while let Some(node) = pending.pop() {
         if matches!(node, Node::Code(_) | Node::InlineCode(_)) {
