@@ -679,7 +679,7 @@ fn parse_log(raw: &[u8]) -> Result<Vec<CommitInfo>> {
             let mut field = || tokens.next().ok_or("Git ended a commit's header early");
             let mut parents = field()?.split(|b| *b == b' ').filter(|p| !p.is_empty());
             let parent = parents.next().map(object_id).transpose()?;
-            let merge = parents.next().is_some();
+            let other_parents = parents.map(object_id).collect::<Result<_>>()?;
             let subject = text(field()?);
             let trailers = field()?
                 .split(|b| *b == 0x1f)
@@ -696,7 +696,7 @@ fn parse_log(raw: &[u8]) -> Result<Vec<CommitInfo>> {
             commits.push(CommitInfo {
                 sha,
                 parent,
-                merge,
+                other_parents,
                 subject,
                 trailers,
                 files: vec![],
@@ -712,10 +712,20 @@ fn parse_log(raw: &[u8]) -> Result<Vec<CommitInfo>> {
         } else {
             None
         };
+        let path = path(tokens.next())?;
+        // The patch represents a type change as two changes with distinct file IDs.
+        if token == b"T" {
+            commit.files.push(CommitFile {
+                path: path.clone(),
+                previous: None,
+                added: false,
+                deleted: true,
+            });
+        }
         commit.files.push(CommitFile {
-            path: path(tokens.next())?,
+            path,
             previous,
-            added: token == b"A",
+            added: matches!(token, b"A" | b"T"),
             deleted: token == b"D",
         });
     }

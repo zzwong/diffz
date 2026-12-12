@@ -159,6 +159,31 @@ fn commits_group_the_tree_and_each_opens_alone(cx: &mut TestAppContext) {
     })
     .unwrap();
 
+    let filter = |cx: &mut TestAppContext, query: &str, rows, files| {
+        cx.update_window(window, |_, window, cx| {
+            workbench.update(cx, |app, cx| {
+                app.filter_input.update(cx, |input, cx| {
+                    // Programmatic changes are silent; typing also sends the event.
+                    input.set_value(query, window, cx);
+                    cx.emit(super::InputEvent::Change);
+                });
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, _, cx| {
+            let app = workbench.read(cx);
+            assert_eq!(app.browser.rows.len(), rows, "{query}");
+            assert_eq!(app.browser.visible_files.len(), files, "{query}");
+        })
+        .unwrap();
+    };
+    // The range adds new.txt. Only the rename commit has an old path to search.
+    filter(cx, "other", 0, 0);
+    filter(cx, "OLD", 0, 0);
+    filter(cx, "NEW", 4, 1);
+    filter(cx, "", 4, 1);
+
     open(cx, &|app, cx| app.open_commit(1, cx));
     cx.update_window(window, |_, window, cx| {
         workbench.update(cx, |app, _| {
@@ -173,6 +198,8 @@ fn commits_group_the_tree_and_each_opens_alone(cx: &mut TestAppContext) {
         window.render_frame(cx);
     })
     .unwrap();
+    filter(cx, "OLD", 2, 1);
+    filter(cx, "", 2, 1);
 
     open(cx, &|app, cx| {
         app.open(

@@ -1,7 +1,6 @@
 //! The commits of a local compare, with the agent provenance their trailers record.
 use crate::{domain::FileId, patch::ChangeKind, provider::OpenRequest};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
 
 /// The most commits a local compare lists. A longer range keeps its newest commits.
 pub const COMMIT_LIMIT: usize = 500;
@@ -57,9 +56,9 @@ pub struct CommitInfo {
     pub sha: String,
     /// The first parent, or `None` for a root commit.
     pub parent: Option<String>,
-    /// A first-parent diff can repeat changes made on another branch.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub merge: bool,
+    /// Other parents contribute history but do not change the base for opening a commit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_parents: Vec<String>,
     pub subject: String,
     /// Only the trailers named in [`AGENT_TRAILERS`], keyed by that spelling. Values are opaque:
     /// Entire checkpoint IDs have had more than one shape.
@@ -123,116 +122,8 @@ impl CommitList {
     }
 }
 
-/// Indexes of listed commits touching each range path, oldest first, once per commit.
-/// A deleted path names the file at the base. Every other path names the file at the head.
-pub fn commits_by_path<'a>(
-    commits: &'a [CommitInfo],
-    files: &'a [(FileId, String, ChangeKind)],
-) -> HashMap<&'a str, Vec<usize>> {
-    let linear = !commits.iter().any(|c| c.merge)
-        && commits
-            .windows(2)
-            .all(|pair| pair[1].parent.as_ref() == Some(&pair[0].sha));
-    let mut paths = if linear {
-        linear_touches(commits, files)
-    } else {
-        branch_touches(commits, files)
-    };
-    for indexes in paths.values_mut() {
-        indexes.sort_unstable();
-        indexes.dedup();
-    }
-    paths
-}
-
-/// Walk from both endpoints: a temporary replacement can itself end in a deletion.
-fn linear_touches<'a>(
-    commits: &[CommitInfo],
-    files: &'a [(FileId, String, ChangeKind)],
-) -> HashMap<&'a str, Vec<usize>> {
-    let mut paths: HashMap<&str, Vec<usize>> = HashMap::new();
-    let mut originals = HashMap::new();
-    let mut heads = HashMap::new();
-    for (_, path, kind) in files {
-        let active = if *kind == ChangeKind::Deleted {
-            &mut originals
-        } else {
-            &mut heads
-        };
-        active.insert(path.as_str(), path.as_str());
-    }
-    for (i, c) in commits.iter().enumerate() {
-        if originals.is_empty() {
-            break;
-        }
-        for f in &c.files {
-            // A truncated log may start after the original left this path.
-            if f.added || f.previous.is_some() {
-                originals.remove(f.path.as_str());
-            }
-            let source = f.previous.as_deref().unwrap_or(&f.path);
-            if let Some(original) = originals.remove(source) {
-                paths.entry(original).or_default().push(i);
-                if !f.deleted {
-                    originals.insert(&f.path, original);
-                }
-            }
-        }
-    }
-    for (i, c) in commits.iter().enumerate().rev() {
-        for f in &c.files {
-            if let Some(head) = heads.remove(f.path.as_str()) {
-                paths.entry(head).or_default().push(i);
-                if !f.added {
-                    heads.insert(f.previous.as_deref().unwrap_or(&f.path), head);
-                }
-            }
-        }
-    }
-    paths
-}
-
-/// Sibling order is not ancestry. Keep all touches of each possible name, even if that
-/// includes a reuse: a merge can repeat a branch's addition or deletion in its own diff.
-fn branch_touches<'a>(
-    commits: &'a [CommitInfo],
-    files: &'a [(FileId, String, ChangeKind)],
-) -> HashMap<&'a str, Vec<usize>> {
-    let mut by_name: HashMap<&str, Vec<(usize, &CommitFile)>> = HashMap::new();
-    for (i, c) in commits.iter().enumerate() {
-        for f in &c.files {
-            by_name.entry(&f.path).or_default().push((i, f));
-            if let Some(previous) = &f.previous {
-                by_name.entry(previous).or_default().push((i, f));
-            }
-        }
-    }
-    let mut paths: HashMap<&str, Vec<usize>> = HashMap::new();
-    for (_, path, kind) in files {
-        let mut pending = vec![path.as_str()];
-        let mut seen = HashSet::new();
-        while let Some(name) = pending.pop() {
-            if !seen.insert(name) {
-                continue;
-            }
-            for &(i, f) in by_name.get(name).into_iter().flatten() {
-                let old = f.previous.as_deref().unwrap_or(&f.path);
-                let (from, to) = if *kind == ChangeKind::Deleted {
-                    (old, f.path.as_str())
-                } else {
-                    (f.path.as_str(), old)
-                };
-                if name == from {
-                    paths.entry(path).or_default().push(i);
-                    if to != from {
-                        pending.push(to);
-                    }
-                }
-            }
-        }
-    }
-    paths
-}
+mod lineage;
+pub use lineage::commits_by_path;
 
 /// The index of a commit, or `None` for files no listed commit touched, with the files under it.
 pub type CommitGroup = (Option<usize>, Vec<(FileId, String)>);
@@ -248,7 +139,7 @@ pub fn group_by_commit(
     let mut groups: Vec<Vec<(FileId, String)>> = vec![Vec::new(); commits.len()];
     let mut other = Vec::new();
     for (id, path, _) in files {
-        match touched.get(path.as_str()) {
+        match touched.get(id) {
             Some(indexes) => {
                 for &i in indexes {
                     groups[i].push((id.clone(), path.clone()));
@@ -277,7 +168,7 @@ mod tests {
         CommitInfo {
             sha: sha.into(),
             parent: parent.map(Into::into),
-            merge: false,
+            other_parents: vec![],
             subject: format!("commit {sha}"),
             trailers: vec![],
             files: files
@@ -372,7 +263,7 @@ mod tests {
         }"#,
         )
         .unwrap();
-        assert!(!c.merge);
+        assert!(c.other_parents.is_empty());
         assert!(!c.files[0].added && !c.files[0].deleted);
         assert_eq!(c.files[0].previous.as_deref(), Some("old.rs"));
         assert!(c.files[1].deleted && !c.files[1].added);
@@ -384,7 +275,7 @@ mod tests {
         deletion.files[0].deleted = true;
         let commits = [commit("c1", None, &[("gone.rs", None)]), deletion];
         let files = [(FileId("g".into()), "gone.rs".into(), ChangeKind::Deleted)];
-        assert_eq!(commits_by_path(&commits, &files)["gone.rs"], [0, 1]);
+        assert_eq!(commits_by_path(&commits, &files)[&files[0].0], [0, 1]);
     }
 
     #[test]
@@ -393,16 +284,23 @@ mod tests {
         let rename = commit("move", Some("edit"), &[("new", Some("old"))]);
         let mut remove = commit("drop", Some("edit"), &[("old", None)]);
         remove.files[0].deleted = true;
-        let mut commits = [edit, remove, rename];
+        let mut join = commit("join", Some("move"), &[]);
+        join.other_parents.push("drop".into());
+        let mut commits = [edit, remove, rename, join];
         let files = [(FileId("n".into()), "new".into(), ChangeKind::Renamed)];
         for _ in 0..2 {
-            assert_eq!(commits_by_path(&commits, &files)["new"], [0, 1, 2]);
+            for count in [3, 4] {
+                assert_eq!(
+                    commits_by_path(&commits[..count], &files)[&files[0].0],
+                    [0, 1, 2]
+                );
+            }
             commits.swap(1, 2);
         }
     }
 
     #[test]
-    fn only_a_continuous_history_proves_an_introduction_before_a_rename() {
+    fn a_merge_or_gap_does_not_undo_a_proven_introduction() {
         let old = commit("old", Some("unlisted"), &[("a", None)]);
         let mut remove = commit("drop", Some("old"), &[("a", None)]);
         remove.files[0].deleted = true;
@@ -411,12 +309,77 @@ mod tests {
         let rename = commit("move", Some("add"), &[("b", Some("a"))]);
         let mut commits = [old, remove, add, rename];
         let files = [(FileId("b".into()), "b".into(), ChangeKind::Added)];
-        assert_eq!(commits_by_path(&commits, &files)["b"], [2, 3]);
-        commits[2].merge = true;
-        assert_eq!(commits_by_path(&commits, &files)["b"], [0, 1, 2, 3]);
-        commits[2].merge = false;
+        let id = &files[0].0;
+        assert_eq!(commits_by_path(&commits, &files)[id], [2, 3]);
+        commits[2].other_parents.push("unlisted".into());
+        assert_eq!(commits_by_path(&commits, &files)[id], [2, 3]);
+        commits[2].other_parents.clear();
         commits[2].parent = Some("other".into());
-        assert_eq!(commits_by_path(&commits, &files)["b"], [0, 1, 2, 3]);
+        assert_eq!(commits_by_path(&commits, &files)[id], [2, 3]);
+    }
+
+    #[test]
+    fn a_merge_addition_cannot_import_an_unchanged_name_from_before_the_fork() {
+        let edit = commit("edit", Some("base"), &[("a", None)]);
+        let mut drop = commit("drop", Some("edit"), &[("a", None)]);
+        drop.files[0].deleted = true;
+        let side = commit("side", Some("edit"), &[("other", None)]);
+        let mut join = commit("join", Some("drop"), &[("a", None)]);
+        join.files[0].added = true;
+        join.other_parents.push("side".into());
+        let mut commits = [edit, drop, side, join];
+        let files = [(FileId("a".into()), "a".into(), ChangeKind::Modified)];
+        for _ in 0..2 {
+            assert_eq!(commits_by_path(&commits, &files)[&files[0].0], [3]);
+            commits.swap(1, 2);
+        }
+    }
+
+    #[test]
+    fn shifting_names_keeps_only_distinct_memberships_even_with_a_merge() {
+        for n in [250, 500, 1000, 9999] {
+            check_shift(n);
+        }
+    }
+
+    fn check_shift(n: usize) {
+        let mut out = commit("out", Some("base"), &[]);
+        let mut back = commit("back", Some("out"), &[]);
+        let mut files = Vec::new();
+        for i in 0..n {
+            let name = i.to_string();
+            let temp = format!("tmp{i}");
+            let next = (i + 1).to_string();
+            out.files.push(CommitFile {
+                path: temp.clone(),
+                previous: Some(name),
+                added: false,
+                deleted: false,
+            });
+            back.files.push(CommitFile {
+                path: next.clone(),
+                previous: Some(temp),
+                added: false,
+                deleted: false,
+            });
+            files.push((FileId(next.clone()), next, ChangeKind::Modified));
+        }
+        let mut reuse = commit("reuse", Some("back"), &[("0", None)]);
+        reuse.files[0].added = true;
+        files.push((FileId("zero".into()), "0".into(), ChangeKind::Added));
+        let mut join = commit("join", Some("reuse"), &[]);
+        join.other_parents.push("base".into());
+        let commits = [out, back, reuse, join];
+        for count in [3, 4] {
+            let groups = commits_by_path(&commits[..count], &files);
+            let capacity: usize = groups.values().map(Vec::capacity).sum();
+            assert!(capacity <= 4 * files.len(), "{capacity} retained indexes");
+            assert_eq!(groups.values().map(Vec::len).sum::<usize>(), 2 * n + 1);
+            assert_eq!(groups[&files[n].0], [2]);
+            for (id, _, _) in &files[..n] {
+                assert_eq!(groups[id], [0, 1]);
+            }
+        }
     }
 
     #[test]
@@ -435,7 +398,7 @@ mod tests {
             end,
         ];
         let files = [(FileId("a".into()), "a".into(), ChangeKind::Deleted)];
-        assert_eq!(commits_by_path(&commits, &files)["a"], [0, 1, 2]);
+        assert_eq!(commits_by_path(&commits, &files)[&files[0].0], [0, 1, 2]);
         // The listed suffix has only the replacement, not the deleted original.
         assert_eq!(
             group_by_commit(&commits[3..], &files),
