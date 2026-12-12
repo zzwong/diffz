@@ -720,8 +720,16 @@ mod tests {
     #[test]
     fn description_captions_load_and_rings_contrast_with_their_actual_fills() {
         use crate::design::{ButtonStyle, button_colors};
-        for dark in [false, true] {
-            let skin = Skin::new(dark);
+        let mut spec = SkinSpec::builtin(Mode::Dark);
+        spec.raised = Rgb(116, 116, 116);
+        spec.muted = spec.raised;
+        spec.accent = spec.raised;
+        let custom = Skin::build(&spec, true, |t| spec.token(t));
+        for (palette, skin) in [
+            ("light", Skin::new(false)),
+            ("dark", Skin::new(true)),
+            ("custom", custom),
+        ] {
             let base = skin.ground(Ground::Base);
             let load = button_colors(ButtonStyle::Quiet, false, true, skin, Ground::Base);
             let raised = skin.ground(Ground::Raised);
@@ -737,13 +745,13 @@ mod tests {
                 ("Open in Browser hover", open.hover_ink, open.hover),
             ] {
                 let ratio = to_rgb(ink).contrast_ratio(to_rgb(fill));
-                eprintln!("dark={dark} {role}: {ratio:.2}:1");
+                eprintln!("{palette} {role}: {ratio:.2}:1");
                 assert!(ratio >= 4.5);
             }
             for ground in [Ground::Base, Ground::Surface, Ground::Raised] {
                 let ratio =
                     to_rgb(skin.focus_ring(ground)).contrast_ratio(to_rgb(skin.ground(ground)));
-                eprintln!("dark={dark} ring on {ground:?}: {ratio:.2}:1");
+                eprintln!("{palette} ring on {ground:?}: {ratio:.2}:1");
                 assert!(ratio >= 3.);
             }
         }

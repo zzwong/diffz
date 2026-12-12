@@ -1,6 +1,8 @@
 use super::*;
+use crate::commands::Command;
 use crate::media::OpenedReviews;
-use gpui_kit::Role;
+use geometry::{down, up};
+use gpui_kit::{MouseButton, Role};
 
 const VIDEO: &str = "https://user-images.githubusercontent.com/42/été.mp4";
 const PAGE: &str = "https://github.com/owner/repo/pull/1";
@@ -70,6 +72,182 @@ fn video_tab_after_scroll_and_activation_only_open_the_saved_review(cx: &mut Tes
     });
     assert!(blobs.images.lock().unwrap().is_empty());
     assert!(blobs.reads.lock().unwrap().is_empty());
+}
+
+#[gpui_kit::test]
+fn video_reveal_does_not_arm_repeats_or_a_release_after_scroll(cx: &mut TestAppContext) {
+    let body = format!("{STILL}\n\n{VIDEO}\n\n{}", "Details.\n\n".repeat(40));
+    let at = body.find(VIDEO).unwrap();
+    for key in ["enter", "space"] {
+        let (_, v) = open(cx, &body, Arc::new(Blobs::default()));
+        v.update(|w, cx| {
+            cx.set_global(OpenedReviews::default());
+            first_picture(w, cx);
+            w.press("tab", cx);
+            video_visible(w, at);
+            w.press("end", cx);
+            assert!(!w.find(("video-open", at)).visible());
+            for held in [false, false, true, true] {
+                down(w, cx, key, held);
+                video_visible(w, at);
+            }
+            up(w, cx, key);
+            down(w, cx, key, true);
+            up(w, cx, key);
+            down(w, cx, key, false);
+            w.scroll(PANEL, ScrollDelta::Pixels(point(px(0.), px(-4000.))), cx);
+            assert!(!w.find(("video-open", at)).visible());
+            up(w, cx, key);
+            video_visible(w, at);
+            assert!(cx.global::<OpenedReviews>().0.borrow().is_empty());
+            for held in [false, true, true] {
+                down(w, cx, key, held);
+            }
+            assert!(cx.global::<OpenedReviews>().0.borrow().is_empty());
+            up(w, cx, key);
+            assert_eq!(*cx.global::<OpenedReviews>().0.borrow(), [PAGE]);
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn covered_video_name_only_reveals_the_action(cx: &mut TestAppContext) {
+    let body = format!("{STILL}\n\n{VIDEO}\n\n{}", "Details.\n\n".repeat(40));
+    let at = body.find(VIDEO).unwrap();
+    let action = ("video-open", at);
+    let (app, v) = open(cx, &body, Arc::new(Blobs::default()));
+    let close = v.update(|w, cx| {
+        cx.set_global(OpenedReviews::default());
+        first_picture(w, cx);
+        w.press("tab", cx);
+        let top = w.find(PANEL).bounds().top();
+        let card = w.find(("video-card", at)).bounds();
+        w.scroll(
+            PANEL,
+            ScrollDelta::Pixels(point(px(0.), top - card.top() + px(2.))),
+            cx,
+        );
+        point(px(880.), top - px(18.))
+    });
+    settle(v);
+    v.simulate_mouse_move(close, None, Default::default());
+    v.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    settle(v);
+    v.update(|w, cx| {
+        video_visible(w, at);
+        w.press("enter", cx);
+        video_visible(w, at);
+        assert!(cx.global::<OpenedReviews>().0.borrow().is_empty());
+        let top = w.find(PANEL).bounds().top();
+        let button = w.find(action).bounds();
+        w.scroll(
+            PANEL,
+            ScrollDelta::Pixels(point(px(0.), top - button.top() + px(6.))),
+            cx,
+        );
+        assert!(w.find(("video-card", at)).bounds().top() < top);
+        w.click(action, cx);
+        w.render_frame(cx);
+        video_visible(w, at);
+        app.update(cx, |a, cx| a.toggle_context_menu(w, cx));
+        w.render_frame(cx);
+        w.click(action, cx);
+        assert!(!app.read(cx).context_menu);
+        assert!(cx.global::<OpenedReviews>().0.borrow().is_empty());
+        w.click(action, cx);
+        assert_eq!(*cx.global::<OpenedReviews>().0.borrow(), [PAGE]);
+    });
+}
+
+#[gpui_kit::test]
+fn video_presses_do_not_survive_interrupted_exposure_or_a_reused_id(cx: &mut TestAppContext) {
+    enum Change {
+        Window,
+        Commands,
+        Kind,
+        Refresh,
+        Selection,
+    }
+    let blobs = Arc::new(Blobs::default());
+    let body = format!("{STILL}\n\n{VIDEO}");
+    let at = body.find(VIDEO).unwrap();
+    let action = ("video-open", at);
+    let two_files = || {
+        let mut opened = review(&body);
+        opened.snapshot = crate::media::tests::hosted(&["one.png", "two.png"]);
+        opened.snapshot.overview.description = Some(body.clone());
+        opened
+    };
+    let (app, v) = open_review(cx, two_files(), blobs.clone(), crate::media::RETAINED_BYTES);
+    v.update(|w, cx| {
+        cx.set_global(OpenedReviews::default());
+        first_picture(w, cx);
+        w.press("tab", cx);
+        video_visible(w, at);
+    });
+    for change in [
+        Change::Window,
+        Change::Commands,
+        Change::Selection,
+        Change::Refresh,
+        Change::Kind,
+    ] {
+        let point = v.update(|w, cx| {
+            down(w, cx, "space", false);
+            w.find(action).bounds().center()
+        });
+        v.simulate_mouse_down(point, MouseButton::Left, Default::default());
+        match change {
+            Change::Window => {
+                v.deactivate_window();
+                settle(v);
+                v.update(|w, _| w.activate_window());
+            }
+            Change::Refresh => refresh_pr(v, &app, &blobs, two_files().snapshot),
+            Change::Commands => v.update(|w, cx| {
+                app.update(cx, |a, cx| a.command(Command::Palette, w, cx));
+                w.render_frame(cx);
+                assert!(app.read(cx).panel_focus.contains_focused(w, cx));
+                w.press("escape", cx);
+            }),
+            Change::Kind => v.update(|w, cx| {
+                app.update(cx, |a, cx| {
+                    a.choose_kind(ContextKind::Checks, w, cx);
+                    a.choose_kind(ContextKind::Description, w, cx);
+                })
+            }),
+            Change::Selection => v.update(|_, cx| {
+                app.update(cx, |a, cx| {
+                    let files = &a.active.as_ref().unwrap().snapshot.patch.files;
+                    let ids = [files[1].id.clone(), files[0].id.clone()];
+                    for id in ids {
+                        a.select_file(id, cx);
+                    }
+                })
+            }),
+        }
+        settle(v);
+        v.simulate_mouse_up(point, MouseButton::Left, Default::default());
+        v.update(|w, cx| {
+            assert_eq!(w.find(action).bounds().center(), point);
+            if matches!(change, Change::Refresh | Change::Kind) {
+                assert!(app.read(cx).context_selector.is_focused(w));
+                first_picture(w, cx);
+                w.press("tab", cx);
+            }
+            video_visible(w, at);
+            down(w, cx, "space", true);
+            up(w, cx, "space");
+            assert!(cx.global::<OpenedReviews>().0.borrow().is_empty());
+        });
+    }
+    v.update(|w, cx| {
+        w.click(action, cx);
+        video_visible(w, at);
+        assert_eq!(*cx.global::<OpenedReviews>().0.borrow(), [PAGE]);
+    });
+    assert!(blobs.images.lock().unwrap().is_empty());
 }
 
 #[gpui_kit::test]

@@ -3,7 +3,7 @@ use super::*;
 use diffz_core::review_details::description::{
     Access, Block, Failure, Passage, Picture, Source, blocks,
 };
-use gpui_kit::{KeyDownEvent, KeyboardButton, SharedString, Window};
+use gpui_kit::{ClickEvent, KeyDownEvent, KeyboardButton, SharedString, Window};
 
 #[cfg(test)]
 #[derive(Default)]
@@ -15,7 +15,7 @@ pub(crate) struct Description {
     pub parts: Vec<Part>,
     pub visible: Vec<usize>,
     pub keys: PictureKeys,
-    pub pointer_down: Option<usize>,
+    pointer_down: Option<FocusHandle>,
     /// A measurement or press must not survive even a brief interruption.
     pub exposure: u64,
 }
@@ -152,6 +152,22 @@ impl Description {
         }
     }
 
+    pub fn press(&mut self, focus: &FocusHandle) {
+        self.pointer_down = Some(focus.clone());
+    }
+
+    // GPUI preserves a pending click by element ID. Only the uninterrupted
+    // occurrence owns this handle. Keyboard releases pass through key_up.
+    pub fn accepts(&mut self, event: &ClickEvent, focus: &FocusHandle) -> bool {
+        matches!(event, ClickEvent::Keyboard(_)) || self.pointer_down.take().as_ref() == Some(focus)
+    }
+
+    pub(super) fn interrupt(&mut self) {
+        self.keys.armed = None;
+        self.pointer_down = None;
+        self.exposure += 1;
+    }
+
     /// Even an unmarked second down must not arm GPUI's click on release.
     /// Track the whole window, but only suppress clicks on our own controls.
     pub fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window) {
@@ -248,9 +264,7 @@ impl MediaView {
         let Some(description) = &mut self.description else {
             return;
         };
-        description.keys.armed = None;
-        description.pointer_down = None;
-        description.exposure += 1;
+        description.interrupt();
         if !description.visible.is_empty() {
             description.visible.clear();
             if let Some(store) = &mut self.store {

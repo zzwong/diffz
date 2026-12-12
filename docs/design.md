@@ -482,14 +482,19 @@ state directory and opens no review.
   Video chip and a Quiet Open in Browser button. A long name ends in an
   ellipsis. The group and action still name the whole file. Tab and Shift-Tab
   reveal the card. Click, Enter or Space opens the GitHub pull request, not
-  the file. The Media gallery acknowledges the action without opening a browser.
+  the file. As with Load, the name and action must be visible together at
+  press and release. A clipped action comes back into view without opening
+  the browser. A window, panel, file or review change interrupts the press.
+  The Media gallery acknowledges the action without opening a browser.
 
   Only a bare HTTPS upload on its own line in a top-level paragraph qualifies.
   The paths are `github.com/user-attachments/assets/NAME` and `ID/NAME` on
   `user-images.githubusercontent.com` or `private-user-images.githubusercontent.com`,
   with a numeric ID. Names use letters, digits, dots, underscores and hyphens,
   with an explicit MP4, MOV or WebM extension. Opaque attachments and links
-  inside sentences stay links. A card contains no download address or player
+  inside sentences stay links. A recognized standalone upload with credentials,
+  a query, a fragment or ambiguous punctuation says “Video unavailable” instead,
+  including in a newly saved review. A card contains no download address or player
   and starts no read. It stays in the original prose slot, so surrounding
   pictures keep their occurrence indices and independent Load choices.
 - `markdown.rs`: the rendered-Markdown style for descriptions and comments, and

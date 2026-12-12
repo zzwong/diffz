@@ -4,10 +4,17 @@ impl Gallery {
     pub(super) fn video_specimen(&self, cx: &mut Context<Self>) -> Div {
         let skin = self.skin();
         let press = Self::act(cx, |g, (), _, _| g.video_pressed = true);
-        let action =
-            description_video(0, "sunset.mp4", &self.video_focus, skin, move |_, w, cx| {
+        let action = description_video(
+            0,
+            "sunset.mp4",
+            &self.video_focus,
+            &self.scroll,
+            skin,
+            |_, _, _| {},
+            move |_, w, cx| {
                 press((), w, cx);
-            });
+            },
+        );
         specimen(
             "Description video",
             Some(if self.video_pressed {

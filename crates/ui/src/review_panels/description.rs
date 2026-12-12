@@ -123,6 +123,25 @@ impl Workbench {
         let current = move |app: &Self, window: &Window| {
             frame.is_some() && app.description_frame(window) == frame
         };
+        let press = |focus: &FocusHandle| {
+            let handle = focus.clone();
+            cx.listener(move |app, _: &MouseDownEvent, window, _| {
+                if current(app, window)
+                    && let Some(d) = &mut app.media.description
+                {
+                    d.press(&handle);
+                }
+            })
+        };
+        let accepted =
+            move |app: &mut Self, event: &ClickEvent, window: &Window, focus: &FocusHandle| {
+                current(app, window)
+                    && app
+                        .media
+                        .description
+                        .as_mut()
+                        .is_some_and(|d| d.accepts(event, focus))
+            };
         let mut column = div()
             .w_full()
             .flex_shrink_0()
@@ -155,15 +174,23 @@ impl Workbench {
                                 focus,
                             } => {
                                 let handle = focus.clone();
-                                let click = cx.listener(move |app, _, window, cx| {
-                                    if current(app, window)
+                                let click = cx.listener(move |app, event, window, cx| {
+                                    if accepted(app, event, window, &handle)
                                         && let Some(url) = ReviewUrl::current(app)
                                     {
                                         handle.focus(window, cx);
                                         url.open(cx);
                                     }
                                 });
-                                let card = description_video(*offset, name, focus, skin, click);
+                                let card = description_video(
+                                    *offset,
+                                    name,
+                                    focus,
+                                    &list.scroll,
+                                    skin,
+                                    press(focus),
+                                    click,
+                                );
                                 group.child(list.item(("description-video", *offset), card))
                             }
                         };
@@ -188,34 +215,15 @@ impl Workbench {
                         focus: Some(&p.focus),
                         on: Ground::Surface,
                     };
-                    let press = cx.listener(move |app, _, window, _| {
-                        if current(app, window)
-                            && let Some(d) = &mut app.media.description
-                        {
-                            d.pointer_down = Some(i);
+                    let handle = p.focus.clone();
+                    let click = cx.listener(move |app, event, window, cx| {
+                        if accepted(app, event, window, &handle) {
+                            app.activate_picture(i, load, window, cx);
                         }
-                    });
-                    let click = cx.listener(move |app, event: &ClickEvent, window, cx| {
-                        if !current(app, window) {
-                            return;
-                        }
-                        // GPUI preserves a pending mouse click by element ID,
-                        // even if a new review reuses that occurrence index.
-                        if !matches!(event, ClickEvent::Keyboard(_))
-                            && app
-                                .media
-                                .description
-                                .as_mut()
-                                .and_then(|d| d.pointer_down.take())
-                                != Some(i)
-                        {
-                            return;
-                        }
-                        app.activate_picture(i, load, window, cx);
                     });
                     let block = image
                         .draw(skin, click)
-                        .on_mouse_down(MouseButton::Left, press);
+                        .on_mouse_down(MouseButton::Left, press(&p.focus));
                     column = column.child(list.item(("description-item", i), block));
                 }
             }
