@@ -515,12 +515,11 @@ mod tests {
         to_rgb(skin.ground(ground))
     }
 
-    /// Every ink the interface can draw on `fill`, with the label of the one that failed.
     #[test]
     fn playback_inks_read_on_the_viewer_footer_and_buttons() {
         use crate::design::{ButtonStyle, button_colors};
-        for dark in [true, false] {
-            let skin = Skin::new(dark);
+        let custom = Skin::from_theme(&omarchy_theme("gruvbox"));
+        for skin in [Skin::new(true), Skin::new(false), custom] {
             let ground = Ground::Raised;
             let footer = skin.ground(ground);
             let check = |ink, fill| {
@@ -544,6 +543,7 @@ mod tests {
         }
     }
 
+    /// Every ink the interface can draw on `fill`, with the label of the one that failed.
     fn assert_inks_read_on(skin: Skin, fill: Hsla, what: &str) {
         let fill_rgb = to_rgb(fill);
         for ink in Ink::ALL {

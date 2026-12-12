@@ -16,9 +16,7 @@ impl Gallery {
         });
         specimen(
             "Playback",
-            Some(
-                "Viewer controls without a clock. Step twice to see the end of a three-frame GIF.",
-            ),
+            Some("No clock. With a button focused, press period to step or R to restart."),
             self.skin(),
             div()
                 .relative()

@@ -1,4 +1,4 @@
-//! The viewer's transport stays in the fixed footer, outside the scrolling picture.
+//! The viewer fits the picture above a fixed playback footer.
 use super::{ButtonStyle, Role as Ty, SPACE_8, SPACE_12, TypeStyle, button};
 use crate::theme::{Ground, Ink, Skin};
 use gpui_kit::{Role, prelude::*, *};
@@ -44,7 +44,7 @@ pub fn playback_controls(
         "Play"
     };
     let actions = [
-        (PlaybackAction::Toggle, toggle, "Space"),
+        (PlaybackAction::Toggle, toggle, "Space when focused"),
         (PlaybackAction::Step, "Next Frame", "."),
         (PlaybackAction::Restart, "Restart", "R"),
     ];
@@ -74,6 +74,19 @@ pub fn playback_controls(
         .items_center()
         .gap(SPACE_8)
         .children(controls)
+        .on_key_down(move |event, window, cx| {
+            if event.keystroke.modifiers.modified() {
+                return;
+            }
+            // Space and Enter belong to the focused button, not the group.
+            let action = match event.keystroke.key.as_str() {
+                "." => PlaybackAction::Step,
+                "r" => PlaybackAction::Restart,
+                _ => return,
+            };
+            cx.stop_propagation();
+            act(action, window, cx);
+        })
         .child(
             div()
                 .id("frame-counter")

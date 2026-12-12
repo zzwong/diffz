@@ -115,6 +115,7 @@ pub struct Gallery {
     transport: Transport,
     playback_focus: [FocusHandle; 3],
     playback_anchor: AnchorSlot,
+    viewport: Size<Pixels>,
     viewer: Option<(media::Pair, MediaSide)>,
     viewer_focus: FocusHandle,
     viewer_return: Option<FocusHandle>,
@@ -267,6 +268,7 @@ impl Gallery {
             transport: Transport::Ready,
             playback_focus,
             playback_anchor: AnchorSlot::new(),
+            viewport: window.viewport_size(),
             viewer: None,
             viewer_focus: cx.focus_handle(),
             viewer_return: None,
@@ -2323,6 +2325,16 @@ impl Gallery {
 
 impl Render for Gallery {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.viewport != window.viewport_size() {
+            self.viewport = window.viewport_size();
+            // Read both the anchor and scroll bounds after the new layout. A wheel
+            // scroll alone must still be able to move the specimen out of view.
+            cx.defer_in(window, |g, window, cx| {
+                if g.page == Page::Media && g.playback_focus.iter().any(|h| h.is_focused(window)) {
+                    g.reveal_sample(&g.playback_anchor, cx);
+                }
+            });
+        }
         let skin = self.skin();
         let form_anchor = AnchorSlot::new();
         let sections = match self.page {

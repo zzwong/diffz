@@ -357,11 +357,15 @@ state directory and opens no review.
   others Quiet, and the frame label uses Caption in Muted on Raised. Tab
   reaches all three. Enter or Space presses the focused button. With focus
   on the viewer, Space plays or pauses. Period steps and R returns to frame
-  one without playing. Step pauses; stepping past the end returns to frame
-  one. Playback stops on the last frame, marked “Ended”. Play starts a new
+  one without playing. Pause keeps the time left on the current frame.
+  Step skips that wait and pauses on the next frame with its full delay.
+  Stepping past the end returns to frame one. Playback stops on the last
+  frame, marked “Ended”. Play starts a new
   pass. Hiding the window, leaving the viewer or changing the side, file
   or review discards the stream. The Media gallery demonstrates these
-  control states without a clock or a second decoder.
+  control states without a clock or a second decoder. Period and R work
+  while a sample button has focus. Tab and window resize reveal the
+  focused controls, but the wheel can still scroll them out of view.
 
   Only Play or the first step reads the GIF again. The bytes must match
   the preview digest. Each pass reads at most 16 MiB, with at most 8192 px
