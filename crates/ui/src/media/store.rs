@@ -169,7 +169,7 @@ pub(crate) struct MediaStore {
     in_flight: HashMap<ImageKey, Cancellation>,
     on_screen: Option<FileId>,
     visible: Vec<usize>,
-    viewer: Option<usize>,
+    viewer: Vec<usize>,
     selection: Cancellation,
     clock: u64,
     retained: u64,
@@ -191,7 +191,7 @@ impl MediaStore {
             in_flight: HashMap::new(),
             on_screen: None,
             visible: Vec::new(),
-            viewer: None,
+            viewer: Vec::new(),
             selection: Cancellation::default(),
             clock: 0,
             retained: 0,
@@ -285,7 +285,7 @@ impl MediaStore {
     fn needed(&self, key: &ImageKey) -> bool {
         match key {
             ImageKey::File { file, .. } => self.on_screen.as_ref() == Some(file),
-            ImageKey::Description(i) => self.visible.contains(i) || self.viewer == Some(*i),
+            ImageKey::Description(i) => self.visible.contains(i) || self.viewer.contains(i),
         }
     }
 
@@ -323,7 +323,26 @@ impl MediaStore {
     }
 
     pub fn pin(&mut self, viewer: Option<usize>) {
-        self.viewer = viewer;
+        self.viewer = viewer.into_iter().collect();
+        self.prune();
+    }
+
+    /// Both occurrences have already passed their own access checks. A tall
+    /// partner may be off screen, or its texture may have been retired.
+    pub fn pin_pair(&mut self, pair: [usize; 2]) -> Vec<Job> {
+        if self.closed {
+            return Vec::new();
+        }
+        self.viewer = pair.to_vec();
+        self.suspend_panel();
+        for i in pair {
+            self.request(ImageKey::Description(i));
+        }
+        self.start()
+    }
+
+    pub fn viewer_pair(&self) -> Option<[usize; 2]> {
+        self.viewer.as_slice().try_into().ok()
     }
 
     pub fn suspend_panel(&mut self) {
@@ -498,7 +517,7 @@ impl MediaStore {
     fn pinned(&self, key: &ImageKey) -> bool {
         match key {
             ImageKey::File { .. } => self.needed(key),
-            ImageKey::Description(i) => self.viewer == Some(*i),
+            ImageKey::Description(i) => self.viewer.contains(i),
         }
     }
 
@@ -511,7 +530,7 @@ impl MediaStore {
                 .iter()
                 .filter(|(_, entry)| matches!(entry.state, ImageState::Ready(_)))
                 .min_by_key(|(key, entry)| {
-                    let viewer = matches!(key, ImageKey::Description(i) if self.viewer == Some(*i));
+                    let viewer = matches!(key, ImageKey::Description(i) if self.viewer.contains(i));
                     (self.needed(key), self.pinned(key), viewer, entry.shown)
                 })
                 .map(|(key, _)| key.clone());
@@ -1037,6 +1056,44 @@ mod tests {
         assert!(store.show_description(vec![0, 3, 4]).is_empty());
         assert!(store.waiting.is_empty());
         assert_eq!(store.in_flight(), 0);
+    }
+
+    #[test]
+    fn evidence_scrolling_pair_pressure_and_quick_close_share_one_budget() {
+        let one = texture_bytes(8, 8);
+        let mut store = MediaStore::new(SnapshotId("mixed".into()), 1, 4 * one);
+        let file = FileId("file.png".into());
+        let jobs = store.show(&file);
+        let mut decoded = finish_all(&mut store, jobs, || picture(8, 8));
+        let mut retired = 0;
+        for i in 4..30 {
+            let jobs = store.show_description(vec![i, i + 1, i + 2]);
+            decoded += finish_all(&mut store, jobs, || picture(8, 8));
+            assert!(store.retained() <= store.limit);
+            retired += store.take_retired().len();
+            for side in [Side::Left, Side::Right] {
+                assert!(store.ready(&key("file.png", side)).is_some());
+            }
+        }
+        let jobs = store.pin_pair([0, 1]);
+        assert_eq!(jobs.len(), 2);
+        decoded += finish_all(&mut store, jobs, || picture(8, 8));
+        assert_eq!(store.viewer_pair(), Some([0, 1]));
+        assert_eq!(store.retained(), store.limit);
+        assert!(store.reserve(one).is_none());
+        for i in 0..2 {
+            assert!(store.ready(&ImageKey::Description(i)).is_some());
+        }
+        store.pin(None);
+        let pending = store.pin_pair([2, 3]);
+        assert_eq!(pending.len(), 2);
+        retired += store.close().len();
+        assert_eq!(retired, decoded);
+        for job in pending {
+            assert!(job.cancel.cancelled());
+            assert!(store.finish(1, &job.key, picture(8, 8)).is_empty());
+        }
+        assert_eq!(store.retained(), 0);
     }
 
     #[test]

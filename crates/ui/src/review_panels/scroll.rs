@@ -128,7 +128,9 @@ impl PanelList {
     pub(super) fn item(&self, id: impl Into<ElementId>, control: impl IntoElement) -> PanelItem {
         PanelItem {
             id: id.into(),
+            destination: None,
             control: Control::Plain(control.into_any_element()),
+            guard_hidden: false,
             list: self.clone(),
             below: SPACE_12,
         }
@@ -137,7 +139,9 @@ impl PanelList {
     pub(super) fn action(&self, id: ElementId, button: Button, press: ClickHandler) -> PanelItem {
         PanelItem {
             id,
+            destination: None,
             control: Control::Action(Box::new(button), press),
+            guard_hidden: false,
             list: self.clone(),
             below: SPACE_12,
         }
@@ -152,8 +156,10 @@ impl PanelList {
         PanelItem {
             id: id.into(),
             control: Control::Target(focus_key, Box::new(build)),
+            guard_hidden: false,
             list: self.clone(),
             below: SPACE_12,
+            destination: None,
         }
     }
 }
@@ -182,9 +188,25 @@ pub(super) struct PanelItem {
     control: Control,
     list: PanelList,
     below: Pixels,
+    destination: Option<FocusHandle>,
+    guard_hidden: bool,
 }
 
 impl PanelItem {
+    /// Guard the source row, not the mat: a tall image can have a fully
+    /// visible disclosure even when the rest of the image is clipped.
+    pub(super) fn guard_hidden(mut self) -> Self {
+        self.guard_hidden = true;
+        self
+    }
+
+    /// A source link can focus its destination before the panel has mounted,
+    /// when the previous frame's focus tree cannot yet identify the row.
+    pub(super) fn destination(mut self, focus: &FocusHandle) -> Self {
+        self.destination = Some(focus.clone());
+        self
+    }
+
     pub(super) fn expanded(self, expanded: bool) -> Self {
         if expanded {
             self.reveal_below(ROW_HEIGHT_TWO_LINE + SPACE_8)
@@ -213,10 +235,11 @@ impl RenderOnce for PanelItem {
             )
         });
         let (scope, handle, previous) = state.read(cx);
+        let direct = self.destination.is_some_and(|f| f.is_focused(window));
         // The summary and pager each have several stops inside one row.
         let focused = window
             .focused(cx)
-            .filter(|focus| scope.contains(focus, window))
+            .filter(|focus| direct || scope.contains(focus, window))
             .map(|focus| focus.downgrade());
         let previous = previous.clone();
         let (control, target) = match self.control {
@@ -239,7 +262,7 @@ impl RenderOnce for PanelItem {
         };
         let mut wrapper = div().child(control);
         let shown = Rc::new(Cell::new(false));
-        if self.list.targets.is_some() {
+        if self.guard_hidden || self.list.targets.is_some() {
             // Leave wheel reading alone, including its Tab position. Guard
             // both ends of a keyboard press in case the list moved between them.
             let guard = |shown: Rc<Cell<bool>>| {
@@ -289,7 +312,7 @@ impl RenderOnce for PanelItem {
                     .is_some_and(|(_, (old, ..), _)| *old != viewport);
                 if last.is_some_and(|(old, bounds, visible)| {
                     old == *focus && (bounds == geometry || (paged && !visible))
-                }) || !(paged || window.last_input_was_keyboard() || resized)
+                }) || !(paged || window.last_input_was_keyboard() || resized || direct)
                 {
                     return;
                 }

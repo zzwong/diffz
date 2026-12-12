@@ -146,7 +146,10 @@ code font: `diff_label_size` is one point under it and `diff_glyph_size` two.
 
 A row can be current and under the cursor at once. Then the cursor look wins
 and the row keeps Semibold. Hover is the `control_hover` fill. Focus is the
-ring. None of these depends on animation.
+ring. None of these depends on animation. ListRow checks the title, detail
+and tail inks on the resting fill as well as the hover fill. They stay stable
+when both read. On a mid-tone ground they can switch with the fill, even
+when the row scrolls under a stationary pointer.
 
 Home's inbox follows the same split. The selected row is what the briefing
 shows, so it is current, the tint the sidebar's current row wears. It takes
@@ -248,7 +251,9 @@ state directory and opens no review.
 - `rows.rs`: `ListRow` with the cursor, current and chosen looks above (its tail
   can be set in the code font), match letters, one or several keycaps, a check
   for the row in use, an optional code prefix (a short SHA), a line of chips, a
-  tooltip and an accessory button, `section_label`, `SectionHeading`, `Card`
+  tooltip and an accessory button. A `path` title loses text from the left
+  so the filename stays visible. Its tooltip and accessible name keep the full
+  path. Try the live file list in Rows. Also `section_label`, `SectionHeading`, `Card`
   (`flat` drops its frame for a surface that already is a card, such as a
   popover) and `Row`.
 - `excerpt.rs`: `excerpt` shows code above a thread, never a control inside
@@ -306,7 +311,9 @@ state directory and opens no review.
   The disclosure and cards use the space outside the context panel even
   when it floats. If two panels leave too little room for the action,
   close one to see Load Images. Keyboard and pointer activation both
-  require a visible disclosure. The refresh shortcut uses the same
+  require a visible disclosure throughout the press. Clipping the warning
+  or button cancels the press even if it returns before release.
+  The refresh shortcut uses the same
   unobscured width. Narrow cards stack Copy Path below the notice
   and give the icon’s column to the explanation. The format chip wraps
   below the dimensions and file size when they cannot share a line.
@@ -467,7 +474,8 @@ state directory and opens no review.
   height that also applies while loading, after success and after refusal.
   Restoring Load on refresh leaves later pictures in place. The full host
   and Load must fit together in the scroll viewport throughout the press,
-  clear of overlays and tooltips. A modal,
+  clear of overlays and tooltips. Scrolling away and back requires a fresh
+  click or key press. A modal,
   panel change or inactive window interrupts the press. Activating a clipped
   prompt only focuses it and brings it into view. Holding Enter or Space
   continues an accepted press without counting as another one. Each action has its own focus stop. Resizing or reflow reveals the
@@ -505,6 +513,37 @@ state directory and opens no review.
   video cards. Later uploads say “Video unavailable” in the surrounding prose
   without adding controls. The video limit is separate from the picture limit.
   Pictures keep their occurrence indices and independent Load choices.
+- Evidence lists the supported description occurrences and verified changed
+  image files. Its selector count includes both pictures in a labelled pair
+  but only one entry for a file with two revisions. Each description card
+  has a Raised source row and the same `DescriptionImage` as the description.
+  The source row goes to the occurrence, even while it awaits Load. The mat
+  repeats the number and side beside the host and Load so a tall image can
+  scroll its source row away. All three must fit together to approve a read.
+  Load and Open name the occurrence and its side, even for repeated alt text.
+  A Raised file row keeps the filename visible and reveals the file in the
+  reader, clearing filters that hide it. If scrolling hides a source row,
+  Enter or Space focuses the list instead of following the link.
+  On refresh a dialog returns to the same eligible file or to the selector,
+  never a replacement row. A new
+  description projection always retires its old source and mat handles. Listing
+  a file does not load either revision or accept the GitHub CLI warning.
+  The two panels share one texture and one Load decision per occurrence.
+  Scrolling requests only visible permitted mats. An identical address in
+  another occurrence or a replacement description grants no permission.
+
+  Only adjacent Before and After labels pair: matching heading levels,
+  standalone labels or the two image labels. Neither filenames nor order
+  alone are labels. A lone caption still names its image. Competing labels
+  and pictures in the original Markdown count even inside links and lists
+  or beyond the 32-image limit. These checks never authorize a read.
+  A blocked or failed partner removes the comparison hint and leaves the
+  usable picture to open alone. Otherwise an approved image opens alone
+  until its partner has permission too. Then either opens `picture_pair_overlay`: two equal-width
+  fitted stills with Heading labels and separate Caption facts on Raised.
+  Each side keeps its preview caveat. The viewer never plays or combines
+  these images. Esc returns to the opening mat. In the Media gallery,
+  activate Load and open that sample to try the pair.
 - `markdown.rs`: the rendered-Markdown style for descriptions and comments, and
   `markdown`, which applies it at the body size. `description_text` disables
   image resolution during both measurement and painting.

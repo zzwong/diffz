@@ -22,13 +22,14 @@ pub(super) enum Pair {
     Animation,
     Screenshot,
     Description,
+    Evidence,
 }
 
 impl Pair {
     fn select(self, side: MediaSide, pictures: &[Picture; 5]) -> (&'static str, &Picture) {
         let [before, after, gif, webp, tall] = pictures;
         match (self, side) {
-            (Self::Description, _) => ("Canvas", before),
+            (Self::Description | Self::Evidence, _) => ("Canvas", before),
             (Self::Settings, MediaSide::Before) => (PATH, before),
             (Self::Settings, MediaSide::After) => (PATH, after),
             (Self::Animation, MediaSide::Before) => ("dusk.gif", gif),
@@ -430,7 +431,15 @@ impl Gallery {
             }
             _ => {}
         });
-        let overlay = if pair == Pair::Description {
+        let overlay = if pair == Pair::Evidence {
+            picture_pair_overlay(
+                [
+                    ("Settings", Ok(pictures[0].description_preview())),
+                    ("Settings", Ok(pictures[1].description_preview())),
+                ],
+                skin,
+            )
+        } else if pair == Pair::Description {
             picture_overlay(path, picture.description_preview(), skin)
         } else {
             let hints: &[(&str, &str)] = if comparison {
@@ -564,8 +573,23 @@ mod tests {
             cx.update(|w, c| w.press("enter", c));
             assert_eq!(
                 gallery.read_with(&cx, |g, _| g.viewer),
-                Some((Pair::Description, MediaSide::Before))
+                Some((
+                    if index == 0 {
+                        Pair::Description
+                    } else {
+                        Pair::Evidence
+                    },
+                    MediaSide::Before
+                ))
             );
+            if index == 1 {
+                cx.update(|w, c| {
+                    w.render_frame(c);
+                    for i in 0usize..2 {
+                        assert!(w.find(("pair-picture", i)).visible());
+                    }
+                });
+            }
             away(&mut cx);
             cx.simulate_keystrokes("escape");
             check(&mut cx);

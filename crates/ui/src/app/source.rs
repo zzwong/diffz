@@ -5,6 +5,25 @@ use diffz_core::{
 };
 
 impl Active {
+    // The listing can lose a file without changing the patch. Keep live row
+    // handles by file ID; the handles left over belong to expired sources.
+    fn evidence_files(
+        snapshot: &Snapshot,
+        old: &mut HashMap<FileId, FocusHandle>,
+        cx: &App,
+    ) -> HashMap<FileId, FocusHandle> {
+        snapshot
+            .patch
+            .files
+            .iter()
+            .filter(|file| media::candidate(snapshot, file))
+            .map(|file| {
+                let handle = old.remove(&file.id).unwrap_or_else(|| cx.focus_handle());
+                (file.id.clone(), handle)
+            })
+            .collect()
+    }
+
     fn replace_snapshot(
         &mut self,
         snapshot: Arc<Snapshot>,
@@ -388,24 +407,28 @@ impl Workbench {
         if a.snapshot.id != snapshot.id {
             return;
         }
-        let mut replacement = None;
-        if let Some(description) = &self.media.description {
-            if self
-                .return_focus
-                .as_ref()
-                .is_some_and(|f| description.any_action(|focus| focus == f))
-            {
-                self.return_focus = Some(self.context_selector.clone());
-            }
-            replacement = parts.map(|parts| description.refreshed(parts, cx));
-            cx.with_window(cx.entity_id(), |window, cx| {
-                if description.action_focused(window)
-                    || matches!(self.media.viewer, Some(media::ViewerAt::Description(_)))
-                {
-                    self.context_selector.focus(window, cx);
-                }
-            });
+        let description = self.media.description.as_ref();
+        let replacement = description
+            .zip(parts)
+            .map(|(d, parts)| d.refreshed(parts, cx));
+        let files = Active::evidence_files(&snapshot, &mut a.evidence_files, cx);
+        // A dialog can outlive its opener. Resolve both kinds of focus before
+        // the old rows disappear, without taking the keyboard from the dialog.
+        let expired = |f: &FocusHandle| {
+            description.is_some_and(|d| d.owns_focus(f))
+                || a.evidence_files.values().any(|old| old == f)
+        };
+        if self.return_focus.as_ref().is_some_and(expired) {
+            self.return_focus = Some(self.context_selector.clone());
         }
+        cx.with_window(cx.entity_id(), |window, cx| {
+            if window.focused(cx).as_ref().is_some_and(expired)
+                || matches!(self.media.viewer, Some(media::ViewerAt::Description(_)))
+            {
+                self.context_selector.focus(window, cx);
+            }
+        });
+        a.evidence_files = files;
         // A provider index can now name a different Details button.
         // Check focus while the old list still owns its controls.
         if a.snapshot.overview.checks != snapshot.overview.checks {
@@ -675,9 +698,11 @@ impl Workbench {
             progress: Active::count_progress(&opened.snapshot, &opened.view),
             threads: diffz_core::review_details::ThreadIndex::new(&opened.snapshot),
             excerpts: Default::default(),
+            evidence_files: Active::evidence_files(&opened.snapshot, &mut HashMap::new(), cx),
             snapshot: Arc::new(opened.snapshot),
             expanded_checks: Default::default(),
             description_list: crate::review_panels::PanelList::new(cx),
+            evidence_list: crate::review_panels::PanelList::new(cx),
             checks_list: crate::review_panels::PanelList::new(cx),
             sessions_list: crate::review_panels::PanelList::new(cx),
             comments_list: crate::review_panels::PanelList::comments(cx),

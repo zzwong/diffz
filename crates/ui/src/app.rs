@@ -103,6 +103,8 @@ pub(crate) struct Active {
     pub excerpts: crate::design::ExcerptCache,
     pub expanded_checks: std::collections::BTreeSet<crate::review_panels::CheckGroup>,
     pub description_list: crate::review_panels::PanelList,
+    pub evidence_list: crate::review_panels::PanelList,
+    pub evidence_files: HashMap<FileId, FocusHandle>,
     pub checks_list: crate::review_panels::PanelList,
     pub sessions_list: crate::review_panels::PanelList,
     pub comments_list: crate::review_panels::PanelList,
@@ -462,6 +464,7 @@ impl Workbench {
                 app.media.suspend_panel();
             }
             // A key may have been released in another window.
+            app.media.file_keys = Default::default();
             if let Some(d) = &mut app.media.description {
                 d.keys = Default::default();
             }

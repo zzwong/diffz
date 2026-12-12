@@ -434,6 +434,187 @@ fn images(review: &Arc<Snapshot>) -> Vec<Picture> {
 }
 
 #[test]
+fn only_adjacent_matching_source_labels_pair() {
+    let a = "![screen](https://example.org/same)";
+    let b = "![Before](https://example.org/same)";
+    let c = "![After](https://example.org/same)";
+    for raw in [
+        format!("# Demo\n\n## Before\n\n{a}\n\n## After\n\n{a}"),
+        format!("**Before:**\n\n{a}\n\n**After:**\n\n{a}"),
+        format!("**Before**:\n\n{a}\n\n**After**:\n\n{a}"),
+        format!("before:\n\n{a}\n\nafter:\n\n{a}"),
+        format!("{b}\n\n{c}"),
+    ] {
+        let pictures = images(&review(&raw));
+        assert_eq!(pictures.len(), 2);
+        assert!(pictures[0].paired_before, "{raw}");
+        assert!(!pictures[1].paired_before);
+    }
+    for raw in [
+        format!("## Before\n\n{a}"),
+        format!("## Before\n\n{a}\n\n### After\n\n{a}"),
+        format!("## Before\n\n{a}\n\n# Elsewhere\n\n## After\n\n{a}"),
+        format!("## Before\n\n{a}\n\n{a}\n\n## After\n\n{a}"),
+        format!("## Before\n\n{a}\n\n## After\n\n{a}\n\n{a}"),
+        format!("## Before\n\n{c}\n\n## After\n\n{a}"),
+        format!("## Before\n\n{a}\n\n## Before\n\n{a}\n\n## After\n\n{a}"),
+        format!("## Before\n\n{a}\n\n## After\n\n{a}\n\n## After\n\n{a}"),
+        format!("{b}\n\n{b}\n\n{c}"),
+        format!("{b}\n\n{c}\n\n{c}"),
+        format!("{b}\n\n<!-- break -->\n\n{c}"),
+        format!("{a}\n\n{c}"),
+        format!("{a}\n\n{a}"),
+        "![x](https://example.org/before.png)\n\n![y](https://example.org/after.png)".into(),
+    ] {
+        assert!(
+            !images(&review(&raw)).iter().any(|p| p.paired_before),
+            "{raw}"
+        );
+    }
+}
+
+#[test]
+fn captions_survive_missing_or_ambiguous_partners() {
+    let image = "![](https://example.org/a)";
+    for (raw, expected) in [
+        (format!("## Before\n\n{image}"), Some("Before")),
+        (format!("**After:**\n\n{image}"), Some("After")),
+        (format!("## Before\n\n{image}\n\n{image}"), Some("Before")),
+        (format!("## Before\n\n<!-- gap -->\n\n{image}"), None),
+        (format!("**After:**:\n\n{image}"), None),
+        ("![after:](https://example.org/a)".into(), Some("After")),
+    ] {
+        let pictures = images(&review(&raw));
+        assert_eq!(pictures[0].caption, expected);
+        assert!(!pictures[0].paired_before);
+    }
+}
+
+#[test]
+fn competing_captions_across_styles_and_double_colons_never_pair() {
+    let image = "![Screen](https://example.org/a)";
+    let before = "![Before](https://example.org/a)";
+    let after = "![After](https://example.org/b)";
+    for raw in [
+        format!("{before}\n\n{after}\n\n**After**\n\n{image}"),
+        format!("## Before\n\n{image}\n\n{before}\n\n{after}"),
+        format!("{before}\n\n**Before**\n\n{image}\n\n**After**\n\n{image}"),
+        format!("**Before:**:\n\n{image}\n\n**After:**:\n\n{image}"),
+        format!("## Before\n\n{image}\n\n## After\n\n{image}\n\nAfter:\n\n{image}"),
+    ] {
+        assert!(
+            !images(&review(&raw)).iter().any(|p| p.paired_before),
+            "{raw}"
+        );
+    }
+}
+
+#[test]
+fn ambiguity_uses_root_nodes_on_both_sides_of_the_image_limit() {
+    let image = "![Screen](https://example.org/a)";
+    let before = "![Before](https://example.org/a)";
+    let after = "![After](https://example.org/b)";
+    for count in [MAX_IMAGES - 2, 0] {
+        let prefix = format!("{image}\n\n").repeat(count);
+        let heading = format!("## Before\n\n{image}\n\n## After\n\n{image}");
+        let alts = format!("{before}\n\n{after}");
+        for (pair, tail, expected) in [
+            (&heading, format!("\n\n{image}"), false),
+            (
+                &heading,
+                format!("\n\nNotes.\n\n<!-- gap -->\n\n{image}"),
+                false,
+            ),
+            (&heading, "\n\n![Other](relative.png)".into(), false),
+            (&heading, format!("\n\n## Elsewhere\n\n{image}"), true),
+            (&heading, format!("\n\n```\n{image}\n```"), true),
+            (&alts, format!("\n\n{after}"), false),
+            (&alts, format!("\n\nAfter:\n\n{image}"), false),
+            (&alts, format!("\n\n## Elsewhere\n\n{after}"), true),
+        ] {
+            let raw = format!("{prefix}{pair}{tail}");
+            let pictures = images(&review(&raw));
+            assert!(pictures.len() <= MAX_IMAGES);
+            assert_eq!(
+                pictures[count].paired_before, expected,
+                "{count}: {pair}{tail}"
+            );
+        }
+    }
+    let prefix = format!("{image}\n\n").repeat(MAX_IMAGES - 1);
+    let pictures = images(&review(&format!("{prefix}{before}\n\n{after}")));
+    assert_eq!(pictures.len(), MAX_IMAGES);
+    assert!(!pictures.last().unwrap().paired_before);
+}
+
+#[test]
+fn competing_captions_in_containers_count_like_root_captions_even_at_the_limit() {
+    let image = "![Screen](https://example.org/c)";
+    let pair = "![Before](https://example.org/a)\n\n![After](https://example.org/b)";
+    for count in [0, MAX_IMAGES - 2] {
+        let prefix = format!("{image}\n\n").repeat(count);
+        for side in ["Before", "After"] {
+            for (extra, admitted) in [
+                (format!("**{side}**\n\n{image}"), 1),
+                (format!("- **{side}**\n\n  {image}"), 0),
+                (format!("> {side}:\n>\n> {image}"), 0),
+                (format!("> - ## {side}\n>\n>   {image}"), 0),
+                (format!("| **{side}** |\n| --- |\n| {image} |"), 0),
+            ] {
+                let body = if side == "Before" {
+                    format!("{extra}\n\n{pair}")
+                } else {
+                    format!("{pair}\n\n{extra}")
+                };
+                let pictures = images(&review(&format!("{prefix}{body}")));
+                assert_eq!(pictures.len(), (count + 2 + admitted).min(MAX_IMAGES));
+                assert!(!pictures.iter().any(|p| p.paired_before), "{count}: {body}");
+            }
+        }
+        for extra in ["- After lunch", "> `After`", "## Notes\n\n- **After**"] {
+            let pictures = images(&review(&format!("{prefix}{pair}\n\n{extra}")));
+            assert!(pictures[count].paired_before, "{extra}");
+        }
+    }
+}
+
+#[test]
+fn descendants_and_suppressed_images_compete_without_joining_the_projection() {
+    let image = "![Screen](https://example.org/a)";
+    let before = "![Before](https://example.org/b)";
+    let after = "![After](https://example.org/c)";
+    let heading = format!("## Before\n\n{image}\n\n## After\n\n{image}");
+    let alts = format!("{before}\n\n{after}");
+    for count in [0, MAX_IMAGES - 2] {
+        let prefix = format!("{image}\n\n").repeat(count);
+        for body in [
+            format!("{heading}\n\n[{after}](https://example.org)"),
+            format!("{heading}\n\n- {image}"),
+            format!("{heading}\n\n> **{image}**"),
+            format!("{heading}\n\n| Notes |\n| --- |\n| {image} |"),
+            format!("{heading}\n\n![Screen](https://example.org/a.svg)"),
+            format!("{heading}\n\n<IMG src='relative.png'>"),
+            format!("{heading}\n\n{UNAVAILABLE}"),
+            format!("{alts}\n\n- {image}\n- {after}"),
+            format!("{alts}\n\n![After][ref]\n\n[ref]: relative.png"),
+            format!("{image} [{before}](https://example.org)\n\n{alts}"),
+        ] {
+            let pictures = images(&review(&format!("{prefix}{body}")));
+            assert_eq!(pictures.len(), count + 2, "{body}");
+            assert!(!pictures[count].paired_before, "{body}");
+        }
+        for tail in [
+            format!("## More\n\n- {after}"),
+            format!("`{after}`"),
+            format!("<!-- {after} -->"),
+        ] {
+            let pictures = images(&review(&format!("{prefix}{heading}\n\n{tail}")));
+            assert!(pictures[count].paired_before, "{tail}");
+        }
+    }
+}
+
+#[test]
 fn positions_are_original_bytes_and_references_are_per_occurrence_and_open_review() {
     let html = r#"<img width="320" height='200' alt="Café" src="https://example.org/a" />"#;
     let md = "![Controls](https://example.org/a)";
