@@ -58,9 +58,12 @@ pub(super) fn path_tail(path: &str, suffix: &str, budget: usize) -> String {
 /// The first `max` characters of `text` with whitespace collapsed to single spaces, ending
 /// in an ellipsis when something was cut.
 pub(super) fn preview(text: &str, max: usize) -> String {
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut out: String = flat.chars().take(max).collect();
-    if flat.chars().count() > max {
+    let mut flat = text
+        .split_whitespace()
+        .flat_map(|word| std::iter::once(' ').chain(word.chars()))
+        .skip(1);
+    let mut out: String = flat.by_ref().take(max).collect();
+    if flat.next().is_some() {
         out.push('…');
     }
     out

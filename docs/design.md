@@ -299,8 +299,25 @@ state directory and opens no review.
   on the same hunk side. Request decoration only where the excerpt meets
   the visible pane. Cancel work when its last visible reader leaves. Charge
   repeated parses and different hunks to one budget for the open review;
-  once spent, keep the verified lines readable without decoration. See Rows for both sides and
-  the unavailable state.
+  once spent, keep the verified lines readable without decoration. See Rows
+  for both sides and the unavailable state.
+
+  A **Suggested change** in a line thread uses the same signs, fills and
+  syntax inks under a CaptionStrong heading. Show the thread root's entire
+  verified range as removals, then the proposed lines as additions. Wrap
+  instead of clamping. A reply cannot move that range. Without a unique,
+  verified root, explain why only additions appear. An empty block proposes
+  deletion; one blank line gets a plus sign. Count suggestions in Comments
+  and keep each one between the surrounding paragraphs in the reader.
+  Recognize only complete, top-level triple-backtick `suggestion` blocks in
+  the original message. Never offer to apply them.
+
+  Request syntax only for a visible side, sharing the excerpt work budget.
+  A short suggestion can repeat a large range, so the reader also limits
+  layout to 128 suggestions and a 2 MiB allowance for their source text,
+  counting an extra 128 bytes per line. Show a notice rather than a partial
+  change when a limit is reached. The Rows page shows single and multiple
+  lines, deletion and an unavailable original.
 - `frames.rs`: `PanelHeader`, `TitleSelector` (a panel's title as a control
   that opens a menu of the panel's kinds), `panel_summary` with `summary_cell`
   buttons, `Overlay` (a centred modal, Picker

@@ -1184,6 +1184,87 @@ fn gutter_reader_keeps_interleaved_replies_under_their_own_excerpt(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn suggested_code_is_selectable_inside_the_thread_modal(cx: &mut TestAppContext) {
+    use gpui_kit::base::TextSelection;
+    cx.update(crate::commands::bind);
+    let (app, visual) = rooted_workbench(cx);
+    visual.update(|window, cx| {
+        let mut review = threaded_review();
+        review.snapshot.comments.truncate(1);
+        review.snapshot.comments[0].body = "```suggestion\nlet limit = 32;\n```".into();
+        app.update(cx, |app, cx| {
+            app.install(review, vec![], cx);
+            app.show_thread(1, window, cx);
+        });
+        settle(window, cx);
+        let row = window.within("thread-change-0-0").find("added").bounds();
+        window.drag(
+            point(row.left() + px(22.), row.center().y),
+            row.center(),
+            cx,
+        );
+        settle(window, cx);
+        assert!(TextSelection::selected_text(window, cx).contains("limit = 32;"));
+        assert_eq!(app.read(cx).thread_root, Some(1));
+        window.press("escape", cx);
+        settle(window, cx);
+        assert!(app.read(cx).thread_root.is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn suggestions_follow_the_root_through_replies_and_return_to_comments(cx: &mut TestAppContext) {
+    cx.update(crate::commands::bind);
+    let (app, visual) = rooted_workbench(cx);
+    visual.simulate_resize(size(px(900.), px(620.)));
+    for stale in [false, true] {
+        visual.update(|window, cx| {
+            let mut review = threaded_review();
+            let comments = &mut review.snapshot.comments;
+            comments.truncate(2);
+            comments[0].body = format!("{}\n```suggestion\n```", "Why? ".repeat(40));
+            if stale {
+                comments[0].commit_id = "old".into();
+            }
+            comments[1].root_id = 1;
+            comments[1].body = "```suggestion\n\n```".into();
+            if !stale {
+                comments[1].line = Some(99);
+            }
+            app.update(cx, |a, cx| {
+                a.install(review, vec![], cx);
+                a.inspector_visible = true;
+                a.overview_width = 280.;
+                a.choose_kind(ContextKind::Comments, window, cx);
+            });
+            settle(window, cx);
+            window.press("down", cx);
+            window.press("down", cx);
+            let opener = window.focused(cx).unwrap();
+            window.press("enter", cx);
+            settle(window, cx);
+            assert_eq!(app.read(cx).thread_root, Some(1));
+            for (id, added) in [("thread-change-0-1", false), ("thread-change-1-0", true)] {
+                let change = window.within(id);
+                assert_eq!(change.try_find("removed").is_some(), !stale);
+                assert_eq!(change.try_find("added").is_some(), added);
+            }
+            window.press("end", cx);
+            settle(window, cx);
+            assert!(window.find("thread-change-1-0").visible());
+            window.press("escape", cx);
+            settle(window, cx);
+            assert!(opener.is_focused(window));
+            assert_visible_focus(
+                window,
+                "overview-scroll-comments",
+                ("overview-thread", 0usize),
+            );
+        });
+    }
+}
+
+#[gpui_kit::test]
 fn scrolled_threads_open_by_keyboard_and_return_to_the_visible_opener(cx: &mut TestAppContext) {
     cx.update(crate::commands::bind);
     let (workbench, visual) = rooted_workbench(cx);

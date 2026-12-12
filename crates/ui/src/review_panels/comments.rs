@@ -8,9 +8,8 @@ use crate::{
     },
     theme::Ground,
 };
-use diffz_core::{
-    domain::ThreadComment,
-    review_details::{ThreadLocation, short_timestamp, visible_markdown},
+use diffz_core::review_details::{
+    ThreadGroup, ThreadLocation, ThreadPart, short_timestamp, visible_markdown,
 };
 use gpui_kit::{prelude::*, *};
 
@@ -38,35 +37,34 @@ fn comment_counts(drafts: usize, threads: usize, conversation: usize) -> String 
 }
 
 impl Workbench {
-    pub(super) fn thread_excerpt(
-        &self,
-        comment: &ThreadComment,
-        location: &ThreadLocation,
-    ) -> Option<CodeExcerpt> {
-        if comment
-            .file_level
-            .unwrap_or(comment.line.is_none() && comment.start_line.is_none())
-        {
-            return None;
-        }
+    pub(super) fn thread_source(&self, group: &ThreadGroup) -> Option<Excerpt> {
         let active = self.active.as_ref()?;
-        let source = match location {
-            ThreadLocation::Line(p) => Some(Excerpt::new(
-                &active.excerpts,
-                &active.snapshot,
-                &self.registry,
-                &p.file,
-                p.side,
-                comment.start_line.unwrap_or(p.line),
-                p.line,
-            )),
+        let comment = &active.snapshot.comments[group.root];
+        match active.threads.location(comment.root_id) {
+            ThreadLocation::Line(p) if group.line_thread && group.unique_root => {
+                Some(Excerpt::new(
+                    &active.excerpts,
+                    &active.snapshot,
+                    &self.registry,
+                    &p.file,
+                    p.side,
+                    comment.start_line.unwrap_or(p.line),
+                    p.line,
+                ))
+            }
             _ => None,
-        };
-        Some(excerpt(
-            format!("thread-code-{}", comment.root_id),
-            source,
-            self.skin(),
-        ))
+        }
+    }
+
+    pub(super) fn thread_excerpt(&self, group: &ThreadGroup) -> Option<CodeExcerpt> {
+        let comment = &self.active.as_ref()?.snapshot.comments[group.root];
+        group.line_thread.then(|| {
+            excerpt(
+                format!("thread-code-{}", comment.root_id),
+                self.thread_source(group),
+                self.skin(),
+            )
+        })
     }
 
     /// Drafts, review threads and conversation comments held with the open review.
@@ -197,24 +195,35 @@ impl Workbench {
                         ThreadLocation::Outdated => None,
                     };
                     let mut entry = Item::new(("overview-thread", index), t.author.clone());
-                    entry.label = format!(
-                        "Thread by {} · {}{suffix} · {}",
-                        t.author,
-                        t.path,
-                        messages(count)
-                    )
-                    .into();
+                    let parts = active.threads.message(&active.snapshot, group.root);
+                    let mut detail = messages(count);
+                    let changes = active.threads.suggestion_count(&active.snapshot, group);
+                    if changes > 0 {
+                        detail.push_str(" · ");
+                        detail.push_str(&diffz_core::plural::count(
+                            changes,
+                            "suggested change",
+                            "suggested changes",
+                        ));
+                    }
+                    entry.label =
+                        format!("Thread by {} · {}{suffix} · {detail}", t.author, t.path).into();
                     entry.time = t.created_at.as_deref().map(short_timestamp);
                     if matches!(location, ThreadLocation::Outdated) {
                         entry.chips.push(("Location unavailable".into(), None));
                     }
                     entry.place = Some((t.path.clone(), suffix));
-                    entry.excerpt = self.thread_excerpt(t, &location);
-                    entry.body = Some(Body::Markdown(
-                        format!("thread-preview-{index}").into(),
-                        preview(&visible_markdown(&t.body), 180),
-                    ));
-                    entry.notes.push(messages(count));
+                    entry.excerpt = self.thread_excerpt(group);
+                    entry.body = parts.iter().find_map(|part| match part {
+                        ThreadPart::Markdown(text) if !text.trim().is_empty() => {
+                            Some(Body::Markdown(
+                                format!("thread-preview-{index}").into(),
+                                preview(text, 180),
+                            ))
+                        }
+                        _ => None,
+                    });
+                    entry.notes.push(detail);
                     entry.navigation = true;
                     entry.press = Some(press(cx, move |a, w, c| a.show_thread(root, w, c)));
                     if let Some(go_label) = go_label {

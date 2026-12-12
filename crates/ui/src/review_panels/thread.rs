@@ -4,15 +4,15 @@ use crate::{
     comment_editor::SlashMenu,
     design::{
         AnchorSlot, ButtonStyle, Modal, NoticeTone, PICKER_WIDTH, RADIUS_SM, Role as Ty, SPACE_4,
-        SPACE_8, SPACE_12, TEXT_PANE_MAX_HEIGHT, TypeStyle as _, button, empty, floating,
-        heading_path_chars, markdown, modal, notice, path_heading, path_room,
+        SPACE_8, SPACE_12, Suggestions, TEXT_PANE_MAX_HEIGHT, TypeStyle as _, button, empty,
+        floating, heading_path_chars, markdown, modal, notice, path_heading, path_room,
     },
     theme::{Ground, Ink},
 };
 use diffz_core::{
     annotation::{Anchor, Severity},
     domain::*,
-    review_details::{ThreadLocation, short_timestamp, visible_markdown},
+    review_details::{ThreadLocation, ThreadPart, short_timestamp},
 };
 use gpui_kit::{prelude::*, *};
 
@@ -351,11 +351,17 @@ impl Workbench {
                 .flex()
                 .flex_col()
                 .gap(SPACE_12)
+                // The modal stops presses before they bubble to the window's
+                // selection layer. Join that same selection inside the card.
+                .when(self.thread_root.is_some(), |d| {
+                    d.child(div().absolute().child(gpui_kit::base::TextSelectionLayer))
+                })
                 .when(!reading, |d| {
                     d.max_h(TEXT_PANE_MAX_HEIGHT)
                         .track_scroll(&self.thread_scroll)
                         .overflow_y_scroll()
                 });
+            let suggestions = Suggestions::new(&active.excerpts, &self.registry, skin);
             for group in groups {
                 let root = &comments[group.root];
                 let location = active.threads.location(root.root_id);
@@ -367,9 +373,25 @@ impl Workbench {
                         on,
                     ));
                 }
-                thread = thread.children(self.thread_excerpt(root, &location));
+                thread = thread.children(self.thread_excerpt(group));
+                let target = self.thread_source(group);
                 for &index in &group.messages {
                     let c = &comments[index];
+                    let parts = active.threads.message(&active.snapshot, index);
+                    let body = parts.iter().enumerate().filter_map(|(i, part)| match part {
+                        ThreadPart::Markdown(text) if text.trim().is_empty() => None,
+                        ThreadPart::Markdown(text) => Some(
+                            markdown(format!("thread-body-{index}-{i}"), text.as_str(), skin, on)
+                                .ty(Ty::Body)
+                                .into_any_element(),
+                        ),
+                        ThreadPart::Suggestion(lines) => suggestions.change(
+                            format!("thread-change-{index}-{i}"),
+                            target.clone(),
+                            &root.path,
+                            lines.clone(),
+                        ),
+                    });
                     thread = thread.child(
                         div()
                             .id(("line-thread-comment", c.id as usize))
@@ -401,15 +423,7 @@ impl Workbench {
                                         )
                                     }),
                             )
-                            .child(
-                                markdown(
-                                    format!("thread-body-{}", c.id),
-                                    visible_markdown(&c.body),
-                                    skin,
-                                    on,
-                                )
-                                .ty(Ty::Body),
-                            ),
+                            .children(body),
                     );
                 }
             }
