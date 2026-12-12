@@ -678,7 +678,7 @@ pub struct SegmentColors {
 
 pub fn segment_colors(chosen: bool, skin: Skin, ground: Ground) -> SegmentColors {
     if chosen {
-        let ink = skin.on_accent();
+        let ink = skin.chosen_ink();
         return SegmentColors {
             fill: Some(skin.accent),
             hover: None,
