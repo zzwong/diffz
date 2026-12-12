@@ -363,9 +363,13 @@ state directory and opens no review.
   one without playing. Pause keeps the time left on the current frame.
   Step skips that wait and pauses on the next frame with its full delay.
   Stepping past the end returns to frame one. Playback stops on the last
-  frame, marked “Ended”. Play starts a new
-  pass. Hiding the window, leaving the viewer or changing the side, file
-  or review discards the stream. The Media gallery demonstrates these
+  frame, marked “Ended”. Play starts a new pass.
+  While a frame awaits paint confirmation, only the latest input counts.
+  Next Frame, Restart and Play from Ended wait for a successful paint and
+  take precedence over an expired timer. Pause and resume take effect
+  immediately and clear any waiting action. A failed paint, hiding the
+  window, leaving the viewer or changing the side, file or review discards
+  both the action and the stream. The Media gallery demonstrates these
   control states without a clock or a second decoder. Period and R work
   while a sample button has focus. Tab and window resize reveal the
   focused controls, but the wheel can still scroll them out of view.
@@ -373,12 +377,16 @@ state directory and opens no review.
   Only Play or the first step reads the GIF again. The bytes must match
   the preview digest. Each pass reads at most 16 MiB, with at most 8192 px
   on a side, 2.1 million pixels per canvas, 300 frames and 250 million
-  canvas pixels total. A frame lasts at least 40 ms. A pull composes one
-  canvas; only a pull already in flight can finish after Pause. A timer
+  canvas pixels total. ICC and XMP metadata are each limited to 1 MiB.
+  The scheduled delay is at least 40 ms. A pull composes one canvas;
+  only a pull already in flight can finish after Pause. A timer
   holds no decode slot. Of the review’s 192 MiB, playback reserves 64 MiB
   for the encoded source, metadata, indexed scratch, two RGBA canvases
-  and two bordered textures during replacement. Retired textures leave the
-  atlas. On refusal the viewer shows the first frame with the reason.
+  and two bordered textures during replacement. This is a retention budget,
+  not a limit on process or GPU memory. The viewer retires successfully
+  keyed atlas textures, but a failed insertion can leave the renderer with
+  an allocation that has no key to remove. On refusal the viewer shows the
+  first frame with the reason.
   WebP stays still: the codec can allocate from a later frame’s dimensions
   before checking them, and even the checked still workspace exceeds the
   playback allowance.

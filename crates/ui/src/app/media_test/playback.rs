@@ -395,6 +395,134 @@ fn playback_needs_a_successful_viewer_paint_even_when_the_card_painted(cx: &mut 
     });
 }
 
+// Dispatch draws the newly installed frame, but its paint report is still deferred.
+fn key_at_frame_two(app: &Entity<Workbench>, cx: &mut VisualTestContext, key: &'static str) {
+    let sent = Rc::new(Cell::new(false));
+    let fired = sent.clone();
+    let _observer = cx.update(|window, cx| {
+        window.observe(app, cx, move |app, window, cx| {
+            if !fired.get()
+                && let Some(image) = app.read(cx).media.playing_image()
+            {
+                fired.set(true);
+                assert!(!window.has_image_atlas_entry(&image));
+                assert!(window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx));
+                assert_eq!(app.read(cx).media.playback_pulls, 2);
+            }
+        })
+    });
+    tick(cx, 100);
+    assert!(sent.get());
+}
+
+fn playing_recording(cx: &mut TestAppContext) -> (Entity<Workbench>, VisualTestContext) {
+    let blobs = Arc::new(Blobs::default());
+    *blobs.animation.lock().unwrap() = Some(recording());
+    let (app, mut cx) = viewer(cx, blobs);
+    press(&mut cx, "space");
+    shown(&mut cx, "Playing · Frame 1");
+    (app, cx)
+}
+
+#[gpui_kit::test]
+fn restart_during_paint_releases_the_stream(cx: &mut TestAppContext) {
+    let (app, mut cx) = playing_recording(cx);
+    key_at_frame_two(&app, &mut cx, "r");
+    shown(&mut cx, "Frame 1");
+    tick(&mut cx, 200);
+    app.read_with(&cx, |app, _| {
+        assert_eq!(app.media.playback_pulls, 2);
+        assert_eq!(app.media.store.as_ref().unwrap().playback_reserved(), 0);
+        assert!(app.media.playing_image().is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn step_during_paint_pauses_once_with_a_full_delay(cx: &mut TestAppContext) {
+    let (app, mut cx) = playing_recording(cx);
+    key_at_frame_two(&app, &mut cx, ".");
+    shown(&mut cx, "Paused · Frame 3");
+    tick(&mut cx, 200);
+    shown(&mut cx, "Paused · Frame 3");
+    assert_eq!(app.read_with(&cx, |app, _| app.media.playback_pulls), 3);
+    press(&mut cx, "space");
+    tick(&mut cx, 99);
+    shown(&mut cx, "Playing · Frame 3");
+    tick(&mut cx, 1);
+    shown(&mut cx, "Playing · Frame 4");
+}
+
+#[gpui_kit::test]
+fn play_during_the_last_paint_starts_one_new_pass(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let (app, mut cx) = viewer(cx, blobs.clone());
+    press(&mut cx, "space");
+    key_at_frame_two(&app, &mut cx, "space");
+    shown(&mut cx, "Playing · Frame 1");
+    tick(&mut cx, 100);
+    shown(&mut cx, "Ended · Frame 2");
+    assert_eq!(blobs.reads.lock().unwrap().len(), 4);
+}
+
+fn awaiting_frame_two(cx: &mut TestAppContext) -> (Entity<Workbench>, VisualTestContext) {
+    let (app, mut cx) = playing_recording(cx);
+    // No canvas space: the deadline can expire, but no paint can succeed yet.
+    cx.simulate_resize(size(px(900.), px(80.)));
+    tick(&mut cx, 100);
+    (app, cx)
+}
+
+#[gpui_kit::test]
+fn only_the_last_action_survives_a_late_paint(cx: &mut TestAppContext) {
+    let (app, mut cx) = awaiting_frame_two(cx);
+    let cx = &mut cx;
+    for key in ["r", ".", "."] {
+        press(cx, key);
+    }
+    tick(cx, 500);
+    assert_eq!(app.read_with(cx, |app, _| app.media.playback_pulls), 2);
+    cx.simulate_resize(size(px(900.), px(620.)));
+    tick(cx, 0);
+    tick(cx, 200);
+    shown(cx, "Paused · Frame 3");
+    assert_eq!(app.read_with(cx, |app, _| app.media.playback_pulls), 3);
+}
+
+#[gpui_kit::test]
+fn pause_supersedes_a_waiting_restart_and_keeps_the_remaining_delay(cx: &mut TestAppContext) {
+    let (_, mut cx) = awaiting_frame_two(cx);
+    let cx = &mut cx;
+    press(cx, "r");
+    tick(cx, 60);
+    press(cx, "space");
+    tick(cx, 500);
+    cx.simulate_resize(size(px(900.), px(620.)));
+    tick(cx, 0);
+    shown(cx, "Paused · Frame 2");
+    press(cx, "space");
+    tick(cx, 39);
+    shown(cx, "Playing · Frame 2");
+    tick(cx, 1);
+    shown(cx, "Playing · Frame 3");
+}
+
+#[gpui_kit::test]
+fn hiding_discards_the_step_waiting_for_paint(cx: &mut TestAppContext) {
+    let (app, mut cx) = awaiting_frame_two(cx);
+    let cx = &mut cx;
+    press(cx, ".");
+    cx.simulate_visibility_change(WindowVisibility::Hidden);
+    cx.simulate_resize(size(px(900.), px(620.)));
+    cx.simulate_visibility_change(WindowVisibility::Visible);
+    tick(cx, 500);
+    tick(cx, 0);
+    shown(cx, "Frame 1");
+    assert_eq!(app.read_with(cx, |app, _| app.media.playback_pulls), 2);
+    press(cx, "space");
+    tick(cx, 100);
+    shown(cx, "Playing · Frame 2");
+}
+
 #[gpui_kit::test]
 fn playback_frame_failure_restores_the_still_and_stops_pulling(cx: &mut TestAppContext) {
     let still = Rc::new(Cell::new(None));
@@ -418,6 +546,7 @@ fn playback_frame_failure_restores_the_still_and_stops_pulling(cx: &mut TestAppC
     cx.simulate_keystrokes("tab tab");
     press(&mut cx, "enter");
     shown(&mut cx, "Playing · Frame 1");
+    key_at_frame_two(&app, &mut cx, ".");
     for _ in 0..10 {
         tick(&mut cx, 100);
     }

@@ -20,12 +20,19 @@ enum Delay {
 }
 
 #[derive(Default)]
+enum Presentation {
+    #[default]
+    Ready,
+    AwaitingPaint(Option<PlaybackAction>),
+}
+
+#[derive(Default)]
 pub(super) struct Playback {
     pub state: Transport,
     pub image: Option<Arc<RenderImage>>,
     pub refusal: Option<String>,
     pub painted_still: Option<ImageId>,
-    awaiting_paint: bool,
+    presentation: Presentation,
     stream: Option<Box<Animation>>,
     cancel: Cancellation,
     delay: Option<Delay>,
@@ -171,12 +178,15 @@ impl Workbench {
             if frame.is_none() && player.painted_still != Some(still) {
                 player.painted_still = Some(still);
                 cx.notify();
-            } else if std::mem::take(&mut player.awaiting_paint)
-                && player.delay.is_none()
-                && matches!(player.state, Transport::Playing(_))
+            } else if let Presentation::AwaitingPaint(action) =
+                std::mem::take(&mut player.presentation)
             {
-                // The frame's deadline elapsed before the window drew it.
-                app.request_frame(window, cx);
+                if let Some(action) = action {
+                    app.playback_action(action, window, cx);
+                } else if player.delay.is_none() && matches!(player.state, Transport::Playing(_)) {
+                    // The frame's deadline elapsed before the window drew it.
+                    app.request_frame(window, cx);
+                }
             }
         });
         surface.on_paint(move |painted, w, cx| report(&painted, w, cx))
@@ -194,13 +204,20 @@ impl Workbench {
         let Some(still) = player.painted_still else {
             return;
         };
-        if !window.visibility().is_visible()
-            || (player.awaiting_paint && (action != Toggle || matches!(player.state, Ended(_))))
-            || self.playable_still() != Some(still)
-        {
+        if !window.visibility().is_visible() || self.playable_still() != Some(still) {
             return;
         }
-        if action == Restart || matches!(player.state, Ended(_)) {
+        let ended = matches!(player.state, Ended(_));
+        if let Presentation::AwaitingPaint(pending) = &mut self.media.playback.presentation {
+            // Last input wins. Pause and resume change the clock immediately;
+            // replacing the frame or starting a pass must wait for paint success.
+            if action != Toggle || ended {
+                *pending = Some(action);
+                return;
+            }
+            *pending = None;
+        }
+        if action == Restart || ended {
             self.media.stop_playback();
             self.media.playback.painted_still = Some(still);
             cx.notify();
@@ -240,7 +257,7 @@ impl Workbench {
     }
 
     fn request_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.media.playback.awaiting_paint {
+        if let Presentation::AwaitingPaint(_) = self.media.playback.presentation {
             return;
         }
         let Some(at) = self.media.viewer.clone() else {
@@ -341,7 +358,9 @@ impl Workbench {
             delay,
         } = frame;
         player.stream = stream;
-        player.awaiting_paint = image.is_some();
+        if image.is_some() {
+            player.presentation = Presentation::AwaitingPaint(None);
+        }
         if let Some(old) = std::mem::replace(&mut player.image, image) {
             cx.drop_image(old, Some(window));
         }
