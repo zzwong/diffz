@@ -126,6 +126,38 @@ mod tests {
     }
 
     #[test]
+    fn withheld_upload_labels_follow_the_image_name_in_storage_and_home() {
+        for address in [
+            "https://private-user-images.githubusercontent.com/12345/shot.png?jwt=DEMO",
+            "https://user-images.githubusercontent.com/7/shot.JpEg?token=DEMO!",
+            "https://github.com/user-attachments/assets/shot.webp?sig=DEMO",
+            "&lt;HtTpS://demo_name:DEMO@GitHub.Com/user-attachments/assets/shot.GIF&gt;",
+            "&#160;https://demo:DEMO@user-images.githubusercontent.com/1/shot.svg…&nbsp;",
+            "&#104;ttps://github.com/user-attachments/assets/shot.avif?jwt=a&#32;b",
+            "https://demo:DEMO@github.com/user-attachments/assets/shot.jpg!",
+        ] {
+            let raw = format!("Preview\n\n{address}");
+            let pr = serde_json::json!({"number":7,"title":"Layout","body":raw});
+            let briefing = crate::home::parse_github_pr_briefing(&pr, None, "acme/demo").unwrap();
+            assert_eq!(briefing.body_excerpt, "Preview\n\n[Image unavailable]");
+            assert_eq!(for_storage(&raw), "Preview\n\n[Image unavailable]");
+        }
+    }
+
+    #[test]
+    fn withheld_upload_labels_win_over_overlapping_autolinks_in_long_descriptions() {
+        let prefix = "https://github.com/user-attachments/assets";
+        let raw = format!(
+            "{prefix}/opaque?jwt=DEMO.png\n\n{prefix}/shot.png?sig=DEMO.mp4\n\n{prefix}/clip.MOV?token=DEMO\n\n"
+        )
+        .repeat(40);
+        let expected =
+            "Video unavailable\n\n[Image unavailable]\n\nVideo unavailable\n\n".repeat(40);
+        assert_eq!(for_storage(&raw), expected);
+        assert_eq!(for_home(&raw), expected);
+    }
+
+    #[test]
     fn code_labels_do_not_repeat_withheld_addresses() {
         let image = "https://private-user-images.githubusercontent.com/a.png?jwt=DEMO";
         for link in [

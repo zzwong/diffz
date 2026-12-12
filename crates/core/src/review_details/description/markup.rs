@@ -9,6 +9,7 @@ use std::{
 };
 
 pub(in crate::review_details) const UNAVAILABLE: &str = "[Image unavailable]";
+pub(super) const ESCAPED_UNAVAILABLE: &str = r"\[Image unavailable\]";
 
 // The pinned parser folds case and removes internal whitespace in identifiers.
 const UNAVAILABLE_ID: &str = "imageunavailable";
@@ -55,7 +56,7 @@ impl<'a> Document<'a> {
 
     pub fn placeholder(&self, following: &str) -> &'static str {
         if self.definitions.contains_key(UNAVAILABLE_ID) || following.starts_with(['(', '[', ':']) {
-            r"\[Image unavailable\]"
+            ESCAPED_UNAVAILABLE
         } else {
             UNAVAILABLE
         }
@@ -84,7 +85,7 @@ pub fn filter_media_excerpt(body: &str, signed: fn(&str) -> bool) -> String {
 }
 
 #[derive(Clone, Copy)]
-enum Media {
+pub(super) enum Media {
     Image,
     Video,
 }
@@ -128,8 +129,8 @@ fn filter_videos(
     let comments = super::super::comment_ranges(body, code);
     let containers = html::containers(body, code, &comments);
     for (start, candidate) in video::candidates(tree, body, code, &containers, signed) {
-        if candidate.withheld() {
-            edits.push((start..candidate.end, Replacement::Unavailable(Media::Video)));
+        if let video::Content::Unavailable(media) = candidate.content {
+            edits.push((start..candidate.end, Replacement::Unavailable(media)));
         }
     }
     Some(())
@@ -369,7 +370,8 @@ fn filter_html(
 }
 
 fn apply(body: &str, mut edits: Edits, placeholder: &str) -> String {
-    edits.sort_unstable_by_key(|(range, _)| (range.start, std::cmp::Reverse(range.end)));
+    // On equal spans keep the whole-line upload classification ahead of the GFM autolink.
+    edits.sort_by_key(|(range, _)| (range.start, std::cmp::Reverse(range.end)));
     let mut result = String::with_capacity(body.len());
     let mut kept = 0;
     for (range, replacement) in edits {
@@ -411,12 +413,16 @@ fn image_address(url: &str) -> bool {
     path.starts_with("https://private-user-images.githubusercontent.com/")
         || path.starts_with("https://user-images.githubusercontent.com/")
         || path.starts_with("https://github.com/user-attachments/assets/")
-        || path.rsplit_once('.').is_some_and(|(_, ext)| {
-            matches!(
-                ext,
-                "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "avif"
-            )
-        })
+        || image_extension(&path)
+}
+
+pub(super) fn image_extension(lowercase_path: &str) -> bool {
+    lowercase_path.rsplit_once('.').is_some_and(|(_, ext)| {
+        matches!(
+            ext,
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "avif"
+        )
+    })
 }
 
 fn data_examples(raw: &str, offset: usize, signed: fn(&str) -> bool, edits: &mut Edits) {

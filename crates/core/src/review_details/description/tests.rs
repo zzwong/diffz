@@ -214,6 +214,39 @@ fn decorated_uploads_are_inert_even_without_a_complete_autolink() {
 }
 
 #[test]
+fn withheld_upload_labels_stay_inert_in_new_and_saved_descriptions() {
+    let address = "https://demo_name:DEMO@github.com/user-attachments/assets/shot.PnG";
+    let raw = format!("{address}\n\n[Image unavailable]: https://example.org/guide");
+    let stored = filter_media(&raw, |_| false);
+    for body in [&stored, &raw] {
+        let parts = blocks(&review(body));
+        let [Block::Text(text)] = parts.as_slice() else {
+            panic!("expected prose only")
+        };
+        let root = markdown::to_mdast(text, &markdown::ParseOptions::gfm()).unwrap();
+        assert_eq!(root.to_string().trim(), "[Image unavailable]");
+        assert!(parsed_links(body).is_empty());
+    }
+    assert_eq!(
+        filter_media_excerpt(&raw, |_| false),
+        raw.replace(address, UNAVAILABLE)
+    );
+}
+
+#[test]
+fn withheld_upload_labels_count_competing_images_but_not_videos_in_evidence() {
+    let pair = "Before\n\n![A](https://example.org/a)\n\nAfter\n\n![B](https://example.org/b)";
+    for (name, paired) in [("shot.png", false), ("clip.mp4", true), ("opaque", true)] {
+        let body =
+            format!("{pair}\n\nhttps://user-images.githubusercontent.com/42/{name}?sig=DEMO!");
+        let stored = filter_media(&body, |url| url.contains("?sig="));
+        let pictures = images(&review(&stored));
+        assert_eq!(pictures.len(), 2);
+        assert_eq!(pictures[0].paired_before, paired, "{name}");
+    }
+}
+
+#[test]
 fn upload_filter_preserves_author_markup_and_unrelated_tokens() {
     for (i, raw) in [
         format!("Read&nbsp;{VIDEO} now."),
