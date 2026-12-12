@@ -201,6 +201,60 @@ fn web_threads_follow_the_current_github_line_after_a_push_and_resume() {
 
 #[test]
 #[cfg(unix)]
+fn push_after_diff_retries_before_placing_a_moved_thread() {
+    check_push_during_capture(false);
+}
+
+#[test]
+#[cfg(unix)]
+fn push_after_diff_and_files_retries_before_placing_a_moved_thread() {
+    check_push_during_capture(true);
+}
+
+#[cfg(unix)]
+fn check_push_during_capture(after_files: bool) {
+    use diffz_adapters::{github::GithubReader, store::Store};
+    use diffz_core::{
+        domain::Side,
+        review_details::{ThreadIndex, ThreadLocation},
+    };
+    use std::fs;
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let gh = dir.join("gh");
+    fake_cli::write_executable(&gh, include_str!("support/fake_github_push.py"));
+    if after_files {
+        fs::write(dir.join("push-after-files"), "").unwrap();
+    }
+    let addr = PrAddress::parse("demo/art#7").unwrap();
+    let snapshot = GithubReader::new(gh)
+        .snapshot(&addr, Default::default())
+        .unwrap();
+    Store::open(dir).unwrap().put_snapshot(&snapshot).unwrap();
+    let saved = Store::open(dir).unwrap().snapshot(&snapshot.id).unwrap();
+    for review in [&saved, &snapshot] {
+        assert_eq!(review.remote.as_ref().unwrap().head, "c".repeat(40));
+        let index = ThreadIndex::new(review);
+        let ThreadLocation::Line(point) = index.location(11) else {
+            panic!("missing moved thread")
+        };
+        assert_eq!((point.side, point.line), (Side::Right, 3));
+        assert_eq!(index.markers(&point.file), [(Side::Right, 3)].into());
+        assert_eq!(index.roots_at(review, &point), [11]);
+        assert_eq!(&*review.validate_point(&point).unwrap().text, "    price()");
+    }
+    let samples = |name| fs::read_to_string(dir.join(name)).unwrap();
+    assert_eq!(samples("heads"), "bccc");
+    assert_eq!(samples("diff-sampled"), "bc");
+    assert_eq!(
+        samples("files-sampled"),
+        if after_files { "bc" } else { "cc" }
+    );
+}
+
+#[test]
+#[cfg(unix)]
 fn empty_head_bounds_survive_github_snapshot_and_sqlite_resume() {
     use diffz_adapters::store::Store;
     use diffz_core::{
@@ -314,12 +368,15 @@ barrier() {
     exit 1
 }
 mark_content() {
-    touch "before-$1"
-    printf '%s\n' "$1" >> "calls-$1"
+    round=$(cat metadata-count)
+    expected=5
+    if [ "$round" -eq 1 ]; then expected=6; fi
+    barrier "content-$round" "$1" "$expected"
+    printf '%s\n' "$round" >> "calls-$1"
 }
 case "$endpoint" in
     user)
-        if [ ! -f before-account ]; then
+        if [ ! -f calls-account ]; then
             mark_content account
             http '{"login":"original"}'
         elif [ "$mode" = account-changes ]; then
@@ -337,14 +394,18 @@ case "$endpoint" in
             *)
                 count=1
                 if [ -f metadata-count ]; then count=$(($(cat metadata-count) + 1)); fi
-                echo "$count" > metadata-count
-                if [ "$count" -eq 1 ]; then barrier before metadata 7; fi
+                if [ $((count % 2)) -eq 0 ]; then
+                    for part in raw files comments reviews conversation; do
+                        [ "$(tail -n 1 "calls-$part")" = "$((count - 1))" ] || exit 1
+                    done
+                fi
                 case "$mode" in
                     head-keeps-moving) head="$count" ;;
                     head-moves-once) if [ "$count" -eq 1 ]; then head=1; else head=2; fi ;;
                     *) head=1 ;;
                 esac
                 http "$(printf '{"title":"PR","changed_files":1,"state":"open","base":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","repo":{"name":"r","id":1,"owner":{"login":"o"}}},"head":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb%s"}}' "$head")"
+                echo "$count" > metadata-count
                 ;;
         esac
         ;;
@@ -458,9 +519,13 @@ esac
                 2
             }
         };
+        // Odd metadata calls start a capture; even ones close it.
+        let rounds: Vec<_> = (0..expected_captures)
+            .map(|i| (2 * i + 1).to_string())
+            .collect();
         for part in ["raw", "files", "comments", "reviews", "conversation"] {
             let calls = std::fs::read_to_string(temp.path().join(format!("calls-{part}"))).unwrap();
-            assert_eq!(calls.lines().count(), expected_captures, "{mode}: {part}");
+            assert_eq!(calls.lines().collect::<Vec<_>>(), rounds, "{mode}: {part}");
         }
     }
 }

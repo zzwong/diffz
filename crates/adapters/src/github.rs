@@ -637,13 +637,12 @@ impl GithubReader {
         let root = a.root();
         let issue_comments = format!("repos/{}/{}/issues/{}/comments", a.owner, a.repo, a.number);
         for attempt in 0..3 {
-            // A retry samples fresh metadata before downloading another diff.
-            let retry_metadata = if attempt == 0 {
-                None
-            } else {
-                Some(self.metadata(a, cancel.clone())?)
-            };
-            let (first_account, before, raw, files, comments, reviews, conversation) =
+            // These endpoints follow the PR number, not a pinned commit. If the
+            // diff starts first, both metadata reads can miss a push after it.
+            let before = self.metadata(a, cancel.clone())?;
+            let base = oid(&before, "/base/sha")?;
+            let head = oid(&before, "/head/sha")?;
+            let (first_account, raw, files, comments, reviews, conversation) =
                 std::thread::scope(|s| {
                     let account =
                         (attempt == 0).then(|| s.spawn(|| self.account(&a.host, cancel.clone())));
@@ -658,11 +657,8 @@ impl GithubReader {
                         s.spawn(|| self.pages(&a.host, &format!("{root}/reviews"), cancel.clone()));
                     let conversation =
                         s.spawn(|| self.pages(&a.host, &issue_comments, cancel.clone()));
-                    let before =
-                        retry_metadata.map_or_else(|| self.metadata(a, cancel.clone()), Ok);
                     (
                         account.map(joined),
-                        before,
                         joined(raw),
                         joined(files),
                         joined(comments),
@@ -673,9 +669,6 @@ impl GithubReader {
             if let Some(first_account) = first_account {
                 account = first_account?;
             }
-            let before = before?;
-            let base = oid(&before, "/base/sha")?;
-            let head = oid(&before, "/head/sha")?;
             let (compare, mut overview) =
                 self.snapshot_details(a, &base, &head, conversation, &cancel);
             let compare = compare?;
