@@ -51,9 +51,8 @@ impl Workbench {
             let body = match state {
                 ImageState::Ready(ready) => MediaBody::Image {
                     image: ready.image.clone(),
-                    width: ready.facts.width,
-                    height: ready.facts.height,
-                    animated: ready.animated,
+                    preview: ready.preview,
+                    note: ready.note(),
                 },
                 ImageState::Pending => MediaBody::Loading,
                 other => MediaBody::Notice {

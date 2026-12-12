@@ -107,6 +107,8 @@ pub struct Gallery {
     pictures: media::Pictures,
     animation_focus: [FocusHandle; 2],
     animation_pane: AnchorSlot,
+    reduced_focus: FocusHandle,
+    reduced_pane: AnchorSlot,
     viewer: Option<(media::Pair, MediaSide)>,
     viewer_focus: FocusHandle,
     viewer_return: Option<FocusHandle>,
@@ -177,8 +179,9 @@ impl Gallery {
         })
         .detach();
         let animation_focus = [cx.focus_handle(), cx.focus_handle()];
-        for handle in &animation_focus {
-            cx.on_focus(handle, window, Self::reveal_animation).detach();
+        let reduced_focus = cx.focus_handle();
+        for handle in animation_focus.iter().chain([&reduced_focus]) {
+            cx.on_focus(handle, window, Self::reveal_media).detach();
         }
         let splitter_focus = cx.focus_handle();
         cx.on_focus(&splitter_focus, window, |gallery, _, cx| {
@@ -244,6 +247,8 @@ impl Gallery {
             pictures: media::Pictures::Pending,
             animation_focus,
             animation_pane: AnchorSlot::new(),
+            reduced_focus,
+            reduced_pane: AnchorSlot::new(),
             viewer: None,
             viewer_focus: cx.focus_handle(),
             viewer_return: None,
@@ -1948,6 +1953,7 @@ impl Gallery {
             || self
                 .animation_focus
                 .iter()
+                .chain([&self.reduced_focus])
                 .any(|card| card.is_focused(window))
         {
             self.focus.focus(window, cx);

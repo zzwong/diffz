@@ -286,6 +286,18 @@ state directory and opens no review.
   pane is narrower than 520 px. A picture fits the space it is given and is
   never enlarged. If the device cannot draw the padded texture, the card
   and viewer show a notice instead of a blank mat.
+
+  A non-interlaced PNG over 8192 px on a side or 16 million pixels can show a
+  **Reduced** preview. The card and viewer keep the original dimensions. Fit
+  centres the unpadded preview inside a 320 px mat or the viewer, without
+  stretching or enlarging it. Only a full-size preview has original pixels
+  for a 1:1 view. The Media gallery shows a narrow example. The decoder
+  samples pixel centres by row, up to 4096 px on a side and 4 million output
+  pixels. The 16 MiB file limit still applies. Reduction stops at 64 million
+  source pixels, 131072 rows or 256 KiB per row at eight bytes per pixel.
+  The decoder skips text and colour profiles and budgets 1 MiB for chunk
+  data and the output row. The store counts the padded texture, not the
+  original bitmap.
 - `markdown.rs`: the rendered-Markdown style for descriptions and comments, and
   `markdown`, which applies it at the body size.
 - `a11y.rs`: the disabled state that assistive technology reads, and the

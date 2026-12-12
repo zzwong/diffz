@@ -13,7 +13,7 @@
 //! report the ID it resolved. The store belongs to one snapshot, so the key needs no snapshot.
 use diffz_core::{
     domain::{FileId, Side, SnapshotId},
-    media::{ImageFacts, ImageFormat, MediaError},
+    media::{ImageFacts, ImageFormat, MediaError, PreviewSize},
     provider::Cancellation,
 };
 use gpui_kit::{RenderImage, SharedString};
@@ -66,9 +66,17 @@ pub(crate) struct ImageKey {
 pub(crate) struct Ready {
     pub image: Arc<RenderImage>,
     pub facts: ImageFacts,
+    /// Unpadded texture dimensions. Use `facts` only for source information.
+    pub preview: PreviewSize,
     pub animated: bool,
     /// The size of the file the image was decoded from.
     pub bytes: u64,
+}
+
+impl Ready {
+    pub fn note(&self) -> crate::design::PreviewNote {
+        crate::design::PreviewNote::new(self.facts, self.preview, self.animated)
+    }
 }
 
 /// What one side of an image file is, as far as the store knows.
@@ -110,7 +118,7 @@ pub(crate) struct Job {
     pub key: ImageKey,
     pub generation: u64,
     pub cancel: Cancellation,
-    /// A file switch invalidates work waiting for a permit, not a read already underway.
+    /// A file switch invalidates queued work and stops decoding between rows.
     pub selection: Cancellation,
 }
 
@@ -348,6 +356,7 @@ impl MediaStore {
     pub fn close(&mut self) -> Vec<Arc<RenderImage>> {
         self.closed = true;
         self.cancel.cancel();
+        self.selection.cancel();
         self.waiting.clear();
         self.in_flight = 0;
         let mut out = std::mem::take(&mut self.retired);
@@ -387,12 +396,14 @@ mod tests {
                 width,
                 height,
             },
+            preview: PreviewSize { width, height },
             animated: false,
             rgba: vec![0; width as usize * height as usize * 4],
         };
         Outcome::Decoded(Ready {
             image: crate::design::texture(&decoded).unwrap(),
             facts: decoded.facts,
+            preview: decoded.preview,
             animated: decoded.animated,
             bytes: 100,
         })

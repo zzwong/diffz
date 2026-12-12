@@ -1,12 +1,13 @@
 //! Bounded previews of PNG, JPEG, GIF and WebP files.
 //!
-//! A decode is refused from the header alone when the file would need more memory than its
-//! [`Budget`] allows. The decoder must then report the same size as that header before it
+//! [`decode`] requires full resolution. [`decode_preview`] can also sample an oversized PNG
+//! by row. The decoder must report the same size as the header before it
 //! allocates anything, so a file that shows one size to the header reader and another to the
 //! decoder is refused as damaged. The PNG decoder also gets an allocation limit, so a header
 //! that understates what the file expands to is refused there. The JPEG decoder takes no
 //! allocation limit, only the limit on each side. Nothing here knows about the interface.
 mod gif;
+mod reduction;
 mod webp;
 
 use crate::provider::Cancellation;
@@ -51,6 +52,13 @@ pub struct ImageFacts {
     pub height: u32,
 }
 impl ImageFacts {
+    pub fn full_size(self) -> PreviewSize {
+        PreviewSize {
+            width: self.width,
+            height: self.height,
+        }
+    }
+
     fn rgba_len(&self) -> Result<usize, MediaError> {
         self.pixels()
             .checked_mul(4)
@@ -64,7 +72,14 @@ impl ImageFacts {
     }
 }
 
-/// How much a decode may use. A file over any limit is refused before it is decoded.
+/// Dimensions of the decoded pixels, without any texture padding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreviewSize {
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Limits on the encoded file and the decoded output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Budget {
     /// The size of the encoded file.
@@ -90,6 +105,10 @@ pub enum MediaError {
     TooManyBytes { bytes: u64 },
     #[error("The image is {} by {} pixels, over the limit for images.", .facts.width, .facts.height)]
     TooLarge { facts: ImageFacts },
+    #[error("diffz can’t reduce an interlaced PNG.")]
+    InterlacedPng { facts: ImageFacts },
+    #[error("This PNG exceeds the limits for a reduced preview.")]
+    PngLimit { facts: ImageFacts },
     #[error("diffz can’t safely preview this WebP within its memory limit.")]
     WebPWorkspace { facts: ImageFacts },
     #[error("Only PNG, JPEG, GIF and WebP images can be shown.")]
@@ -104,7 +123,10 @@ pub enum MediaError {
 /// A decoded image: straight-alpha RGBA, four bytes per pixel, rows top to bottom.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Decoded {
+    /// The original file, even when the preview is reduced.
     pub facts: ImageFacts,
+    /// The dimensions of `rgba`. Only `facts.full_size()` represents full resolution.
+    pub preview: PreviewSize,
     pub rgba: Vec<u8>,
     /// A GIF with another image or a WebP with the animation feature.
     pub animated: bool,
@@ -233,18 +255,44 @@ fn agree(decoder: &impl ImageDecoder, facts: &ImageFacts) -> Result<(), MediaErr
 /// A PNG with animation frames decodes as its default image. GIF and WebP show only
 /// the first canvas, before disposal.
 pub fn decode(bytes: &[u8], budget: &Budget, cancel: &Cancellation) -> Result<Decoded, MediaError> {
+    decode_with(bytes, budget, cancel, false)
+}
+
+/// Like [`decode`], but allow a smaller raster for oversized, non-interlaced PNGs.
+/// Check `preview` against `facts.full_size()` before offering original pixels.
+pub fn decode_preview(
+    bytes: &[u8],
+    budget: &Budget,
+    cancel: &Cancellation,
+) -> Result<Decoded, MediaError> {
+    decode_with(bytes, budget, cancel, true)
+}
+
+fn decode_with(
+    bytes: &[u8],
+    budget: &Budget,
+    cancel: &Cancellation,
+    allow_reduction: bool,
+) -> Result<Decoded, MediaError> {
     let len = bytes.len() as u64;
     if len > budget.source_bytes {
         return Err(MediaError::TooManyBytes { bytes: len });
     }
     let facts = facts(bytes)?;
-    if facts.width > budget.side || facts.height > budget.side || facts.pixels() > budget.pixels {
-        return Err(MediaError::TooLarge { facts });
-    }
     if cancel.cancelled() {
         return Err(MediaError::Cancelled);
     }
-    let result = decode_checked(bytes, facts, budget, cancel);
+    let result = if facts.width > budget.side
+        || facts.height > budget.side
+        || facts.pixels() > budget.pixels
+    {
+        if !allow_reduction || facts.format != ImageFormat::Png {
+            return Err(MediaError::TooLarge { facts });
+        }
+        reduction::decode(bytes, facts, budget, || cancel.cancelled())
+    } else {
+        decode_checked(bytes, facts, budget, cancel)
+    };
     if cancel.cancelled() {
         Err(MediaError::Cancelled)
     } else {
@@ -291,6 +339,7 @@ fn decode_checked(
     }
     Ok(Decoded {
         facts,
+        preview: facts.full_size(),
         rgba: rgba.into_raw(),
         animated: false,
     })

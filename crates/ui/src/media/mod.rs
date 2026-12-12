@@ -163,7 +163,9 @@ pub(crate) fn sentence(state: &ImageState, side: MediaSide, path: &str) -> Optio
                 format_bytes(*bytes),
                 format_bytes(budget.source_bytes)
             ),
-            MediaError::WebPWorkspace { .. } => error.to_string(),
+            MediaError::InterlacedPng { .. }
+            | MediaError::PngLimit { .. }
+            | MediaError::WebPWorkspace { .. } => error.to_string(),
             MediaError::Corrupt => match format.or_else(|| format_from_path(path)) {
                 Some(format) => format!("Couldn't decode this {}.", format_name(format)),
                 None => "Couldn't decode this image.".into(),
@@ -179,9 +181,10 @@ pub(crate) fn facts_line(state: &ImageState) -> Option<String> {
     let (facts, bytes) = match state {
         ImageState::Ready(ready) => (Some(ready.facts), Some(ready.bytes)),
         ImageState::Refused { error, bytes, .. } => match error {
-            MediaError::TooLarge { facts } | MediaError::WebPWorkspace { facts } => {
-                (Some(*facts), *bytes)
-            }
+            MediaError::TooLarge { facts }
+            | MediaError::InterlacedPng { facts }
+            | MediaError::PngLimit { facts }
+            | MediaError::WebPWorkspace { facts } => (Some(*facts), *bytes),
             _ => (None, *bytes),
         },
         _ => (None, None),
@@ -200,7 +203,11 @@ pub(crate) fn kind(state: &ImageState) -> Option<&'static str> {
     match state {
         ImageState::Ready(ready) => Some(format_name(ready.facts.format)),
         ImageState::Refused {
-            error: MediaError::TooLarge { facts } | MediaError::WebPWorkspace { facts },
+            error:
+                MediaError::TooLarge { facts }
+                | MediaError::InterlacedPng { facts }
+                | MediaError::PngLimit { facts }
+                | MediaError::WebPWorkspace { facts },
             ..
         } => Some(format_name(facts.format)),
         ImageState::Refused { format, .. } => format.map(format_name),
@@ -233,10 +240,10 @@ pub(crate) fn a11y_label(side: MediaSide, path: &str, state: &ImageState) -> Str
             ready.facts.width,
             ready.facts.height,
             format_bytes(ready.bytes),
-            if ready.animated {
-                ", animation, first frame only"
-            } else {
-                ""
+            match ready.note() {
+                crate::design::PreviewNote::FirstFrame => ", animation, first frame only",
+                crate::design::PreviewNote::Reduced(_) => ", reduced preview",
+                crate::design::PreviewNote::None => "",
             }
         ),
         ImageState::Pending => format!("{}: {path}, loading", side.label()),
@@ -282,13 +289,17 @@ pub(crate) fn load(services: &dyn WorkbenchServices, snapshot: &Snapshot, job: &
         BlobRead::Unavailable(reason) => return Outcome::Failed(reason),
     };
     let size = bytes.len() as u64;
-    match media::decode(&bytes, &budget, &job.cancel) {
+    if job.cancel.cancelled() {
+        return Outcome::Cancelled;
+    }
+    match media::decode_preview(&bytes, &budget, &job.selection) {
         Ok(decoded) => {
             drop(bytes);
             match crate::design::texture(&decoded) {
                 Some(image) => Outcome::Decoded(Ready {
                     image,
                     facts: decoded.facts,
+                    preview: decoded.preview,
                     animated: decoded.animated,
                     bytes: size,
                 }),
