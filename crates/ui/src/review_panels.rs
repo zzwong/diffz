@@ -15,12 +15,14 @@ mod conversation;
 mod item;
 mod kind;
 mod lists;
+mod scroll;
 mod thread;
 mod trail;
 
 pub(crate) use kind::ContextKind;
 use kind::{kinds_for, resolve, step};
 pub(crate) use lists::CheckGroup;
+pub(crate) use scroll::PanelList;
 
 impl Workbench {
     /// The kinds the open review has.
@@ -144,23 +146,25 @@ impl Workbench {
     pub(crate) fn inspector(&self, cx: &mut Context<Self>) -> AnyElement {
         let skin = self.skin();
         let shown = self.shown_kind();
-        let content = if self.active.is_some() {
+        let (content, list) = if let Some(active) = &self.active {
             match shown {
-                ContextKind::Description => self.description_tab(cx),
-                ContextKind::Comments => self.comments_tab(cx),
-                ContextKind::Checks => self.checks_tab(cx),
-                ContextKind::Annotations => self.annotations_tab(cx),
-                ContextKind::Sessions => self.sessions_tab(cx),
+                ContextKind::Description => (self.description_tab(cx), None),
+                ContextKind::Comments => (self.comments_tab(cx), None),
+                ContextKind::Checks => (self.checks_tab(cx), Some(&active.checks_list)),
+                ContextKind::Annotations => (self.annotations_tab(cx), None),
+                ContextKind::Sessions => (self.sessions_tab(cx), None),
             }
         } else {
-            Vec::new()
+            (Vec::new(), None)
         };
+        let content_focus = list.map(|list| list.focus.clone());
         div()
             .id("review-overview")
+            .test_support()
             .track_focus(&self.overview_focus)
             .tab_group()
             .on_hover(cx.listener(|a, hovered: &bool, _, _| a.overview_hovered = *hovered))
-            .on_key_down(cx.listener(|a, e: &KeyDownEvent, w, c| {
+            .on_key_down(cx.listener(move |a, e: &KeyDownEvent, w, c| {
                 match e.keystroke.key.as_str() {
                     "down" => {
                         w.focus_next(c);
@@ -170,8 +174,11 @@ impl Workbench {
                     }
                     key @ ("left" | "right") => {
                         let shown = a.shown_kind();
-                        // The focused disclosure or Details button is about to disappear.
-                        if shown == ContextKind::Checks && !a.overview_focus.is_focused(w) {
+                        // Only the outgoing list disappears. Close stays in the header.
+                        if content_focus
+                            .as_ref()
+                            .is_some_and(|scope| scope.contains_focused(w, c))
+                        {
                             a.context_selector.focus(w, c);
                         }
                         a.context_kind = step(shown, a.available_kinds(), key == "right");
@@ -198,6 +205,10 @@ impl Workbench {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .test_support()
+                    .when_some(list, |d, list| {
+                        d.track_scroll(&list.scroll).track_focus(&list.focus)
+                    })
                     .children(content),
             )
             .children(self.context_menu(shown, cx))

@@ -89,7 +89,7 @@ fn grouped_checks(checks: &[Check]) -> BTreeMap<CheckGroup, Vec<CheckRow<'_>>> {
 }
 
 impl CheckRow<'_> {
-    fn into_row(self, skin: Skin) -> ListRow {
+    fn into_row(self, skin: Skin, list: &super::PanelList) -> ListRow {
         let Self {
             index,
             check,
@@ -109,12 +109,15 @@ impl CheckRow<'_> {
             .detail(detail);
         if let Some(url) = check.url.clone() {
             row = row.accessory(
-                button(("check-open", index), "Details", skin)
-                    .style(ButtonStyle::Quiet)
-                    .on(FRAMED)
-                    .a11y_label(format!("Open details of {}", check.name))
-                    .tooltip(url.clone())
-                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                list.item(
+                    ("check-details", index),
+                    button(("check-open", index), "Details", skin)
+                        .style(ButtonStyle::Quiet)
+                        .on(FRAMED)
+                        .a11y_label(format!("Open details of {}", check.name))
+                        .tooltip(url.clone())
+                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                ),
             );
         }
         row
@@ -410,13 +413,20 @@ impl Workbench {
                             cx.notify();
                         });
                     });
+                    let item = active
+                        .checks_list
+                        .item(format!("check-group-{label}"), header)
+                        .expanded(expanded);
                     // Leave room for the focus ring between adjacent headers.
-                    list = list.row(div().p(SPACE_4).child(header));
+                    list = list.row(div().p(SPACE_4).child(item));
                     if !expanded {
                         continue;
                     }
                 }
-                list = list.rows(rows.into_iter().map(|row| row.into_row(skin)));
+                list = list.rows(
+                    rows.into_iter()
+                        .map(|row| row.into_row(skin, &active.checks_list)),
+                );
             }
             out.push(list.into_any_element());
             out.push(
