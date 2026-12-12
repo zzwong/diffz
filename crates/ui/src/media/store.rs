@@ -397,6 +397,11 @@ impl MediaStore {
             .count()
     }
 
+    #[cfg(test)]
+    pub fn playback_reserved(&self) -> u64 {
+        self.reserved
+    }
+
     /// Bytes of decoded pixels held.
     #[cfg(test)]
     pub fn retained(&self) -> u64 {

@@ -2,7 +2,7 @@ use super::*;
 use gpui_kit::{
     KeyUpEvent, Keystroke, RenderImage, Role, WindowVisibility, px, size, test::TestQueryExt,
 };
-use std::time::Duration;
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 fn viewer(cx: &mut TestAppContext, blobs: Arc<Blobs>) -> (Entity<Workbench>, VisualTestContext) {
     let (window, app) = workbench(cx, blobs);
@@ -313,6 +313,127 @@ fn playback_explains_only_a_known_disk_change(cx: &mut TestAppContext) {
         press(&mut cx, "enter");
     }
     assert_eq!(blobs.reads.lock().unwrap().len(), 4);
+}
+
+#[gpui_kit::test]
+fn a_deferred_success_cannot_enable_the_same_still_in_a_new_viewer(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let (app, mut cx) = viewer(cx, blobs.clone());
+    let checked = Rc::new(Cell::new(false));
+    let check = checked.clone();
+    cx.update(|window, cx| {
+        let file = key(app.read(cx), Side::Left).file;
+        // Reopen between painting the cached still and receiving the result.
+        window.render_frame(cx);
+        app.update(cx, |app, cx| {
+            app.close_viewer(window, cx);
+            app.open_viewer(file, Side::Left, window, cx);
+        });
+        window.defer(cx, move |window, cx| {
+            app.update(cx, |app, cx| {
+                let event = gpui_kit::KeyDownEvent {
+                    keystroke: Keystroke::parse("space").unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                };
+                assert!(app.viewer_key(&event, window, cx));
+                assert_eq!(app.media.playback_pulls, 0);
+                check.set(true);
+            });
+        });
+    });
+    tick(&mut cx, 0);
+    assert!(checked.get());
+    assert_eq!(blobs.reads.lock().unwrap().len(), 2);
+    press(&mut cx, ".");
+    shown(&mut cx, "Ended · Frame 2");
+}
+
+fn repeat_inputs(cx: &mut VisualTestContext) {
+    for _ in 0..8 {
+        for key in ["space", ".", "r"] {
+            press(cx, key);
+            tick(cx, 500);
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn playback_needs_a_successful_viewer_paint_even_when_the_card_painted(cx: &mut TestAppContext) {
+    let attempts = Rc::new(Cell::new(0));
+    let count = attempts.clone();
+    cx.update(|cx| {
+        cx.set_global(crate::design::ViewerAtlas(Rc::new(move |image| {
+            count.set(count.get() + 1);
+            let size = image.size(0);
+            assert_eq!((size.width.0, size.height.0), (8194, 130));
+            size.width.0 <= 8192
+        })))
+    });
+    // Two single-pixel frames on a canvas at the decoder's inclusive side limit.
+    let mut bytes = b"GIF89a\x00\x20\x80\x00\x80\0\0\0\0\0\xff\xff\xff".to_vec();
+    for _ in 0..2 {
+        bytes.extend_from_slice(b",\0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0");
+    }
+    bytes.push(b';');
+    let blobs = Arc::new(Blobs::default());
+    *blobs.animation.lock().unwrap() = Some(bytes);
+    let (app, mut cx) = viewer(cx, blobs.clone());
+    tick(&mut cx, 0);
+    assert!(cx.debug_bounds("image-paint-notice").is_some());
+    repeat_inputs(&mut cx);
+    assert_eq!(attempts.get(), 1);
+    assert_eq!(blobs.reads.lock().unwrap().len(), 2);
+    cx.update(|window, cx| {
+        let app = app.read(cx);
+        let store = app.media.store.as_ref().unwrap();
+        let ready = store.ready(&key(app, Side::Left)).unwrap();
+        assert!(ready.source_digest.is_some() && window.has_image_atlas_entry(&ready.image));
+        assert_eq!(app.media.playback_pulls, 0);
+        assert_eq!(store.playback_reserved(), 0);
+        assert!(window.try_find("frame-counter").is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn playback_frame_failure_restores_the_still_and_stops_pulling(cx: &mut TestAppContext) {
+    let still = Rc::new(Cell::new(None));
+    let failed = Rc::new(Cell::new(0));
+    let count = failed.clone();
+    cx.update(|cx| {
+        cx.set_global(crate::design::ViewerAtlas(Rc::new(move |image| {
+            if still.get().is_none() {
+                still.set(Some(image.id));
+            }
+            if still.get() == Some(image.id) {
+                return true;
+            }
+            count.set(count.get() + 1);
+            false
+        })))
+    });
+    let blobs = Arc::new(Blobs::default());
+    *blobs.animation.lock().unwrap() = Some(recording());
+    let (app, mut cx) = viewer(cx, blobs.clone());
+    cx.simulate_keystrokes("tab tab");
+    press(&mut cx, "enter");
+    shown(&mut cx, "Playing · Frame 1");
+    for _ in 0..10 {
+        tick(&mut cx, 100);
+    }
+    repeat_inputs(&mut cx);
+    assert_eq!(failed.get(), 1);
+    assert_eq!(blobs.reads.lock().unwrap().len(), 3);
+    shown(&mut cx, "This device couldn’t display the animation.");
+    assert!(cx.debug_bounds("image-paint-notice").is_none());
+    cx.update(|window, cx| {
+        let app = app.read(cx);
+        assert!(app.media.viewer_focus.is_focused(window));
+        assert!(app.media.playing_image().is_none());
+        assert_eq!(app.media.playback_pulls, 2);
+        assert_eq!(app.media.store.as_ref().unwrap().playback_reserved(), 0);
+        assert!(window.try_find("frame-counter").is_none());
+    });
 }
 
 // Repeat the second self-contained image block of the bundled two-frame GIF.

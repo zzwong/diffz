@@ -434,6 +434,8 @@ pub(crate) struct MediaView {
     pub after_focus: FocusHandle,
     pub viewer_focus: FocusHandle,
     playback: playback::Playback,
+    #[cfg(test)]
+    pub playback_pulls: usize,
     pub(crate) playback_focus: [FocusHandle; 3],
     playback_gate: Arc<smol::lock::Mutex<()>>,
     /// Decoded bytes a review keeps; tests lower it to make retiring happen.
@@ -456,6 +458,8 @@ impl MediaView {
             after_focus: cx.focus_handle(),
             viewer_focus: cx.focus_handle(),
             playback: Default::default(),
+            #[cfg(test)]
+            playback_pulls: 0,
             playback_focus: std::array::from_fn(|_| cx.focus_handle()),
             playback_gate: Default::default(),
             limit: RETAINED_BYTES,

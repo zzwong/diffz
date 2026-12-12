@@ -67,12 +67,15 @@ pub fn fit(image: Size<f32>, area: Size<f32>) -> Size<f32> {
     size(image.width * scale, image.height * scale)
 }
 
+type PaintResult = Box<dyn FnOnce(bool, &mut Window, &mut App)>;
+
 #[derive(IntoElement)]
-struct ImageSurface {
+pub struct ImageSurface {
     image: Arc<RenderImage>,
     preview: PreviewSize,
     skin: Skin,
     fill: bool,
+    on_paint: Option<PaintResult>,
 }
 
 /// The visible destination and the matching rectangle for the padded texture.
@@ -123,8 +126,14 @@ fn paint_fitted(surface: ImageSurface, bounds: Bounds<Pixels>, window: &mut Wind
 }
 
 impl ImageSurface {
+    /// Report an actual paint, not layout or an empty canvas, after GPUI finishes drawing.
+    pub fn on_paint(mut self, report: impl FnOnce(bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_paint = Some(Box::new(report));
+        self
+    }
+
     fn render_with(
-        self,
+        mut self,
         window: &mut Window,
         cx: &mut App,
         paint: impl FnOnce(Self, Bounds<Pixels>, &mut Window) -> bool + 'static,
@@ -151,7 +160,15 @@ impl ImageSurface {
         let surface = canvas(
             |_, _, _| (),
             move |bounds, _, window, cx| {
-                if !paint(self, bounds, window) {
+                if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
+                    return;
+                }
+                let report = self.on_paint.take();
+                let painted = paint(self, bounds, window);
+                if let Some(report) = report {
+                    window.defer(cx, move |window, cx| report(painted, window, cx));
+                }
+                if !painted {
                     window.defer(cx, move |_, cx| {
                         failed.update(cx, |failed, cx| {
                             *failed = true;
@@ -175,19 +192,34 @@ impl ImageSurface {
     }
 }
 
+#[cfg(test)]
+pub(crate) struct ViewerAtlas(pub Rc<dyn Fn(&RenderImage) -> bool>);
+#[cfg(test)]
+impl Global for ViewerAtlas {}
+
 impl RenderOnce for ImageSurface {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        #[cfg(test)]
+        if self.fill
+            && let Some(atlas) = cx.try_global::<ViewerAtlas>()
+        {
+            let accepts = atlas.0.clone();
+            return self.render_with(window, cx, move |surface, bounds, window| {
+                accepts(&surface.image) && paint_fitted(surface, bounds, window)
+            });
+        }
         self.render_with(window, cx, paint_fitted)
     }
 }
 
 /// A decoded image fitted inside the viewer, centred and never enlarged.
-pub fn image_fill(image: Arc<RenderImage>, preview: PreviewSize, skin: Skin) -> impl IntoElement {
+pub fn image_fill(image: Arc<RenderImage>, preview: PreviewSize, skin: Skin) -> ImageSurface {
     ImageSurface {
         image,
         preview,
         skin,
         fill: true,
+        on_paint: None,
     }
 }
 
@@ -432,6 +464,7 @@ impl RenderOnce for MediaCard {
                     preview,
                     skin,
                     fill: false,
+                    on_paint: None,
                 })
                 .into_any_element(),
             MediaBody::Loading => mat()
@@ -738,6 +771,7 @@ mod tests {
                     },
                     skin: Skin::new(true),
                     fill: false,
+                    on_paint: None,
                 }
                 .render_with(window, cx, |surface, bounds, window| {
                     surface.image.size(0).width.0 <= 8192 && paint_fitted(surface, bounds, window)

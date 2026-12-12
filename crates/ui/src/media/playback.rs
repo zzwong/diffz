@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     app::Workbench,
-    design::{PlaybackAction, Transport, texture},
+    design::{ImageSurface, PlaybackAction, Transport, image_fill, texture},
 };
 use diffz_core::{
     domain::digest,
@@ -10,7 +10,7 @@ use diffz_core::{
     provider::Cancellation,
     revisions::DISK_CHANGED,
 };
-use gpui_kit::{AppContext, Context, Task, Window};
+use gpui_kit::{AppContext, Context, ImageId, Task, Window};
 use std::time::{Duration, Instant};
 
 // No delay while opening or pulling: a completed pull is already due.
@@ -24,6 +24,8 @@ pub(super) struct Playback {
     pub state: Transport,
     pub image: Option<Arc<RenderImage>>,
     pub refusal: Option<String>,
+    pub painted_still: Option<ImageId>,
+    awaiting_paint: bool,
     stream: Option<Box<Animation>>,
     cancel: Cancellation,
     delay: Option<Delay>,
@@ -115,6 +117,71 @@ fn open(
 }
 
 impl Workbench {
+    fn playable_still(&self) -> Option<ImageId> {
+        let at = self.media.viewer.as_ref()?;
+        let ImageState::Ready(ready) = self.media.store.as_ref()?.state(&ImageKey {
+            file: at.file.clone(),
+            side: at.side,
+        })?
+        else {
+            return None;
+        };
+        ready.source_digest.as_ref().map(|_| ready.image.id)
+    }
+
+    pub(super) fn viewer_surface(&self, ready: &Ready, cx: &mut Context<Self>) -> ImageSurface {
+        let player = &self.media.playback;
+        let image = player.image.as_ref().unwrap_or(&ready.image);
+        let surface = image_fill(
+            image.clone(),
+            ready.preview,
+            self.skin(),
+        );
+        if ready.source_digest.is_none() || player.refusal.is_some() {
+            return surface;
+        }
+        // The store reuses the same still across openings. The cancellation token
+        // belongs to this opening and pass, while the IDs distinguish its frames.
+        let cancel = player.cancel.clone();
+        let still = ready.image.id;
+        let frame = player.image.as_ref().map(|image| image.id);
+        let report = cx.listener(move |app, painted: &bool, window, cx| {
+            if cancel.cancelled()
+                || app.playable_still() != Some(still)
+                || app.media.playback.image.as_ref().map(|image| image.id) != frame
+            {
+                return;
+            }
+            if !painted {
+                if frame.is_some() {
+                    app.refuse_playback(
+                        "This device couldn’t display the animation.".into(),
+                        window,
+                        cx,
+                    );
+                } else {
+                    // The common surface already supplies the still's failure notice.
+                    app.media.stop_playback();
+                    app.media.viewer_focus.focus(window, cx);
+                    cx.notify();
+                }
+                return;
+            }
+            let player = &mut app.media.playback;
+            if frame.is_none() && player.painted_still != Some(still) {
+                player.painted_still = Some(still);
+                cx.notify();
+            } else if std::mem::take(&mut player.awaiting_paint)
+                && player.delay.is_none()
+                && matches!(player.state, Transport::Playing(_))
+            {
+                // The frame's deadline elapsed before the window drew it.
+                app.request_frame(window, cx);
+            }
+        });
+        surface.on_paint(move |painted, w, cx| report(&painted, w, cx))
+    }
+
     pub(super) fn playback_action(
         &mut self,
         action: PlaybackAction,
@@ -123,12 +190,19 @@ impl Workbench {
     ) {
         use PlaybackAction::*;
         use Transport::*;
-        if !window.visibility().is_visible() || self.media.viewer.is_none() {
+        let player = &self.media.playback;
+        let Some(still) = player.painted_still else {
+            return;
+        };
+        if !window.visibility().is_visible()
+            || (player.awaiting_paint && (action != Toggle || matches!(player.state, Ended(_))))
+            || self.playable_still() != Some(still)
+        {
             return;
         }
-        let state = self.media.playback.state;
-        if action == Restart || matches!(state, Ended(_)) {
+        if action == Restart || matches!(player.state, Ended(_)) {
             self.media.stop_playback();
+            self.media.playback.painted_still = Some(still);
             cx.notify();
             if action != Toggle {
                 return;
@@ -166,6 +240,9 @@ impl Workbench {
     }
 
     fn request_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.media.playback.awaiting_paint {
+            return;
+        }
         let Some(at) = self.media.viewer.clone() else {
             return;
         };
@@ -184,6 +261,9 @@ impl Workbench {
         let Some(ImageState::Ready(ready)) = store.state(&key) else {
             return;
         };
+        if self.media.playback.painted_still != Some(ready.image.id) {
+            return;
+        }
         let Some(identity) = ready.source_digest.clone() else {
             return;
         };
@@ -192,6 +272,10 @@ impl Workbench {
         if stream.is_none() && !store.reserve_playback(animation::RESERVATION) {
             self.refuse_playback("Not enough memory for playback.".into(), window, cx);
             return;
+        }
+        #[cfg(test)]
+        {
+            self.media.playback_pulls += 1;
         }
         let services = self.services.clone();
         let slots = self.media.slots.clone();
@@ -257,6 +341,7 @@ impl Workbench {
             delay,
         } = frame;
         player.stream = stream;
+        player.awaiting_paint = image.is_some();
         if let Some(old) = std::mem::replace(&mut player.image, image) {
             cx.drop_image(old, Some(window));
         }

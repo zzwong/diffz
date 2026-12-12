@@ -2,7 +2,7 @@
 use super::*;
 use crate::app::Workbench;
 use crate::design::{
-    NoticeTone, PlaybackAction, PreviewNote, RADIUS_MD, SPACE_12, button, image_fill,
+    NoticeTone, PlaybackAction, PreviewNote, RADIUS_MD, SPACE_12, button,
     key_hints_without_enter, media_overlay, note, notice, playback_controls,
 };
 use crate::theme::Ground;
@@ -80,19 +80,9 @@ impl Workbench {
             // A focused button handles activation on key-up. The overlay traps Tab.
             "space" | "enter" if !self.media.viewer_focus.is_focused(window) => return false,
             "enter" => self.close_viewer(window, cx),
-            key @ ("space" | "." | "r") => {
-                let at = self.media.viewer.as_ref().unwrap();
-                if self.media.playback.refusal.is_none()
-                    && matches!(self.viewer_state(at, at.side), ImageState::Ready(ready) if ready.source_digest.is_some())
-                {
-                    let action = match key {
-                        "space" => PlaybackAction::Toggle,
-                        "." => PlaybackAction::Step,
-                        _ => PlaybackAction::Restart,
-                    };
-                    self.playback_action(action, window, cx);
-                }
-            }
+            "space" => self.playback_action(PlaybackAction::Toggle, window, cx),
+            "." => self.playback_action(PlaybackAction::Step, window, cx),
+            "r" => self.playback_action(PlaybackAction::Restart, window, cx),
             _ => return false,
         }
         true
@@ -134,15 +124,7 @@ impl Workbench {
                 .bg(skin.ground(Ground::Base))
                 .border_1()
                 .border_color(skin.border)
-                .child(image_fill(
-                    self.media
-                        .playback
-                        .image
-                        .clone()
-                        .unwrap_or_else(|| ready.image.clone()),
-                    ready.preview,
-                    skin,
-                ))
+                .child(self.viewer_surface(ready, cx))
                 .into_any_element(),
             other => notice(
                 "viewer-notice",
@@ -189,6 +171,8 @@ impl Workbench {
                 note("playback-limits", reason, skin, Ground::Raised)
                     .test_support()
                     .into_any_element()
+            } else if player.painted_still != Some(ready.image.id) {
+                div().into_any_element()
             } else {
                 detail = PreviewNote::Animation;
                 label = image_label(

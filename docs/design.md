@@ -355,7 +355,10 @@ state directory and opens no review.
 - `playback.rs`: the local changed-file viewer keeps Play or Pause, Next
   Frame and Restart in its fixed footer. The first button is Neutral, the
   others Quiet, and the frame label uses Caption in Muted on Raised. Tab
-  reaches all three. Enter or Space presses the focused button. With focus
+  reaches all three. The viewer enables playback only after it draws its
+  own still. It waits for each frame to paint before pulling the next one.
+  If a frame cannot be displayed, playback stops and the viewer restores
+  the still with a reason. Enter or Space presses the focused button. With focus
   on the viewer, Space plays or pauses. Period steps and R returns to frame
   one without playing. Pause keeps the time left on the current frame.
   Step skips that wait and pauses on the next frame with its full delay.
