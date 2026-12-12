@@ -300,16 +300,19 @@ impl Workbench {
                 row.short_id()
             ))
             .accessory(
-                button(("session-copy", index), "Copy ID", skin)
-                    .style(ButtonStyle::Quiet)
-                    .on(FRAMED)
-                    .a11y_label("Copy session ID")
-                    .tooltip(row.id.clone())
-                    .copies(row.id.clone())
-                    .on_click(cx.listener(|a, _, _, c| {
-                        a.status = "Copied session ID".into();
-                        c.notify();
-                    })),
+                active.sessions_list.item(
+                    ("session-action", index),
+                    button(("session-copy", index), "Copy ID", skin)
+                        .style(ButtonStyle::Quiet)
+                        .on(FRAMED)
+                        .a11y_label("Copy session ID")
+                        .tooltip(row.id.clone())
+                        .copies(row.id.clone())
+                        .on_click(cx.listener(|a, _, _, c| {
+                            a.status = "Copied session ID".into();
+                            c.notify();
+                        })),
+                ),
             );
             if !when.is_empty() {
                 // Under the detail, not at the row's end: the Copy ID button and a date

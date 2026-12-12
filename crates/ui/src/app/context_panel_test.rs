@@ -331,6 +331,66 @@ fn hosted_checks_keep_the_provider_recovery_action(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn sessions_reveal_each_copy_action_after_keys_and_wheel_scrolling(cx: &mut TestAppContext) {
+    let mut review = entire_review();
+    review.snapshot.overview.sessions = Some(AgentSessions {
+        coverage: SessionCoverage::Complete,
+        rows: (0..10)
+            .map(|index| diffz_core::review_details::AgentSession {
+                id: format!("session-{index}"),
+                agent: Some("Demo".into()),
+                model: None,
+                started_at: Some("2026-01-01T00:00:00Z".into()),
+                last_activity_at: None,
+            })
+            .collect(),
+        url: Some("https://entire.com/et/acme/-/trails/42".into()),
+    });
+    let (app, visual) = narrow_checks(review, cx);
+    visual.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.choose_kind(ContextKind::Sessions, window, cx)
+        });
+        settle(window, cx);
+        let check = |window: &Window, index: usize| {
+            let viewport = window.find("overview-scroll-sessions").bounds();
+            let item = window.find(("session-action", index));
+            assert_eq!(item.focused(), Some(true));
+            let ring = item.bounds().dilate(px(3.));
+            assert_eq!(viewport.intersect(&ring), ring, "session {index}");
+        };
+        window.press("down", cx);
+        window.press("down", cx);
+        check(window, 0);
+        window.press("end", cx);
+        assert!(!window.find(("session-action", 0usize)).visible());
+        for index in 1..10 {
+            window.press("tab", cx);
+            check(window, index);
+        }
+        window.press("tab", cx);
+        assert_eq!(window.find("sessions-footer").focused(), Some(true));
+        window.press("home", cx);
+        assert!(!window.find("sessions-footer").visible());
+        for index in (0..10).rev() {
+            window.press("shift-tab", cx);
+            check(window, index);
+        }
+        for (delta, key, index) in [(-400., "tab", 1), (-400., "shift-tab", 0)] {
+            window.scroll(
+                "overview-scroll-sessions",
+                ScrollDelta::Pixels(point(px(0.), px(delta))),
+                cx,
+            );
+            settle(window, cx);
+            assert!(!window.find(("session-action", index)).visible());
+            window.press(key, cx);
+            check(window, index);
+        }
+    });
+}
+
+#[gpui_kit::test]
 fn description_reveals_commit_actions_in_a_long_range(cx: &mut TestAppContext) {
     use diffz_core::commits::{CommitInfo, CommitList};
     let mut review = opened("greeting.txt", "Hello");
