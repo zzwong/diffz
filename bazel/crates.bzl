@@ -46,7 +46,10 @@ def diffz_crate(name, package, crate_name, features, deps, compile_data = [], un
             env["CARGO_BIN_EXE_diffz"] = "diffz"
         rust_test(
             name = target + "_bin", crate_name = stem, edition = "2024", crate_root = source,
-            srcs = [source] + native.glob([package + "/tests/support/**/*.rs"], allow_empty = True),
+            srcs = [source] + native.glob([
+                package + "/tests/support/**/*.rs",
+                package + "/tests/" + stem + "/**/*.rs",
+            ], allow_empty = True),
             crate_features = features,
             deps = deps + ([] if name == "app" else [":" + name]) + all_crate_deps(package_name = package, normal = True, normal_dev = True),
             proc_macro_deps = common["proc_macro_deps"], aliases = common["aliases"],
