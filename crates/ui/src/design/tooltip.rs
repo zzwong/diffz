@@ -89,6 +89,31 @@ pub fn tooltip_card(id: impl Into<ElementId>, text: &str, skin: Skin) -> Statefu
         })
 }
 
+// GPUI prepaints the tooltip after the content, outside its scroll clip.
+// A disclosure watches the actual card rectangle, not the last hover event.
+pub(super) type TipBounds = Cell<Option<Bounds<Pixels>>>;
+
+#[derive(Default)]
+struct TipObservers(std::collections::HashMap<WindowId, std::rc::Weak<TipBounds>>);
+impl Global for TipObservers {}
+
+pub(super) fn watch_tip(window: &Window, cx: &mut App) -> Rc<TipBounds> {
+    let observers = &mut cx.default_global::<TipObservers>().0;
+    observers.retain(|_, observer| observer.strong_count() != 0);
+    let observer = observers
+        .entry(window.window_handle().window_id())
+        .or_default();
+    let bounds = observer.upgrade().unwrap_or_default();
+    *observer = Rc::downgrade(&bounds);
+    // Switching input modality redraws before dispatch. Keep the frame the
+    // reader saw until dispatch finishes, even if the key hides the tip.
+    if bounds.get().is_some() {
+        let previous = bounds.clone();
+        cx.defer(move |_| previous.set(None));
+    }
+    bounds
+}
+
 struct Tip {
     text: SharedString,
     skin: Skin,
@@ -101,7 +126,16 @@ impl Render for Tip {
         div().child(
             tooltip_card("tooltip", &self.text, self.skin)
                 .relative()
-                .top(self.shift),
+                .top(self.shift)
+                .on_prepaint(|bounds, window, cx| {
+                    if let Some(observer) = cx
+                        .try_global::<TipObservers>()
+                        .and_then(|tips| tips.0.get(&window.window_handle().window_id()))
+                        .and_then(std::rc::Weak::upgrade)
+                    {
+                        cx.defer(move |_| observer.set(Some(bounds.dilate(px(1.)))));
+                    }
+                }),
         )
     }
 }

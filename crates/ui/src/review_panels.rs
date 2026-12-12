@@ -16,6 +16,7 @@ use gpui_kit::{prelude::*, *};
 
 mod comments;
 mod conversation;
+mod description;
 mod item;
 mod kind;
 mod lists;
@@ -109,6 +110,7 @@ impl Workbench {
             self.context_menu = false;
             self.context_selector.focus(window, cx);
         } else {
+            self.media.suspend_panel();
             self.context_menu = true;
             self.context_menu_focus.focus(window, cx);
         }
@@ -121,6 +123,9 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if kind != self.shown_kind() {
+            self.media.suspend_panel();
+        }
         self.context_kind = kind;
         self.context_menu = false;
         self.context_selector.focus(window, cx);
@@ -195,14 +200,15 @@ impl Workbench {
         Some(menu.into_any_element())
     }
 
-    pub(crate) fn inspector(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn inspector(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let skin = self.skin();
         let shown = self.shown_kind();
         let (content, list) = if let Some(active) = &self.active {
             match shown {
-                ContextKind::Description => {
-                    (self.description_tab(cx), Some(&active.description_list))
-                }
+                ContextKind::Description => (
+                    self.description_tab(window, cx),
+                    Some(&active.description_list),
+                ),
                 ContextKind::Comments => (self.comments_tab(cx), None),
                 ContextKind::Checks => (self.checks_tab(cx), Some(&active.checks_list)),
                 ContextKind::Annotations => (self.annotations_tab(cx), None),
@@ -219,6 +225,10 @@ impl Workbench {
             .tab_group()
             .on_hover(cx.listener(|a, hovered: &bool, _, _| a.overview_hovered = *hovered))
             .on_key_down(cx.listener(move |a, e: &KeyDownEvent, w, c| {
+                if a.panel != crate::app::Panel::None || a.media.viewer.is_some() || a.context_menu
+                {
+                    return;
+                }
                 match e.keystroke.key.as_str() {
                     "down" => {
                         w.focus_next(c);
@@ -231,15 +241,13 @@ impl Workbench {
                         if let Some(list) = &key_list {
                             list.return_focus(&a.context_selector, w, c);
                         }
+                        a.media.suspend_panel();
                         a.context_kind = step(shown, a.available_kinds(), key == "right");
                     }
                     // An unlinked list may have no tab stops below the header.
                     key => {
                         let Some(list) = &key_list else { return };
-                        if a.context_menu
-                            || e.keystroke.modifiers.modified()
-                            || !list.scroll_key(key)
-                        {
+                        if e.keystroke.modifiers.modified() || !list.scroll_key(key) {
                             return;
                         }
                     }
@@ -276,7 +284,7 @@ impl Workbench {
             .into_any_element()
     }
 
-    fn description_tab(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn description_tab(&self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let skin = self.skin();
         let on = Ground::Surface;
         let Some(active) = &self.active else {
@@ -342,6 +350,9 @@ impl Workbench {
             Some(description) if description.trim().is_empty() => {
                 panel_empty("description-empty", "This review has no description.", skin, on)
                     .into_any_element()
+            }
+            Some(_) if let Some(d) = &self.media.description => {
+                self.description_blocks(d, &active.description_list, window, cx)
             }
             Some(description) => markdown(
                 "pr-description",

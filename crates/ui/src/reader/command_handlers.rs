@@ -6,6 +6,13 @@ impl Workbench {
         if self.panel == Panel::Line && command != Command::Cancel {
             return;
         }
+        // Key listeners, native menu actions and toolbar clicks all arrive here.
+        // A palette selection dismisses the palette before running the command.
+        if self.panel != Panel::None
+            && matches!(command, Command::Inspector | Command::Files | Command::Find)
+        {
+            return;
+        }
         // The viewer covers the window, so whatever a command opens would sit hidden under it.
         if command != Command::Cancel && self.media.viewer.is_some() {
             self.close_viewer(window, cx);
@@ -112,6 +119,8 @@ impl Workbench {
                     self.overview_focus.focus(window, cx);
                 }
                 if !self.inspector_visible {
+                    self.media.suspend_panel();
+                    self.overview_hovered = false;
                     self.context_menu = false;
                     self.diff_focus.focus(window, cx);
                 }
@@ -339,6 +348,7 @@ impl Workbench {
                         && (self.overview_hovered
                             || self.overview_focus.contains_focused(window, cx))
                     {
+                        self.media.suspend_panel();
                         self.inspector_visible = false;
                         self.context_menu = false;
                         self.overview_hovered = false;

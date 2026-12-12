@@ -125,6 +125,7 @@ impl Workbench {
         if snapshot.remote.is_some() && !store.allowed(&file_id) {
             store.select(&file_id);
             let generation = store.generation();
+            let disclosed_snapshot = snapshot.clone();
             let skin = self.skin();
             let consent = div()
                 .size_full()
@@ -159,7 +160,14 @@ impl Workbench {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if disclosed.get()
                         && this.panel == Panel::None
+                        && this.media.viewer.is_none()
+                        && !this.showing_home
+                        && !this.context_menu
                         && !this.files_peek.shown()
+                        && this
+                            .active
+                            .as_ref()
+                            .is_some_and(|a| Arc::ptr_eq(&a.snapshot, &disclosed_snapshot))
                         && let Some(store) = &mut this.media.store
                         && store.allow(generation, &file_id)
                     {
@@ -204,7 +212,7 @@ impl Workbench {
                 .store
                 .as_ref()
                 .and_then(|store| {
-                    store.state(&ImageKey {
+                    store.state(&ImageKey::File {
                         file: file_id.clone(),
                         side,
                     })
@@ -332,10 +340,15 @@ impl Workbench {
                 .when_some(facts_line(state), |c, facts| c.facts(facts))
                 .when_some(kind(state), |c, kind| c.kind(kind))
                 .when(matches!(state, ImageState::Ready(_)), |c| {
-                    let presentation = self.media.store.as_ref().unwrap().presentation(&ImageKey {
-                        file: file.clone(),
-                        side,
-                    });
+                    let presentation =
+                        self.media
+                            .store
+                            .as_ref()
+                            .unwrap()
+                            .presentation(&ImageKey::File {
+                                file: file.clone(),
+                                side,
+                            });
                     c.presentation(presentation)
                         .on_open(cx.listener(move |this, _, window, cx| {
                             this.open_viewer(file.clone(), side, window, cx)
@@ -507,13 +520,22 @@ impl Workbench {
     ) {
         for job in jobs {
             let slots = self.media.slots.clone();
+            let read = self.media.read(&job.key);
             let services = self.services.clone();
             let snapshot = snapshot.clone();
             cx.spawn(async move |this, cx| {
                 let work = job.clone();
                 let outcome = cx
                     .background_spawn(async move {
-                        slots.run(|| load(&*services, &snapshot, &work)).await
+                        slots
+                            .run(|| match &work.key {
+                                ImageKey::File { .. } => load(&*services, &snapshot, &work),
+                                ImageKey::Description(_) => match read {
+                                    Some(read) => read.run(&*services, &snapshot, &work),
+                                    None => Outcome::Failed("Image unavailable.".into()),
+                                },
+                            })
+                            .await
                     })
                     .await;
                 let _ = this.update(cx, |app, cx| app.media_finished(job, outcome, cx));
@@ -535,6 +557,18 @@ impl Workbench {
             return;
         };
         let next = store.finish(job.generation, &job.key, outcome);
+        if let ImageKey::Description(i) = job.key
+            && let Some(ImageState::Ready(ready)) = store.state(&job.key)
+            && let Some(Part::Image(image)) = self
+                .media
+                .description
+                .as_mut()
+                .and_then(|d| d.parts.get_mut(i))
+        {
+            image
+                .natural
+                .get_or_insert((ready.facts.width, ready.facts.height));
+        }
         self.run_media_jobs(&snapshot, next, cx);
         cx.notify();
     }

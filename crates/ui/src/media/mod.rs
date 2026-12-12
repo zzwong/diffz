@@ -1,8 +1,10 @@
-//! Changed images in local and GitHub PR reviews: which files are drawn, the store that reads
-//! and decodes them, the 2-up compare shown in place of the diff rows, and the viewer.
+//! Changed files and description pictures share a read and decode store and
+//! a fitted viewer. Only changed files have a two-sided comparison.
 mod compare;
 mod comparison;
+mod description;
 mod pixels;
+pub(crate) use description::*;
 mod playback;
 mod store;
 mod viewer;
@@ -342,29 +344,24 @@ pub(crate) fn load(services: &dyn WorkbenchServices, snapshot: &Snapshot, job: &
     if job.cancel.cancelled() || job.selection.cancelled() {
         return Outcome::Cancelled;
     }
-    if let Some(file) = snapshot.file(&job.key.file) {
-        if revisions::lacks_side(file, job.key.side) {
+    let ImageKey::File { file, side } = &job.key else {
+        return Outcome::Cancelled;
+    };
+    if let Some(file) = snapshot.file(file) {
+        if revisions::lacks_side(file, *side) {
             return Outcome::Missing;
         }
-        if unknown_path(file, job.key.side) {
+        if unknown_path(file, *side) {
             return Outcome::Failed("GitHub did not provide the previous path.".into());
         }
     }
     let budget = Budget::default();
-    // A hosted read may still be waiting for a provider permit when the user moves on.
-    // The store also cancels this selection when the review closes.
     let cancel = if snapshot.remote.is_some() {
         &job.selection
     } else {
         &job.cancel
     };
-    let read = services.read_blob(
-        snapshot,
-        &job.key.file,
-        job.key.side,
-        budget.source_bytes,
-        cancel.clone(),
-    );
+    let read = services.read_blob(snapshot, file, *side, budget.source_bytes, cancel.clone());
     if cancel.cancelled() {
         return Outcome::Cancelled;
     }
@@ -381,16 +378,19 @@ pub(crate) fn load(services: &dyn WorkbenchServices, snapshot: &Snapshot, job: &
         BlobRead::Cancelled => return Outcome::Cancelled,
         BlobRead::Unavailable(reason) => return Outcome::Failed(reason),
     };
+    decode(bytes, job, budget, is_local(snapshot))
+}
+
+fn decode(bytes: Vec<u8>, job: &Job, budget: Budget, local: bool) -> Outcome {
     let size = bytes.len() as u64;
     if job.cancel.cancelled() {
         return Outcome::Cancelled;
     }
     match media::decode_preview(&bytes, &budget, &job.selection) {
         Ok(decoded) => {
-            let source_digest = (is_local(snapshot)
-                && decoded.animated
-                && media::animation::eligible(decoded.facts).is_ok())
-            .then(|| diffz_core::domain::digest(&[&bytes]));
+            let source_digest =
+                (local && decoded.animated && media::animation::eligible(decoded.facts).is_ok())
+                    .then(|| diffz_core::domain::digest(&[&bytes]));
             drop(bytes);
             match crate::design::texture(&decoded) {
                 Some(image) => Outcome::Decoded(Ready {
@@ -417,20 +417,25 @@ pub(crate) fn load(services: &dyn WorkbenchServices, snapshot: &Snapshot, job: &
     }
 }
 
-/// The viewer's place: which file and side it shows, and the card it was opened from.
+/// The viewer's place and opener: a file side or a description occurrence.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ViewerAt {
-    pub file: FileId,
-    pub side: Side,
-    pub from: Side,
+pub(crate) enum ViewerAt {
+    File {
+        file: FileId,
+        side: Side,
+        from: Side,
+    },
+    Description(usize),
 }
 
-/// The workbench's images: the open review's store, the viewer and the focus handles of the
-/// two cards, which the viewer gives focus back to.
+/// The open review's images and viewer. File sides have fixed return handles;
+/// each description occurrence owns its own handle for the life of the review.
 pub(crate) struct MediaView {
     pub store: Option<MediaStore>,
     compare: comparison::Comparison,
     slots: DecodeSlots,
+    pub description: Option<Description>,
+    pub description_epoch: u64,
     generation: u64,
     pub viewer: Option<ViewerAt>,
     pub load_focus: FocusHandle,
@@ -455,6 +460,8 @@ impl MediaView {
         Self {
             store: None,
             compare: comparison::Comparison::new(cx),
+            description: None,
+            description_epoch: 0,
             slots: cx.default_global::<DecodeSlots>().clone(),
             generation: 0,
             viewer: None,
@@ -484,7 +491,7 @@ impl MediaView {
     }
 
     pub fn select(&mut self, file: &FileId) {
-        if self.viewer.as_ref().is_some_and(|at| at.file != *file) {
+        if matches!(&self.viewer, Some(ViewerAt::File { file: shown, .. }) if shown != file) {
             self.stop_playback();
             self.viewer = None;
         }
@@ -504,7 +511,9 @@ impl MediaView {
     /// be dropped, and every decoded image waits for `release`.
     pub fn close(&mut self) {
         self.generation += 1;
+        self.description_epoch += 1;
         self.stop_playback();
+        self.description = None;
         self.viewer = None;
         self.reset_comparison();
         if let Some(mut store) = self.store.take() {
@@ -518,6 +527,15 @@ impl MediaView {
         let Some(store) = &mut self.store else {
             return false;
         };
+        // Occurrence sources refer to the exact snapshot allocation. A new body
+        // must not inherit permissions or evict unchanged file previews.
+        if self.description.take().is_some() {
+            self.description_epoch += 1;
+            store.clear_description();
+            if matches!(self.viewer, Some(ViewerAt::Description(_))) {
+                self.viewer = None;
+            }
+        }
         let mut closed_viewer = false;
         let mut reset_pair = false;
         for (before, after) in old.patch.files.iter().zip(&new.patch.files) {
@@ -525,7 +543,8 @@ impl MediaView {
                 continue;
             }
             reset_pair |= store.invalidate(&after.id, candidate(new, after));
-            if self.viewer.as_ref().is_some_and(|at| at.file == after.id) {
+            if matches!(self.viewer.as_ref(), Some(ViewerAt::File {file, ..}) if *file == after.id)
+            {
                 self.viewer = None;
                 closed_viewer = true;
             }

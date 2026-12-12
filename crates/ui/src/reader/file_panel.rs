@@ -15,6 +15,12 @@ impl Workbench {
         self.inspector_visible && f32::from(window.viewport_size().width) < DOCK_WIDTH
     }
 
+    pub(crate) fn files_cover_overview(&self, window: &Window) -> bool {
+        !self.files_visible
+            && self.files_peek.shown()
+            && self.files_width + self.overview_width > f32::from(window.viewport_size().width)
+    }
+
     pub(super) fn resize_panel(&mut self, left: bool, desired: f32, window: &Window) {
         let width = f32::from(window.viewport_size().width);
         // Only the image comparison needs its controls to clear a floating panel.
