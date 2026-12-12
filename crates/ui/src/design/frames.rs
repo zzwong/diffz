@@ -521,6 +521,20 @@ pub fn modal(
     Overlay::new(id.into(), title.into(), Mode::Modal(width), skin)
 }
 
+/// Include Files in the dock only if the diff alone cannot hold the controls.
+pub(crate) fn floating_span(files: Pixels, right: Pixels) -> std::ops::Range<Pixels> {
+    let left = if floating_width(right - files) < FLOATING_MIN_WIDTH {
+        px(0.)
+    } else {
+        files
+    };
+    left..right
+}
+
+pub(crate) fn floating_width(pane_width: Pixels) -> Pixels {
+    (pane_width - ANCHORED_MARGIN * 2.).min(SHEET_WIDTH)
+}
+
 /// A form beside a measured row, or docked inside the pane when the row is absent.
 /// Both slots report during prepaint, before the overlay, in window coordinates.
 pub fn floating(
@@ -963,7 +977,7 @@ pub fn heading_path_chars(window_width: f32, modal: Modal, detail: &str) -> usiz
     path_room(card, detail)
 }
 
-pub(super) fn path_room(card: Pixels, detail: &str) -> usize {
+pub(crate) fn path_room(card: Pixels, detail: &str) -> usize {
     let beside = f32::from(SPACE_12 + SPACE_6 + SPACE_8 + CONTROL_HEIGHT + SPACE_8)
         + 2.
         + detail.chars().count() as f32 * HEADING_TEXT_WIDTH;
@@ -990,6 +1004,7 @@ pub fn path_heading(
         .min_w_0()
         .child(
             div()
+                .debug_selector(|| "heading-path".into())
                 .min_w_0()
                 .ty(Ty::Body)
                 .mono()

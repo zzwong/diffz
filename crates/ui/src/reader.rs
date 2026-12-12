@@ -22,12 +22,14 @@ pub use files_peek::FilesPeek;
 struct LinePlacement {
     pane: crate::design::AnchorSlot,
     row: crate::design::AnchorSlot,
-    covered: Pixels,
+    span: std::ops::Range<Pixels>,
 }
 
 impl LinePlacement {
     fn report_pane(&self, mut bounds: Bounds<Pixels>) {
-        bounds.size.width -= self.covered;
+        // Retained panel widths can push the canvas past the window on resize.
+        bounds.origin.x = self.span.start;
+        bounds.size.width = self.span.end - self.span.start;
         self.pane.report(bounds);
     }
 }

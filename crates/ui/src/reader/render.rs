@@ -1,7 +1,7 @@
 use super::*;
 use crate::design::{
-    ANCHORED_MARGIN, BAR_HEIGHT, ButtonStyle, FLOATING_MIN_WIDTH, NoticeTone, PICKER_WIDTH,
-    Role as Ty, SPACE_8, SPACE_12, TypeStyle, button, field, notice,
+    BAR_HEIGHT, ButtonStyle, FLOATING_MIN_WIDTH, NoticeTone, PICKER_WIDTH, Role as Ty, SPACE_8,
+    SPACE_12, TypeStyle, button, field, floating_span, floating_width, notice,
 };
 use crate::theme::Ground;
 use gpui_kit::component::IconName;
@@ -114,21 +114,24 @@ impl Render for Workbench {
         if noticed {
             source = source.child(notices);
         }
-        // Image cards and the comment form use the space beside the panels.
-        let overlay_inspector = !self.showing_home && self.layout_panels(window);
-        // A wide inspector can survive a resize to a much smaller window. Put it
-        // aside only if even the full dock beside it cannot hold the controls.
-        let show_overlay = overlay_inspector
+        // Clamp both panels before sizing the image cards or the comment form.
+        let inspector_floats = !self.showing_home && self.layout_panels(window);
+        let width = window.viewport_size().width;
+        let beside = width - px(self.overview_width);
+        let show_inspector = self.inspector_visible
             && (self.panel != Panel::Line
                 || self.thread_root.is_some()
-                || window.viewport_size().width - px(self.overview_width)
-                    >= FLOATING_MIN_WIDTH + ANCHORED_MARGIN * 2.);
+                || floating_width(beside) >= FLOATING_MIN_WIDTH);
+        let overlay_inspector = show_inspector && inspector_floats;
         let placement = (self.panel == Panel::Line).then(|| LinePlacement {
-            covered: if show_overlay {
-                px(self.overview_width)
-            } else {
-                px(0.)
-            },
+            span: floating_span(
+                if self.files_visible {
+                    px(self.files_width)
+                } else {
+                    px(0.)
+                },
+                if show_inspector { beside } else { width },
+            ),
             ..Default::default()
         });
         let alternate = if self.rich_active() {
@@ -173,16 +176,16 @@ impl Render for Workbench {
                 body = body.child(self.files(window, cx));
             }
             body = body.child(source);
-            if self.inspector_visible && !overlay_inspector {
+            if show_inspector && !overlay_inspector {
                 body = body.child(self.inspector(cx));
             }
             if self.files_visible {
                 body = body.child(self.panel_divider(true, cx));
             }
-            if self.inspector_visible && !overlay_inspector {
+            if show_inspector && !overlay_inspector {
                 body = body.child(self.panel_divider(false, cx));
             }
-            if show_overlay {
+            if overlay_inspector {
                 body = body.child(
                     div()
                         .debug_selector(|| "inspector-overlay".into())
@@ -465,7 +468,8 @@ impl Render for Workbench {
             .child(body)
             .child(footer);
         if let Some(target) = placement {
-            root = root.child(self.line_panel(&target.pane, &target.row, window, cx));
+            let width = floating_width(target.span.end - target.span.start);
+            root = root.child(self.line_panel(&target.pane, &target.row, width, window, cx));
         } else if self.panel != Panel::None {
             root = root.child(self.panel_view(window, cx));
         }

@@ -16,7 +16,7 @@ fn compose(cx: &mut TestAppContext, inspector: f32) -> (Entity<Workbench>, &mut 
     let (app, cx) = rooted_workbench(cx);
     cx.simulate_resize(size(px(900.), px(620.)));
     cx.update(|window, cx| {
-        let review = opened("a.rs", "new");
+        let review = opened("src/review.rs", "new");
         let target = SourcePoint {
             snapshot: review.snapshot.id.clone(),
             file: review.snapshot.patch.files[0].id.clone(),
@@ -182,6 +182,69 @@ fn composer_table_tab_and_space_cannot_discard_the_saved_draft(cx: &mut TestAppC
                 .is_focused(w)
         );
     });
+}
+
+#[gpui_kit::test]
+fn composer_table_fits_across_the_inspector_breakpoint_before_panel_clamping(
+    cx: &mut TestAppContext,
+) {
+    let (app, cx) = compose(cx, 800.);
+    cx.simulate_resize(size(px(1810.), px(950.)));
+    cx.simulate_keystrokes("/ enter shift-tab");
+    cx.update(|w, c| w.render_frame(c));
+    let path_width = cx.debug_bounds("heading-path").unwrap().size.width;
+    for (width, files, inspector, card_width) in [
+        (1136., 282., true, 320.),
+        (1101., 282., true, 680.),
+        (1100., 282., true, 680.),
+        (1099., 282., true, 680.),
+        (900., 282., true, 602.),
+        (900., 282., false, 602.),
+        (900., 0., false, 680.),
+        (780., 810., true, 680.),
+        (1360., 282., true, 544.),
+    ] {
+        cx.simulate_resize(size(px(width), px(620.)));
+        cx.update(|w, c| {
+            app.update(c, |a, c| {
+                a.files_visible = files > 0.;
+                a.files_width = files;
+                a.inspector_visible = inspector;
+                c.notify();
+            });
+            w.render_frame(c);
+            let a = app.read(c);
+            assert_eq!(a.overview_width, 800.);
+            assert!(
+                a.composer
+                    .table_rows_input
+                    .read(c)
+                    .focus_handle(c)
+                    .is_focused(w)
+            );
+        });
+        let form = cx.debug_bounds("line-comment").unwrap();
+        assert_eq!(form.size.width, px(card_width), "window {width}");
+        assert!(form.left() >= px(8.) && form.right() <= px(width - 8.));
+        assert_eq!(
+            cx.debug_bounds("heading-path").unwrap().size.width,
+            path_width
+        );
+        inside(cx, form, &["comment-slash-menu"]);
+        let rows = cx.debug_bounds("comment-menu-rows").unwrap();
+        inside(
+            cx,
+            rows,
+            &[
+                "comment-menu-back",
+                "comment-table-grid",
+                "columns",
+                "rows",
+                "insert-table",
+            ],
+        );
+        assert!(cx.debug_bounds("discard-line").is_none());
+    }
 }
 
 #[gpui_kit::test]

@@ -45,15 +45,10 @@ pub(super) fn form(
         .child(
             canvas(
                 move |_, window, cx| {
-                    let mut pane = pane.take_bounds()?;
+                    let pane = pane.take_bounds()?;
                     let row = row.take_bounds().filter(|b| b.intersects(&pane));
-                    // Borrow space over Files rather than hiding controls behind the inspector.
-                    if pane.size.width < FLOATING_MIN_WIDTH + ANCHORED_MARGIN * 2. {
-                        pane.size.width = pane.right();
-                        pane.origin.x = px(0.);
-                    }
                     let room = pane.inset(ANCHORED_MARGIN);
-                    let width = room.size.width.min(SHEET_WIDTH);
+                    let width = floating_width(pane.size.width);
                     let height = room.size.height;
                     let mut card = trap(
                         card.w(width)

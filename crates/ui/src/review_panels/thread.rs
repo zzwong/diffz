@@ -3,10 +3,9 @@ use crate::{
     commands::Command,
     comment_editor::SlashMenu,
     design::{
-        ANCHORED_MARGIN, AnchorSlot, ButtonStyle, FLOATING_MIN_WIDTH, Modal, NoticeTone,
-        PICKER_WIDTH, RADIUS_SM, Role as Ty, SPACE_4, SPACE_8, SPACE_12, TEXT_PANE_MAX_HEIGHT,
-        TypeStyle as _, button, empty, floating, heading_path_chars, markdown, modal, notice,
-        path_heading,
+        AnchorSlot, ButtonStyle, Modal, NoticeTone, PICKER_WIDTH, RADIUS_SM, Role as Ty, SPACE_4,
+        SPACE_8, SPACE_12, TEXT_PANE_MAX_HEIGHT, TypeStyle as _, button, empty, floating,
+        heading_path_chars, markdown, modal, notice, path_heading, path_room,
     },
     theme::{Ground, Ink},
 };
@@ -169,6 +168,7 @@ impl Workbench {
         &mut self,
         pane: &AnchorSlot,
         row: &AnchorSlot,
+        width: Pixels,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -262,21 +262,11 @@ impl Workbench {
                 && !self.composer.comment_preview
         });
         let reader_height = (f32::from(window.viewport_size().height) - 96.).max(240.);
-        let mut width = f32::from(window.viewport_size().width);
         let this = cx.entity().downgrade();
         // A thread opened from the overview can refer to a different revision.
         let mut frame = if self.thread_root.is_some() {
             modal("line-comment", title, Modal::Sheet, skin)
         } else {
-            if self.files_visible {
-                width -= self.files_width;
-            }
-            if self.inspector_visible {
-                width -= self.overview_width;
-            }
-            if px(width) < FLOATING_MIN_WIDTH + ANCHORED_MARGIN * 2. && self.files_visible {
-                width += self.files_width;
-            }
             floating("line-comment", title, pane, row, skin)
         }
         .focus(&self.panel_focus)
@@ -292,7 +282,11 @@ impl Workbench {
             frame = frame.heading(path_heading(
                 path,
                 detail.clone(),
-                heading_path_chars(width, Modal::Sheet, &detail),
+                if self.thread_root.is_some() {
+                    heading_path_chars(window.viewport_size().width.into(), Modal::Sheet, &detail)
+                } else {
+                    path_room(width, &detail)
+                },
                 skin,
                 on,
             ));
@@ -485,7 +479,7 @@ impl Workbench {
                         ))
                         .on_click(cx.listener(|a, _, w, c| a.command(Command::Cancel, w, c))),
                 );
-            let stack = px(width) < PICKER_WIDTH && (retry || confirming);
+            let stack = width < PICKER_WIDTH && (retry || confirming);
             frame = frame.footer(
                 div()
                     .flex()
