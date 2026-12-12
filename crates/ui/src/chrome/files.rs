@@ -40,6 +40,13 @@ pub(super) fn line_counts(
     (content == ContentKind::Text && additions + deletions > 0).then_some((additions, deletions))
 }
 
+fn progress_label(done: usize, total: usize) -> String {
+    format!(
+        "{done}/{}",
+        diffz_core::plural::count(total, "file", "files")
+    )
+}
+
 fn severity_tone(severity: Severity) -> Option<Tone> {
     match severity {
         Severity::Error => Some(Tone::Danger),
@@ -455,7 +462,7 @@ impl Workbench {
                             .on_click(cx.listener(|a, _, w, c| a.show_recents(w, c))),
                     )
                     .child(div().flex_1())
-                    .child(format!("{done}/{total} files")),
+                    .child(progress_label(done, total)),
             )
             .when(total > 0, |d| {
                 d.child(
@@ -707,6 +714,14 @@ mod tests {
             },
         );
         assert_eq!([current, cursor, both], [plain; 3]);
+    }
+
+    #[test]
+    fn progress_agrees_with_the_visible_file_total() {
+        assert_eq!(progress_label(0, 0), "0/0 files");
+        assert_eq!(progress_label(0, 1), "0/1 file");
+        assert_eq!(progress_label(1, 1), "1/1 file");
+        assert_eq!(progress_label(1, 2), "1/2 files");
     }
 
     #[test]
