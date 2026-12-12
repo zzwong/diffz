@@ -1304,7 +1304,8 @@ fn thread(v: &Value) -> Result<ThreadComment> {
     Ok(ThreadComment {
         id,
         root_id: v["in_reply_to_id"].as_u64().unwrap_or(id),
-        path: text(v, "/path")?.into(),
+        // Missing anchor metadata must not discard this note or its siblings.
+        path: v["path"].as_str().unwrap_or_default().into(),
         side: if single || (start_line.is_some() && start_side.is_some()) {
             side(&v["side"])
         } else {
@@ -1673,6 +1674,10 @@ mod tests {
         assert_eq!(c.body, "Keep this");
         note["start_side"] = Value::Null;
         assert!(thread(&note).unwrap().side.is_none());
+        note["path"] = Value::Null;
+        let unplaced = thread(&note).unwrap();
+        assert!(unplaced.path.is_empty());
+        assert_eq!(unplaced.body, "Keep this");
     }
     #[test]
     fn review_comment_anchor_kind_distinguishes_file_from_missing_line() {
