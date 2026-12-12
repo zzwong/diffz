@@ -789,7 +789,7 @@ impl GitlabReader {
                 ))
             },
         );
-        pipelines.retain(|(sha, _, _)| *sha == t.head);
+        pipelines.retain(|(sha, _, _)| sha.eq_ignore_ascii_case(&t.head));
         if pipelines.len() > 10 {
             overview.notices.push(ReviewNotice::Fact(
                 "Only the newest 10 pipelines for this revision are shown.".into(),

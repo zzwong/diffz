@@ -191,6 +191,35 @@ fn malformed_lists_never_copy_the_response_into_saved_notices() {
 
 #[test]
 #[cfg(unix)]
+fn pipeline_matching_ignores_hex_case_without_changing_the_saved_head() {
+    use diffz_core::review_details::CheckCollection;
+    use serde_json::json;
+
+    let head = "B".repeat(40);
+    let snapshot = snapshot_with(json!({
+        "7": [200, {"project_id":9, "iid":7, "state":"opened", "title":"Build",
+            "diff_refs":{"start_sha":"a".repeat(40), "base_sha":"a".repeat(40), "head_sha":head}}],
+        "pipelines": [200, [
+            {"id":4,"sha":"C".repeat(40),"status":"running"},
+            {"id":5,"sha":head,"status":"running"}
+        ]]
+    }));
+    assert_eq!(snapshot.remote.unwrap().head, head);
+    let overview = snapshot.overview;
+    assert_eq!(overview.check_collection, Some(CheckCollection::Complete));
+    assert!(overview.notices.is_empty());
+    assert_eq!(
+        overview
+            .checks
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Pipeline #5", "Test"]
+    );
+}
+
+#[test]
+#[cfg(unix)]
 fn malformed_pipelines_are_not_an_empty_read_or_another_revision() {
     use diffz_core::review_details::{CheckCollection, ReviewNotice};
     use serde_json::json;
