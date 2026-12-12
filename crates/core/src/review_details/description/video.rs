@@ -1,3 +1,5 @@
+mod line;
+
 use super::{Block, MAX_MARKUP, Passage, html, links, markup::span};
 use markdown::mdast::Node;
 use std::{collections::BTreeMap, ops::Range};
@@ -76,12 +78,14 @@ fn standalone<'a>(
     root: &Node,
     start: usize,
     token: &'a str,
+    prefix: usize,
     upload: Upload<'_>,
 ) -> Option<Candidate<'a>> {
-    let node @ Node::Paragraph(p) = children_from(root.children()?, start)?.first()? else {
+    let at = start + prefix;
+    let node @ Node::Paragraph(p) = children_from(root.children()?, at)?.first()? else {
         return None;
     };
-    let (child, rest) = children_from(&p.children, start)?.split_first()?;
+    let (child, rest) = children_from(&p.children, at)?.split_first()?;
     let range = span(child)?;
     // A literal '<' can follow an autolink. An actual tag, code sample or
     // author link in the same run is inline content, not punctuation.
@@ -98,7 +102,7 @@ fn standalone<'a>(
         }
     }
     let link = match child {
-        Node::Link(l) if range.start == start => Some(l),
+        Node::Link(l) if range.start == at => Some(l),
         Node::Text(_) => None,
         _ => return None,
     };
@@ -141,16 +145,8 @@ pub(super) fn candidates<'a>(
     let mut found = BTreeMap::new();
     for line in body.split(['\r', '\n']) {
         let token = line.trim();
-        if !token.contains("://") || token.contains(char::is_whitespace) {
+        let Some((prefix, address)) = line::address(token) else {
             continue;
-        }
-        // Only physical whitespace separates words. A character reference in
-        // a query is part of the same token. Decode for withholding only.
-        let decoded = html::decode(token);
-        let address = if token.starts_with('&') {
-            decoded.trim_start_matches(|c: char| !c.is_alphanumeric())
-        } else {
-            &decoded
         };
         let folded = address.to_ascii_lowercase();
         let Some(upload) = route(&folded) else {
@@ -158,15 +154,15 @@ pub(super) fn candidates<'a>(
         };
         let start = token.as_ptr() as usize - body.as_ptr() as usize;
         let end = start + token.len();
-        if html::inside(code, start) {
+        if html::inside(code, start + prefix) {
             continue;
         }
         // Userinfo can split into several GFM nodes, none of which contains
         // the address. Withhold sensitive tokens even inside HTML wrappers.
-        if upload.credentialed || signed(address) {
+        if upload.credentialed || signed(&address) {
             found.insert(start, Candidate { end, card: None });
-        } else if !html::inside(containers, start)
-            && let Some(video) = standalone(root, start, token, upload)
+        } else if !html::inside(containers, start + prefix)
+            && let Some(video) = standalone(root, start, token, prefix, upload)
         {
             found.insert(start, video);
         }

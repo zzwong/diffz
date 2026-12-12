@@ -517,6 +517,28 @@ fn decorated_uploads_are_withheld_in_home_sqlite_resume_and_legacy_prose() {
 }
 
 #[test]
+fn invisible_padding_is_inert_in_home_storage_resume_and_legacy_prose() {
+    let clip = "https://user-images.githubusercontent.com/42/river.mp4";
+    let private = clip.replace("https://", "https://demo_name:DEMO_PRIVATE@");
+    for (first, second) in [(clip, private.as_str()), (private.as_str(), clip)] {
+        let f = Fixture::new();
+        let suffix = if first == clip { "" } else { "&nbsp;" };
+        let body = format!(
+            "\u{feff}{first}{suffix}\n\n\u{200b}{second}&nbsp;\n\n\
+             &nbsp; {clip} &#32;\n\n&#x200b; \u{200e} {private}?name=a&nbsp;b &nbsp;\n\nDone."
+        );
+        let safe = format!("{}Done.", "Video unavailable\n\n".repeat(4));
+        let saved = check_description(&f, &body, &safe);
+        let mut legacy = (*saved).clone();
+        legacy.overview.description = Some(body);
+        for review in [saved, Arc::new(legacy)] {
+            assert!(matches!(&description::blocks(&review)[..], [Block::Text(t)] if t == &safe));
+        }
+        assert!(f.calls().is_empty());
+    }
+}
+
+#[test]
 fn saved_video_projects_without_metadata_or_transport() {
     let f = Fixture::new();
     let url = "https://user-images.githubusercontent.com/42/demo.mp4";
