@@ -315,6 +315,38 @@ fn animations_hold_one_texture_per_side_until_the_review_closes(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
+fn image_cards_use_the_clamped_tree_width_on_the_first_resized_frame(cx: &mut TestAppContext) {
+    use gpui_kit::{px, size};
+
+    let (window, view) = workbench(cx, Arc::new(Blobs::default()));
+    let mut visual = VisualTestContext::from_window(window, cx);
+    visual.simulate_resize(size(px(1360.), px(900.)));
+    visual.update(|window, cx| {
+        view.update(cx, |app, cx| {
+            app.install(local("changed", &names("shot", 1)), vec![], cx);
+            app.files_visible = true;
+            app.inspector_visible = false;
+            app.files_width = 612.;
+        });
+        window.render_frame(cx);
+    });
+    // Keeping the old 612 px tree for even one frame would stack the cards at 1000 px.
+    for (width, tree, stacked) in [(1000., 450., false), (900., 405., true)] {
+        visual.simulate_resize(size(px(width), px(620.)));
+        // The test platform draws during resize. Another render would hide a stale layout.
+        visual.update(|_, cx| assert_eq!(view.read(cx).files_width, tree));
+        let before = visual.debug_bounds("media-mat-before").unwrap();
+        let after = visual.debug_bounds("media-mat-after").unwrap();
+        if stacked {
+            assert!(after.top() >= before.bottom());
+        } else {
+            assert_eq!(before.top(), after.top());
+            assert!(after.left() >= before.right());
+        }
+    }
+}
+
+#[gpui_kit::test]
 fn the_after_mat_sits_at_one_height_for_a_changed_and_an_added_image(cx: &mut TestAppContext) {
     let blobs = Arc::new(Blobs::default());
     let (window, workbench) = workbench(cx, blobs);

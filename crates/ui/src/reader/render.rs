@@ -114,6 +114,8 @@ impl Render for Workbench {
         if noticed {
             source = source.child(notices);
         }
+        // Image cards choose their arrangement from the space beside the panels.
+        let overlay_inspector = !self.showing_home && self.layout_panels(window);
         source = source.child(if self.rich_active() {
             self.rich_view(cx)
         } else if let Some(compare) = self.image_compare(window, cx) {
@@ -131,7 +133,6 @@ impl Render for Workbench {
         if self.showing_home {
             body = body.child(self.home_view(window, cx));
         } else {
-            let overlay_inspector = self.layout_panels(window);
             if self.files_visible {
                 body = body.child(self.files(window, cx));
             }
