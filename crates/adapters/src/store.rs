@@ -144,7 +144,8 @@ impl Store {
         tx.execute_batch("DROP TABLE IF EXISTS temp.doomed")?;
         tx.execute(
             "CREATE TEMP TABLE doomed AS SELECT id FROM snapshots s
-             WHERE id NOT IN (SELECT id FROM snapshots ORDER BY updated_at DESC, rowid DESC LIMIT ?1)
+             WHERE id NOT IN (SELECT id FROM snapshot_recency
+                              ORDER BY updated_at DESC, sequence DESC, saved_order DESC LIMIT ?1)
              AND NOT EXISTS (SELECT 1 FROM drafts d WHERE d.snapshot_id = s.id AND d.published = 0)
              AND id NOT IN (SELECT json_extract(data, '$.prepared.snapshot') FROM outbox
                             WHERE state IN ('prepared', 'in_flight', 'unknown'))",
@@ -228,14 +229,10 @@ impl Store {
                     ],
                 )?;
             }
-            tx.execute("DELETE FROM hidden_recents WHERE snapshot_id=?1", [&s.id.0])?;
+            Self::record_open(&tx, &s.id)?;
         }
-        let ids: Vec<_> = s.patch.files.iter().map(|f| &f.id.0).collect();
-        let file_count = ids.len() as i64;
-        tx.execute(
-            "INSERT OR IGNORE INTO snapshot_file_ids(snapshot_id,ids) VALUES(?1,?2)",
-            params![s.id.0, serde_json::to_string(&ids)?],
-        )?;
+        Self::index_files(&tx, s)?;
+        let file_count = s.patch.files.len() as i64;
         let (provider, repo_slug, pr_number, head_oid, local_path) = match &s.remote {
             Some(r) => (
                 Some(r.provider.as_str().to_string()),
@@ -269,6 +266,14 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+    fn index_files(c: &Connection, s: &Snapshot) -> Result<()> {
+        let ids: Vec<_> = s.patch.files.iter().map(|f| &f.id.0).collect();
+        c.execute(
+            "INSERT OR IGNORE INTO snapshot_file_ids(snapshot_id,ids) VALUES(?1,?2)",
+            params![s.id.0, serde_json::to_string(&ids)?],
+        )?;
+        Ok(())
+    }
     /// Writes only successful blame reads. The release key prevents a late write from an old
     /// compare from being applied when a refresh changes release numbering under the same id.
     pub fn save_blame(&self, id: &SnapshotId, key: &str, found: &BlameRead) -> Result<()> {
@@ -290,13 +295,12 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
-    pub fn snapshot(&self, id: &SnapshotId) -> Result<Snapshot> {
-        let c = self.db()?;
+    fn read_snapshot(c: &Connection, id: &SnapshotId) -> Result<Snapshot> {
         let raw: rusqlite::types::Value =
             c.query_row("SELECT data FROM snapshots WHERE id=?1", [&id.0], |r| {
                 r.get(0)
             })?;
-        let mut s: Snapshot = match raw {
+        let s: Snapshot = match raw {
             rusqlite::types::Value::Text(json) => serde_json::from_str(&json)?,
             rusqlite::types::Value::Blob(packed) => {
                 use std::io::Read;
@@ -306,9 +310,14 @@ impl Store {
             }
             _ => return Err("saved snapshot has an unknown encoding".into()),
         };
-        if !s.verify_identity() {
+        if &s.id != id || !s.verify_identity() {
             return Err("saved snapshot integrity check failed".into());
         }
+        Ok(s)
+    }
+    pub fn snapshot(&self, id: &SnapshotId) -> Result<Snapshot> {
+        let c = self.db()?;
+        let mut s = Self::read_snapshot(&c, id)?;
         let key = releases_key(&s.overview.releases);
         let mut q = c.prepare(
             "SELECT path,data FROM snapshot_blame WHERE snapshot_id=?1 AND releases_key=?2",
@@ -455,22 +464,28 @@ impl Store {
         self.save_home_cache(&cache)
     }
     pub fn opened(&self, id: &SnapshotId) -> Result<Opened> {
-        self.show_recent(id)?;
-        Ok(Opened {
+        let opened = Opened {
             snapshot: self.snapshot(id)?,
             drafts: self.drafts(id)?,
             view: self.view(id)?,
-        })
+        };
+        self.show_recent(id)?;
+        Ok(opened)
     }
     pub fn show_recent(&self, id: &SnapshotId) -> Result<()> {
         let mut c = self.db()?;
         let tx = c.transaction()?;
+        Self::record_open(&tx, id)?;
+        tx.commit()?;
+        Ok(())
+    }
+    fn record_open(tx: &rusqlite::Transaction<'_>, id: &SnapshotId) -> Result<()> {
         tx.execute("DELETE FROM hidden_recents WHERE snapshot_id=?1", [&id.0])?;
+        // Replacing this small row assigns a fresh sequence even when the timestamp ties.
         tx.execute(
-            "UPDATE snapshots SET updated_at=unixepoch() WHERE id=?1",
+            "INSERT OR REPLACE INTO snapshot_opens(snapshot_id) VALUES(?1)",
             [&id.0],
         )?;
-        tx.commit()?;
         Ok(())
     }
     pub fn hide_recent(&self, id: Option<&SnapshotId>) -> Result<()> {
@@ -503,29 +518,32 @@ impl Store {
                 m.head_oid,
                 m.local_path,
                 f.ids
-             FROM snapshots s
+             FROM snapshot_recency s
              LEFT JOIN snapshot_meta m ON m.snapshot_id = s.id
              LEFT JOIN views v ON v.snapshot_id = s.id
              LEFT JOIN snapshot_file_ids f ON f.snapshot_id = v.snapshot_id AND m.file_count IS NOT NULL
              WHERE s.id NOT IN (SELECT snapshot_id FROM hidden_recents)
-             ORDER BY s.updated_at DESC, s.rowid DESC
+             ORDER BY s.updated_at DESC, s.sequence DESC, s.saved_order DESC
              LIMIT 30",
         )?;
-        Ok(q.query_map([], |r| {
+        let mut missing = Vec::new();
+        let mut sessions = Vec::new();
+        let mut rows = q.query([])?;
+        while let Some(r) = rows.next()? {
             let view_raw: Option<String> = r.get(4)?;
             let draft_count = r.get::<_, i64>(3)?.max(0) as usize;
             let total = r.get::<_, i64>(5)?.max(0) as usize;
             let view = view_raw.and_then(|raw| serde_json::from_str::<SavedView>(&raw).ok());
             let (reviewed_files, total_files) = match view {
-                Some(view) if !view.preferences.viewed.is_empty() => {
-                    let viewed = &view.preferences.viewed;
-                    match r
-                        .get::<_, Option<String>>(11)?
-                        .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
-                    {
-                        Some(ids) => reviewed_progress(viewed, &ids),
-                        // Older sessions have only the file count and the snapshot's own marks.
-                        None => (viewed.values().filter(|&&v| v).count().min(total), total),
+                Some(view) if total > 0 && view.preferences.viewed.values().any(|&v| v) => {
+                    let viewed = view.preferences.viewed;
+                    match r.get::<_, Option<String>>(11)? {
+                        Some(raw) => serde_json::from_str::<Vec<String>>(&raw)
+                            .map_or((0, total), |ids| reviewed_progress(&viewed, &ids)),
+                        None => {
+                            missing.push((sessions.len(), viewed));
+                            (0, total)
+                        }
                     }
                 }
                 _ => (0, total),
@@ -536,7 +554,7 @@ impl Store {
                 .and_then(|n| u64::try_from(n).ok())
                 .filter(|&n| n > 0);
             let local_path = r.get::<_, Option<String>>(10)?.map(PathBuf::from);
-            Ok(RecentSession {
+            sessions.push(RecentSession {
                 id: SnapshotId(r.get(0)?),
                 title: r.get(1)?,
                 updated_at: r.get(2)?,
@@ -548,9 +566,19 @@ impl Store {
                 pr_number,
                 head_oid: r.get(9)?,
                 local_path,
-            })
-        })?
-        .collect::<std::result::Result<Vec<_>, _>>()?)
+            });
+        }
+        // Only a legacy session with true marks needs its patch. An unreadable patch
+        // cannot confirm any marks and must not hide the other reviews on Home.
+        for (index, viewed) in missing {
+            let session = &mut sessions[index];
+            if let Ok(snapshot) = Self::read_snapshot(&c, &session.id) {
+                Self::index_files(&c, &snapshot)?;
+                (session.reviewed_files, session.total_files) =
+                    reviewed_progress(&viewed, snapshot.patch.files.iter().map(|f| &f.id.0));
+            }
+        }
+        Ok(sessions)
     }
     pub fn insert_prepared(
         &self,

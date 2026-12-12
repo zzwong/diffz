@@ -1,5 +1,5 @@
-//! Home's recent list is enriched from `snapshot_meta` and `views` without decompressing
-//! snapshot JSON. These tests pin that enrichment, its local-git and legacy-row behaviour,
+//! Home uses saved metadata unless a legacy review needs its file index.
+//! These tests pin that enrichment, its local-git and legacy-row behaviour,
 //! pruning of the metadata, and detection of local Git directories.
 use diffz_adapters::{service::detect_source, store::Store};
 use diffz_core::{
@@ -229,7 +229,122 @@ fn an_older_view_round_trips_and_acceptance_leaves_it_alone() {
 }
 
 #[test]
-fn previews_and_resume_are_reads_and_revisiting_a_revision_restores_the_whole_view() {
+fn resume_promotes_only_the_chosen_review_even_with_tied_timestamps() {
+    use diffz_adapters::service::Services;
+    use diffz_core::provider::{Cancellation, WorkbenchServices};
+    let temp = tempfile::tempdir().unwrap();
+    let services = Services::new(temp.path(), false).unwrap();
+    let open = |name: &str| {
+        services
+            .open(OpenRequest::Fixture(name.into()), Default::default())
+            .unwrap()
+            .snapshot
+            .id
+    };
+    let a = open("F01");
+    let b = open("F18");
+    let saved = SavedView {
+        revision: 8,
+        review_summary: "Keep this".into(),
+        ..Default::default()
+    };
+    services.save_view(&a, saved).unwrap();
+    let conn = db(temp.path());
+    conn.execute_batch(
+        "CREATE TRIGGER reject_snapshot BEFORE UPDATE ON snapshots
+             BEGIN SELECT RAISE(ABORT,'unexpected snapshot write'); END;
+         CREATE TRIGGER reject_view BEFORE UPDATE ON views
+             BEGIN SELECT RAISE(ABORT,'unexpected view write'); END;",
+    )
+    .unwrap();
+    let resume = |id: &SnapshotId| OpenRequest::Resume(id.clone());
+    let cancelled = Cancellation::default();
+    cancelled.cancel();
+    assert!(services.open(resume(&a), cancelled).is_err());
+    services.preview(resume(&a), Default::default()).unwrap();
+    assert_eq!(services.recent().unwrap()[0].id, b);
+    services.hide_recent(Some(a.clone())).unwrap();
+    services.preview(resume(&a), Default::default()).unwrap();
+    assert_eq!(services.recent().unwrap().len(), 1);
+    let opened = services.open(resume(&a), Default::default()).unwrap();
+    assert_eq!(opened.view.review_summary, "Keep this");
+    assert_eq!(services.recent().unwrap()[0].id, a);
+    assert_eq!(services.recent().unwrap()[1].id, b);
+    // Force a tie even on a slow machine. Creation order alone would put B first.
+    conn.execute(
+        "UPDATE snapshot_opens SET opened_at=(SELECT MAX(updated_at) FROM snapshots)",
+        [],
+    )
+    .unwrap();
+    assert_eq!(services.recent().unwrap()[0].id, a);
+    drop(services);
+    let store = Store::open(temp.path()).unwrap();
+    assert_eq!(store.recent().unwrap()[0].id, a);
+    assert_eq!(store.prune(1).unwrap(), 1);
+    assert_eq!(store.snapshot(&a).unwrap().id, a);
+}
+
+#[test]
+fn legacy_membership_is_backfilled_once_only_for_visible_sessions_with_marks() {
+    let temp = tempfile::tempdir().unwrap();
+    let marked = remote_snapshot("marked");
+    let hidden = remote_snapshot("hidden");
+    let unmarked = remote_snapshot("unmarked");
+    let conn = {
+        let store = Store::open(temp.path()).unwrap();
+        let mut view = SavedView::default();
+        for s in [&marked, &hidden, &unmarked] {
+            store.put_snapshot(s).unwrap();
+            view.preferences
+                .viewed
+                .insert("gone".into(), s.id != unmarked.id);
+            store.save_view(&s.id, &view).unwrap();
+        }
+        store.hide_recent(Some(&hidden.id)).unwrap();
+        let conn = db(temp.path());
+        conn.execute("DROP TABLE snapshot_file_ids", []).unwrap();
+        conn
+    };
+    let store = Store::open(temp.path()).unwrap();
+    let count = || {
+        conn.query_row("SELECT COUNT(*) FROM snapshot_file_ids", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(count(), 0);
+    let recent = store.recent().unwrap();
+    assert_eq!(recent.len(), 2);
+    assert!(
+        recent
+            .iter()
+            .all(|r| (r.reviewed_files, r.total_files) == (0, 1))
+    );
+    assert_eq!(count(), 1);
+    let mut view = store.view(&marked.id).unwrap();
+    assert_eq!(view.preferences.viewed.len(), 1);
+    view.preferences.toggle_reviewed(&marked.patch.files[0].id);
+    store.save_view(&marked.id, &view).unwrap();
+    // A second visit must use the index, not the patch or the raw mark count.
+    conn.execute(
+        "UPDATE snapshots SET data='not JSON' WHERE id=?1",
+        [&marked.id.0],
+    )
+    .unwrap();
+    let recent = store.recent().unwrap();
+    assert_eq!(
+        recent
+            .iter()
+            .find(|r| r.id == marked.id)
+            .unwrap()
+            .reviewed_files,
+        1
+    );
+    assert_eq!(count(), 1);
+}
+
+#[test]
+fn previews_are_reads_and_revisiting_a_revision_restores_the_whole_view() {
     use diffz_adapters::service::Services;
     use diffz_core::{
         progress::RevisionProgress,
@@ -289,7 +404,7 @@ fn previews_and_resume_are_reads_and_revisiting_a_revision_restores_the_whole_vi
     assert_eq!(recent.len(), 1);
     assert_eq!(recent[0].id, a.snapshot.id);
     let resume = services
-        .open(
+        .preview(
             OpenRequest::Resume(recent[0].id.clone()),
             Default::default(),
         )
@@ -298,7 +413,7 @@ fn previews_and_resume_are_reads_and_revisiting_a_revision_restores_the_whole_vi
     assert_eq!(
         version(),
         before,
-        "no write while reading or dropping an offer or resuming"
+        "no write while reading or dropping an offer or previewing a saved session"
     );
     let mut initial = Preferences::default();
     RevisionProgress::compare(&a.snapshot, &b.snapshot, true)
@@ -322,6 +437,7 @@ fn previews_and_resume_are_reads_and_revisiting_a_revision_restores_the_whole_vi
     assert_eq!(back.view.selected_file, a.view.selected_file);
     assert_eq!(back.view.preferences.viewed, a.view.preferences.viewed);
     assert_eq!(saved(), original);
+    assert_eq!(services.recent().unwrap()[0].id, a.snapshot.id);
     assert!(
         services
             .recent()

@@ -597,8 +597,8 @@ impl WorkbenchServices for Services {
         }
         if !resume {
             self.store.put_snapshot(&opened.snapshot)?;
-            self.store.show_recent(&opened.snapshot.id)?;
         }
+        self.store.show_recent(&opened.snapshot.id)?;
         Ok(opened)
     }
     fn preview(
