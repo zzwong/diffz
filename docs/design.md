@@ -258,7 +258,10 @@ state directory and opens no review.
   four-column tabs, syntax spans and word changes, with the colours solved
   against each line or changed word. Keep long lines inside the card. A line
   without a verified anchor says the excerpt is unavailable. A file comment
-  has no excerpt. See Rows for both sides and the unavailable state.
+  has no excerpt. Share row offsets and background highlighting across cards
+  on the same hunk side. If decoration exceeds the review's cache budget,
+  keep the verified lines readable without it. See Rows for both sides and
+  the unavailable state.
 - `frames.rs`: `PanelHeader`, `TitleSelector` (a panel's title as a control
   that opens a menu of the panel's kinds), `panel_summary` with `summary_cell`
   buttons, `Overlay` (a centred modal, Picker
@@ -593,7 +596,10 @@ and a new kind of list copies it.
   card's ground, line and radius, so the panel still reads as one container
   family. Only a discussion Entire explicitly reports as resolved starts as
   a disclosure. Its button precedes the content it opens; Tab reveals the
-  focused control and Left and Right still change the panel kind.
+  focused control and Left and Right still change the panel kind. In Comments,
+  Home, End and page keys move list focus to a card or disclosure on the new
+  page. Keep the ring visible through reflow without undoing wheel scrolling.
+  The line reader keeps each thread's messages together under one excerpt.
 - "Nothing to show" is always `panel_empty`, and a wait is `panel_loading`. A
   `note` is extra information beside content, such as where the rows came
   from. A gap the reader has to act on is a `notice`.

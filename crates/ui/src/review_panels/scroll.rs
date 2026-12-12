@@ -1,6 +1,11 @@
 use crate::design::{ROW_HEIGHT_TWO_LINE, SPACE_8, SPACE_12};
 use gpui_kit::{prelude::*, *};
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+type Targets = Rc<RefCell<Vec<(FocusHandle, Bounds<Pixels>)>>>;
 
 /// A context list owns its scroll position separately from the persistent header
 /// and the other views that use the same panel.
@@ -8,6 +13,7 @@ use std::{cell::Cell, rc::Rc};
 pub(crate) struct PanelList {
     pub(super) focus: FocusHandle,
     pub(super) scroll: ScrollHandle,
+    targets: Targets,
 }
 
 impl PanelList {
@@ -15,6 +21,7 @@ impl PanelList {
         Self {
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            targets: Default::default(),
         }
     }
 
@@ -25,15 +32,40 @@ impl PanelList {
         }
     }
 
-    pub(super) fn scroll_key(&self, key: &str) -> bool {
+    pub(super) fn begin_frame(&self) {
+        self.targets.borrow_mut().clear();
+    }
+
+    pub(super) fn scroll_key(&self, key: &str, window: &mut Window, cx: &mut App) -> bool {
         let mut offset = self.scroll.offset();
-        let page = self.scroll.bounds().size.height * 0.8;
+        let viewport = self.scroll.bounds();
+        let page = viewport.size.height * 0.8;
         match key {
             "pagedown" => offset.y -= page,
             "pageup" => offset.y += page,
             "home" => offset.y = px(0.),
             "end" => offset.y = -self.scroll.max_offset().y,
             _ => return false,
+        }
+        offset.y = offset.y.clamp(-self.scroll.max_offset().y, px(0.));
+        // Page through cards, never through their secondary actions. Header
+        // focus and lists without page targets (Checks) keep scroll-only keys.
+        if self.focus.contains_focused(window, cx) {
+            let aim = match key {
+                "home" => viewport.top(),
+                "end" => viewport.bottom(),
+                _ => viewport.center().y,
+            } + self.scroll.offset().y
+                - offset.y;
+            let target = self
+                .targets
+                .borrow()
+                .iter()
+                .min_by_key(|(_, b)| (b.center().y - aim).abs())
+                .map(|(focus, _)| focus.clone());
+            if let Some(target) = target {
+                target.focus(window, cx);
+            }
         }
         self.scroll.set_offset(offset);
         true
@@ -42,17 +74,35 @@ impl PanelList {
     pub(super) fn item(&self, id: impl Into<ElementId>, control: impl IntoElement) -> PanelItem {
         PanelItem {
             id: id.into(),
-            control: control.into_any_element(),
+            control: Control::Plain(control.into_any_element()),
+            scroll: self.scroll.clone(),
+            expanded: false,
+        }
+    }
+
+    pub(super) fn page_item(
+        &self,
+        id: impl Into<ElementId>,
+        build: impl FnOnce(&FocusHandle) -> AnyElement + 'static,
+    ) -> PanelItem {
+        PanelItem {
+            id: id.into(),
+            control: Control::Target(self.targets.clone(), Box::new(build)),
             scroll: self.scroll.clone(),
             below: SPACE_12,
         }
     }
 }
 
+enum Control {
+    Plain(AnyElement),
+    Target(Targets, Box<dyn FnOnce(&FocusHandle) -> AnyElement>),
+}
+
 #[derive(IntoElement)]
 pub(super) struct PanelItem {
     id: ElementId,
-    control: AnyElement,
+    control: Control,
     scroll: ScrollHandle,
     below: Pixels,
 }
@@ -77,42 +127,51 @@ impl RenderOnce for PanelItem {
         // One row can contain several tab stops. Track the actual descendant
         // so moving between them reveals the row but scrolling alone never does.
         let state = window.use_keyed_state(self.id.clone(), cx, |_, cx| {
-            (cx.focus_handle(), Rc::new(Cell::new(None)))
+            (
+                cx.focus_handle(),
+                cx.focus_handle(),
+                Rc::new(Cell::new(None)),
+            )
         });
-        let (scope, previous) = state.read(cx);
-        let mut item = div().child(self.control);
-        if let Some(focus) = window
-            .focused(cx)
-            .filter(|focus| scope.contains(focus, window))
-        {
-            let focus = focus.downgrade();
-            let previous = previous.clone();
-            let keyboard = window.last_input_was_keyboard();
-            item = item.on_children_prepainted(move |bounds, window, _| {
+        let (scope, handle, previous) = state.read(cx);
+        let focused = scope.contains_focused(window, cx);
+        let previous = previous.clone();
+        let (control, target) = match self.control {
+            Control::Plain(control) => (control, None),
+            Control::Target(targets, build) => (build(handle), Some((targets, handle.clone()))),
+        };
+        div()
+            .child(control)
+            .on_children_prepainted(move |bounds, window, _| {
+                let control = bounds[0];
+                if let Some((targets, handle)) = &target {
+                    targets.borrow_mut().push((handle.clone(), control));
+                }
                 let scroll = &self.scroll;
                 let viewport = scroll.bounds();
-                let control = bounds[0];
-                // Compare content coordinates: a resize or reflow can move
-                // focus out of view, but a deliberate scroll must stay put.
-                let layout = Some((
-                    viewport,
-                    control.origin.y - window.pixel_snap_point(window.element_offset()).y,
+                // Compare content coordinates: wheel scrolling moves the control
+                // and offset together. Reflow above it changes only its position.
+                let geometry = focused.then_some((
+                    self.expanded,
+                    viewport.size,
                     control.size,
-                    self.below,
-                    focus.clone(),
+                    (control.top() - viewport.top() - scroll.offset().y).round(),
                 ));
-                let last = previous.replace(layout.clone());
-                // Dragging a window edge changes input modality without
-                // changing the focused control.
-                let resized = last.as_ref().is_some_and(|(old, ..)| *old != viewport);
-                if last == layout || !(keyboard || resized) {
+                if previous.replace(geometry) == geometry
+                    || !focused
+                    || !window.last_input_was_keyboard()
+                {
                     return;
                 }
-                // The focused control takes priority over its preview in a short viewport.
+                let below = if self.expanded {
+                    ROW_HEIGHT_TWO_LINE + SPACE_8
+                } else {
+                    SPACE_12
+                };
                 let top = control.top() - SPACE_12;
                 let bottom = (control.bottom() + self.below).min(top + viewport.size.height);
                 let mut offset = scroll.offset();
-                if top < viewport.top() {
+                if top < viewport.top() || bottom - top > viewport.size.height {
                     offset.y += viewport.top() - top;
                 } else if bottom > viewport.bottom() {
                     offset.y -= bottom - viewport.bottom();
@@ -121,10 +180,9 @@ impl RenderOnce for PanelItem {
                 }
                 scroll.set_offset(offset);
                 window.request_animation_frame();
-            });
-        } else {
-            previous.set(None);
-        }
-        item.id(self.id).test_support().track_focus(scope)
+            })
+            .id(self.id)
+            .test_support()
+            .track_focus(scope)
     }
 }

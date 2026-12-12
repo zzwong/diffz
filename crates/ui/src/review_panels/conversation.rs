@@ -206,7 +206,12 @@ impl Workbench {
                 .on_toggle(move |_, _, cx| {
                     let _ = this.update(cx, |app, cx| app.select_conversation(index, cx));
                 });
-                pane = pane.child(list.item(key, header).expanded(selected));
+                pane = pane.child(
+                    list.page_item(key, move |handle| {
+                        header.focus_handle(handle).into_any_element()
+                    })
+                    .expanded(selected),
+                );
                 if !selected {
                     continue;
                 }

@@ -224,7 +224,7 @@ pub(super) fn item(item: Item, skin: Skin, budget: usize, list: &super::PanelLis
         );
     }
     if let Some(press) = item.press {
-        main = tab_stop(main, None)
+        main = main
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .hover(move |s| s.bg(hover))
@@ -237,9 +237,11 @@ pub(super) fn item(item: Item, skin: Skin, budget: usize, list: &super::PanelLis
         main = with_ring(main, focus_ring(skin, on), Shown::Live);
     }
     let main = if pressable {
-        list.item(item.id, main)
-            .expanded(item.selected)
-            .into_any_element()
+        list.page_item(item.id, move |handle| {
+            tab_stop(main, Some(handle)).into_any_element()
+        })
+        .expanded(item.selected)
+        .into_any_element()
     } else {
         main.into_any_element()
     };

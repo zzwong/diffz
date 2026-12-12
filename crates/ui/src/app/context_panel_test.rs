@@ -923,6 +923,79 @@ fn scrolled_threads_open_by_keyboard_and_return_to_the_visible_opener(cx: &mut T
     });
 }
 
+#[gpui_kit::test]
+fn thread_focus_survives_resize_reflow_and_keyboard_paging(cx: &mut TestAppContext) {
+    cx.update(crate::commands::bind);
+    let (app, visual) = rooted_workbench(cx);
+    let list = "overview-scroll-comments";
+    let card = |i: usize| ("overview-thread", i);
+    visual.simulate_resize(size(px(900.), px(900.)));
+    visual.update(|window, cx| {
+        app.update(cx, |a, cx| {
+            a.install(threaded_review(), vec![], cx);
+            a.overview_width = 280.;
+            a.inspector_visible = true;
+            a.choose_kind(ContextKind::Comments, window, cx);
+        });
+        settle(window, cx);
+        window.press("down", cx);
+        window.press("down", cx);
+        for _ in 0..18 {
+            window.press("tab", cx);
+        }
+        assert_visible_focus(window, list, card(6));
+    });
+    visual.simulate_resize(size(px(900.), px(620.)));
+    visual.update(|window, cx| {
+        settle(window, cx);
+        assert_visible_focus(window, list, card(6));
+        // Content above the opener can grow without resizing the viewport.
+        app.update(cx, |a, cx| {
+            let active = a.active.as_mut().unwrap();
+            let snapshot = std::sync::Arc::make_mut(&mut active.snapshot);
+            for c in &mut snapshot.comments[..6] {
+                c.body = "a longer message that wraps ".repeat(6);
+            }
+            cx.notify();
+        });
+        settle(window, cx);
+        assert_visible_focus(window, list, card(6));
+        for width in [400., 280.] {
+            app.update(cx, |a, cx| {
+                a.overview_width = width;
+                cx.notify();
+            });
+            settle(window, cx);
+            assert_visible_focus(window, list, card(6));
+        }
+        for (key, expected) in [
+            ("home", Some(0)),
+            ("pagedown", None),
+            ("end", Some(11)),
+            ("pageup", None),
+        ] {
+            window.press(key, cx);
+            settle(window, cx);
+            let i = (0..12)
+                .find(|&i| window.find(card(i)).focused() == Some(true))
+                .expect("focused card");
+            if let Some(index) = expected {
+                assert_eq!(i, index);
+            } else {
+                assert!((1..11).contains(&i));
+            }
+            assert_visible_focus(window, list, card(i));
+            window.press("enter", cx);
+            settle(window, cx);
+            assert_eq!(app.read(cx).thread_root, Some(i as u64 + 1));
+            assert!(app.read(cx).panel_focus.contains_focused(window, cx));
+            window.press("escape", cx);
+            settle(window, cx);
+            assert_visible_focus(window, list, card(i));
+        }
+    });
+}
+
 fn narrow_checks(
     review: Opened,
     cx: &mut TestAppContext,
