@@ -295,7 +295,16 @@ impl Workbench {
                     Ok(_) => !refresh,
                     Err(error) => error.choices.is_some(),
                 };
-                if replaces_editor && !app.can_switch_review(cx) {
+                let blocked = replaces_editor && !app.can_switch_review(cx);
+                // A failure or an offer leaves the reader in place. Recompute the
+                // batch from its latest selection, not the one at refresh start.
+                // An install makes its own request after restoring the new view.
+                if std::mem::take(&mut app.blame_deferred)
+                    && (blocked || refresh || result.is_err())
+                {
+                    app.fetch_blame(cx);
+                }
+                if blocked {
                     return;
                 }
                 match result {
@@ -400,6 +409,7 @@ impl Workbench {
     ) {
         self.loading = false;
         self.loading_request = None;
+        self.blame_deferred = false;
         cx.notify();
         let reread = self.should_reload_conversation(&snapshot);
         // A revision offered earlier can be accepted while the projection runs.
@@ -511,6 +521,7 @@ impl Workbench {
         }
         self.loading = false;
         self.loading_request = None;
+        self.blame_deferred = false;
         self.source_choices = None;
         self.source_choice_index = 0;
     }
@@ -1165,7 +1176,11 @@ impl Workbench {
         let Some(a) = &self.active else { return };
         // During an open the new token already belongs to the incoming review,
         // but the viewport still belongs to the outgoing one.
-        if self.loading || self.open_cancel.cancelled() {
+        if self.loading {
+            self.blame_deferred = true;
+            return;
+        }
+        if self.open_cancel.cancelled() {
             return;
         }
         if self.blame_demand.is_some() {
@@ -1592,6 +1607,93 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[gpui_kit::test]
+    fn selection_during_a_failed_refresh_gets_attribution(cx: &mut gpui_kit::TestAppContext) {
+        check_refresh_selection(cx, false);
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn selection_during_a_revision_offer_gets_attribution(cx: &mut gpui_kit::TestAppContext) {
+        check_refresh_selection(cx, true);
+    }
+
+    #[cfg(unix)]
+    fn check_refresh_selection(cx: &mut gpui_kit::TestAppContext, offer: bool) {
+        use crate::app::{
+            Installation,
+            rich_ownership_test::{offline_workbench, opened},
+        };
+        use diffz_core::provider::{ServiceError, WorkbenchServices};
+        use gpui_kit::AppContext;
+        use std::fs;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (services, mut first) = saved_compare(dir.path());
+        first.snapshot = services
+            .releases(&first.snapshot, Default::default())
+            .unwrap();
+        let id = first.snapshot.id.clone();
+        let file = first.snapshot.patch.files[0].id.clone();
+        let next = opened("next.txt", "replacement");
+        let offered = next.snapshot.id.clone();
+        let calls = dir.path().join("calls");
+        fs::write(&calls, "").unwrap();
+        let (window, workbench) = offline_workbench(cx);
+        let (send, receive) = smol::channel::bounded(1);
+        cx.update_window(window, |_, _, cx| {
+            workbench.update(cx, |app, cx| {
+                app.services = services.clone();
+                app.install_review(first, vec![], Installation::Resume, cx);
+                // Interrupt the initial batch before it reaches the provider.
+                let task = cx.background_spawn(async move { receive.recv().await.unwrap() });
+                app.open_pending(
+                    OpenRequest::Remote {
+                        provider: ProviderId::GITHUB,
+                        address: "https://github.com/example/project/compare/base..head".into(),
+                    },
+                    true,
+                    Some((Default::default(), task)),
+                    cx,
+                );
+                assert!(app.loading);
+                app.select_file(file.clone(), cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(fs::read_to_string(&calls).unwrap(), "");
+        send.try_send(if offer {
+            Ok(next)
+        } else {
+            Err(ServiceError::from("Refresh failed."))
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, _, cx| {
+            let app = workbench.read(cx);
+            assert!(!app.loading && !app.blame_deferred && app.blame_demand.is_none());
+            assert_eq!(app.active.as_ref().unwrap().snapshot.id, id);
+            assert_eq!(app.offered.is_some(), offer);
+            let view = app.viewport.as_ref().unwrap().borrow();
+            assert_eq!(view.file, file);
+            assert_eq!(fs::read_to_string(&calls).unwrap(), "graphql\n");
+            assert!(!view.releases.is_empty());
+        })
+        .unwrap();
+        let saved = |id| services.preview(OpenRequest::Resume(id), Default::default());
+        assert!(
+            saved(id)
+                .unwrap()
+                .snapshot
+                .overview
+                .blame
+                .contains_key("feature.txt")
+        );
+        assert!(saved(offered).is_err());
+    }
+
+    #[cfg(unix)]
     #[derive(Clone, Copy)]
     enum Switch {
         Local,
@@ -1687,6 +1789,9 @@ mod tests {
                         cx,
                     );
                     assert!(app.is_opening(&replacement));
+                    // Demand from the still-visible reader belongs to neither a
+                    // replacement nor a later, unrelated open after cancellation.
+                    app.fetch_blame(cx);
                     if matches!(switch, Switch::Cancelled) {
                         app.cancel_source_selection();
                     }
@@ -1736,7 +1841,7 @@ mod tests {
         assert_eq!(saved(replacement.clone()).len(), usize::from(compare));
         cx.update_window(window, |_, _, cx| {
             let app = workbench.read(cx);
-            assert!(!app.loading && app.blame_demand.is_none());
+            assert!(!app.loading && !app.blame_deferred && app.blame_demand.is_none());
             let current = OpenRequest::Resume(app.active.as_ref().unwrap().snapshot.id.clone());
             assert_eq!(current, if cancelled { original } else { replacement });
             assert_eq!(
