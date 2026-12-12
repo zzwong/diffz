@@ -141,6 +141,174 @@ fn press_open(
 }
 
 #[gpui_kit::test]
+fn tree_open_shortcuts_return_to_the_same_commit_after_reordering(cx: &mut TestAppContext) {
+    use super::{
+        Panel,
+        rich_ownership_test::{Offline, opened},
+    };
+    let (view, cx) = open_buttons(cx);
+    cx.simulate_keystrokes("tab tab f1");
+    cx.update(|_, cx| {
+        view.update(cx, |app, cx| {
+            let mut next = opened("f", "work");
+            let snapshot = &app.active.as_ref().unwrap().snapshot;
+            let mut list = snapshot.overview.commits.clone().unwrap();
+            let request = list.open_request(1).unwrap();
+            list.commits.remove(0);
+            next.snapshot.overview.commits = Some(list);
+            app.services = Arc::new(Offline {
+                next: Some(next),
+                ..Default::default()
+            });
+            app.open(request, true, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        let app = view.read(cx);
+        assert!(app.status.starts_with("Source unchanged"), "{}", app.status);
+        assert_eq!(app.panel, Panel::Keys);
+        assert!(app.panel_focus.contains_focused(w, cx));
+    });
+    cx.simulate_keystrokes("escape");
+    cx.update(|w, cx| check_open(view.read(cx), w, 0));
+}
+
+#[gpui_kit::test]
+fn tree_open_shortcuts_after_first_commit(cx: &mut TestAppContext) {
+    commit_shortcuts(cx, 0, "enter", false);
+}
+
+#[gpui_kit::test]
+fn tree_open_shortcuts_after_merge(cx: &mut TestAppContext) {
+    commit_shortcuts(cx, 1, "space", false);
+}
+
+const REFRESH: &str = if cfg!(target_os = "macos") {
+    "cmd-r"
+} else {
+    "ctrl-r"
+};
+
+#[gpui_kit::test]
+fn tree_open_shortcuts_after_refresh(cx: &mut TestAppContext) {
+    commit_shortcuts(cx, 1, REFRESH, false);
+}
+
+#[gpui_kit::test]
+fn tree_open_shortcuts_after_moving_focus_during_load(cx: &mut TestAppContext) {
+    commit_shortcuts(cx, 1, "enter", true);
+}
+
+fn commit_shortcuts(cx: &mut TestAppContext, index: usize, key: &str, move_focus: bool) {
+    use super::{Panel, rich_ownership_test::rooted_workbench};
+    use diffz_core::provider::OpenRequest;
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    git(root, &["init", "-b", "main"]);
+    git(root, &["config", "user.name", "Demo"]);
+    git(root, &["config", "user.email", "demo@example.com"]);
+    git(root, &["config", "commit.gpgsign", "false"]);
+    git(root, &["commit", "--allow-empty", "-m", "fork"]);
+    git(root, &["branch", "feature"]);
+    for (branch, file) in [("feature", "f"), ("main", "n")] {
+        git(root, &["checkout", branch]);
+        std::fs::write(root.join(file), file).unwrap();
+        git(root, &["add", file]);
+        git(root, &["commit", "-m", file]);
+    }
+    git(root, &["checkout", "feature"]);
+    git(root, &["merge", "--no-ff", "main", "-m", "merge"]);
+    git(root, &["rm", "n"]);
+    git(root, &["commit", "-m", "delete"]);
+    let state = tempfile::tempdir().unwrap();
+    let request = OpenRequest::LocalGit {
+        root: root.into(),
+        base: "main".into(),
+        head: "feature".into(),
+    };
+    cx.update(crate::commands::bind);
+    let (view, cx) = rooted_workbench(cx);
+    cx.update(|_, cx| {
+        view.update(cx, |app, cx| {
+            app.services = Arc::new(Services::new(state.path(), false).unwrap());
+            app.open(request.clone(), false, cx);
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|w, cx| {
+        view.update(cx, |app, cx| {
+            app.files_visible = true;
+            app.toggle_commit_groups(cx);
+            app.browser.reviewed_filter_focus.focus(w, cx);
+        });
+        w.render_frame(cx);
+    });
+    cx.simulate_keystrokes("tab");
+    for _ in 0..=index {
+        cx.simulate_keystrokes("tab");
+    }
+    cx.simulate_keystrokes("f1 escape");
+    // Hold the install until the reader has had a chance to move focus.
+    let (pending, done) = smol::channel::bounded(1);
+    let expected = cx.update(|w, cx| {
+        check_open(view.read(cx), w, index);
+        view.update(cx, |app, _| app.recent_write = Some(pending));
+        w.press(key, cx);
+        let app = view.read(cx);
+        let snapshot = &app.active.as_ref().unwrap().snapshot;
+        let expected = if key == REFRESH {
+            request.clone()
+        } else {
+            let list = snapshot.overview.commits.as_ref().unwrap();
+            list.open_request(index).unwrap()
+        };
+        assert_eq!(app.loading_request.as_ref(), Some(&expected));
+        if move_focus {
+            app.browser.reviewed_filter_focus.clone().focus(w, cx);
+        }
+        expected
+    });
+    drop(done);
+    cx.run_until_parked();
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        let app = view.read(cx);
+        assert!(!app.loading);
+        assert_eq!(app.last_request.as_ref(), Some(&expected));
+        if expected == request {
+            assert!(app.status.starts_with("Source unchanged"), "{}", app.status);
+        }
+    });
+    let (palette, open) = if cfg!(target_os = "macos") {
+        ("cmd-k", "cmd-o")
+    } else {
+        ("ctrl-k", "ctrl-o")
+    };
+    for (shortcut, panel) in [
+        (palette, Panel::Palette),
+        ("f1", Panel::Keys),
+        (open, Panel::Open),
+    ] {
+        cx.simulate_keystrokes(shortcut);
+        cx.update(|_, cx| assert_eq!(view.read(cx).panel, panel));
+        cx.simulate_keystrokes("escape");
+        cx.update(|w, cx| {
+            let app = view.read(cx);
+            assert_eq!(app.panel, Panel::None);
+            if move_focus {
+                assert!(app.browser.reviewed_filter_focus.is_focused(w));
+            } else if expected == request {
+                check_open(app, w, index);
+            } else {
+                assert!(app.diff_focus.is_focused(w));
+            }
+        });
+    }
+}
+
+#[gpui_kit::test]
 fn tree_open_resize_keeps_the_commit(cx: &mut TestAppContext) {
     let (view, cx) = open_buttons(cx);
     cx.simulate_keystrokes("tab tab tab tab tab tab tab tab tab");
