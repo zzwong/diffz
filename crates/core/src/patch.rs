@@ -483,11 +483,26 @@ impl FileChange {
     }
     /// The last line on either side can be in a later hunk than the anchor.
     pub fn matches_excerpt(&self, excerpt: &str, side: Side, line: u32) -> bool {
+        self.matches_excerpt_with_listing(excerpt, side, line, false)
+    }
+
+    /// A verified empty head tightens the bound without rewriting the patch's object IDs.
+    pub fn matches_excerpt_with_listing(
+        &self,
+        excerpt: &str,
+        side: Side,
+        line: u32,
+        empty_head: bool,
+    ) -> bool {
         let Some(i) = self.range_hunk(side, line, line) else {
             return false;
         };
         self.hunks[i].matches_excerpt_with_end(excerpt, side, line, &self.hunks[i + 1..], |side| {
-            self.known_end(side)
+            if empty_head && side == Side::Right {
+                Some(0)
+            } else {
+                self.known_end(side)
+            }
         })
     }
 

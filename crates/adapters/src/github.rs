@@ -724,9 +724,10 @@ impl GithubReader {
             if still? != account {
                 return Err("the GitHub account changed while the snapshot was captured".into());
             }
+            let listing = blob::unique_entries(&patch.files, &files);
             let threads = comments
                 .iter()
-                .map(|v| checked_thread(v, &patch))
+                .map(|v| checked_thread(v, &patch, &listing))
                 .collect::<Result<_>>()?;
             let mut s = Snapshot::new(
                 format!(
@@ -740,7 +741,7 @@ impl GithubReader {
                 Some(remote),
                 threads,
             );
-            blob::match_images(&mut s, &files, from_files);
+            blob::match_images(&mut s, &listing, from_files);
             if from_files {
                 let omitted = files
                     .iter()
@@ -1295,7 +1296,11 @@ fn target(
 fn is_merged(m: &Value) -> bool {
     m["merged"] == true || m["merged_at"].is_string()
 }
-fn checked_thread(v: &Value, patch: &diffz_core::patch::PatchReport) -> Result<ThreadComment> {
+fn checked_thread(
+    v: &Value,
+    patch: &diffz_core::patch::PatchReport,
+    listing: &blob::Listing<'_>,
+) -> Result<ThreadComment> {
     let mut comment = thread(v)?;
     // A missing (or deprecated null) position is not evidence against the
     // current line. A supplied diff, however, must agree with this patch.
@@ -1304,7 +1309,12 @@ fn checked_thread(v: &Value, patch: &diffz_core::patch::PatchReport) -> Result<T
         && !v["diff_hunk"].as_str().is_some_and(|text| {
             patch.files.iter().any(|file| {
                 file.path().bytes() == comment.path.as_bytes()
-                    && file.matches_excerpt(text, side, line)
+                    && file.matches_excerpt_with_listing(
+                        text,
+                        side,
+                        line,
+                        blob::empty_head(file, listing),
+                    )
             })
         })
     {
@@ -1718,7 +1728,7 @@ mod tests {
             ("@@ -10,2 +10,2 @@\n context", false),
         ] {
             note["diff_hunk"] = text.into();
-            let comment = checked_thread(&note, &patch).unwrap();
+            let comment = checked_thread(&note, &patch, &Default::default()).unwrap();
             let saved: ThreadComment =
                 serde_json::from_value(serde_json::to_value(comment).unwrap()).unwrap();
             assert_eq!(saved.side.is_some(), valid);
@@ -1727,7 +1737,9 @@ mod tests {
         note["side"] = "RIGHT".into();
         note["diff_hunk"] = "@@ -10,2 +10,2 @@\n context\n-old\n+new".into();
         assert_eq!(
-            checked_thread(&note, &patch).unwrap().side,
+            checked_thread(&note, &patch, &Default::default())
+                .unwrap()
+                .side,
             Some(Side::Right)
         );
         note["line"] = Value::Null;
@@ -1755,7 +1767,7 @@ mod tests {
             ("LEFT", 41, "@@ -41 +41,0 @@\n-remove", true),
         ] {
             let note = serde_json::json!({"id":1,"user":{"login":"Bo"},"body":"Keep","path":"a.rs","side":side,"line":line,"diff_hunk":hunk});
-            let comment = checked_thread(&note, &patch).unwrap();
+            let comment = checked_thread(&note, &patch, &Default::default()).unwrap();
             let saved: ThreadComment =
                 serde_json::from_value(serde_json::to_value(comment).unwrap()).unwrap();
             assert_eq!(saved.side.is_some(), valid, "{hunk}");
@@ -1949,6 +1961,65 @@ index 4766ea6703e100dc2ff083dd262b8f87fbe684cc05f4b21b04169b0fcbe25f39..473a0f4c
     }
 
     #[test]
+    fn only_consistent_unique_listings_prove_an_empty_text_head() {
+        use serde_json::json;
+
+        let patch = parse_patch(TO_EMPTY.as_bytes(), Default::default()).unwrap();
+        let mut file = patch.files[0].clone();
+        let entry = json!({"filename":"f", "status":"modified", "sha":file.new_oid,
+            "changes":1, "additions":0, "deletions":1, "patch":"@@ -1 +0,0 @@\n-value"});
+        file.new_oid = Some("473a0f4".into());
+        let proven = |files: &[diffz_core::patch::FileChange], rows: &[Value]| {
+            blob::empty_head(&files[0], &blob::unique_entries(files, rows))
+        };
+        let files = std::slice::from_ref(&file);
+        let rows = std::slice::from_ref(&entry);
+        assert!(proven(files, rows));
+        assert!(!proven(files, &[]));
+        assert!(!proven(files, &[entry.clone(), entry.clone()]));
+        assert!(!proven(&[file.clone(), file.clone()], rows));
+        let mut context = file.clone();
+        context.hunks[0].new_start = 1;
+        assert!(!proven(&[context], rows));
+        let mut conflict = entry.clone();
+        conflict["sha"] = json!("a".repeat(64));
+        let listing = blob::unique_entries(&patch.files, std::slice::from_ref(&conflict));
+        let note = json!({"id":1,"user":{"login":"Bo"},"body":"Keep","path":"f",
+            "side":"LEFT","line":1,"diff_hunk":"@@ -1 +1 @@\n-value"});
+        assert_eq!(checked_thread(&note, &patch, &listing).unwrap().side, None);
+        for (key, value) in [
+            ("filename", json!("other")),
+            ("status", json!("removed")),
+            ("status", json!("renamed")),
+            ("previous_filename", json!("other")),
+            ("sha", json!("473a0f4")),
+            ("sha", Value::Null),
+            ("sha", json!("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391")),
+            ("additions", json!(1)),
+            ("deletions", Value::Null),
+            ("changes", json!(2)),
+        ] {
+            let mut row = entry.clone();
+            row[key] = value;
+            assert!(!proven(files, &[row]), "{key}");
+        }
+        for (status, previous, expected) in [
+            ("removed", None, false),
+            ("renamed", None, false),
+            ("copied", Some("f"), false),
+            ("renamed", Some("old"), true),
+            ("copied", Some("old"), true),
+        ] {
+            let mut row = entry.clone();
+            row["status"] = status.into();
+            row["previous_filename"] = json!(previous);
+            let rows = [row];
+            let patch = parse_patch(&patch_from_files(&rows), Default::default()).unwrap();
+            assert_eq!(proven(&patch.files, &rows), expected, "{status}");
+        }
+    }
+
+    #[test]
     fn truncated_hunk_past_context_eof_keeps_comments_without_a_location_after_resume() {
         let rows = " first\r\n-old\r\n+new\r";
         let text = format!(
@@ -1996,13 +2067,13 @@ index 4766ea6703e100dc2ff083dd262b8f87fbe684cc05f4b21b04169b0fcbe25f39..473a0f4c
         .unwrap();
         let mut note = json!({"id":1,"user":{"login":"Bo"},"body":"Keep","path":"f",
             "side":"RIGHT","line":line,"commit_id":head,"diff_hunk":invalid});
-        let root = checked_thread(&note, &patch).unwrap();
+        let root = checked_thread(&note, &patch, &Default::default()).unwrap();
         assert_eq!(root.side, None);
         note["id"] = 2.into();
         note["in_reply_to_id"] = 1.into();
         note["body"] = "Reply".into();
         note["diff_hunk"] = valid.into();
-        let reply = checked_thread(&note, &patch).unwrap();
+        let reply = checked_thread(&note, &patch, &Default::default()).unwrap();
         assert_eq!(reply.side, Some(Side::Right));
         let snapshot = Snapshot::new("Demo".into(), patch, Some(remote), vec![root, reply]);
         let dir = tempfile::tempdir().unwrap();
