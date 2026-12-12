@@ -137,22 +137,49 @@ impl Viewport {
             start,
             end: end.clone(),
         });
-        let visible = self.last.as_ref().is_some_and(|frame| {
-            frame.rows.iter().any(|p| {
-                p.row.cells.iter().any(|c| {
-                    p.row.source_number(c, end.side) == Some(end.line)
-                        && c.native.as_ref().is_ok_and(|n| {
-                            let y = p.y
-                                + PAD
-                                + n.fragment_for_source(end.byte_column) as f32 * n.line_height;
-                            y >= 0. && y + n.line_height < f32::from(frame.bounds.size.height)
-                        })
-                })
-            })
-        });
-        if !visible {
+        if self.visible_fragment(&end).is_none() {
             self.reveal(end);
         }
+    }
+
+    fn visible_fragment(&self, point: &SourcePoint) -> Option<f32> {
+        let frame = self.last.as_ref()?;
+        frame.rows.iter().find_map(|p| {
+            let cell = p
+                .row
+                .cells
+                .iter()
+                .find(|c| p.row.source_number(c, point.side) == Some(point.line))?;
+            let line = cell.native.as_ref().ok()?;
+            let y =
+                p.y + PAD + line.fragment_for_source(point.byte_column) as f32 * line.line_height;
+            (y >= 0. && y + line.line_height <= f32::from(frame.bounds.size.height)).then_some(y)
+        })
+    }
+
+    // Keep the opener in view even while a new comment owns focus. If the
+    // reader scrolled away, keep the normal top-of-viewport anchor instead.
+    pub(super) fn anchor_visible_selection(&mut self) {
+        if self.pending_anchor || self.pending_scroll != 0. {
+            return;
+        }
+        let Some(selection) = &self.selection else {
+            return;
+        };
+        let mut point = selection.end.clone();
+        point.byte_column = 0;
+        let Some(viewport_y) = self.visible_fragment(&point).or_else(|| {
+            point.byte_column = selection.end.byte_column;
+            self.visible_fragment(&point)
+        }) else {
+            return;
+        };
+        self.anchor = Some(ViewportAnchor {
+            point,
+            viewport_y,
+            horizontal: self.horizontal,
+        });
+        self.pending_anchor = true;
     }
     pub fn boundary(&self, delta: f32) -> i8 {
         let Some(frame) = &self.last else {

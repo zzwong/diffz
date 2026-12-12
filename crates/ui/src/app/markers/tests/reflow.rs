@@ -46,9 +46,9 @@ fn install(app: &Entity<Workbench>, cx: &mut VisualTestContext, opened: Opened) 
             a.settings.split = true;
             a.settings.wrap = Some(false);
             a.files_visible = true;
-            a.files_width = 282.;
+            a.preferred_widths.files = 282.;
             a.inspector_visible = true;
-            a.overview_width = 400.;
+            a.preferred_widths.overview = 400.;
             a.install(opened, vec![], c);
             a.annotate_cancel.cancel();
             a.diff_focus.focus(w, c);
@@ -401,7 +401,18 @@ fn marker_reflow_minimum_window_keeps_seven_digit_targets_at_maximum_zoom(cx: &m
                 w.press("escape", c);
             });
         }
+        // Both panels regain their preferred widths. At maximum zoom the
+        // seven-digit gutters need a wider window to split again.
         resize(cx, true);
+        cx.update(|w, c| {
+            let a = app.read(c);
+            assert_eq!((a.files_width, a.overview_width), (282., 400.));
+            let v = a.viewport.as_ref().unwrap().borrow();
+            let fits = f32::from(a.diff_pane_width(w)) >= 2. * v.minimum_lane_width(false, w) + 1.;
+            assert_eq!(v.split, fits);
+            assert!(v.marker_visible());
+        });
+        cx.simulate_resize(size(px(1600.), px(900.)));
         cx.update(|w, c| {
             w.render_frame(c);
             let v = app.read(c).viewport.as_ref().unwrap().borrow();

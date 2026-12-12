@@ -271,9 +271,11 @@ impl Viewport {
                 && let Ok(line) = &cell.native
             {
                 let f = line.fragment_for_source(anchor.point.byte_column);
+                // A shorter pane may no longer reach the opener's old position.
+                let last_top = (self.height - line.line_height - PAD - BAR).max(0.);
                 self.cursor = Cursor {
                     row: index,
-                    offset: PAD + f as f32 * line.line_height - anchor.viewport_y,
+                    offset: PAD + f as f32 * line.line_height - anchor.viewport_y.min(last_top),
                 };
                 self.horizontal = anchor.horizontal.max(0.0);
                 if let Some(focus) = self.focus.take()
@@ -301,19 +303,12 @@ impl Viewport {
     }
     pub fn frame(&mut self, bounds: Bounds<Pixels>, window: &mut Window) -> Frame {
         let width = f32::from(bounds.size.width).max(1.0);
-        if self.marker_focus
-            && !self.pending_anchor
-            && self.pending_scroll == 0.
-            && self
-                .last
-                .as_ref()
-                .is_some_and(|f| f.bounds.size != bounds.size)
-            && self.marker_visible()
-            && let Some(s) = &self.selection
+        if self
+            .last
+            .as_ref()
+            .is_some_and(|f| f.bounds.size != bounds.size)
         {
-            let mut p = s.end.clone();
-            p.byte_column = 0;
-            self.reveal(p);
+            self.anchor_visible_selection();
         }
         self.height = f32::from(bounds.size.height);
         let geometry_changed = self.prepare_geometry(width);

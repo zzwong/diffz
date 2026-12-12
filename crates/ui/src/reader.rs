@@ -340,11 +340,9 @@ impl Workbench {
                 Some((text, width))
             })
         };
-        // Wrap at the uncovered edge even when the two lanes share a column.
-        let source_width = (self.inspector_visible
-            && !v.borrow().rows.is_empty()
-            && (self.settings.split || v.borrow().has_markers()))
-        .then(|| self.diff_pane_width(window));
+        // A first draft or a late report must not change where source wraps.
+        let source_width = (self.inspector_visible && !v.borrow().rows.is_empty())
+            .then(|| self.diff_pane_width(window));
         self.source_control(cx)
             .cursor(v.borrow().hover_cursor)
             .relative()

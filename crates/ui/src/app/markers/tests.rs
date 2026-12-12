@@ -4,6 +4,7 @@ use core::prelude::v1::test;
 use diffz_core::{discussion::SOURCE, patch::parse_patch};
 use gpui_kit::test::TestWindowExt;
 
+mod arrival;
 mod interaction;
 mod reflow;
 

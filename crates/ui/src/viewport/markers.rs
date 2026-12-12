@@ -265,7 +265,7 @@ pub(crate) struct MarkerHit {
     pub source: Source,
     pub marker: Marker,
     pub selected: bool,
-    pub kind: RowKind,
+    pub cell: (usize, Side),
 }
 
 impl Viewport {
@@ -460,7 +460,7 @@ impl Viewport {
                 if c.width >= c.gutter && bounds.intersect(&clip) == bounds {
                     hits.push(MarkerHit {
                         bounds,
-                        kind: c.cell.kind,
+                        cell: (p.index, c.side),
                         source: stop.source,
                         marker: stop.tally.marker(),
                         selected: selected == Some(position),

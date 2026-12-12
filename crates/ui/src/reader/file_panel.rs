@@ -50,23 +50,6 @@ impl Workbench {
             && !view.borrow().rows.is_empty()
         {
             let mut v = view.borrow_mut();
-            // A floating inspector can cover the same space as a docked one.
-            // Leave room for one readable lane even at the panel drag limits.
-            if self.files_visible
-                && self.inspector_visible
-                && (self.settings.split || v.has_markers())
-            {
-                let available =
-                    f32::from(window.viewport_size().width) - v.minimum_lane_width(true, window);
-                self.files_width = self
-                    .files_width
-                    .min(available - self.overview_width)
-                    .max(180.);
-                self.overview_width = self
-                    .overview_width
-                    .min(available - self.files_width)
-                    .max(280.);
-            }
             let split = self.settings.split
                 && f32::from(self.diff_pane_width(window))
                     >= 2. * v.minimum_lane_width(false, window) + 1.;
@@ -81,7 +64,7 @@ impl Workbench {
 
     fn panel_widths(
         &self,
-        window: &Window,
+        window: &mut Window,
         mut sizes: PanelWidths,
         adjustment: Option<(bool, f32)>,
     ) -> PanelWidths {
@@ -134,6 +117,22 @@ impl Workbench {
                 );
             }
         }
+        // A floating inspector can cover the same space as a docked one.
+        // Fit the source lane on adjustments too, so a step against its limit
+        // cannot replace a wider preference with an unreachable width.
+        if self.files_visible
+            && self.inspector_visible
+            && !self.rich_active()
+            && let Some(view) = &self.viewport
+            && !view.borrow().rows.is_empty()
+        {
+            let available = width - view.borrow().minimum_lane_width(true, window);
+            sizes.files = sizes.files.min(available - sizes.overview).max(MIN_FILES);
+            sizes.overview = sizes
+                .overview
+                .min(available - sizes.files)
+                .max(MIN_OVERVIEW);
+        }
         sizes
     }
 
@@ -143,7 +142,7 @@ impl Workbench {
             && self.files_width + self.overview_width > f32::from(window.viewport_size().width)
     }
 
-    fn fitted_width(&self, left: bool, desired: f32, window: &Window) -> f32 {
+    fn fitted_width(&self, left: bool, desired: f32, window: &mut Window) -> f32 {
         let sizes = self.panel_widths(window, self.preferred_widths, Some((left, desired)));
         if left { sizes.files } else { sizes.overview }
     }

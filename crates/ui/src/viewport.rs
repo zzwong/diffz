@@ -292,15 +292,7 @@ impl Viewport {
         if self.split == split && self.wrap == wrap && (self.font_size - font_size).abs() < 0.01 {
             return;
         }
-        if self.marker_visible()
-            && !self.pending_anchor
-            && self.pending_scroll == 0.
-            && let Some(selection) = &self.selection
-        {
-            let mut end = selection.end.clone();
-            end.byte_column = 0;
-            self.reveal(end);
-        }
+        self.anchor_visible_selection();
         if split != self.split {
             self.hunk_target = None;
             let mut rows = self

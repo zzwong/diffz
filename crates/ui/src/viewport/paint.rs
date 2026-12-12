@@ -1,8 +1,37 @@
 use super::*;
 
+struct LineFill {
+    base: Hsla,
+    selection: Option<Hsla>,
+    dim: Option<Hsla>,
+}
+
+impl LineFill {
+    fn new(skin: Skin, kind: RowKind, caret: bool, dimmed: bool) -> Self {
+        Self {
+            base: match kind {
+                RowKind::Added => skin.added,
+                RowKind::Removed => skin.removed,
+                RowKind::Context => skin.base,
+            },
+            selection: caret.then(|| skin.accent.opacity(0.12)),
+            dim: dimmed.then(|| skin.base.opacity(0.6)),
+        }
+    }
+
+    fn marker_ground(&self) -> Hsla {
+        [self.selection, self.dim]
+            .into_iter()
+            .flatten()
+            .fold(self.base, Hsla::blend)
+    }
+}
+
 impl Viewport {
     pub fn paint(&self, frame: &Frame, skin: Skin, window: &mut Window, cx: &mut App) {
         window.paint_quad(fill(frame.bounds, skin.base));
+        // Hit bounds are in display order, including the two cells of a split row.
+        let mut markers = frame.markers.iter().peekable();
         for p in &frame.rows {
             let y = frame.bounds.top() + px(p.y);
             let row_bounds = Bounds::new(
@@ -69,18 +98,17 @@ impl Viewport {
             for cell in &p.row.cells {
                 let x = frame.bounds.left() + px(cell.x);
                 let cb = Bounds::new(point(x, y), size(px(cell.width), px(p.row.height)));
-                let bg = match cell.cell.kind {
-                    RowKind::Added => skin.added,
-                    RowKind::Removed => skin.removed,
-                    _ => skin.base,
-                };
-                window.paint_quad(fill(cb, bg));
-                if self.selection.as_ref().is_some_and(|s| {
+                let caret = self.selection.as_ref().is_some_and(|s| {
                     s.start == s.end && p.row.source_number(cell, s.end.side) == Some(s.end.line)
-                }) {
-                    window.paint_quad(fill(cb, skin.accent.opacity(0.12)));
-                }
+                });
                 let release = self.releases.get(&(cell.side, cell.cell.number));
+                let line =
+                    LineFill::new(skin, cell.cell.kind, caret, release.is_some_and(|r| r.dim));
+                let bg = line.base;
+                window.paint_quad(fill(cb, bg));
+                if let Some(wash) = line.selection {
+                    window.paint_quad(fill(cb, wash));
+                }
                 if let Some((index, dim)) = release.and_then(|r| Some((r.release?, r.dim))) {
                     // A band between the line numbers and the text, in the release's color.
                     let band = Bounds::new(
@@ -298,8 +326,16 @@ impl Viewport {
                     }
                 }
                 // Lines from releases other than the one the view is narrowed to fade back.
-                if release.is_some_and(|r| r.dim) {
-                    window.paint_quad(fill(cb, skin.base.opacity(0.6)));
+                if let Some(wash) = line.dim {
+                    window.paint_quad(fill(cb, wash));
+                }
+                if let Some(hit) = markers.next_if(|h| h.cell == (p.index, cell.side)) {
+                    let state = crate::design::MarkerState {
+                        focused: hit.selected && self.marker_focus,
+                        hovered: hit.bounds.contains(&window.mouse_position()),
+                    };
+                    hit.marker
+                        .paint(hit.bounds, skin, line.marker_ground(), state, window, cx);
                 }
                 if let Some(release) = release.filter(|_| hover) {
                     let font = crate::design::diff_glyph_size(self.font_size);
@@ -344,19 +380,6 @@ impl Viewport {
                 ));
             }
         }
-        for hit in &frame.markers {
-            let ground = match hit.kind {
-                RowKind::Added => skin.added,
-                RowKind::Removed => skin.removed,
-                RowKind::Context => skin.base,
-            };
-            let state = crate::design::MarkerState {
-                focused: hit.selected && self.marker_focus,
-                hovered: hit.bounds.contains(&window.mouse_position()),
-            };
-            hit.marker
-                .paint(hit.bounds, skin, ground, state, window, cx);
-        }
         if self.scrollbars_visible && self.height_index.total() > self.height {
             window.paint_quad(fill(frame.thumb, thumb_color(skin)));
         }
@@ -377,6 +400,67 @@ impl Viewport {
                 ),
                 skin.accent,
             ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LineFill, Rgba, RowKind, Skin};
+    use crate::{
+        design::{Marker, MarkerState},
+        theme::to_rgb,
+    };
+    use diffz_core::{
+        annotation::Severity::*,
+        palette::{Palette, Rgb},
+        theme::Theme,
+    };
+
+    #[test]
+    fn marker_inks_read_on_the_composited_line_even_when_focus_leaves() {
+        let palette = include_str!("../../../core/tests/fixtures/themes/gruvbox/colors.toml");
+        let mut theme = Theme::from_palette(Palette::parse(palette).unwrap());
+        theme.skin.base = Rgb(116, 116, 116);
+        theme.skin.added = Rgb(110, 122, 111);
+        theme.skin.removed = Rgb(126, 109, 111);
+        for skin in [Skin::new(false), Skin::new(true), Skin::from_theme(&theme)] {
+            for (kind, base) in [
+                (RowKind::Added, skin.added),
+                (RowKind::Removed, skin.removed),
+                (RowKind::Context, skin.base),
+            ] {
+                for (caret, dimmed) in [(false, false), (true, false), (false, true), (true, true)]
+                {
+                    let ground = LineFill::new(skin, kind, caret, dimmed).marker_ground();
+                    let mut expected = Rgba::from(base);
+                    if caret {
+                        expected = expected.blend(Rgba {
+                            a: 0.12,
+                            ..skin.accent.into()
+                        });
+                    }
+                    if dimmed {
+                        expected = expected.blend(Rgba {
+                            a: 0.6,
+                            ..skin.base.into()
+                        });
+                    }
+                    assert_eq!(to_rgb(ground), to_rgb(expected.into()));
+                    for (focused, hovered) in
+                        [(false, false), (true, false), (false, true), (true, true)]
+                    {
+                        for severity in [Note, Info, Warning, Error] {
+                            let marker = Marker {
+                                conversation: true,
+                                severity: Some(severity),
+                                count: 12,
+                            };
+                            marker.assert_contrast(skin, ground, MarkerState { focused, hovered });
+                        }
+                    }
+                }
+            }
         }
     }
 }

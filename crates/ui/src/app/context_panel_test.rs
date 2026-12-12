@@ -1635,7 +1635,11 @@ fn narrow_checks(
     (workbench, visual)
 }
 
-fn refresh(workbench: &Entity<Workbench>, mut review: Opened, visual: &mut VisualTestContext) {
+pub(super) fn refresh(
+    workbench: &Entity<Workbench>,
+    mut review: Opened,
+    visual: &mut VisualTestContext,
+) {
     review.snapshot.title = "Refreshed".into();
     visual.update(|_, cx| {
         workbench.update(cx, |app, cx| {
