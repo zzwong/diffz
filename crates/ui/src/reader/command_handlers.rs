@@ -414,7 +414,9 @@ impl Workbench {
             }
             let services = self.services.clone();
             self.busy = true;
+            let writes = self.wait_for_recent_writes();
             cx.spawn(async move |this, cx| {
+                writes.await;
                 let (result, opened) = cx.background_spawn(async move {
                     let result = services.accept_revision(&mut offer.opened, initial);
                     (result, offer.opened)

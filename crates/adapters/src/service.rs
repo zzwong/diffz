@@ -598,8 +598,12 @@ impl WorkbenchServices for Services {
         if !resume {
             self.store.put_snapshot(&opened.snapshot)?;
         }
-        self.store.show_recent(&opened.snapshot.id)?;
+        self.store
+            .show_recent_unless_cancelled(&opened.snapshot.id, &c)?;
         Ok(opened)
+    }
+    fn record_resume(&self, id: &SnapshotId) -> std::result::Result<(), ServiceError> {
+        self.store.show_recent(id).map_err(Into::into)
     }
     fn preview(
         &self,

@@ -473,9 +473,20 @@ impl Store {
         Ok(opened)
     }
     pub fn show_recent(&self, id: &SnapshotId) -> Result<()> {
+        self.show_recent_unless_cancelled(id, &Cancellation::default())
+    }
+    pub(crate) fn show_recent_unless_cancelled(
+        &self,
+        id: &SnapshotId,
+        cancel: &Cancellation,
+    ) -> Result<()> {
         let mut c = self.db()?;
         let tx = c.transaction()?;
         Self::record_open(&tx, id)?;
+        // The write can wait for SQLite after the snapshot has already loaded.
+        if cancel.cancelled() {
+            return Err("Opening cancelled.".into());
+        }
         tx.commit()?;
         Ok(())
     }
@@ -679,4 +690,37 @@ impl Store {
         }
         Ok(())
     }
+}
+
+#[test]
+fn cancelling_while_sqlite_is_busy_rolls_back_visibility_and_order() {
+    use std::time::Instant;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let patch = diffz_core::patch::PatchReport { files: vec![] };
+    let snapshot = Snapshot::new("Saved".into(), patch, None, vec![]);
+    let id = &snapshot.id;
+    store.put_snapshot(&snapshot).unwrap();
+    store.hide_recent(Some(id)).unwrap();
+    let writer = Connection::open(dir.path().join("review.sqlite3")).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let cancel = Cancellation::default();
+    std::thread::scope(|scope| {
+        let attempt = scope.spawn(|| store.show_recent_unless_cancelled(id, &cancel));
+        // Only the promotion takes the store mutex. Wait for it rather than sleeping.
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while store.conn.try_lock().is_ok() {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        cancel.cancel();
+        writer.execute_batch("ROLLBACK").unwrap();
+        assert!(attempt.join().unwrap().is_err());
+    });
+    assert!(store.recent().unwrap().is_empty());
+    let opens: i64 = writer
+        .query_row("SELECT COUNT(*) FROM snapshot_opens", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(opens, 0);
 }

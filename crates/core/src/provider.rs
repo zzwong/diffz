@@ -236,7 +236,11 @@ pub trait WorkbenchServices: Send + Sync {
     }
 
     fn open(&self, request: OpenRequest, cancel: Cancellation) -> Result<Opened, ServiceError>;
-    /// Read a refresh without publishing the result to Home or changing a saved session.
+    /// Record a saved review only after the reader installs its read-only preview.
+    fn record_resume(&self, _id: &SnapshotId) -> Result<(), ServiceError> {
+        Ok(())
+    }
+    /// Read a refresh or a pending Resume without changing a saved session or its order.
     fn preview(
         &self,
         _request: OpenRequest,

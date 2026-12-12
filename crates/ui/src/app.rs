@@ -219,6 +219,8 @@ pub(crate) struct Workbench {
     pub export_context: Option<ContextExport>,
     pub outbox: Vec<OutboxEntry>,
     pub recent: Vec<RecentSession>,
+    recent_write: Option<smol::channel::Sender<()>>,
+    recent_read: Option<Task<()>>,
     /// A newer revision found by a refresh, with its lens reports, until it is accepted.
     pub offered: Option<RevisionOffer>,
     pub last_request: Option<OpenRequest>,
@@ -442,7 +444,8 @@ impl Workbench {
         let weak = cx.entity().downgrade();
         window.on_window_should_close(cx, move |_, cx| {
             weak.update(cx, |app, cx| {
-                if app.unsaved() || app.busy {
+                let saving_recent = app.recent_write.as_ref().is_some_and(|write| !write.is_closed());
+                if app.unsaved() || app.busy || saving_recent {
                     app.status = "Close blocked: saves/publication still running. Failed drafts are kept in memory; export before closing.".into();
                     cx.notify();
                     false
@@ -569,6 +572,8 @@ impl Workbench {
             export_context: None,
             outbox: vec![],
             recent: vec![],
+            recent_write: None,
+            recent_read: None,
             offered: None,
             last_request: None,
             search_hits: vec![],
@@ -682,24 +687,51 @@ impl Workbench {
         cx.notify();
     }
     pub(crate) fn hide_recent(&mut self, id: Option<SnapshotId>, cx: &mut Context<Self>) {
+        self.write_recent(
+            move |services| services.hide_recent(id),
+            Some("Gone from the recent list. Drafts and saved reviews are kept."),
+            cx,
+        );
+    }
+    // Closing the channel releases every waiter, including a newer open that supersedes
+    // an earlier waiter. Cancelling a read must never cancel an installed review's write.
+    pub(crate) fn wait_for_recent_writes(&self) -> impl Future<Output = ()> + use<> {
+        let pending = self.recent_write.clone();
+        async move {
+            if let Some(pending) = pending {
+                pending.closed().await;
+            }
+        }
+    }
+    fn write_recent(
+        &mut self,
+        write: impl FnOnce(&dyn WorkbenchServices) -> Result<(), ServiceError> + Send + 'static,
+        success: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) {
+        let prior = self.wait_for_recent_writes();
+        let (pending, done) = smol::channel::bounded(1);
+        self.recent_write = Some(pending);
         let services = self.services.clone();
+        let task = cx.background_spawn(async move {
+            prior.await;
+            let result = write(services.as_ref());
+            drop(done);
+            result
+        });
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { services.hide_recent(id) })
-                .await;
-            let _ = this.update(cx, |a, c| {
-                match result {
-                    Ok(()) => {
-                        a.status =
-                            "Gone from the recent list. Drafts and saved reviews are kept.".into();
-                        a.refresh_recent(c);
-                    }
-                    Err(e) => a.status = e.message,
-                }
-                c.notify();
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.status = match (result, success) {
+                    (Ok(()), None) => return,
+                    (Ok(()), Some(message)) => message.into(),
+                    (Err(e), _) => format!("Could not update recent reviews: {}", e.message),
+                };
+                cx.notify();
             });
         })
         .detach();
+        self.refresh_recent(cx);
     }
     // Home can open before the debounced view write reaches the store.
     pub(crate) fn sync_recent_progress(&mut self) {
@@ -711,17 +743,18 @@ impl Workbench {
     }
     pub fn refresh_recent(&mut self, cx: &mut Context<Self>) {
         let s = self.services.clone();
-        cx.spawn(async move |this, cx| {
+        let writes = self.wait_for_recent_writes();
+        // An older Home read may finish after a more recent installation.
+        self.recent_read = Some(cx.spawn(async move |this, cx| {
+            writes.await;
             let r = cx.background_spawn(async move { s.recent() }).await;
             let _ = this.update(cx, |app, cx| {
                 if let Ok(v) = r {
-                    app.recent = v;
-                    app.sync_recent_progress();
+                    app.replace_recent(v, cx);
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
     pub fn refresh_outbox(&mut self, cx: &mut Context<Self>) {
         let s = self.services.clone();
@@ -899,8 +932,9 @@ pub fn launch(services: Arc<dyn WorkbenchServices>, mut options: LaunchOptions) 
             let cancel = initial_cancel.clone();
             let initial_services = services.clone();
             let initial_task = options.initial.clone().map(|request| {
-                cx.background_executor()
-                    .spawn(async move { initial_services.open(request, cancel) })
+                cx.background_executor().spawn(async move {
+                    source::read_source(initial_services.as_ref(), request, false, cancel)
+                })
             });
             gpui_kit::init(cx);
             commands::bind(cx);

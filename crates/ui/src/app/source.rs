@@ -4,6 +4,20 @@ use diffz_core::{
     commits::group_by_commit, file_tree::RowGroup, lens::Report, review_details::Release,
 };
 
+pub(super) fn read_source(
+    services: &dyn WorkbenchServices,
+    request: OpenRequest,
+    refresh: bool,
+    cancel: Cancellation,
+) -> Result<Opened, ServiceError> {
+    // Projection and the generation check can still reject a successfully loaded review.
+    if refresh || matches!(request, OpenRequest::Resume(_)) {
+        services.preview(request, cancel)
+    } else {
+        services.open(request, cancel)
+    }
+}
+
 impl Active {
     fn replace_snapshot(
         &mut self,
@@ -181,11 +195,13 @@ impl Workbench {
         self.open_failure = None;
         self.status = Self::opening_status(&request);
         self.loading_request = Some(request.clone());
+        let writes = self.wait_for_recent_writes();
         cx.spawn(async move |this, cx| {
+            writes.await;
             let result = match pending {
                 Some(task) => task.await,
                 None => cx.background_spawn(async move {
-                    if refresh { services.preview(job, cancel) } else { services.open(job, cancel) }
+                    read_source(services.as_ref(), job, refresh, cancel)
                 }).await,
             };
             diffz_core::timing::mark("snapshot opened");
@@ -282,6 +298,9 @@ impl Workbench {
                             app.status = "Source unchanged; comment list and review state refreshed without moving the view.".into();
                         }
                     }
+                    Ok(_) if matches!(request, OpenRequest::Resume(_)) && (app.unsaved() || app.busy) => {
+                        app.status = "Save your outstanding changes before the source switches.".into();
+                    }
                     Ok(offer) => {
                         app.last_request = Some(request);
                         app.install(offer.opened, offer.reports, cx);
@@ -366,7 +385,11 @@ impl Workbench {
         let cancel = Cancellation::default();
         let job_cancel = cancel.clone();
         let job_choices = choices.clone();
-        let task = cx.background_spawn(async move { job_choices.open(index, job_cancel) });
+        let writes = self.wait_for_recent_writes();
+        let task = cx.background_spawn(async move {
+            writes.await;
+            job_choices.open(index, job_cancel)
+        });
         self.open_pending(request, false, Some((cancel, task)), cx);
         // Keep the choices visible but disabled during capture. Back/Esc can
         // cancel without destroying the review that remains underneath.
@@ -474,7 +497,10 @@ impl Workbench {
 
     /// Shows `opened` with `reports`, the lens reports run on its patch.
     pub fn install(&mut self, opened: Opened, reports: Vec<Report>, cx: &mut Context<Self>) {
-        let resuming = matches!(&self.last_request, Some(OpenRequest::Resume(id)) if id == &opened.snapshot.id);
+        let resumed = match &self.last_request {
+            Some(OpenRequest::Resume(id)) if id == &opened.snapshot.id => Some(id.clone()),
+            _ => None,
+        };
         let mut opened = opened;
         self.open_failure = None;
         let blame = std::mem::take(&mut opened.snapshot.overview.blame);
@@ -562,7 +588,7 @@ impl Workbench {
         }
         self.read_revisions(cx);
         // Resume reads the saved compare. Fetching attribution would write back to that session.
-        if resuming {
+        if resumed.is_some() {
             if let Some(stale) = self.releases_pending.take() {
                 stale.cancel();
             }
@@ -574,7 +600,17 @@ impl Workbench {
         self.status =
             "Snapshot loaded. The source holds still until another revision is accepted on purpose."
                 .into();
-        self.refresh_recent(cx);
+        if let Some(id) = resumed {
+            // Home can be opened again before SQLite has accepted the write.
+            if let Some(index) = self.recent.iter().position(|s| s.id == id) {
+                let mut recent = self.recent.clone();
+                recent[..=index].rotate_right(1);
+                self.replace_recent(recent, cx);
+            }
+            self.write_recent(move |services| services.record_resume(&id), None, cx);
+        } else {
+            self.refresh_recent(cx);
+        }
         self.refresh_outbox(cx);
         if replacing {
             #[cfg(all(target_os = "linux", target_env = "gnu"))]
