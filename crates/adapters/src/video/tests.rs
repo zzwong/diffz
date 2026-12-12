@@ -1,0 +1,187 @@
+use super::mp4::inspect;
+use diffz_core::media::video::{Failure::*, INPUT_LIMIT};
+
+fn words(data: &[u32]) -> Vec<u8> {
+    data.iter().flat_map(|n| n.to_be_bytes()).collect()
+}
+fn atom(tag: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    [
+        ((body.len() + 8) as u32).to_be_bytes().as_slice(),
+        tag,
+        body,
+    ]
+    .concat()
+}
+fn put(bytes: &mut [u8], at: usize, value: u32) {
+    bytes[at..at + 4].copy_from_slice(&value.to_be_bytes());
+}
+fn find(bytes: &[u8], tag: &[u8; 4]) -> usize {
+    bytes.windows(4).position(|w| w == tag).unwrap() + 4
+}
+
+// Two contiguous chunks, separate clocks and a right/bottom cropped SPS. Slice
+// prefixes exercise admission; the fake tool supplies pixels, not these headers.
+pub(super) fn clip() -> Vec<u8> {
+    let mut movie = vec![0; 100];
+    let mut track = vec![0; 84];
+    for (h, at) in [(&mut movie, 36), (&mut track, 40)] {
+        h[at + 1] = 1;
+        h[at + 17] = 1;
+        h[at + 32] = 64;
+    }
+    put(&mut movie, 12, 1000);
+    put(&mut movie, 16, 200);
+    put(&mut movie, 20, 65536);
+    put(&mut track, 0, 3);
+    put(&mut track, 12, 1);
+    put(&mut track, 20, 200);
+    put(&mut track, 76, 320 << 16);
+    put(&mut track, 80, 180 << 16);
+    let mut entry = vec![0; 78];
+    entry[7] = 1;
+    put(&mut entry, 24, 320 << 16 | 180);
+    entry[41] = 1;
+    put(&mut entry, 74, 0x0018ffff);
+    let avcc = [
+        1, 66, 192, 11, 255, 225, 0, 25, 103, 66, 192, 11, 217, 1, 65, 159, 159, 1, 16, 0, 0, 3, 0,
+        16, 0, 0, 3, 1, 64, 241, 66, 164, 128, 1, 0, 5, 104, 203, 131, 203, 32,
+    ];
+    entry.extend(atom(b"avcC", &avcc));
+    let stbl = atom(
+        b"stbl",
+        &[
+            atom(b"stsd", &[words(&[0, 1]), atom(b"avc1", &entry)].concat()),
+            atom(b"stts", &words(&[0, 2, 1, 400, 1, 1600])),
+            atom(b"stsc", &words(&[0, 1, 1, 1, 1])),
+            atom(b"stsz", &words(&[0, 8, 2])),
+            atom(b"stss", &words(&[0, 1, 1])),
+            atom(b"stco", &words(&[0, 2, 0, 0])),
+        ]
+        .concat(),
+    );
+    let dinf = atom(
+        b"dinf",
+        &atom(
+            b"dref",
+            &[words(&[0, 1]), atom(b"url ", &words(&[1]))].concat(),
+        ),
+    );
+    let minf = atom(
+        b"minf",
+        &[atom(b"vmhd", &words(&[1, 0, 0])), dinf, stbl].concat(),
+    );
+    let media = atom(
+        b"mdia",
+        &[
+            atom(b"mdhd", &words(&[0, 0, 0, 10000, 2000, 0])),
+            atom(
+                b"hdlr",
+                &words(&[0, 0, u32::from_be_bytes(*b"vide"), 0, 0, 0]),
+            ),
+            minf,
+        ]
+        .concat(),
+    );
+    let trak = atom(b"trak", &[atom(b"tkhd", &track), media].concat());
+    let mut bytes = [
+        atom(b"ftyp", b"mp42\0\0\0\0"),
+        atom(b"moov", &[atom(b"mvhd", &movie), trak].concat()),
+        atom(b"mdat", &words(&[4, 0x65888437, 4, 0x419a386f])),
+    ]
+    .concat();
+    let pos = find(&bytes, b"stco") + 8;
+    let data = find(&bytes, b"mdat") as u32;
+    put(&mut bytes, pos, data);
+    put(&mut bytes, pos + 4, data + 8);
+    bytes
+}
+
+#[test]
+fn duration_requires_every_clock_and_every_sample() {
+    let bytes = clip();
+    assert_eq!(inspect(&bytes).unwrap().unwrap().as_ref(), [0, 40, 200]);
+    for (tag, field) in [(b"mvhd", 16), (b"tkhd", 20), (b"mdhd", 16)] {
+        let at = find(&bytes, tag) + field;
+        for sentinel in [0, u32::MAX] {
+            let mut b = bytes.clone();
+            put(&mut b, at, sentinel);
+            assert_eq!(inspect(&b), Ok(None));
+        }
+        let mut b = bytes.clone();
+        put(&mut b, at, 201);
+        assert_eq!(inspect(&b), Err(Corrupt));
+    }
+    let mut b = bytes.clone();
+    put(&mut b, find(&bytes, b"stts") + 8, 2);
+    assert_eq!(inspect(&b), Err(Corrupt));
+}
+
+#[test]
+fn malformed_or_ambiguous_tables_and_pictures_fail_closed() {
+    let bytes = clip();
+    for end in 0..bytes.len() {
+        assert!(inspect(&bytes[..end]).is_err());
+    }
+    for (tag, offset, value) in [
+        (b"ftyp", 0, *b"qt  "),
+        (b"mvhd", 36, [0; 4]),
+        (b"tkhd", 40, [0; 4]),
+        (b"mdhd", 0, 1u32.to_be_bytes()),
+        (b"mdhd", 12, [0; 4]),
+        (b"hdlr", 8, *b"soun"),
+        (b"url ", 0, [0; 4]),
+        (b"dref", 4, 2u32.to_be_bytes()),
+        (b"avc1", 4, 2u32.to_be_bytes()),
+        (b"stts", 4, u32::MAX.to_be_bytes()),
+        (b"stts", 12, [0; 4]),
+        (b"stts", 20, 10010u32.to_be_bytes()),
+        (b"stsz", 8, 301u32.to_be_bytes()),
+        (b"stsc", 16, 2u32.to_be_bytes()),
+        (b"stco", 12, [0; 4]),
+        (b"stss", 8, 2u32.to_be_bytes()),
+        (b"avcC", 4, [255, 226, 0, 25]),
+        (b"avcC", 12, [217, 2, 65, 159]),
+        (b"mdat", 0, u32::MAX.to_be_bytes()),
+        (b"mdat", 4, [0x67, 1, 2, 3]),
+        (b"mdat", 12, [0x41, 0x9a, 0x54, 0x1b]),
+    ] {
+        let mut b = bytes.clone();
+        let at = find(&b, tag) + offset;
+        b[at..at + 4].copy_from_slice(&value);
+        assert!(
+            inspect(&b).is_err(),
+            "{} +{offset}",
+            String::from_utf8_lossy(tag)
+        );
+    }
+    for tag in [b"ctts", b"edts", b"mvex", b"trak", b"moof", b"meta"] {
+        let at = find(&bytes, b"moov") - 8;
+        let mut b = bytes.clone();
+        let len = u32::from_be_bytes(b[at..at + 4].try_into().unwrap());
+        put(&mut b, at, len + 8);
+        b.splice(at + 8..at + 8, atom(tag, &[]));
+        assert!(inspect(&b).is_err());
+    }
+    let at = find(&bytes, b"mdat") - 8;
+    let tail = [&bytes[..16], &bytes[at..], &bytes[16..at]].concat();
+    assert_eq!(inspect(&tail), Err(Unsupported));
+    assert_eq!(inspect(&vec![0; INPUT_LIMIT + 1]), Err(Limit));
+}
+
+#[test]
+fn dimensions_and_totals_are_checked_even_when_headers_agree() {
+    let bytes = clip();
+    for width in [640, 1920] {
+        let mut b = bytes.clone();
+        put(&mut b, find(&bytes, b"tkhd") + 76, width << 16);
+        put(&mut b, find(&bytes, b"avc1") + 24, width << 16 | 180);
+        assert!(inspect(&b).is_err());
+    }
+    let mut b = bytes.clone();
+    put(&mut b, find(&bytes, b"stsz") + 8, 16);
+    let stts = find(&bytes, b"stts");
+    for (offset, value) in [(8, 15), (12, 10000), (20, 10000)] {
+        put(&mut b, stts + offset, value);
+    }
+    assert_eq!(inspect(&b), Err(Limit));
+}

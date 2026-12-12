@@ -22,4 +22,5 @@ pub mod provider;
 pub mod releases;
 pub mod service;
 pub mod store;
+pub mod video;
 pub use error::{AdapterError, Result};

@@ -277,6 +277,10 @@ impl SourceChoices for StoredChoices {
 }
 
 impl WorkbenchServices for Services {
+    fn video_decoder(&self) -> Option<Arc<dyn diffz_core::media::video::Decoder>> {
+        crate::video::decoder()
+    }
+
     fn description_access(&self, current: &Arc<Snapshot>, source: &Source) -> Access {
         attachments::access(current, source)
     }

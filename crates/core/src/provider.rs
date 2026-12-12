@@ -179,6 +179,11 @@ impl From<&str> for ServiceError {
 }
 /// Call synchronous implementations from a bounded worker, never during GPUI update or render.
 pub trait WorkbenchServices: Send + Sync {
+    /// Local tool discovery only. Availability does not grant permission to fetch bytes.
+    fn video_decoder(&self) -> Option<Arc<dyn crate::media::video::Decoder>> {
+        None
+    }
+
     /// Classify without DNS. Show the exact host in `Access::Load` before requesting consent.
     fn description_access(&self, _: &Arc<Snapshot>, _: &Source) -> Access {
         Access::Blocked
