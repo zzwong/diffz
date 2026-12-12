@@ -435,6 +435,7 @@ pub struct MediaCard {
     on_open: Option<ClickHandler>,
     focus: Option<FocusHandle>,
     measure: Option<AnchorSlot>,
+    scroll: Option<ScrollHandle>,
     compact: bool,
     pair: Option<PairFit>,
     shown: Shown,
@@ -458,6 +459,7 @@ pub fn media_card(
         on_open: None,
         focus: None,
         measure: None,
+        scroll: None,
         compact: false,
         pair: None,
         shown: Shown::Live,
@@ -490,7 +492,7 @@ impl MediaCard {
         self
     }
 
-    /// Runs on a click, or on Enter while the card has focus. Only a card with an image opens.
+    /// Runs on a click, Enter or Space. Only a card with an image opens.
     pub fn on_open(mut self, open: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_open = Some(Rc::new(open));
         self
@@ -505,6 +507,13 @@ impl MediaCard {
         self.measure = Some(slot.clone());
         self
     }
+
+    pub(crate) fn in_scroll(mut self, scroll: &ScrollHandle) -> Self {
+        self.scroll = Some(scroll.clone());
+        self.measure.get_or_insert_default();
+        self
+    }
+
     /// Keep the explanation at full width and stack its action in a narrow card.
     pub fn compact(mut self) -> Self {
         self.compact = true;
@@ -518,7 +527,7 @@ impl MediaCard {
 }
 
 impl RenderOnce for MediaCard {
-    fn render(self, _window: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let skin = self.skin;
         let on = Ground::Raised;
         let fill = skin.ground(on);
@@ -707,20 +716,53 @@ impl RenderOnce for MediaCard {
             )
             .child(body)
             .children(facts)
-            .when_some(self.measure, |frame, slot| {
+            .when_some(self.measure.as_ref(), |frame, slot| {
                 frame.relative().child(slot.probe())
             });
         if let (true, Some(open)) = (opens, self.on_open.clone()) {
             let ring = focus_ring(skin, Ground::Base);
+            let tip = super::watch_tip(window, cx);
+            let target = self.scroll.zip(self.measure);
+            let visible = move |window: &Window| {
+                let Some((scroll, slot)) = &target else {
+                    return true;
+                };
+                let Some(card) = slot.bounds() else {
+                    return false;
+                };
+                let pane = scroll.bounds();
+                // A tall image cannot fit. Require its heading and as much of
+                // the card as a normal focus reveal can bring into view.
+                let height = card.size.height.min(pane.size.height - SPACE_8 * 2.);
+                if height > px(0.)
+                    && card.top() >= pane.top()
+                    && card.top() + height <= pane.bottom()
+                    && card.left() >= pane.left()
+                    && card.right() <= pane.right()
+                {
+                    return !tip.get().is_some_and(|t| t.intersects(&card));
+                }
+                reveal_media_bounds(scroll, card.dilate(SPACE_8), window);
+                false
+            };
+            let pressed = visible.clone();
             frame = tab_stop(frame, self.focus.as_ref())
                 .cursor_pointer()
-                // Enter can still be held when the viewer returns focus here.
-                .capture_key_down(|event, window, _| {
-                    if event.is_held && event.keystroke.key == "enter" {
+                // GPUI arms the click on key down and fires it on release. A
+                // repeat after a reveal or viewer dismissal must not rearm it.
+                .capture_key_down(move |event, window, _| {
+                    if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                        && !event.keystroke.modifiers.modified()
+                        && (event.is_held || !pressed(window))
+                    {
                         window.prevent_default();
                     }
                 })
-                .on_click(move |event, window, cx| open(event, window, cx));
+                .on_click(move |event, window, cx| {
+                    if !matches!(event, ClickEvent::Keyboard(_)) || visible(window) {
+                        open(event, window, cx);
+                    }
+                });
             frame = if self.shown == Shown::Focus {
                 frame.shadow(ring)
             } else {
@@ -728,7 +770,7 @@ impl RenderOnce for MediaCard {
             };
         }
         #[cfg(test)]
-        if opens && self.focus.as_ref().is_some_and(|f| f.is_focused(_window)) {
+        if opens && self.focus.as_ref().is_some_and(|f| f.is_focused(window)) {
             // The test platform builds no accessibility tree. Inspect the actual
             // mounted focus target, not a separate model of its description.
             let mut node = accesskit::Node::new(frame.a11y_role().unwrap());

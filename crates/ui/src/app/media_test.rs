@@ -913,6 +913,10 @@ fn stacked_notices_reveal_and_activate_copy_path_on_either_side(cx: &mut TestApp
                 let focus = app.media.card_focus(opener).clone();
                 let scroll = app.media.compare_scroll.clone();
                 focus.focus(window, cx);
+                // Paint the focus reveal before pressing the opener.
+                window.render_frame(cx);
+                window.simulate_next_frame(cx);
+                window.render_frame(cx);
                 scroll
             });
             enter(cx);
@@ -1182,6 +1186,7 @@ fn comparison_scroll_belongs_to_the_selected_file_and_snapshot(cx: &mut TestAppC
     // Leave a little more space below After than focus alone would reveal.
     let after = offset(cx) - point(px(0.), px(4.));
     workbench.read_with(cx, |app, _| app.media.compare_scroll.set_offset(after));
+    cx.update(|window, cx| window.render_frame(cx));
     enter(cx);
     assert_eq!(
         workbench.read_with(cx, |app, _| viewer_sides(app).0),

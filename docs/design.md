@@ -377,7 +377,9 @@ state directory and opens no review.
   containing Copy Path. Esc returns to the opener. If the cards stack or
   Before grows as it loads, the focused card stays in view. Scrolling with
   the wheel still lets you move away. If the card is taller than the pane,
-  its heading comes into view. A different file or snapshot
+  its heading comes into view. If scrolling hides the focused picture,
+  Enter or Space reveals the card. Release the key and press again to open it.
+  A different file or snapshot
   starts at the top, even when both images are cached.
   If the device cannot draw the padded texture, the card
   and viewer show a notice instead of a blank mat.

@@ -186,7 +186,8 @@ impl Gallery {
         }));
         let opens = |card: MediaCard, pair: Pair, side: MediaSide| {
             let open = open.clone();
-            card.on_open(move |_, window, cx| open((pair, side), window, cx))
+            card.in_scroll(&self.scroll)
+                .on_open(move |_, window, cx| open((pair, side), window, cx))
         };
         let still = |index: usize, card: MediaCard, side| {
             opens(

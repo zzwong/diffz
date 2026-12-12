@@ -62,7 +62,9 @@ fn tab_in_both_directions_and_escape_reveal_the_named_opener(cx: &mut TestAppCon
     visible(&mut cx, Side::Right);
     cx.simulate_keystrokes("shift-tab");
     visible(&mut cx, Side::Left);
-    cx.simulate_keystrokes("tab enter");
+    cx.simulate_keystrokes("tab");
+    visible(&mut cx, Side::Right);
+    cx.simulate_keystrokes("enter");
     cx.simulate_event(KeyUpEvent {
         keystroke: Keystroke::parse("enter").unwrap(),
     });
@@ -106,6 +108,95 @@ fn resizing_reveals_after_without_another_key_but_wheel_scroll_wins(cx: &mut Tes
     assert!((measure(&mut cx).0.top() - card.top() - px(150.25)).abs() < px(1.));
     cx.simulate_keystrokes("shift-tab tab");
     assert_eq!(measure(&mut cx).0.top(), card.top());
+}
+
+#[gpui_kit::test]
+fn hidden_card_needs_a_fresh_press_after_reveal(cx: &mut TestAppContext) {
+    use gpui_kit::{KeyDownEvent, ScrollDelta, ScrollEvent, point};
+    for title in ["growing", "shrinking"] {
+        let (view, mut cx) = narrow_with(cx, title, 1);
+        let frame = |cx: &mut VisualTestContext| {
+            cx.update(|w, c| {
+                w.render_frame(c);
+                w.simulate_next_frame(c);
+                w.render_frame(c);
+            });
+        };
+        for (side, selector, key, dy) in [
+            (Side::Left, "media-card-before", "enter", -1000.),
+            (Side::Right, "media-card-after", "space", 1000.),
+        ] {
+            cx.simulate_resize(size(px(900.), px(540.)));
+            if side == Side::Right {
+                cx.simulate_keystrokes("tab");
+            }
+            frame(&mut cx);
+            let pane = cx.debug_bounds("comparison-cards").unwrap();
+            cx.simulate_event(ScrollEvent {
+                position: pane.center(),
+                delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+                ..Default::default()
+            });
+            frame(&mut cx);
+            let hidden = cx.debug_bounds(selector).unwrap();
+            assert!(!pane.intersects(&hidden), "{hidden:?} in {pane:?}");
+            let keystroke = Keystroke::parse(key).unwrap();
+            for is_held in [false, true, true] {
+                cx.simulate_event(KeyDownEvent {
+                    keystroke: keystroke.clone(),
+                    is_held,
+                    prefer_character_input: false,
+                });
+                frame(&mut cx);
+            }
+            cx.simulate_event(KeyUpEvent {
+                keystroke: keystroke.clone(),
+            });
+            frame(&mut cx);
+            cx.update(|w, c| {
+                let media = &view.read(c).media;
+                assert!(media.viewer.is_none(), "hidden {side:?} opened");
+                assert!(media.card_focus(side).is_focused(w));
+            });
+            let revealed = cx.debug_bounds(selector).unwrap();
+            assert!(revealed.top() >= pane.top() && revealed.top() < pane.center().y);
+            cx.simulate_keystrokes(key);
+            cx.simulate_event(KeyUpEvent { keystroke });
+            cx.update(|_, c| assert_eq!(viewer_sides(view.read(c)), (side, side)));
+            cx.simulate_keystrokes("escape");
+            frame(&mut cx);
+            cx.update(|w, c| assert!(view.read(c).media.card_focus(side).is_focused(w)));
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn clipped_or_covered_card_does_not_open(cx: &mut TestAppContext) {
+    use gpui_kit::{ScrollDelta, ScrollEvent, point};
+    let (view, mut cx) = narrow(cx);
+    cx.simulate_keystrokes("tab");
+    let pane = cx.debug_bounds("comparison-cards").unwrap();
+    cx.simulate_event(ScrollEvent {
+        position: pane.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-80.))),
+        ..Default::default()
+    });
+    cx.update(|w, c| w.render_frame(c));
+    let card = cx.debug_bounds("media-card-before").unwrap();
+    assert!(card.top() < pane.top() && card.bottom() > pane.top());
+    enter(&mut cx);
+    cx.update(|w, c| {
+        w.render_frame(c);
+        assert!(view.read(c).media.viewer.is_none());
+        view.update(c, |app, c| {
+            app.command(crate::commands::Command::Palette, w, c)
+        });
+        w.render_frame(c);
+        view.read(c).media.before_focus.clone().focus(w, c);
+        w.render_frame(c);
+    });
+    enter(&mut cx);
+    assert!(view.read_with(&cx, |app, _| app.media.viewer.is_none()));
 }
 
 #[gpui_kit::test]

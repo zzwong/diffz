@@ -75,6 +75,14 @@ impl PairLayout {
 }
 
 impl Workbench {
+    fn comparison_foreground(&self) -> bool {
+        self.panel == Panel::None
+            && self.media.viewer.is_none()
+            && !self.showing_home
+            && !self.context_menu
+            && !self.files_peek.shown()
+    }
+
     /// Both stacking and a late decode can move a card without changing focus.
     fn reveal_focused_card(&self, pair: Div, window: &mut Window, cx: &mut App) -> Div {
         let previous = window.use_keyed_state("image-compare-focus", cx, |_, _| Cell::new(None));
@@ -159,19 +167,12 @@ impl Workbench {
             let measured = visible.clone();
             let tip = crate::design::watch_tip(window, cx);
             let size = window.viewport_size();
-            let foreground = |app: &Self| {
-                app.panel == Panel::None
-                    && app.media.viewer.is_none()
-                    && !app.showing_home
-                    && !app.context_menu
-                    && !app.files_peek.shown()
-            };
-            let painted = foreground(self);
+            let painted = self.comparison_foreground();
             let press = self.media.file_press.clone();
             let cover = tip.clone();
             let disclosed = move |app: &Self, window: &Window| {
                 painted
-                    && foreground(app)
+                    && app.comparison_foreground()
                     && window.viewport_size() == size
                     && visible
                         .get()
@@ -401,9 +402,13 @@ impl Workbench {
                                 file: file.clone(),
                                 side,
                             });
+                    let painted = self.comparison_foreground();
                     c.presentation(presentation)
+                        .in_scroll(&self.media.compare_scroll)
                         .on_open(cx.listener(move |this, _, window, cx| {
-                            this.open_viewer(file.clone(), side, window, cx)
+                            if painted && this.comparison_foreground() {
+                                this.open_viewer(file.clone(), side, window, cx)
+                            }
                         }))
                 })
         };
