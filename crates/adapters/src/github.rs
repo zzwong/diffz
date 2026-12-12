@@ -2,6 +2,7 @@
 pub(crate) mod attachments;
 mod blob;
 pub(crate) mod description;
+mod placement;
 
 use crate::{
     AdapterError, Result,
@@ -718,10 +719,7 @@ impl GithubReader {
                 return Err("the GitHub account changed while the snapshot was captured".into());
             }
             let listing = blob::unique_entries(&patch.files, &files);
-            let threads = comments
-                .iter()
-                .map(|v| checked_thread(v, &patch, &listing))
-                .collect::<Result<_>>()?;
+            let threads = placement::checked_threads(&comments, &patch, &listing, from_files)?;
             let mut s = Snapshot::new(
                 format!(
                     "{} · {}/{} #{}",
@@ -1289,42 +1287,6 @@ fn target(
 fn is_merged(m: &Value) -> bool {
     m["merged"] == true || m["merged_at"].is_string()
 }
-fn checked_thread(
-    v: &Value,
-    patch: &diffz_core::patch::PatchReport,
-    listing: &blob::Listing<'_>,
-) -> Result<ThreadComment> {
-    let mut comment = thread(v)?;
-    // Even with a stable head, the raw diff and file list can disagree
-    // about the blob. No line in that file is then safe to mark.
-    if comment.line.is_some() && listing.blob_conflicts.contains(comment.path.as_str()) {
-        comment.side = None;
-    }
-    // GitHub updates the anchor after a push but keeps the original hunk.
-    // Even when the line stays put, the hunk boundaries can change.
-    if let (Some(side), Some(line)) = (comment.side, comment.line)
-        && v["original_line"].as_u64() == Some(u64::from(line))
-        && v["original_commit_id"]
-            .as_str()
-            .is_some_and(|id| same_object_id(id, &comment.commit_id))
-        && !v["diff_hunk"].is_null()
-        && !v["diff_hunk"].as_str().is_some_and(|text| {
-            patch.files.iter().any(|file| {
-                file.path().bytes() == comment.path.as_bytes()
-                    && file.matches_excerpt_with_listing(
-                        text,
-                        side,
-                        line,
-                        blob::empty_head(file, listing),
-                    )
-            })
-        })
-    {
-        // Keep the negative result through save and resume, not the supplied code.
-        comment.side = None;
-    }
-    Ok(comment)
-}
 
 fn thread(v: &Value) -> Result<ThreadComment> {
     let id = number(v, "/id")?;
@@ -1702,6 +1664,17 @@ fn joined<T>(handle: std::thread::ScopedJoinHandle<'_, Result<T>>) -> Result<T> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn checked_thread(
+        note: &Value,
+        patch: &diffz_core::patch::PatchReport,
+        listing: &blob::Listing<'_>,
+    ) -> Result<ThreadComment> {
+        Ok(
+            placement::checked_threads(std::slice::from_ref(note), patch, listing, false)?
+                .remove(0),
+        )
+    }
     #[test]
     fn review_comment_retains_range_side_and_text_without_a_revision() {
         let mut note = serde_json::json!({"id":1,"user":{"login":"Bo"}, "path":"a.rs",

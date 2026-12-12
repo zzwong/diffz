@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
 pub(super) struct Listing<'a> {
-    entries: HashMap<&'a str, Option<&'a Value>>,
+    pub(super) entries: HashMap<&'a str, Option<&'a Value>>,
     pub(super) blob_conflicts: HashSet<&'a str>,
 }
 
@@ -39,7 +39,8 @@ pub(super) fn unique_entries<'a>(patch: &[FileChange], listing: &'a [Value]) -> 
             blob_conflicts.remove(name);
         } else if let Some((&path, Some(entry))) = entries.get_key_value(name)
             && entry["sha"] != ""
-            && conflicting_blob(file, entry)
+            // A text patch can name /dev/null without a deleted mode header.
+            && conflicting_blob(file, entry, file.new_path.is_none())
         {
             blob_conflicts.insert(path);
         }
@@ -120,9 +121,9 @@ pub(super) fn match_images(snapshot: &mut Snapshot, listing: &Listing<'_>, fallb
     }
 }
 
-fn conflicting_blob(file: &FileChange, entry: &Value) -> bool {
+fn conflicting_blob(file: &FileChange, entry: &Value, deleted: bool) -> bool {
     // The listing names the surviving blob, or the old one for a deletion.
-    let oid = if file.kind == ChangeKind::Deleted {
+    let oid = if deleted {
         &file.old_oid
     } else {
         &file.new_oid
@@ -135,7 +136,7 @@ fn conflicting_blob(file: &FileChange, entry: &Value) -> bool {
 }
 
 fn matches_listing(file: &FileChange, entry: &Value, fallback: bool) -> bool {
-    if conflicting_blob(file, entry) {
+    if conflicting_blob(file, entry, file.kind == ChangeKind::Deleted) {
         return false;
     }
     let previous = &entry["previous_filename"];
