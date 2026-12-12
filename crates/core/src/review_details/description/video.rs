@@ -163,9 +163,14 @@ pub(super) fn candidates<'a>(
         // Userinfo can split into several GFM nodes, none of which contains
         // the address. Withhold sensitive tokens even inside HTML wrappers.
         if upload.credentialed || signed(&address) {
-            // The route also accepts opaque uploads. Only an image extension
-            // changes their fallback label, never the decision to withhold.
-            let media = if markup::image_extension(upload.undecorated_name()) {
+            // Only the end of the token can carry trailing punctuation. Everything
+            // before a query or fragment belongs to the filename, even '-' or '_'.
+            let name = if folded.contains(['?', '#']) {
+                upload.name
+            } else {
+                upload.undecorated_name()
+            };
+            let media = if markup::image_extension(name) {
                 Media::Image
             } else {
                 Media::Video

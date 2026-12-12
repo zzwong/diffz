@@ -236,7 +236,13 @@ fn withheld_upload_labels_stay_inert_in_new_and_saved_descriptions() {
 #[test]
 fn withheld_upload_labels_count_competing_images_but_not_videos_in_evidence() {
     let pair = "Before\n\n![A](https://example.org/a)\n\nAfter\n\n![B](https://example.org/b)";
-    for (name, paired) in [("shot.png", false), ("clip.mp4", true), ("opaque", true)] {
+    for (name, paired) in [
+        ("shot.png", false),
+        ("clip.mp4", true),
+        ("opaque", true),
+        ("export.png-", true),
+        ("export.jpg_", true),
+    ] {
         let body =
             format!("{pair}\n\nhttps://user-images.githubusercontent.com/42/{name}?sig=DEMO!");
         let stored = filter_media(&body, |url| url.contains("?sig="));

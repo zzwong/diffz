@@ -145,6 +145,20 @@ mod tests {
     }
 
     #[test]
+    fn withheld_upload_labels_keep_filename_suffixes_in_storage_and_home() {
+        let raw = "https://github.com/user-attachments/assets/export.png-?sig=DEMO\n\n\
+                   https://user-images.githubusercontent.com/42/export.jpg_?jwt=DEMO\n\n\
+                   https://demo:DEMO@github.com/user-attachments/assets/export.gif!#preview\n\n\
+                   https://private-user-images.githubusercontent.com/1/shot.PNG?jwt=DEMO!";
+        let expected =
+            "Video unavailable\n\nVideo unavailable\n\nVideo unavailable\n\n[Image unavailable]";
+        let pr = serde_json::json!({"number":7,"title":"Layout","body":raw});
+        let briefing = crate::home::parse_github_pr_briefing(&pr, None, "acme/demo").unwrap();
+        assert_eq!(briefing.body_excerpt, expected);
+        assert_eq!(for_storage(raw), expected);
+    }
+
+    #[test]
     fn withheld_upload_labels_win_over_overlapping_autolinks_in_long_descriptions() {
         let prefix = "https://github.com/user-attachments/assets";
         let raw = format!(
