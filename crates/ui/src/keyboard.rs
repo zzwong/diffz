@@ -321,35 +321,27 @@ impl Workbench {
             cx.stop_propagation();
             return;
         }
-        if self.panel == Panel::Themes && self.panel_focus.contains_focused(window, cx) {
-            let last = self.themes.len() + 1;
+        if self.panel == Panel::Themes
+            && self.panel_focus.contains_focused(window, cx)
+            && !mods.modified()
+        {
+            let last = Self::INSTALLED_START + self.themes.len() - 1;
             match key {
-                "up" => self.theme_index = self.theme_index.saturating_sub(1),
-                "down" => self.theme_index = self.theme_index.saturating_add(1).min(last),
-                "home" => self.theme_index = 0,
-                "end" => self.theme_index = last,
-                "enter" => match self.theme_index {
-                    0 => {
-                        self.set_builtin(true, window, cx);
-                        self.command(Command::Cancel, window, cx);
+                "up" => self.appearance_index = self.appearance_index.saturating_sub(1),
+                "down" => self.appearance_index = (self.appearance_index + 1).min(last),
+                "home" => self.appearance_index = 0,
+                "end" => self.appearance_index = last,
+                "enter" | "space" if self.panel_focus.is_focused(window) => {
+                    if !event.is_held {
+                        self.choose_appearance(self.appearance_index, window, cx);
                     }
-                    1 => {
-                        self.set_builtin(false, window, cx);
-                        self.command(Command::Cancel, window, cx);
-                    }
-                    index => {
-                        if let Some(reference) = self
-                            .themes
-                            .get(index.saturating_sub(2))
-                            .map(|entry| entry.reference.clone())
-                        {
-                            self.apply_theme(Some(&reference), window, cx);
-                            self.command(Command::Cancel, window, cx);
-                        }
-                    }
-                },
+                    cx.stop_propagation();
+                    return;
+                }
                 _ => return,
             }
+            self.panel_focus.focus(window, cx);
+            self.reveal_appearance();
             cx.stop_propagation();
             cx.notify();
             return;

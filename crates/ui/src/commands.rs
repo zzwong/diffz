@@ -87,7 +87,7 @@ pub const COMMANDS: &[(Command, &str, &str)] = &[
     (Command::ZoomIn, "Larger text", "primary-="),
     (Command::ZoomOut, "Smaller text", "primary--"),
     (Command::Theme, "Toggle light/dark theme", ""),
-    (Command::Themes, "Choose theme…", ""),
+    (Command::Themes, "Appearance: Theme and File Icons…", ""),
     (Command::Export, "Export selected context", ""),
     (Command::OpenInEntire, "Open Change in Entire", ""),
     (Command::Keys, "Keyboard shortcuts", "f1"),
@@ -285,7 +285,7 @@ pub fn menus() -> Vec<Menu> {
             MenuItem::action("Larger Text", ZoomIn),
             MenuItem::action("Smaller Text", ZoomOut),
             MenuItem::separator(),
-            MenuItem::action("Choose Theme…", Themes),
+            MenuItem::action("Appearance…", Themes),
         ]),
         Menu::new("Go").items([
             MenuItem::action("Next File", NextFile),

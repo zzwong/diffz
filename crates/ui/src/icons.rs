@@ -554,7 +554,7 @@ impl AppIcon {
             AppIcon::FileAsciidoc => "icons/diffz/file-asciidoc.svg",
         }
     }
-    fn bytes(path: &str) -> Option<&'static [u8]> {
+    pub(crate) fn bytes(path: &str) -> Option<&'static [u8]> {
         Some(match path {
             "icons/diffz/wrap-text.svg" => include_bytes!("../icons/wrap-text.svg"),
             "icons/diffz/columns-2.svg" => include_bytes!("../icons/columns-2.svg"),

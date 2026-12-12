@@ -1,5 +1,9 @@
 use super::{AppTheme, Panel, ThemeEntry, Workbench};
-use diffz_core::palette::{Mode, Palette, Rgb};
+use crate::commands::Command;
+use diffz_core::{
+    domain::FileIconColor,
+    palette::{Mode, Palette, Rgb},
+};
 use gpui_kit::component::{Theme, ThemeConfig, ThemeConfigColors, ThemeMode, ThemeRegistry};
 use gpui_kit::{prelude::*, *};
 use std::{
@@ -10,6 +14,26 @@ use std::{
 };
 
 impl Workbench {
+    pub(crate) const ICON_CHOICES: [(FileIconColor, &'static str, &'static str); 3] = [
+        (
+            FileIconColor::Always,
+            "Always",
+            "Show every file icon in color.",
+        ),
+        (
+            FileIconColor::Selected,
+            "Selected",
+            "Use color for the current file and the file under the pointer.",
+        ),
+        (
+            FileIconColor::Never,
+            "Never",
+            "Use monochrome icons for every file.",
+        ),
+    ];
+    pub(crate) const BUILTIN_START: usize = Self::ICON_CHOICES.len();
+    pub(crate) const INSTALLED_START: usize = Self::BUILTIN_START + 2;
+
     pub(crate) fn show_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.return_focus = window.focused(cx);
         self.set_panel(Panel::Themes);
@@ -24,7 +48,9 @@ impl Workbench {
                 reference: entry.reference,
             })
             .collect();
-        self.theme_index = self
+        self.appearance_scroll = ScrollHandle::new();
+        self.appearance_layout = None;
+        self.appearance_index = self
             .settings
             .theme
             .as_deref()
@@ -32,10 +58,61 @@ impl Workbench {
                 self.themes
                     .iter()
                     .position(|entry| entry.reference == reference)
-                    .map(|index| index + 2)
+                    .map(|index| index + Self::INSTALLED_START)
             })
-            .unwrap_or(if self.dark { 0 } else { 1 });
+            .unwrap_or(Self::BUILTIN_START + usize::from(!self.dark));
         cx.notify();
+    }
+
+    // Each section heading is a child of the scroll body, but not a choice.
+    fn appearance_item(index: usize) -> usize {
+        index
+            + 1
+            + usize::from(index >= Self::BUILTIN_START)
+            + usize::from(index >= Self::INSTALLED_START)
+    }
+
+    pub(crate) fn reveal_appearance(&self) {
+        self.appearance_scroll
+            .scroll_to_item(Self::appearance_item(self.appearance_index));
+    }
+
+    pub(crate) fn choose_appearance(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.panel != Panel::Themes {
+            return;
+        }
+        let item = Self::appearance_item(index);
+        let scroll = &self.appearance_scroll;
+        let visible = scroll.bounds_for_item(item).is_some_and(|row| {
+            let offset = scroll.offset().y;
+            row.top() + offset >= scroll.bounds().top()
+                && row.bottom() + offset <= scroll.bounds().bottom()
+        });
+        if !visible || self.appearance_layout.map(|(size, _)| size) != Some(window.viewport_size())
+        {
+            self.appearance_index = index;
+            self.panel_focus.focus(window, cx);
+            self.reveal_appearance();
+            cx.notify();
+            return;
+        }
+        if let Some(&(mode, _, _)) = Self::ICON_CHOICES.get(index) {
+            self.settings.file_icon_color = mode;
+            self.save_settings(cx);
+        } else if index < Self::INSTALLED_START {
+            self.set_builtin(index == Self::BUILTIN_START, window, cx);
+        } else if let Some(entry) = self.themes.get(index - Self::INSTALLED_START) {
+            let reference = entry.reference.clone();
+            self.apply_theme(Some(&reference), window, cx);
+        } else {
+            return;
+        }
+        self.command(Command::Cancel, window, cx);
     }
 
     pub(crate) fn set_builtin(&mut self, dark: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -273,9 +350,100 @@ fn hex(rgb: Rgb) -> Option<gpui_kit::SharedString> {
 
 #[cfg(test)]
 mod tests {
-    use crate::app::rich_ownership_test::offline_workbench;
-    use gpui_kit::{AppContext, TestAppContext};
+    use super::{Command, FileIconColor, Panel, Workbench};
+    use crate::app::rich_ownership_test::{offline_workbench, opened, rooted_workbench};
+    use gpui_kit::{AppContext, TestAppContext, px, size, test::TestWindowExt};
     use std::{fs, time::Duration};
+
+    #[gpui_kit::test]
+    fn appearance_applies_one_choice_and_escape_restores_the_opener(cx: &mut TestAppContext) {
+        let (view, cx) = rooted_workbench(cx);
+        cx.simulate_resize(size(px(900.), px(620.)));
+        cx.update(|w, c| {
+            view.update(c, |a, c| {
+                a.install(opened("lib.rs", "fn example() {}"), vec![], c);
+                a.browser.focus.focus(w, c);
+                a.command(Command::Themes, w, c);
+            });
+            w.render_frame(c);
+        });
+        cx.simulate_keystrokes("tab");
+        cx.update(|w, c| {
+            let panel = &view.read(c).panel_focus;
+            assert!(panel.contains_focused(w, c) && !panel.is_focused(w));
+        });
+        cx.simulate_keystrokes("shift-tab");
+        cx.update(|w, c| assert!(view.read(c).panel_focus.is_focused(w)));
+        cx.simulate_keystrokes("home escape");
+        cx.update(|w, c| {
+            view.update(c, |a, c| {
+                assert!(a.panel == Panel::None && a.browser.focus.is_focused(w));
+                assert_eq!(a.settings.file_icon_color, FileIconColor::Selected);
+                a.command(Command::Themes, w, c);
+            });
+            w.render_frame(c);
+        });
+        cx.simulate_keystrokes("home enter");
+        let target = cx.update(|w, c| {
+            view.update(c, |a, c| {
+                assert!(a.panel == Panel::None && a.browser.focus.is_focused(w));
+                assert_eq!(a.settings.file_icon_color, FileIconColor::Always);
+                a.command(Command::Themes, w, c);
+            });
+            w.render_frame(c);
+            let scroll = &view.read(c).appearance_scroll;
+            scroll
+                .bounds_for_item(Workbench::appearance_item(2))
+                .unwrap()
+                .center()
+                + scroll.offset()
+        });
+        cx.simulate_click(target, Default::default());
+        cx.update(|w, c| {
+            let a = view.read(c);
+            assert!(a.panel == Panel::None && a.browser.focus.is_focused(w));
+            assert_eq!(a.settings.file_icon_color, FileIconColor::Never);
+            assert!(a.dark);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn appearance_reveals_after_resize_and_enter_cannot_apply_a_hidden_choice(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = rooted_workbench(cx);
+        cx.simulate_resize(size(px(900.), px(620.)));
+        cx.update(|w, c| {
+            view.update(c, |a, c| a.command(Command::Themes, w, c));
+            w.render_frame(c);
+        });
+        cx.simulate_keystrokes("end");
+        cx.simulate_resize(size(px(900.), px(400.)));
+        cx.update(|w, c| {
+            w.render_frame(c);
+            let a = view.read(c);
+            let scroll = &a.appearance_scroll;
+            assert!(scroll.offset().y < px(0.));
+            let last = scroll
+                .bounds_for_item(Workbench::appearance_item(a.appearance_index))
+                .unwrap();
+            assert!(last.bottom() + scroll.offset().y <= scroll.bounds().bottom());
+            scroll.set_offset(Default::default());
+            w.render_frame(c);
+        });
+        cx.simulate_keystrokes("enter");
+        cx.update(|_, c| {
+            let a = view.read(c);
+            assert!(a.panel == Panel::Themes && a.dark);
+            assert!(a.appearance_scroll.offset().y < px(0.));
+        });
+        cx.simulate_keystrokes("enter");
+        cx.update(|_, c| {
+            let a = view.read(c);
+            assert!(a.panel == Panel::None && !a.dark);
+            assert_eq!(a.settings.file_icon_color, FileIconColor::Selected);
+        });
+    }
 
     #[gpui_kit::test]
     async fn a_custom_theme_reloads_once_then_leaves_the_scheduler_idle(cx: &mut TestAppContext) {

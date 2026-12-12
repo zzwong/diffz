@@ -1,5 +1,5 @@
 //! The dialogs the workbench opens over a review: the command palette, Open source, Recent
-//! reviews, Themes, Keyboard shortcuts, and the three review sheets in `panels/review.rs`. Each is
+//! reviews, Appearance, Keyboard shortcuts, and the three review sheets in `panels/review.rs`. Each is
 //! built from the shared blocks in `design` and framed by one overlay.
 use crate::{
     app::{Panel, SourceMode, Workbench},
@@ -70,14 +70,14 @@ impl Workbench {
         };
         self.open(request, false, cx);
     }
-    pub fn panel_view(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub fn panel_view(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let skin = self.skin();
         let title = match self.panel {
             Panel::Markers => return self.marker_panel_view(window, cx),
             Panel::Keys => "Keyboard shortcuts",
             Panel::Open => "Open source",
             Panel::Recent => "Recent reviews",
-            Panel::Themes => "Themes",
+            Panel::Themes => "Appearance",
             Panel::Palette => "Commands",
             Panel::Preview => "Review preview",
             Panel::Export => "Export context",
@@ -88,7 +88,15 @@ impl Workbench {
         let mut body: Vec<AnyElement> = Vec::new();
         let footer = match self.panel {
             Panel::Recent => self.recent_panel(&mut body, skin, cx),
-            Panel::Themes => self.themes_panel(&mut body, skin, cx),
+            Panel::Themes => {
+                // Reveal on resize and on return from Close, not on wheel scroll.
+                let focused = self.panel_focus.is_focused(window);
+                let layout = (window.viewport_size(), focused);
+                if self.appearance_layout.replace(layout) != Some(layout) && focused {
+                    self.reveal_appearance();
+                }
+                self.appearance_panel(&mut body, focused, skin, cx)
+            }
             Panel::Open if self.source_choices.is_some() => {
                 self.source_choices_panel(&mut body, skin, cx)
             }
@@ -126,6 +134,9 @@ impl Workbench {
             });
         if self.panel == Panel::Open && self.source_choices.is_some() {
             frame = frame.track_scroll(&self.source_choice_scroll);
+        }
+        if self.panel == Panel::Themes {
+            frame = frame.track_scroll(&self.appearance_scroll);
         }
         if self.panel == Panel::Recent {
             frame = frame.at_start();
@@ -303,9 +314,10 @@ impl Workbench {
         )
     }
 
-    fn themes_panel(
+    fn appearance_panel(
         &self,
         body: &mut Vec<AnyElement>,
+        focused: bool,
         skin: Skin,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -327,28 +339,44 @@ impl Workbench {
                         .bg(theme.accent),
                 )
         };
-        body.push(section_label("themes-builtin", "Built in", skin, ON).into_any_element());
-        let mut list = div().flex().flex_col().gap(design::SPACE_2);
-        for (dark, label) in [(true, "Built-in dark"), (false, "Built-in light")] {
-            let active = self.settings.theme.is_none() && self.dark == dark;
-            list = list.child(
-                list_row(("builtin-theme", dark as usize), label, skin)
-                    .on(ON)
-                    .pickable()
-                    .arrow_driven()
-                    .leading(swatch(Skin::new(dark)))
-                    .tail(if dark { "Dark" } else { "Light" })
-                    .cursor(self.theme_index == usize::from(!dark))
-                    .current(active)
-                    .checked(active)
-                    .on_click(cx.listener(move |a, _, w, c| {
-                        a.set_builtin(dark, w, c);
-                        a.command(Command::Cancel, w, c);
-                    })),
+        let choice = |index: usize, label: SharedString, active: bool| {
+            list_row(("appearance", index), label, skin)
+                .on(ON)
+                .pickable()
+                .arrow_driven()
+                .cursor(focused && self.appearance_index == index)
+                .current(active)
+                .checked(active)
+                .on_click(cx.listener(move |a, _, w, c| a.choose_appearance(index, w, c)))
+        };
+        body.push(
+            section_label("file-icon-color", "Use Color for File Icons", skin, ON)
+                .into_any_element(),
+        );
+        for (index, (mode, label, detail)) in Self::ICON_CHOICES.into_iter().enumerate() {
+            body.push(
+                choice(index, label.into(), self.settings.file_icon_color == mode)
+                    .detail(detail)
+                    .into_any_element(),
             );
         }
-        body.push(list.into_any_element());
-        body.push(section_label("themes-installed", "Installed", skin, ON).into_any_element());
+        body.push(section_label("themes-builtin", "Built-in themes", skin, ON).into_any_element());
+        for (dark, label) in [(true, "Built-in dark"), (false, "Built-in light")] {
+            let active = self.settings.theme.is_none() && self.dark == dark;
+            body.push(
+                choice(
+                    Self::BUILTIN_START + usize::from(!dark),
+                    label.into(),
+                    active,
+                )
+                .leading(swatch(Skin::new(dark)))
+                .tail(if dark { "Dark" } else { "Light" })
+                .into_any_element(),
+            );
+        }
+        body.push(
+            section_label("themes-installed", "Installed themes", skin, ON).into_any_element(),
+        );
         if self.themes.is_empty() {
             body.push(
                 empty(
@@ -360,33 +388,24 @@ impl Workbench {
                 .into_any_element(),
             );
         }
-        let mut list = div().flex().flex_col().gap(design::SPACE_2);
         for (ix, entry) in self.themes.iter().enumerate() {
-            let reference = entry.reference.clone();
-            let active = self.settings.theme.as_deref() == Some(reference.as_str());
+            let active = self.settings.theme.as_deref() == Some(entry.reference.as_str());
             let tag = match &entry.theme {
                 Some(t) if t.mode == Mode::Dark => "Dark",
                 Some(_) => "Light",
                 None => "Unreadable",
             };
-            let mut row = list_row(("theme", ix), entry.name.clone(), skin)
-                .on(ON)
-                .pickable()
-                .arrow_driven()
-                .tail(tag)
-                .cursor(self.theme_index == ix + 2)
-                .current(active)
-                .checked(active)
-                .on_click(cx.listener(move |a, _, w, c| {
-                    a.apply_theme(Some(&reference), w, c);
-                    a.command(Command::Cancel, w, c);
-                }));
+            let mut row = choice(
+                Self::INSTALLED_START + ix,
+                entry.name.clone().into(),
+                active,
+            )
+            .tail(tag);
             if let Some(t) = &entry.theme {
                 row = row.leading(swatch(Skin::from_theme(t)));
             }
-            list = list.child(row);
+            body.push(row.into_any_element());
         }
-        body.push(list.into_any_element());
         Some(
             hints(
                 "themes-keys",

@@ -549,6 +549,11 @@ impl Workbench {
         if panel != Panel::None {
             self.media.suspend_panel();
         }
+        // Appearance's arrow-driven choices share the card's focus stop. Tab
+        // must be able to come back from Close without visiting each row.
+        if self.panel == Panel::Themes || panel == Panel::Themes {
+            self.panel_focus = self.panel_focus.clone().tab_stop(panel == Panel::Themes);
+        }
         self.panel = panel;
     }
     pub(crate) fn reveal_source_choice(&self) {
