@@ -74,6 +74,7 @@ fn ready(width: u32, height: u32, bytes: u64) -> ImageState {
         facts: decoded.facts,
         preview: decoded.preview,
         animated: decoded.animated,
+        source_digest: None,
         bytes,
     })
 }

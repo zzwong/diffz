@@ -295,11 +295,11 @@ state directory and opens no review.
   images.
   Only an animated GIF or WebP
   gets the neutral “Animation · first frame only” chip beside the side name.
-  The viewer shortens the path from the left to keep the side and the
-  first-frame limit visible. Both views show the first canvas before
-  disposal, with transparent space around an inset frame. The Media gallery
-  opens the same viewer from either animation card. Tab reveals the focused
-  card, and Esc brings the opener back into view.
+  The viewer shortens the path from the left to keep the side and animation
+  label visible. Both views start with the first canvas before disposal,
+  with transparent space around an inset frame. The cards never play.
+  Tab reveals the focused animation card in the Media gallery, and Esc
+  brings the opener back into view.
   Before decoding WebP, diffz checks a conservative upper bound against a
   separate 128 MiB working memory limit per decode. The estimate for decoding
   tables can rule out even small, valid lossless frames or compressed alpha
@@ -351,6 +351,30 @@ state directory and opens no review.
   including one EXIF copy as large as the buffer, bring the allowance for
   these payloads to 2 MiB plus 2 KiB per reduction. This excludes the file,
   rolling inflate and filter buffers, preview pixels and allocator overhead.
+
+- `playback.rs`: the local changed-file viewer keeps Play or Pause, Next
+  Frame and Restart in its fixed footer. The first button is Neutral, the
+  others Quiet, and the frame label uses Caption in Muted on Raised. Tab
+  reaches all three. Enter or Space presses the focused button. With focus
+  on the viewer, Space plays or pauses. Period steps and R returns to frame
+  one without playing. Step pauses; stepping past the end returns to frame
+  one. Playback stops on the last frame, marked “Ended”. Play starts a new
+  pass. Hiding the window, leaving the viewer or changing the side, file
+  or review discards the stream. The Media gallery demonstrates these
+  control states without a clock or a second decoder.
+
+  Only Play or the first step reads the GIF again. The bytes must match
+  the preview digest. Each pass reads at most 16 MiB, with at most 8192 px
+  on a side, 2.1 million pixels per canvas, 300 frames and 250 million
+  canvas pixels total. A frame lasts at least 40 ms. A pull composes one
+  canvas; only a pull already in flight can finish after Pause. A timer
+  holds no decode slot. Of the review’s 192 MiB, playback reserves 64 MiB
+  for the encoded source, metadata, indexed scratch, two RGBA canvases
+  and two bordered textures during replacement. Retired textures leave the
+  atlas. On refusal the viewer shows the first frame with the reason.
+  WebP stays still: the codec can allocate from a later frame’s dimensions
+  before checking them, and even the checked still workspace exceeds the
+  playback allowance.
 - `markdown.rs`: the rendered-Markdown style for descriptions and comments, and
   `markdown`, which applies it at the body size.
 - `a11y.rs`: the disabled state that assistive technology reads, and the

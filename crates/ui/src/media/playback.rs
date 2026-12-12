@@ -1,0 +1,273 @@
+//! A pull belongs to one viewer opening. Only its completion can arm the next timer.
+use super::*;
+use crate::{
+    app::Workbench,
+    design::{PlaybackAction, Transport, texture},
+};
+use diffz_core::{
+    domain::digest,
+    media::animation::{self, Animation},
+    provider::Cancellation,
+};
+use gpui_kit::{AppContext, Context, Task, Window};
+use std::time::Duration;
+
+#[derive(Default)]
+pub(super) struct Playback {
+    pub state: Transport,
+    pub image: Option<Arc<RenderImage>>,
+    pub refusal: Option<String>,
+    stream: Option<Box<Animation>>,
+    cancel: Cancellation,
+    timer: Option<Task<()>>,
+    job: Option<Task<()>>,
+    // Pause can race a synchronous pull. Keep its result, but don't present it.
+    pending: Option<Pull>,
+    stepping: bool,
+}
+
+impl Drop for Playback {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+impl MediaView {
+    pub(crate) fn stop_playback(&mut self) {
+        if let Some(image) = self.playback.image.take() {
+            self.retired.push(image);
+        }
+        self.playback = Playback::default();
+        if let Some(store) = &mut self.store {
+            store.reserve_playback(0);
+        }
+    }
+
+    pub(crate) fn select(&mut self, file: &FileId) {
+        if self.viewer.as_ref().is_some_and(|at| at.file != *file) {
+            self.stop_playback();
+            self.viewer = None;
+        }
+        if let Some(store) = &mut self.store {
+            store.select(file);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn playing_image(&self) -> Option<Arc<RenderImage>> {
+        self.playback.image.clone()
+    }
+}
+
+struct Pull {
+    stream: Option<Box<Animation>>,
+    image: Option<Arc<RenderImage>>,
+    number: u32,
+    delay: Duration,
+}
+
+fn pull(mut stream: Box<Animation>) -> Result<Pull, String> {
+    let frame = stream
+        .next()
+        .ok_or("The animation has no more frames.")?
+        .map_err(|e| e.to_string())?;
+    // Frame one is already in the store. Reconstruct it only for disposal and timing.
+    let image = if frame.number == 1 {
+        None
+    } else {
+        Some(texture(&frame.image).ok_or("Couldn’t draw this frame.")?)
+    };
+    Ok(Pull {
+        stream: (!frame.last).then_some(stream),
+        image,
+        number: frame.number,
+        delay: frame.delay,
+    })
+}
+
+fn open(
+    services: &dyn WorkbenchServices,
+    snapshot: &Snapshot,
+    at: &ViewerAt,
+    identity: &str,
+    cancel: Cancellation,
+) -> Result<Box<Animation>, String> {
+    let cap = Budget::default().source_bytes;
+    let BlobRead::Bytes(bytes) =
+        services.read_blob(snapshot, &at.file, at.side, cap, cancel.clone())
+    else {
+        return Err("Couldn’t read the animation again.".into());
+    };
+    if cancel.cancelled() || bytes.len() as u64 > cap || digest(&[&bytes]) != identity {
+        return Err("The image changed. Refresh the review to play it.".into());
+    }
+    Animation::new(bytes, cancel)
+        .map(Box::new)
+        .map_err(|e| e.to_string())
+}
+
+impl Workbench {
+    pub(super) fn playback_action(
+        &mut self,
+        action: PlaybackAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use PlaybackAction::*;
+        use Transport::*;
+        if !window.visibility().is_visible() || self.media.viewer.is_none() {
+            return;
+        }
+        let state = self.media.playback.state;
+        if action == Restart || matches!(state, Ended(_)) {
+            self.media.stop_playback();
+            cx.notify();
+            if action != Toggle {
+                return;
+            }
+        }
+        let player = &mut self.media.playback;
+        player.timer = None;
+        let n = match player.state {
+            Playing(n) if action == Toggle => {
+                player.state = Paused(n);
+                cx.notify();
+                return;
+            }
+            Playing(n) | Paused(n) => n,
+            _ => 1,
+        };
+        player.stepping = action == Step;
+        player.state = if player.stepping {
+            Paused(n)
+        } else {
+            Playing(n)
+        };
+        cx.notify();
+        if let Some(frame) = player.pending.take() {
+            self.present(frame, window, cx);
+        } else if player.job.is_none() {
+            self.request_frame(window, cx);
+        }
+    }
+
+    fn request_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.media.viewer.clone() else {
+            return;
+        };
+        let Some(active) = &self.active else { return };
+        let snapshot = active.snapshot.clone();
+        let Some(store) = self.media.store.as_mut() else {
+            return;
+        };
+        if store.snapshot() != &snapshot.id || !window.visibility().is_visible() {
+            return;
+        }
+        let key = ImageKey {
+            file: at.file.clone(),
+            side: at.side,
+        };
+        let Some(ImageState::Ready(ready)) = store.state(&key) else {
+            return;
+        };
+        let Some(identity) = ready.source_digest.clone() else {
+            return;
+        };
+        let generation = store.generation();
+        let stream = self.media.playback.stream.take();
+        if stream.is_none() && !store.reserve_playback(animation::RESERVATION) {
+            self.refuse_playback("Not enough memory for playback.".into(), window, cx);
+            return;
+        }
+        let services = self.services.clone();
+        let slots = self.media.slots.clone();
+        let gate = self.media.playback_gate.clone();
+        let cancel = self.media.playback.cancel.clone();
+        let work = cancel.clone();
+        let viewer = at.clone();
+        self.media.playback.job = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    // A cancelled codec may still be returning on another thread. Never
+                    // overlap its allocation with a restart, even across reviews.
+                    let _guard = gate.lock().await;
+                    slots
+                        .run(|| {
+                            if work.cancelled() {
+                                return Err(String::new());
+                            }
+                            let stream = match stream {
+                                Some(stream) => stream,
+                                None => open(&*services, &snapshot, &viewer, &identity, work)?,
+                            };
+                            pull(stream)
+                        })
+                        .await
+                })
+                .await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                if cancel.cancelled()
+                    || app.media.generation != generation
+                    || app.media.viewer.as_ref() != Some(&at)
+                {
+                    return;
+                }
+                let player = &mut app.media.playback;
+                player.job = None;
+                match result {
+                    Err(why) => app.refuse_playback(why, window, cx),
+                    Ok(frame)
+                        if !player.stepping && matches!(player.state, Transport::Paused(_)) =>
+                    {
+                        player.pending = Some(frame)
+                    }
+                    Ok(frame) => app.present(frame, window, cx),
+                }
+            });
+        }));
+    }
+
+    fn refuse_playback(&mut self, why: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.media.stop_playback();
+        self.media.playback.refusal = Some(why);
+        self.media.viewer_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn present(&mut self, frame: Pull, window: &mut Window, cx: &mut Context<Self>) {
+        let player = &mut self.media.playback;
+        let Pull {
+            stream,
+            image,
+            number,
+            delay,
+        } = frame;
+        player.stream = stream;
+        if let Some(old) = std::mem::replace(&mut player.image, image) {
+            cx.drop_image(old, Some(window));
+        }
+        cx.notify();
+        if player.stream.is_none() {
+            player.state = Transport::Ended(number);
+        } else if player.stepping {
+            if number == 1 {
+                self.request_frame(window, cx);
+            } else {
+                player.state = Transport::Paused(number);
+            }
+        } else {
+            player.state = Transport::Playing(number);
+            let cancel = player.cancel.clone();
+            player.timer = Some(cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(delay).await;
+                let _ = this.update_in(cx, |app, window, cx| {
+                    if !cancel.cancelled()
+                        && matches!(app.media.playback.state, Transport::Playing(_))
+                    {
+                        app.request_frame(window, cx);
+                    }
+                });
+            }));
+        }
+    }
+}

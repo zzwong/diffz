@@ -222,13 +222,14 @@ impl MediaSide {
     }
 }
 
-/// An animation is a still in both the compare and the viewer.
+/// The compare and viewers without playback show only the first canvas.
 pub const FIRST_FRAME: &str = "Animation · first frame only";
 
 #[derive(Clone, Copy)]
 pub enum PreviewNote {
     None,
     FirstFrame,
+    Animation,
     Reduced(ImageFacts),
 }
 
@@ -247,6 +248,7 @@ impl PreviewNote {
         match self {
             Self::None => None,
             Self::FirstFrame => Some(FIRST_FRAME),
+            Self::Animation => Some("Animation"),
             Self::Reduced(_) => Some("Reduced"),
         }
     }
@@ -257,6 +259,7 @@ fn viewer_detail(side: MediaSide, note: PreviewNote) -> String {
     match note {
         PreviewNote::None => format!("· {side}"),
         PreviewNote::FirstFrame => format!("· {side} · {FIRST_FRAME}"),
+        PreviewNote::Animation => format!("· {side} · Animation"),
         PreviewNote::Reduced(facts) => {
             format!("· {side} · Reduced · {} × {}", facts.width, facts.height)
         }
@@ -564,7 +567,10 @@ impl RenderOnce for MediaCard {
             });
         if let (true, Some(open)) = (opens, self.on_open.clone()) {
             let ring = focus_ring(skin, Ground::Base);
-            frame = tab_stop(frame, self.focus.as_ref())
+            if self.focus.is_none() {
+                frame = tab_stop(frame, None);
+            }
+            frame = frame
                 .cursor_pointer()
                 .on_click(move |event, window, cx| open(event, window, cx));
             frame = if self.shown == Shown::Focus {
@@ -574,6 +580,10 @@ impl RenderOnce for MediaCard {
             };
         }
         frame
+            .test_support()
+            .when_some(self.focus.filter(|_| opens), |frame, handle| {
+                frame.track_focus(&handle.tab_stop(true))
+            })
     }
 }
 

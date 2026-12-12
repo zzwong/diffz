@@ -11,6 +11,7 @@ use gpui_kit::component::{
 use gpui_kit::{Role as A11yRole, prelude::*, *};
 
 mod media;
+mod playback;
 
 /// The candidates the weight specimen draws. The interface family comes first; the rest are
 /// the families the Linux choice was made between.
@@ -111,6 +112,9 @@ pub struct Gallery {
     animation_pane: AnchorSlot,
     reduced_focus: FocusHandle,
     reduced_pane: AnchorSlot,
+    transport: Transport,
+    playback_focus: [FocusHandle; 3],
+    playback_anchor: AnchorSlot,
     viewer: Option<(media::Pair, MediaSide)>,
     viewer_focus: FocusHandle,
     viewer_return: Option<FocusHandle>,
@@ -185,6 +189,13 @@ impl Gallery {
         for handle in animation_focus.iter().chain([&reduced_focus]) {
             cx.on_focus(handle, window, Self::reveal_media).detach();
         }
+        let playback_focus = std::array::from_fn(|_| cx.focus_handle());
+        for handle in &playback_focus {
+            cx.on_focus(handle, window, |g, _, cx| {
+                g.reveal_sample(&g.playback_anchor, cx)
+            })
+            .detach();
+        }
         let splitter_focus = cx.focus_handle();
         cx.on_focus(&splitter_focus, window, |gallery, _, cx| {
             gallery.reveal_sample(&gallery.splitter_anchor, cx);
@@ -253,6 +264,9 @@ impl Gallery {
             animation_pane: AnchorSlot::new(),
             reduced_focus,
             reduced_pane: AnchorSlot::new(),
+            transport: Transport::Ready,
+            playback_focus,
+            playback_anchor: AnchorSlot::new(),
             viewer: None,
             viewer_focus: cx.focus_handle(),
             viewer_return: None,
@@ -2040,6 +2054,7 @@ impl Gallery {
                 .animation_focus
                 .iter()
                 .chain([&self.reduced_focus])
+                .chain(&self.playback_focus)
                 .any(|card| card.is_focused(window))
         {
             self.focus.focus(window, cx);

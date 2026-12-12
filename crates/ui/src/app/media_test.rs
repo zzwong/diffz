@@ -16,6 +16,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+mod playback;
+
 const PNG: &[u8] = include_bytes!("../../gallery/before.png");
 const TALL: &[u8] = include_bytes!("../../gallery/tall.png");
 const JPEG: &[u8] = include_bytes!("../../gallery/after.jpg");
@@ -24,6 +26,7 @@ const WEBP: &[u8] = include_bytes!("../../gallery/night.webp");
 
 #[derive(Default)]
 struct Blobs {
+    animation: Mutex<Option<Vec<u8>>>,
     reads: Mutex<Vec<(String, Side)>>,
     hosted_reads: Mutex<Vec<Cancellation>>,
     refresh: Mutex<Option<Snapshot>>,
@@ -70,6 +73,11 @@ impl WorkbenchServices for Blobs {
         }
         if let Some(cancel) = self.close_during_read.lock().unwrap().take() {
             cancel.cancel();
+        }
+        if side == Side::Left
+            && let Some(bytes) = self.animation.lock().unwrap().as_ref()
+        {
+            return BlobRead::Bytes(bytes.clone());
         }
         let bytes = match (s.title.as_str(), side) {
             ("first", _) | ("mode", Side::Left) => PNG,

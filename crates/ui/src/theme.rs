@@ -516,6 +516,34 @@ mod tests {
     }
 
     /// Every ink the interface can draw on `fill`, with the label of the one that failed.
+    #[test]
+    fn playback_inks_read_on_the_viewer_footer_and_buttons() {
+        use crate::design::{ButtonStyle, button_colors};
+        for dark in [true, false] {
+            let skin = Skin::new(dark);
+            let ground = Ground::Raised;
+            let footer = skin.ground(ground);
+            let check = |ink, fill| {
+                let ratio = to_rgb(ink).contrast_ratio(to_rgb(fill));
+                assert!(ratio >= 4.5, "{ratio}:1");
+            };
+            check(skin.ink(Ink::Muted, footer), footer);
+            for style in [ButtonStyle::Quiet, ButtonStyle::Neutral] {
+                let colors = button_colors(style, false, true, skin, ground);
+                check(
+                    colors.ink,
+                    if colors.fill.a == 0. {
+                        footer
+                    } else {
+                        colors.fill
+                    },
+                );
+                check(colors.hover_ink, colors.hover);
+            }
+            assert!(to_rgb(skin.focus_ring(ground)).contrast_ratio(to_rgb(footer)) >= 3.);
+        }
+    }
+
     fn assert_inks_read_on(skin: Skin, fill: Hsla, what: &str) {
         let fill_rgb = to_rgb(fill);
         for ink in Ink::ALL {

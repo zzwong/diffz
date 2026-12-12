@@ -373,6 +373,7 @@ impl Gallery {
                     .compact(),
                 ),
             ),
+            self.playback_sample(cx),
         ];
         vec![block("media", "Media card", None, skin, states)]
     }
@@ -529,7 +530,31 @@ mod tests {
             assert!(cx.update(|window, _| opener.is_focused(window)));
             assert!(visible(cx, "animation-pane"), "Esc must reveal {side:?}");
         }
+        let controls_visible = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let controls = cx.debug_bounds("playback-sample").unwrap();
+            let viewport = gallery.read_with(cx, |g, _| g.scroll.bounds());
+            controls.top() >= viewport.top() && controls.bottom() <= viewport.bottom()
+        };
+        for (key, index) in [("tab", 0), ("tab", 1), ("shift-tab", 0)] {
+            scroll_away(cx);
+            assert!(!controls_visible(cx));
+            cx.simulate_keystrokes(key);
+            assert!(controls_visible(cx), "{key} must reveal playback controls");
+            assert!(
+                cx.update(|window, cx| gallery.read(cx).playback_focus[index].is_focused(window))
+            );
+        }
+        enter(cx);
+        cx.update(|window, cx| {
+            use gpui_kit::test::{TestQueryExt, TestWindowExt};
+            window.render_frame(cx);
+            assert!(window.find_by_label("Playing · Frame 1").visible());
+        });
         cx.simulate_keystrokes("shift-tab");
+        scroll_away(cx);
+        cx.simulate_keystrokes("shift-tab");
+        assert!(visible(cx));
         enter(cx);
         assert_eq!(at(cx), Some((Pair::Animation, MediaSide::Before)));
         cx.simulate_keystrokes("right");

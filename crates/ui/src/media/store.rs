@@ -77,6 +77,8 @@ pub(crate) struct Ready {
     /// Unpadded texture dimensions. Use `facts` only for source information.
     pub preview: PreviewSize,
     pub animated: bool,
+    /// A working-tree path can change between preview and Play.
+    pub source_digest: Option<String>,
     /// The size of the file the image was decoded from.
     pub bytes: u64,
 }
@@ -141,6 +143,7 @@ pub(crate) struct MediaStore {
     generation: u64,
     cancel: Cancellation,
     limit: u64,
+    reserved: u64,
     entries: HashMap<ImageKey, Entry>,
     allowed: HashSet<FileId>,
     waiting: VecDeque<ImageKey>,
@@ -161,6 +164,7 @@ impl MediaStore {
             generation,
             cancel: Cancellation::default(),
             limit,
+            reserved: 0,
             entries: HashMap::new(),
             allowed: HashSet::new(),
             waiting: VecDeque::new(),
@@ -331,11 +335,22 @@ impl MediaStore {
         self.start()
     }
 
+    /// Make room for one stream without evicting either still on screen.
+    pub fn reserve_playback(&mut self, bytes: u64) -> bool {
+        self.reserved = bytes;
+        self.trim();
+        if self.retained + bytes > self.limit {
+            self.reserved = 0;
+            return false;
+        }
+        true
+    }
+
     /// Retires the images shown least recently until the rest fit the limit. The file on
     /// screen keeps its images: two of them always fit, since each side is capped well
     /// under half the limit.
     fn trim(&mut self) {
-        while self.retained > self.limit {
+        while self.retained + self.reserved > self.limit {
             let oldest = self
                 .entries
                 .iter()
@@ -448,6 +463,7 @@ mod tests {
             facts: decoded.facts,
             preview: decoded.preview,
             animated: decoded.animated,
+            source_digest: None,
             bytes: 100,
         })
     }
@@ -576,6 +592,23 @@ mod tests {
         assert!(store.ready(&key("c.png", Side::Right)).is_some());
         assert_eq!(store.take_retired().len(), 2);
         assert!(store.take_retired().is_empty());
+    }
+
+    #[test]
+    fn playback_shares_the_cache_budget_and_never_evicts_the_current_pair() {
+        let one = texture_bytes(10, 10);
+        let mut store = MediaStore::new(SnapshotId("s".into()), 1, one * 4);
+        for path in ["old.gif", "current.gif"] {
+            let jobs = store.show(&FileId(path.into()));
+            finish_all(&mut store, jobs, || picture(10, 10));
+        }
+        assert!(store.reserve_playback(one * 2));
+        assert_eq!(store.retained(), one * 2);
+        assert_eq!(store.take_retired().len(), 2);
+        assert!(!store.reserve_playback(one * 3));
+        for side in [Side::Left, Side::Right] {
+            assert!(store.ready(&key("current.gif", side)).is_some());
+        }
     }
 
     #[test]
