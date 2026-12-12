@@ -189,6 +189,7 @@ pub(crate) fn sentence(state: &ImageState, side: MediaSide, path: &str) -> Optio
             MediaSide::After => "No later version".into(),
         },
         ImageState::Failed(reason) => reason.to_string(),
+        ImageState::DeviceRejected { .. } => crate::design::DEVICE_NOTICE.into(),
         ImageState::Refused { bytes: Some(0), .. } => "Empty file.".into(),
         ImageState::Refused { error, format, .. } => match error {
             MediaError::TooLarge { facts }
@@ -228,6 +229,7 @@ pub(crate) fn sentence(state: &ImageState, side: MediaSide, path: &str) -> Optio
 pub(crate) fn facts_line(state: &ImageState) -> Option<String> {
     let (facts, bytes) = match state {
         ImageState::Ready(ready) => (Some(ready.facts), Some(ready.bytes)),
+        ImageState::DeviceRejected { facts, bytes } => (Some(*facts), Some(*bytes)),
         ImageState::Refused { error, bytes, .. } => match error {
             MediaError::TooLarge { facts }
             | MediaError::InterlacedPng { facts }
@@ -251,7 +253,8 @@ pub(crate) fn facts_line(state: &ImageState) -> Option<String> {
 pub(crate) fn kind(state: &ImageState) -> Option<&'static str> {
     match state {
         ImageState::Ready(ready) => Some(format_name(ready.facts.format)),
-        ImageState::Refused {
+        ImageState::DeviceRejected { facts, .. }
+        | ImageState::Refused {
             error:
                 MediaError::TooLarge { facts }
                 | MediaError::InterlacedPng { facts }
@@ -269,6 +272,7 @@ pub(crate) fn kind(state: &ImageState) -> Option<&'static str> {
 fn byte_change(before: &ImageState, after: &ImageState) -> Option<String> {
     let bytes = |state: &ImageState| match state {
         ImageState::Ready(ready) => Some(ready.bytes),
+        ImageState::DeviceRejected { bytes, .. } => Some(*bytes),
         ImageState::Refused { bytes, .. } => *bytes,
         _ => None,
     };
@@ -322,6 +326,15 @@ fn image_label(side: MediaSide, path: &str, state: &ImageState, animation: &str)
                 PreviewNote::Reduced { .. } => ", reduced preview",
                 PreviewNote::None => "",
             }
+        ),
+        ImageState::DeviceRejected { facts, bytes } => format!(
+            "{}: {path}, {} by {} pixels, {}, {}. {}",
+            side.label(),
+            facts.width,
+            facts.height,
+            format_bytes(*bytes),
+            format_name(facts.format),
+            crate::design::DEVICE_NOTICE
         ),
         ImageState::Pending => format!("{}: {path}, loading", side.label()),
         other => match sentence(other, side, path) {

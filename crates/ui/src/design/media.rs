@@ -88,6 +88,8 @@ pub(crate) struct RejectPaint(pub std::cell::RefCell<Vec<usize>>);
 #[cfg(test)]
 impl Global for RejectPaint {}
 
+pub(crate) const DEVICE_NOTICE: &str = "This device couldn’t display the preview.";
+
 pub(crate) fn paint_notice(skin: Skin) -> Div {
     div()
         .w_full()
@@ -96,7 +98,7 @@ pub(crate) fn paint_notice(skin: Skin) -> Div {
             notice(
                 "image-paint-notice",
                 NoticeTone::Neutral,
-                "This device couldn’t display the preview.",
+                DEVICE_NOTICE,
                 skin,
             )
             .on(Ground::Base),

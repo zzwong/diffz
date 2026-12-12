@@ -273,9 +273,14 @@ impl Workbench {
         let (before, after) = (state(Side::Left), state(Side::Right));
         let sides = [&before, &after];
         let tight = compact
-            && sides
-                .iter()
-                .any(|state| matches!(state, ImageState::Failed(_) | ImageState::Refused { .. }));
+            && sides.iter().any(|state| {
+                matches!(
+                    state,
+                    ImageState::Failed(_)
+                        | ImageState::Refused { .. }
+                        | ImageState::DeviceRejected { .. }
+                )
+            });
         let layout = PairLayout {
             stacked: width < MEDIA_STACK_BELOW,
             floating,

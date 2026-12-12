@@ -117,6 +117,11 @@ pub(crate) enum ImageState {
         bytes: Option<u64>,
         format: Option<ImageFormat>,
     },
+    /// Evicting a rejected texture must not erase the file's size or format.
+    DeviceRejected {
+        facts: ImageFacts,
+        bytes: u64,
+    },
     /// The file could not be read, with the reason the read gave.
     Failed(SharedString),
 }
@@ -545,27 +550,38 @@ impl MediaStore {
                 .min_by_key(|(key, entry)| {
                     let viewer = matches!(key, ImageKey::Description(i) if self.viewer.contains(i));
                     (self.needed(key), self.pinned(key), viewer, entry.shown)
-                })
-                .map(|(key, _)| key.clone());
-            let Some(key) = oldest else { break };
-            let rejected = self.presentation(&key).failed();
-            self.retire(&key);
-            if rejected || self.needed(&key) {
-                let reason = if rejected {
-                    "This device couldn’t display the preview."
-                } else {
-                    self.pressure.insert(key.clone());
-                    "The image preview would exceed the memory limit."
-                };
-                self.entries.insert(
-                    key,
-                    Entry {
-                        shown: self.clock,
-                        presentation: Default::default(),
-                        state: ImageState::Failed(reason.into()),
+                });
+            let Some((key, entry)) = oldest else { break };
+            let key = key.clone();
+            let rejection = match &entry.state {
+                ImageState::Ready(ready) if entry.presentation.failed() => Some(match key {
+                    ImageKey::File { .. } => ImageState::DeviceRejected {
+                        facts: ready.facts,
+                        bytes: ready.bytes,
                     },
-                );
-            }
+                    ImageKey::Description(_) => {
+                        ImageState::Failed(crate::design::DEVICE_NOTICE.into())
+                    }
+                }),
+                _ => None,
+            };
+            self.retire(&key);
+            let state = if let Some(failure) = rejection {
+                failure
+            } else if self.needed(&key) {
+                self.pressure.insert(key.clone());
+                ImageState::Failed("The image preview would exceed the memory limit.".into())
+            } else {
+                continue;
+            };
+            self.entries.insert(
+                key,
+                Entry {
+                    shown: self.clock,
+                    presentation: Default::default(),
+                    state,
+                },
+            );
         }
     }
 

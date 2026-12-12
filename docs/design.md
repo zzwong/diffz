@@ -382,7 +382,9 @@ state directory and opens no review.
   A different file or snapshot
   starts at the top, even when both images are cached.
   If the device cannot draw the padded texture, the card
-  and viewer show a notice instead of a blank mat.
+  and viewer show a notice instead of a blank mat. Evicting a rejected
+  texture keeps the device notice and the file’s dimensions, format and
+  byte count without reading the file again.
 
   A non-interlaced PNG over 8192 px on a side or 16 million pixels can show a
   **Reduced** preview. The card and viewer keep the original dimensions. Fit
