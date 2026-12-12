@@ -283,15 +283,7 @@ impl Workbench {
                     .overflow_y_scroll()
                     .test_support()
                     .when_some(list, |d, list| {
-                        d.track_scroll(&list.scroll).track_focus(&list.focus).when(
-                            shown == ContextKind::Description,
-                            |d| {
-                                let wheel = list.reveal.clone();
-                                let pointer = list.reveal.clone();
-                                d.on_scroll(move |_, _, _| wheel.set(None))
-                                    .capture_any_mouse_down(move |_, _, _| pointer.set(None))
-                            },
-                        )
+                        list.track_input(d.track_scroll(&list.scroll).track_focus(&list.focus))
                     })
                     .children(content),
             )

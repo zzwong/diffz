@@ -17,6 +17,7 @@ pub(crate) struct PanelList {
     targets: Option<Targets>,
     page_changed: Rc<Cell<bool>>,
     pub(super) reveal: Rc<Cell<Option<RevealRequest>>>,
+    keyboard: Rc<RefCell<Option<WeakFocusHandle>>>,
 }
 
 impl PanelList {
@@ -27,6 +28,7 @@ impl PanelList {
             targets: None,
             page_changed: Default::default(),
             reveal: Default::default(),
+            keyboard: Default::default(),
         }
     }
 
@@ -42,6 +44,30 @@ impl PanelList {
         if self.focus.contains_focused(window, cx) {
             selector.focus(window, cx);
         }
+    }
+
+    pub(super) fn track_input<E: InteractiveElement>(&self, pane: E) -> E {
+        let wheel = self.clone();
+        let pointer = self.clone();
+        let keyboard = self.keyboard.clone();
+        pane.on_scroll(move |_, _, _| wheel.stop_following())
+            .capture_any_mouse_down(move |_, _, _| pointer.stop_following())
+            .capture_key_down(move |event, window, cx| {
+                // Expanding a disclosure with the keyboard can leave focus on
+                // the same stop that previously received a pointer press.
+                if !event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    keyboard.replace(window.focused(cx).map(|f| f.downgrade()));
+                }
+            })
+    }
+
+    fn stop_following(&self) {
+        self.reveal.take();
+        self.keyboard.take();
+    }
+
+    pub(super) fn keyboard_focus(&self, focus: &FocusHandle, window: &Window) -> bool {
+        focus.is_focused(window) && self.keyboard.borrow().as_ref().is_some_and(|f| f == focus)
     }
 
     pub(super) fn begin_frame(&self) {
@@ -118,7 +144,7 @@ impl PanelList {
             "end" => offset.y = -self.scroll.max_offset().y,
             _ => return false,
         }
-        self.reveal.take();
+        self.stop_following();
         offset.y = offset.y.clamp(-self.scroll.max_offset().y, px(0.));
         // Page through cards, never through their secondary actions. Header
         // focus and lists without page targets (Checks) keep scroll-only keys.
@@ -309,6 +335,13 @@ impl RenderOnce for PanelItem {
                 );
                 let last = previous.replace(Some((focus.clone(), geometry, shown.get())));
                 let paged = self.list.targets.is_some();
+                // GPUI switches to mouse modality on motion alone. Remember how
+                // this stop gained focus until a press or scroll takes over.
+                if last.as_ref().is_none_or(|(old, ..)| old != focus) {
+                    self.list
+                        .keyboard
+                        .replace(window.last_input_was_keyboard().then(|| focus.clone()));
+                }
                 // A stationary wheel leaves keyboard modality intact. Reflow
                 // should follow a visible stop, not one the reader left behind.
                 // Paged lists also keep hidden openers inert across a resize.
@@ -318,8 +351,8 @@ impl RenderOnce for PanelItem {
                 let unchanged = last.is_some_and(|(old, bounds, visible)| {
                     old == *focus && (bounds == geometry || (!visible && (paged || !resized)))
                 });
-                if unchanged || !(requested || paged || window.last_input_was_keyboard() || resized)
-                {
+                let keyboard = self.list.keyboard.borrow().as_ref() == Some(focus);
+                if unchanged || !(requested || paged || keyboard || resized) {
                     return;
                 }
                 let top = control.top() - SPACE_12;

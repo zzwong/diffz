@@ -196,6 +196,155 @@ fn follow_link(cx: &mut TestAppContext, host: &str) {
 }
 
 #[gpui_kit::test]
+fn panel_reading_description_load_survives_pointer_motion(cx: &mut TestAppContext) {
+    follow_tab(cx, DESCRIPTION, false, Pointer::Motion);
+}
+
+#[gpui_kit::test]
+fn panel_reading_evidence_load_survives_pointer_motion(cx: &mut TestAppContext) {
+    follow_tab(cx, EVIDENCE, false, Pointer::Motion);
+}
+
+#[gpui_kit::test]
+fn panel_reading_description_picture_survives_pointer_motion(cx: &mut TestAppContext) {
+    follow_tab(cx, DESCRIPTION, true, Pointer::Motion);
+}
+
+#[gpui_kit::test]
+fn panel_reading_evidence_picture_survives_pointer_motion(cx: &mut TestAppContext) {
+    follow_tab(cx, EVIDENCE, true, Pointer::Motion);
+}
+
+#[gpui_kit::test]
+fn panel_reading_press_or_wheel_stops_following_a_still_visible_picture(cx: &mut TestAppContext) {
+    for panel in [DESCRIPTION, EVIDENCE] {
+        follow_tab(cx, panel, true, Pointer::Press);
+        follow_tab(cx, panel, true, Pointer::Wheel);
+    }
+}
+
+enum Pointer {
+    Motion,
+    Press,
+    Wheel,
+}
+
+fn follow_tab(cx: &mut TestAppContext, panel: &'static str, ready: bool, input: Pointer) {
+    let host = if ready {
+        "example.org"
+    } else {
+        "images.example.org"
+    };
+    let body = format!(
+        "{}![Map](https://{host}/map)\n\n{}",
+        "![Lake](https://example.org/lake)\n\n".repeat(18),
+        "![Later](https://images.example.org/later)\n\n".repeat(6)
+    );
+    let target = ("description-item", 18usize);
+    let mut holds = cx.update(crate::media::hold_decode_slots);
+    let blobs = Arc::new(Blobs::default());
+    let (app, v) = open(cx, &body, blobs.clone());
+    if panel == EVIDENCE {
+        v.update(|w, c| w.press("left", c));
+        settle(v);
+    }
+    if ready {
+        // Decode only Map before tabbing past the pending pictures above it.
+        v.update(|w, c| {
+            let delta = w.find(panel).bounds().top() - w.find(target).bounds().top();
+            w.scroll(panel, ScrollDelta::Pixels(point(px(0.), delta)), c);
+        });
+        settle(v);
+        drop(holds);
+        settle(v);
+        holds = v.update(|w, c| {
+            assert!(matches!(
+                app.read(c).media.image_state(18),
+                Some(ImageState::Ready(_))
+            ));
+            w.press("home", c);
+            crate::media::hold_decode_slots(c)
+        });
+    }
+    let check = |w: &Window| {
+        let clip = w.find(panel).bounds();
+        let ring = w.find(target).bounds().dilate(px(3.));
+        assert_eq!(clip.intersect(&ring), ring);
+        if !ready {
+            for id in ["description-host", "description-action"] {
+                let bounds = w.find((id, 18usize)).bounds().dilate(px(3.));
+                assert_eq!(clip.intersect(&bounds), bounds);
+            }
+        }
+    };
+    let (focus, position) = v.update(|w, c| {
+        w.hover(panel, c);
+        for _ in 0..24 {
+            w.press("tab", c);
+            if w.find(target).focused() == Some(true) {
+                break;
+            }
+        }
+        assert_eq!(w.find(target).focused(), Some(true));
+        check(w);
+        assert_eq!(
+            w.find(("description-image", 17usize)).bounds().size.height,
+            px(88.)
+        );
+        (
+            w.focused(c).unwrap(),
+            w.mouse_position() + point(px(2.), px(0.)),
+        )
+    });
+    let center = v.update(|w, _| w.find(target).bounds().center());
+    match input {
+        Pointer::Motion => v.simulate_mouse_move(position, None, Default::default()),
+        Pointer::Press => v.simulate_mouse_down(center, MouseButton::Left, Default::default()),
+        Pointer::Wheel => v.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.), px(4.))),
+            ..Default::default()
+        }),
+    }
+    settle(v);
+    let top = |w: &Window| w.find(("description-image", 0usize)).bounds().top();
+    let before = v.update(|w, _| {
+        assert_eq!(w.last_input_was_keyboard(), matches!(input, Pointer::Wheel));
+        check(w);
+        top(w)
+    });
+    drop(holds);
+    settle(v);
+    v.update(|w, c| {
+        let grown = (12..18usize)
+            .filter(|&i| w.find(("description-image", i)).bounds().size.height > px(88.))
+            .count();
+        assert!(grown >= 2, "{grown} preceding pictures grew");
+        assert!(focus.is_focused(w));
+        let map = app
+            .read(c)
+            .media
+            .description
+            .as_ref()
+            .unwrap()
+            .image(18)
+            .unwrap();
+        assert_eq!(
+            blobs.images.lock().unwrap().contains(&map.picture.source),
+            ready
+        );
+        if matches!(input, Pointer::Motion) {
+            check(w);
+        } else {
+            assert_eq!(top(w), before, "{panel}");
+        }
+    });
+    if matches!(input, Pointer::Press) {
+        v.simulate_mouse_up(center, MouseButton::Left, Default::default());
+    }
+}
+
+#[gpui_kit::test]
 fn panel_reading_unsized_pictures_grow_above_wheel_hidden_focus(cx: &mut TestAppContext) {
     for stop in ["video", "load", "picture"] {
         let video = "https://github.com/user-attachments/assets/demo.mp4";

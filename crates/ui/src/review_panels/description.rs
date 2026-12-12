@@ -1,7 +1,7 @@
 use super::{ContextKind, PanelList};
 use crate::{
     app::Workbench,
-    design::{DescriptionImage, ImageMat, SPACE_8, description_text, description_video},
+    design::{DescriptionImage, ImageMat, SPACE_8, Shown, description_text, description_video},
     media::{
         Description, ImageState, Occurrence, Part, Section, ViewerAt, project, projects_description,
     },
@@ -136,6 +136,13 @@ impl Workbench {
                 && *exposure == description.exposure
                 && window.focused(cx).is_some_and(|current| *focus == current)
         });
+        let shown = |focus: &FocusHandle| {
+            if frame.is_some() && list.keyboard_focus(focus, window) {
+                Shown::Focus
+            } else {
+                Shown::Live
+            }
+        };
         let current = move |app: &Self, window: &Window| {
             frame.is_some() && app.description_frame(window) == frame
         };
@@ -209,7 +216,7 @@ impl Workbench {
                                 let card = description_video(
                                     *offset,
                                     name,
-                                    focus,
+                                    (focus, shown(focus)),
                                     &list.scroll,
                                     skin,
                                     exposure.clone(),
@@ -248,6 +255,7 @@ impl Workbench {
                         },
                         mat,
                         focus: Some(&p.focus),
+                        shown: shown(&p.focus),
                         on: if evidence {
                             Ground::Raised
                         } else {
