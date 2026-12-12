@@ -609,20 +609,34 @@ mod tests {
             })
             .collect();
         let scroll = ScrollHandle::new();
-        let (_, visual) = cx.add_window_view(|_, _| Cards(sources, scroll.clone()));
-        visual.update(|w, cx| {
+        let (cards, visual) = cx.add_window_view(|_, _| Cards(Vec::new(), scroll.clone()));
+        let (first, cost) = visual.update(|w, cx| {
+            cards.update(cx, |cards, cx| {
+                cards.0 = sources;
+                cx.notify();
+            });
             w.render_frame(cx);
-            let sides = cache.sides.borrow();
-            assert_eq!(sides.len(), 20);
-            assert!(sides[0].highlights.is_some());
-            assert!(sides.iter().skip(1).all(|s| s.highlights.is_none()));
-        });
-        visual.run_until_parked();
-        let cost = cache.spent.get();
-        assert!(cost > WORK_BUDGET / 2 && cost <= WORK_BUDGET);
-        visual.update(|w, cx| {
+            let first = {
+                let sides = cache.sides.borrow();
+                assert_eq!(sides.len(), 20);
+                assert!(sides.iter().skip(1).all(|s| s.highlights.is_none()));
+                sides[0].highlights.clone().unwrap()
+            };
+            let cost = cache.spent.get();
+            assert!(cost > WORK_BUDGET / 2 && cost <= WORK_BUDGET);
+            assert!(first.read(cx).running);
+            let cancel = first.read(cx).demand.upgrade().unwrap().0.clone();
+            assert_eq!(cancel.load(Ordering::Relaxed), 0);
+            // Scroll away before the worker completes. A mounted but clipped
+            // card must release its demand, even though the cache survives.
             scroll.set_offset(point(px(0.), px(-1900.)));
             w.render_frame(cx);
+            assert_ne!(cancel.load(Ordering::Relaxed), 0);
+            (first, cost)
+        });
+        visual.run_until_parked();
+        visual.update(|_, cx| {
+            assert!(!first.read(cx).running && first.read(cx).lines.is_empty());
             let sides = cache.sides.borrow();
             let last = sides.back().unwrap().highlights.as_ref().unwrap().read(cx);
             assert!(last.lines.is_empty() && !last.running);
