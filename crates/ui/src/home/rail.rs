@@ -75,6 +75,7 @@ impl Workbench {
                 .on_click(cx.listener(move |a, _, _, c| {
                     a.home.nav = target.clone();
                     a.home.selected = 0;
+                    a.home.keyboard_cursor = false;
                     a.maybe_ensure_home_briefing(c);
                     c.notify();
                 }));

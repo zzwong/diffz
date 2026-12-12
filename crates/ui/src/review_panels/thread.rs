@@ -2,9 +2,9 @@ use crate::{
     app::{Panel, Workbench},
     commands::Command,
     design::{
-        ButtonStyle, Modal, NoticeTone, RADIUS_SM, Role as Ty, SPACE_4, SPACE_8, SPACE_12,
-        TEXT_PANE_MAX_HEIGHT, TypeStyle as _, button, empty, heading_path_chars, markdown, modal,
-        notice, path_heading,
+        ButtonStyle, Modal, NoticeTone, RADIUS_SM, Role as Ty, SHEET_WITH_MENU_HEIGHT, SPACE_4,
+        SPACE_8, SPACE_12, TEXT_PANE_MAX_HEIGHT, TypeStyle as _, button, empty, heading_path_chars,
+        markdown, modal, notice, path_heading,
     },
     theme::{Ground, Ink},
 };
@@ -237,11 +237,23 @@ impl Workbench {
             .as_ref()
             .and_then(|id| active.drafts.iter().find(|d| &d.id == id));
         let reading = !comments.is_empty() && selected.is_none();
+        let menu = self.composer.comment_slash.filter(|_| {
+            source.is_some()
+                && !reading
+                && !self.busy
+                && !selected.is_some_and(|draft| draft.published)
+                && !self.composer.comment_preview
+        });
         let reader_height = (f32::from(window.viewport_size().height) - 96.).max(240.);
         let window_width = f32::from(window.viewport_size().width);
         let this = cx.entity().downgrade();
         let mut frame = modal("line-comment", title, Modal::Sheet, skin)
             .focus(&self.panel_focus)
+            .measured_by(&self.composer.sheet_bounds)
+            // The slash menu hangs from the toolbar and opens inside the sheet.
+            .when(menu.is_some(), |frame| {
+                frame.min_height(SHEET_WITH_MENU_HEIGHT)
+            })
             // The workbench turns Esc into Cancel, which also puts focus back.
             .esc_handled_elsewhere()
             .on_dismiss(move |window, cx| {
@@ -447,13 +459,6 @@ impl Workbench {
                 on,
             ));
         }
-        let menu = self.composer.comment_slash.filter(|_| {
-            source.is_some()
-                && !reading
-                && !self.busy
-                && !selected.is_some_and(|draft| draft.published)
-                && !self.composer.comment_preview
-        });
         div()
             .id("line-comment-layer")
             .absolute()

@@ -257,8 +257,10 @@ impl RenderOnce for MediaCard {
         let on = Ground::Raised;
         let fill = skin.ground(on);
         let opens = matches!(self.body, MediaBody::Image { .. }) && self.on_open.is_some();
-        let mat = || {
+        let side = self.side;
+        let mat = move || {
             div()
+                .debug_selector(|| format!("media-mat-{}", side.label().to_lowercase()))
                 .w_full()
                 .flex()
                 .flex_col()

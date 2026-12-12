@@ -136,6 +136,11 @@ pub const PICKER_LIST_HEIGHT: Pixels = px(320.);
 pub const ANCHORED_FORM_MAX_HEIGHT: Pixels = px(720.);
 /// How far below the window's top a modal card starts, leaving the toolbar in view.
 pub const MODAL_TOP: Pixels = px(72.);
+/// The least height of a sheet while a menu hangs from its toolbar, so that the menu opens
+/// inside the sheet's frame and not over the page below it.
+pub const SHEET_WITH_MENU_HEIGHT: Pixels = px(360.);
+/// The least room a menu keeps inside such a sheet, however far down its anchor sits.
+pub const MENU_MIN_ROOM: Pixels = px(120.);
 /// The window's edge kept around an overlay that fills the window. It is wider than the
 /// 20 px step of the spacing scale so the dimmed page still reads as a frame around it.
 pub const FILL_MARGIN: Pixels = px(24.);

@@ -148,13 +148,15 @@ impl Workbench {
                     .child(launch_note),
             );
 
+        // The popover is the card, so each section is a label over flat rows. The label takes
+        // the rows' inset to line up with their text.
         let section = |id: &'static str, label: &'static str, card: crate::design::Card| {
             div()
                 .flex()
                 .flex_col()
                 .pb(SPACE_4)
-                .child(section_label(id, label, skin, on))
-                .child(div().px(SPACE_4).child(card))
+                .child(div().px(SPACE_4).child(section_label(id, label, skin, on)))
+                .child(card.flat())
         };
 
         // The form is longer than a menu, so it takes the room the window has on the roomier

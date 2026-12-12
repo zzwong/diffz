@@ -13,7 +13,7 @@ use diffz_ui::home_state::{
     HomeNav, HomeRow, briefing_visible, build_home_rows, check_status, clamp_selection,
     click_opens_directly, filter_starred, format_relative_age, format_relative_iso, inbox_counts,
     iso_unix_secs, local_repo_count, needs_github_signin, pending_outbox_count, progress_line,
-    reset_home_layout_defaults, session_status,
+    reset_home_layout_defaults, row_marks, session_status,
 };
 use std::{collections::HashMap, path::PathBuf};
 
@@ -656,6 +656,17 @@ fn clamp_selection_handles_empty_and_shrunk_lists() {
     assert_eq!(clamp_selection(2, 5), 2);
     assert_eq!(clamp_selection(5, 3), 2);
     assert_eq!(clamp_selection(10, 1), 0);
+}
+
+#[test]
+fn the_selected_inbox_row_is_current_and_takes_the_cursor_only_from_the_keyboard() {
+    // Only the selected row is marked at all.
+    assert_eq!(row_marks(false, false), (false, false));
+    assert_eq!(row_marks(false, true), (false, false));
+    // Pointing or opening Home shows what the briefing shows: the tint the sidebar uses.
+    assert_eq!(row_marks(true, false), (false, true));
+    // Keys move a cursor, and the row stays current under it.
+    assert_eq!(row_marks(true, true), (true, true));
 }
 
 // --------------------------------------------------------------- pending_outbox_count

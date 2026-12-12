@@ -686,6 +686,7 @@ pub struct Card {
     label: SharedString,
     skin: Skin,
     rows: Vec<AnyElement>,
+    flat: bool,
 }
 
 pub fn card(id: impl Into<ElementId>, label: impl Into<SharedString>, skin: Skin) -> Card {
@@ -694,10 +695,19 @@ pub fn card(id: impl Into<ElementId>, label: impl Into<SharedString>, skin: Skin
         label: label.into(),
         skin,
         rows: Vec::new(),
+        flat: false,
     }
 }
 
 impl Card {
+    /// The rows without the card's own fill, line and corners, for a surface that already is
+    /// a card, such as a popover. The inset lines between rows stay, so a card never sits
+    /// inside a card.
+    pub fn flat(mut self) -> Self {
+        self.flat = true;
+        self
+    }
+
     pub fn row(mut self, row: impl IntoElement) -> Self {
         self.rows.push(row.into_any_element());
         self
@@ -710,12 +720,16 @@ impl Card {
     }
 
     pub fn frame(&self) -> Stateful<Div> {
-        div()
+        let frame = div()
             .id(self.id.clone())
             .role(Role::Group)
             .aria_label(self.label.clone())
             .flex()
-            .flex_col()
+            .flex_col();
+        if self.flat {
+            return frame;
+        }
+        frame
             .rounded(RADIUS_LG)
             .bg(self.skin.ground(Ground::Raised))
             .border_1()

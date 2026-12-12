@@ -8,7 +8,8 @@ use diffz_core::{
     review::*, revisions::BlobRead,
 };
 use gpui_kit::{
-    AnyWindowHandle, AppContext, Entity, TestAppContext, WindowOptions, test::TestWindowExt,
+    AnyWindowHandle, AppContext, Entity, TestAppContext, VisualTestContext, WindowOptions,
+    test::TestWindowExt,
 };
 use std::{
     path::PathBuf,
@@ -106,6 +107,11 @@ fn local(title: &str, paths: &[String]) -> Opened {
             "diff --git a/{path} b/{path}\nindex 1111111..2222222 100644\nBinary files a/{path} and b/{path} differ\n"
         ));
     }
+    local_patch(title, &patch)
+}
+
+/// A local review of the files `patch` lists.
+fn local_patch(title: &str, patch: &str) -> Opened {
     let report = parse_patch(patch.as_bytes(), Default::default()).unwrap();
     let mut snapshot = Snapshot::new(title.into(), report, None, vec![]);
     snapshot.local = Some(LocalRepository {
@@ -118,6 +124,16 @@ fn local(title: &str, paths: &[String]) -> Opened {
         drafts: vec![],
         view: SavedView::default(),
     }
+}
+
+/// A local review of one binary file that was added.
+fn added(path: &str) -> Opened {
+    local_patch(
+        "added",
+        &format!(
+            "diff --git a/{path} b/{path}\nnew file mode 100644\nindex 0000000..2222222\nBinary files /dev/null and b/{path} differ\n"
+        ),
+    )
 }
 
 fn names(prefix: &str, n: usize) -> Vec<String> {
@@ -172,6 +188,37 @@ fn showing_an_image_file_reads_its_two_sides_and_draws_them(cx: &mut TestAppCont
         }
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_after_mat_sits_at_one_height_for_a_changed_and_an_added_image(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let (window, workbench) = workbench(cx, blobs);
+    let mut tops = Vec::new();
+    for review in [local("changed", &names("shot", 1)), added("shot-0.png")] {
+        cx.update_window(window, |_, _, cx| {
+            workbench.update(cx, |app, cx| app.install(review, vec![], cx));
+        })
+        .unwrap();
+        for loaded in [false, true] {
+            cx.update_window(window, |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            if loaded {
+                cx.run_until_parked();
+                cx.update_window(window, |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+            }
+            let mut visual = VisualTestContext::from_window(window, cx);
+            let mat = visual
+                .debug_bounds("media-mat-after")
+                .expect("the After card has a mat");
+            tops.push(mat.origin.y);
+        }
+    }
+    assert!(
+        tops.windows(2).all(|pair| pair[0] == pair[1]),
+        "the mat moved between states: {tops:?}"
+    );
 }
 
 #[gpui_kit::test]

@@ -433,6 +433,7 @@ impl Workbench {
             .collect::<Vec<_>>();
         let context_tip = format!("Toggle context panel: {}", kinds.join(", "));
         div()
+            .debug_selector(|| "toolbar".into())
             .h_flex()
             .h(BAR_HEIGHT)
             .flex_shrink_0()

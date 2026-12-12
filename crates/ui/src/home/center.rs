@@ -1,7 +1,7 @@
 use super::state::{
     HomeNav, HomeRow, briefing_visible, build_home_rows, check_status, clamp_selection,
     format_relative_age, format_relative_iso, needs_github_signin, now_unix_secs,
-    pending_outbox_count, session_status,
+    pending_outbox_count, row_marks, session_status,
 };
 use crate::app::{Panel, Workbench};
 use crate::design::{
@@ -146,8 +146,8 @@ impl Workbench {
                 notices.push(
                     notice(
                         "home-offline",
-                        NoticeTone::Warning,
-                        "Offline — showing cached reviews and local repositories.",
+                        NoticeTone::Neutral,
+                        "You are offline, so Home shows saved reviews and local repositories. Retry when the connection is back.",
                         skin,
                     )
                     .on(ground)
@@ -226,6 +226,7 @@ impl Workbench {
                         .on_click(cx.listener(|a, _, _, c| {
                             a.home.nav = HomeNav::Continue;
                             a.home.selected = 0;
+                            a.home.keyboard_cursor = false;
                             c.notify();
                         })),
                 );
@@ -488,7 +489,7 @@ impl Workbench {
                 }
                 list = list.child(heading);
             }
-            let cursor = ix == selected_ix;
+            let (cursor, current) = row_marks(ix == selected_ix, self.home.keyboard_cursor);
             let opening = self.loading && self.is_opening(&hrow.open_request());
             let on_click = cx.listener(move |a, e: &ClickEvent, w, c| {
                 a.select_home_row(ix, e.click_count(), w, c);
@@ -504,6 +505,7 @@ impl Workbench {
                     let mut r = list_row(("home-row", ix), pr.title.clone(), skin)
                         .on(ground)
                         .cursor(cursor)
+                        .current(current)
                         .detail(format!(
                             "{}{sep}{} · @{}",
                             pr.repo_slug, pr.number, pr.author
@@ -559,6 +561,7 @@ impl Workbench {
                     let mut r = list_row(("home-row", ix), s.title.clone(), skin)
                         .on(ground)
                         .cursor(cursor)
+                        .current(current)
                         .detail(if age.is_empty() {
                             format!("{kind} · saved review")
                         } else {
@@ -613,6 +616,7 @@ impl Workbench {
                     let mut r = list_row(("home-row", ix), l.path.display().to_string(), skin)
                         .on(ground)
                         .cursor(cursor)
+                        .current(current)
                         .detail(if let Some(err) = &l.error {
                             err.clone()
                         } else if l.branch.is_empty() {

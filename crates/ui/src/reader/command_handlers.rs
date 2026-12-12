@@ -239,7 +239,16 @@ impl Workbench {
                     self.panel_focus.focus(window, cx);
                 }
             }
-            Command::Export => self.begin_export(cx),
+            Command::Export => {
+                self.begin_export(cx);
+                // The path is the one thing the panel asks for, so typing starts there.
+                if self.panel == Panel::Export {
+                    self.export_input
+                        .read(cx)
+                        .focus_handle(cx)
+                        .focus(window, cx);
+                }
+            }
             Command::OpenInEntire => match self.entire_change_url() {
                 Some(url) => cx.open_url(&url),
                 None => self.status = "This review is not an Entire Change.".into(),

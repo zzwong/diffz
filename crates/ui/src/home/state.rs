@@ -79,6 +79,13 @@ pub fn clamp_selection(selected: usize, len: usize) -> usize {
     if len == 0 { 0 } else { selected.min(len - 1) }
 }
 
+/// The marks the inbox draws on a row, as `(cursor, current)`. The selected row is what the
+/// briefing shows, so it is current: the tint the sidebar gives its own current row. The
+/// solid cursor pill appears on it only while the keyboard moves the selection.
+pub fn row_marks(selected: bool, keyboard_driven: bool) -> (bool, bool) {
+    (selected && keyboard_driven, selected)
+}
+
 pub fn local_repo_count(settings: &HomeSettings) -> usize {
     let mut seen = HashSet::new();
     for path in settings.recent_local_repos.iter().chain(

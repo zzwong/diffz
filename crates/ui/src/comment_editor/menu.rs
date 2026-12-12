@@ -2,7 +2,7 @@ use super::*;
 use crate::design::{
     ButtonStyle, FIELD_HEIGHT, ICON_SIZE, Role as Ty, SPACE_2, SPACE_4, SPACE_8, SPACE_12,
     TypeStyle as _, anchored_overlay, button, chip, empty, field, icon_button, key_hints, list_row,
-    menu, menu_row, size_grid,
+    menu, menu_room_in_sheet, menu_row, size_grid,
 };
 use crate::theme::{Ground, Ink};
 use gpui_kit::component::IconName;
@@ -152,6 +152,15 @@ impl Workbench {
         }
         .esc_handled_elsewhere()
         .on_dismiss(dismiss);
+        // The sheet is at least tall enough for the menu while it is open, and taller with notes
+        // above the composer; a menu longer than the room scrolls inside it.
+        let overlay = match self.composer.slash_anchor.bounds() {
+            Some(anchor) => overlay.max_height(menu_room_in_sheet(
+                anchor.bottom(),
+                self.composer.sheet_bounds.bounds(),
+            )),
+            None => overlay,
+        };
         let mut rows = div().flex().flex_col().gap(SPACE_2);
         let mut enter = "Insert";
         let mut hints: &[(&str, &str)] = &[("↑↓", "Move"), ("Esc", "Close")];
