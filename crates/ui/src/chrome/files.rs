@@ -515,6 +515,9 @@ impl Workbench {
                 }),
             )
             .id("file-tree")
+            .when(icon_color == FileIconColor::Selected, |tree| {
+                tree.children(FileIcon::prepare_hover(&icons, skin, window, cx))
+            })
             .track_focus(&self.browser.focus)
             .tab_stop(true)
             .key_context("WorkbenchTree")

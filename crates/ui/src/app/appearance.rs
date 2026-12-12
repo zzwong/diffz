@@ -73,8 +73,13 @@ impl Workbench {
     }
 
     pub(crate) fn reveal_appearance(&self) {
-        self.appearance_scroll
-            .scroll_to_item(Self::appearance_item(self.appearance_index));
+        let scroll = &self.appearance_scroll;
+        // Start at the setting heading, then let prepaint scroll it away only
+        // if the new viewport is too short to show the first choice as well.
+        if self.appearance_index == 0 {
+            scroll.set_offset(Default::default());
+        }
+        scroll.scroll_to_item(Self::appearance_item(self.appearance_index));
     }
 
     pub(crate) fn choose_appearance(
@@ -404,6 +409,40 @@ mod tests {
             assert!(a.panel == Panel::None && a.browser.focus.is_focused(w));
             assert_eq!(a.settings.file_icon_color, FileIconColor::Never);
             assert!(a.dark);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn home_reveals_the_icon_heading_with_the_first_choice(cx: &mut TestAppContext) {
+        let (view, cx) = rooted_workbench(cx);
+        cx.simulate_resize(size(px(780.), px(520.)));
+        cx.update(|w, c| {
+            view.update(c, |a, c| {
+                a.command(Command::Themes, w, c);
+                a.themes = (1..=18)
+                    .map(|n| super::ThemeEntry {
+                        name: format!("Sample-{n}"),
+                        reference: format!("sample-{n}"),
+                        theme: None,
+                    })
+                    .collect();
+            });
+            w.render_frame(c);
+        });
+        cx.simulate_keystrokes("end");
+        cx.update(|_, c| assert!(view.read(c).appearance_scroll.offset().y < px(0.)));
+        cx.simulate_keystrokes("home");
+        cx.update(|_, c| {
+            let a = view.read(c);
+            let scroll = &a.appearance_scroll;
+            assert_eq!(a.appearance_index, 0);
+            assert_eq!(a.settings.file_icon_color, FileIconColor::Selected);
+            let heading = scroll.bounds_for_item(0).unwrap();
+            let first = scroll
+                .bounds_for_item(Workbench::appearance_item(0))
+                .unwrap();
+            assert!(heading.top() + scroll.offset().y >= scroll.bounds().top());
+            assert!(first.bottom() + scroll.offset().y <= scroll.bounds().bottom());
         });
     }
 

@@ -1,6 +1,9 @@
 //! File identities only. Folder disclosure and action glyphs stay masks.
 use super::{ICON_SIZE_SMALL, RADIUS_SM, a11y::Control};
-use crate::{icons::AppIcon, theme::Skin};
+use crate::{
+    icons::AppIcon,
+    theme::{Ink, Skin},
+};
 use diffz_core::domain::FileIconColor;
 use gpui_kit::{prelude::*, *};
 use std::{
@@ -47,12 +50,55 @@ impl FileIcon {
         }
     }
 
+    /// The first colour upload allocates a separate atlas and the first sprite
+    /// exercises the colour pipeline. If no current file painted, submit just
+    /// one transparent draw after the tree's first frame, not on first input.
+    pub(crate) fn prepare_hover(
+        icons: &[Option<AppIcon>],
+        skin: Skin,
+        window: &Window,
+        cx: &mut App,
+    ) -> Option<Div> {
+        if icons.is_empty() {
+            return None;
+        }
+        let id = window.window_handle().window_id();
+        ensure_icon_cache(cx);
+        let mut cache = cx.global::<IconCache>().0.borrow_mut();
+        match cache.windows.get(&id) {
+            Some(Atlas::Used | Atlas::Waiting) => None,
+            Some(Atlas::Requested) => {
+                let icon = *icons.iter().flatten().next()?;
+                cache.windows.insert(id, Atlas::Used);
+                Some(
+                    div()
+                        .absolute()
+                        .opacity(0.)
+                        .child(Self::Artwork.draw(icon, skin.text, skin)),
+                )
+            }
+            None => {
+                icons.iter().flatten().next()?;
+                cache.windows.insert(id, Atlas::Waiting);
+                window.on_next_frame(move |w, cx| {
+                    let mut cache = cx.global::<IconCache>().0.borrow_mut();
+                    if let Some(state @ Atlas::Waiting) = cache.windows.get_mut(&id) {
+                        *state = Atlas::Requested;
+                        w.refresh();
+                    }
+                });
+                None
+            }
+        }
+    }
+
     pub(crate) fn draw(&self, icon: AppIcon, ink: Hsla, skin: Skin) -> impl IntoElement {
         let style = self.clone();
         canvas(
             |_, _, _| (),
             move |bounds, (), window, cx| {
                 let path = icon.path();
+                let mut ink = ink;
                 if style.colored() {
                     let bounds = window.pixel_snap_bounds(bounds);
                     let side =
@@ -63,26 +109,36 @@ impl FileIcon {
                         if matches!(style, Self::OnCursor) {
                             window.paint_quad(fill(bounds, skin.surface).corner_radii(RADIUS_SM));
                         }
-                        if window
-                            .paint_image(bounds, bounds, Default::default(), image, 0, false)
-                            .is_ok()
-                        {
+                        if paint_artwork(window, bounds, image, cx) {
                             return;
+                        }
+                        if matches!(style, Self::OnCursor) {
+                            // The patch is already in the scene; on-accent no longer applies.
+                            ink = skin.ink(Ink::Muted, skin.surface);
                         }
                     }
                 }
-                if window
-                    .paint_svg(bounds, path.into(), None, Default::default(), ink, cx)
-                    .is_err()
-                {
-                    let _ = window.paint_svg(
-                        bounds,
-                        AppIcon::File.path().into(),
-                        None,
-                        Default::default(),
-                        ink,
-                        cx,
-                    );
+                let mut mask = |path: &'static str| {
+                    // Headless windows have no asset source.
+                    let data = if cfg!(test) {
+                        AppIcon::bytes(path)
+                    } else {
+                        None
+                    };
+                    let painted = window
+                        .paint_svg(bounds, path.into(), data, Default::default(), ink, cx)
+                        .is_ok();
+                    #[cfg(test)]
+                    if painted
+                        && data.is_some()
+                        && let Some(rejected) = cx.try_global::<RejectArtwork>()
+                    {
+                        rejected.0.set(Some((path, ink)));
+                    }
+                    painted
+                };
+                if !mask(path) {
+                    mask(AppIcon::File.path());
                 }
             },
         )
@@ -91,14 +147,36 @@ impl FileIcon {
     }
 }
 
+fn paint_artwork(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    image: Arc<RenderImage>,
+    _cx: &App,
+) -> bool {
+    #[cfg(test)]
+    if _cx.has_global::<RejectArtwork>() {
+        return false;
+    }
+    window
+        .paint_image(bounds, bounds, Default::default(), image, 0, false)
+        .is_ok()
+}
+
 // Enough for the entire bundled set at several scales. The side limit also
 // bounds retention if a display reports an implausibly large scale factor.
 const CAPACITY: usize = 256;
 const MAX_SIDE: i32 = 128;
 type Key = (&'static str, i32);
 
+enum Atlas {
+    Waiting,
+    Requested,
+    Used,
+}
+
 #[derive(Default)]
 struct Artwork {
+    windows: HashMap<WindowId, Atlas>,
     clock: u64,
     entries: HashMap<Key, (u64, Option<Arc<RenderImage>>)>,
 }
@@ -107,6 +185,16 @@ struct Artwork {
 #[derive(Default)]
 struct IconCache(RefCell<Artwork>);
 impl Global for IconCache {}
+
+fn ensure_icon_cache(cx: &mut App) {
+    if !cx.has_global::<IconCache>() {
+        cx.set_global(IconCache::default());
+        cx.on_window_closed(|cx, id| {
+            cx.global::<IconCache>().0.borrow_mut().windows.remove(&id);
+        })
+        .detach();
+    }
+}
 
 impl Artwork {
     fn get(
@@ -144,15 +232,20 @@ fn artwork(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Arc<RenderImage>> {
-    if !cx.has_global::<IconCache>() {
-        cx.set_global(IconCache::default());
-    }
+    ensure_icon_cache(cx);
+    let mut cache = cx.global::<IconCache>().0.borrow_mut();
     let mut retired = None;
-    let image = cx.global::<IconCache>().0.borrow_mut().get(
+    let image = cache.get(
         (path, side),
         || raster(&cx.svg_renderer(), AppIcon::bytes(path)?, side),
         |old| retired = Some(old),
     );
+    if image.is_some() {
+        cache
+            .windows
+            .insert(window.window_handle().window_id(), Atlas::Used);
+    }
+    drop(cache);
     if let Some(old) = retired {
         // Dropping the Arc alone leaves a tile in each window's atlas.
         cx.drop_image(old, Some(window));
@@ -172,6 +265,12 @@ fn raster(renderer: &SvgRenderer, bytes: &[u8], side: i32) -> Option<Arc<RenderI
         .render_parsed(&svg, SvgSize::ExactSize(size(px, px)))
         .ok()
 }
+
+#[cfg(test)]
+#[derive(Default)]
+struct RejectArtwork(Cell<Option<(&'static str, Hsla)>>);
+#[cfg(test)]
+impl Global for RejectArtwork {}
 
 #[cfg(test)]
 mod tests {
@@ -276,6 +375,117 @@ mod tests {
             assert_eq!(cache.entries[&(path, 26)].1.as_ref().unwrap().id, first);
             assert_ne!(cache.entries[&(path, 13)].1.as_ref().unwrap().id, first);
         });
+    }
+
+    #[gpui_kit::test]
+    fn hover_prepares_just_one_tile_after_first_paint_unless_already_used(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt;
+        struct Tree(bool);
+        impl Render for Tree {
+            fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let skin = Skin::new(true);
+                let icons = [None, Some(AppIcon::FileRust), Some(AppIcon::FilePython)];
+                div()
+                    .children(FileIcon::prepare_hover(&icons, skin, w, cx))
+                    .when(self.0, |tree| {
+                        tree.child(FileIcon::Artwork.draw(AppIcon::FilePython, skin.text, skin))
+                    })
+            }
+        }
+        for current in [false, true] {
+            let (_, window) = cx.add_window_view(|_, _| Tree(current));
+            window.update(|w, c| {
+                w.render_frame(c);
+                let rust = (AppIcon::FileRust.path(), 26);
+                let tile = |w: &Window, c: &App| {
+                    c.global::<IconCache>()
+                        .0
+                        .borrow()
+                        .entries
+                        .get(&rust)
+                        .and_then(|(_, image)| image.as_ref())
+                        .is_some_and(|image| w.has_image_atlas_entry(image))
+                };
+                assert!(!tile(w, c));
+                w.simulate_next_frame(c);
+                w.render_frame(c);
+                assert_eq!(tile(w, c), !current);
+                assert_eq!(w.simulate_next_frame(c), 0);
+                w.render_frame(c);
+                assert_eq!(w.simulate_next_frame(c), 0);
+                assert_eq!(
+                    c.global::<IconCache>().0.borrow().entries.len(),
+                    if current { 2 } else { 1 }
+                );
+            });
+        }
+    }
+
+    struct Cursor(Skin);
+    impl Render for Cursor {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().bg(self.0.accent).child(FileIcon::OnCursor.draw(
+                AppIcon::FileRust,
+                self.0.on_accent(),
+                self.0,
+            ))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn cursor_fallback_uses_mask_ink_for_the_painted_patch(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt;
+        cx.update(|cx| cx.set_global(RejectArtwork::default()));
+        for dark in [true, false] {
+            let skin = Skin::new(dark);
+            let (_, window) = cx.add_window_view(|_, _| Cursor(skin));
+            window.update(|w, c| {
+                w.render_frame(c);
+                assert!(
+                    w.painted_quads()
+                        .iter()
+                        .any(|q| q.background == skin.surface.into())
+                );
+                assert_eq!(
+                    c.global::<RejectArtwork>().0.take(),
+                    Some((AppIcon::FileRust.path(), skin.ink(Ink::Muted, skin.surface)))
+                );
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn eviction_removes_the_tile_from_both_windows(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt;
+        let windows = [true, false]
+            .map(|dark| AnyWindowHandle::from(cx.add_window(|_, _| Cursor(Skin::new(dark)))));
+        let key = (AppIcon::FileRust.path(), 26);
+        for window in windows {
+            window
+                .update(cx, |_, w, c| {
+                    w.render_frame(c);
+                    let cache = c.global::<IconCache>().0.borrow();
+                    assert!(w.has_image_atlas_entry(cache.entries[&key].1.as_ref().unwrap()));
+                })
+                .unwrap();
+        }
+        let old = windows[0]
+            .update(cx, |_, w, c| {
+                let old = c.global::<IconCache>().0.borrow().entries[&key]
+                    .1
+                    .clone()
+                    .unwrap();
+                for n in 0..CAPACITY {
+                    artwork("missing", n as i32, w, c);
+                }
+                old
+            })
+            .unwrap();
+        for window in windows {
+            window
+                .update(cx, |_, w, _| assert!(!w.has_image_atlas_entry(&old)))
+                .unwrap();
+        }
     }
 
     #[test]

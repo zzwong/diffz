@@ -191,7 +191,11 @@ bytes to both the mask and colour paths. See `THIRD_PARTY_NOTICES.md` for
 the Material Icon Theme source. GPUI draws the first colour frame at the
 exact device size. One application cache holds up to 256 asset and pixel-size
 pairs, separate from review images. Eviction removes the image from every
-window's atlas.
+window's atlas. If Selected shows only masks on the first frame, the next
+frame draws one file icon at zero opacity to initialise the window's colour
+atlas and sprite pipeline before a hover or scroll. A visible colour icon
+on the first frame makes that extra draw unnecessary. **Never** uses no
+colour atlas for file icons.
 
 ## Interface font
 
