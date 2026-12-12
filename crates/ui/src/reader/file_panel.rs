@@ -17,9 +17,17 @@ impl Workbench {
 
     pub(super) fn resize_panel(&mut self, left: bool, desired: f32, window: &Window) {
         let width = f32::from(window.viewport_size().width);
-        let other = if left && self.inspector_visible && width >= DOCK_WIDTH {
+        // Only the image comparison needs its controls to clear a floating panel.
+        let reserve_both = width >= DOCK_WIDTH
+            || self.viewport.as_ref().is_some_and(|v| {
+                let v = v.borrow();
+                v.snapshot
+                    .file(&v.file)
+                    .is_some_and(|file| crate::media::candidate(&v.snapshot, file))
+            });
+        let other = if left && self.inspector_visible && reserve_both {
             self.overview_width + 6.
-        } else if !left && self.files_visible && width >= DOCK_WIDTH {
+        } else if !left && self.files_visible && reserve_both {
             self.files_width + 6.
         } else {
             0.

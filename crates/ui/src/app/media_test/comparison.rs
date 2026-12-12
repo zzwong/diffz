@@ -2,6 +2,14 @@ use super::*;
 use gpui_kit::{KeyUpEvent, Keystroke, px, size};
 
 fn narrow(cx: &mut TestAppContext) -> (Entity<Workbench>, VisualTestContext) {
+    narrow_with(cx, "first", 2)
+}
+
+fn narrow_with(
+    cx: &mut TestAppContext,
+    title: &str,
+    count: usize,
+) -> (Entity<Workbench>, VisualTestContext) {
     let (window, view) = workbench(cx, Arc::new(Blobs::default()));
     cx.update(crate::commands::bind);
     let mut cx = VisualTestContext::from_window(window, cx);
@@ -9,7 +17,7 @@ fn narrow(cx: &mut TestAppContext) -> (Entity<Workbench>, VisualTestContext) {
     cx.update(|window, cx| {
         window.activate_window();
         view.update(cx, |app, cx| {
-            app.install(local("first", &names("shot", 2)), vec![], cx);
+            app.install(local(title, &names("shot", count)), vec![], cx);
             app.files_visible = true;
             app.files_width = 220.;
             app.inspector_visible = true;
@@ -60,6 +68,98 @@ fn tab_in_both_directions_and_escape_reveal_the_named_opener(cx: &mut TestAppCon
     });
     cx.simulate_keystrokes("left escape");
     visible(&mut cx, Side::Right);
+}
+
+#[gpui_kit::test]
+fn resizing_reveals_after_without_another_key_but_wheel_scroll_wins(cx: &mut TestAppContext) {
+    use gpui_kit::{ScrollDelta, ScrollEvent, point};
+    let (view, mut cx) = narrow_with(cx, "tall full size", 1);
+    cx.simulate_keystrokes("tab tab");
+    let measure = |cx: &mut VisualTestContext| {
+        cx.update(|w, c| {
+            w.render_frame(c);
+            w.simulate_next_frame(c);
+            w.render_frame(c);
+            assert!(view.read(c).media.after_focus.is_focused(w));
+        });
+        let card = cx.debug_bounds("focused-image-card").unwrap();
+        let pane = cx.debug_bounds("comparison-cards").unwrap();
+        (card, pane)
+    };
+    for (width, height) in [(900., 620.), (1360., 900.), (900., 620.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        let (card, pane) = measure(&mut cx);
+        assert!(card.size.height > pane.size.height);
+        assert!((card.top() - pane.top() - crate::design::SPACE_8).abs() <= px(1.));
+    }
+    let (card, pane) = measure(&mut cx);
+    cx.simulate_event(ScrollEvent {
+        position: pane.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(150.25))),
+        ..Default::default()
+    });
+    assert!((measure(&mut cx).0.top() - card.top() - px(150.25)).abs() < px(1.));
+    cx.simulate_keystrokes("shift-tab tab");
+    assert_eq!(measure(&mut cx).0.top(), card.top());
+}
+
+#[gpui_kit::test]
+fn repeated_file_shortcuts_leave_either_slider_for_the_mounted_diff(cx: &mut TestAppContext) {
+    for title in ["first", "mixed"] {
+        let (view, mut cx) = narrow_with(cx, title, 3);
+        let check = |cx: &mut VisualTestContext, index: usize| {
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                w.render_frame(c);
+                let app = view.read(c);
+                assert_eq!(
+                    key(app, Side::Left).file,
+                    app.active.as_ref().unwrap().snapshot.patch.files[index].id
+                );
+                assert!(app.diff_focus.is_focused(w));
+            });
+        };
+        cx.simulate_keystrokes("right tab ] ]");
+        check(&mut cx, 2);
+        cx.simulate_keystrokes("tab right right tab");
+        assert!(cx.debug_bounds("percent-slider").is_some());
+        cx.simulate_keystrokes("[ [");
+        check(&mut cx, 0);
+        if title == "mixed" {
+            cx.simulate_keystrokes("tab ]");
+            check(&mut cx, 1);
+            cx.simulate_keystrokes("tab");
+            cx.update(|w, c| assert!(view.read(c).media.after_focus.is_focused(w)));
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn two_maximized_panels_leave_the_modes_and_rail_in_reach(cx: &mut TestAppContext) {
+    let (view, mut cx) = narrow(cx);
+    view.update(&mut cx, |app, c| {
+        app.files_width = 405.;
+        app.overview_width = 405.;
+        c.notify();
+    });
+    cx.simulate_keystrokes("right tab end");
+    for width in [900., 780.] {
+        cx.simulate_resize(size(px(width), px(520.)));
+        cx.update(|w, c| w.render_frame(c));
+        let overlay = cx.debug_bounds("inspector-overlay").unwrap();
+        for selector in [
+            "wrapped-segment-0",
+            "wrapped-segment-1",
+            "wrapped-segment-2",
+            "wrapped-segment-3",
+            "percent-slider",
+            "swipe-surface",
+        ] {
+            let child = cx.debug_bounds(selector).expect(selector);
+            assert!(child.right() + px(3.) < overlay.left());
+        }
+        assert!(cx.debug_bounds("slider-rail").unwrap().size.width > px(100.));
+    }
 }
 
 #[gpui_kit::test]

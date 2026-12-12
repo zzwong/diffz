@@ -29,6 +29,7 @@ impl Render for Workbench {
         {
             self.diff_focus.focus(window, cx);
         }
+        self.media.restore_diff_focus(&self.diff_focus, window, cx);
         for image in self.media.take_retired() {
             cx.drop_image(image, Some(window));
         }

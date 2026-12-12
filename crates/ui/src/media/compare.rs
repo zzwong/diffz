@@ -30,15 +30,15 @@ impl Workbench {
             previous.read(cx).set(None);
             return pair;
         };
-        let slot = self.media.cards[side as usize].clone();
-        let scroll = self.media.compare_scroll.clone();
+        let slot = self.media.compare.anchors[side as usize].clone();
+        let scroll = self.media.compare.scroll.clone();
         pair.on_children_prepainted(move |slots, window, cx| {
             let Some(card) = slot.bounds() else { return };
             // Measure from Before. A wheel scroll moves both slots by the same amount.
             let top = window.pixel_snap(card.top() - slots[0].top());
             let layout = Some((side, top, card.size.height, scroll.bounds().size.height));
             if previous.read(cx).replace(layout) != layout {
-                reveal_media_bounds(&scroll, card.dilate(SPACE_8), window);
+                crate::design::reveal_media_bounds(&scroll, card.dilate(SPACE_8), window);
             }
         })
     }
@@ -207,7 +207,7 @@ impl Workbench {
         {
             self.composite(a, b, &paths[1], cx).into_any_element()
         } else {
-            self.side_by_side(&file_id, &paths, [&before, &after], stacked, cx)
+            self.side_by_side(&file_id, &paths, [&before, &after], stacked, window, cx)
                 .into_any_element()
         };
         let pane = div()
@@ -240,6 +240,7 @@ impl Workbench {
         paths: &[String; 2],
         [before, after]: [&ImageState; 2],
         stacked: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let skin = self.skin();
@@ -295,7 +296,11 @@ impl Workbench {
             .w_full()
             .overflow_y_scroll()
             .track_scroll(&self.media.compare.scroll)
-            .child(div().p(SPACE_16).child(pair))
+            .child(
+                div()
+                    .p(SPACE_16)
+                    .child(self.reveal_focused_card(pair, window, cx)),
+            )
     }
 
     fn mode_picker(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {

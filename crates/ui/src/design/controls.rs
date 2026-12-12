@@ -791,6 +791,9 @@ impl Segmented {
             ))
             .debug_selector(|| format!("{}-{ix}", self.id))
             .role(Role::RadioButton)
+            .when(self.wrap, |d| {
+                d.debug_selector(move || format!("wrapped-segment-{ix}"))
+            })
             .aria_label(name)
             .aria_toggled(if chosen {
                 Toggled::True

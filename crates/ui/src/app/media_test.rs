@@ -106,6 +106,23 @@ impl WorkbenchServices for Blobs {
             ("metadata", Side::Left) => {
                 return BlobRead::Unavailable("GitHub could not return the image.".into());
             }
+            ("tall full size", _) => {
+                use image::ImageEncoder;
+                let mut out = Vec::new();
+                image::codecs::png::PngEncoder::new(&mut out)
+                    .write_image(
+                        &vec![0; 600 * 1600 * 4],
+                        600,
+                        1600,
+                        image::ExtendedColorType::Rgba8,
+                    )
+                    .unwrap();
+                return BlobRead::Bytes(out);
+            }
+            ("mixed", Side::Left) if s.file(file).unwrap().display_path() == "shot-1.png" => {
+                return BlobRead::Missing;
+            }
+            ("mixed", _) => PNG,
             ("stills", Side::Left) => GIF,
             ("stills", Side::Right) => WEBP,
             _ => JPEG,

@@ -589,7 +589,6 @@ impl Workbench {
             media: crate::media::MediaView::new(cx),
             _subscriptions: subscriptions,
         };
-        this.media.watch_cards(window, cx);
         if let Some(reference) = this.settings.theme.clone() {
             let welcome = std::mem::take(&mut this.status);
             this.apply_theme(Some(&reference), window, cx);

@@ -5,10 +5,10 @@ use super::{
 };
 use crate::{
     app::Workbench,
-    design::{AnchorSlot, SPACE_8, TEXTURE_BORDER, texture_bytes},
+    design::{AnchorSlot, TEXTURE_BORDER, texture_bytes},
 };
 use diffz_core::provider::Cancellation;
-use gpui_kit::{AppContext, Context, ScrollHandle, Task, Window, point, px};
+use gpui_kit::{AppContext, Context, ScrollHandle, Task, Window};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -115,6 +115,7 @@ pub(super) struct Comparison {
     pub range_focus: FocusHandle,
     pub scroll: ScrollHandle,
     pub anchors: [AnchorSlot; 2],
+    reset_focus: bool,
 }
 
 impl Comparison {
@@ -129,6 +130,7 @@ impl Comparison {
             range_focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             anchors: Default::default(),
+            reset_focus: false,
         }
     }
 
@@ -168,45 +170,40 @@ impl Comparison {
         self.pair = pair;
         self.mode = Mode::Pair;
         self.percent = 50;
-        self.scroll.set_offset(Default::default());
+        if self.pair.is_none() {
+            self.reset_focus = true;
+            self.scroll.set_offset(Default::default());
+        }
     }
 }
 
 impl MediaView {
     pub(crate) fn select(&mut self, file: &FileId) {
-        if let Some(store) = self.store.as_mut() {
-            if self.compare.pair.as_ref().is_none_or(|id| &id.file != file) {
-                self.compare.reset(store, None);
-            }
-            store.select(file);
+        if let Some(store) = self.store.as_mut()
+            && store.select(file)
+        {
+            self.compare.reset(store, None);
         }
     }
 
-    pub(crate) fn watch_cards(&self, window: &mut Window, cx: &mut Context<Workbench>) {
-        for (index, focus) in [&self.before_focus, &self.after_focus]
-            .into_iter()
-            .enumerate()
+    /// Keep key dispatch mounted even if the next file has no comparison controls.
+    pub(crate) fn restore_diff_focus(
+        &mut self,
+        diff: &FocusHandle,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if std::mem::take(&mut self.compare.reset_focus)
+            && [
+                &self.before_focus,
+                &self.after_focus,
+                &self.compare.mode_focus,
+                &self.compare.range_focus,
+            ]
+            .iter()
+            .any(|focus| focus.is_focused(window))
         {
-            cx.on_focus(focus, window, move |view, window, cx| {
-                let compare = &view.media.compare;
-                let Some(card) = compare.anchors[index].bounds() else {
-                    return;
-                };
-                let viewport = compare.scroll.bounds();
-                let dy = if card.top() < viewport.top() || card.size.height > viewport.size.height {
-                    viewport.top() - card.top() + SPACE_8
-                } else if card.bottom() > viewport.bottom() {
-                    viewport.bottom() - card.bottom() - SPACE_8
-                } else {
-                    return;
-                };
-                compare
-                    .scroll
-                    .set_offset(compare.scroll.offset() + point(px(0.), dy));
-                // Focus arrives after layout; repaint even if no more input follows.
-                cx.on_next_frame(window, |_, _, cx| cx.notify());
-            })
-            .detach();
+            diff.focus(window, cx);
         }
     }
 }
