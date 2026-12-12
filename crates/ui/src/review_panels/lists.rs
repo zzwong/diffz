@@ -14,7 +14,8 @@ use diffz_core::{
     commits::COMMIT_LIMIT,
     domain::ProviderId,
     review_details::{
-        AgentSessions, Check, ReviewNotice, SessionCoverage, short_timestamp, visible_markdown,
+        AgentSessions, Check, CheckCollection, ReviewNotice, SessionCoverage, short_timestamp,
+        visible_markdown,
     },
 };
 use gpui_kit::{prelude::*, *};
@@ -142,7 +143,7 @@ enum ChecksLead {
     Missing,
     /// A note about where the rows below come from.
     Saved,
-    /// The revision reported no checks and no notice says why: nothing to show.
+    /// The provider returned no checks for this revision.
     Empty,
     /// The notices below say everything there is to say.
     Nothing,
@@ -151,12 +152,22 @@ enum ChecksLead {
 const CHECKS_SAVED: &str =
     "Saved with this review. Reload it from the provider for current status.";
 
-fn checks_lead(captured: bool, checks: usize, notices: usize) -> ChecksLead {
+fn checks_lead(
+    captured: bool,
+    checks: usize,
+    notices: usize,
+    collection: Option<CheckCollection>,
+) -> ChecksLead {
     match (captured, checks) {
         (false, 0) => ChecksLead::Missing,
         (false, _) => ChecksLead::Nothing,
-        (true, 0) if notices == 0 => ChecksLead::Empty,
-        (true, 0) => ChecksLead::Nothing,
+        (true, 0) => match collection {
+            Some(CheckCollection::Complete) => ChecksLead::Empty,
+            Some(CheckCollection::Incomplete) => ChecksLead::Nothing,
+            // Older snapshots and Entire rely on the saved notes for context.
+            None if notices == 0 => ChecksLead::Empty,
+            None => ChecksLead::Nothing,
+        },
         (true, _) => ChecksLead::Saved,
     }
 }
@@ -387,6 +398,7 @@ impl Workbench {
             overview.captured_at.is_some(),
             overview.checks.len(),
             overview.notices.len(),
+            overview.check_collection,
         ) {
             // Compare readers timestamp the commit list without fetching checks.
             _ if compare && overview.checks.is_empty() => out.push(
@@ -757,21 +769,25 @@ mod tests {
 
     #[test]
     fn checks_without_a_capture_say_so_in_the_empty_block() {
-        assert_eq!(checks_lead(false, 0, 0), ChecksLead::Missing);
-        assert_eq!(checks_lead(false, 0, 2), ChecksLead::Missing);
-        assert_eq!(checks_lead(false, 1, 0), ChecksLead::Nothing);
+        assert_eq!(checks_lead(false, 0, 0, None), ChecksLead::Missing);
+        assert_eq!(checks_lead(false, 0, 2, None), ChecksLead::Missing);
+        assert_eq!(checks_lead(false, 1, 0, None), ChecksLead::Nothing);
     }
 
     #[test]
     fn checks_with_a_capture_and_rows_get_a_note() {
-        assert_eq!(checks_lead(true, 3, 0), ChecksLead::Saved);
-        assert_eq!(checks_lead(true, 3, 1), ChecksLead::Saved);
+        assert_eq!(checks_lead(true, 3, 0, None), ChecksLead::Saved);
+        assert_eq!(checks_lead(true, 3, 1, None), ChecksLead::Saved);
+        assert_eq!(
+            checks_lead(true, 3, 1, Some(CheckCollection::Incomplete)),
+            ChecksLead::Saved
+        );
     }
 
     #[test]
-    fn a_capture_with_no_checks_is_empty_unless_a_notice_explains_why() {
-        assert_eq!(checks_lead(true, 0, 0), ChecksLead::Empty);
-        assert_eq!(checks_lead(true, 0, 1), ChecksLead::Nothing);
+    fn legacy_captures_keep_their_empty_state_and_notices() {
+        assert_eq!(checks_lead(true, 0, 0, None), ChecksLead::Empty);
+        assert_eq!(checks_lead(true, 0, 1, None), ChecksLead::Nothing);
     }
 
     #[test]

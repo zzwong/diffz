@@ -178,6 +178,30 @@ fn gitlab_http_notices_end_in_periods_and_omit_response_bodies() {
 
 #[test]
 #[cfg(unix)]
+fn an_empty_pipeline_list_is_distinct_from_a_failed_read() {
+    use diffz_core::review_details::{CheckCollection, ReviewNotice};
+    use serde_json::json;
+
+    let empty = snapshot_with(json!({"pipelines":[200, []], "reviewers":[503, {}]}));
+    let failed = snapshot_with(json!({"pipelines":[503, {}]}));
+    assert_eq!(empty.id, failed.id);
+    for (snapshot, collection, resource) in [
+        (empty, CheckCollection::Complete, "Reviewer states"),
+        (failed, CheckCollection::Incomplete, "Pipelines"),
+    ] {
+        assert!(snapshot.overview.checks.is_empty());
+        assert_eq!(snapshot.overview.check_collection, Some(collection));
+        assert_eq!(
+            snapshot.overview.notices,
+            [ReviewNotice::Error(format!(
+                "{resource} unavailable: GitLab list returned HTTP 503."
+            ))]
+        );
+    }
+}
+
+#[test]
+#[cfg(unix)]
 fn failed_pipeline_reads_preserve_the_review_and_identify_the_missing_checks() {
     use diffz_core::review_details::ReviewNotice;
     for (resource, label, checks) in [("pipelines", "Pipelines", 0), ("jobs", "Pipeline jobs", 1)] {

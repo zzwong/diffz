@@ -12,6 +12,10 @@ pub struct Overview {
     #[serde(default)]
     pub decision: Option<ReviewDecision>,
     pub checks: Vec<Check>,
+    /// GitHub and GitLab read checks separately from other review metadata.
+    /// Older snapshots and sources without that read leave this unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_collection: Option<CheckCollection>,
     pub notices: Vec<ReviewNotice>,
     pub captured_at: Option<u64>,
     pub conversation: Vec<ConversationComment>,
@@ -43,6 +47,15 @@ pub struct Overview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewers: Option<Vec<crate::trail::Reviewer>>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckCollection {
+    Complete,
+    /// At least one check read failed. Keep any rows from successful reads.
+    Incomplete,
+}
+
 /// Only the reader knows whether a notice reports a failure. Keep facts in
 /// the original string format so every older notice stays neutral.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

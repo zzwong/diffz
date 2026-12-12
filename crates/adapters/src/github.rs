@@ -593,14 +593,18 @@ impl GithubReader {
             .map(|(kind, rows)| (kind, joined(rows)));
             (joined(compare), checks)
         });
+        overview.check_collection = Some(CheckCollection::Complete);
         for (kind, rows) in checks {
             match rows {
                 Ok(rows) => overview
                     .checks
                     .extend(rows.iter().map(|v| check_row(v, kind))),
-                Err(e) => overview
-                    .notices
-                    .push(read_failure(&format!("{kind} metadata"), e)),
+                Err(e) => {
+                    overview.check_collection = Some(CheckCollection::Incomplete);
+                    overview
+                        .notices
+                        .push(read_failure(&format!("{kind} metadata"), e));
+                }
             }
         }
         match conversation {

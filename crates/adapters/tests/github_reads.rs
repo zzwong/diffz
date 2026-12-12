@@ -96,13 +96,14 @@ fn a_truncated_cli_diagnostic_ends_with_only_an_ellipsis() {
 #[cfg(unix)]
 fn pipelined_snapshot_rechecks_head_and_account_and_refetches_after_a_move() {
     use diffz_adapters::github::GithubReader;
-    use diffz_core::provider::Cancellation;
+    use diffz_core::{provider::Cancellation, review_details::CheckCollection};
 
     for mode in [
         "head-keeps-moving",
         "account-changes",
         "head-moves-once",
         "http-errors",
+        "conversation-error",
     ] {
         let temp = tempfile::tempdir().unwrap();
         let gh = temp.path().join("gh");
@@ -116,7 +117,7 @@ mode="$(cat mode)"
 for endpoint do :; done
 http() {
     case "$mode:$endpoint" in
-        http-errors:*/issues/1/comments*|http-errors:*/actions/runs*) printf 'HTTP/2 503\r\n\r\nprivate' ;;
+        conversation-error:*/issues/1/comments*|http-errors:*/issues/1/comments*|http-errors:*/actions/runs*) printf 'HTTP/2 503\r\n\r\nprivate' ;;
         *) printf 'HTTP/2 200\r\n\r\n%s' "$1" ;;
     esac
 }
@@ -197,9 +198,20 @@ esac
                 );
                 1
             }
+            "conversation-error" => {
+                let overview = result.unwrap().overview;
+                assert_eq!(overview.check_collection, Some(CheckCollection::Complete));
+                assert!(overview.checks.is_empty());
+                assert_eq!(overview.notices.len(), 1);
+                1
+            }
             "http-errors" => {
                 use diffz_core::review_details::ReviewNotice;
                 let snapshot = result.unwrap();
+                assert_eq!(
+                    snapshot.overview.check_collection,
+                    Some(CheckCollection::Incomplete)
+                );
                 let error =
                     "GitHub read failed with HTTP 503; no credentials or content were logged.";
                 assert_eq!(

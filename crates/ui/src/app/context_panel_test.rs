@@ -355,6 +355,29 @@ fn a_compare_without_checks_is_not_an_empty_provider_report(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
+fn empty_checks_follow_the_collection_result_not_the_notice_text(cx: &mut TestAppContext) {
+    use diffz_core::review_details::{CheckCollection, ReviewNotice};
+    for (collection, empty) in [
+        (Some(CheckCollection::Complete), true),
+        (Some(CheckCollection::Incomplete), false),
+        (None, false),
+    ] {
+        let mut review = entire_review();
+        review.snapshot.remote.as_mut().unwrap().provider = diffz_core::domain::ProviderId::GITLAB;
+        let overview = &mut review.snapshot.overview;
+        overview.captured_at = Some(1);
+        overview.check_collection = collection;
+        overview
+            .notices
+            .push(ReviewNotice::Error("Read failed.".into()));
+        let (_, visual) = narrow_checks(review, cx);
+        visual.update(|window, _| {
+            assert_eq!(window.try_find("checks-empty").is_some(), empty);
+        });
+    }
+}
+
+#[gpui_kit::test]
 fn hosted_checks_keep_the_provider_recovery_action(cx: &mut TestAppContext) {
     let (_, visual) = narrow_checks(entire_review(), cx);
     visual.update(|window, _| {

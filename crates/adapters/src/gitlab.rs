@@ -776,6 +776,7 @@ impl GitlabReader {
         }
         match self.pages(a, &format!("{}/pipelines", a.root()), c.clone()) {
             Ok(pipelines) => {
+                overview.check_collection = Some(CheckCollection::Complete);
                 if pipelines
                     .iter()
                     .filter(|p| p["sha"].as_str() == Some(t.head.as_str()))
@@ -804,12 +805,18 @@ impl GitlabReader {
                             Ok(jobs) => {
                                 overview.checks.extend(jobs.iter().map(|j| check(j, "Job")))
                             }
-                            Err(e) => overview.notices.push(read_failure("Pipeline jobs", e)),
+                            Err(e) => {
+                                overview.check_collection = Some(CheckCollection::Incomplete);
+                                overview.notices.push(read_failure("Pipeline jobs", e));
+                            }
                         }
                     }
                 }
             }
-            Err(e) => overview.notices.push(read_failure("Pipelines", e)),
+            Err(e) => {
+                overview.check_collection = Some(CheckCollection::Incomplete);
+                overview.notices.push(read_failure("Pipelines", e));
+            }
         }
         if self.target(a, c)? != t {
             return Err(
