@@ -51,6 +51,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let Some(reference) = reference else {
+            self.theme_task = None;
             self.theme = None;
             self.theme_path = None;
             self.theme_mtime = None;
@@ -127,6 +128,11 @@ impl Workbench {
                     })
                     .unwrap_or(false);
                 if changed && this.update_in(cx, |a, w, c| a.reload_theme(w, c)).is_err() {
+                    break;
+                }
+                // The test scheduler jumps to the next timer while waiting, so rearming
+                // the watch would keep it busy even when nothing else can progress.
+                if cx.background_executor().is_test() {
                     break;
                 }
             }
@@ -263,4 +269,59 @@ pub(crate) fn apply_appearance(
 
 fn hex(rgb: Rgb) -> Option<gpui_kit::SharedString> {
     Some(rgb.hex().into())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::rich_ownership_test::offline_workbench;
+    use gpui_kit::{AppContext, TestAppContext};
+    use std::{fs, time::Duration};
+
+    #[gpui_kit::test]
+    async fn a_custom_theme_reloads_once_then_leaves_the_scheduler_idle(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("theme.toml");
+        fs::write(&path, "mode = \"dark\"").unwrap();
+        let (window, workbench) = offline_workbench(cx);
+        cx.update_window(window, |_, window, cx| {
+            workbench.update(cx, |app, cx| {
+                app.apply_theme(Some(path.to_str().unwrap()), window, cx);
+                assert!(app.theme.is_some() && app.dark);
+            });
+        })
+        .unwrap();
+
+        fs::write(&path, "mode = \"light\"").unwrap();
+        // The two writes can fall in the same filesystem clock tick.
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap();
+        cx.executor().timer(Duration::from_secs(3)).await;
+        cx.run_until_parked();
+        workbench.read_with(cx, |app, _| {
+            assert!(!app.dark);
+            assert!(app.status.starts_with("Theme reloaded:"));
+        });
+        assert!(!cx.dispatcher.scheduler().has_pending_tasks());
+    }
+
+    #[gpui_kit::test]
+    fn switching_to_a_builtin_drops_the_watch_before_it_polls(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("theme.toml");
+        fs::write(&path, "mode = \"dark\"").unwrap();
+        let (window, workbench) = offline_workbench(cx);
+        cx.update_window(window, |_, window, cx| {
+            workbench.update(cx, |app, cx| {
+                app.apply_theme(Some(path.to_str().unwrap()), window, cx);
+                assert!(app.theme_task.is_some());
+                app.set_builtin(false, window, cx);
+                assert!(app.theme_task.is_none());
+            });
+        })
+        .unwrap();
+    }
 }
