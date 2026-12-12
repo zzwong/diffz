@@ -424,9 +424,17 @@ impl Render for Workbench {
                     }
                 }),
             )
-            .capture_key_down(
-                cx.listener(|a, event: &KeyDownEvent, w, c| a.handle_keys(event, w, c)),
-            )
+            .capture_key_down(cx.listener(|a, event: &KeyDownEvent, w, c| {
+                if let Some(d) = &mut a.media.description {
+                    d.key_down(event, w);
+                }
+                a.handle_keys(event, w, c);
+            }))
+            .capture_key_up(cx.listener(|a, event: &KeyUpEvent, _, _| {
+                if let Some(d) = &mut a.media.description {
+                    d.keys.release(&event.keystroke.key);
+                }
+            }))
             .on_action(cx.listener(|a, _: &commands::Home, w, c| a.command(Command::Home, w, c)))
             .on_action(
                 cx.listener(|a, _: &commands::Recent, w, c| a.command(Command::Recent, w, c)),

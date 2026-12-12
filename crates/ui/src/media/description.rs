@@ -2,13 +2,37 @@
 use super::*;
 use crate::review_panels::PanelList;
 use diffz_core::review_details::description::{Access, Block, Failure, Picture, Source, blocks};
-use gpui_kit::SharedString;
+use gpui_kit::{KeyDownEvent, SharedString, Window};
 use std::sync::RwLock;
 
 pub(crate) struct Description {
     pub list: PanelList,
     pub parts: Vec<Part>,
     pub visible: Vec<usize>,
+    pub keys: PictureKeys,
+}
+
+/// Keep key lifetimes independent of focus and of which mat is currently drawn.
+#[derive(Default)]
+pub(crate) struct PictureKeys {
+    enter: bool,
+    space: bool,
+}
+
+impl PictureKeys {
+    fn held(&mut self, key: &str) -> Option<&mut bool> {
+        match key {
+            "enter" => Some(&mut self.enter),
+            "space" => Some(&mut self.space),
+            _ => None,
+        }
+    }
+
+    pub fn release(&mut self, key: &str) {
+        if let Some(held) = self.held(key) {
+            *held = false;
+        }
+    }
 }
 
 pub(crate) enum Part {
@@ -79,6 +103,22 @@ impl Description {
             list: PanelList::new(cx),
             parts: Vec::new(),
             visible: Vec::new(),
+            keys: PictureKeys::default(),
+        }
+    }
+
+    /// Even an unmarked second down must not arm GPUI's click on release.
+    /// Track the whole window, but only suppress clicks on our own controls.
+    pub fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window) {
+        if let Some(held) = self.keys.held(&event.keystroke.key)
+            && !event.is_held
+            && std::mem::replace(held, true)
+            && self
+                .parts
+                .iter()
+                .any(|part| matches!(part, Part::Image(p) if p.focus.is_focused(window)))
+        {
+            window.prevent_default();
         }
     }
 

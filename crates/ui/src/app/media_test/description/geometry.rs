@@ -1,5 +1,5 @@
 use super::*;
-use gpui_kit::{Bounds, Pixels};
+use gpui_kit::{App, Bounds, InputEvent, KeyDownEvent, KeyUpEvent, Keystroke, Pixels};
 
 const PANEL: &str = "overview-scroll-description";
 
@@ -108,6 +108,150 @@ fn end_then_enter_only_reveals_the_original_host(cx: &mut TestAppContext) {
             blobs.images.lock().unwrap().as_slice(),
             std::slice::from_ref(&first.picture.source)
         );
+    });
+}
+
+fn down(w: &mut Window, cx: &mut App, key: &'static str, is_held: bool) {
+    w.dispatch_event(
+        KeyDownEvent {
+            keystroke: Keystroke::parse(key).unwrap(),
+            is_held,
+            prefer_character_input: false,
+        }
+        .to_platform_input(),
+        cx,
+    );
+    w.render_frame(cx);
+}
+
+fn up(w: &mut Window, cx: &mut App, key: &'static str) {
+    w.dispatch_event(
+        KeyUpEvent {
+            keystroke: Keystroke::parse(key).unwrap(),
+        }
+        .to_platform_input(),
+        cx,
+    );
+    w.render_frame(cx);
+}
+
+#[gpui_kit::test]
+fn a_held_key_cannot_load_or_open_the_picture_it_revealed(cx: &mut TestAppContext) {
+    for key in ["enter", "space"] {
+        let blobs = Arc::new(Blobs::default());
+        let (app, v) = open(cx, &mixed(), blobs.clone());
+        v.update(|w, cx| {
+            w.press("tab", cx);
+            w.press("tab", cx);
+            w.press("end", cx);
+            assert!(!w.find(("description-host", 0usize)).visible());
+            down(w, cx, key, false);
+            prompt(w, 0, FIRST);
+            // Repeated downs, then synthetic repeat pairs after release.
+            for held in [false, true, true] {
+                down(w, cx, key, held);
+            }
+            up(w, cx, key);
+            for _ in 0..3 {
+                down(w, cx, key, true);
+                up(w, cx, key);
+            }
+        });
+        settle(v);
+        assert!(blobs.images.lock().unwrap().is_empty());
+        v.update(|w, cx| {
+            prompt(w, 0, FIRST);
+            w.press(key, cx);
+        });
+        settle(v);
+        assert_eq!(blobs.images.lock().unwrap().len(), 1);
+        v.update(|w, cx| {
+            revealed(w, 0);
+            down(w, cx, key, true);
+            up(w, cx, key);
+            assert!(app.read(cx).media.viewer.is_none());
+            w.press(key, cx);
+            assert!(app.read(cx).media.viewer_focus.is_focused(w));
+            w.press("escape", cx);
+            revealed(w, 0);
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn disclosure_must_be_visible_on_both_down_and_release(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let (_, v) = open(cx, &mixed(), blobs.clone());
+    v.update(|w, cx| {
+        w.press("tab", cx);
+        w.press("tab", cx);
+        w.press("end", cx);
+        down(w, cx, "enter", false);
+        w.scroll(PANEL, ScrollDelta::Pixels(point(px(0.), px(900.))), cx);
+        w.render_frame(cx);
+        prompt(w, 0, FIRST);
+        up(w, cx, "enter");
+        prompt(w, 0, FIRST);
+        down(w, cx, "space", false);
+        w.scroll(PANEL, ScrollDelta::Pixels(point(px(0.), px(-900.))), cx);
+        assert!(!w.find(("description-host", 0usize)).visible());
+        up(w, cx, "space");
+        prompt(w, 0, FIRST);
+    });
+    settle(v);
+    assert!(blobs.images.lock().unwrap().is_empty());
+}
+
+#[gpui_kit::test]
+fn key_release_elsewhere_does_not_arm_or_disable_a_prompt(cx: &mut TestAppContext) {
+    for key in ["enter", "space"] {
+        let blobs = Arc::new(Blobs::default());
+        let (_, v) = open(cx, &mixed(), blobs.clone());
+        v.update(|w, cx| {
+            w.press("tab", cx);
+            w.press("tab", cx);
+            w.press("end", cx);
+            down(w, cx, key, false);
+            w.press("tab", cx);
+            down(w, cx, key, false);
+            up(w, cx, key);
+            prompt(w, 1, "other.example.org");
+            w.press("shift-tab", cx);
+            prompt(w, 0, FIRST);
+            down(w, cx, key, false);
+            w.press("tab", cx);
+            up(w, cx, key);
+            w.press("shift-tab", cx);
+            prompt(w, 0, FIRST);
+            assert!(blobs.images.lock().unwrap().is_empty());
+            w.press(key, cx);
+        });
+        settle(v);
+        assert_eq!(blobs.images.lock().unwrap().len(), 1);
+    }
+}
+
+#[gpui_kit::test]
+fn a_keyboard_reveal_does_not_swallow_a_separate_click(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let (app, v) = open(cx, &mixed(), blobs.clone());
+    v.update(|w, cx| {
+        w.press("tab", cx);
+        w.press("tab", cx);
+        w.press("end", cx);
+        down(w, cx, "space", false);
+        prompt(w, 0, FIRST);
+        // AccessKit's default Click also dispatches a pointer down/up at the center.
+        w.click(("description-action", 0usize), cx);
+    });
+    settle(v);
+    assert_eq!(blobs.images.lock().unwrap().len(), 1);
+    v.update(|w, cx| {
+        down(w, cx, "space", true);
+        up(w, cx, "space");
+        assert!(app.read(cx).media.viewer.is_none());
+        w.click(("description-image", 0usize), cx);
+        assert!(app.read(cx).media.viewer_focus.is_focused(w));
     });
 }
 

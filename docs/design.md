@@ -451,8 +451,9 @@ state directory and opens no review.
   fits inside a 6 px inset. Captions say what is pending or why a read failed.
   Only a consent prompt names the full host and offers Load, with extra lines
   for long names. The full host and Load must fit together in the scroll
-  viewport. Activating a clipped prompt only focuses it and brings it into
-  view. Each action has its own focus stop. Resizing or reflow reveals the
+  viewport at press and release. Activating a clipped prompt only focuses it
+  and brings it into view. Holding Enter or Space does not count as pressing
+  again. Each action has its own focus stop. Resizing or reflow reveals the
   focused item without reversing ordinary scrolling. Enter or a click on a
   picture opens the fitted viewer without comparison controls. Esc reveals the
   same picture again. The Media page demonstrates Load with a bundled picture.

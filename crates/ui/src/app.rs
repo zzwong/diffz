@@ -460,6 +460,12 @@ impl Workbench {
             app.flush_on_shutdown(cx)
         }));
         subscriptions.push(cx.on_release(|app: &mut Self, _| app.media.close()));
+        subscriptions.push(cx.observe_window_activation(window, |app, _, _| {
+            // A key may have been released in another window.
+            if let Some(d) = &mut app.media.description {
+                d.keys = Default::default();
+            }
+        }));
         let weak = cx.entity().downgrade();
         window.on_window_should_close(cx, move |_, cx| {
             weak.update(cx, Self::can_close).unwrap_or(true)

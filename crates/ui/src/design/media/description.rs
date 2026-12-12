@@ -52,6 +52,11 @@ impl PromptLayout {
     }
 }
 
+fn activation(event: &KeyDownEvent) -> bool {
+    !event.keystroke.modifiers.modified()
+        && matches!(event.keystroke.key.as_str(), "enter" | "space")
+}
+
 impl DescriptionImage<'_> {
     pub fn draw(
         self,
@@ -66,7 +71,12 @@ impl DescriptionImage<'_> {
         let focus = self
             .focus
             .filter(|_| !matches!(self.mat, ImageMat::Load(..)));
-        slot.child(
+        slot.capture_key_down(|event, window, _| {
+            if event.is_held && activation(event) {
+                window.prevent_default();
+            }
+        })
+        .child(
             self.frame(skin, activate)
                 .test_support()
                 .when_some(focus, |d, f| d.track_focus(&f.clone().tab_stop(opens))),
@@ -125,26 +135,35 @@ impl DescriptionImage<'_> {
                 let measured = prompt.clone();
                 let viewport = scroll.clone();
                 let focus = self.focus.cloned();
+                let disclosed = move |window: &mut Window, cx: &mut App| {
+                    let Some(layout) = prompt.get() else {
+                        return false;
+                    };
+                    if layout.visible(&scroll, window) {
+                        return true;
+                    }
+                    if let Some(handle) = &focus {
+                        handle.focus(window, cx);
+                    }
+                    let mut target = layout.offset;
+                    target.y += layout.clip.center().y - layout.bounds.center().y;
+                    scroll.set_offset(target);
+                    window.refresh();
+                    false
+                };
+                // GPUI arms a click on down and delivers it on release. Check
+                // both frames: revealing the prompt must never arm the click.
+                let keyboard = disclosed.clone();
+                let pointer = disclosed.clone();
                 let load = button(("description-load", i), "Load", skin)
                     .style(crate::design::ButtonStyle::Quiet)
                     .on(Ground::Base)
                     .a11y_label(format!("Load {name} from {host}"))
                     .when_some(self.focus, |b, f| b.focus_handle(f))
                     .on_click(move |event, window, cx| {
-                        let Some(layout) = prompt.get() else { return };
-                        if layout.visible(&scroll, window) {
+                        if disclosed(window, cx) {
                             activate(event, window, cx);
-                            return;
                         }
-                        // A clipped activation only reveals the question. Never
-                        // queue consent to run when scrolling finishes.
-                        if let Some(handle) = &focus {
-                            handle.focus(window, cx);
-                        }
-                        let mut target = layout.offset;
-                        target.y += layout.clip.center().y - layout.bounds.center().y;
-                        scroll.set_offset(target);
-                        window.refresh();
                     });
                 frame
                     .aria_label(format!("{name} from {host}"))
@@ -165,6 +184,20 @@ impl DescriptionImage<'_> {
                             .child(
                                 div()
                                     .id(("description-action", i))
+                                    .capture_key_down(move |event, window, cx| {
+                                        if activation(event)
+                                            && !window.default_prevented()
+                                            && !keyboard(window, cx)
+                                        {
+                                            window.prevent_default();
+                                        }
+                                    })
+                                    .capture_any_mouse_down(move |event, window, cx| {
+                                        if event.button == MouseButton::Left && !pointer(window, cx)
+                                        {
+                                            cx.stop_propagation();
+                                        }
+                                    })
                                     .test_support()
                                     .child(load),
                             )
