@@ -9,6 +9,15 @@ use diffz_core::{
         conversation, place_rows,
     },
 };
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
+fn discussion_time(value: &str) -> Option<OffsetDateTime> {
+    // The parser accepts any byte between date and time. Require the RFC 3339 delimiter.
+    if !matches!(value.as_bytes().get(10), Some(b'T' | b't')) {
+        return None;
+    }
+    OffsetDateTime::parse(value, &Rfc3339).ok()
+}
 
 #[derive(Debug, Default)]
 pub(crate) enum Load<T> {
@@ -170,9 +179,11 @@ impl Conversation {
                     if let Some(row) = linked.next()
                         && linked.next().is_none()
                     {
-                        let parse = |s: &str| chrono::DateTime::parse_from_rfc3339(s).ok();
-                        let previous = row.discussion_updated_at.as_deref().and_then(parse);
-                        if let Some(at) = parse(&summary.updated_at)
+                        let previous = row
+                            .discussion_updated_at
+                            .as_deref()
+                            .and_then(discussion_time);
+                        if let Some(at) = discussion_time(&summary.updated_at)
                             && previous.is_none_or(|last| at > last)
                         {
                             row.discussion_updated_at = Some(summary.updated_at.clone());
@@ -761,6 +772,46 @@ pub(super) mod workbench_tests {
             &list,
         );
         super::Rows { rows, more: false }
+    }
+
+    #[test]
+    fn only_strictly_newer_discussion_details_replace_the_summary() {
+        let snapshot = SnapshotId("review".into());
+        let previous = "2026-11-09T00:00:00.1Z";
+        for (updated, newer) in [
+            ("2026-11-09T01:00:00.100000001+01:00", true),
+            ("2026-11-08T19:00:00.11-05:00", true),
+            ("2026-11-09T01:00:00.100+01:00", false),
+            ("2026-11-09T01:00:00.099999999+01:00", false),
+            ("2026-11-10T00:00:00", false),
+            ("2026-11-10X00:00:00Z", false),
+            ("2026-11-10T00:00:00+24:00", false),
+            ("2026-11-10T00:00:00Zextra", false),
+            ("2026-11-31T00:00:00Z", false),
+        ] {
+            let mut state = super::Conversation::default();
+            let mut rows = discussions(1);
+            rows.rows[0].discussion_updated_at = Some(previous.into());
+            state.list = Load::Loaded(rows);
+            let (ticket, _) = state.select(0, &snapshot, "head").unwrap();
+            let mut discussion = discussion_list(1).items.remove(0);
+            discussion.updated_at = updated.into();
+            discussion.resolved = false;
+            discussion.message_count = 2;
+            let detail = DiscussionDetail {
+                discussion,
+                messages: vec![],
+                event_cursor: "next".into(),
+            };
+            assert!(state.finish_thread(&ticket, Some((&snapshot, "head")), Ok(detail)));
+            let row = state.visible()[0].1;
+            assert_eq!(row.resolved, !newer, "{updated}");
+            assert_eq!(row.message_count, if newer { 2 } else { 1 }, "{updated}");
+            assert_eq!(
+                row.discussion_updated_at.as_deref(),
+                Some(if newer { updated } else { previous })
+            );
+        }
     }
 
     #[gpui_kit::test]
