@@ -1,4 +1,5 @@
 //! Side-effect boundaries. Native widgets never receive credentials, SQL or process handles.
+mod check_collection;
 pub mod entire;
 mod entire_context;
 mod entire_sessions;

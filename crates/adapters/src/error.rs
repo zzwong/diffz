@@ -10,6 +10,10 @@ pub(crate) fn sentence_end(text: &str) -> &'static str {
 
 /// Format new diagnostics only. Saved notices keep their original text.
 pub(crate) fn read_failure(resource: &str, error: AdapterError) -> ReviewNotice {
+    // A type error can quote the entire unexpected value. Notices are saved with the review.
+    if matches!(error, AdapterError::Json(_)) {
+        return ReviewNotice::Error(format!("{resource} could not be read."));
+    }
     let mut text = format!("{resource} unavailable: {error}");
     text.truncate(text.trim_end().len());
     text.push_str(sentence_end(&text));

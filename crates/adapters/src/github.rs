@@ -3,6 +3,7 @@ pub(crate) mod attachments;
 pub(crate) mod description;
 use crate::{
     AdapterError, Result,
+    check_collection::{nonempty, read_rows},
     error::{read_failure, sentence_end},
     process::{ProcessOutput, ProcessRequest, Runner, stderr_excerpt},
     provider::{Blame, ReviewProvider, ReviewRemote, SendOutcome, Span},
@@ -595,17 +596,10 @@ impl GithubReader {
         });
         overview.check_collection = Some(CheckCollection::Complete);
         for (kind, rows) in checks {
-            match rows {
-                Ok(rows) => overview
-                    .checks
-                    .extend(rows.iter().map(|v| check_row(v, kind))),
-                Err(e) => {
-                    overview.check_collection = Some(CheckCollection::Incomplete);
-                    overview
-                        .notices
-                        .push(read_failure(&format!("{kind} metadata"), e));
-                }
-            }
+            let checks = read_rows(&mut overview, &format!("{kind} metadata"), rows, |row| {
+                check_row(row, kind)
+            });
+            overview.checks.extend(checks);
         }
         match conversation {
             Ok(rows) => {
@@ -1213,35 +1207,34 @@ impl GithubReader {
             .collect())
     }
 }
-pub fn check_row(v: &Value, kind: &str) -> diffz_core::review_details::Check {
+pub fn check_row(v: &Value, kind: &str) -> Option<diffz_core::review_details::Check> {
+    v["id"].as_u64().filter(|id| *id > 0)?;
     let legacy = kind == "Status";
-    let state = v["state"].as_str().unwrap_or("unknown");
-    diffz_core::review_details::Check {
-        name: v[if legacy { "context" } else { "name" }]
-            .as_str()
-            .unwrap_or("Unnamed check")
-            .into(),
+    let (status, conclusion) = if legacy {
+        let state = nonempty(&v["state"])?;
+        let status = if state == "pending" {
+            "queued"
+        } else {
+            "completed"
+        };
+        (status, Some(state))
+    } else {
+        let conclusion = match &v["conclusion"] {
+            Value::Null => None,
+            value => Some(nonempty(value)?),
+        };
+        (nonempty(&v["status"])?, conclusion)
+    };
+    Some(diffz_core::review_details::Check {
+        name: nonempty(&v[if legacy { "context" } else { "name" }])?.into(),
         kind: kind.into(),
-        status: if legacy {
-            if state == "pending" {
-                "queued"
-            } else {
-                "completed"
-            }
-        } else {
-            v["status"].as_str().unwrap_or("unknown")
-        }
-        .into(),
-        conclusion: if legacy {
-            Some(state.into())
-        } else {
-            v["conclusion"].as_str().map(str::to_owned)
-        },
+        status: status.into(),
+        conclusion: conclusion.map(str::to_owned),
         url: v[if legacy { "target_url" } else { "html_url" }]
             .as_str()
             .filter(|u| u.starts_with("https://"))
             .map(str::to_owned),
-    }
+    })
 }
 
 fn target(

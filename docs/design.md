@@ -344,6 +344,8 @@ snapshots have only plain strings, so they always use `note`. GitHub and
 GitLab save the outcome of check collection separately. An empty result
 gets an explanation even beside a reviewer or conversation error. A failed
 read shows its diagnostic without claiming that the revision had no checks.
+Malformed rows leave valid results visible. Their notice names the resource
+without quoting the response.
 
 A modal keeps Tab inside, closes on Esc or a click on the backdrop, and
 gives focus back to the control that opened it. Tab stays inside through

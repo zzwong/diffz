@@ -160,6 +160,101 @@ fn malformed_approvals_keep_the_checks_and_report_a_bounded_error() {
 
 #[test]
 #[cfg(unix)]
+fn malformed_lists_never_copy_the_response_into_saved_notices() {
+    use diffz_core::review_details::{CheckCollection, ReviewNotice};
+    use serde_json::json;
+
+    for (resource, label, checks) in [
+        ("reviewers", "Reviewer states", 2),
+        ("pipelines", "Pipelines", 0),
+        ("jobs", "Pipeline jobs", 1),
+    ] {
+        let snapshot = snapshot_with(json!({resource:[200, "private".repeat(1024)]}));
+        let overview = snapshot.overview;
+        assert_eq!(overview.checks.len(), checks);
+        assert_eq!(
+            overview.check_collection,
+            Some(if resource == "reviewers" {
+                CheckCollection::Complete
+            } else {
+                CheckCollection::Incomplete
+            })
+        );
+        let saved = serde_json::to_string(&overview.notices).unwrap();
+        assert!(!saved.contains("private") && saved.len() < 100);
+        assert_eq!(
+            overview.notices,
+            [ReviewNotice::Error(format!("{label} could not be read."))]
+        );
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn malformed_pipelines_are_not_an_empty_read_or_another_revision() {
+    use diffz_core::review_details::{CheckCollection, ReviewNotice};
+    use serde_json::json;
+
+    let other = json!({"id":4,"sha":"a".repeat(40),"status":"running"});
+    let valid = snapshot_with(json!({"pipelines":[200,[other]]})).overview;
+    assert_eq!(valid.check_collection, Some(CheckCollection::Complete));
+    assert!(valid.checks.is_empty() && valid.notices.is_empty());
+
+    let head = "b".repeat(40);
+    for rows in [
+        json!([{"id":5,"status":"success"}]),
+        json!([other, null, {"id":6,"sha":"private","status":"success"},
+            {"id":0,"sha":head,"status":"success"}, {"sha":head,"status":"success"},
+            {"id":7,"sha":head,"status":" "}, {"id":8,"sha":head}]),
+    ] {
+        let bad = snapshot_with(json!({"pipelines":[200,rows]})).overview;
+        assert_eq!(bad.check_collection, Some(CheckCollection::Incomplete));
+        assert!(bad.checks.is_empty());
+        assert_eq!(
+            bad.notices,
+            [ReviewNotice::Error(
+                "Some pipelines could not be read.".into()
+            )]
+        );
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn malformed_check_rows_keep_valid_siblings_and_report_each_resource_once() {
+    use diffz_core::review_details::{CheckCollection, ReviewNotice};
+    use serde_json::json;
+
+    let head = "b".repeat(40);
+    let overview = snapshot_with(json!({
+        "pipelines":[200,[null, {"id":5,"sha":head,"status":"running"},
+            {"id":7,"sha":head,"status":"pending"}]],
+        "jobs":[200,[null, {"id":0,"name":"Test","status":"running"},
+            {"id":6,"name":"Test","status":"success"}, {"id":8,"status":"success"},
+            {"id":9,"name":" " ,"status":"running"}, {"id":10,"name":"Build"},
+            {"id":"private","name":"Build","status":"running"}]]
+    }))
+    .overview;
+    assert_eq!(overview.check_collection, Some(CheckCollection::Incomplete));
+    assert_eq!(
+        overview
+            .checks
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Pipeline #5", "Test", "Pipeline #7", "Test"]
+    );
+    assert_eq!(
+        overview.notices,
+        [
+            ReviewNotice::Error("Some pipelines could not be read.".into()),
+            ReviewNotice::Error("Some pipeline jobs could not be read.".into()),
+        ]
+    );
+}
+
+#[test]
+#[cfg(unix)]
 fn gitlab_http_notices_end_in_periods_and_omit_response_bodies() {
     use diffz_core::review_details::ReviewNotice;
     let snapshot = snapshot_with(serde_json::json!({

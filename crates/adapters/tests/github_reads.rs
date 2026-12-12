@@ -45,15 +45,17 @@ fn path_encoder() {
 #[test]
 fn check_metadata_distinguishes_running_and_completed() {
     let running = diffz_adapters::github::check_row(
-        &serde_json::json!({"name":"Build","status":"in_progress","conclusion":null}),
+        &serde_json::json!({"id":1,"name":"Build","status":"in_progress","conclusion":null}),
         "Workflow",
-    );
+    )
+    .unwrap();
     assert_eq!(running.status, "in_progress");
     assert!(running.conclusion.is_none());
     let failed = diffz_adapters::github::check_row(
-        &serde_json::json!({"context":"Tests","state":"failure"}),
+        &serde_json::json!({"id":2,"context":"Tests","state":"failure"}),
         "Status",
-    );
+    )
+    .unwrap();
     assert_eq!(failed.conclusion.as_deref(), Some("failure"));
 }
 
@@ -104,6 +106,8 @@ fn pipelined_snapshot_rechecks_head_and_account_and_refetches_after_a_move() {
         "head-moves-once",
         "http-errors",
         "conversation-error",
+        "malformed-lists",
+        "mixed-rows",
     ] {
         let temp = tempfile::tempdir().unwrap();
         let gh = temp.path().join("gh");
@@ -117,6 +121,12 @@ mode="$(cat mode)"
 for endpoint do :; done
 http() {
     case "$mode:$endpoint" in
+        malformed-lists:*/issues/1/comments*|malformed-lists:*/actions/runs*) printf 'HTTP/2 200\r\n\r\n"private"' ;;
+        malformed-lists:*/check-runs*) printf 'HTTP/2 200\r\n\r\n{"check_runs":"private"}' ;;
+        malformed-lists:*/status*) printf 'HTTP/2 200\r\n\r\n{"statuses": private}' ;;
+        mixed-rows:*/check-runs*) printf 'HTTP/2 200\r\n\r\n{"check_runs":[null,{"id":1,"name":"Test","status":"queued"},{"id":2,"status":"queued"},{"id":"private","name":"Test","status":"queued"}]}' ;;
+        mixed-rows:*/actions/runs*) printf 'HTTP/2 200\r\n\r\n{"workflow_runs":[{"id":3,"name":"Build","status":"completed","conclusion":"success"},{"id":4,"name":"Build"},{"id":5,"name":" ","status":"queued"}]}' ;;
+        mixed-rows:*/status*) printf 'HTTP/2 200\r\n\r\n{"statuses":[{"id":6,"context":"CI","state":"pending"},{"id":7,"state":"success"},{"id":8,"context":"CI","state":null}]}' ;;
         conversation-error:*/issues/1/comments*|http-errors:*/issues/1/comments*|http-errors:*/actions/runs*) printf 'HTTP/2 503\r\n\r\nprivate' ;;
         *) printf 'HTTP/2 200\r\n\r\n%s' "$1" ;;
     esac
@@ -196,6 +206,34 @@ esac
                     result.unwrap_err().to_string(),
                     "the GitHub account changed while the snapshot was captured",
                 );
+                1
+            }
+            "mixed-rows" | "malformed-lists" => {
+                use diffz_core::review_details::ReviewNotice;
+                let overview = result.unwrap().overview;
+                assert_eq!(overview.check_collection, Some(CheckCollection::Incomplete));
+                let saved = serde_json::to_string(&overview.notices).unwrap();
+                assert!(!saved.contains("private"));
+                assert!(
+                    overview
+                        .notices
+                        .iter()
+                        .all(|n| matches!(n, ReviewNotice::Error(s) if s.len() < 100))
+                );
+                if mode == "mixed-rows" {
+                    assert_eq!(
+                        overview
+                            .checks
+                            .iter()
+                            .map(|c| c.name.as_str())
+                            .collect::<Vec<_>>(),
+                        ["Test", "Build", "CI"]
+                    );
+                    assert_eq!(overview.notices.len(), 3);
+                } else {
+                    assert!(overview.checks.is_empty());
+                    assert_eq!(overview.notices.len(), 4);
+                }
                 1
             }
             "conversation-error" => {

@@ -695,20 +695,20 @@ mod tests {
 
         let checks = [
             github::check_row(
-                &json!({"status":"completed", "conclusion":"success"}),
+                &json!({"id":1,"name":"Build","status":"completed", "conclusion":"success"}),
                 "Workflow",
-            ),
-            gitlab::check(&json!({"status":"running"}), "Pipeline"),
+            ).unwrap(),
+            gitlab::check(&json!({"id":2,"status":"running"}), "Pipeline").unwrap(),
             check("Gate", "completed", Some("skipped")),
             gitlab::check(
-                &json!({"status":"failed", "web_url":"https://ci.example/test"}),
+                &json!({"id":3,"name":"Test","status":"failed", "web_url":"https://ci.example/test"}),
                 "Job",
-            ),
-            github::check_row(&json!({"state":"pending"}), "Status"),
+            ).unwrap(),
+            github::check_row(&json!({"id":4,"context":"CI","state":"pending"}), "Status").unwrap(),
             check("Future", "success", Some("unrecognized")),
             check("Check", "completed", Some("neutral")),
             check("Gate", "completed", Some("error")),
-            gitlab::check(&json!({"status":"canceled"}), "Job"),
+            gitlab::check(&json!({"id":5,"name":"Test","status":"canceled"}), "Job").unwrap(),
             check("Check", "completed", Some("timed_out")),
         ];
         let groups = grouped_checks(&checks);

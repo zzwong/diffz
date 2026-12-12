@@ -1,6 +1,7 @@
 //! glab transport for a chosen host. Reads have limits; uncertain writes stay one-shot.
 use crate::{
     Result,
+    check_collection::{nonempty, read_rows},
     error::read_failure,
     github::{HttpResponse, decode_http, decode_path, quote_path, ref_name},
     process::{ProcessRequest, Runner},
@@ -774,49 +775,39 @@ impl GitlabReader {
                 comment.start_line = None;
             }
         }
-        match self.pages(a, &format!("{}/pipelines", a.root()), c.clone()) {
-            Ok(pipelines) => {
-                overview.check_collection = Some(CheckCollection::Complete);
-                if pipelines
-                    .iter()
-                    .filter(|p| p["sha"].as_str() == Some(t.head.as_str()))
-                    .count()
-                    > 10
-                {
-                    overview.notices.push(ReviewNotice::Fact(
-                        "Only the newest 10 pipelines for this revision are shown.".into(),
-                    ));
-                }
-                for p in pipelines
-                    .iter()
-                    .filter(|p| p["sha"].as_str() == Some(t.head.as_str()))
-                    .take(10)
-                {
-                    if overview.checks.len() >= 500 {
-                        break;
-                    }
-                    overview.checks.push(check(p, "Pipeline"));
-                    if let Some(id) = p["id"].as_u64() {
-                        match self.pages(
-                            a,
-                            &format!("projects/{}/pipelines/{id}/jobs", t.repository.id),
-                            c.clone(),
-                        ) {
-                            Ok(jobs) => {
-                                overview.checks.extend(jobs.iter().map(|j| check(j, "Job")))
-                            }
-                            Err(e) => {
-                                overview.check_collection = Some(CheckCollection::Incomplete);
-                                overview.notices.push(read_failure("Pipeline jobs", e));
-                            }
-                        }
-                    }
-                }
+        overview.check_collection = Some(CheckCollection::Complete);
+        // Validate before filtering: a missing SHA is not evidence of another revision.
+        let mut pipelines = read_rows(
+            &mut overview,
+            "Pipelines",
+            self.pages(a, &format!("{}/pipelines", a.root()), c.clone()),
+            |p| {
+                Some((
+                    sha(p, "/sha").ok()?,
+                    p["id"].as_u64()?,
+                    check(p, "Pipeline")?,
+                ))
+            },
+        );
+        pipelines.retain(|(sha, _, _)| *sha == t.head);
+        if pipelines.len() > 10 {
+            overview.notices.push(ReviewNotice::Fact(
+                "Only the newest 10 pipelines for this revision are shown.".into(),
+            ));
+        }
+        for (_, id, pipeline) in pipelines.into_iter().take(10) {
+            if overview.checks.len() >= 500 {
+                break;
             }
-            Err(e) => {
-                overview.check_collection = Some(CheckCollection::Incomplete);
-                overview.notices.push(read_failure("Pipelines", e));
-            }
+            overview.checks.push(pipeline);
+            let path = format!("projects/{}/pipelines/{id}/jobs", t.repository.id);
+            let jobs = read_rows(
+                &mut overview,
+                "Pipeline jobs",
+                self.pages(a, &path, c.clone()),
+                |j| check(j, "Job"),
+            );
+            overview.checks.extend(jobs);
         }
         if self.target(a, c)? != t {
             return Err(
@@ -1004,8 +995,14 @@ fn confirmed_approval(v: &Value) -> Option<bool> {
     Some(approved && left == 0 && !votes.is_empty())
 }
 
-pub fn check(v: &Value, kind: &str) -> Check {
-    let status = v["status"].as_str().unwrap_or("unknown");
+pub fn check(v: &Value, kind: &str) -> Option<Check> {
+    let id = v["id"].as_u64().filter(|id| *id > 0)?;
+    let name = if kind == "Pipeline" && v["name"].is_null() {
+        format!("Pipeline #{id}")
+    } else {
+        nonempty(&v["name"])?.to_owned()
+    };
+    let status = nonempty(&v["status"])?;
     let conclusion = match status {
         "success" => Some("success"),
         "failed" => Some("failure"),
@@ -1013,11 +1010,8 @@ pub fn check(v: &Value, kind: &str) -> Check {
         "skipped" => Some("skipped"),
         _ => None,
     };
-    Check {
-        name: v["name"]
-            .as_str()
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("Pipeline #{}", v["id"])),
+    Some(Check {
+        name,
         kind: kind.into(),
         status: if conclusion.is_some() {
             "completed".into()
@@ -1029,7 +1023,7 @@ pub fn check(v: &Value, kind: &str) -> Check {
             .as_str()
             .filter(|s| s.starts_with("https://"))
             .map(str::to_owned),
-    }
+    })
 }
 pub fn discussion_comments(ds: &[Value], overview: &mut Overview) -> Vec<ThreadComment> {
     let mut out = vec![];
