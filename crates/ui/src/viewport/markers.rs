@@ -70,6 +70,9 @@ impl Tally {
         }
         self
     }
+    fn has_report_or_draft(self) -> bool {
+        self.drafts + self.findings + self.annotations > 0
+    }
     fn marker(self) -> Marker {
         use Severity::*;
         Marker {
@@ -110,8 +113,13 @@ impl Stop {
     fn label(&self) -> String {
         let (side, n) = self.source;
         let mut place = side.span(n, n);
-        if let Some((other, old)) = self.other {
-            place = format!("{} / {place}", other.span(old, old));
+        if let Some((other, line)) = self.other {
+            let second = other.span(line, line);
+            place = if side == Side::Left {
+                format!("{place} / {second}")
+            } else {
+                format!("{second} / {place}")
+            };
         }
         format!(
             "{place} · {} · {}.",
@@ -193,21 +201,31 @@ impl MarkerIndex {
                 };
                 let mut tally = at(source);
                 self.positions.insert(source, position);
-                if let Some(old) = other {
+                let here = tally.has_report_or_draft() || ends.contains(&source);
+                let (source, other) = if let Some(old) = other {
                     self.positions.insert(old, position);
-                    tally = tally.combine(at(old));
-                }
-                if tally.marker().count > tally.threads
-                    || ends.contains(&source)
-                    || other.is_some_and(|old| ends.contains(&old))
-                {
-                    self.stops.push(Stop {
-                        position,
-                        source,
-                        other,
-                        tally,
-                    });
-                }
+                    let left = at(old);
+                    tally = tally.combine(left);
+                    // Anchor navigation and clicks to a side with a stop of its own.
+                    // A range interior alone would disappear on returning to split.
+                    if here {
+                        (source, Some(old))
+                    } else if left.has_report_or_draft() || ends.contains(&old) {
+                        (old, Some(source))
+                    } else {
+                        continue;
+                    }
+                } else if here {
+                    (source, None)
+                } else {
+                    continue;
+                };
+                self.stops.push(Stop {
+                    position,
+                    source,
+                    other,
+                    tally,
+                });
             }
         }
     }
@@ -339,18 +357,12 @@ impl Viewport {
             .and_then(|p| self.markers.get(p))
             .is_some()
     }
-    pub(super) fn other_marker_side(&self) -> Option<SourcePoint> {
-        let s = self.selection.as_ref()?;
-        if self.split || s.start != s.end {
-            return None;
-        }
-        let stop = self.markers.get(self.selected_position()?)?;
-        let old = stop.other?;
-        Some(self.point_at(if s.end.side == Side::Right {
-            old
-        } else {
-            stop.source
-        }))
+    pub(crate) fn selects_marker(&self, point: &SourcePoint) -> bool {
+        self.selected_position().is_some_and(|pos| {
+            self.markers
+                .get(pos)
+                .is_some_and(|s| s.source == (point.side, point.line))
+        })
     }
     pub(crate) fn marker_label(&self) -> Option<String> {
         Some(self.markers.get(self.selected_position()?)?.label())

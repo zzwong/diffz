@@ -706,10 +706,16 @@ accessible description. See Rows in the gallery.
 Unified context joins the old and new coordinates of the same row. Split
 keeps a target on each marked side, left before right. If the space clear
 of both panels cannot fit two gutters and eight source columns per side,
-the diff uses unified rows until it has room again. A ranged conversation
-adds a stop only at its end, but joins other items on a marked line inside
-the range. M and Shift+M step
-through the displayed lines of this file and wrap at either end. Enter
+the diff uses unified rows until it has room again. If two number columns
+would crowd out the marker or the first tab stop, the old number sits above
+the new one. Each still selects its own side. Changing the layout keeps the
+selection on its source side, including the byte columns at both ends.
+
+A ranged conversation adds a stop only at its end, but joins other items on
+a marked line inside the range. The reader opens beside that line and names
+the chosen conversation’s side and range. Read Conversations Together labels
+each excerpt separately. M and Shift+M step through the displayed lines of
+this file and wrap at either end. Enter
 opens the marker at the moving end of the selection. Clicking the same
 marker opens the same item or list. Use the arrow keys to pick an item
 and Esc to reveal the opening line again. Release Enter or Space before

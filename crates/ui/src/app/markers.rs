@@ -98,6 +98,16 @@ impl Workbench {
         cx.notify();
     }
 
+    pub(crate) fn keep_marker_selection(&self, view: &Viewport, point: &SourcePoint) -> bool {
+        // A blocked click during discard still selects the clicked line, so C
+        // cannot silently open a different range under that marker.
+        view.selects_marker(point)
+            && !self.pending_discard.as_ref().is_some_and(|(snapshot, id)| {
+                snapshot == &point.snapshot
+                    && view.marker_targets().contains(&Target::Draft(id.clone()))
+            })
+    }
+
     pub(crate) fn open_marker(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.panel != Panel::None || self.context_menu || self.media.viewer.is_some() {
             return true;

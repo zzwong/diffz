@@ -341,9 +341,10 @@ impl Workbench {
             })
         };
         // Wrap at the uncovered edge even when the two lanes share a column.
-        let source_width =
-            (self.settings.split && self.inspector_visible && !v.borrow().rows.is_empty())
-                .then(|| self.diff_pane_width(window));
+        let source_width = (self.inspector_visible
+            && !v.borrow().rows.is_empty()
+            && (self.settings.split || v.borrow().has_markers()))
+        .then(|| self.diff_pane_width(window));
         self.source_control(cx)
             .cursor(v.borrow().hover_cursor)
             .relative()
@@ -382,10 +383,12 @@ impl Workbench {
                     if let Some(v) = &this.viewport {
                         let mut v = v.borrow_mut();
                         if let Some(point) = v.comment_hit(event.position) {
-                            v.selection = Some(SourceSelection {
-                                start: point.clone(),
-                                end: point,
-                            });
+                            if !this.keep_marker_selection(&v, &point) {
+                                v.selection = Some(SourceSelection {
+                                    start: point.clone(),
+                                    end: point,
+                                });
+                            }
                             comment = true;
                         } else if let Some(point) = v.line_number_hit(event.position, window) {
                             v.select_source_line(point);

@@ -122,7 +122,23 @@ impl Workbench {
             // After Escape, C must still address the stored range rather
             // than creating a second draft at just the painted endpoint.
             if let Some(view) = &self.viewport {
-                view.borrow_mut().selection = Some(selection.clone());
+                let mut view = view.borrow_mut();
+                // Drafts store lines, not byte columns. Keep the exact source
+                // selection if it already addresses this draft.
+                if let Some(s) = &view.selection
+                    && s.start.file == d.file
+                    && s.end.file == d.file
+                    && s.start.snapshot == d.snapshot
+                    && s.end.snapshot == d.snapshot
+                    && s.start.side == d.side
+                    && s.end.side == d.side
+                    && s.start.line == d.start_line
+                    && s.end.line == d.line
+                {
+                    selection = s.clone();
+                } else {
+                    view.selection = Some(selection.clone());
+                }
             }
         }
         // The excerpt follows the chosen root, but the reader belongs beside

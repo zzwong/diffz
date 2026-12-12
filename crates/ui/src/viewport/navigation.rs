@@ -380,7 +380,7 @@ impl Viewport {
 }
 
 impl MeasuredRow {
-    fn source_number(&self, cell: &MeasuredCell, side: Side) -> Option<u32> {
+    pub(super) fn source_number(&self, cell: &MeasuredCell, side: Side) -> Option<u32> {
         if cell.side == side {
             Some(cell.cell.number)
         } else if self.unified && side == Side::Left && cell.cell.kind == RowKind::Context {

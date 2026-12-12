@@ -395,7 +395,13 @@ fn marker_fallback_preserves_old_context_and_long_numbers(cx: &mut TestAppContex
         app.update(c, |a, c| {
             let mut v = a.viewport.as_ref().unwrap().borrow_mut();
             assert!(!v.split && v.marker_visible());
-            assert_eq!(v.selection.as_ref().unwrap().end.line, 1000000);
+            let end = &v.selection.as_ref().unwrap().end;
+            assert_eq!((end.side, end.line), (Side::Left, 999998));
+            assert!(
+                v.marker_label()
+                    .unwrap()
+                    .contains("Left · line 999998 / Right · line 1000000")
+            );
             v.insert_context(0, true, 999997, 999999, vec!["above".into()]);
             v.insert_context(0, false, 1000001, 1000003, vec!["below".into()]);
             c.notify();

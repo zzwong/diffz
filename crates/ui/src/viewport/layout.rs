@@ -113,14 +113,19 @@ impl Viewport {
                 unified,
                 old_number,
             } => {
-                let gutter = self.gutter_width(unified, window);
                 let col = if unified {
                     self.width
                 } else {
                     (self.width - 1.0) / 2.0
                 };
+                let gutter = self.gutter;
                 let mut cells = vec![];
-                let mut height = lh;
+                let mut height = if self.stacked_numbers && old_number.is_some() && right.is_some()
+                {
+                    2. * lh
+                } else {
+                    lh
+                };
                 for (side, cell) in [(Side::Left, left), (Side::Right, right)] {
                     if let Some(cell) = cell {
                         let note = (cell.ending == LineEnding::None).then(|| {
@@ -312,6 +317,17 @@ impl Viewport {
         }
         self.height = f32::from(bounds.size.height);
         let geometry_changed = self.prepare_geometry(width);
+        if geometry_changed {
+            // Keep the marker and the first tab stop clear. Every row uses the
+            // same number layout, even if only one side has a line there.
+            self.gutter = self.gutter_width(!self.split, window);
+            self.stacked_numbers = !self.split
+                && width
+                    < self.gutter + BAR + label_width("0000", self.font_size, &self.family, window);
+            if self.stacked_numbers {
+                self.gutter = self.gutter_width(false, window);
+            }
+        }
         if geometry_changed || self.pending_anchor {
             self.restore_anchor(window);
             self.pending_anchor = false;

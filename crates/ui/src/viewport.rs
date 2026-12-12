@@ -183,6 +183,8 @@ pub struct Viewport {
     pub pull: (i8, f32),
     height_index: HeightIndex,
     digits: usize,
+    gutter: f32,
+    stacked_numbers: bool,
     /// Display-row positions of hunk headers, kept in sync when rows change.
     hunk_rows: Vec<usize>,
     /// Byte range on the anchored line to reveal horizontally; `restore_anchor` clears it.
@@ -226,6 +228,8 @@ impl Viewport {
             marker_width: None,
             marker_focus: false,
             digits,
+            gutter: 0.,
+            stacked_numbers: false,
             hunk_rows: hunk_rows(&rows),
             height_index: HeightIndex::new(rows.len(), 28.0),
             snapshot,
@@ -279,18 +283,8 @@ impl Viewport {
     }
 
     pub(crate) fn fit_split(&mut self, split: bool) {
-        let other = self.other_marker_side();
+        // Layout changes the displayed cells, never the source selection.
         self.reflow(split, self.wrap, self.font_size);
-        // A unified context line can carry a marker on just the old side.
-        if let Some(end) = other
-            && !self.selected_marker()
-            && self.marked(end.side, end.line)
-        {
-            self.selection = Some(SourceSelection {
-                start: end.clone(),
-                end,
-            });
-        }
     }
 
     fn reflow(&mut self, split: bool, wrap: bool, font_size: f32) {
@@ -421,10 +415,23 @@ impl Viewport {
                 }
                 let line = cell.native.as_ref().ok()?;
                 let cy = y - p.y - PAD;
-                if cy < 0.0 || cy >= line.height {
+                let numbers = self.stacked_numbers && x < cell.number_end();
+                let height = if numbers {
+                    line.line_height
+                        * if cell.cell.kind == RowKind::Context {
+                            2.
+                        } else {
+                            1.
+                        }
+                } else {
+                    line.height
+                };
+                if cy < 0.0 || cy >= height {
                     return None;
                 }
-                let byte = if x < cell.x + cell.gutter {
+                let byte = if numbers {
+                    0
+                } else if x < cell.x + cell.gutter {
                     line.source_at_fragment((cy / line.line_height) as usize)
                 } else {
                     line.hit(x - cell.x - cell.gutter + frame.horizontal, cy)?
@@ -457,10 +464,16 @@ impl Viewport {
             .cells
             .iter()
             .find(|c| c.side == point.side && c.cell.number == point.line)?;
-        if x >= cell.x + cell.gutter - 25. - crate::design::MARKER_WIDTH {
+        if x >= cell.number_end() {
             return None;
         }
-        if row.row.unified {
+        if self.stacked_numbers {
+            let y = f32::from(position.y - frame.bounds.top()) - row.y - PAD;
+            if cell.cell.kind == RowKind::Context && y < cell.native.as_ref().ok()?.line_height {
+                point.side = Side::Left;
+                point.line = row.row.old_number?;
+            }
+        } else if row.row.unified {
             let old_end = cell.x
                 + 8.
                 + label_width(
@@ -531,7 +544,7 @@ impl Viewport {
     }
     /// The line numbers painted in a cell's gutter.
     fn number_label(&self, row: &MeasuredRow, cell: &MeasuredCell) -> String {
-        if row.unified {
+        if row.unified && !self.stacked_numbers {
             format!(
                 "{:>d$} {:>d$}",
                 row.old_number.map(|n| n.to_string()).unwrap_or_default(),
@@ -578,6 +591,12 @@ impl Viewport {
             cell.cell.text.len()
         };
         (lo < hi).then_some(lo..hi)
+    }
+}
+
+impl MeasuredCell {
+    fn number_end(&self) -> f32 {
+        self.x + self.gutter - 25. - crate::design::MARKER_WIDTH
     }
 }
 

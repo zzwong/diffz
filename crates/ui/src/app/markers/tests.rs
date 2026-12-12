@@ -5,6 +5,7 @@ use diffz_core::{discussion::SOURCE, patch::parse_patch};
 use gpui_kit::test::TestWindowExt;
 
 mod interaction;
+mod reflow;
 
 fn finding(side: Side, start: u32, end: u32, severity: Severity) -> Annotation {
     Annotation {

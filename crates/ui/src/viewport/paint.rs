@@ -76,7 +76,7 @@ impl Viewport {
                 };
                 window.paint_quad(fill(cb, bg));
                 if self.selection.as_ref().is_some_and(|s| {
-                    s.start == s.end && s.end.side == cell.side && s.end.line == cell.cell.number
+                    s.start == s.end && p.row.source_number(cell, s.end.side) == Some(s.end.line)
                 }) {
                     window.paint_quad(fill(cb, skin.accent.opacity(0.12)));
                 }
@@ -113,9 +113,25 @@ impl Viewport {
                         bounds: cb.intersect(&frame.bounds),
                     }),
                     |window| {
+                        let mut at = point(x + px(NUMBER_INSET), y + px(PAD));
+                        if self.stacked_numbers
+                            && cell.cell.kind == RowKind::Context
+                            && let Some(old) = p.row.old_number
+                        {
+                            paint_label(
+                                &old.to_string(),
+                                at,
+                                skin.muted,
+                                self.font_size,
+                                &self.family,
+                                window,
+                                cx,
+                            );
+                            at.y += px((self.font_size * 1.4).ceil());
+                        }
                         paint_label(
                             &number,
-                            point(x + px(NUMBER_INSET), y + px(PAD)),
+                            at,
                             skin.muted,
                             self.font_size,
                             &self.family,
