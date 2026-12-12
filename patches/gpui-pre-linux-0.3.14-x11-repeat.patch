@@ -1,17 +1,18 @@
 diff --git a/vendor/gpui-pre-linux/src/linux/x11/client.rs b/vendor/gpui-pre-linux/src/linux/x11/client.rs
-index 4707099..41a072e 100644
+index 4707099..9de2b5e 100644
 --- a/vendor/gpui-pre-linux/src/linux/x11/client.rs
 +++ b/vendor/gpui-pre-linux/src/linux/x11/client.rs
-@@ -207,6 +207,8 @@ pub struct X11ClientState {
+@@ -207,6 +207,9 @@ pub struct X11ClientState {
      xkb_context: xkbc::Context,
      pub(crate) xcb_connection: Rc<XCBConnection>,
      xkb_device_id: i32,
 +    detectable_repeat: bool,
++    legacy_release: Option<(u8, u32)>,
 +    keys_down: [u8; 32],
      client_side_decorations_supported: bool,
      pub(crate) x_root_index: usize,
      pub(crate) resource_database: Database,
-@@ -462,6 +464,22 @@ impl X11Connection {
+@@ -462,6 +465,22 @@ impl X11Connection {
          )?;
          anyhow::ensure!(xkb.supported, "X server does not support XKB");
 
@@ -34,16 +35,17 @@ index 4707099..41a072e 100644
          let events = xkb::EventType::STATE_NOTIFY
              | xkb::EventType::MAP_NOTIFY
              | xkb::EventType::NEW_KEYBOARD_NOTIFY;
-@@ -553,6 +571,8 @@ impl X11Connection {
+@@ -553,6 +572,9 @@ impl X11Connection {
                  xkb_context,
                  xcb_connection,
                  xkb_device_id,
 +                detectable_repeat,
++                legacy_release: None,
 +                keys_down: [0; 32],
                  client_side_decorations_supported,
                  x_root_index,
                  resource_database,
-@@ -682,6 +702,7 @@ impl X11Client {
+@@ -682,6 +704,7 @@ impl X11Client {
          &self,
          xcb_connection: &XCBConnection,
      ) -> Result<(), EventHandlerError> {
@@ -51,7 +53,7 @@ index 4707099..41a072e 100644
          loop {
              let mut events = Vec::new();
              let mut windows_to_refresh = HashSet::new();
-@@ -699,7 +720,7 @@ impl X11Client {
+@@ -699,7 +722,7 @@ impl X11Client {
                              Event::Expose(expose_event) => {
                                  windows_to_refresh.insert(expose_event.window);
                              }
@@ -60,7 +62,7 @@ index 4707099..41a072e 100644
                                  if let Some(last_keymap_change_event) =
                                      last_keymap_change_event.take()
                                  {
-@@ -1086,6 +1107,11 @@ impl X11Client {
+@@ -1086,6 +1109,11 @@ impl X11Client {
                      .context("X11: Failed to handle property notify")
                      .log_err();
              }
@@ -72,18 +74,22 @@ index 4707099..41a072e 100644
              Event::FocusIn(event) => {
                  let window = self.get_window(event.event)?;
                  window.set_active(true);
-@@ -1178,6 +1204,10 @@ impl X11Client {
+@@ -1178,6 +1206,14 @@ impl X11Client {
                  let modifiers = modifiers_from_state(event.state);
                  state.modifiers = modifiers;
                  state.pre_key_char_down.take();
 +                let byte = &mut state.keys_down[usize::from(event.detail / 8)];
 +                let mask = 1 << (event.detail % 8);
-+                let is_held = *byte & mask != 0;
++                let already_down = *byte & mask != 0;
 +                *byte |= mask;
++                // If an older server declined detectable repeat, a pair split
++                // across polls still has the same keycode and server timestamp.
++                let is_held = state.legacy_release.take() == Some((event.detail, event.time))
++                    || already_down;
                  let key_event_state = xkb_state_for_key_event(&state.xkb, event.state);
 
                  let keystroke = {
-@@ -1231,13 +1261,14 @@ impl X11Client {
+@@ -1231,13 +1267,17 @@ impl X11Client {
                  drop(state);
                  window.handle_input(PlatformInput::KeyDown(gpui::KeyDownEvent {
                      keystroke,
@@ -96,6 +102,9 @@ index 4707099..41a072e 100644
                  let window = self.get_window(event.event)?;
                  let mut state = self.0.borrow_mut();
 +                state.keys_down[usize::from(event.detail / 8)] &= !(1 << (event.detail % 8));
++                if !state.detectable_repeat {
++                    state.legacy_release = Some((event.detail, event.time));
++                }
 
                  let modifiers = modifiers_from_state(event.state);
                  state.modifiers = modifiers;

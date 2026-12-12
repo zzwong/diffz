@@ -208,6 +208,7 @@ pub struct X11ClientState {
     pub(crate) xcb_connection: Rc<XCBConnection>,
     xkb_device_id: i32,
     detectable_repeat: bool,
+    legacy_release: Option<(u8, u32)>,
     keys_down: [u8; 32],
     client_side_decorations_supported: bool,
     pub(crate) x_root_index: usize,
@@ -572,6 +573,7 @@ impl X11Connection {
                 xcb_connection,
                 xkb_device_id,
                 detectable_repeat,
+                legacy_release: None,
                 keys_down: [0; 32],
                 client_side_decorations_supported,
                 x_root_index,
@@ -1206,8 +1208,12 @@ impl X11Client {
                 state.pre_key_char_down.take();
                 let byte = &mut state.keys_down[usize::from(event.detail / 8)];
                 let mask = 1 << (event.detail % 8);
-                let is_held = *byte & mask != 0;
+                let already_down = *byte & mask != 0;
                 *byte |= mask;
+                // If an older server declined detectable repeat, a pair split
+                // across polls still has the same keycode and server timestamp.
+                let is_held = state.legacy_release.take() == Some((event.detail, event.time))
+                    || already_down;
                 let key_event_state = xkb_state_for_key_event(&state.xkb, event.state);
 
                 let keystroke = {
@@ -1269,6 +1275,9 @@ impl X11Client {
                 let window = self.get_window(event.event)?;
                 let mut state = self.0.borrow_mut();
                 state.keys_down[usize::from(event.detail / 8)] &= !(1 << (event.detail % 8));
+                if !state.detectable_repeat {
+                    state.legacy_release = Some((event.detail, event.time));
+                }
 
                 let modifiers = modifiers_from_state(event.state);
                 state.modifiers = modifiers;
