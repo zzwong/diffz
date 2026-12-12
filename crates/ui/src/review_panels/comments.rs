@@ -205,9 +205,7 @@ impl Workbench {
                     .into();
                     entry.time = t.created_at.as_deref().map(short_timestamp);
                     if matches!(location, ThreadLocation::Outdated) {
-                        entry
-                            .chips
-                            .push(("Outdated".into(), Some(crate::theme::Tone::Warn)));
+                        entry.chips.push(("Location unavailable".into(), None));
                     }
                     entry.place = Some((t.path.clone(), suffix));
                     entry.excerpt = self.thread_excerpt(t, &location);

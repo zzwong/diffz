@@ -104,6 +104,50 @@ impl SideRows {
     }
 }
 impl Hunk {
+    /// GitHub can stop the comment's unified hunk at the anchor, before
+    /// the header counts are exhausted. Compare the supplied rows in order,
+    /// including both coordinates of context, without saving a second patch.
+    pub fn matches_excerpt(&self, excerpt: &str, side: Side, line: u32) -> bool {
+        let mut lines = excerpt.lines();
+        let Some(header) = lines.next().and_then(|s| hunk_header(s.as_bytes(), 0).ok()) else {
+            return false;
+        };
+        let mut old = header.old_start;
+        let mut new = header.new_start;
+        let mut rows = self.rows.iter();
+        let mut first = true;
+        let mut anchored = false;
+        for text in lines {
+            if text == "\\ No newline at end of file" {
+                continue;
+            }
+            let (left, right) = match text.as_bytes().first() {
+                Some(b' ') => (Some(old), Some(new)),
+                Some(b'-') => (Some(old), None),
+                Some(b'+') => (None, Some(new)),
+                _ => return false,
+            };
+            let matches = |r: &&PatchRow| r.old_line == left && r.new_line == right;
+            let row = if first {
+                first = false;
+                rows.find(matches)
+            } else {
+                rows.next().filter(matches)
+            };
+            let Some(row) = row else { return false };
+            if *row.text != text[1..]
+                || (left.is_some() && old - header.old_start >= header.old_count)
+                || (right.is_some() && new - header.new_start >= header.new_count)
+            {
+                return false;
+            }
+            anchored |= row.number(side) == Some(line);
+            old += u32::from(left.is_some());
+            new += u32::from(right.is_some());
+        }
+        anchored
+    }
+
     fn extent(&self, side: Side) -> (u32, u32) {
         match side {
             Side::Left => (self.old_start, self.old_count),
@@ -358,6 +402,13 @@ impl FileChange {
     /// Find a single loaded hunk covering the range, without scanning its rows.
     /// Check its coordinates with `SideRows` before displaying source.
     pub fn range_hunk(&self, side: Side, start: u32, end: u32) -> Option<usize> {
+        match side {
+            Side::Left if self.old_path.is_none() || self.kind == ChangeKind::Added => return None,
+            Side::Right if self.new_path.is_none() || self.kind == ChangeKind::Deleted => {
+                return None;
+            }
+            _ => {}
+        }
         if self.content != ContentKind::Text || start == 0 || start > end || end - start > 10_000 {
             return None;
         }

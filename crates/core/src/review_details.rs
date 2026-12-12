@@ -647,7 +647,25 @@ fn resolve(
             .remote
             .as_ref()
             .is_some_and(|r| r.provider.is_github());
+    let other = match side {
+        Side::Left => Side::Right,
+        Side::Right => Side::Left,
+    };
     let mut files = snapshot.patch.files.iter().enumerate().filter(|(_, file)| {
+        if let Some(path) = comment
+            .gitlab_refs
+            .as_ref()
+            .and_then(|r| r.other_path.as_ref())
+        {
+            // GitLab repeats the listed path on the absent side of an add/delete.
+            let expected = match other {
+                Side::Left => &file.old_path,
+                Side::Right => &file.new_path,
+            };
+            if expected.as_ref().unwrap_or_else(|| file.path()).bytes() != path.as_bytes() {
+                return false;
+            }
+        }
         if listed {
             return file.path().bytes() == comment.path.as_bytes();
         }
@@ -674,6 +692,28 @@ fn resolve(
         {
             return ThreadLocation::Outdated;
         }
+        if let Some(refs) = &comment.gitlab_refs {
+            // Two coordinates assert a single context row, not two independent
+            // in-range lines (even adjacent removal/addition rows can share a number).
+            for (here, there) in [
+                (comment.line, refs.other_line),
+                (comment.start_line, refs.other_start_line),
+            ] {
+                let Some(there) = there else { continue };
+                if file.range_hunk(other, there, there) != Some(hunk)
+                    || !*validated
+                        .entry((index, hunk, other))
+                        .or_insert_with(|| SideRows::index(&file.hunks[hunk], other).is_some())
+                    || !file.hunks[hunk].rows.iter().any(|r| {
+                        r.kind == crate::patch::RowKind::Context
+                            && r.number(side) == here
+                            && r.number(other) == Some(there)
+                    })
+                {
+                    return ThreadLocation::Outdated;
+                }
+            }
+        }
         return ThreadLocation::Line(SourcePoint {
             snapshot: snapshot.id.clone(),
             file: file.id.clone(),
@@ -684,6 +724,10 @@ fn resolve(
     }
     if side != Side::Right
         || !comment.file_level.unwrap_or(comment.line.is_none())
+        || comment
+            .gitlab_refs
+            .as_ref()
+            .is_some_and(|r| r.other_line.is_some() || r.other_start_line.is_some())
         || comment.start_line.is_some()
     {
         return ThreadLocation::Outdated;
@@ -702,6 +746,7 @@ fn resolve(
 pub struct ThreadIndex {
     by_root: HashMap<u64, usize>,
     groups: Vec<ThreadGroup>,
+    counts: std::sync::Arc<HashMap<String, usize>>,
 }
 
 /// Indices in the loaded comment list, never in the snapshot identity.
@@ -732,7 +777,38 @@ impl ThreadIndex {
                 group.location = resolve(snapshot, c, &mut validated);
             }
         }
-        Self { by_root, groups }
+        let counts = Self::file_counts(snapshot, &groups).into();
+        Self {
+            by_root,
+            groups,
+            counts,
+        }
+    }
+
+    pub fn counts(&self) -> std::sync::Arc<HashMap<String, usize>> {
+        self.counts.clone()
+    }
+
+    /// Count a verified old-path thread on the file it opens. Unplaced
+    /// threads still count under their original path, without guessing a move.
+    fn file_counts(snapshot: &Snapshot, groups: &[ThreadGroup]) -> HashMap<String, usize> {
+        let mut counts = HashMap::new();
+        for group in groups {
+            let root = &snapshot.comments[group.root];
+            if root.id != root.root_id {
+                continue;
+            }
+            let path = match &group.location {
+                ThreadLocation::File(p) | ThreadLocation::Line(p) if p.side == Side::Left => {
+                    snapshot.file(&p.file).map(|f| f.display_path())
+                }
+                _ => None,
+            };
+            *counts
+                .entry(path.unwrap_or_else(|| root.path.clone()))
+                .or_default() += 1;
+        }
+        counts
     }
 
     pub fn groups(&self) -> &[ThreadGroup] {

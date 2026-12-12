@@ -55,7 +55,7 @@ impl Workbench {
             }
             ThreadLocation::Outdated => {
                 self.status = format!(
-                    "{} · {}'s thread is outdated; this revision has no matching location",
+                    "{} · Location unavailable for {}'s thread.",
                     comment.path, comment.author
                 );
             }
@@ -254,7 +254,7 @@ impl Workbench {
             (None, _) => match groups.first().map(|g| &comments[g.root]) {
                 Some(c) => (
                     Some(c.path.clone()),
-                    "comment from an earlier revision".to_string(),
+                    "location unavailable".to_string(),
                 ),
                 None => (None, String::new()),
             },
@@ -524,7 +524,7 @@ impl Workbench {
         } else if source.is_none() {
             frame = frame.child(empty(
                 "line-outside-revision",
-                "This thread refers to source outside the loaded revision.",
+                "This thread’s location could not be verified in the loaded diff.",
                 skin,
                 on,
             ));

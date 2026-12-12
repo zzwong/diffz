@@ -1052,16 +1052,31 @@ pub fn discussion_comments(ds: &[Value], overview: &mut Overview) -> Vec<ThreadC
                 } else {
                     Some(Side::Left)
                 };
-                let (path, key) = if end == Some(Side::Left) {
-                    ("old_path", "old_line")
+                let (path, key, other_path, other) = if end == Some(Side::Left) {
+                    ("old_path", "old_line", "new_path", "new_line")
                 } else {
-                    ("new_path", "new_line")
+                    ("new_path", "new_line", "old_path", "old_line")
                 };
                 let number = |p: &Value| p[key].as_u64().and_then(|n| u32::try_from(n).ok());
+                // Malformed populated coordinates must not become absent proof.
+                let opposite = |p: &Value| {
+                    (!p[other].is_null()).then(|| {
+                        p[other]
+                            .as_u64()
+                            .and_then(|n| u32::try_from(n).ok())
+                            .unwrap_or(0)
+                    })
+                };
+                let other_line = opposite(pos);
+                let range_end = opposite(&range["end"]);
                 let line = number(pos);
                 let start_side = side(&range["start"]);
                 let start_line = number(&range["start"]);
-                if !range.is_null() && (start_line.is_none() || number(&range["end"]) != line) {
+                if !range.is_null()
+                    && (start_line.is_none()
+                        || number(&range["end"]) != line
+                        || other_line.zip(range_end).is_some_and(|(a, b)| a != b))
+                {
                     end = None;
                 }
                 out.push(ThreadComment {
@@ -1075,6 +1090,10 @@ pub fn discussion_comments(ds: &[Value], overview: &mut Overview) -> Vec<ThreadC
                     gitlab_refs: Some(GitlabRefs {
                         base_sha: pos["base_sha"].as_str().unwrap_or_default().into(),
                         start_sha: pos["start_sha"].as_str().unwrap_or_default().into(),
+                        other_path: (!pos[other_path].is_null())
+                            .then(|| pos[other_path].as_str().unwrap_or_default().into()),
+                        other_line: other_line.or(range_end),
+                        other_start_line: opposite(&range["start"]),
                     }),
                     file_level: Some(file_level),
                     body,
@@ -1633,6 +1652,11 @@ mod tests {
         let refs = c.gitlab_refs.unwrap();
         assert_eq!(refs.base_sha, "a".repeat(40));
         assert!(refs.start_sha.is_empty());
+        assert_eq!(refs.other_path.as_deref(), Some("new.rs"));
+        assert_eq!((refs.other_start_line, refs.other_line), (Some(2), Some(4)));
+        let mut conflict = data.clone();
+        conflict["notes"][0]["position"]["line_range"]["end"]["new_line"] = json!(5);
+        assert!(read(conflict).side.is_none());
         data["notes"][0]["position"]["line_range"]["end"]["old_line"] = json!(4);
         assert!(read(data).side.is_none());
     }

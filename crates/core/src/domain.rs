@@ -466,10 +466,18 @@ pub fn same_object_id(a: &str, b: &str) -> bool {
         && a.eq_ignore_ascii_case(b)
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GitlabRefs {
     pub base_sha: String,
     pub start_sha: String,
+    /// The other half of a position can disambiguate a copy, or contradict
+    /// a seemingly valid path or line. Older saves only have the chosen side.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_line: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_start_line: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -724,6 +724,10 @@ impl GithubReader {
             if still? != account {
                 return Err("the GitHub account changed while the snapshot was captured".into());
             }
+            let threads = comments
+                .iter()
+                .map(|v| checked_thread(v, &patch))
+                .collect::<Result<_>>()?;
             let mut s = Snapshot::new(
                 format!(
                     "{} · {}/{} #{}",
@@ -734,7 +738,7 @@ impl GithubReader {
                 ),
                 patch,
                 Some(remote),
-                comments.iter().map(thread).collect::<Result<_>>()?,
+                threads,
             );
             blob::match_images(&mut s, &files, from_files);
             if from_files {
@@ -1291,6 +1295,27 @@ fn target(
 fn is_merged(m: &Value) -> bool {
     m["merged"] == true || m["merged_at"].is_string()
 }
+fn checked_thread(v: &Value, patch: &diffz_core::patch::PatchReport) -> Result<ThreadComment> {
+    let mut comment = thread(v)?;
+    // A missing (or deprecated null) position is not evidence against the
+    // current line. A supplied diff, however, must agree with this patch.
+    if let (Some(side), Some(line)) = (comment.side, comment.line)
+        && !v["diff_hunk"].is_null()
+        && !v["diff_hunk"].as_str().is_some_and(|text| {
+            patch.files.iter().any(|file| {
+                file.path().bytes() == comment.path.as_bytes()
+                    && file
+                        .range_hunk(side, line, line)
+                        .is_some_and(|i| file.hunks[i].matches_excerpt(text, side, line))
+            })
+        })
+    {
+        // Keep the negative result through save and resume, not the supplied code.
+        comment.side = None;
+    }
+    Ok(comment)
+}
+
 fn thread(v: &Value) -> Result<ThreadComment> {
     let id = number(v, "/id")?;
     let side = |value: &Value| match value.as_str() {
@@ -1306,7 +1331,11 @@ fn thread(v: &Value) -> Result<ThreadComment> {
         root_id: v["in_reply_to_id"].as_u64().unwrap_or(id),
         // Missing anchor metadata must not discard this note or its siblings.
         path: v["path"].as_str().unwrap_or_default().into(),
-        side: if single || (start_line.is_some() && start_side.is_some()) {
+        side: if v["subject_type"] == "file" && v["line"].is_null() && single && v["side"].is_null()
+        {
+            // File comments are addressed by the listed path, with no line side.
+            Some(Side::Right)
+        } else if single || (start_line.is_some() && start_side.is_some()) {
             side(&v["side"])
         } else {
             None
@@ -1678,6 +1707,35 @@ mod tests {
         let unplaced = thread(&note).unwrap();
         assert!(unplaced.path.is_empty());
         assert_eq!(unplaced.body, "Keep this");
+    }
+    #[test]
+    fn supplied_hunks_must_match_the_loaded_rows_through_the_anchor() {
+        let patch = parse_patch(b"diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -10,2 +10,2 @@\n context\n-old\n+new\n", Default::default()).unwrap();
+        let mut note = serde_json::json!({"id":1, "user":{"login":"Bo"}, "body":"Keep", "path":"a.rs", "side":"LEFT", "line":11});
+        for (text, valid) in [
+            ("@@ -10,2 +10,2 @@\n context\n-old", true),
+            ("@@ -10,2 +10,2 @@\n context\n-else", false),
+            ("@@ -10,2 +10,2 @@\n context\n+old", false),
+            ("@@ -10,2 +11,2 @@\n context\n-old", false),
+            ("@@ -10,2 +10,2 @@\n context", false),
+        ] {
+            note["diff_hunk"] = text.into();
+            let comment = checked_thread(&note, &patch).unwrap();
+            let saved: ThreadComment =
+                serde_json::from_value(serde_json::to_value(comment).unwrap()).unwrap();
+            assert_eq!(saved.side.is_some(), valid);
+            assert_eq!(saved.body, "Keep");
+        }
+        note["side"] = "RIGHT".into();
+        note["diff_hunk"] = "@@ -10,2 +10,2 @@\n context\n-old\n+new".into();
+        assert_eq!(
+            checked_thread(&note, &patch).unwrap().side,
+            Some(Side::Right)
+        );
+        note["line"] = Value::Null;
+        note["side"] = Value::Null;
+        note["subject_type"] = "file".into();
+        assert_eq!(thread(&note).unwrap().side, Some(Side::Right));
     }
     #[test]
     fn review_comment_anchor_kind_distinguishes_file_from_missing_line() {
