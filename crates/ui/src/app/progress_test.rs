@@ -144,6 +144,94 @@ fn hiding_the_selected_file_keeps_navigation_and_filter_focus(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
+fn diff_keys_reenter_results_only_on_navigation_after_finishing_a_filter(cx: &mut TestAppContext) {
+    cx.update(commands::bind);
+    let (view, cx) = rooted_workbench(cx);
+    for (key, path) in [
+        ("shift-j", "b.rs"),
+        ("]", "b.rs"),
+        ("shift-k", "d.txt"),
+        ("[", "d.txt"),
+    ] {
+        cx.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                install(app, cx);
+                app.toggle_hide_reviewed(cx);
+                app.filter_input
+                    .update(cx, |input, cx| input.set_value("a.rs", window, cx));
+                app.filter_files(cx);
+                app.toggle_reviewed(cx);
+                assert!(app.browser.visible_files.is_empty());
+                app.diff_focus.focus(window, cx);
+            });
+            window.render_frame(cx);
+        });
+        cx.simulate_keystrokes(key);
+        cx.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                assert_eq!(selected(app), "a.rs");
+                app.filter_input.read(cx).focus_handle(cx).focus(window, cx);
+                app.filter_input
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+                app.filter_files(cx);
+            });
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                assert_eq!(app.browser.visible_files.len(), 3);
+                assert_eq!(selected(app), "a.rs");
+                app.diff_focus.focus(window, cx);
+            });
+            window.render_frame(cx);
+        });
+        cx.simulate_keystrokes(key);
+        cx.update(|_, cx| {
+            let app = view.read(cx);
+            assert_eq!(selected(app), path, "{key}");
+            assert_eq!(app.browser.rows[app.browser.cursor].label, path);
+            assert_eq!(app.active.as_ref().unwrap().progress, (1, 4));
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn the_last_mark_retires_the_hovered_action(cx: &mut TestAppContext) {
+    use gpui_kit::{point, px, size};
+    let (view, cx) = rooted_workbench(cx);
+    cx.simulate_resize(size(px(900.), px(620.)));
+    cx.update(|window, cx| {
+        view.update(cx, |app, cx| {
+            app.install(opened("only.rs", "text"), vec![], cx);
+            app.files_visible = true;
+            app.toggle_hide_reviewed(cx);
+            app.reviewed_focus.focus(window, cx);
+        });
+        window.render_frame(cx);
+    });
+    let progress = cx.debug_bounds("review-progress").unwrap();
+    let pointer = point(progress.right() + px(48.), progress.center().y);
+    let mark = "tooltip-Mark reviewed and go to the next unreviewed file";
+    let undo = "tooltip-Mark this file unreviewed";
+    for (current, stale, count) in [(mark, undo, 1), (undo, mark, 0)] {
+        cx.simulate_mouse_move(pointer, None, Default::default());
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+        assert!(cx.debug_bounds(current).is_some(), "{current}");
+        assert!(cx.debug_bounds(stale).is_none());
+        cx.update(|window, cx| {
+            window.press("enter", cx);
+            window.render_frame(cx);
+            let app = view.read(cx);
+            assert!(app.reviewed_focus.is_focused(window));
+            assert_eq!(app.active.as_ref().unwrap().progress, (count, 1));
+        });
+        assert!(cx.debug_bounds(current).is_none(), "{current}");
+    }
+}
+
+#[gpui_kit::test]
 fn advancing_into_a_collapsed_folder_reveals_the_next_file(cx: &mut TestAppContext) {
     let (view, cx) = rooted_workbench(cx);
     cx.update(|_, cx| {

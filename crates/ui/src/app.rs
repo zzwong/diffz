@@ -196,6 +196,7 @@ pub(crate) struct Workbench {
     pub blame_busy: bool,
     pub overview_hovered: bool,
     pub overview_focus: FocusHandle,
+    pub reviewed_focus: FocusHandle,
     /// What the context panel shows. A review that lacks it shows Description instead.
     pub context_kind: crate::review_panels::ContextKind,
     pub context_menu: bool,
@@ -550,6 +551,7 @@ impl Workbench {
             blame_busy: false,
             overview_hovered: false,
             overview_focus: cx.focus_handle(),
+            reviewed_focus: cx.focus_handle(),
             context_kind: Default::default(),
             context_menu: false,
             context_anchor: crate::design::AnchorSlot::new(),

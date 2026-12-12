@@ -568,7 +568,12 @@ impl Workbench {
             })
             .child(
                 bar_button(
-                    "reviewed",
+                    // GPUI keeps a pending or visible tooltip for the lifetime of its element ID.
+                    if reviewed {
+                        "unmark-reviewed"
+                    } else {
+                        "mark-reviewed"
+                    },
                     if reviewed {
                         "Reviewed"
                     } else {
@@ -577,6 +582,7 @@ impl Workbench {
                     skin,
                     bar,
                 )
+                .focus_handle(&self.reviewed_focus)
                 .selected(reviewed)
                 .when(reviewed, |b| b.icon(IconName::Check))
                 .a11y_label(if reviewed {
