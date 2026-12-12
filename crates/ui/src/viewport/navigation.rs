@@ -332,42 +332,50 @@ impl Viewport {
         } else {
             entry.1 += count;
         }
+        self.markers.project(&self.rows);
+        self.last = None;
         self.dirty = true;
         self.hunk_target = None;
     }
+    // Expanded context can be read but cannot accept a new draft.
+    pub(super) fn original_row(&self, index: usize) -> bool {
+        if self.expanded.is_empty() {
+            return true;
+        }
+        let h = self
+            .hunk_rows
+            .partition_point(|&header| header <= index)
+            .saturating_sub(1);
+        let Some(&(before, after)) = self.expanded.get(&h) else {
+            return true;
+        };
+        let end = self
+            .hunk_rows
+            .get(h + 1)
+            .copied()
+            .unwrap_or(self.rows.len());
+        index > self.hunk_rows[h] + before as usize && index < end - after as usize
+    }
     pub fn comment_hit(&self, position: Point<Pixels>) -> Option<SourcePoint> {
         let point = self.hit(position)?;
-        self.snapshot
-            .file(&self.file)?
-            .line(point.side, point.line)?;
+        if self.marked(point.side, point.line) {
+            return self.marker_hit(position);
+        }
         let frame = self.last.as_ref()?;
         let x = f32::from(position.x - frame.bounds.left());
         frame
             .rows
             .iter()
+            .filter(|r| self.original_row(r.index))
             .flat_map(|r| &r.row.cells)
             .find(|c| {
                 c.side == point.side
                     && c.cell.number == point.line
+                    && c.width >= c.gutter
                     && x >= c.x + c.gutter - 25.
                     && x < c.x + c.gutter
             })
             .map(|_| point)
-    }
-
-    /// Unified context paints both source coordinates under a single marker.
-    pub fn shared_marker_line(&self, point: &SourcePoint) -> Option<u32> {
-        if self.split || point.side != Side::Right {
-            return None;
-        }
-        self.last.as_ref()?.rows.iter().find_map(|p| {
-            let cell = p
-                .row
-                .cells
-                .iter()
-                .find(|c| c.side == point.side && c.cell.number == point.line)?;
-            p.row.source_number(cell, Side::Left)
-        })
     }
 }
 

@@ -693,6 +693,24 @@ The focus ring is two shadows: a 2 px ring with a 1 px gap in the ground's
 colour. A row paints its fill on its inner element, because the gap shadow
 of a focused row would otherwise cover the row's own fill.
 
+## Line markers
+
+`marker.rs` paints one target beside the line numbers, on the first visual
+line only. The gutter keeps 46 px for a bubble, a severity symbol, two
+Caption characters and the focus ring. Reports arriving later do not change
+where the code wraps. A bubble means a conversation or draft. A dot, ring,
+round warning or square error shows the strongest report. Count each thread
+once, not its replies. Show 9+ above nine and keep the exact total in the
+accessible description. See Rows in the gallery.
+
+Unified context joins the old and new coordinates of the same row. Split
+keeps a target on each marked side, left before right. M and Shift+M step
+through the displayed lines of this file and wrap at either end. Enter
+opens the marker at the moving end of the selection. Clicking the same
+marker opens the same item or list. Use the arrow keys to pick an item
+and Esc to return to the diff. A report opens for reading, never for
+editing. C still comments on the selected range.
+
 ## Lists in a panel
 
 The context panel holds one list per kind: commits, releases, checks,

@@ -3,7 +3,7 @@ use super::*;
 impl Workbench {
     pub fn command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
         // Workbench bindings can run even when a field owns the keyboard.
-        if self.panel == Panel::Line && command != Command::Cancel {
+        if matches!(self.panel, Panel::Line | Panel::Markers) && command != Command::Cancel {
             return;
         }
         // Key listeners, native menu actions and toolbar clicks all arrive here.
@@ -228,6 +228,11 @@ impl Workbench {
                     self.status = "Nothing can refresh until a source is open.".into();
                 }
             }
+            Command::NextMarker | Command::PreviousMarker => {
+                if self.command_blocked(command).is_none() {
+                    self.step_marker(command == Command::NextMarker, window, cx);
+                }
+            }
             Command::NextHunk | Command::PreviousHunk => {
                 let forward = command == Command::NextHunk;
                 let target = self
@@ -275,6 +280,21 @@ impl Workbench {
                 if self.panel == Panel::None && self.media.viewer.is_some() {
                     self.close_viewer(window, cx);
                 } else if self.panel != Panel::None {
+                    // Reflow behind a reader can carry its opener off screen.
+                    if (self.panel == Panel::Markers
+                        || (self.panel == Panel::Line && !self.composer.reading_threads.is_empty()))
+                        && let Some(v) = &self.viewport
+                    {
+                        let mut v = v.borrow_mut();
+                        if !v.marker_visible()
+                            && let Some(selection) = &v.selection
+                        {
+                            let mut p = selection.end.clone();
+                            p.byte_column = 0;
+                            v.reveal(p);
+                        }
+                    }
+                    self.marker_panel = None;
                     self.set_panel(Panel::None);
                     self.line_context = None;
                     self.selected_draft = None;

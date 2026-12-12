@@ -190,6 +190,8 @@ impl Workbench {
             .map(|f| f.display_path());
         let roots = if let Some(root) = self.thread_root {
             vec![root]
+        } else if !self.composer.reading_threads.is_empty() {
+            self.composer.reading_threads.clone()
         } else {
             source.map_or_else(Vec::new, |s| {
                 active.threads.roots_at(&active.snapshot, &s.end)
@@ -255,7 +257,7 @@ impl Workbench {
             .selected_draft
             .as_ref()
             .and_then(|id| active.drafts.iter().find(|d| &d.id == id));
-        let reading = self.thread_root.is_some() || self.composer.reading_thread;
+        let reading = self.thread_root.is_some() || !self.composer.reading_threads.is_empty();
         let menu = self.composer.comment_slash.filter(|_| {
             source.is_some()
                 && !reading

@@ -80,20 +80,6 @@ impl Viewport {
                 }) {
                     window.paint_quad(fill(cb, skin.accent.opacity(0.12)));
                 }
-                let mark = self
-                    .annotations
-                    .get(&(cell.side, cell.cell.number))
-                    .or_else(|| {
-                        p.row
-                            .unified
-                            .then_some(p.row.old_number)
-                            .flatten()
-                            .and_then(|n| self.annotations.get(&(Side::Left, n)))
-                    });
-                if let Some(severity) = mark {
-                    let bar = Bounds::new(point(x, y), size(px(3.), px(p.row.height)));
-                    window.paint_quad(fill(bar, skin.severity(*severity)));
-                }
                 let release = self.releases.get(&(cell.side, cell.cell.number));
                 if let Some((index, dim)) = release.and_then(|r| Some((r.release?, r.dim))) {
                     // A band between the line numbers and the text, in the release's color.
@@ -110,7 +96,10 @@ impl Viewport {
                     .hovered
                     .as_ref()
                     .is_some_and(|p| p.side == cell.side && p.line == cell.cell.number);
-                let marker = if hover {
+                let add_comment = hover
+                    && self.original_row(p.index)
+                    && !self.marked(cell.side, cell.cell.number);
+                let marker = if add_comment {
                     "+"
                 } else {
                     match cell.cell.kind {
@@ -148,19 +137,7 @@ impl Viewport {
                         );
                     },
                 );
-                let has_comment = self.draft_lines.contains(&(cell.side, cell.cell.number))
-                    || self.comment_lines.contains(&(cell.side, cell.cell.number))
-                    || (p.row.unified
-                        && p.row.old_number.is_some_and(|n| {
-                            self.comment_lines.contains(&(Side::Left, n))
-                                || self.draft_lines.contains(&(Side::Left, n))
-                        }));
-                let original_line = self
-                    .snapshot
-                    .file(&self.file)
-                    .and_then(|f| f.line(cell.side, cell.cell.number))
-                    .is_some();
-                if (hover || has_comment) && original_line {
+                if add_comment && cell.width >= cell.gutter {
                     let fragment_y = cell.native.as_ref().map_or(0., |n| {
                         n.fragment_for_source(self.hovered.as_ref().map_or(0, |p| p.byte_column))
                             as f32
@@ -174,40 +151,17 @@ impl Viewport {
                     );
                     window.paint_quad(fill(button, skin.accent).corner_radii(px(4.)));
                     let center = button.center();
-                    if has_comment {
-                        let bubble = Bounds::new(
-                            point(center.x - px(5.), center.y - px(4.)),
-                            size(px(10.), px(7.)),
-                        );
-                        window.paint_quad(fill(bubble, skin.base).corner_radii(px(2.)));
-                        let inside = Bounds::new(
-                            point(center.x - px(3.5), center.y - px(2.5)),
-                            size(px(7.), px(4.)),
-                        );
-                        window.paint_quad(fill(inside, skin.accent).corner_radii(px(1.)));
-                        window.paint_quad(
-                            fill(
-                                Bounds::new(
-                                    point(center.x - px(4.), center.y + px(2.)),
-                                    size(px(2.), px(3.)),
-                                ),
-                                skin.base,
-                            )
-                            .corner_radii(px(0.5)),
-                        );
-                    } else {
-                        for bar in [
-                            Bounds::new(
-                                point(center.x - px(4.), center.y - px(0.75)),
-                                size(px(8.), px(1.5)),
-                            ),
-                            Bounds::new(
-                                point(center.x - px(0.75), center.y - px(4.)),
-                                size(px(1.5), px(8.)),
-                            ),
-                        ] {
-                            window.paint_quad(fill(bar, skin.base));
-                        }
+                    for bar in [
+                        Bounds::new(
+                            point(center.x - px(4.), center.y - px(0.75)),
+                            size(px(8.), px(1.5)),
+                        ),
+                        Bounds::new(
+                            point(center.x - px(0.75), center.y - px(4.)),
+                            size(px(1.5), px(8.)),
+                        ),
+                    ] {
+                        window.paint_quad(fill(bar, skin.on_accent()));
                     }
                 }
                 let text_bounds = Bounds::new(
@@ -373,6 +327,19 @@ impl Viewport {
                     skin.border,
                 ));
             }
+        }
+        for hit in &frame.markers {
+            let ground = match hit.kind {
+                RowKind::Added => skin.added,
+                RowKind::Removed => skin.removed,
+                RowKind::Context => skin.base,
+            };
+            let state = crate::design::MarkerState {
+                focused: hit.selected && self.marker_focus,
+                hovered: hit.bounds.contains(&window.mouse_position()),
+            };
+            hit.marker
+                .paint(hit.bounds, skin, ground, state, window, cx);
         }
         if self.scrollbars_visible && self.height_index.total() > self.height {
             window.paint_quad(fill(frame.thumb, thumb_color(skin)));

@@ -2,7 +2,9 @@
 //! Row numbers can change; a source point and viewport offset survive remeasurement.
 //! GPUI measures and paints text. Prefix height estimates serve the scrollbar only.
 mod layout;
+mod markers;
 mod navigation;
+pub(crate) use markers::Target;
 mod paint;
 use crate::{
     native_text::{NativeLine, label_width, paint_label},
@@ -108,6 +110,7 @@ pub struct Frame {
     pub horizontal: f32,
     pub thumb: Bounds<Pixels>,
     pub context_controls: Vec<ContextControl>,
+    pub(crate) markers: Vec<markers::MarkerHit>,
 }
 #[derive(Clone, Copy, Default)]
 struct Cursor {
@@ -158,8 +161,9 @@ pub struct Viewport {
     pub anchor: Option<ViewportAnchor>,
     pub last: Option<Frame>,
     pub expanded: HashMap<usize, (u32, u32)>,
-    pub comment_lines: std::collections::HashSet<(Side, u32)>,
-    pub draft_lines: std::collections::HashSet<(Side, u32)>,
+    pub(crate) markers: markers::MarkerIndex,
+    pub(crate) marker_width: Option<Pixels>,
+    pub(crate) marker_focus: bool,
     pub scrollbars_visible: bool,
     pub horizontal: f32,
     pub max_horizontal: f32,
@@ -173,7 +177,6 @@ pub struct Viewport {
     cache: HashMap<usize, Arc<MeasuredRow>>,
     cache_bytes: usize,
     pub hovered: Option<SourcePoint>,
-    pub annotations: HashMap<(Side, u32), diffz_core::annotation::Severity>,
     pub releases: HashMap<(Side, u32), ReleaseMark>,
     pub hover_cursor: CursorStyle,
     /// Edge being pulled to turn the file (`0` for none) and how far, 0 to 1.
@@ -219,8 +222,9 @@ impl Viewport {
         });
         Self {
             expanded: HashMap::new(),
-            comment_lines: Default::default(),
-            draft_lines: Default::default(),
+            markers: Default::default(),
+            marker_width: None,
+            marker_focus: false,
             digits,
             hunk_rows: hunk_rows(&rows),
             height_index: HeightIndex::new(rows.len(), 28.0),
@@ -250,7 +254,6 @@ impl Viewport {
             cache: HashMap::new(),
             cache_bytes: 0,
             hovered: None,
-            annotations: HashMap::new(),
             releases: HashMap::new(),
             hover_cursor: CursorStyle::Arrow,
             pull: (0, 0.),
@@ -282,6 +285,7 @@ impl Viewport {
                     .map_or_else(Vec::new, |f| presentation::rows(f, split)),
             );
             self.hunk_rows = hunk_rows(&self.rows);
+            self.markers.project(&self.rows);
         }
         if wrap && !self.wrap {
             self.horizontal = 0.0;
@@ -420,7 +424,7 @@ impl Viewport {
             .cells
             .iter()
             .find(|c| c.side == point.side && c.cell.number == point.line)?;
-        if x >= cell.x + cell.gutter - 25. {
+        if x >= cell.x + cell.gutter - 25. - crate::design::MARKER_WIDTH {
             return None;
         }
         if row.row.unified {

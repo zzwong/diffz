@@ -249,6 +249,42 @@ impl Workbench {
         cx.notify();
     }
 
+    pub(crate) fn source_control(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let marker = self
+            .viewport
+            .as_ref()
+            .and_then(|v| v.borrow().marker_label());
+        let owner = cx.entity().downgrade();
+        let control = div().id("source-viewport")
+            .role(Role::Document)
+            .track_focus(&self.diff_focus)
+            .key_context("WorkbenchDiff SourceLines")
+            .tab_stop(true)
+            .on_action(cx.listener(|a, _: &commands::NextMarker, w, c| a.command(Command::NextMarker,w,c)))
+            .on_action(cx.listener(|a, _: &commands::PreviousMarker, w, c| a.command(Command::PreviousMarker,w,c)))
+            .aria_label("Diff viewer. Use arrows to navigate, Shift to extend, and C to comment on a selected line. M and Shift+M move between marked lines.")
+            .aria_keyshortcuts("M Shift+M Enter");
+        if self.panel != Panel::None || self.context_menu || self.media.viewer.is_some() {
+            return control;
+        }
+        control.when_some(marker, |d, label| {
+            d.aria_description(label)
+                .on_a11y_action(accesskit::Action::Click, move |_, w, c| {
+                    let _ = owner.update(c, |a, c| {
+                        if a.panel == Panel::None
+                            && !a.context_menu
+                            && !a.showing_home
+                            && a.media.viewer.is_none()
+                            && !a.rich_active()
+                        {
+                            a.diff_focus.focus(w, c);
+                            a.open_marker(w, c);
+                        }
+                    });
+                })
+        })
+    }
+
     fn reader(
         &mut self,
         placement: Option<LinePlacement>,
@@ -283,16 +319,12 @@ impl Workbench {
                 )
                 .into_any_element();
         };
-        if let Some(active) = &self.active {
-            let mut viewport = v.borrow_mut();
-            viewport.draft_lines = active
-                .drafts
-                .iter()
-                .filter(|d| d.file == viewport.file)
-                .map(|d| (d.side, d.line))
-                .collect();
+        {
+            let mut view = v.borrow_mut();
+            view.pull = self.gesture.pull();
+            view.marker_focus = self.diff_focus.is_focused(window) && self.panel == Panel::None;
+            view.marker_width = Some(self.diff_pane_width(window));
         }
-        v.borrow_mut().pull = self.gesture.pull();
         let source = self.line_context.as_ref().map(|s| s.end.clone());
         let measure = v.clone();
         let paint = v.clone();
@@ -306,15 +338,15 @@ impl Workbench {
                 Some((text, width))
             })
         };
-        div()
-            .id("source-viewport")
+        // A floating inspector must not cover the right-hand marker lane.
+        let split_width =
+            (v.borrow().split && self.inspector_visible && !v.borrow().rows.is_empty())
+                .then(|| self.diff_pane_width(window));
+        self.source_control(cx)
             .cursor(v.borrow().hover_cursor)
-            .track_focus(&self.diff_focus)
-            .key_context("WorkbenchDiff")
-            .tab_stop(true)
-            .aria_label("Diff viewer. Use arrows to navigate, Shift to extend, and C to comment on a selected line.")
             .relative()
             .size_full()
+            .when_some(split_width, |d, width| d.max_w(width))
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
@@ -335,13 +367,23 @@ impl Workbench {
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     this.diff_focus.focus(window, cx);
-                    let expansion = this.viewport.as_ref().and_then(|v| v.borrow_mut().context_hit(event.position));
-                    if let Some(request) = expansion { this.expand_context(request, cx); return; }
+                    let expansion = this
+                        .viewport
+                        .as_ref()
+                        .and_then(|v| v.borrow_mut().context_hit(event.position));
+                    if let Some(request) = expansion {
+                        this.expand_context(request, cx);
+                        return;
+                    }
                     let mut comment = false;
                     if let Some(v) = &this.viewport {
                         let mut v = v.borrow_mut();
                         if let Some(point) = v.comment_hit(event.position) {
-                            v.selection=Some(SourceSelection{start:point.clone(),end:point});comment=true;
+                            v.selection = Some(SourceSelection {
+                                start: point.clone(),
+                                end: point,
+                            });
+                            comment = true;
                         } else if let Some(point) = v.line_number_hit(event.position, window) {
                             v.select_source_line(point);
                             this.drag_start = None;
@@ -355,31 +397,68 @@ impl Workbench {
                             this.drag_start = v.select_at(event.position);
                         }
                     }
-                    if comment { this.open_marker(window, cx); }
+                    if comment && !this.open_marker(window, cx) {
+                        this.new_draft(window, cx);
+                    }
                     cx.notify();
                 }),
             )
-            .on_mouse_down(MouseButton::Right, cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                let Some(v) = &this.viewport else { return; };
-                let mut v = v.borrow_mut();
-                let Some(point) = v.line_number_hit(event.position, window) else { return; };
-                let rules = v.snapshot.remote.as_ref().and_then(|t| this.services.provider(&t.provider));
-                match diffz_core::source_link::source_link(&v.snapshot, &point, rules.as_deref()) {
-                    Ok(link) => { cx.write_to_clipboard(ClipboardItem::new_string(link)); this.status = format!("Copied source link · {}", point.side.span(point.line, point.line)); },
-                    Err(e) => this.status = e,
-                }
-                v.select_source_line(point);
-                cx.stop_propagation(); cx.notify();
-            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    let Some(v) = &this.viewport else {
+                        return;
+                    };
+                    let mut v = v.borrow_mut();
+                    let Some(point) = v.line_number_hit(event.position, window) else {
+                        return;
+                    };
+                    let rules = v
+                        .snapshot
+                        .remote
+                        .as_ref()
+                        .and_then(|t| this.services.provider(&t.provider));
+                    match diffz_core::source_link::source_link(
+                        &v.snapshot,
+                        &point,
+                        rules.as_deref(),
+                    ) {
+                        Ok(link) => {
+                            cx.write_to_clipboard(ClipboardItem::new_string(link));
+                            this.status = format!(
+                                "Copied source link · {}",
+                                point.side.span(point.line, point.line)
+                            );
+                        }
+                        Err(e) => this.status = e,
+                    }
+                    v.select_source_line(point);
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 if let Some(v) = &this.viewport {
                     let mut v = v.borrow_mut();
                     let hovered = v.hit(event.position);
-                    let cursor = if v.comment_hit(event.position).is_some() || v.context_hover(event.position) || v.line_number_hit(event.position, window).is_some() {
+                    let cursor = if v.comment_hit(event.position).is_some()
+                        || v.context_hover(event.position)
+                        || v.line_number_hit(event.position, window).is_some()
+                    {
                         CursorStyle::PointingHand
-                    } else if v.hit_scrollbar(event.position).is_some() || v.hit_horizontal_scrollbar(event.position).is_some() {
-                        if event.pressed_button == Some(MouseButton::Left) { CursorStyle::ClosedHand } else { CursorStyle::OpenHand }
-                    } else if hovered.is_some() { CursorStyle::IBeam } else { CursorStyle::Arrow };
+                    } else if v.hit_scrollbar(event.position).is_some()
+                        || v.hit_horizontal_scrollbar(event.position).is_some()
+                    {
+                        if event.pressed_button == Some(MouseButton::Left) {
+                            CursorStyle::ClosedHand
+                        } else {
+                            CursorStyle::OpenHand
+                        }
+                    } else if hovered.is_some() {
+                        CursorStyle::IBeam
+                    } else {
+                        CursorStyle::Arrow
+                    };
                     if hovered != v.hovered || cursor != v.hover_cursor {
                         v.hovered = hovered;
                         v.hover_cursor = cursor;

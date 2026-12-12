@@ -26,6 +26,9 @@ impl Render for Workbench {
         self.browser
             .restore_focus(&mut self.return_focus, window, cx);
         self.sync_description_commits(window, cx);
+        if self.panel == Panel::Markers && self.marker_panel.is_none() {
+            self.command(Command::Cancel, window, cx);
+        }
         // An offer can disappear before the next revision finishes saving.
         if (std::mem::take(&mut self.focus_diff_after_install)
             || (self.offered.is_none() && self.revision_focus.is_focused(window)))

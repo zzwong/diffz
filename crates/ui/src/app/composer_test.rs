@@ -591,13 +591,13 @@ fn composer_marker_focus_and_both_escape_actions(cx: &mut TestAppContext) {
             .iter()
             .find(|r| r.row.cells.iter().any(|cell| cell.side == Side::Right))
             .unwrap();
-        frame.bounds.origin + point(px(row.row.cells[0].gutter - 12.), px(row.y + 5.))
+        frame.bounds.origin + point(px(row.row.cells[0].gutter - 40.), px(row.y + 5.))
     });
     cx.simulate_click(marker, Default::default());
     cx.update(|window, cx| {
         window.render_frame(cx);
         let a = app.read(cx);
-        assert!(a.composer.reading_thread);
+        assert_eq!(a.composer.reading_threads, [1]);
         assert!(a.panel_focus.is_focused(window));
     });
     cx.simulate_keystrokes("escape");
@@ -610,7 +610,7 @@ fn composer_marker_focus_and_both_escape_actions(cx: &mut TestAppContext) {
     cx.update(|window, cx| {
         window.render_frame(cx);
         let a = app.read(cx);
-        assert!(!a.composer.reading_thread);
+        assert!(a.composer.reading_threads.is_empty());
         assert!(
             a.composer
                 .draft_input

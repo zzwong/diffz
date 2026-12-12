@@ -46,13 +46,19 @@ impl Viewport {
                 unified,
                 old_number,
             } => {
-                let gutter = label_width(
-                    &"9".repeat(self.digits),
-                    self.font_size,
-                    &self.family,
-                    window,
-                ) * if unified { 2.0 } else { 1.0 }
-                    + 44.0;
+                // Measure the separating space too: at large zoom a digit
+                // can be wider than the gap before the marker.
+                let columns = if unified {
+                    self.digits * 2 + 1
+                } else {
+                    self.digits
+                };
+                let gutter =
+                    label_width(&"9".repeat(columns), self.font_size, &self.family, window)
+                        + NUMBER_INSET
+                        + 4.
+                        + crate::design::MARKER_WIDTH
+                        + 24.;
                 let col = if unified {
                     self.width
                 } else {
@@ -181,7 +187,10 @@ impl Viewport {
         let (mut side, mut number) = (anchor.point.side, anchor.point.line);
         // Unified context paints one cell. LEFT coordinates map to the row's RIGHT
         // coordinates, while saved drafts and selections keep their original values.
-        if !self.split
+        let indexed = self.indexed_source(side, number);
+        if let Some((_, displayed)) = indexed {
+            side = displayed;
+        } else if !self.split
             && side == Side::Left
             && let Some(row) = self
                 .snapshot
@@ -193,7 +202,10 @@ impl Viewport {
             side = Side::Right;
             number = new;
         }
-        if let Some(index) = DisplayRow::find_source(&self.rows, side, number) {
+        if let Some(index) = indexed
+            .map(|(i, _)| i)
+            .or_else(|| DisplayRow::find_source(&self.rows, side, number))
+        {
             let row = self.measure(index, window);
             if let Some(cell) = row.cells.iter().find(|c| c.side == side)
                 && let Ok(line) = &cell.native
@@ -229,6 +241,20 @@ impl Viewport {
     }
     pub fn frame(&mut self, bounds: Bounds<Pixels>, window: &mut Window) -> Frame {
         let width = f32::from(bounds.size.width).max(1.0);
+        if self.marker_focus
+            && !self.pending_anchor
+            && self.pending_scroll == 0.
+            && self
+                .last
+                .as_ref()
+                .is_some_and(|f| f.bounds.size != bounds.size)
+            && self.marker_visible()
+            && let Some(s) = &self.selection
+        {
+            let mut p = s.end.clone();
+            p.byte_column = 0;
+            self.reveal(p);
+        }
         self.height = f32::from(bounds.size.height);
         let geometry_changed = self.prepare_geometry(width);
         if geometry_changed || self.pending_anchor {
@@ -320,7 +346,8 @@ impl Viewport {
             point(bounds.left() + px(hx), bounds.bottom() - px(BAR - 2.0)),
             size(px(hwidth), px(BAR - 4.0)),
         );
-        let frame = Frame {
+        let mut frame = Frame {
+            markers: vec![],
             horizontal_track,
             horizontal_thumb,
             bounds,
@@ -332,6 +359,7 @@ impl Viewport {
             ),
             context_controls,
         };
+        frame.markers = self.marker_hits(&frame);
         self.last = Some(frame.clone());
         frame
     }

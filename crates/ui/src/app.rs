@@ -1,6 +1,7 @@
 mod activation;
 mod appearance;
 pub(crate) mod conversation;
+mod markers;
 mod profile;
 mod review_flow;
 mod shutdown;
@@ -59,6 +60,7 @@ pub(crate) enum Panel {
     Preview,
     Export,
     Outbox,
+    Markers,
     Line,
     Recent,
     Themes,
@@ -231,6 +233,7 @@ pub(crate) struct Workbench {
     pub selected_draft: Option<DraftId>,
     pub line_context: Option<SourceSelection>,
     pub thread_root: Option<u64>,
+    pub(crate) marker_panel: Option<markers::MarkerPanel>,
     pub thread_scroll: ScrollHandle,
     pub context_busy: bool,
     /// While a batch runs, keep the token of the latest review asking for attribution.
@@ -606,6 +609,7 @@ impl Workbench {
             selected_draft: None,
             line_context: None,
             thread_root: None,
+            marker_panel: None,
             thread_scroll: ScrollHandle::new(),
             context_busy: false,
             blame_demand: None,
