@@ -27,8 +27,9 @@ diff = None
 if case == 'incomplete':
     files = [dict(filename=f'{status}.png', status=status, changes=0)
              for status in ('renamed', 'copied')]
-elif case == 'empty':
-    files = [dict(filename='empty.png', status='added', changes=0, additions=0, deletions=0,
+elif case in ('empty', 'truncated'):
+    status = 'modified' if case == 'truncated' else 'added'
+    files = [dict(filename='empty.png', status=status, changes=0, additions=0, deletions=0,
                   sha='e69de29bb2d1d6434b8b29ae775ad8c2e48c5391')]
 elif case == 'unified':
     files = [dict(filename='scene.png', status='modified', changes=0),

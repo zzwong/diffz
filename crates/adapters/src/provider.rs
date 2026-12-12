@@ -1,7 +1,6 @@
 use crate::Result;
 use diffz_core::{
-    domain::{RemoteTarget, Side, Snapshot},
-    patch::FileChange,
+    domain::{FileId, RemoteTarget, Side, Snapshot},
     provider::{Cancellation, ReviewRules, SourceChoice},
     review::PreparedReview,
     review_details::Release,
@@ -68,8 +67,8 @@ pub trait ReviewProvider: Send + Sync {
     ) -> Result<Vec<u8>>;
     fn image_blob(
         &self,
-        _target: &RemoteTarget,
-        _file: &FileChange,
+        _snapshot: &Snapshot,
+        _file: &FileId,
         _side: Side,
         _cap: u64,
         _cancel: Cancellation,

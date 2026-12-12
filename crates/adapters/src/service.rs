@@ -507,10 +507,7 @@ impl WorkbenchServices for Services {
             if !target.provider.is_github() {
                 return BlobRead::Unavailable("Hosted reviews do not provide file bytes.".into());
             }
-            if snapshot.local.is_some()
-                || !revisions::github_image(target, file)
-                || !snapshot.verify_identity()
-            {
+            if revisions::github_image(snapshot, file).is_none() {
                 return BlobRead::Unavailable(
                     "Cannot verify this image in the pull request.".into(),
                 );
@@ -521,7 +518,7 @@ impl WorkbenchServices for Services {
                 Err(e) => return BlobRead::Unavailable(e.to_string()),
             };
             return match self.provider_for(&target.provider) {
-                Ok(provider) => provider.image_blob(target, file, side, cap, cancel),
+                Ok(provider) => provider.image_blob(snapshot, &file.id, side, cap, cancel),
                 Err(e) => BlobRead::Unavailable(e.to_string()),
             };
         }

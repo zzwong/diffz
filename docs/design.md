@@ -269,7 +269,12 @@ state directory and opens no review.
   them. The heading keeps its full accessible name.
 - `media.rs`: `MediaCard`, one version of a changed image on a mat with its
   size and format, or a neutral notice that says why it is not drawn.
-  Local reviews and GitHub pull requests draw PNG, JPEG, GIF and WebP.
+  Local reviews draw PNG, JPEG, GIF and WebP automatically. In a GitHub
+  pull request, the reader offers Load Images for the selected file and
+  warns that GitHub CLI may follow redirects to other hosts. Click the
+  button or Tab to it and press Enter. The action covers both sides of
+  this file until you close or replace the review. Opening the same review
+  again requires a new choice. No image bytes or choices enter saved state.
   The Caption above the cards gives the file size change when both byte
   counts are known, including a zero change. Subtract before rounding.
   In a stacked comparison, dimensions and the byte change get separate
@@ -294,7 +299,9 @@ state directory and opens no review.
   file listing must confirm the patch paths. A move without a previous path
   in the per-file fallback can show only the new version. A zero-line entry
   can suggest an image, but only the bytes establish its format. Known empty
-  files keep their empty-file note. API metadata has no image byte count.
+  additions keep their empty-file note. A truncated file shows 0 B on the
+  empty side and the decrease once the other size is known. An API metadata
+  response is not the file and gives no byte count.
   A denied read or a file GitHub could not find gets a notice on its own side, not an
   added or deleted file label. Other hosted reviews still require a local
   review for previews. A patch alone has no repository to read from.

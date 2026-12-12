@@ -18,7 +18,7 @@ use diffz_core::{
 };
 use gpui_kit::{RenderImage, SharedString};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::Arc,
 };
 
@@ -41,6 +41,14 @@ impl Default for DecodeSlots {
 }
 
 impl DecodeSlots {
+    /// A slot stays held until the synchronous runner has terminated and reaped its child.
+    pub async fn drain(self) {
+        let mut permits = Vec::with_capacity(MAX_IN_FLIGHT);
+        for _ in 0..MAX_IN_FLIGHT {
+            permits.push(self.0.acquire().await);
+        }
+    }
+
     pub async fn run<T>(&self, work: impl FnOnce() -> T) -> T {
         let _permit = self.0.acquire().await;
         work()
@@ -134,6 +142,7 @@ pub(crate) struct MediaStore {
     cancel: Cancellation,
     limit: u64,
     entries: HashMap<ImageKey, Entry>,
+    allowed: HashSet<FileId>,
     waiting: VecDeque<ImageKey>,
     in_flight: usize,
     on_screen: Option<FileId>,
@@ -152,6 +161,7 @@ impl MediaStore {
             cancel: Cancellation::default(),
             limit,
             entries: HashMap::new(),
+            allowed: HashSet::new(),
             waiting: VecDeque::new(),
             in_flight: 0,
             on_screen: None,
@@ -195,6 +205,18 @@ impl MediaStore {
         }
         self.on_screen = Some(file.clone());
         true
+    }
+
+    /// Consent belongs to this open review, not the saved snapshot or a cached texture.
+    pub fn allow(&mut self, generation: u64, file: &FileId) -> bool {
+        !self.closed
+            && generation == self.generation
+            && self.on_screen.as_ref() == Some(file)
+            && self.allowed.insert(file.clone())
+    }
+
+    pub fn allowed(&self, file: &FileId) -> bool {
+        self.allowed.contains(file)
     }
 
     /// Ask for both sides on first display and return the work that may start now.
@@ -359,6 +381,7 @@ impl MediaStore {
         self.closed = true;
         self.cancel.cancel();
         self.selection.cancel();
+        self.allowed.clear();
         self.waiting.clear();
         self.in_flight = 0;
         let mut out = std::mem::take(&mut self.retired);
@@ -420,6 +443,21 @@ mod tests {
             finished += 1;
         }
         finished
+    }
+
+    #[test]
+    fn a_stale_load_action_cannot_grant_consent() {
+        let mut store = MediaStore::new(SnapshotId("s".into()), 2, RETAINED_BYTES);
+        let file = FileId("portrait".into());
+        store.select(&file);
+        assert!(!store.allow(1, &file));
+        assert!(!store.allow(2, &FileId("other".into())));
+        assert!(!store.allowed(&file));
+        assert!(store.allow(2, &file));
+        assert!(store.allowed(&file));
+        store.close();
+        assert!(!store.allowed(&file));
+        assert!(!store.allow(2, &file));
     }
 
     #[test]

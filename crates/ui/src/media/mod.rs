@@ -45,8 +45,8 @@ fn path_kind(path: &str) -> Option<PathKind> {
 /// a Git LFS pointer or a symlink, keeps its lines. The format the card names is the one the
 /// bytes declare.
 pub(crate) fn candidate(snapshot: &Snapshot, file: &FileChange) -> bool {
-    if let Some(target) = &snapshot.remote {
-        return snapshot.local.is_none() && revisions::github_image(target, file);
+    if snapshot.remote.is_some() {
+        return revisions::github_image(snapshot, file).is_some();
     }
     is_local(snapshot)
         && file.content == ContentKind::Binary
@@ -55,7 +55,7 @@ pub(crate) fn candidate(snapshot: &Snapshot, file: &FileChange) -> bool {
 }
 
 fn unknown_path(file: &FileChange, side: Side) -> bool {
-    side == Side::Left && file.old_path.is_none() && !revisions::lacks_side(file, side)
+    side == Side::Left && file.image_path(side).is_none() && !revisions::lacks_side(file, side)
 }
 
 /// The path of the version a side shows: a renamed file's Before side is its old path.
@@ -149,6 +149,7 @@ pub(crate) fn sentence(state: &ImageState, side: MediaSide, path: &str) -> Optio
             MediaSide::After => "No later version".into(),
         },
         ImageState::Failed(reason) => reason.to_string(),
+        ImageState::Refused { bytes: Some(0), .. } => "Empty file.".into(),
         ImageState::Refused { error, format, .. } => match error {
             MediaError::TooLarge { facts }
                 if facts.width > budget.side || facts.height > budget.side =>
@@ -231,16 +232,16 @@ fn byte_change(before: &ImageState, after: &ImageState) -> Option<String> {
         ImageState::Refused { bytes, .. } => *bytes,
         _ => None,
     };
-    let (old, new) = (bytes(before)?, bytes(after)?);
+    Some(size_change(bytes(before)?, bytes(after)?))
+}
+
+pub(crate) fn size_change(old: u64, new: u64) -> String {
     let sign = match new.cmp(&old) {
         std::cmp::Ordering::Greater => "+",
         std::cmp::Ordering::Less => "−",
         std::cmp::Ordering::Equal => "",
     };
-    Some(format!(
-        "Size change: {sign}{}",
-        format_bytes(new.abs_diff(old))
-    ))
+    format!("Size change: {sign}{}", format_bytes(new.abs_diff(old)))
 }
 
 /// The line above a compare when both sides are drawn at different sizes.
@@ -381,6 +382,7 @@ pub(crate) struct MediaView {
     slots: DecodeSlots,
     generation: u64,
     pub viewer: Option<ViewerAt>,
+    pub load_focus: FocusHandle,
     pub compare_scroll: ScrollHandle,
     reset_card_focus: bool,
     cards: [AnchorSlot; 2],
@@ -399,6 +401,7 @@ impl MediaView {
             slots: cx.default_global::<DecodeSlots>().clone(),
             generation: 0,
             viewer: None,
+            load_focus: cx.focus_handle(),
             compare_scroll: ScrollHandle::new(),
             reset_card_focus: false,
             cards: Default::default(),
@@ -421,6 +424,11 @@ impl MediaView {
         {
             self.reset_comparison();
         }
+    }
+
+    /// The window can be gone before the app quits. Wait on the shared slots, not the view.
+    pub fn drain(cx: &mut App) -> impl Future<Output = ()> + use<> {
+        cx.default_global::<DecodeSlots>().clone().drain()
     }
 
     /// Ends the current review's images: in-flight work is cancelled and its results will

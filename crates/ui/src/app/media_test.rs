@@ -25,6 +25,7 @@ const WEBP: &[u8] = include_bytes!("../../gallery/night.webp");
 #[derive(Default)]
 struct Blobs {
     reads: Mutex<Vec<(String, Side)>>,
+    hosted_reads: Mutex<Vec<Cancellation>>,
     /// Cancelled from inside the first read, as closing the review would.
     close_during_read: Mutex<Option<Cancellation>>,
 }
@@ -38,11 +39,22 @@ impl WorkbenchServices for Blobs {
         file: &FileId,
         side: Side,
         cap: u64,
-        _: Cancellation,
+        cancel: Cancellation,
     ) -> BlobRead {
         assert_eq!(cap, 16 * 1024 * 1024);
         let path = s.file(file).unwrap().display_path();
-        self.reads.lock().unwrap().push((path, side));
+        self.reads.lock().unwrap().push((path.clone(), side));
+        if s.remote.is_some() {
+            self.hosted_reads.lock().unwrap().push(cancel);
+        }
+        if path == "portrait.png" && side == Side::Left {
+            use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
+            let mut bytes = Vec::new();
+            PngEncoder::new(&mut bytes)
+                .write_image(&vec![128; 360 * 1050], 360, 1050, ExtendedColorType::L8)
+                .unwrap();
+            return BlobRead::Bytes(bytes);
+        }
         if let Some(cancel) = self.close_during_read.lock().unwrap().take() {
             cancel.cancel();
         }
@@ -772,7 +784,14 @@ fn a_narrow_pr_keeps_the_mode_and_gives_the_size_change_its_own_line(cx: &mut Te
     for title in ["mode", "metadata"] {
         let mut snapshot = crate::media::tests::hosted(&["dusk.png"]);
         snapshot.patch.files[0].new_mode = Some("100755".into());
-        let snapshot = Snapshot::new(title.into(), snapshot.patch, snapshot.remote, vec![]);
+        let mut snapshot = Snapshot::new(title.into(), snapshot.patch, snapshot.remote, vec![]);
+        let file = &mut snapshot.patch.files[0];
+        file.image_proof = Some(diffz_core::patch::ImageProof::new(
+            &snapshot.id,
+            &file.id,
+            false,
+            None,
+        ));
         visual.update(|window, cx| {
             workbench.update(cx, |app, cx| {
                 app.install(
@@ -792,6 +811,7 @@ fn a_narrow_pr_keeps_the_mode_and_gives_the_size_change_its_own_line(cx: &mut Te
             window.render_frame(cx);
         });
         visual.run_until_parked();
+        click_load(&mut visual);
         visual.update(|window, cx| window.render_frame(cx));
         let mode = visual
             .debug_bounds("The file mode changed (100644 → 100755).")
@@ -1064,23 +1084,28 @@ fn only_the_reselected_pr_image_reads_after_a_review_switch(cx: &mut TestAppCont
         id
     };
     install(cx, &["previous.png"]);
+    click_load(&mut VisualTestContext::from_window(window, cx));
     let previous = workbench.read_with(cx, |app, _| {
         app.media.store.as_ref().unwrap().cancellation().clone()
     });
     let current = install(cx, &["current.png", "other.png"]);
     assert!(previous.cancelled());
+    click_load(&mut VisualTestContext::from_window(window, cx));
     let other = workbench.read_with(cx, |app, _| {
         app.active.as_ref().unwrap().snapshot.patch.files[1]
             .id
             .clone()
     });
-    for file in [other, current] {
+    for file in [other.clone(), current] {
         cx.update_window(window, |_, window, cx| {
-            workbench.update(cx, |app, cx| app.select_file(file, cx));
+            workbench.update(cx, |app, cx| app.select_file(file.clone(), cx));
             window.render_frame(cx);
         })
         .unwrap();
         cx.run_until_parked();
+        if file == other {
+            click_load(&mut VisualTestContext::from_window(window, cx));
+        }
     }
     assert!(blobs.reads.lock().unwrap().is_empty());
     drop(permits);
@@ -1095,6 +1120,133 @@ fn only_the_reselected_pr_image_reads_after_a_review_switch(cx: &mut TestAppCont
         ]
     );
     workbench.read_with(cx, |app, _| assert_eq!(app.media.live(), 2));
+    // The same file ID in a new snapshot must not inherit consent.
+    install(cx, &["current.png", "replacement.png"]);
+    assert_eq!(blobs.reads.lock().unwrap().len(), 2);
+    workbench.read_with(cx, |app, _| assert_eq!(app.media.live(), 0));
+}
+
+fn click_load(visual: &mut VisualTestContext) {
+    let button = visual.debug_bounds("load-images").expect("Load Images");
+    visual.simulate_click(button.center(), Default::default());
+    visual.run_until_parked();
+}
+
+fn install_pr(visual: &mut VisualTestContext, workbench: &Entity<Workbench>) {
+    visual.update(|window, cx| {
+        workbench.update(cx, |app, cx| {
+            app.install(
+                Opened {
+                    snapshot: crate::media::tests::hosted(&["portrait.png", "other.png"]),
+                    drafts: vec![],
+                    view: SavedView::default(),
+                },
+                vec![],
+                cx,
+            );
+            app.diff_focus.focus(window, cx);
+        });
+        window.render_frame(cx);
+    });
+    visual.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn github_waits_for_a_visible_load_action_per_file_and_open_review(cx: &mut TestAppContext) {
+    use gpui_kit::{px, size};
+    let blobs = Arc::new(Blobs::default());
+    let (window, workbench) = workbench(cx, blobs.clone());
+    cx.update(crate::commands::bind);
+    let mut visual = VisualTestContext::from_window(window, cx);
+    visual.simulate_resize(size(px(1100.), px(620.)));
+    install_pr(&mut visual, &workbench);
+    visual.update(|window, cx| {
+        workbench.update(cx, |app, _| {
+            app.files_visible = true;
+            app.files_width = 368.;
+            app.inspector_visible = true;
+            app.overview_width = 400.;
+        });
+        window.render_frame(cx);
+    });
+    visual.simulate_keystrokes("tab");
+    visual.run_until_parked();
+    assert!(blobs.reads.lock().unwrap().is_empty());
+    let button = visual.debug_bounds("load-images").unwrap();
+    assert!(button.left() > px(368.) && button.right() < px(700.));
+    assert!(button.top() > px(0.) && button.bottom() < px(620.));
+    visual.update(|window, cx| {
+        assert!(workbench.read(cx).media.load_focus.is_focused(window));
+    });
+    visual.simulate_keystrokes("enter");
+    visual.simulate_event(gpui_kit::KeyUpEvent {
+        keystroke: gpui_kit::Keystroke::parse("enter").unwrap(),
+    });
+    visual.run_until_parked();
+    assert_eq!(blobs.reads.lock().unwrap().len(), 2);
+    visual.update(|window, cx| window.render_frame(cx));
+    assert!(visual.debug_bounds("media-mat-before").unwrap().size.height > px(620.));
+    for index in [1, 0] {
+        visual.update(|window, cx| {
+            workbench.update(cx, |app, cx| {
+                let file = app.active.as_ref().unwrap().snapshot.patch.files[index]
+                    .id
+                    .clone();
+                app.select_file(file, cx);
+            });
+            window.render_frame(cx);
+        });
+        visual.run_until_parked();
+        assert_eq!(visual.debug_bounds("load-images").is_some(), index == 1);
+        assert_eq!(blobs.reads.lock().unwrap().len(), 2);
+    }
+    install_pr(&mut visual, &workbench);
+    assert_eq!(blobs.reads.lock().unwrap().len(), 2);
+    click_load(&mut visual);
+    assert_eq!(blobs.reads.lock().unwrap().len(), 4);
+}
+
+fn shutdown_with_pending_reads(cx: &mut TestAppContext, quit: bool) {
+    let blobs = Arc::new(Blobs::default());
+    let (window, workbench) = workbench(cx, blobs.clone());
+    let mut visual = VisualTestContext::from_window(window, cx);
+    install_pr(&mut visual, &workbench);
+    click_load(&mut visual);
+    let tokens = blobs.hosted_reads.lock().unwrap().clone();
+    assert_eq!(tokens.len(), 2);
+    assert!(tokens.iter().all(|token| !token.cancelled()));
+    // Hold both slots as a delayed runner would. Shutdown must signal the tokens
+    // before waiting for the runner to return, even after the view is removed.
+    let [first, second] = visual.update(|_, cx| crate::media::hold_decode_slots(cx));
+    let mut drain = Box::pin(visual.update(|_, cx| crate::media::MediaView::drain(cx)));
+    if quit {
+        cx.quit();
+    } else {
+        assert!(!visual.simulate_close(), "the view save is pending");
+        assert!(tokens.iter().all(|token| !token.cancelled()));
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+        visual.run_until_parked();
+        assert!(visual.simulate_close());
+    }
+    assert!(tokens.iter().all(Cancellation::cancelled));
+    use smol::{block_on, future::poll_once};
+    assert!(block_on(poll_once(&mut drain)).is_none());
+    drop(first);
+    assert!(block_on(poll_once(&mut drain)).is_none());
+    drop(second);
+    assert_eq!(block_on(poll_once(&mut drain)), Some(()));
+}
+
+#[gpui_kit::test]
+fn quit_cancels_both_reads_and_waits_for_their_slots(cx: &mut TestAppContext) {
+    shutdown_with_pending_reads(cx, true);
+}
+
+#[gpui_kit::test]
+fn window_close_cancels_both_reads_and_waits_for_their_slots(cx: &mut TestAppContext) {
+    shutdown_with_pending_reads(cx, false);
 }
 
 #[gpui_kit::test]

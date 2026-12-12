@@ -186,8 +186,12 @@ impl Gallery {
             )
         };
         let change = format!(
-            "Dimensions changed: {} × {} → {} × {}",
-            before.facts.width, before.facts.height, after.facts.width, after.facts.height
+            "Dimensions changed: {} × {} → {} × {} · {}",
+            before.facts.width,
+            before.facts.height,
+            after.facts.width,
+            after.facts.height,
+            crate::media::size_change(before.bytes as u64, after.bytes as u64)
         );
         let states = vec![
             specimen(

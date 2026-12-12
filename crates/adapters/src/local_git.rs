@@ -614,7 +614,7 @@ impl LocalGit {
                 new_oid: None,
                 hunks: vec![],
                 metadata: vec!["untracked file; the worktree was left unchanged".into()],
-                image_candidate: false,
+                image_proof: None,
             };
             if let Some(d) = doc {
                 total_rows += d.lines().len();

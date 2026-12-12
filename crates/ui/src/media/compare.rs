@@ -2,13 +2,21 @@
 use super::*;
 use crate::app::Workbench;
 use crate::design::{
-    MEDIA_STACK_BELOW, MediaBody, SPACE_8, SPACE_12, SPACE_16, media_card, media_note, media_pair,
-    reveal_media_bounds,
+    MEDIA_STACK_BELOW, MediaBody, SPACE_8, SPACE_12, SPACE_16, button, media_card, media_note,
+    media_pair, note, reveal_media_bounds,
 };
 use crate::theme::Ground;
 use diffz_core::domain::Snapshot;
 use gpui_kit::{prelude::*, *};
 use std::cell::Cell;
+
+const REDIRECT_NOTE: &str = "GitHub CLI may follow redirects to other hosts.";
+
+fn load_images_button(path: &str, skin: crate::theme::Skin) -> crate::design::Button {
+    button("load-github-images", "Load Images", skin)
+        .on(Ground::Base)
+        .a11y_label(format!("Load Images for {path}. {REDIRECT_NOTE}"))
+}
 
 impl Workbench {
     /// Both stacking and a late decode can move a card without changing focus.
@@ -35,7 +43,7 @@ impl Workbench {
     }
 
     /// The compare for the file on screen when it is a supported image, and
-    /// `None` for every other file. Showing it asks the store for that file's two sides.
+    /// `None` for every other file. Only local comparisons start without an action.
     pub(crate) fn image_compare(
         &mut self,
         window: &mut Window,
@@ -57,8 +65,49 @@ impl Workbench {
         if !candidate(&snapshot, file) {
             return None;
         }
+        let store = self.media.store_for(&snapshot);
+        if snapshot.remote.is_some() && !store.allowed(&file_id) {
+            store.select(&file_id);
+            let generation = store.generation();
+            let skin = self.skin();
+            let load = load_images_button(&file.display_path(), skin)
+                .focus_handle(&self.media.load_focus)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some(store) = &mut this.media.store
+                        && store.allow(generation, &file_id)
+                    {
+                        this.diff_focus.focus(window, cx);
+                        cx.notify();
+                    }
+                }));
+            return Some(
+                div()
+                    .id("image-consent")
+                    .track_focus(&self.diff_focus)
+                    .key_context("WorkbenchDiff")
+                    .size_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .p(SPACE_16)
+                    .gap(SPACE_12)
+                    .bg(skin.base)
+                    .when_some(file.mode_change_note(), |d, mode| {
+                        d.child(media_note(Some(mode), skin, Ground::Base))
+                    })
+                    .child(note("image-redirects", REDIRECT_NOTE, skin, Ground::Base))
+                    .child(
+                        div()
+                            .id("image-load-action")
+                            .debug_selector(|| "load-images".into())
+                            .child(load),
+                    )
+                    .into_any_element(),
+            );
+        }
         let paths = [side_path(file, Side::Left), side_path(file, Side::Right)];
-        let jobs = self.media.store_for(&snapshot).show(&file_id);
+        let jobs = store.show(&file_id);
         self.run_media_jobs(&snapshot, jobs, cx);
         let state = |side: Side| {
             self.media
@@ -218,4 +267,16 @@ impl Workbench {
         self.run_media_jobs(&snapshot, next, cx);
         cx.notify();
     }
+}
+
+#[core::prelude::v1::test]
+fn load_action_names_the_file_and_discloses_redirects() {
+    let button = load_images_button("portrait.png", crate::theme::Skin::new(true)).control(false);
+    assert_eq!(button.a11y_role(), Some(Role::Button));
+    let mut node = accesskit::Node::new(Role::Button);
+    button.write_a11y_info(&mut node);
+    assert_eq!(
+        node.label(),
+        Some("Load Images for portrait.png. GitHub CLI may follow redirects to other hosts.")
+    );
 }

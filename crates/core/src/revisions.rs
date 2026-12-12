@@ -3,7 +3,7 @@
 //! Contents are read once per open review on a background task and kept in memory only. A
 //! lens's file half reads them through [`RevisionFiles`] and does no I/O of its own.
 use crate::{
-    domain::{FileId, RemoteTarget, RepoPath, Side, Snapshot},
+    domain::{FileId, RepoPath, Side, Snapshot},
     patch::{ChangeKind, ContentKind, FileChange, RowKind},
     provider::Cancellation,
 };
@@ -82,13 +82,19 @@ impl std::fmt::Debug for BlobRead {
 
 /// Only a PR freezes both the base used for its diff and the head under a PR identity.
 /// Keep this cheap: the reader checks it on each frame. The adapter verifies the snapshot.
-pub fn github_image(target: &RemoteTarget, file: &FileChange) -> bool {
+pub fn github_image<'a>(
+    snapshot: &Snapshot,
+    file: &'a FileChange,
+) -> Option<&'a crate::patch::ImageProof> {
+    let target = snapshot.remote.as_ref()?;
+    let proof = file.image_proof.as_ref()?;
     let commit = |id: &str| {
         matches!(id.len(), 40 | 64)
             && id.bytes().all(|b| b.is_ascii_hexdigit())
             && id.bytes().any(|b| b != b'0')
     };
-    target.provider.is_github()
+    (snapshot.local.is_none()
+        && target.provider.is_github()
         && target.pr != 0
         && target.repository.id != 0
         && !target.account.is_empty()
@@ -96,7 +102,7 @@ pub fn github_image(target: &RemoteTarget, file: &FileChange) -> bool {
         && target.entire.is_none()
         && commit(&target.comparison_base)
         && commit(&target.head)
-        && file.image_candidate
+        && proof.matches(&snapshot.id, &file.id)
         && file.content != ContentKind::Submodule
         && file.hunks.is_empty()
         && !file
@@ -112,7 +118,8 @@ pub fn github_image(target: &RemoteTarget, file: &FileChange) -> bool {
             .utf8()
             .ok()
             .and_then(crate::media::format_from_path)
-            .is_some()
+            .is_some())
+    .then_some(proof)
 }
 
 /// Whether `file` has no content on `side`: an added file has no base and a deleted file has
@@ -149,7 +156,7 @@ pub fn from_patch(file: &FileChange, side: Side) -> Option<FileRead> {
         (ChangeKind::Added, Side::Right) | (ChangeKind::Deleted, Side::Left) => true,
         _ => false,
     };
-    if file.image_candidate && file.content == ContentKind::Text {
+    if file.image_proof.is_some() && file.content == ContentKind::Text {
         // A header-only candidate is neither a complete empty file nor a proven text path.
         return Some(FileRead::Unavailable(
             "The patch has no text for this image candidate.".into(),

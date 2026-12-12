@@ -19,13 +19,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn open(dir: &Path) -> (Services, Snapshot) {
+fn services(dir: &Path) -> Services {
     let gh = dir.join("gh");
     fake_cli::write_executable(&gh, include_str!("support/fake_github_images.py"));
     fs::write(dir.join("mode"), "200").unwrap();
     let mut services = Services::new(&dir.join("state"), false).unwrap();
     let reader = Arc::new(GithubReader::new(gh));
     services.register(Arc::new(GithubProvider::new(Some(reader))), false);
+    services
+}
+
+fn open(dir: &Path) -> (Services, Snapshot) {
+    let services = services(dir);
     let request = OpenRequest::Remote {
         provider: ProviderId::GITHUB,
         address: "demo/art#7".into(),
@@ -56,7 +61,12 @@ fn fork_pr_uses_the_frozen_merge_base_and_head_in_the_pr_repository() {
             ContentKind::Text,
             "no binary marker in the fallback"
         );
-        assert!(file.image_candidate);
+        assert!(
+            file.image_proof
+                .as_ref()
+                .unwrap()
+                .matches(&snapshot.id, &file.id)
+        );
     }
     assert!(files[4].empty_note().unwrap().contains("left out"));
     for (i, file) in files.iter().enumerate().skip(4) {
@@ -138,6 +148,19 @@ fn no_requests_for_unproven_revisions_paths_or_other_providers() {
         }
     };
     reject(&changed);
+    // A valid source identity alone must not authorize a transplanted listing.
+    let moved = Snapshot::new(changed.title, changed.patch, changed.remote, vec![]);
+    assert!(moved.verify_identity());
+    reject(&moved);
+    let mut sibling = snapshot.clone();
+    sibling.patch.files[0].image_proof = snapshot.patch.files[1].image_proof.clone();
+    assert!(sibling.verify_identity());
+    reject(&sibling);
+    let mut raw = serde_json::to_value(&snapshot).unwrap();
+    raw["patch"]["files"][0]["image_proof"]["empty"] = serde_json::json!("Right");
+    let tampered: Snapshot = serde_json::from_value(raw).unwrap();
+    assert!(tampered.verify_identity());
+    reject(&tampered);
     let unverified = parse_patch(
         b"diff --git a/scene.png b/scene.png\nBinary files differ\n",
         Default::default(),
@@ -149,6 +172,18 @@ fn no_requests_for_unproven_revisions_paths_or_other_providers() {
         snapshot.remote.clone(),
         vec![],
     ));
+    // Bind each proof to the modified source so a stale binding cannot mask
+    // a missing provider, revision, path or file-mode check.
+    let reject_with_proof = |mut invalid: Snapshot| {
+        let file = &mut invalid.patch.files[0];
+        file.image_proof = Some(diffz_core::patch::ImageProof::new(
+            &invalid.id,
+            &file.id,
+            false,
+            None,
+        ));
+        reject(&invalid);
+    };
     for change in [
         |t: &mut RemoteTarget| t.provider = ProviderId::GITLAB,
         |t: &mut RemoteTarget| t.provider = ProviderId::ENTIRE,
@@ -169,7 +204,7 @@ fn no_requests_for_unproven_revisions_paths_or_other_providers() {
     ] {
         let mut target = snapshot.remote.clone().unwrap();
         change(&mut target);
-        reject(&Snapshot::new(
+        reject_with_proof(Snapshot::new(
             "review".into(),
             snapshot.patch.clone(),
             Some(target),
@@ -182,9 +217,8 @@ fn no_requests_for_unproven_revisions_paths_or_other_providers() {
         "diff --git a/file.bin b/file.bin\nBinary files differ\n",
         "diff --git \"a/\\377.png\" \"b/\\377.png\"\nBinary files differ\n",
     ] {
-        let mut patch = parse_patch(patch.as_bytes(), Default::default()).unwrap();
-        patch.files[0].image_candidate = true;
-        reject(&Snapshot::new(
+        let patch = parse_patch(patch.as_bytes(), Default::default()).unwrap();
+        reject_with_proof(Snapshot::new(
             "review".into(),
             patch,
             snapshot.remote.clone(),
@@ -203,9 +237,20 @@ fn scenario(dir: &Path, case: &str) -> (Services, Snapshot) {
 fn incomplete_moves_only_read_the_proven_head_path() {
     let dir = tempfile::tempdir().unwrap();
     let (services, snapshot) = scenario(dir.path(), "incomplete");
+    let original = parse_patch(
+        b"diff --git a/renamed.png b/renamed.png\ndiff --git a/copied.png b/copied.png\n",
+        Default::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        snapshot.id,
+        Snapshot::new(String::new(), original, snapshot.remote.clone(), vec![]).id
+    );
     let mut expected = Vec::new();
     for (index, status) in ["renamed", "copied"].into_iter().enumerate() {
-        assert!(snapshot.patch.files[index].old_path.is_none());
+        let file = &snapshot.patch.files[index];
+        assert!(file.image_path(Side::Left).is_none());
+        assert_eq!(file.image_path(Side::Right), file.new_path.as_ref());
         assert!(matches!(
             read(&services, &snapshot, index, Side::Left),
             BlobRead::Unavailable(_)
@@ -273,6 +318,108 @@ fn known_empty_images_keep_the_empty_note_without_a_read() {
         BlobRead::Unavailable(_)
     ));
     assert!(!dir.path().join("calls").exists());
+}
+
+#[test]
+fn truncated_image_only_reads_the_previous_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let (services, snapshot) = scenario(dir.path(), "truncated");
+    let resumed = services
+        .open(OpenRequest::Resume(snapshot.id), Cancellation::default())
+        .unwrap()
+        .snapshot;
+    assert_eq!(
+        read(&services, &resumed, 0, Side::Right),
+        BlobRead::Bytes(vec![])
+    );
+    assert!(!dir.path().join("calls").exists());
+    assert!(
+        matches!(read(&services, &resumed, 0, Side::Left), BlobRead::Bytes(b) if !b.is_empty())
+    );
+    let calls = fs::read_to_string(dir.path().join("calls")).unwrap();
+    let args: Vec<String> = serde_json::from_str(&calls).unwrap();
+    assert_eq!(
+        args.last().unwrap(),
+        &format!("repos/demo/art/contents/empty.png?ref={}", "b".repeat(40))
+    );
+}
+
+#[test]
+fn reopening_a_pre_preview_review_keeps_progress_selection_draft_and_summary() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, current) = open(tempfile::tempdir().unwrap().path());
+    // Reconstruct the saved source without any listing evidence, as in earlier releases.
+    let mut legacy = serde_json::to_value(&current.patch).unwrap();
+    for file in legacy["files"].as_array_mut().unwrap() {
+        file.as_object_mut().unwrap().remove("image_proof");
+    }
+    let old = Snapshot::new(
+        current.title,
+        serde_json::from_value(legacy).unwrap(),
+        current.remote,
+        vec![],
+    );
+    assert_eq!(
+        old.id.0,
+        "082d10fc10af86a706e03e45e7db4600f97afdb3f1e091102ce67ac82dedb5f6"
+    );
+    let store = diffz_adapters::store::Store::open(&dir.path().join("state")).unwrap();
+    store.put_snapshot(&old).unwrap();
+    drop(store);
+    let services = services(dir.path());
+    let file = old.patch.files[1].id.clone();
+    let mut view = SavedView {
+        revision: 3,
+        selected_file: Some(file.clone()),
+        review_summary: "Review summary".into(),
+        ..Default::default()
+    };
+    view.preferences.viewed.insert(file.0.clone(), true);
+    services.save_view(&old.id, view).unwrap();
+    services
+        .save_draft(Draft {
+            id: DraftId("comment".into()),
+            snapshot: old.id.clone(),
+            file: file.clone(),
+            side: Side::Right,
+            start_line: 0,
+            line: 0,
+            file_level: true,
+            body: "Check the colors.".into(),
+            version: 1,
+            saved_version: 0,
+            published: false,
+        })
+        .unwrap();
+    let previous = services
+        .open(OpenRequest::Resume(old.id.clone()), Cancellation::default())
+        .unwrap();
+    assert!(matches!(
+        read(&services, &previous.snapshot, 0, Side::Right),
+        BlobRead::Unavailable(_)
+    ));
+    let fresh = services
+        .open(
+            OpenRequest::Remote {
+                provider: ProviderId::GITHUB,
+                address: "demo/art#7".into(),
+            },
+            Cancellation::default(),
+        )
+        .unwrap();
+    assert_eq!(fresh.snapshot.id, old.id);
+    assert_eq!(services.recent().unwrap().len(), 1);
+    assert_eq!(fresh.view.selected_file.as_ref(), Some(&file));
+    assert_eq!(fresh.view.preferences.viewed.get(&file.0), Some(&true));
+    assert_eq!(fresh.view.review_summary, "Review summary");
+    assert_eq!(fresh.drafts.len(), 1);
+    assert_eq!(fresh.drafts[0].file, file);
+    assert_eq!(fresh.drafts[0].body, "Check the colors.");
+    assert!(!dir.path().join("calls").exists());
+    assert!(matches!(
+        read(&services, &fresh.snapshot, 0, Side::Right),
+        BlobRead::Bytes(_)
+    ));
 }
 
 #[test]

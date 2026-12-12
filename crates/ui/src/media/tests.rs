@@ -25,10 +25,7 @@ fn review(paths: &[&str], local: bool) -> Snapshot {
 }
 
 pub(crate) fn hosted(paths: &[&str]) -> Snapshot {
-    let mut snapshot = review(paths, false);
-    for file in &mut snapshot.patch.files {
-        file.image_candidate = true;
-    }
+    let snapshot = review(paths, false);
     let target = RemoteTarget {
         provider: ProviderId::GITHUB,
         repository: RepositoryKey {
@@ -49,7 +46,16 @@ pub(crate) fn hosted(paths: &[&str]) -> Snapshot {
         compare: None,
         entire: None,
     };
-    Snapshot::new(snapshot.title, snapshot.patch, Some(target), vec![])
+    let mut snapshot = Snapshot::new(snapshot.title, snapshot.patch, Some(target), vec![]);
+    for file in &mut snapshot.patch.files {
+        file.image_proof = Some(diffz_core::patch::ImageProof::new(
+            &snapshot.id,
+            &file.id,
+            false,
+            None,
+        ));
+    }
+    snapshot
 }
 
 fn ready(width: u32, height: u32, bytes: u64) -> ImageState {
@@ -368,6 +374,11 @@ fn byte_changes_use_known_counts_even_when_a_file_is_empty_or_refused() {
         bytes: Some(0),
         format: None,
     };
+    assert_eq!(
+        sentence(&empty, MediaSide::After, "empty.png").as_deref(),
+        Some("Empty file.")
+    );
+    assert_eq!(facts_line(&empty).as_deref(), Some("0 B"));
     let image = ready(1, 1, 2048);
     assert_eq!(
         byte_change(&empty, &image).as_deref(),

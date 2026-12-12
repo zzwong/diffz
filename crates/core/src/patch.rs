@@ -92,11 +92,49 @@ pub struct FileChange {
     pub new_oid: Option<String>,
     pub hunks: Vec<Hunk>,
     pub metadata: Vec<String>,
-    /// The PR listing corroborates the paths present in this patch. A header-only
-    /// fallback can be worth probing without claiming that its contents are binary.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub image_candidate: bool,
+    /// Supplemental evidence must not change the IDs used for drafts and review progress.
+    #[serde(default, skip_serializing_if = "ImageProof::omit")]
+    pub image_proof: Option<ImageProof>,
 }
+
+/// The listing corroborates this file in one frozen snapshot. Bind the side facts too:
+/// a header-only patch alone cannot distinguish a modification from an incomplete move.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageProof {
+    binding: String,
+    head_only: bool,
+    empty: Option<Side>,
+}
+
+impl ImageProof {
+    fn omit(proof: &Option<Self>) -> bool {
+        proof.is_none() || serializing_identity()
+    }
+
+    pub fn new(snapshot: &SnapshotId, file: &FileId, head_only: bool, empty: Option<Side>) -> Self {
+        let binding = digest(&[
+            b"github-image-v1",
+            snapshot.0.as_bytes(),
+            file.0.as_bytes(),
+            &[u8::from(head_only)],
+            empty.map_or("", Side::api).as_bytes(),
+        ]);
+        Self {
+            binding,
+            head_only,
+            empty,
+        }
+    }
+
+    pub fn matches(&self, snapshot: &SnapshotId, file: &FileId) -> bool {
+        *self == Self::new(snapshot, file, self.head_only, self.empty)
+    }
+
+    pub fn empty_on(&self, side: Side) -> bool {
+        self.empty == Some(side)
+    }
+}
+
 /// Git's object IDs for an empty blob, in SHA-1 and SHA-256.
 const EMPTY_BLOBS: [&str; 2] = [
     "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
@@ -114,6 +152,15 @@ impl FileChange {
             .as_ref()
             .or(self.old_path.as_ref())
             .expect("parser requires a path")
+    }
+    /// The fallback patch repeats the new path when a move has no source path.
+    /// That placeholder is part of the saved patch, not evidence for a base read.
+    pub fn image_path(&self, side: Side) -> Option<&RepoPath> {
+        match side {
+            Side::Left if self.image_proof.as_ref().is_some_and(|p| p.head_only) => None,
+            Side::Left => self.old_path.as_ref(),
+            Side::Right => self.new_path.as_ref(),
+        }
     }
     pub fn display_path(&self) -> String {
         self.path().display()
@@ -168,11 +215,13 @@ impl FileChange {
     /// and mark it with [`OMITTED_TEXT`]. An object ID other than the empty blob's also means
     /// there is text.
     pub fn is_empty_on(&self, side: Side) -> bool {
-        if self.image_candidate
-            || self
-                .metadata
-                .iter()
-                .any(|line| line.ends_with(OMITTED_TEXT))
+        if let Some(proof) = &self.image_proof {
+            return proof.empty_on(side);
+        }
+        if self
+            .metadata
+            .iter()
+            .any(|line| line.ends_with(OMITTED_TEXT))
         {
             return false;
         }
@@ -508,7 +557,7 @@ pub fn parse_patch(bytes: &[u8], limits: ParseLimits) -> Result<PatchReport, Pat
             new_oid: None,
             hunks: vec![],
             metadata: vec![],
-            image_candidate: false,
+            image_proof: None,
         };
         i += 1;
         while i < lines.len() && !lines[i].starts_with(b"diff --git ") {

@@ -2,18 +2,18 @@
 use super::{GithubReader, PrAddress, decode_http, encode_path};
 use crate::process::Runner;
 use diffz_core::{
-    domain::{RemoteTarget, Side},
+    domain::{RemoteTarget, Side, Snapshot},
     media::{Budget, format_from_path},
-    patch::{ChangeKind, ContentKind, FileChange, is_empty_blob},
+    patch::{ChangeKind, ContentKind, FileChange, ImageProof, is_empty_blob},
     provider::Cancellation,
-    revisions::{self, BlobRead},
+    revisions::BlobRead,
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
-/// Record positive evidence before hashing the snapshot. A saved patch by itself
-/// cannot establish that GitHub listed the same change at the same paths.
-pub(super) fn match_images(patch: &mut [FileChange], listing: &[Value], fallback: bool) {
+/// A saved patch alone cannot establish that GitHub listed the same paths.
+pub(super) fn match_images(snapshot: &mut Snapshot, listing: &[Value], fallback: bool) {
+    let patch = &mut snapshot.patch.files;
     let mut entries = HashMap::new();
     for entry in listing {
         if let Some(name) = entry["filename"].as_str() {
@@ -46,16 +46,30 @@ pub(super) fn match_images(patch: &mut [FileChange], listing: &[Value], fallback
         }
         // Zero changed lines can also mean a pure move or mode change. Only
         // the raw bytes can establish the format of a header-only candidate.
-        file.image_candidate = if fallback {
+        let candidate = if fallback {
             entry["patch"].is_null()
                 && entry["changes"].as_u64() == Some(0)
                 && ["additions", "deletions"]
                     .iter()
                     .all(|k| entry[k].is_null() || entry[k].as_u64() == Some(0))
-                && !entry["sha"].as_str().is_some_and(is_empty_blob)
         } else {
             file.content == ContentKind::Binary
         };
+        if !candidate {
+            continue;
+        }
+        let head_only = file.kind == ChangeKind::Modified && entry["status"] != "modified";
+        let empty = if entry["sha"].as_str().is_some_and(is_empty_blob) {
+            // A new or deleted empty file has no image on either side. A truncation
+            // still has an earlier version and an exact byte count at the head.
+            if matches!(file.kind, ChangeKind::Added | ChangeKind::Deleted) || head_only {
+                continue;
+            }
+            Some(Side::Right)
+        } else {
+            None
+        };
+        file.image_proof = Some(ImageProof::new(&snapshot.id, &file.id, head_only, empty));
     }
 }
 
@@ -75,14 +89,14 @@ fn matches_listing(file: &FileChange, entry: &Value, fallback: bool) -> bool {
     }
     let previous = &entry["previous_filename"];
     match (file.kind, entry["status"].as_str()) {
-        (ChangeKind::Renamed, Some("renamed")) | (ChangeKind::Copied, Some("copied")) => {
-            match &file.old_path {
-                Some(old) => old != file.path() && old.utf8().is_ok_and(|p| previous == p),
-                None => {
-                    fallback
-                        && (previous.is_null() || previous == "" || *previous == entry["filename"])
-                }
-            }
+        (ChangeKind::Renamed, Some("renamed")) | (ChangeKind::Copied, Some("copied")) => file
+            .old_path
+            .as_ref()
+            .is_some_and(|old| old != file.path() && old.utf8().is_ok_and(|p| previous == p)),
+        (ChangeKind::Modified, Some("renamed" | "copied")) => {
+            fallback
+                && file.old_path == file.new_path
+                && (previous.is_null() || previous == "" || *previous == entry["filename"])
         }
         (ChangeKind::Modified, Some("modified")) => {
             previous.is_null() && file.old_path == file.new_path
@@ -95,9 +109,6 @@ fn matches_listing(file: &FileChange, entry: &Value, fallback: bool) -> bool {
 }
 
 fn endpoint(target: &RemoteTarget, file: &FileChange, side: Side) -> Option<String> {
-    if !revisions::github_image(target, file) {
-        return None;
-    }
     let address = PrAddress::from_target(target);
     let url = format!(
         "https://{}/{}/{}/pull/{}",
@@ -106,9 +117,10 @@ fn endpoint(target: &RemoteTarget, file: &FileChange, side: Side) -> Option<Stri
     if PrAddress::parse(&url).ok()? != address || address.host.starts_with('-') {
         return None;
     }
-    let (path, revision) = match side {
-        Side::Left => (file.old_path.as_ref()?, &target.comparison_base),
-        Side::Right => (file.new_path.as_ref()?, &target.head),
+    let path = file.image_path(side)?;
+    let revision = match side {
+        Side::Left => &target.comparison_base,
+        Side::Right => &target.head,
     };
     // Fork commits are addressed by SHA in the PR repository too. Do not fall back
     // to a branch or the fork if the repository can no longer resolve the commit.
