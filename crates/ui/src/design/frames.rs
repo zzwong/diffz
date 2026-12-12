@@ -1129,6 +1129,7 @@ impl Notice {
         };
         div()
             .id(self.id.clone())
+            .debug_selector(|| self.id.to_string())
             .role(role)
             .aria_label(match &self.title {
                 Some(title) => format!("{title}. {}", self.text),

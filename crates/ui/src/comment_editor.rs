@@ -5,7 +5,7 @@ use self::markdown::{Edit, Format, block_context, code_block, format, table};
 pub(crate) use self::state::ComposerState;
 use crate::app::Workbench;
 use crate::design::{
-    ButtonStyle, Role as Ty, SPACE_2, SPACE_4, SPACE_8, SPACE_16, Segment, TEXT_PANE_MAX_HEIGHT,
+    ButtonStyle, Role as Ty, SPACE_2, SPACE_4, SPACE_16, Segment, TEXT_PANE_MAX_HEIGHT,
     TypeStyle as _, button, empty, icon_button, markdown_style, segmented, text_area, text_pane,
 };
 use crate::icons::AppIcon;
@@ -522,7 +522,11 @@ impl Workbench {
         cx.notify();
     }
 
-    pub(crate) fn comment_composer(&self, readonly: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn comment_composer(
+        &self,
+        readonly: bool,
+        cx: &mut Context<Self>,
+    ) -> [AnyElement; 2] {
         let skin = self.skin();
         let on = Ground::Raised;
         let actions = [
@@ -530,16 +534,17 @@ impl Workbench {
             (Format::Bold, "bold", "Bold"),
             (Format::Italic, "italic", "Italic"),
             (Format::Quote, "quote", "Quote"),
-            (Format::InlineCode, "inline-code", "Inline code"),
-            (Format::CodeBlock, "code-block", "Code block"),
+            (Format::InlineCode, "inline-code", "Inline Code"),
+            (Format::CodeBlock, "code-block", "Code Block"),
             (Format::Link, "link", "Link"),
-            (Format::Bulleted, "bulleted", "Bulleted list"),
-            (Format::Numbered, "numbered", "Numbered list"),
+            (Format::Bulleted, "bulleted", "Bulleted List"),
+            (Format::Numbered, "numbered", "Numbered List"),
             (Format::Checklist, "checklist", "Checklist"),
         ];
         // The reason is for assistive technology; the status line already says why.
         let read_only = "The comment is read-only.";
         let mut toolbar = div()
+            .debug_selector(|| "comment-toolbar".into())
             .flex()
             .flex_wrap()
             .flex_shrink_0()
@@ -606,34 +611,26 @@ impl Workbench {
                     let _ = this.update(cx, |a, c| a.set_comment_preview(ix == 1, window, c));
                 }),
         );
-        div()
-            .id("comment-editor")
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .gap(SPACE_8)
-            .child(toolbar)
-            .child(if self.composer.comment_preview {
-                let body = self.composer.draft_input.read(cx).value().to_string();
-                text_pane("comment-preview", "Rendered comment", skin)
-                    .child(
-                        div()
-                            .id("comment-preview-scroll")
-                            .max_h(TEXT_PANE_MAX_HEIGHT)
-                            .overflow_y_scroll()
-                            .child(if body.trim().is_empty() {
-                                empty(
-                                    "comment-preview-empty",
-                                    "Your rendered comment will appear here.",
-                                    skin,
-                                    on,
-                                )
-                                .into_any_element()
-                            } else {
-                                gpui_kit::base::text::TextView::markdown(
-                                    "comment-preview-body",
-                                    body,
-                                )
+        // Direct siblings give the scrolling body both minimums: the wrapped
+        // toolbar's intrinsic height and the field's flexible lower bound.
+        let field = if self.composer.comment_preview {
+            let body = self.composer.draft_input.read(cx).value().to_string();
+            text_pane("comment-preview", "Rendered comment", skin)
+                .child(
+                    div()
+                        .id("comment-preview-scroll")
+                        .max_h(TEXT_PANE_MAX_HEIGHT)
+                        .overflow_y_scroll()
+                        .child(if body.trim().is_empty() {
+                            empty(
+                                "comment-preview-empty",
+                                "Your rendered comment will appear here.",
+                                skin,
+                                on,
+                            )
+                            .into_any_element()
+                        } else {
+                            gpui_kit::base::text::TextView::markdown("comment-preview-body", body)
                                 .style(markdown_style(skin, on))
                                 .code_block_highlighter(move |block| {
                                     preview_code_styles(block, skin)
@@ -641,22 +638,22 @@ impl Workbench {
                                 .ty(Ty::Body)
                                 .selectable(true)
                                 .into_any_element()
-                            }),
-                    )
-                    .into_any_element()
-            } else {
-                text_area(
-                    "comment-draft",
-                    "Local review comment in Markdown",
-                    &self.composer.draft_input,
-                    skin,
+                        }),
                 )
-                .readonly(readonly)
-                .flexible()
-                .on(on)
                 .into_any_element()
-            })
+        } else {
+            text_area(
+                "comment-draft",
+                "Local review comment in Markdown",
+                &self.composer.draft_input,
+                skin,
+            )
+            .readonly(readonly)
+            .flexible()
+            .on(on)
             .into_any_element()
+        };
+        [toolbar.into_any_element(), field]
     }
 }
 

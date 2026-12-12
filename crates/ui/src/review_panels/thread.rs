@@ -194,9 +194,17 @@ impl Workbench {
             .iter()
             .filter(|c| roots.contains(&c.root_id))
             .collect();
-        let notes: Vec<_> = source
+        // Keep the moving endpoint for placement, not for range ordering.
+        let range = source.map(|s| {
+            (
+                s.start.side,
+                s.start.line.min(s.end.line),
+                s.start.line.max(s.end.line),
+            )
+        });
+        let notes: Vec<_> = range
             .zip(path.as_deref())
-            .map(|(s, path)| {
+            .map(|((target, first, last), path)| {
                 self.annotations
                     .iter()
                     .filter(|n| n.anchor.path() == path)
@@ -204,7 +212,7 @@ impl Workbench {
                         Anchor::File { .. } => file_comment,
                         Anchor::Lines {
                             side, start, end, ..
-                        } => side == s.start.side && start <= s.end.line && s.start.line <= end,
+                        } => side == target && start <= last && first <= end,
                     })
                     .collect()
             })
@@ -218,13 +226,13 @@ impl Workbench {
                     .then(|| v.releases.get(&(s.start.side, s.start.line)).cloned())
                     .flatten()
             });
-        let (path_label, detail) = match (source, path.as_deref()) {
-            (Some(s), path) => {
+        let (path_label, detail) = match (range, path.as_deref()) {
+            (Some((side, first, last)), path) => {
                 let path = path.unwrap_or("Source").to_string();
                 let detail = if file_comment {
                     "file comment".to_string()
                 } else {
-                    s.start.side.span(s.start.line, s.end.line)
+                    side.span(first, last)
                 };
                 (Some(path), detail)
             }
@@ -391,7 +399,7 @@ impl Workbench {
             frame = frame.child(thread);
         }
         if source.is_some() && !reading {
-            frame = frame.child(
+            frame = frame.children(
                 self.comment_composer(self.busy || selected.is_some_and(|d| d.published), cx),
             );
             let error = selected.and_then(|d| self.draft_error(d));
@@ -407,16 +415,21 @@ impl Workbench {
                 );
             }
             let retry = selected.is_some_and(|d| !d.is_saved() && !self.draft_pending(d));
+            let discard_reason = selected.filter(|d| !d.is_saved()).map(|_| {
+                if retry {
+                    "Not saved. Save before discarding."
+                } else {
+                    "Saving… Wait to discard."
+                }
+            });
             let status = if selected.is_some_and(|d| d.published) {
                 "Published comment"
-            } else if error.is_some() || retry {
-                "Not saved"
-            } else if selected.is_some_and(|d| self.draft_pending(d)) {
-                "Saving draft…"
+            } else if let Some(reason) = discard_reason {
+                reason
             } else if selected.is_some() {
                 "Draft saved locally"
             } else {
-                "Drafts remain on this device until you submit a review"
+                "Drafts remain on this device until you submit a review."
             };
             let confirming =
                 selected.is_some_and(|d| self.discard_candidate.as_ref() == Some(&d.id));
@@ -427,29 +440,32 @@ impl Workbench {
                 .justify_end()
                 .gap(SPACE_8)
                 .when(selected.is_some_and(|d| !d.published), |row| {
-                    row.child(
-                        button(
-                            "discard-line",
-                            if confirming {
-                                "Confirm Discard"
-                            } else {
-                                "Discard"
-                            },
-                            skin,
-                        )
-                        .style(if confirming {
-                            ButtonStyle::Danger
+                    let discard = button(
+                        "discard-line",
+                        if confirming {
+                            "Confirm Discard"
                         } else {
-                            ButtonStyle::Quiet
-                        })
-                        .on(on)
-                        .on_click(cx.listener(|a, _, w, c| {
-                            a.discard_selected(c);
-                            if a.busy {
-                                a.command(Command::Cancel, w, c);
-                            }
-                        })),
+                            "Discard"
+                        },
+                        skin,
                     )
+                    .style(if confirming {
+                        ButtonStyle::Danger
+                    } else {
+                        ButtonStyle::Quiet
+                    })
+                    .on(on)
+                    .on_click(cx.listener(|a, _, w, c| {
+                        a.discard_selected(c);
+                        if a.busy {
+                            a.command(Command::Cancel, w, c);
+                        }
+                    }));
+                    row.child(if let Some(reason) = discard_reason {
+                        discard.disabled(reason).reason_elsewhere(|_, _, _| {})
+                    } else {
+                        discard
+                    })
                 })
                 .when(retry, |row| {
                     row.child(

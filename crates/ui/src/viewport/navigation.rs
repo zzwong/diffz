@@ -354,6 +354,21 @@ impl Viewport {
             })
             .map(|_| point)
     }
+
+    /// Unified context paints both source coordinates under a single marker.
+    pub fn shared_marker_line(&self, point: &SourcePoint) -> Option<u32> {
+        if self.split || point.side != Side::Right {
+            return None;
+        }
+        self.last.as_ref()?.rows.iter().find_map(|p| {
+            let cell = p
+                .row
+                .cells
+                .iter()
+                .find(|c| c.side == point.side && c.cell.number == point.line)?;
+            p.row.source_number(cell, Side::Left)
+        })
+    }
 }
 
 impl MeasuredRow {

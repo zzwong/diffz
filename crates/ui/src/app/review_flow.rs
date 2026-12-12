@@ -87,7 +87,7 @@ impl Workbench {
     }
     fn open_draft_panel(
         &mut self,
-        selection: SourceSelection,
+        mut selection: SourceSelection,
         from_marker: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -96,18 +96,44 @@ impl Workbench {
             selection.start.line.min(selection.end.line),
             selection.start.line.max(selection.end.line),
         );
-        let Some(a) = &mut self.active else { return };
+        let Some(a) = &self.active else { return };
+        let shared = if from_marker {
+            self.viewport
+                .as_ref()
+                .and_then(|v| v.borrow().shared_marker_line(&selection.end))
+        } else {
+            None
+        };
         let existing = a
             .drafts
             .iter()
-            .find(|d| {
-                d.file == selection.start.file
-                    && d.side == selection.start.side
-                    && d.start_line == start_line
-                    && d.line == line
+            .filter(|d| {
+                d.snapshot == selection.start.snapshot
+                    && d.file == selection.start.file
                     && !d.published
+                    && (from_marker || d.start_line == start_line)
+                    && ((d.side == selection.start.side && d.line == line)
+                        || (d.side == Side::Left && Some(d.line) == shared))
+            })
+            // When drafts share a marker, prefer its painted side, then the
+            // shortest range. C always uses the exact selection.
+            .min_by_key(|d| {
+                (
+                    d.side != selection.start.side,
+                    std::cmp::Reverse(d.start_line),
+                )
             })
             .cloned();
+        if from_marker && let Some(d) = &existing {
+            selection.start.side = d.side;
+            selection.start.line = d.start_line;
+            selection.start.byte_column = 0;
+            selection.end.side = d.side;
+            selection.end.line = d.line;
+            if let Some(v) = &self.viewport {
+                v.borrow_mut().selection = Some(selection.clone());
+            }
+        }
         // A thread marker opens the reader unless there is a local draft to resume.
         // C always opens the form, with any thread above it.
         let reading = from_marker
@@ -116,6 +142,11 @@ impl Workbench {
         self.selected_draft = existing.as_ref().map(|d| d.id.clone());
         self.line_context = Some(selection);
         self.thread_root = None;
+        // Home has no source pane to measure and its focus stops disappear on return.
+        if self.showing_home {
+            self.showing_home = false;
+            self.diff_focus.focus(window, cx);
+        }
         self.return_focus = window.focused(cx);
         self.set_panel(Panel::Line);
         self.reset_comment_editor();
@@ -232,6 +263,7 @@ impl Workbench {
             }
         }
         let draft = d.clone();
+        self.discard_candidate = None;
         self.prepared = None;
         self.save_draft(draft, cx);
         cx.notify();
@@ -330,11 +362,6 @@ impl Workbench {
         let Some(id) = self.selected_draft.clone() else {
             return;
         };
-        if self.discard_candidate.as_ref() != Some(&id) {
-            self.discard_candidate = Some(id);
-            cx.notify();
-            return;
-        }
         let Some(d) = self
             .active
             .as_ref()
@@ -343,8 +370,12 @@ impl Workbench {
         else {
             return;
         };
-        if !d.is_saved() {
-            self.status = "Let this draft finish saving before you discard it.".into();
+        if self.busy || d.published || !d.is_saved() {
+            return;
+        }
+        if self.discard_candidate.as_ref() != Some(&id) {
+            self.discard_candidate = Some(id);
+            cx.notify();
             return;
         }
         let services = self.services.clone();

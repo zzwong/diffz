@@ -1,0 +1,265 @@
+use super::*;
+use diffz_core::{
+    annotation::{Anchor, Annotation, Severity},
+    domain::{DraftId, Snapshot, SourceSelection},
+};
+
+#[gpui_kit::test]
+fn composer_palette_returns_from_home_for_both_comment_commands(cx: &mut TestAppContext) {
+    let (app, cx) = compose(cx, 280.);
+    let palette = if cfg!(target_os = "macos") {
+        "cmd-k"
+    } else {
+        "ctrl-k"
+    };
+    for (query, line) in [("comment on file", 0), ("draft comment on source", 1)] {
+        cx.simulate_keystrokes("escape");
+        cx.dispatch_action(commands::Home);
+        cx.update(|w, c| {
+            w.render_frame(c);
+            assert!(app.read(c).showing_home);
+        });
+        cx.simulate_keystrokes(palette);
+        cx.simulate_input(query);
+        cx.simulate_keystrokes("enter");
+        cx.update(|w, c| {
+            w.render_frame(c);
+            let a = app.read(c);
+            assert!(a.panel == Panel::Line && !a.showing_home);
+            assert_eq!(a.line_context.as_ref().unwrap().end.line, line);
+            assert!(a.composer.draft_input.read(c).focus_handle(c).is_focused(w));
+        });
+        let form = cx.debug_bounds("line-comment").unwrap();
+        inside(cx, form, &["comment-draft", "done-line"]);
+        cx.simulate_keystrokes("escape");
+        cx.update(|w, c| assert!(app.read(c).diff_focus.is_focused(w)));
+        cx.simulate_keystrokes(palette);
+        cx.update(|_, c| assert!(app.read(c).panel == Panel::Palette));
+    }
+}
+
+fn context_lines(cx: &mut TestAppContext) -> (Entity<Workbench>, &mut VisualTestContext) {
+    cx.update(commands::bind);
+    let (app, cx) = rooted_workbench(cx);
+    cx.simulate_resize(size(px(900.), px(620.)));
+    cx.update(|w, c| {
+        let mut review = opened("a.rs", "new");
+        let patch = format!(
+            "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,20 +1,21 @@\n+new\n{}",
+            " context\n".repeat(20)
+        );
+        review.snapshot = Snapshot::new(
+            "a.rs".into(),
+            diffz_core::patch::parse_patch(patch.as_bytes(), Default::default()).unwrap(),
+            None,
+            vec![],
+        );
+        app.update(c, |a, c| {
+            a.install(review, vec![], c);
+            a.files_visible = true;
+            a.inspector_visible = true;
+            a.overview_width = 280.;
+            a.diff_focus.focus(w, c);
+        });
+        w.render_frame(c);
+    });
+    (app, cx)
+}
+
+fn source(a: &Workbench, side: Side, line: u32) -> SourcePoint {
+    let v = a.viewport.as_ref().unwrap().borrow();
+    SourcePoint {
+        snapshot: v.snapshot.id.clone(),
+        file: v.file.clone(),
+        side,
+        line,
+        byte_column: 0,
+    }
+}
+
+fn row(a: &Workbench, line: u32) -> Bounds<Pixels> {
+    let v = a.viewport.as_ref().unwrap().borrow();
+    v.source_row_bounds(v.last.as_ref().unwrap(), &source(a, Side::Right, line))
+        .unwrap()
+}
+
+#[gpui_kit::test]
+fn composer_widening_over_files_keeps_the_bottom_row_visible(cx: &mut TestAppContext) {
+    let (app, cx) = context_lines(cx);
+    cx.update(|w, c| {
+        app.update(c, |a, c| {
+            a.overview_width = 400.;
+            let p = source(a, Side::Right, 19);
+            a.viewport
+                .as_ref()
+                .unwrap()
+                .borrow_mut()
+                .select_source_line(p);
+            c.notify();
+        });
+        w.render_frame(c);
+    });
+    cx.simulate_keystrokes("c");
+    let target = cx.update(|w, c| {
+        w.render_frame(c);
+        row(app.read(c), 19)
+    });
+    let form = cx.debug_bounds("line-comment").unwrap();
+    assert!(form.left() < target.left());
+    assert!(form.right() < cx.debug_bounds("inspector-overlay").unwrap().left());
+    assert_eq!(form.bottom() + crate::design::ANCHORED_GAP, target.top());
+}
+
+#[gpui_kit::test]
+fn composer_marker_resumes_the_stored_side_and_range_without_a_second_draft(
+    cx: &mut TestAppContext,
+) {
+    let (app, cx) = context_lines(cx);
+    for (side, start, end, visible) in [(Side::Left, 2, 2, 3), (Side::Right, 6, 9, 9)] {
+        let id = DraftId(format!("draft-{end}"));
+        let marker = cx.update(|w, c| {
+            app.update(c, |a, c| {
+                let p = source(a, side, end);
+                a.active.as_mut().unwrap().drafts.push(Draft {
+                    id: id.clone(),
+                    snapshot: p.snapshot,
+                    file: p.file,
+                    side,
+                    start_line: start,
+                    line: end,
+                    file_level: false,
+                    body: "saved".into(),
+                    version: 5,
+                    saved_version: 5,
+                    published: false,
+                });
+                c.notify();
+            });
+            w.render_frame(c);
+            let v = app.read(c).viewport.as_ref().unwrap().borrow();
+            let frame = v.last.as_ref().unwrap();
+            let target = frame
+                .rows
+                .iter()
+                .find(|r| {
+                    r.row
+                        .cells
+                        .iter()
+                        .any(|cell| cell.side == Side::Right && cell.cell.number == visible)
+                })
+                .unwrap();
+            frame.bounds.origin + point(px(target.row.cells[0].gutter - 12.), px(target.y + 5.))
+        });
+        cx.simulate_click(marker, Default::default());
+        cx.update(|w, c| {
+            w.render_frame(c);
+            let a = app.read(c);
+            assert_eq!(a.selected_draft.as_ref(), Some(&id));
+            let s = a.line_context.as_ref().unwrap();
+            assert_eq!(
+                (s.start.side, s.start.line, s.end.side, s.end.line),
+                (side, start, side, end)
+            );
+            assert_eq!(a.composer.draft_input.read(c).value().as_ref(), "saved");
+        });
+        cx.simulate_keystrokes("x escape");
+        cx.update(|_, c| {
+            let drafts = &app.read(c).active.as_ref().unwrap().drafts;
+            assert_eq!(drafts.len(), if visible == 3 { 1 } else { 2 });
+            assert_eq!(drafts.last().unwrap().version, 6);
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn composer_upward_selection_includes_all_notes_and_keeps_the_field_above_the_warning(
+    cx: &mut TestAppContext,
+) {
+    let (app, cx) = context_lines(cx);
+    cx.update(|w, c| {
+        app.update(c, |a, c| {
+            a.annotate_cancel.cancel();
+            a.annotator_results = (6..=9)
+                .map(|line| Annotation {
+                    anchor: Anchor::Lines {
+                        path: "a.rs".into(),
+                        side: Side::Right,
+                        start: line,
+                        end: line,
+                    },
+                    severity: Severity::Warning,
+                    title: "Trailing whitespace".into(),
+                    body: None,
+                    source: "diff check".into(),
+                })
+                .collect();
+            a.merge_annotations();
+            a.viewport.as_ref().unwrap().borrow_mut().selection = Some(SourceSelection {
+                start: source(a, Side::Right, 9),
+                end: source(a, Side::Right, 6),
+            });
+            c.notify();
+        });
+        w.render_frame(c);
+    });
+    cx.simulate_keystrokes("c h i");
+    cx.update(|w, c| {
+        app.update(c, |a, c| {
+            let d = draft(a).clone();
+            assert_eq!((d.start_line, d.line), (6, 9));
+            assert_eq!(a.line_context.as_ref().unwrap().end.line, 6);
+            a.finish_draft_save(
+                &d.snapshot,
+                &d.id,
+                d.version,
+                a.draft_saves[&d.id].generation,
+                Err("Draft store operation failed: test write failure".into()),
+            );
+            c.notify();
+        });
+        w.render_frame(c);
+    });
+    let mut bottom = px(0.);
+    for name in [
+        "line-note-0",
+        "line-note-1",
+        "line-note-2",
+        "line-note-3",
+        "comment-toolbar",
+        "comment-draft",
+        "line-save-failed",
+    ] {
+        let bounds = cx
+            .debug_bounds(name)
+            .unwrap_or_else(|| panic!("missing {name}"));
+        assert!(
+            bounds.top() >= bottom,
+            "{name} at {bounds:?} overlaps previous bottom {bottom:?}"
+        );
+        assert!(bounds.size.height > px(0.));
+        bottom = bounds.bottom();
+    }
+    let field = cx.debug_bounds("comment-draft").unwrap();
+    assert!(
+        field.size.height >= crate::design::TEXT_AREA_HEIGHT - crate::design::ROW_HEIGHT_TWO_LINE
+    );
+    assert!(
+        cx.debug_bounds("comment-toolbar").unwrap().size.height
+            >= crate::design::CONTROL_HEIGHT * 2.
+    );
+    assert!(
+        bottom > cx.debug_bounds("draft-status").unwrap().top(),
+        "the content needs scrolling"
+    );
+    let form = cx.debug_bounds("line-comment").unwrap();
+    cx.simulate_event(gpui_kit::ScrollEvent {
+        position: form.center(),
+        delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-300.))),
+        ..Default::default()
+    });
+    cx.update(|w, c| w.render_frame(c));
+    inside(cx, form, &["comment-draft", "line-save-failed"]);
+    let warning = cx.debug_bounds("line-save-failed").unwrap();
+    assert!(cx.debug_bounds("comment-draft").unwrap().bottom() < warning.top());
+    assert!(warning.bottom() < cx.debug_bounds("draft-status").unwrap().top());
+}

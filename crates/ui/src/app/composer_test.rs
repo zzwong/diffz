@@ -1,3 +1,5 @@
+mod targets;
+
 use super::{
     Panel, Workbench,
     rich_ownership_test::{opened, rooted_workbench},
@@ -59,6 +61,14 @@ fn inside(cx: &mut VisualTestContext, outer: Bounds<Pixels>, names: &[&'static s
     }
 }
 
+// GPUI activates a focused button on release, not on key down.
+fn press(cx: &mut VisualTestContext, key: &'static str) {
+    cx.simulate_keystrokes(key);
+    cx.simulate_event(gpui_kit::KeyUpEvent {
+        keystroke: gpui_kit::Keystroke::parse(key).unwrap(),
+    });
+}
+
 fn draft(a: &Workbench) -> &Draft {
     &a.active.as_ref().unwrap().drafts[0]
 }
@@ -90,7 +100,18 @@ fn composer_table_tab_and_space_cannot_discard_the_saved_draft(cx: &mut TestAppC
         let form = cx.debug_bounds("line-comment").unwrap();
         assert!(form.right() <= cx.debug_bounds("inspector-overlay").unwrap().left());
         if width == 400. {
-            assert_eq!(form.bottom(), px(576.));
+            let bottom = cx.update(|_, c| {
+                let a = app.read(c);
+                let v = a.viewport.as_ref().unwrap().borrow();
+                v.source_row_bounds(
+                    v.last.as_ref().unwrap(),
+                    &a.line_context.as_ref().unwrap().end,
+                )
+                .unwrap()
+                .bottom()
+            });
+            assert_eq!(form.top(), bottom + crate::design::ANCHORED_GAP);
+            assert!(form.bottom() <= px(576.));
         }
         inside(cx, form, &["comment-slash-menu"]);
         let menu = cx.debug_bounds("comment-slash-menu").unwrap();
@@ -127,7 +148,7 @@ fn composer_table_tab_and_space_cannot_discard_the_saved_draft(cx: &mut TestAppC
         "tab",
         "tab",
     ] {
-        cx.simulate_keystrokes(key);
+        press(cx, key);
         cx.update(|w, c| {
             w.render_frame(c);
             let a = app.read(c);
@@ -195,7 +216,7 @@ fn composer_format_from_preview_keeps_workbench_shortcuts_and_escape_in_the_form
 }
 
 #[gpui_kit::test]
-fn composer_failed_save_survives_confirmation_dismissal_and_stale_completions(
+fn composer_failed_save_blocks_discard_through_dismissal_and_stale_completions(
     cx: &mut TestAppContext,
 ) {
     let (app, cx) = compose(cx, 280.);
@@ -205,6 +226,8 @@ fn composer_failed_save_survives_confirmation_dismissal_and_stale_completions(
             let d = draft(a).clone();
             let generation = a.draft_saves[&d.id].generation;
             assert!(a.draft_pending(&d));
+            a.discard_selected(c);
+            assert!(a.discard_candidate.is_none());
             a.finish_draft_save(
                 &d.snapshot,
                 &d.id,
@@ -247,7 +270,8 @@ fn composer_failed_save_survives_confirmation_dismissal_and_stale_completions(
         cx.update(|w, c| {
             w.render_frame(c);
             let a = app.read(c);
-            assert_eq!(a.discard_candidate.as_ref(), Some(&d.id));
+            assert!(a.discard_candidate.is_none());
+            assert!(!a.busy && !draft(a).is_saved());
             assert!(a.draft_error(draft(a)).unwrap().contains("Disk full"));
         });
         let form = cx.debug_bounds("line-comment").unwrap();
@@ -294,6 +318,10 @@ fn composer_failed_save_survives_confirmation_dismissal_and_stale_completions(
             assert!(draft(a).is_saved());
             assert!(a.draft_error(draft(a)).is_none());
             assert!(!a.footer_status().contains("Disk full"));
+            a.discard_selected(c);
+            assert_eq!(a.discard_candidate.as_ref(), Some(&d.id));
+            a.edit_draft("one more edit".into(), c);
+            assert!(a.discard_candidate.is_none());
         })
     });
 }

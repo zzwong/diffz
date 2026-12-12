@@ -365,10 +365,13 @@ pane and row report their bounds in the same prepaint pass. The form opens
 4 px below the whole row, including wraps, then tries above. If neither fits
 or the row is absent, it docks at the bottom. It stays 8 px inside the usable
 pane and no wider than a sheet. If the pane cannot fit a 320 px form, the
-dock extends over Files, stopping before the inspector. If a resize leaves
-less room even there, the overlay inspector stays hidden until dismissal.
+form extends over Files, stopping before the inspector. It still follows the
+row vertically. If a resize leaves less room even there, the overlay inspector
+stays hidden until dismissal.
 A flexible text area can give up one two-line row (44 px) when a wrapped
-toolbar would otherwise force the form to dock. A click outside dismisses
+toolbar would otherwise force the form to dock. The toolbar, field and notices
+share the scrolling body so the field keeps its minimum height and a warning
+cannot cover it. A click outside dismisses
 without activating what is underneath. The wheel still scrolls the pane
 outside the form.
 

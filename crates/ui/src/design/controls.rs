@@ -1670,6 +1670,7 @@ impl TextArea {
         let skin = self.skin;
         div()
             .id(self.id.clone())
+            .debug_selector(|| self.id.to_string())
             .role(Role::Group)
             .aria_label(self.label.clone())
             .h(TEXT_AREA_HEIGHT)

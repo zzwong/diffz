@@ -46,12 +46,11 @@ pub(super) fn form(
             canvas(
                 move |_, window, cx| {
                     let mut pane = pane.take_bounds()?;
-                    let mut row = row.take_bounds().filter(|b| b.intersects(&pane));
+                    let row = row.take_bounds().filter(|b| b.intersects(&pane));
                     // Borrow space over Files rather than hiding controls behind the inspector.
                     if pane.size.width < FLOATING_MIN_WIDTH + ANCHORED_MARGIN * 2. {
                         pane.size.width = pane.right();
                         pane.origin.x = px(0.);
-                        row = None;
                     }
                     let room = pane.inset(ANCHORED_MARGIN);
                     let width = room.size.width.min(SHEET_WIDTH);
