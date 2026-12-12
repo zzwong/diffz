@@ -308,8 +308,9 @@ state directory and opens no review.
   The viewer shortens the path from the left to keep the side and animation
   label visible. Both views start with the first canvas before disposal,
   with transparent space around an inset frame. The cards never play.
-  Tab reveals the focused animation card in the Media gallery, and Esc
-  brings the opener back into view.
+  The Media gallery opens the viewer from the Changed, Focused and
+  Animation specimens. Tab and Shift-Tab reveal the focused card, and
+  Esc brings the opener back into view.
   Before decoding WebP, diffz checks a conservative upper bound against a
   separate 128 MiB working memory limit per decode. The estimate for decoding
   tables can rule out even small, valid lossless frames or compressed alpha

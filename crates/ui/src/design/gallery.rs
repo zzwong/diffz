@@ -110,6 +110,8 @@ pub struct Gallery {
     reason: Option<SharedString>,
     range: range::Sample,
     pictures: media::Pictures,
+    still_focus: [FocusHandle; 3],
+    still_anchors: [AnchorSlot; 3],
     animation_focus: [FocusHandle; 2],
     animation_pane: AnchorSlot,
     reduced_focus: FocusHandle,
@@ -187,6 +189,17 @@ impl Gallery {
             });
         })
         .detach();
+        let still_focus = std::array::from_fn(|index| {
+            let handle = cx.focus_handle();
+            cx.on_focus(&handle, window, move |gallery, window, cx| {
+                if let Some(card) = gallery.still_anchors[index].bounds() {
+                    reveal_media_bounds(&gallery.scroll, card.dilate(SPACE_8), window);
+                    cx.notify();
+                }
+            })
+            .detach();
+            handle
+        });
         let animation_focus = [cx.focus_handle(), cx.focus_handle()];
         let reduced_focus = cx.focus_handle();
         for handle in animation_focus.iter().chain([&reduced_focus]) {
@@ -264,6 +277,8 @@ impl Gallery {
             reason: None,
             range: range::Sample::new(window, cx),
             pictures: media::Pictures::Pending,
+            still_focus,
+            still_anchors: Default::default(),
             animation_focus,
             animation_pane: AnchorSlot::new(),
             reduced_focus,
@@ -2059,6 +2074,7 @@ impl Gallery {
             || self
                 .animation_focus
                 .iter()
+                .chain(&self.still_focus)
                 .chain(&self.playback_focus)
                 .chain([&self.reduced_focus])
                 .any(|card| card.is_focused(window))
