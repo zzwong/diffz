@@ -155,8 +155,7 @@ fn filter(body: &str, signed: fn(&str) -> bool, plain: bool) -> String {
     let Some(code) = super::super::code_ranges(&root) else {
         return UNAVAILABLE.into();
     };
-    if body.contains("https://") && filter_videos(body, &root, &code, signed, &mut edits).is_none()
-    {
+    if body.contains("://") && filter_videos(body, &root, &code, signed, &mut edits).is_none() {
         return UNAVAILABLE.into();
     }
     // GFM can treat a browser-readable unquoted srcset as prose. Scan complete

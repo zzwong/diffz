@@ -492,6 +492,31 @@ fn split_video_tokens_are_withheld_before_home_storage_and_resume() {
 }
 
 #[test]
+fn decorated_uploads_are_withheld_in_home_sqlite_resume_and_legacy_prose() {
+    let f = Fixture::new();
+    let clip = "https://user-images.githubusercontent.com/42/river.mp4";
+    let private = clip.replace("https://", "https://demo_name:DEMO_PRIVATE@");
+    let body = format!(
+        "{private}&nbsp;\n\n{private}<\n\n&#160;{}&#xA0;\n\n{clip}?raw=1<\n\n{clip}<\n\n{clip}?name=a&nbsp;b\n\n{private}?jwt=a&#32;b\n\nFinal.",
+        private.to_ascii_uppercase()
+    );
+    let safe = format!("{}Final.", "Video unavailable\n\n".repeat(7));
+    let s = check_description(&f, &body, &safe);
+    fs::remove_file(f.dir.path().join("gh")).unwrap();
+    let mut legacy = f
+        .services
+        .open(OpenRequest::Resume(s.id.clone()), Cancellation::default())
+        .unwrap()
+        .snapshot;
+    assert!(
+        matches!(&description::blocks(&Arc::new(legacy.clone()))[..], [Block::Text(t)] if t == &safe)
+    );
+    legacy.overview.description = Some(body);
+    assert!(matches!(&description::blocks(&Arc::new(legacy))[..], [Block::Text(t)] if t == &safe));
+    assert!(f.calls().is_empty());
+}
+
+#[test]
 fn saved_video_projects_without_metadata_or_transport() {
     let f = Fixture::new();
     let url = "https://user-images.githubusercontent.com/42/demo.mp4";

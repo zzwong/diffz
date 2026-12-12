@@ -169,6 +169,92 @@ fn video_tokens_do_not_depend_on_gfm_link_boundaries() {
 }
 
 #[test]
+fn decorated_uploads_are_inert_even_without_a_complete_autolink() {
+    let private = VIDEO.replace("https://", "https://demo_name:DEMO_PRIVATE@");
+    for (i, token) in [
+        format!("{VIDEO}<"),
+        format!("{VIDEO}?raw=1<"),
+        format!("{VIDEO}?name=a&nbsp;b"),
+        format!("{VIDEO}?name=a&#32;b"),
+        format!("{private}?jwt=a&#32;b"),
+        format!("{VIDEO}&nbsp;"),
+        format!("&#160;{VIDEO}&#x2003;"),
+        format!("{private}<&nbsp;"),
+        format!("&ensp;{private}&#60;"),
+        format!("&#xA0;{}?jwt=DEMO_SIGNED!", private.to_ascii_uppercase()),
+        format!("{private}…"),
+        format!("{private}&nbsp;!"),
+        format!("&lt;{private}&gt;"),
+        format!("&ZeroWidthSpace;{VIDEO}&#x200B;"),
+        format!("&nbsp;{VIDEO}&nbsp;<"),
+        private.replace("sunset.mp4", "opaque"),
+        "HtTpS://demo_name:DEMO_PRIVATE@GitHub.Com/user-attachments/assets/clip.MOV<".into(),
+        "HTTPS://PRIVATE-USER-IMAGES.GITHUBUSERCONTENT.COM/1/clip.WEBM#part".into(),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let raw = format!("Before\r\n  {token}\t\r\nAfter");
+        let expected = "Before\r\n  Video unavailable\t\r\nAfter";
+        assert!(
+            filter_media(&raw, |_| false) == expected,
+            "storage case {i}"
+        );
+        assert!(
+            filter_media_excerpt(&raw, |_| false) == expected,
+            "excerpt case {i}"
+        );
+        assert!(
+            matches!(&blocks(&review(&raw))[..], [Block::Text(t)] if t == expected),
+            "projection case {i}"
+        );
+    }
+}
+
+#[test]
+fn upload_filter_preserves_author_markup_and_unrelated_tokens() {
+    for (i, raw) in [
+        format!("Read&nbsp;{VIDEO} now."),
+        format!("{VIDEO}?name=a&nbsp;b is an example."),
+        format!("[watch]({VIDEO}?name=a&#32;b)"),
+        format!("`{VIDEO}?name=a&nbsp;b`"),
+        format!("{VIDEO}&nbsp;is&nbsp;an&nbsp;example"),
+        format!("<{VIDEO}?raw=1>"),
+        format!("[watch]({VIDEO}?raw=1)"),
+        format!("[watch\n{VIDEO}<\nhere](https://example.org/)"),
+        format!("{VIDEO}<br>"),
+        format!("{VIDEO}<span>example</span>"),
+        format!("{VIDEO}<a href='guide'>example</a>"),
+        format!("<details>\n\n{VIDEO}<\n\n</details>"),
+        format!("<pre>\n&nbsp;{VIDEO}\n</pre>"),
+        format!("`{VIDEO}<`"),
+        format!("```\n{VIDEO}<\n```"),
+        format!("{VIDEO}.txt"),
+        "https://user-images.githubusercontent.com/42/photo.png?raw=1<".into(),
+        "https://github.com/user-attachments/assets/opaque&nbsp;".into(),
+        "https://github.com/owner/repo/clip.mp4<".into(),
+        "https://demo_name:example@user-images.githubusercontent.com.example/42/file.mp4<".into(),
+        "https://example.org/?redirect=https://github.com/user-attachments/assets/clip.mp4<".into(),
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert!(filter_media(raw, |_| false) == *raw, "storage case {i}");
+        assert!(
+            filter_media_excerpt(raw, |_| false) == *raw,
+            "excerpt case {i}"
+        );
+        assert!(
+            matches!(&blocks(&review(raw))[..], [Block::Text(t)] if t == raw),
+            "projection case {i}"
+        );
+    }
+    let refs = format!("[watch][clip]\n\n[clip]: {VIDEO}?raw=1");
+    assert_eq!(filter_media(&refs, |_| false), refs);
+    assert_eq!(parsed_links(&refs), [format!("{VIDEO}?raw=1")]);
+}
+
+#[test]
 fn video_admission_respects_original_html_code_and_prose() {
     let clip = format!("{VIDEO}?raw=1");
     for example in [

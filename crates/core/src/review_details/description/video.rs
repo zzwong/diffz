@@ -9,8 +9,9 @@ struct Upload<'a> {
     credentialed: bool,
 }
 
-// Check literal paths, without normalizing escapes or dot segments.
-fn upload(raw: &str) -> Option<Upload<'_>> {
+// Recognize the authority and upload directory independently of the file type.
+// Neither a split username nor decoration on the name makes userinfo safe.
+fn route(raw: &str) -> Option<Upload<'_>> {
     let path = raw.split(['?', '#']).next()?;
     let (authority, path) = path.strip_prefix("https://")?.split_once('/')?;
     let host = authority.rsplit('@').next()?;
@@ -25,23 +26,27 @@ fn upload(raw: &str) -> Option<Upload<'_>> {
         }
         _ => return None,
     };
-    let (stem, ext) = name.rsplit_once('.')?;
-    (!stem.is_empty()
-        && !name.contains('/')
-        && matches!(ext.to_ascii_lowercase().as_str(), "mp4" | "mov" | "webm"))
-    .then_some(Upload {
+    Some(Upload {
         name,
         credentialed: host != authority,
     })
 }
 
+fn video_name(name: &str) -> bool {
+    !name.contains('/')
+        && name.rsplit_once('.').is_some_and(|(stem, ext)| {
+            !stem.is_empty() && matches!(ext.to_ascii_lowercase().as_str(), "mp4" | "mov" | "webm")
+        })
+}
+
 pub(super) fn recognized(raw: &str) -> bool {
-    upload(raw).is_some()
+    route(&raw.to_ascii_lowercase()).is_some_and(|u| video_name(u.name))
 }
 
 // A credentialed address is never eligible, even in a saved description.
 pub(super) fn credentialed(raw: &str) -> bool {
-    raw.contains('@') && upload(raw).is_some_and(|u| u.credentialed)
+    raw.contains('@')
+        && route(&raw.to_ascii_lowercase()).is_some_and(|u| u.credentialed && video_name(u.name))
 }
 
 pub(super) struct Candidate<'a> {
@@ -62,53 +67,64 @@ struct Card<'a> {
 
 // A bare line can share a paragraph with prose. Never infer its context from
 // the surrounding lines: the parser knows about lazy continuations and code.
-fn child_at(nodes: &[Node], at: usize) -> Option<&Node> {
+fn children_from(nodes: &[Node], at: usize) -> Option<&[Node]> {
     let i = nodes.partition_point(|n| span(n).is_some_and(|r| r.end <= at));
-    nodes
-        .get(i)
-        .filter(|n| span(n).is_some_and(|r| r.contains(&at)))
-}
-
-// Include GFM's trailing punctuation in the range to remove, even when
-// there isn't an autolink to supply the end of the address.
-fn possible_upload(token: &str) -> Option<Upload<'_>> {
-    upload(token.trim_end_matches(['!', '"', '\'', ')', '*', ',', '.', ':', ';', '?', '_', '~']))
+    span(nodes.get(i)?)?.contains(&at).then_some(&nodes[i..])
 }
 
 fn standalone<'a>(
     root: &Node,
-    body: &'a str,
     start: usize,
     token: &'a str,
+    upload: Upload<'_>,
 ) -> Option<Candidate<'a>> {
-    let node @ Node::Paragraph(p) = child_at(root.children()?, start)? else {
+    let node @ Node::Paragraph(p) = children_from(root.children()?, start)?.first()? else {
         return None;
     };
-    let child = child_at(&p.children, start)?;
+    let (child, rest) = children_from(&p.children, start)?.split_first()?;
     let range = span(child)?;
-    let (raw, exact) = match child {
-        Node::Link(l) if range.start == start => {
-            let raw = &body[range];
-            (raw, raw == token && raw == l.url)
+    // A literal '<' can follow an autolink. An actual tag, code sample or
+    // author link in the same run is inline content, not punctuation.
+    let end = start + token.len();
+    for next in rest {
+        let r = span(next)?;
+        if r.start >= end {
+            break;
         }
-        Node::Text(_) => (token, false),
+        match next {
+            Node::Text(_) => (),
+            Node::Link(l) if token[r.start - start..].starts_with(&l.url) => (),
+            _ => return None,
+        }
+    }
+    let link = match child {
+        Node::Link(l) if range.start == start => Some(l),
+        Node::Text(_) => None,
         _ => return None,
     };
-    // A parser-truncated prefix can justify withholding, never a card.
-    let u = possible_upload(token).or_else(|| upload(raw))?;
-    let safe = exact
-        && token.ends_with(u.name)
-        && !u.credentialed
-        && !token.contains(['?', '#'])
-        && token.len() <= MAX_MARKUP
-        && !u.name.starts_with('.')
-        && u.name
-            .chars()
-            .all(|c| c.is_alphanumeric() || "-_.".contains(c));
+    // The parser may omit trailing punctuation or split the token. Either
+    // spelling can justify withholding, but only an exact literal can open.
+    let name = upload.name.trim_end_matches(|c: char| !c.is_alphanumeric());
+    if !video_name(name)
+        && (name.contains(char::is_whitespace) || !link.is_some_and(|l| recognized(&l.url)))
+    {
+        return None;
+    }
+    let literal = route(token).filter(|u| {
+        link.is_some_and(|l| range.end == end && l.url == token)
+            && token.len() <= MAX_MARKUP
+            && !u.credentialed
+            && !token.contains(['?', '#'])
+            && video_name(u.name)
+            && !u.name.starts_with('.')
+            && u.name
+                .chars()
+                .all(|c| c.is_alphanumeric() || "-_.".contains(c))
+    });
     let paragraph_end = span(node)?.end;
     Some(Candidate {
-        end: start + token.len(),
-        card: safe.then_some(Card {
+        end,
+        card: literal.map(|u| Card {
             name: u.name,
             paragraph_end,
         }),
@@ -125,9 +141,21 @@ pub(super) fn candidates<'a>(
     let mut found = BTreeMap::new();
     for line in body.split(['\r', '\n']) {
         let token = line.trim();
-        if !token.starts_with("https://") || token.contains(char::is_whitespace) {
+        if !token.contains("://") || token.contains(char::is_whitespace) {
             continue;
         }
+        // Only physical whitespace separates words. A character reference in
+        // a query is part of the same token. Decode for withholding only.
+        let decoded = html::decode(token);
+        let address = if token.starts_with('&') {
+            decoded.trim_start_matches(|c: char| !c.is_alphanumeric())
+        } else {
+            &decoded
+        };
+        let folded = address.to_ascii_lowercase();
+        let Some(upload) = route(&folded) else {
+            continue;
+        };
         let start = token.as_ptr() as usize - body.as_ptr() as usize;
         let end = start + token.len();
         if html::inside(code, start) {
@@ -135,11 +163,10 @@ pub(super) fn candidates<'a>(
         }
         // Userinfo can split into several GFM nodes, none of which contains
         // the address. Withhold sensitive tokens even inside HTML wrappers.
-        if possible_upload(token).is_some_and(|u| u.credentialed || signed(token)) {
+        if upload.credentialed || signed(address) {
             found.insert(start, Candidate { end, card: None });
         } else if !html::inside(containers, start)
-            && !token.contains('<')
-            && let Some(video) = standalone(root, body, start, token)
+            && let Some(video) = standalone(root, start, token, upload)
         {
             found.insert(start, video);
         }

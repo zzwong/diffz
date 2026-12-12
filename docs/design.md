@@ -497,7 +497,9 @@ state directory and opens no review.
   inside sentences stay links. A recognized standalone upload with credentials,
   a query, a fragment or ambiguous punctuation says “Video unavailable” instead,
   including in a newly saved review. The check covers the whole line, including
-  addresses split by Markdown or surrounded by Unicode whitespace. Code and
+  addresses split by Markdown or surrounded by Unicode whitespace or
+  character references. A space written as a character reference inside a
+  query does not split the address. Code and
   ordinary HTML examples do not become cards. A card contains no download
   address or player and starts no read. Each description shows at most 32
   video cards. Later uploads say “Video unavailable” in the surrounding prose
