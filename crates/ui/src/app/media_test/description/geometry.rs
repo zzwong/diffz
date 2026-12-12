@@ -111,8 +111,8 @@ fn end_then_enter_only_reveals_the_original_host(cx: &mut TestAppContext) {
     });
 }
 
-fn down(w: &mut Window, cx: &mut App, key: &'static str, is_held: bool) {
-    w.dispatch_event(
+pub(super) fn down(w: &mut Window, cx: &mut App, key: &'static str, is_held: bool) -> bool {
+    let result = w.dispatch_event(
         KeyDownEvent {
             keystroke: Keystroke::parse(key).unwrap(),
             is_held,
@@ -122,9 +122,10 @@ fn down(w: &mut Window, cx: &mut App, key: &'static str, is_held: bool) {
         cx,
     );
     w.render_frame(cx);
+    !result.propagate
 }
 
-fn up(w: &mut Window, cx: &mut App, key: &'static str) {
+pub(super) fn up(w: &mut Window, cx: &mut App, key: &'static str) {
     w.dispatch_event(
         KeyUpEvent {
             keystroke: Keystroke::parse(key).unwrap(),
@@ -133,6 +134,69 @@ fn up(w: &mut Window, cx: &mut App, key: &'static str) {
         cx,
     );
     w.render_frame(cx);
+}
+
+#[gpui_kit::test]
+fn inspector_toggles_once_per_press_even_after_focus_transfer(cx: &mut TestAppContext) {
+    let key = if cfg!(target_os = "macos") {
+        "cmd-i"
+    } else {
+        "ctrl-i"
+    };
+    let blobs = Arc::new(Blobs::default());
+    let (app, v) = open(cx, "![Canvas](https://example.org/a)", blobs.clone());
+    let reads = blobs.images.lock().unwrap().len();
+    v.update(|w, cx| {
+        down(w, cx, key, false);
+        assert!(!app.read(cx).inspector_visible);
+        up(w, cx, key);
+        w.activate_window();
+    });
+    v.deactivate_window();
+    v.update(|w, _| w.activate_window());
+    for _ in 0..3 {
+        v.update(|w, cx| assert!(down(w, cx, key, true)));
+        settle(v);
+        v.update(|_, cx| assert!(!app.read(cx).inspector_visible));
+    }
+    assert_eq!(blobs.images.lock().unwrap().len(), reads);
+    v.update(|w, cx| {
+        up(w, cx, key);
+        for visible in [true, false, true] {
+            down(w, cx, key, false);
+            assert_eq!(app.read(cx).inspector_visible, visible);
+            down(w, cx, key, true);
+            assert_eq!(app.read(cx).inspector_visible, visible);
+            up(w, cx, key);
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn held_navigation_and_editing_still_reach_their_controls(cx: &mut TestAppContext) {
+    let (app, v) = open(cx, &mixed(), Arc::new(Blobs::default()));
+    v.update(|w, cx| {
+        w.press("tab", cx);
+        w.press("tab", cx);
+        prompt(w, 0, FIRST);
+        down(w, cx, "pagedown", true);
+        assert!(!w.find(("description-host", 0usize)).visible());
+        up(w, cx, "pagedown");
+        w.press(
+            if cfg!(target_os = "macos") {
+                "cmd-f"
+            } else {
+                "ctrl-f"
+            },
+            cx,
+        );
+        let input = app.read(cx).find_input.clone();
+        input.update(cx, |input, cx| input.set_value("iii", w, cx));
+        down(w, cx, "backspace", false);
+        down(w, cx, "backspace", true);
+        up(w, cx, "backspace");
+        assert_eq!(input.read(cx).value().as_ref(), "i");
+    });
 }
 
 #[gpui_kit::test]

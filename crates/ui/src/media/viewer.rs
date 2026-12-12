@@ -94,7 +94,11 @@ impl Workbench {
             "right" => self.viewer_side(Side::Right, window, cx),
             // A focused button handles activation on key-up. The overlay traps Tab.
             "space" | "enter" if !self.media.viewer_focus.is_focused(window) => return false,
-            "enter" => self.close_viewer(window, cx),
+            "enter" => {
+                if !event.is_held {
+                    self.close_viewer(window, cx);
+                }
+            }
             "space" => self.playback_action(PlaybackAction::Toggle, window, cx),
             "." => self.playback_action(PlaybackAction::Step, window, cx),
             "r" => self.playback_action(PlaybackAction::Restart, window, cx),

@@ -304,7 +304,7 @@ fn bindings() -> impl IntoIterator<Item = KeyBinding> {
         KeyBinding::new(primary!("v"), PasteOpen, Some("Workbench")),
         KeyBinding::new(primary!("f"), Find, Some("Workbench")),
         KeyBinding::new(primary!("b"), Files, Some("Workbench")),
-        KeyBinding::new(primary!("i"), Inspector, Some("Workbench")),
+        // Inspector uses handle_keys because action dispatch drops the repeat flag.
         KeyBinding::new(primary!("k"), Palette, Some("Workbench")),
         KeyBinding::new(primary!("r"), Refresh, Some("Workbench")),
         KeyBinding::new(primary!("enter"), Preview, Some("Workbench")),

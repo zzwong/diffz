@@ -198,6 +198,16 @@ fn fitted_viewers_suspend_panel_reads_until_escape(cx: &mut TestAppContext) {
         settle(v);
         v.simulate_resize(size(px(1360.), px(1040.)));
         settle(v);
+        v.update(|w, _| w.activate_window());
+        v.deactivate_window();
+        v.update(|w, _| w.activate_window());
+        v.update(|w, cx| {
+            // Enter was pressed in the other window. Only its repeats reach us.
+            assert!(geometry::down(w, cx, "enter", true));
+            assert!(geometry::down(w, cx, "enter", true));
+            geometry::up(w, cx, "enter");
+        });
+        settle(v);
         assert_eq!(reads(), before);
         v.update(|w, cx| {
             let media = &app.read(cx).media;

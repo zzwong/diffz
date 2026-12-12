@@ -124,6 +124,13 @@ impl Workbench {
     ) {
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
+        if key == "i" && mods == Modifiers::secondary_key(cx) && !event.prefer_character_input {
+            if !event.is_held {
+                self.command(Command::Inspector, window, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         // Escape first undoes a pinch magnification, and only that, like pinching back out.
         if key == "escape" && !mods.modified() && crate::magnify::reset(window) {
             cx.stop_propagation();
