@@ -118,6 +118,21 @@ impl Hunk {
     /// the header counts are exhausted. Locate its start on *both* sides,
     /// then consume exactly the supplied prefix of that sequence of rows.
     pub fn matches_excerpt(&self, excerpt: &str, side: Side, line: u32) -> bool {
+        self.matches_excerpt_with_end(excerpt, side, line, |side| self.known_end(side))
+    }
+
+    fn known_end(&self, side: Side) -> Option<u32> {
+        let row = self.rows.iter().rev().find(|r| r.number(side).is_some())?;
+        row.number(side).filter(|_| row.ending == LineEnding::None)
+    }
+
+    fn matches_excerpt_with_end(
+        &self,
+        excerpt: &str,
+        side: Side,
+        line: u32,
+        known_end: impl Fn(Side) -> Option<u32>,
+    ) -> bool {
         let mut lines = excerpt.split_terminator('\n');
         let Some(header) = lines.next().and_then(|s| hunk_header(s.as_bytes(), 0).ok()) else {
             return false;
@@ -143,6 +158,14 @@ impl Hunk {
             old -= u32::from(row.old_line.is_some());
             new -= u32::from(row.new_line.is_some());
             length += 1;
+        }
+        // A patch may omit trailing context. Only a proven file end rules
+        // out a longer prefix, and a removal or addition proves just one side.
+        if old != 0 && known_end(Side::Left).is_some_and(|end| cursors.0 + header.old_count > end)
+            || new != 0
+                && known_end(Side::Right).is_some_and(|end| cursors.1 + header.new_count > end)
+        {
+            return false;
         }
         let mut rows = rows.take(length);
         let mut anchored = false;
@@ -426,6 +449,27 @@ impl FileChange {
             .filter(|r| r.kind == RowKind::Removed)
             .count()
     }
+    /// The last line on either side can be in a later hunk than the anchor.
+    pub fn matches_excerpt(&self, excerpt: &str, side: Side, line: u32) -> bool {
+        let Some(i) = self.range_hunk(side, line, line) else {
+            return false;
+        };
+        self.hunks[i].matches_excerpt_with_end(excerpt, side, line, |side| self.known_end(side))
+    }
+
+    fn known_end(&self, side: Side) -> Option<u32> {
+        match side {
+            Side::Left if self.old_path.is_none() => return Some(0),
+            Side::Right if self.new_path.is_none() => return Some(0),
+            _ => {}
+        }
+        self.hunks
+            .iter()
+            .rev()
+            .find(|h| h.extent(side).1 != 0)?
+            .known_end(side)
+    }
+
     /// Find a single loaded hunk covering the range, without scanning its rows.
     /// Check its coordinates with `SideRows` before displaying source.
     pub fn range_hunk(&self, side: Side, start: u32, end: u32) -> Option<usize> {
