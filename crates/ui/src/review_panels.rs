@@ -330,6 +330,7 @@ impl Workbench {
             active
                 .description_list
                 .item("review-summary", summary)
+                .guarded_by_child()
                 .into_any_element(),
             description_title(title, revisions, skin, on)
                 .test_support()

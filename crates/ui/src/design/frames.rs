@@ -91,13 +91,21 @@ struct SummaryShortcuts {
 // GPUI remembers focus across a press, but scrolling can hide the row and
 // bring it back without moving focus. A cancelled key stays held until up.
 #[derive(Default)]
-struct SummaryPress {
+pub(crate) struct PanelPress {
     held: Cell<Option<KeyboardButton>>,
     armed: Cell<bool>,
     layout: Cell<Option<(Bounds<Pixels>, Point<Pixels>)>>,
 }
 
-impl SummaryPress {
+impl PanelPress {
+    pub(crate) fn observe(&self, control: Bounds<Pixels>, scroll: &ScrollHandle) {
+        let bounds = control.dilate(SPACE_4);
+        self.layout.set(Some((bounds, scroll.offset())));
+        if scroll.bounds().intersect(&bounds) != bounds {
+            self.armed.set(false);
+        }
+    }
+
     fn visible(&self, scroll: &ScrollHandle, window: &mut Window) -> bool {
         let Some((bounds, offset)) = self.layout.get() else {
             return false;
@@ -109,62 +117,59 @@ impl SummaryPress {
         window.refresh();
         false
     }
-}
 
-impl RenderOnce for SummaryShortcuts {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let state = window.use_state(cx, |_, _| SummaryPress::default());
+    pub(crate) fn guard(row: Div, scroll: &ScrollHandle, state: &Entity<Self>) -> Div {
         let down = state.clone();
         let up = state.clone();
-        let down_scroll = self.scroll.clone();
-        let up_scroll = self.scroll.clone();
+        let down_scroll = scroll.clone();
+        let up_scroll = scroll.clone();
         let button = |key: &str| match key {
             "enter" => Some(KeyboardButton::Enter),
             "space" => Some(KeyboardButton::Space),
             _ => None,
         };
-        div()
+        row.capture_key_down(move |event, window, cx| {
+            let press = down.read(cx);
+            let key = button(&event.keystroke.key);
+            if key.is_none() || event.keystroke.modifiers.modified() {
+                press.armed.set(false);
+                press.held.set(None);
+            } else if event.is_held || press.held.replace(key) == key {
+                window.prevent_default();
+            } else {
+                press
+                    .armed
+                    .set(!window.default_prevented() && press.visible(&down_scroll, window));
+                if !press.armed.get() {
+                    window.prevent_default();
+                }
+            }
+        })
+        .capture_key_up(move |event, window, cx| {
+            let press = up.read(cx);
+            let key = button(&event.keystroke.key);
+            let accepted = press.held.take() == key && press.armed.take();
+            if key.is_some() && (!press.visible(&up_scroll, window) || !accepted) {
+                window.prevent_default();
+            }
+        })
+    }
+}
+
+impl RenderOnce for SummaryShortcuts {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_state(cx, |_, _| PanelPress::default());
+        let row = div()
             .flex()
             .mt(SPACE_6)
             .gap(SPACE_6)
-            .children(self.cells.into_iter().map(|cell| cell.test_support()))
-            .on_children_prepainted(move |cells, _, cx| {
-                // All shortcuts share one line. The status above may already
-                // have scrolled away while the buttons still fit.
-                if let Some(cell) = cells.first() {
-                    let bounds = cell.dilate(SPACE_4);
-                    let press = state.read(cx);
-                    press.layout.set(Some((bounds, self.scroll.offset())));
-                    if self.scroll.bounds().intersect(&bounds) != bounds {
-                        press.armed.set(false);
-                    }
-                }
-            })
-            .capture_key_down(move |event, window, cx| {
-                let press = down.read(cx);
-                let key = button(&event.keystroke.key);
-                if key.is_none() || event.keystroke.modifiers.modified() {
-                    press.armed.set(false);
-                    press.held.set(None);
-                } else if event.is_held || press.held.replace(key) == key {
-                    window.prevent_default();
-                } else {
-                    press
-                        .armed
-                        .set(!window.default_prevented() && press.visible(&down_scroll, window));
-                    if !press.armed.get() {
-                        window.prevent_default();
-                    }
-                }
-            })
-            .capture_key_up(move |event, window, cx| {
-                let press = up.read(cx);
-                let key = button(&event.keystroke.key);
-                let accepted = press.held.take() == key && press.armed.take();
-                if key.is_some() && (!press.visible(&up_scroll, window) || !accepted) {
-                    window.prevent_default();
-                }
-            })
+            .children(self.cells.into_iter().map(|cell| cell.test_support()));
+        PanelPress::guard(row, &self.scroll, &state).on_children_prepainted(move |cells, _, cx| {
+            // The status can scroll away while the shortcuts still fit.
+            if let Some(cell) = cells.first() {
+                state.read(cx).observe(*cell, &self.scroll);
+            }
+        })
     }
 }
 

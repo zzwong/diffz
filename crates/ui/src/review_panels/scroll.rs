@@ -1,4 +1,6 @@
-use crate::design::{Button, ClickHandler, ROW_HEIGHT_TWO_LINE, SPACE_4, SPACE_8, SPACE_12};
+use crate::design::{
+    Button, ClickHandler, PanelPress, ROW_HEIGHT_TWO_LINE, SPACE_4, SPACE_8, SPACE_12,
+};
 use gpui_kit::{prelude::*, *};
 use std::{
     cell::{Cell, RefCell},
@@ -160,7 +162,11 @@ impl PanelList {
             id: id.into(),
             destination: None,
             control: Control::Plain(control.into_any_element()),
-            guard_hidden: false,
+            activation: if self.targets.is_some() {
+                Activation::FocusList
+            } else {
+                Activation::Reveal
+            },
             list: self.clone(),
             below: SPACE_12,
         }
@@ -171,7 +177,7 @@ impl PanelList {
             id,
             destination: None,
             control: Control::Action(Box::new(button), press),
-            guard_hidden: false,
+            activation: Activation::FocusList,
             list: self.clone(),
             below: SPACE_12,
         }
@@ -186,7 +192,7 @@ impl PanelList {
         PanelItem {
             id: id.into(),
             control: Control::Target(focus_key, Box::new(build)),
-            guard_hidden: false,
+            activation: Activation::FocusList,
             list: self.clone(),
             below: SPACE_12,
             destination: None,
@@ -212,6 +218,13 @@ enum Control {
     ),
 }
 
+#[derive(PartialEq)]
+enum Activation {
+    Reveal,
+    FocusList,
+    GuardedByChild,
+}
+
 #[derive(IntoElement)]
 pub(super) struct PanelItem {
     id: ElementId,
@@ -219,13 +232,19 @@ pub(super) struct PanelItem {
     list: PanelList,
     below: Pixels,
     destination: Option<(FocusHandle, bool)>,
-    guard_hidden: bool,
+    activation: Activation,
 }
 
 impl PanelItem {
-    /// Use when the whole row is the keyboard action.
-    pub(super) fn guard_hidden(mut self) -> Self {
-        self.guard_hidden = true;
+    pub(super) fn focus_list_when_hidden(mut self) -> Self {
+        self.activation = Activation::FocusList;
+        self
+    }
+
+    /// Summary shortcuts and media prompts measure their own action, not
+    /// the surrounding text or the entire picture.
+    pub(super) fn guarded_by_child(mut self) -> Self {
+        self.activation = Activation::GuardedByChild;
         self
     }
 
@@ -264,13 +283,13 @@ impl RenderOnce for PanelItem {
             )
         });
         let (scope, handle, previous) = state.read(cx);
+        let scope = scope.clone();
         let destination = self.destination.filter(|(f, _)| f.is_focused(window));
         let requested = destination.as_ref().is_some_and(|(_, reveal)| *reveal);
         // The summary and pager each have several stops inside one row.
         let focused = window
             .focused(cx)
-            .filter(|focus| destination.is_some() || scope.contains(focus, window))
-            .map(|focus| focus.downgrade());
+            .filter(|focus| destination.is_some() || scope.contains(focus, window));
         let previous = previous.clone();
         let (control, target) = match self.control {
             Control::Plain(control) => (control, None),
@@ -292,7 +311,16 @@ impl RenderOnce for PanelItem {
         };
         let mut wrapper = div().child(control);
         let shown = Rc::new(Cell::new(false));
-        if self.guard_hidden || self.list.targets.is_some() {
+        // Keep the press only for the focused stop. Sibling buttons can share
+        // the same row, but a key released elsewhere must not arm a later visit.
+        let press = focused
+            .as_ref()
+            .filter(|_| self.activation == Activation::Reveal)
+            .map(|focus| window.use_keyed_state(focus, cx, |_, _| PanelPress::default()));
+        let focused = focused.map(|focus| focus.downgrade());
+        if let Some(press) = &press {
+            wrapper = PanelPress::guard(wrapper, &self.list.scroll, press);
+        } else if self.activation == Activation::FocusList {
             // Leave wheel reading alone, including its Tab position. Guard
             // both ends of a keyboard press in case the list moved between them.
             let guard = |shown: Rc<Cell<bool>>| {
@@ -312,8 +340,11 @@ impl RenderOnce for PanelItem {
                 .capture_key_up(move |e, w, c| up(&e.keystroke.key, w, c));
         }
         wrapper
-            .on_children_prepainted(move |bounds, window, _| {
+            .on_children_prepainted(move |bounds, window, cx| {
                 let control = bounds[0];
+                if let Some(press) = &press {
+                    press.read(cx).observe(control, &self.list.scroll);
+                }
                 if let Some((targets, handle)) = &target {
                     targets.borrow_mut().push((handle.clone(), control));
                 }
@@ -374,6 +405,6 @@ impl RenderOnce for PanelItem {
             })
             .id(self.id)
             .test_support()
-            .track_focus(scope)
+            .track_focus(&scope)
     }
 }

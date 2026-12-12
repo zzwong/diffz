@@ -140,7 +140,7 @@ impl Workbench {
                 files = files.row(
                     list.item(("evidence-file", i), row)
                         .destination(focus, false)
-                        .guard_hidden(),
+                        .focus_list_when_hidden(),
                 );
             }
             out.push(files.into_any_element());
@@ -185,7 +185,10 @@ impl Workbench {
         card(("evidence-card", i), title, skin)
             .frame()
             .flex_shrink_0()
-            .child(list.item(("evidence-source", i), row).guard_hidden())
+            .child(
+                list.item(("evidence-source", i), row)
+                    .focus_list_when_hidden(),
+            )
             .child(div().px(SPACE_8).pb(SPACE_8).child(item))
             .when(pair.is_some_and(|[before, _]| before == i), |d| {
                 let hint = if self.media.approved_pair(i).is_some() {

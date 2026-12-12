@@ -15,6 +15,8 @@ use gpui_kit::{
     Window, accesskit, point, px, size, test::TestWindowExt,
 };
 
+mod activation;
+
 fn with_sessions() -> Opened {
     let mut review = opened("a.rs", "new");
     review.snapshot.overview.sessions = Some(AgentSessions {
@@ -421,6 +423,12 @@ fn approval_history_reveals_focus_then_the_first_result(cx: &mut TestAppContext)
         window.press("shift-tab", cx);
         assert_description_ring(window, "trail-action");
         assert_eq!(window.find("trail-action").focused(), Some(true));
+        activation::hide_and_reveal(window, cx, "description", "trail-action", "end");
+        window.press("tab", cx);
+        activation::hide_and_reveal(window, cx, "description", "history-action", "home");
+        assert!(app.read(cx).approvals.as_ref().unwrap().open);
+        window.press("space", cx);
+        assert!(!app.read(cx).approvals.as_ref().unwrap().open);
     });
 }
 
@@ -547,6 +555,7 @@ fn sessions_reveal_each_copy_action_after_keys_and_wheel_scrolling(cx: &mut Test
         window.press("down", cx);
         window.press("down", cx);
         check(window, 0);
+        activation::hide_and_reveal(window, cx, "sessions", ("session-action", 0usize), "end");
         window.press("end", cx);
         assert!(!window.find(("session-action", 0usize)).visible());
         for index in 1..10 {
@@ -555,6 +564,7 @@ fn sessions_reveal_each_copy_action_after_keys_and_wheel_scrolling(cx: &mut Test
         }
         window.press("tab", cx);
         assert_eq!(window.find("sessions-footer").focused(), Some(true));
+        activation::hide_and_reveal(window, cx, "sessions", "sessions-footer", "home");
         window.press("home", cx);
         assert!(!window.find("sessions-footer").visible());
         for index in (0..10).rev() {
@@ -604,6 +614,13 @@ fn description_reveals_commit_actions_in_a_long_range(cx: &mut TestAppContext) {
             assert_eq!(window.find(action).focused(), Some(true));
             assert_description_ring(window, action);
         }
+        activation::hide_and_reveal(
+            window,
+            cx,
+            "description",
+            ("commit-action", 19usize),
+            "home",
+        );
     });
 }
 
@@ -826,6 +843,9 @@ fn description_reveals_release_actions_and_notes(cx: &mut TestAppContext) {
             window.press("tab", cx);
             assert_eq!(window.find(item).focused(), Some(true));
             assert_description_ring(window, item);
+            activation::hide_and_reveal(window, cx, "description", item, "end");
+            assert!(app.read(cx).release_notes.is_empty());
+            assert_eq!(app.read(cx).release_filter, None);
         }
         window.press("enter", cx);
         assert!(app.read(cx).release_notes.contains(&0));
@@ -837,6 +857,8 @@ fn description_reveals_release_actions_and_notes(cx: &mut TestAppContext) {
         assert_eq!(app.read(cx).release_filter, Some(0));
         window.press("shift-tab", cx);
         assert_eq!(window.find("release-reset").focused(), Some(true));
+        activation::hide_and_reveal(window, cx, "description", "release-reset", "end");
+        assert_eq!(app.read(cx).release_filter, Some(0));
         window.press("enter", cx);
         settle(window, cx);
         assert_eq!(app.read(cx).release_filter, None);

@@ -224,7 +224,10 @@ impl Workbench {
                                 )
                                 .on_mouse_down(MouseButton::Left, press(focus))
                                 .test_support();
-                                group.child(list.item(("description-video", *offset), card))
+                                group.child(
+                                    list.item(("description-video", *offset), card)
+                                        .guarded_by_child(),
+                                )
                             }
                         };
                     }
@@ -282,7 +285,11 @@ impl Workbench {
                         .destination(&p.focus, requested);
                     // Load guards its disclosure, which can fit even when the
                     // mat does not. A ready picture is itself the action.
-                    let item = if ready { item.guard_hidden() } else { item };
+                    let item = if ready {
+                        item.focus_list_when_hidden()
+                    } else {
+                        item.guarded_by_child()
+                    };
                     column = if evidence {
                         column.child(self.evidence_card(description, i, title, list, item, cx))
                     } else {
