@@ -2,7 +2,7 @@ use super::*;
 
 pub(crate) enum ImageMat {
     Pending,
-    Load(String, ScrollHandle),
+    Load(ScrollHandle),
     Failed(String),
     Ready(PicturePreview),
 }
@@ -32,6 +32,7 @@ pub(crate) struct DescriptionImage<'a> {
     pub index: usize,
     pub name: &'a str,
     pub dimensions: Option<(u32, u32)>,
+    pub host: Option<&'a str>,
     pub mat: ImageMat,
     pub focus: Option<&'a FocusHandle>,
     pub on: Ground,
@@ -44,10 +45,12 @@ const MAX_HEIGHT: Pixels = px(440.);
 
 // The adapter supplies an ASCII host of at most 253 characters. Even a
 // single DNS label can exceed the mat width, so break without elision.
+const HOST_COLUMNS: usize = 18;
+
 fn wrap_host(host: &str) -> String {
     let mut label = String::new();
     for (i, ch) in host.chars().enumerate() {
-        if i > 0 && i % 18 == 0 {
+        if i > 0 && i % HOST_COLUMNS == 0 {
             label.push('\n');
         }
         label.push(ch);
@@ -125,6 +128,12 @@ impl DescriptionImage<'_> {
                 .text_color(skin.ink(Ink::Muted, base))
                 .child(text)
         };
+        // Expiring permission must not move later pictures into the viewport.
+        // Reserve the disclosure in every state; the ratio still uses the live width.
+        let lines = self
+            .host
+            .map_or(0, |host| host.len().div_ceil(HOST_COLUMNS));
+        let disclosure = ROW_HEIGHT_TWO_LINE + px(Ty::Caption.line_height() * lines as f32);
         let mut frame = card(("description-image", i), name.to_owned(), skin)
             .frame()
             // A ratio transfers the height limits back to width unless both
@@ -136,7 +145,7 @@ impl DescriptionImage<'_> {
             .items_center()
             .justify_center()
             .gap(SPACE_4)
-            .min_h(ROW_HEIGHT_TWO_LINE * 2.)
+            .min_h(disclosure.max(ROW_HEIGHT_TWO_LINE * 2.))
             .max_h(MAX_HEIGHT);
         if let Some((w, h)) = self.dimensions {
             frame = frame.aspect_ratio(w as f32 / h as f32);
@@ -150,10 +159,9 @@ impl DescriptionImage<'_> {
                 .aria_label(format!("{name}: {why}"))
                 .focus_visible(move |s| s.shadow(ring))
                 .child(caption(why)),
-            ImageMat::Load(host, scroll) => {
-                let label = wrap_host(&host);
-                let height = ROW_HEIGHT_TWO_LINE
-                    + px(Ty::Caption.line_height() * label.lines().count() as f32);
+            ImageMat::Load(scroll) => {
+                let host = self.host.expect("Load requires a disclosed host");
+                let label = wrap_host(host);
                 // Bind the hit target to this frame's actual disclosure, not
                 // the intersection used to schedule already permitted reads.
                 let prompt = Rc::new(std::cell::RefCell::<Option<PromptLayout>>::default());
@@ -193,7 +201,7 @@ impl DescriptionImage<'_> {
                     });
                 frame
                     .aria_label(format!("{name} from {host}"))
-                    .min_h(height.max(ROW_HEIGHT_TWO_LINE * 2.))
+                    // Measure the host and action together, not the surrounding mat.
                     .child(
                         div()
                             .flex()
@@ -358,6 +366,7 @@ mod tests {
                 index: 2,
                 name: "Settings",
                 dimensions: None,
+                host: None,
                 mat: ImageMat::Ready(PicturePreview {
                     image: texture,
                     facts: ImageFacts {

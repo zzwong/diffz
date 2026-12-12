@@ -115,6 +115,10 @@ impl Workbench {
                         index: i,
                         name: p.name(),
                         dimensions: p.picture.dimensions.or(p.natural),
+                        host: match &p.access {
+                            Access::Load { host, .. } => Some(host),
+                            _ => None,
+                        },
                         mat,
                         focus: Some(&p.focus),
                         on: Ground::Surface,
@@ -193,9 +197,7 @@ impl Workbench {
     fn image_mat(&self, i: usize, image: &Occurrence, scroll: &ScrollHandle) -> ImageMat {
         match &image.access {
             Access::Blocked => ImageMat::Failed(Failure::Blocked.to_string()),
-            Access::Load { host, .. } if !image.consent => {
-                ImageMat::Load(host.clone(), scroll.clone())
-            }
+            Access::Load { .. } if !image.consent => ImageMat::Load(scroll.clone()),
             _ => match self.media.image_state(i) {
                 None | Some(ImageState::Pending) => ImageMat::Pending,
                 Some(ImageState::Ready(_)) => {

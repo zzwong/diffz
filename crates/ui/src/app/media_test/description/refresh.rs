@@ -139,6 +139,123 @@ fn unchanged_refresh_keeps_the_last_load_in_place_without_reusing_permission(
     assert_eq!(blobs.images.lock().unwrap().len(), 1);
 }
 
+fn long_host() -> String {
+    format!(
+        "{}{}.example.org",
+        ("w".repeat(63) + ".").repeat(3),
+        "w".repeat(47)
+    )
+}
+
+#[gpui_kit::test]
+fn restoring_wrapped_disclosures_keeps_the_visible_attachments_and_reads(cx: &mut TestAppContext) {
+    for declared in [true, false] {
+        let host = long_host();
+        let banner = if declared {
+            format!("<img width='1200' height='100' src='https://{host}/a'>\n\n")
+        } else {
+            format!("![Canvas](https://{host}/a)\n\n")
+        };
+        let mut body = banner.repeat(3);
+        for i in 4..=9 {
+            body.push_str(&format!(
+                "<img width='320' height='300' src='https://example.org/{i}'>\n\n"
+            ));
+        }
+        let blobs = Arc::new(Blobs::default());
+        let (app, v) = open(cx, &body, blobs.clone());
+        v.update(first_picture);
+        for i in 0..3usize {
+            v.update(|w, cx| {
+                if i != 0 {
+                    w.press("tab", cx);
+                }
+                w.press("enter", cx);
+            });
+            settle(v);
+            v.update(|w, cx| {
+                revealed(w, i);
+                assert!(app.read(cx).media.picture_preview(i).is_some());
+            });
+        }
+        v.update(|w, cx| {
+            app.read(cx).context_selector.clone().focus(w, cx);
+            w.press("end", cx);
+        });
+        settle(v);
+        let frames = |w: &Window| {
+            (0..9usize)
+                .map(|i| w.find(("description-image", i)).bounds())
+                .collect::<Vec<_>>()
+        };
+        let before = v.update(|w, cx| {
+            let d = app.read(cx).media.description.as_ref().unwrap();
+            assert_eq!(d.visible, [7, 8]);
+            assert!((0..3).all(|i| d.image(i).unwrap().consent));
+            frames(w)
+        });
+        blobs.images.lock().unwrap().clear();
+        refresh_pr(v, &app, &blobs, review(&body).snapshot);
+        settle(v);
+        v.update(|w, cx| {
+            let d = app.read(cx).media.description.as_ref().unwrap();
+            assert_eq!(d.visible, [7, 8]);
+            assert_eq!(frames(w), before);
+            assert!((0..3).all(|i| !d.image(i).unwrap().consent));
+            w.press("home", cx);
+        });
+        settle(v);
+        v.update(|w, cx| {
+            assert!(w.find(("description-host", 0usize)).visible());
+            let d = app.read(cx).media.description.as_ref().unwrap();
+            let reads = blobs.images.lock().unwrap();
+            assert_eq!(reads.len(), 2);
+            for i in [7, 8] {
+                assert!(reads.contains(&d.image(i).unwrap().picture.source));
+            }
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn wrapped_disclosure_is_a_floor_not_a_saved_height(cx: &mut TestAppContext) {
+    let body = format!(
+        "<img width='400' height='400' src='https://{}/refused' alt='Canvas'>",
+        long_host()
+    );
+    let blobs = Arc::new(Blobs::default());
+    let holds = cx.update(crate::media::hold_decode_slots);
+    let (app, v) = open(cx, &body, blobs.clone());
+    let mat = ("description-image", 0usize);
+    let narrow = size(px(255.), px(268.));
+    let wide = size(px(375.), px(375.));
+    v.update(|w, cx| {
+        first_picture(w, cx);
+        assert_eq!(w.find(mat).bounds().size, narrow);
+        w.press("enter", cx);
+        assert_eq!(w.find(mat).label(), Some("Loading Canvas"));
+        assert_eq!(w.find(mat).bounds().size, narrow);
+    });
+    v.simulate_resize(size(px(1360.), px(900.)));
+    v.update(|_, cx| app.update(cx, |app, _| app.overview_width = 400.));
+    settle(v);
+    v.update(|w, _| assert_eq!(w.find(mat).bounds().size, wide));
+    drop(holds);
+    settle(v);
+    v.update(|w, _| {
+        assert_eq!(w.find(mat).label(), Some("Canvas: Image redirect blocked."));
+        assert_eq!(w.find(mat).bounds().size, wide);
+    });
+    v.update(|_, cx| app.update(cx, |app, _| app.overview_width = 280.));
+    v.simulate_resize(size(px(900.), px(620.)));
+    settle(v);
+    v.update(|w, _| assert_eq!(w.find(mat).bounds().size, narrow));
+    refresh_pr(v, &app, &blobs, review(&body).snapshot);
+    settle(v);
+    v.update(|w, _| assert_eq!(w.find(mat).bounds().size, narrow));
+    assert_eq!(blobs.images.lock().unwrap().len(), 1);
+}
+
 #[gpui_kit::test]
 fn unchanged_refresh_measures_only_the_visible_unsized_attachments(cx: &mut TestAppContext) {
     let blobs = Arc::new(Blobs::default());

@@ -7,7 +7,7 @@ impl Gallery {
         let external = if self.description_loaded {
             ready()
         } else {
-            ImageMat::Load("images.example.org".into(), self.scroll.clone())
+            ImageMat::Load(self.scroll.clone())
         };
         let samples = [
             ImageMat::Pending,
@@ -37,6 +37,7 @@ impl Gallery {
                 index,
                 name: "Canvas",
                 dimensions,
+                host: (index == 4).then_some("images.example.org"),
                 mat,
                 focus,
                 on: Ground::Raised,

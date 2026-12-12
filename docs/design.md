@@ -447,10 +447,12 @@ state directory and opens no review.
   on the text edge. A Base mat holds the declared ratio at the available width,
   capped at the declared width with a 216 px floor for readable notices. The
   height stays between two two-line rows (88 px) and 440 px. An unsized image
-  starts at the lower bound and takes its first decoded ratio once. The picture
+  starts at the minimum and takes its first decoded ratio once. The picture
   fits inside a 6 px inset. Captions say what is pending or why a read failed.
-  Only a consent prompt names the full host and offers Load, with extra lines
-  for long names. The full host and Load must fit together in the scroll
+  Only the Load action shows the full host. Its wrapped lines set a minimum
+  height that also applies while loading, after success and after refusal.
+  Restoring Load on refresh leaves later pictures in place. The full host
+  and Load must fit together in the scroll
   viewport at press and release, clear of overlays and tooltips. A modal,
   panel change or inactive window interrupts the press. Activating a clipped
   prompt only focuses it and brings it into view. Holding Enter or Space

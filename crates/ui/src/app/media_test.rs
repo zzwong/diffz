@@ -86,6 +86,7 @@ impl WorkbenchServices for Blobs {
         assert!(!cancel.cancelled());
         self.images.lock().unwrap().push(source.clone());
         let dimensions = match source.address(snapshot).unwrap().rsplit('/').next() {
+            Some("refused") => return Err(Failure::Redirect),
             Some("wide") => (8192, 32),
             Some("tall") => (32, 8192),
             Some("apng") => return Ok(playback::apng(Side::Left, 300, 200)),
