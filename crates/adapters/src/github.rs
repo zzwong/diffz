@@ -3,7 +3,7 @@ pub(crate) mod attachments;
 pub(crate) mod description;
 use crate::{
     AdapterError, Result,
-    error::read_failure,
+    error::{read_failure, sentence_end},
     process::{ProcessOutput, ProcessRequest, Runner, stderr_excerpt},
     provider::{Blame, ReviewProvider, ReviewRemote, SendOutcome, Span},
 };
@@ -291,14 +291,7 @@ pub(crate) fn incomplete_http(tool: &str, output: &ProcessOutput) -> AdapterErro
         .map(|code| format!(" (exit {code})"))
         .unwrap_or_default();
     let said = stderr_excerpt(&output.stderr)
-        .map(|e| {
-            let end = if e.ends_with(['.', '?', '!']) {
-                ""
-            } else {
-                "."
-            };
-            format!(" {tool} reported: {e}{end}")
-        })
+        .map(|e| format!(" {tool} reported: {e}{}", sentence_end(&e)))
         .unwrap_or_default();
     AdapterError::Message(format!(
         "{tool} exited before a full HTTP response arrived{exit}.{said} Verify that {tool} auth status covers this host."

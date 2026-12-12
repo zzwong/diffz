@@ -78,6 +78,22 @@ fn failed_gh_run_reports_its_redacted_stderr() {
 
 #[test]
 #[cfg(unix)]
+fn a_truncated_cli_diagnostic_ends_with_only_an_ellipsis() {
+    let temp = tempfile::tempdir().unwrap();
+    let gh = temp.path().join("gh");
+    fake_cli::write_executable(&gh, "#!/bin/sh\nprintf '%0400d' 0 >&2\nexit 1\n");
+    let err = diffz_adapters::github::GithubReader::new(gh)
+        .account("github.com", diffz_core::provider::Cancellation::default())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.ends_with("… Verify that gh auth status covers this host."),
+        "{err}"
+    );
+}
+
+#[test]
+#[cfg(unix)]
 fn pipelined_snapshot_rechecks_head_and_account_and_refetches_after_a_move() {
     use diffz_adapters::github::GithubReader;
     use diffz_core::provider::Cancellation;

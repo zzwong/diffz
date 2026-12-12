@@ -1,12 +1,18 @@
 use diffz_core::{provider::ServiceError, review_details::ReviewNotice};
 
+pub(crate) fn sentence_end(text: &str) -> &'static str {
+    if text.ends_with(['.', '?', '!', '…']) {
+        ""
+    } else {
+        "."
+    }
+}
+
 /// Format new diagnostics only. Saved notices keep their original text.
 pub(crate) fn read_failure(resource: &str, error: AdapterError) -> ReviewNotice {
     let mut text = format!("{resource} unavailable: {error}");
     text.truncate(text.trim_end().len());
-    if !text.ends_with(['.', '?', '!', '…']) {
-        text.push('.');
-    }
+    text.push_str(sentence_end(&text));
     ReviewNotice::Error(text)
 }
 
