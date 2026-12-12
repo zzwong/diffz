@@ -16,7 +16,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.media.viewer = Some(ViewerAt {
+        self.media.viewer = Some(ViewerAt::File {
             file,
             side,
             from: side,
@@ -27,20 +27,29 @@ impl Workbench {
 
     /// Closes the viewer and gives focus back to the card it was opened from.
     pub(crate) fn close_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(at) = self.media.viewer.take() {
-            self.media.card_focus(at.from).clone().focus(window, cx);
+        match self.media.viewer.take() {
+            Some(ViewerAt::File { from, .. }) => self.media.card_focus(from).focus(window, cx),
+            Some(ViewerAt::Description(i)) => {
+                if let Some(p) = self.media.description.as_ref().and_then(|d| d.image(i)) {
+                    p.focus.focus(window, cx);
+                }
+                if let Some(store) = &mut self.media.store {
+                    store.pin(None);
+                }
+            }
+            None => {}
         }
         cx.notify();
     }
 
     /// The state of one side of the file the viewer shows.
-    fn viewer_state(&self, at: &ViewerAt, side: Side) -> ImageState {
+    fn viewer_state(&self, file: &FileId, side: Side) -> ImageState {
         self.media
             .store
             .as_ref()
             .and_then(|store| {
-                store.state(&ImageKey {
-                    file: at.file.clone(),
+                store.state(&ImageKey::File {
+                    file: file.clone(),
                     side,
                 })
             })
@@ -50,11 +59,16 @@ impl Workbench {
 
     /// Shows `side` when the file has a version there.
     fn viewer_side(&mut self, side: Side, cx: &mut Context<Self>) {
-        let Some(at) = self.media.viewer.clone() else {
+        let Some(ViewerAt::File {
+            file,
+            side: shown,
+            from,
+        }) = self.media.viewer.clone()
+        else {
             return;
         };
-        if at.side != side && self.viewer_state(&at, side) != ImageState::Missing {
-            self.media.viewer = Some(ViewerAt { side, ..at });
+        if shown != side && self.viewer_state(&file, side) != ImageState::Missing {
+            self.media.viewer = Some(ViewerAt::File { file, side, from });
             cx.notify();
         }
     }
@@ -86,26 +100,45 @@ impl Workbench {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let at = self.media.viewer.clone()?;
+        let close = cx.listener(|this, _: &(), window, cx| this.close_viewer(window, cx));
+        let (id, side) = match self.media.viewer.as_ref()? {
+            ViewerAt::File { file, side, .. } => (file, *side),
+            ViewerAt::Description(i) => {
+                let p = self.media.description.as_ref()?.image(*i)?;
+                let ImageState::Ready(r) = self.media.image_state(*i)? else {
+                    return None;
+                };
+                return Some(
+                    crate::design::picture_overlay(
+                        p.name(),
+                        r.image.clone(),
+                        r.facts.width,
+                        r.facts.height,
+                        self.skin(),
+                    )
+                    .focus(&self.media.viewer_focus)
+                    .esc_handled_elsewhere()
+                    .on_dismiss(move |w, c| close(&(), w, c))
+                    .into_any_element(),
+                );
+            }
+        };
         let on_screen = self.viewport.as_ref().map(|v| v.borrow().file.clone());
         let snapshot = self.active.as_ref()?.snapshot.clone();
-        let Some(file) = snapshot
-            .file(&at.file)
-            .filter(|_| on_screen.as_ref() == Some(&at.file))
-        else {
+        let Some(file) = snapshot.file(id).filter(|_| on_screen.as_ref() == Some(id)) else {
             // The file changed under the viewer, through the palette or a new revision.
             self.media.viewer = None;
             return None;
         };
-        let path = side_path(file, at.side);
+        let path = side_path(file, side);
         let skin = self.skin();
-        let shown = media_side(at.side);
-        let state = self.viewer_state(&at, at.side);
-        let other = match at.side {
+        let shown = media_side(side);
+        let state = self.viewer_state(id, side);
+        let other = match side {
             Side::Left => Side::Right,
             Side::Right => Side::Left,
         };
-        let both = self.viewer_state(&at, other) != ImageState::Missing;
+        let both = self.viewer_state(id, other) != ImageState::Missing;
         let body = match &state {
             ImageState::Ready(ready) => div()
                 .flex_1()
@@ -147,7 +180,6 @@ impl Workbench {
         } else {
             &[("Esc", "Close")]
         };
-        let close = cx.listener(|this, _: &(), window, cx| this.close_viewer(window, cx));
         let animated = matches!(&state, ImageState::Ready(ready) if ready.animated);
         Some(
             media_overlay("image-viewer", &path, shown, animated, skin, window)

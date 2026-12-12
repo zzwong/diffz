@@ -45,6 +45,7 @@ impl PanelList {
             control: control.into_any_element(),
             scroll: self.scroll.clone(),
             expanded: false,
+            layout_revision: 0,
         }
     }
 }
@@ -55,9 +56,16 @@ pub(super) struct PanelItem {
     control: AnyElement,
     scroll: ScrollHandle,
     expanded: bool,
+    layout_revision: usize,
 }
 
 impl PanelItem {
+    /// Loading content can move the focused item without changing its handle.
+    pub(super) fn layout_revision(mut self, revision: usize) -> Self {
+        self.layout_revision = revision;
+        self
+    }
+
     pub(super) fn expanded(mut self, expanded: bool) -> Self {
         self.expanded = expanded;
         self
@@ -72,7 +80,9 @@ impl RenderOnce for PanelItem {
             (cx.focus_handle(), Cell::new(None))
         });
         let (scope, previous) = state.read(cx);
-        let focused = scope.contains_focused(window, cx).then_some(self.expanded);
+        let focused = scope
+            .contains_focused(window, cx)
+            .then_some((self.expanded, self.layout_revision));
         let changed = previous.replace(focused) != focused;
         let mut item = div().child(self.control);
         if changed && focused.is_some() && window.last_input_was_keyboard() {

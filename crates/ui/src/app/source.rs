@@ -185,6 +185,17 @@ impl Workbench {
                             let mut refreshed = opened.snapshot;
                             let blame = std::mem::take(&mut refreshed.overview.blame);
                             let snapshot = Arc::new(refreshed);
+                            // A fresh allocation expires occurrence references and consent,
+                            // even when the patch and description are both unchanged.
+                            if let Some(description) = &app.media.description {
+                                cx.with_window(cx.entity_id(), |window, cx| {
+                                    description.list.return_focus(&app.context_selector, window, cx);
+                                    if app.media.viewer_focus.is_focused(window) {
+                                        app.context_selector.focus(window, cx);
+                                    }
+                                });
+                                app.media.close();
+                            }
                             if let Some(a) = &mut app.active {
                                 // A provider index can now name a different Details button.
                                 // Check focus while the old list still owns its controls.

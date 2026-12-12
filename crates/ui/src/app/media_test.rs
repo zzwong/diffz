@@ -1,8 +1,10 @@
 //! Changed images in a local review: the file on screen is read and nothing else, a review
 //! replaced while its images decode keeps none of them, and closing a review takes its images
 //! out of the window's atlas.
+mod description;
 use super::Workbench;
 use crate::media::{ImageKey, ImageState};
+use diffz_core::review_details::description::{Access, Failure, Source};
 use diffz_core::{
     domain::*, export::ContextExport, patch::parse_patch, provider::*, registry::Registry,
     review::*, revisions::BlobRead,
@@ -23,6 +25,7 @@ const WEBP: &[u8] = include_bytes!("../../gallery/night.webp");
 
 #[derive(Default)]
 struct Blobs {
+    images: Mutex<Vec<Source>>,
     reads: Mutex<Vec<(String, Side)>>,
     /// Cancelled from inside the first read, as closing the review would.
     close_during_read: Mutex<Option<Cancellation>>,
@@ -30,6 +33,33 @@ struct Blobs {
 impl WorkbenchServices for Blobs {
     fn open(&self, _: OpenRequest, _: Cancellation) -> Result<Opened, ServiceError> {
         panic!("unexpected open")
+    }
+    fn description_access(&self, snapshot: &Arc<Snapshot>, source: &Source) -> Access {
+        let address = source.address(snapshot).unwrap();
+        if address.starts_with("https://images.example.org/") {
+            Access::Load {
+                host: "images.example.org".into(),
+                source: source.clone(),
+            }
+        } else {
+            Access::Attachment
+        }
+    }
+    fn read_description_image(
+        &self,
+        snapshot: &Arc<Snapshot>,
+        source: &Source,
+        prompt: Option<Access>,
+        cancel: Cancellation,
+    ) -> Result<Vec<u8>, Failure> {
+        let access = self.description_access(snapshot, source);
+        assert_eq!(
+            prompt,
+            matches!(access, Access::Load { .. }).then_some(access)
+        );
+        assert!(!cancel.cancelled());
+        self.images.lock().unwrap().push(source.clone());
+        Ok(PNG.to_vec())
     }
     fn read_blob(
         &self,
@@ -148,7 +178,7 @@ fn names(prefix: &str, n: usize) -> Vec<String> {
 }
 
 fn key(app: &Workbench, side: Side) -> ImageKey {
-    ImageKey {
+    ImageKey::File {
         file: app.viewport.as_ref().unwrap().borrow().file.clone(),
         side,
     }
@@ -231,7 +261,13 @@ fn only_the_current_file_starts_reading_when_decode_slots_open(cx: &mut TestAppC
     };
     workbench.read_with(cx, |app, _| {
         assert_eq!(app.media.store.as_ref().unwrap().in_flight(), 2);
-        assert_eq!(key(app, Side::Left).file, first);
+        assert_eq!(
+            key(app, Side::Left),
+            ImageKey::File {
+                file: first.clone(),
+                side: Side::Left
+            }
+        );
     });
     select(cx, second);
     assert!(blobs.reads.lock().unwrap().is_empty());
@@ -549,7 +585,12 @@ fn the_keyboard_opens_switches_and_closes_the_viewer(cx: &mut TestAppContext) {
         keystroke: gpui_kit::Keystroke::parse("enter").unwrap(),
     });
     let viewer = |cx: &mut gpui_kit::VisualTestContext| {
-        cx.update(|_, cx| workbench.read(cx).media.viewer.as_ref().map(|at| at.side))
+        cx.update(|_, cx| {
+            workbench.read(cx).media.viewer.as_ref().map(|at| match at {
+                crate::media::ViewerAt::File { side, .. } => *side,
+                _ => panic!("expected a file viewer"),
+            })
+        })
     };
     assert_eq!(viewer(cx), Some(Side::Left), "Enter on a card opens it");
     cx.simulate_keystrokes("right");

@@ -631,6 +631,31 @@ mod tests {
     }
 
     #[test]
+    fn description_captions_load_and_rings_contrast_with_their_actual_fills() {
+        use crate::design::{ButtonStyle, button_colors};
+        for dark in [false, true] {
+            let skin = Skin::new(dark);
+            let base = skin.ground(Ground::Base);
+            let load = button_colors(ButtonStyle::Quiet, false, true, skin, Ground::Base);
+            for (role, ink, fill) in [
+                ("caption", skin.ink(Ink::Muted, base), base),
+                ("Load", load.ink, base),
+                ("hover", load.hover_ink, load.hover),
+            ] {
+                let ratio = to_rgb(ink).contrast_ratio(to_rgb(fill));
+                eprintln!("dark={dark} {role}: {ratio:.2}:1");
+                assert!(ratio >= 4.5);
+            }
+            for ground in [Ground::Base, Ground::Surface, Ground::Raised] {
+                let ratio =
+                    to_rgb(skin.focus_ring(ground)).contrast_ratio(to_rgb(skin.ground(ground)));
+                eprintln!("dark={dark} ring on {ground:?}: {ratio:.2}:1");
+                assert!(ratio >= 3.);
+            }
+        }
+    }
+
+    #[test]
     fn splitter_edges_contrast_with_the_panel_and_the_page() {
         let mut spec = SkinSpec::builtin(Mode::Dark);
         spec.base = Rgb(16, 16, 16);

@@ -12,6 +12,7 @@ use gpui_kit::{prelude::*, *};
 
 mod comments;
 mod conversation;
+mod description;
 mod item;
 mod kind;
 mod lists;
@@ -148,7 +149,10 @@ impl Workbench {
         let shown = self.shown_kind();
         let (content, list) = if let Some(active) = &self.active {
             match shown {
-                ContextKind::Description => (self.description_tab(cx), None),
+                ContextKind::Description => (
+                    self.description_tab(cx),
+                    self.media.description.as_ref().map(|d| &d.list),
+                ),
                 ContextKind::Comments => (self.comments_tab(cx), None),
                 ContextKind::Checks => (self.checks_tab(cx), Some(&active.checks_list)),
                 ContextKind::Annotations => (self.annotations_tab(cx), None),
@@ -289,6 +293,7 @@ impl Workbench {
                 panel_empty("description-empty", "This review has no description.", skin, on)
                     .into_any_element()
             }
+            Some(_) if let Some(d) = &self.media.description => self.description_blocks(d,cx),
             Some(description) => markdown(
                 "pr-description",
                 visible_markdown(description),

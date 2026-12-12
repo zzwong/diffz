@@ -216,6 +216,62 @@ fn rooted<V: Render>(
     (view, cx)
 }
 
+#[derive(Default)]
+struct DescriptionProse {
+    control: bool,
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Render for DescriptionProse {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        use diffz_core::review_details::description::{Block, blocks};
+        let mut snapshot = crate::media::tests::hosted(&["demo.png"]);
+        snapshot.overview.description = Some("Before\n\n<img width='320' height='200' src='https://example.org/demo'>\n\nBetween\n\n![alt](https://example.org/b)\n\nAfter\n\n|A|\n|---|\n|![cell](https://example.org/img)|\n\n`![code](x)` and ![inline](https://example.org/a)\n\n<!-- ![hidden](x) -->\n\n```\n![fence](y)\n```".into());
+        let mut parts = blocks(&std::sync::Arc::new(snapshot));
+        assert_eq!(parts.len(), 5);
+        if self.control {
+            parts.push(Block::Text("![control](test://example)".into()));
+        }
+        let mut view = div().flex().flex_col().w_full();
+        for (i, part) in parts.into_iter().enumerate() {
+            if let Block::Text(text) = part {
+                let hits = self.calls.clone();
+                view = view.child(
+                    description_text(i, text.into(), Skin::new(true)).image_source(move |_| {
+                        hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        ImageSource::Custom(std::sync::Arc::new(|_, _| None))
+                    }),
+                );
+            }
+        }
+        view
+    }
+}
+
+#[gpui_kit::test]
+fn description_prose_bypasses_kit_resolution_with_raw_positive_control(cx: &mut TestAppContext) {
+    let (view, cx) = rooted(cx, |_| DescriptionProse::default());
+    for control in [false, true] {
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.control = control;
+                cx.notify();
+            });
+            w.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            w.draw(cx).clear(cx);
+            let calls = view
+                .read(cx)
+                .calls
+                .load(std::sync::atomic::Ordering::SeqCst);
+            eprintln!("Raw positive control: {control}; resolver calls: {calls}");
+            assert_eq!(calls > 0, control);
+        });
+    }
+}
+
 /// Renders a few controls with known focus handles.
 struct TabHarness {
     root: FocusHandle,

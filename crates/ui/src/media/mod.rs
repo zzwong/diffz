@@ -1,6 +1,8 @@
 //! Changed images in local reviews: which files are drawn, the store that reads
 //! and decodes them, the 2-up compare shown in place of the diff rows, and the viewer.
 mod compare;
+mod description;
+pub(crate) use description::*;
 mod store;
 mod viewer;
 
@@ -262,10 +264,13 @@ pub(crate) fn load(services: &dyn WorkbenchServices, snapshot: &Snapshot, job: &
         return Outcome::Cancelled;
     }
     let budget = Budget::default();
+    let ImageKey::File { file, side } = &job.key else {
+        return Outcome::Cancelled;
+    };
     let read = services.read_blob(
         snapshot,
-        &job.key.file,
-        job.key.side,
+        file,
+        *side,
         budget.source_bytes,
         job.cancel.clone(),
     );
@@ -281,6 +286,10 @@ pub(crate) fn load(services: &dyn WorkbenchServices, snapshot: &Snapshot, job: &
         BlobRead::Missing => return Outcome::Missing,
         BlobRead::Unavailable(reason) => return Outcome::Failed(reason),
     };
+    decode(bytes, job, budget)
+}
+
+fn decode(bytes: Vec<u8>, job: &Job, budget: Budget) -> Outcome {
     let size = bytes.len() as u64;
     match media::decode(&bytes, &budget, &job.cancel) {
         Ok(decoded) => {
@@ -310,10 +319,13 @@ pub(crate) fn load(services: &dyn WorkbenchServices, snapshot: &Snapshot, job: &
 
 /// The viewer's place: which file and side it shows, and the card it was opened from.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ViewerAt {
-    pub file: FileId,
-    pub side: Side,
-    pub from: Side,
+pub(crate) enum ViewerAt {
+    File {
+        file: FileId,
+        side: Side,
+        from: Side,
+    },
+    Description(usize),
 }
 
 /// The workbench's images: the open review's store, the viewer and the focus handles of the
@@ -321,6 +333,8 @@ pub(crate) struct ViewerAt {
 pub(crate) struct MediaView {
     pub store: Option<MediaStore>,
     slots: DecodeSlots,
+    pub description: Option<Description>,
+    transport: Arc<std::sync::RwLock<()>>,
     generation: u64,
     pub viewer: Option<ViewerAt>,
     pub before_focus: FocusHandle,
@@ -335,6 +349,8 @@ impl MediaView {
     pub fn new(cx: &mut App) -> Self {
         Self {
             store: None,
+            description: None,
+            transport: Arc::default(),
             slots: cx.default_global::<DecodeSlots>().clone(),
             generation: 0,
             viewer: None,
@@ -350,10 +366,18 @@ impl MediaView {
     /// be dropped, and every decoded image waits for `release`.
     pub fn close(&mut self) {
         self.generation += 1;
+        self.description = None;
         self.viewer = None;
         if let Some(mut store) = self.store.take() {
             self.retired.extend(store.close());
         }
+    }
+
+    /// The process runner kills and waits for its child on cancellation. Do not
+    /// let the application exit between signalling cancellation and that wait.
+    pub fn shutdown(&mut self) {
+        self.close();
+        drop(self.transport.write());
     }
 
     /// The store for `snapshot`, made on first use.
@@ -391,6 +415,12 @@ impl MediaView {
             Side::Left => &self.before_focus,
             Side::Right => &self.after_focus,
         }
+    }
+}
+
+impl Drop for MediaView {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 
