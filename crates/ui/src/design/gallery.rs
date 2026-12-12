@@ -1409,7 +1409,11 @@ impl Gallery {
                     .child(
                         review_title(
                             "bar-range",
-                            "projects/example/reader · main…HEAD · e64a54f128fa → e720152854cb",
+                            ReviewTitle::Range {
+                                prefix: "projects/example/reader · main…HEAD · ",
+                                from: "e64a54f128fa",
+                                to: "e720152854cb",
+                            },
                             ink,
                         )
                         .flex_1(),
@@ -1500,7 +1504,11 @@ impl Gallery {
                     skin,
                     review_title(
                         "narrow-range",
-                        "releases/stable/old → releases/stable/new",
+                        ReviewTitle::Range {
+                            prefix: "",
+                            from: "releases/stable/old",
+                            to: "releases/stable/new",
+                        },
                         ink,
                     )
                     .w(LABEL_WIDTH),

@@ -37,32 +37,46 @@ pub fn with_arrows(text: &str, ink: Hsla) -> Div {
     arrow_row(pieces, ink)
 }
 
-/// A range ends in the two revisions. Give the destination its natural width, up to half
-/// the row, so the source loses its path before either revision loses its distinctive tail.
-pub fn review_title(id: &'static str, text: &str, ink: Hsla) -> Stateful<Div> {
+pub enum ReviewTitle<'a> {
+    Text(&'a str),
+    Range {
+        prefix: &'a str,
+        from: &'a str,
+        to: &'a str,
+    },
+}
+
+pub fn review_title(id: &'static str, content: ReviewTitle<'_>, ink: Hsla) -> Stateful<Div> {
     let title = div()
         .id(id)
         .role(Role::Heading)
         .aria_level(1)
-        .aria_label(text.to_owned())
         .min_w_0()
         .overflow_hidden()
         .ty(Ty::Title)
         .text_color(ink);
-    let parts = pieces(text);
-    match parts.as_slice() {
-        [from, to] if !from.is_empty() && !to.is_empty() => {
-            title.child(range_row(from.to_string(), to.to_string(), ink))
-        }
-        [_] => title
+    match content {
+        ReviewTitle::Text(text) => title
+            .aria_label(text.to_owned())
             .text_ellipsis()
-            .whitespace_nowrap()
-            .child(text.to_owned()),
-        _ => title.child(arrow_row(parts, ink)),
+            .child(with_arrows(text, ink)),
+        ReviewTitle::Range { prefix, from, to } => title
+            .aria_label(format!("{prefix}{from} → {to}"))
+            .child(range_row(
+                with_arrows(prefix, ink),
+                from.to_owned(),
+                to.to_owned(),
+                ink,
+            )),
     }
 }
 
-fn range_row(from: impl IntoElement, to: impl IntoElement, ink: Hsla) -> Div {
+fn range_row(
+    prefix: impl IntoElement,
+    from: impl IntoElement,
+    to: impl IntoElement,
+    ink: Hsla,
+) -> Div {
     let end = || {
         div()
             .min_w_0()
@@ -70,14 +84,25 @@ fn range_row(from: impl IntoElement, to: impl IntoElement, ink: Hsla) -> Div {
             .text_ellipsis_start()
             .whitespace_nowrap()
     };
-    div()
+    // The pair takes its natural width before the prefix gets any room. Only when
+    // the pair itself overflows do the two ends share the loss around the icon.
+    let pair = div()
+        .debug_selector(|| "review-revisions".into())
         .flex()
         .items_center()
         .gap(SPACE_4)
         .min_w_0()
+        .flex_shrink_0()
+        .max_w_full()
         .child(end().child(from))
         .child(arrow(ink).flex_shrink_0())
-        .child(end().flex_shrink_0().max_w(relative(0.5)).child(to))
+        .child(end().child(to));
+    div()
+        .flex()
+        .items_center()
+        .min_w_0()
+        .child(end().child(prefix))
+        .child(pair)
 }
 
 /// `from` and `to` with the arrow icon between them, for two names a caller holds apart.
@@ -114,26 +139,43 @@ mod tests {
     fn range_truncation_keeps_the_revision_tails_and_the_arrow_gap(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let cx = cx.add_empty_window();
-        let mut draw = |width: f32, from: &'static str, to: &'static str| {
+        let mut draw = |width: f32, prefix: &'static str, from: &'static str, to: &'static str| {
+            let prefix = StyledText::new(prefix);
+            let path = prefix.layout().clone();
             let from = StyledText::new(from);
             let to = StyledText::new(to);
             let (a, b) = (from.layout().clone(), to.layout().clone());
             cx.draw(point(px(0.), px(0.)), size(px(width), px(30.)), |_, _| {
-                range_row(from, to, black()).w(px(width)).ty(Ty::Title)
+                range_row(prefix, from, to, black())
+                    .w(px(width))
+                    .ty(Ty::Title)
             });
             assert!(b.bounds().left() - a.bounds().right() >= super::ICON_SIZE_SMALL);
-            (a.text(), b.text())
+            assert!(a.bounds().left() >= px(0.) && b.bounds().right() <= px(width));
+            (path.text(), a.text(), b.text(), a.bounds().left())
         };
-        let source = "projects/example/reader · base…HEAD · e64a54f128fa";
+        let prefix = "projects/example/reader · base…HEAD · ";
+        let source = "e64a54f128fa";
         let dest = "e720152854cb";
-        let (a, b) = draw(800., source, dest);
+        let (path, a, b, _) = draw(800., prefix, source, dest);
+        assert_eq!(
+            (path.as_str(), a.as_str(), b.as_str()),
+            (prefix, source, dest)
+        );
+        let (path, a, b, _) = draw(300., prefix, source, dest);
+        assert!(path.starts_with('…'), "{path}");
         assert_eq!((a.as_str(), b.as_str()), (source, dest));
-        let (a, b) = draw(300., source, dest);
-        assert!(a.starts_with('…') && a.ends_with("e64a54f128fa"), "{a}");
-        assert_eq!(b, dest);
-        let (a, b) = draw(140., "releases/stable/old", "releases/stable/new");
+        let long = "new-localization-files-for-multiple-platforms";
+        let (_, a, b, _) = draw(440., "", "a", long);
+        assert_eq!((a.as_str(), b.as_str()), ("a", long));
+        let (_, a, b, _) = draw(140., "", "releases/stable/old", "releases/stable/new");
         assert!(a.starts_with('…') && a.ends_with("old"), "{a}");
         assert!(b.starts_with('…') && b.ends_with("new"), "{b}");
+        let (_, a, b, left) = draw(40., prefix, source, dest);
+        // GPUI still shapes text inside a zero-width clip. The start of the
+        // pair, not the prefix's text buffer, tells us the prefix is gone.
+        assert_eq!(left, px(0.));
+        assert_eq!((a.as_str(), b.as_str()), ("…", "…"));
     }
 
     #[test]

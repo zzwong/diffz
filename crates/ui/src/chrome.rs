@@ -7,14 +7,36 @@ use crate::{
     app::{Panel, Workbench},
     commands::Command,
     design::{
-        BAR_HEIGHT, ButtonStyle, ICON_SIZE, Role as Ty, SPACE_4, SPACE_8, SPACE_12, TypeStyle,
-        arrow, button, chip, icon_button, key_hint, review_title,
+        BAR_HEIGHT, ButtonStyle, ICON_SIZE, ReviewTitle, Role as Ty, SPACE_4, SPACE_8, SPACE_12,
+        TypeStyle, arrow, button, chip, icon_button, key_hint, review_title,
     },
     theme::{Ground, Ink, Skin, Tone},
 };
-use diffz_core::domain::RemoteTarget;
+use diffz_core::domain::{LocalCapture, RemoteTarget, Snapshot};
 use gpui_kit::component::{Icon, IconName, StyledExt, TitleBar};
 use gpui_kit::{prelude::*, *};
+
+fn snapshot_title(snapshot: &Snapshot) -> ReviewTitle<'_> {
+    let text = snapshot.title.as_str();
+    // Only a local comparison appends a pair of object IDs. The path and ref
+    // names before that suffix can contain the same separators.
+    if snapshot
+        .local
+        .as_ref()
+        .is_some_and(|repo| repo.capture == LocalCapture::Compare)
+        && let Some((left, to)) = text.rsplit_once(" → ")
+        && let Some((_, from)) = left.rsplit_once(" · ")
+        && !from.is_empty()
+        && !to.is_empty()
+    {
+        return ReviewTitle::Range {
+            prefix: &left[..left.len() - from.len()],
+            from,
+            to,
+        };
+    }
+    ReviewTitle::Text(text)
+}
 
 fn titlebar_left_inset(is_macos: bool, is_fullscreen: bool) -> Option<f32> {
     (is_macos && is_fullscreen).then_some(0.)
@@ -163,7 +185,7 @@ impl Workbench {
         let title = self
             .active
             .as_ref()
-            .map_or("diffz", |a| a.snapshot.title.as_str());
+            .map_or(ReviewTitle::Text("diffz"), |a| snapshot_title(&a.snapshot));
         let remote = self
             .active
             .as_ref()

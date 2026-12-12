@@ -33,18 +33,38 @@ fn the_tooltip_card_is_a_tooltip_to_assistive_technology(_: &mut TestAppContext)
 #[gpui_kit::test]
 fn review_titles_keep_the_full_name_and_dividers_explain_their_keys(cx: &mut TestAppContext) {
     let skin = Skin::new(true);
-    for text in [
-        "review",
-        "old →",
-        "a → b → c",
-        "projects/example · base…HEAD · a → b",
+    cx.update(gpui_kit::init);
+    let visual = cx.add_empty_window();
+    for (text, content) in [
+        ("review", ReviewTitle::Text("review")),
+        ("old →", ReviewTitle::Text("old →")),
+        ("a → b → c", ReviewTitle::Text("a → b → c")),
+        (
+            "projects/example · base…HEAD · a → b",
+            ReviewTitle::Range {
+                prefix: "projects/example · base…HEAD · ",
+                from: "a",
+                to: "b",
+            },
+        ),
+        (
+            "release · cd37c671e05b → 22ad80036470",
+            ReviewTitle::Range {
+                prefix: "release · ",
+                from: "cd37c671e05b",
+                to: "22ad80036470",
+            },
+        ),
     ] {
         let ink = skin.ink(crate::theme::Ink::Text, skin.ground(Ground::Surface));
-        let title = review_title("title", text, ink).w(px(40.));
+        let title = review_title("title", content, ink).w(px(40.));
         assert_eq!(
             assert_named("title", &title, Role::Heading).label(),
             Some(text)
         );
+        visual.draw(point(px(0.), px(0.)), size(px(40.), BAR_HEIGHT), |_, _| {
+            title
+        });
     }
     cx.update(|cx| {
         let splitter = panel_splitter("files", "File tree width", &cx.focus_handle(), skin);

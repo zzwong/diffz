@@ -3,7 +3,52 @@ use super::{
     rich_ownership_test::{offline_workbench, opened, rooted_workbench},
 };
 use crate::{chrome::footer_hints, commands::Command};
+use diffz_core::domain::{LocalCapture, LocalRepository};
 use gpui_kit::{AppContext, Focusable, TestAppContext, px, size, test::TestWindowExt};
+
+#[gpui_kit::test]
+fn only_compare_snapshots_reserve_the_revision_pair(cx: &mut TestAppContext) {
+    let (view, cx) = rooted_workbench(cx);
+    let ordinary = "a → new-localization-files-for-multiple-platforms";
+    let range = "Release notes → main-repository · topic→old…HEAD · cd37c671e05b → 22ad80036470";
+    let mut pair_width = None;
+    for width in [900., 1360.] {
+        cx.simulate_resize(size(px(width), px(620.)));
+        for (title, capture) in [
+            (ordinary, None),
+            (ordinary, Some(LocalCapture::WorkingTree)),
+            (range, None),
+            (
+                "repo · main…HEAD · cd37c671e05b → 22ad80036470",
+                Some(LocalCapture::Compare),
+            ),
+            (range, Some(LocalCapture::Compare)),
+        ] {
+            cx.update(|window, cx| {
+                view.update(cx, |app, cx| {
+                    let mut review = opened("demo.rs", "new");
+                    review.snapshot.title = title.into();
+                    review.snapshot.local = capture.map(|capture| LocalRepository {
+                        root: "Release notes → main-repository".into(),
+                        capture,
+                        base: None,
+                    });
+                    app.install(review, vec![], cx);
+                    app.showing_home = false;
+                });
+                window.render_frame(cx);
+            });
+            let pair = cx.debug_bounds("review-revisions");
+            if capture == Some(LocalCapture::Compare) {
+                let pair = pair.expect("the comparison still has its revision pair");
+                assert!(pair.left() > px(0.) && pair.right() <= px(width));
+                assert_eq!(pair.size.width, *pair_width.get_or_insert(pair.size.width));
+            } else {
+                assert!(pair.is_none(), "ordinary title: {title}");
+            }
+        }
+    }
+}
 
 #[gpui_kit::test]
 fn tab_reaches_both_dividers_and_arrows_only_resize_the_focused_panel(cx: &mut TestAppContext) {

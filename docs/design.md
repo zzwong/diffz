@@ -255,10 +255,11 @@ state directory and opens no review.
   too. A list row keeps it beside the pointer (`with_pointer_tooltip`).
 - `glyphs.rs`: `with_arrows`, text in which each "→" is drawn as the arrow icon, and
   `arrow`, the icon alone. Use it for any name or title built as text that can
-  hold an arrow. `review_title` gives a single range arrow a fixed place
-  between two names. The destination takes up to half the row. Each end
-  drops text from the left, so a long path gives way to the revision names.
-  The heading keeps its full accessible name.
+  hold an arrow. `review_title` keeps ordinary arrows in the text. A local
+  Git comparison gives the revision pair space before the path and ref
+  names. Both revisions take their natural widths. If the pair alone is
+  too wide, each end drops text from the left and the arrow stays between
+  them. The heading keeps its full accessible name.
 - `media.rs`: `MediaCard`, one version of a changed image on a mat with its
   size and format, or a neutral notice that says why it is not drawn.
   Local reviews draw PNG, JPEG, GIF and WebP. Only an animated GIF or WebP
