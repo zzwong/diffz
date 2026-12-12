@@ -2,9 +2,11 @@ use diffz_core::{
     domain::FileId,
     file_tree::{FileTree, RowGroup, TreeRow, grouped_rows},
 };
-use gpui_kit::{FocusHandle, ListAlignment, ListState, px};
+use gpui_kit::{App, Bounds, FocusHandle, ListAlignment, ListState, Pixels, Window, px};
 use std::{
+    cell::Cell,
     collections::{HashMap, HashSet},
+    rc::Rc,
     sync::Arc,
 };
 
@@ -19,6 +21,7 @@ pub(crate) struct FileBrowserState {
     pub collapsed: HashSet<String>,
     pub hide_reviewed: bool,
     pub cursor: usize,
+    painted_cursor: Rc<Cell<Option<usize>>>,
     pub focus: FocusHandle,
     pub reviewed_filter_focus: FocusHandle,
     pub list: ListState,
@@ -33,6 +36,7 @@ impl FileBrowserState {
             collapsed: Default::default(),
             hide_reviewed: false,
             cursor: 0,
+            painted_cursor: Default::default(),
             focus,
             reviewed_filter_focus,
             list: ListState::new(0, ListAlignment::Top, px(200.)),
@@ -82,16 +86,62 @@ impl FileBrowserState {
         before != self.collapsed.len()
     }
 
+    /// Measure after the list lays out. A wheel scroll changes the rows in
+    /// view, but only a change in available height calls for another reveal.
+    pub(crate) fn track_cursor(
+        &self,
+        cursor: Option<usize>,
+    ) -> impl Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static {
+        let list = self.list.clone();
+        let old = list.viewport_bounds();
+        // During a live resize the next layout can arrive before the reveal
+        // has painted. Use the current scroll position in the old viewport.
+        let follow = old.size.height < crate::design::ROW_HEIGHT
+            || cursor.is_some_and(|i| row_fits(&list, i, old));
+        let painted = self.painted_cursor.clone();
+        move |_, window, _| {
+            let visible = cursor.filter(|&i| row_visible(&list, i, window));
+            painted.set(visible);
+            if let Some(i) = cursor
+                && follow
+                && visible.is_none()
+                && old.size.height != list.viewport_bounds().size.height
+                && i < list.item_count()
+            {
+                reveal_row(&list, i);
+                window.request_animation_frame();
+            }
+        }
+    }
+
+    pub(crate) fn cursor_visible(&self, window: &Window) -> bool {
+        // A scroll can change the logical offset before the next paint.
+        self.painted_cursor.get() == Some(self.cursor)
+            && row_visible(&self.list, self.cursor, window)
+    }
+
+    pub(crate) fn reveal_if_clipped(&self, index: usize, window: &Window) -> bool {
+        if row_visible(&self.list, index, window) {
+            return false;
+        }
+        reveal_row(&self.list, index);
+        true
+    }
+
+    pub(crate) fn reveal_cursor(&self) {
+        reveal_row(&self.list, self.cursor);
+    }
+
     pub(crate) fn reveal(&mut self, id: &FileId) {
         if self.rows.get(self.cursor).and_then(|r| r.file.as_ref()) == Some(id) {
-            self.list.scroll_to_reveal_item(self.cursor);
+            self.reveal_cursor();
         } else if let Some(i) = self
             .rows
             .iter()
             .position(|row| row.file.as_ref() == Some(id))
         {
             self.cursor = i;
-            self.list.scroll_to_reveal_item(i);
+            self.reveal_cursor();
         }
     }
 
@@ -139,7 +189,33 @@ impl FileBrowserState {
         self.visible_files = visible_files;
         self.rows = Arc::new(rows);
         self.cursor = self.cursor.min(self.rows.len().saturating_sub(1));
+        self.painted_cursor = Default::default();
         self.list = ListState::new(self.rows.len(), ListAlignment::Top, px(180.));
+    }
+}
+
+fn row_visible(list: &ListState, index: usize, window: &Window) -> bool {
+    let window = Bounds::new(Default::default(), window.viewport_size());
+    row_fits(list, index, list.viewport_bounds().intersect(&window))
+}
+
+fn row_fits(list: &ListState, index: usize, viewport: Bounds<Pixels>) -> bool {
+    list.bounds_for_item(index)
+        .is_some_and(|row| row.intersect(&viewport) == row)
+}
+
+fn reveal_row(list: &ListState, index: usize) {
+    if index >= list.item_count() {
+        return;
+    }
+    if list.bounds_for_item(index).is_some() {
+        list.scroll_to_reveal_item(index);
+    } else {
+        // The list cannot sum the heights of unmeasured rows on a long jump.
+        let mut top = list.logical_scroll_top();
+        top.item_ix = index;
+        top.offset_in_item = px(0.);
+        list.scroll_to(top);
     }
 }
 

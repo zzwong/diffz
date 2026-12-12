@@ -462,6 +462,7 @@ impl Workbench {
             .is_some_and(|list| !list.commits.is_empty());
         let grouped = self.group_by_commit;
         div()
+            .on_children_prepainted(self.browser.track_cursor(cursor))
             .id("file-tree")
             .track_focus(&self.browser.focus)
             .tab_stop(true)
@@ -712,21 +713,21 @@ impl Workbench {
                             .and_then(|f| line_counts(f.content, f.additions(), f.deletions())),
                         kind: file.map(|f| f.kind),
                     };
-                    let (open, activate) = (entity.clone(), entity.clone());
-                    let commit_index = commit.map(|(i, _, _)| i);
-                    file_row(
-                        &spec,
-                        width,
-                        skin,
-                        move |w, c| {
-                            activate.update(c, |a, c| a.activate_tree(index, w, c, true));
-                        },
-                        move |_, c| {
-                            if let Some(i) = commit_index {
-                                open.update(c, |a, c| a.open_commit(i, c));
-                            }
-                        },
-                    )
+                    let activate = |commit_index| {
+                        let entity = entity.clone();
+                        move |w: &mut Window, c: &mut App| {
+                            entity.update(c, |a, c| {
+                                if a.browser.reveal_if_clipped(index, w) {
+                                    c.notify();
+                                } else if let Some(i) = commit_index {
+                                    a.open_commit(i, c);
+                                } else {
+                                    a.activate_tree(index, w, c, true);
+                                }
+                            });
+                        }
+                    };
+                    file_row(&spec, width, skin, activate(None), activate(row.commit))
                 })
                 .flex_1()
                 .min_h_0(),
