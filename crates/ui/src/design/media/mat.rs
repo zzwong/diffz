@@ -61,6 +61,7 @@ pub(crate) fn comparison_mat(
     };
     div()
         .id("comparison-mat")
+        .debug_selector(|| "comparison-mat".into())
         .role(Role::Image)
         .aria_label(label)
         .flex_1()

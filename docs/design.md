@@ -458,8 +458,12 @@ state directory and opens no review.
   its endpoints use the originals. Difference marks a pixel white if any
   straight colour or alpha byte differs and black otherwise. Its count and
   percentage exclude the replicated border. Blend and difference run off the
-  interface thread and charge a single padded result to the review's image
-  budget. Switching modes uses the two decoded images without reading the
+  interface thread. Onion Skin shows the last blend and its actual percentage
+  while the next blend runs. It keeps only the latest slider request behind
+  that job. The displayed result and its replacement each cost one padded
+  texture in the review's image budget. While the first blend runs or the
+  budget fits only one result, the mat shows Before instead.
+  Switching modes uses the two decoded images without reading the
   files again. Refreshing an unchanged review replaces the comparison
   result, not the decoded originals. If the listing changes the evidence for
   this file, the reader discards the result and resets to Side by Side.
@@ -532,7 +536,10 @@ state directory and opens no review.
   description projection always retires its old source and mat handles. Listing
   a file does not load either revision or accept the GitHub CLI warning.
   The two panels share one texture and one Load decision per occurrence.
-  Scrolling requests only visible permitted mats. An identical address in
+  Scrolling requests only visible permitted mats. A displaced preview shows
+  a memory notice instead of retrying on each frame. Returning to it after
+  scrolling away, releasing a viewer pin or switching files lets it try again.
+  Read, decode and device failures do not get that retry. An identical address in
   another occurrence or a replacement description grants no permission.
 
   Only adjacent Before and After labels pair: matching heading levels,

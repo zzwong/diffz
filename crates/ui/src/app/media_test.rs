@@ -146,6 +146,20 @@ impl WorkbenchServices for Blobs {
             ("oversized", _) if path == "shot-0.png" => {
                 return BlobRead::TooLarge { bytes: cap + 1 };
             }
+            ("blend", _) => {
+                use image::ImageEncoder;
+                let mut bytes = Vec::new();
+                let gray = if side == Side::Left { 0 } else { 100 };
+                image::codecs::png::PngEncoder::new(&mut bytes)
+                    .write_image(
+                        &vec![gray; 320 * 200],
+                        320,
+                        200,
+                        image::ExtendedColorType::L8,
+                    )
+                    .unwrap();
+                return BlobRead::Bytes(bytes);
+            }
             ("first" | "oversized", _) | ("mode", Side::Left) => PNG,
             ("refused before", Side::Left) | ("refused after", Side::Right) => {
                 &TALL[..TALL.len() - 1]

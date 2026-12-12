@@ -289,6 +289,33 @@ fn a_description_viewer_cannot_authorize_the_underlying_file(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
+fn onion_falls_back_to_before_when_only_one_result_fits(cx: &mut TestAppContext) {
+    let one = texture_bytes(320, 200);
+    let blobs = Arc::new(Blobs::default());
+    let (app, v) = open_review(cx, pair(CANVAS), blobs.clone(), 3 * one);
+    click_load(v);
+    settle(v);
+    for keys in ["tab right right tab", "right"] {
+        let holds = v.update(|_, cx| crate::media::hold_decode_slots(cx));
+        v.simulate_keystrokes(keys);
+        settle(v);
+        assert!(v.debug_bounds("Updating… Showing 0% After.").is_some());
+        assert!(v.debug_bounds("comparison-mat").is_some());
+        v.update(|w, cx| {
+            let a = app.read(cx);
+            let store = a.media.store.as_ref().unwrap();
+            assert_eq!(store.retained(), 3 * one);
+            assert!(a.media.comparison_output().is_none());
+            assert!(w.has_image_atlas_entry(&store.ready(&key(a, Side::Left)).unwrap().image));
+        });
+        drop(holds);
+        settle(v);
+        assert!(app.read_with(v, |a, _| a.media.comparison_output().is_some()));
+    }
+    assert_eq!(blobs.reads.lock().unwrap().len(), 2);
+}
+
+#[gpui_kit::test]
 fn derived_pressure_retires_only_the_visible_thumbnail_and_does_not_retry(cx: &mut TestAppContext) {
     let one = texture_bytes(320, 200);
     let blobs = Arc::new(Blobs::default());

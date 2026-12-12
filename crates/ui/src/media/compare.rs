@@ -507,6 +507,9 @@ impl Workbench {
         let image = match (mode, t) {
             (Mode::Swipe, _) | (Mode::Onion, 0) => a.image.clone(),
             (Mode::Onion, 100) => b.image.clone(),
+            (Mode::Onion, _) => state
+                .output()
+                .map_or_else(|| a.image.clone(), |o| o.image.clone()),
             _ => {
                 let Some(output) = state.output() else {
                     return if state.pending() {
@@ -538,6 +541,23 @@ impl Workbench {
                 output.image.clone()
             }
         };
+        if mode == Mode::Onion {
+            // Keep the mat and slider still as each replacement arrives.
+            let shown = state.shown_percent();
+            let status = if state.pending() {
+                format!("Updating… Showing {shown}% After.")
+            } else if t != shown {
+                "Memory limit reached. Showing Before.".to_string()
+            } else {
+                format!("Showing {shown}% After.")
+            };
+            label.push_str(&format!(". {status}"));
+            body = body.child(
+                media_note(Some(status.clone()), skin, Ground::Base)
+                    .flex_shrink_0()
+                    .debug_selector(|| status),
+            );
+        }
         body.child(comparison_mat(
             image,
             a.preview,
