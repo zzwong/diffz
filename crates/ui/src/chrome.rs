@@ -16,18 +16,41 @@ use diffz_core::domain::{LocalCapture, RemoteTarget, Snapshot};
 use gpui_kit::component::{Icon, IconName, StyledExt, TitleBar};
 use gpui_kit::{prelude::*, *};
 
+// Saved comparisons predate LocalRepository. LocalGit also recorded both full
+// object IDs in the origin, after a quoted root that can itself contain colons.
+fn legacy_git_range(origin: &str, from: &str, to: &str) -> bool {
+    let Some((root, ids)) = origin
+        .strip_prefix("git:\"")
+        .and_then(|s| s.rsplit_once("\":"))
+    else {
+        return false;
+    };
+    let Some((base, head)) = ids.split_once(':') else {
+        return false;
+    };
+    !root.is_empty()
+        && matches!(base.len(), 40 | 64)
+        && head.len() == base.len()
+        && base
+            .bytes()
+            .chain(head.bytes())
+            .all(|b| b.is_ascii_hexdigit())
+        && from == &base[..12]
+        && to == &head[..12]
+}
+
 fn snapshot_title(snapshot: &Snapshot) -> ReviewTitle<'_> {
     let text = snapshot.title.as_str();
     // Only a local comparison appends a pair of object IDs. The path and ref
     // names before that suffix can contain the same separators.
-    if snapshot
-        .local
-        .as_ref()
-        .is_some_and(|repo| repo.capture == LocalCapture::Compare)
-        && let Some((left, to)) = text.rsplit_once(" → ")
+    if let Some((left, to)) = text.rsplit_once(" → ")
         && let Some((_, from)) = left.rsplit_once(" · ")
         && !from.is_empty()
         && !to.is_empty()
+        && match &snapshot.local {
+            Some(repo) => repo.capture == LocalCapture::Compare,
+            None => snapshot.remote.is_none() && legacy_git_range(&snapshot.origin, from, to),
+        }
     {
         return ReviewTitle::Range {
             prefix: &left[..left.len() - from.len()],

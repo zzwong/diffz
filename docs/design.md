@@ -259,7 +259,9 @@ state directory and opens no review.
   `arrow`, the icon alone. Use it for any name or title built as text that can
   hold an arrow. `review_title` keeps ordinary arrows in the text. A local
   Git comparison gives the revision pair space before the path and ref
-  names. Both revisions take their natural widths. If the pair alone is
+  names. Older saved comparisons identify the pair by the two object IDs
+  in the Git origin. A gap separates the pair from a path that contains
+  an arrow. Both revisions take their natural widths. If the pair alone is
   too wide, each end drops text from the left and the arrow stays between
   them. The heading keeps its full accessible name.
 - `media.rs`: `MediaCard`, one version of a changed image on a mat with its

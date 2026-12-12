@@ -63,7 +63,11 @@ pub fn review_title(id: &'static str, content: ReviewTitle<'_>, ink: Hsla) -> St
         ReviewTitle::Range { prefix, from, to } => title
             .aria_label(format!("{prefix}{from} → {to}"))
             .child(range_row(
-                with_arrows(prefix, ink),
+                // Arrow fragments trim their spaces. Keep the gap inside the
+                // prefix clip so it disappears when only the pair fits.
+                div()
+                    .when(prefix.contains(ARROW), |d| d.pr(SPACE_4))
+                    .child(with_arrows(prefix, ink).debug_selector(|| "revision-prefix".into())),
                 from.to_owned(),
                 to.to_owned(),
                 ink,

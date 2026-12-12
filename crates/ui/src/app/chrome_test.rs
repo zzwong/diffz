@@ -12,26 +12,53 @@ use gpui_kit::{
 fn only_compare_snapshots_reserve_the_revision_pair(cx: &mut TestAppContext) {
     let (view, cx) = rooted_workbench(cx);
     let ordinary = "a → new-localization-files-for-multiple-platforms";
-    let range = "Release notes → main-repository · topic→old…HEAD · cd37c671e05b → 22ad80036470";
+    let root = "/mnt/Release notes → atlas:desktop";
+    let range = format!("{root} · topic→old…HEAD · cd37c671e05b → 22ad80036470");
+    let range = range.as_str();
+    let base = "cd37c671e05bfe0440520539094c32be4bc0e7c1";
+    let head = "22ad800364703356142a3c801fbafdfbe51de706";
+    let origin = format!("git:{root:?}:{base}:{head}");
+    let other_source = format!("git:{root:?}:{head}:{head}");
+    let other_destination = format!("git:{root:?}:{base}:{base}");
+    let malformed = format!("git:{root:?}:{base}:{}z", &head[..39]);
+    let unrelated = format!("patch:{root:?}:{base}:{head}");
     let mut pair_width = None;
     for width in [900., 1360.] {
         cx.simulate_resize(size(px(width), px(620.)));
-        for (title, capture) in [
-            (ordinary, None),
-            (ordinary, Some(LocalCapture::WorkingTree)),
-            (range, None),
+        for (title, origin, capture, reserve) in [
+            (ordinary, "patch-bytes", None, false),
+            (ordinary, &origin, Some(LocalCapture::WorkingTree), false),
+            (range, "patch-bytes", None, false),
+            (range, r#"git:"/mnt/atlas":worktree"#, None, false),
+            (range, r#"git:"/mnt/atlas":staged"#, None, false),
+            (
+                range,
+                r#"git:"/mnt/atlas":cd37c671e05b:22ad80036470"#,
+                None,
+                false,
+            ),
+            (range, &other_source, None, false),
+            (range, &other_destination, None, false),
+            (range, &malformed, None, false),
+            (range, &unrelated, None, false),
+            (range, &origin, Some(LocalCapture::Staged), false),
+            (range, &origin, Some(LocalCapture::WorkingTree), false),
             (
                 "repo · main…HEAD · cd37c671e05b → 22ad80036470",
+                &origin,
                 Some(LocalCapture::Compare),
+                true,
             ),
-            (range, Some(LocalCapture::Compare)),
+            (range, &origin, None, true),
+            (range, &origin, Some(LocalCapture::Compare), true),
         ] {
             cx.update(|window, cx| {
                 view.update(cx, |app, cx| {
                     let mut review = opened("demo.rs", "new");
                     review.snapshot.title = title.into();
+                    review.snapshot.origin = origin.into();
                     review.snapshot.local = capture.map(|capture| LocalRepository {
-                        root: "Release notes → main-repository".into(),
+                        root: root.into(),
                         capture,
                         base: None,
                     });
@@ -41,12 +68,17 @@ fn only_compare_snapshots_reserve_the_revision_pair(cx: &mut TestAppContext) {
                 window.render_frame(cx);
             });
             let pair = cx.debug_bounds("review-revisions");
-            if capture == Some(LocalCapture::Compare) {
+            if reserve {
                 let pair = pair.expect("the comparison still has its revision pair");
                 assert!(pair.left() > px(0.) && pair.right() <= px(width));
                 assert_eq!(pair.size.width, *pair_width.get_or_insert(pair.size.width));
+                if title == range {
+                    let prefix = cx.debug_bounds("revision-prefix").unwrap();
+                    assert!(prefix.size.width > px(0.));
+                    assert!(pair.left() - prefix.right() >= crate::design::SPACE_4);
+                }
             } else {
-                assert!(pair.is_none(), "ordinary title: {title}");
+                assert!(pair.is_none(), "ordinary title: {title} ({origin})");
             }
         }
     }
