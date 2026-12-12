@@ -337,6 +337,56 @@ fn known_empty_images_keep_the_empty_note_without_a_read() {
 }
 
 #[test]
+fn complete_empty_object_ids_survive_resume_and_skip_only_the_proven_side() {
+    let dir = tempfile::tempdir().unwrap();
+    let (services, snapshot) = scenario(dir.path(), "indexed");
+    let saved = services
+        .open(OpenRequest::Resume(snapshot.id), Cancellation::default())
+        .unwrap()
+        .snapshot;
+    assert!(saved.verify_identity());
+    for (index, empty) in [(0, Side::Left), (1, Side::Right)] {
+        assert!(saved.patch.files[index].is_empty_on(empty));
+        assert_eq!(
+            read(&services, &saved, index, empty),
+            BlobRead::Bytes(vec![])
+        );
+    }
+    assert!(!dir.path().join("calls").exists());
+    assert!(matches!(read(&services, &saved, 0, Side::Right), BlobRead::Bytes(b) if !b.is_empty()));
+    let calls = fs::read_to_string(dir.path().join("calls")).unwrap();
+    let args: Vec<String> = serde_json::from_str(&calls).unwrap();
+    assert_eq!(
+        args.last().unwrap(),
+        &format!("repos/demo/art/contents/grown.png?ref={}", "c".repeat(40))
+    );
+}
+
+#[test]
+fn abbreviated_absent_and_unsupported_sides_do_not_supply_zero_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (services, snapshot) = scenario(dir.path(), "indexed");
+    for index in 3..=5 {
+        assert!(snapshot.patch.files[index].image_proof.is_none());
+        for side in [Side::Left, Side::Right] {
+            assert!(matches!(
+                read(&services, &snapshot, index, side),
+                BlobRead::Unavailable(_)
+            ));
+        }
+    }
+    for (index, side) in [(6, Side::Left), (7, Side::Right)] {
+        assert!(!snapshot.patch.files[index].is_empty_on(side));
+        assert_eq!(read(&services, &snapshot, index, side), BlobRead::Missing);
+    }
+    assert!(!dir.path().join("calls").exists());
+    for side in [Side::Left, Side::Right] {
+        assert!(!snapshot.patch.files[2].is_empty_on(side));
+        assert!(matches!(read(&services, &snapshot, 2, side), BlobRead::Bytes(b) if !b.is_empty()));
+    }
+}
+
+#[test]
 fn truncated_image_only_reads_the_previous_version() {
     let dir = tempfile::tempdir().unwrap();
     let (services, snapshot) = scenario(dir.path(), "truncated");

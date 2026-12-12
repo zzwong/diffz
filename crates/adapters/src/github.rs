@@ -1467,13 +1467,13 @@ impl ReviewProvider for GithubProvider {
         cancel: Cancellation,
     ) -> BlobRead {
         let verified = snapshot.file(file).and_then(|file| {
-            let proof = diffz_core::revisions::github_image(snapshot, file)?;
-            Some((snapshot.remote.as_ref()?, file, proof))
+            diffz_core::revisions::github_image(snapshot, file)?;
+            Some((snapshot.remote.as_ref()?, file))
         });
-        let Some((target, file, proof)) = verified.filter(|_| snapshot.verify_identity()) else {
+        let Some((target, file)) = verified.filter(|_| snapshot.verify_identity()) else {
             return BlobRead::Unavailable("Cannot verify this image in the pull request.".into());
         };
-        if proof.empty_on(side) {
+        if file.is_empty_on(side) {
             return BlobRead::Bytes(Vec::new());
         }
         match self.reader() {

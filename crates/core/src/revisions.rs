@@ -105,9 +105,15 @@ pub fn github_image<'a>(
         && proof.matches(&snapshot.id, &file.id)
         // A truncation still has an earlier version. An empty addition or
         // deletion has nothing to preview on either side.
-        && !(file.kind == ChangeKind::Added && proof.empty_on(Side::Right))
-        && !(file.kind == ChangeKind::Deleted && proof.empty_on(Side::Left))
-        && file.content != ContentKind::Submodule
+        && !(file.kind == ChangeKind::Added && file.is_empty_on(Side::Right))
+        && !(file.kind == ChangeKind::Deleted && file.is_empty_on(Side::Left))
+        && github_image_entry(file))
+    .then_some(proof)
+}
+
+/// Check before attaching listing evidence and again when reopening a snapshot.
+pub fn github_image_entry(file: &FileChange) -> bool {
+    file.content != ContentKind::Submodule
         && file.hunks.is_empty()
         && !file
             .metadata
@@ -122,8 +128,7 @@ pub fn github_image<'a>(
             .utf8()
             .ok()
             .and_then(crate::media::format_from_path)
-            .is_some())
-    .then_some(proof)
+            .is_some()
 }
 
 /// Whether `file` has no content on `side`: an added file has no base and a deleted file has

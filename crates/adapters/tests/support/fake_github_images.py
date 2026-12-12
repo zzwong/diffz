@@ -31,6 +31,27 @@ elif case in ('empty', 'truncated'):
     status = 'modified' if case == 'truncated' else 'added'
     files = [dict(filename='empty.png', status=status, changes=0, additions=0, deletions=0,
                   sha='e69de29bb2d1d6434b8b29ae775ad8c2e48c5391')]
+elif case == 'indexed':
+    empty = 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391'
+    empty256 = '473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813'
+    head = 'd' * 40
+    files = []
+    diff = b''
+    for name, old, new, listing, mode in [
+        ('grown', empty, head, head, '100644'),
+        ('shrunk', 'a' * 64, empty256, None, '100755'),
+        ('prefix', empty[:7], empty256[:7], empty256[:7], '100644'),
+        ('mismatch', empty, head, 'a' * 40, '100644'),
+        ('link', empty, head, head, '120000'),
+        ('module', empty, head, head, '160000'),
+        ('added', empty, head, head, '100644'),
+        ('deleted', head, empty, head, '100644'),
+    ]:
+        status = {'added': 'added', 'deleted': 'removed'}.get(name, 'modified')
+        files.append(dict(filename=name+'.png', status=status, changes=0, sha=listing))
+        header = {'added': 'new file mode 100644\n', 'deleted': 'deleted file mode 100644\n'}.get(name, '')
+        diff += (f'diff --git a/{name}.png b/{name}.png\n{header}'
+                 f'index {old}..{new} {mode}\nBinary files differ\n').encode()
 elif case == 'unified':
     files = [dict(filename='scene.png', status='modified', changes=0),
              dict(filename='other.png', status='modified', changes=0),

@@ -140,10 +140,9 @@ const EMPTY_BLOBS: [&str; 2] = [
     "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
     "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813",
 ];
+/// Only a complete object ID can replace a hosted image read.
 pub fn is_empty_blob(oid: &str) -> bool {
-    let oid = oid.to_ascii_lowercase();
-    // Git abbreviates object IDs to at least 4 digits.
-    oid.len() >= 4 && EMPTY_BLOBS.iter().any(|empty| empty.starts_with(&oid))
+    EMPTY_BLOBS.contains(&oid)
 }
 
 impl FileChange {
@@ -210,13 +209,20 @@ impl FileChange {
             None => format!("{host} left out the text of this change."),
         })
     }
-    /// Whether a text file with no hunks is empty on `side`. Git writes no hunk for an empty
+    /// Whether a file with no hunks is empty on `side`. Git writes no hunk for an empty
     /// file, but hosted patches also drop the hunks of a file whose text the provider left out,
     /// and mark it with [`OMITTED_TEXT`]. An object ID other than the empty blob's also means
     /// there is text.
     pub fn is_empty_on(&self, side: Side) -> bool {
+        let oid = match side {
+            Side::Left => self.old_oid.as_deref(),
+            Side::Right => self.new_oid.as_deref(),
+        };
         if let Some(proof) = &self.image_proof {
-            return proof.empty_on(side);
+            // The listing describes only the surviving blob. The verified patch
+            // can independently prove either side, including in saved reviews.
+            return self.image_path(side).is_some()
+                && (proof.empty_on(side) || oid.is_some_and(is_empty_blob));
         }
         if self
             .metadata
@@ -225,11 +231,11 @@ impl FileChange {
         {
             return false;
         }
-        let oid = match side {
-            Side::Left => self.old_oid.as_deref(),
-            Side::Right => self.new_oid.as_deref(),
-        };
-        oid.is_none_or(is_empty_blob)
+        oid.is_none_or(|oid| {
+            let oid = oid.to_ascii_lowercase();
+            // Git abbreviates object IDs to at least 4 digits.
+            oid.len() >= 4 && EMPTY_BLOBS.iter().any(|empty| empty.starts_with(&oid))
+        })
     }
     /// Why the reader has no lines to show for this file, if that is so. Always a plain
     /// sentence: the reader shows it as the file's only content.

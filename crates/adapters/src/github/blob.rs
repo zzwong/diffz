@@ -3,10 +3,10 @@ use super::{GithubReader, PrAddress, decode_http, encode_path};
 use crate::process::Runner;
 use diffz_core::{
     domain::{RemoteTarget, Side, Snapshot},
-    media::{Budget, format_from_path},
+    media::Budget,
     patch::{ChangeKind, ContentKind, FileChange, ImageProof, is_empty_blob},
     provider::Cancellation,
-    revisions::BlobRead,
+    revisions::{BlobRead, github_image_entry},
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -38,10 +38,7 @@ pub(super) fn match_images(snapshot: &mut Snapshot, listing: &[Value], fallback:
         let Some(Some(entry)) = entries.get(name) else {
             continue;
         };
-        if format_from_path(name).is_none()
-            || !matches_listing(file, entry, fallback)
-            || !file.hunks.is_empty()
-        {
+        if !github_image_entry(file) || !matches_listing(file, entry, fallback) {
             continue;
         }
         // Zero changed lines can also mean a pure move or mode change. Only
