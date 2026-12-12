@@ -102,6 +102,8 @@ pub struct Gallery {
     title_button: FocusHandle,
     reason: Option<SharedString>,
     pictures: media::Pictures,
+    animation_focus: [FocusHandle; 2],
+    animation_pane: AnchorSlot,
     viewer: Option<(media::Pair, MediaSide)>,
     viewer_focus: FocusHandle,
     viewer_return: Option<FocusHandle>,
@@ -171,6 +173,10 @@ impl Gallery {
             });
         })
         .detach();
+        let animation_focus = [cx.focus_handle(), cx.focus_handle()];
+        for handle in &animation_focus {
+            cx.on_focus(handle, window, Self::reveal_animation).detach();
+        }
         Self {
             dark: true,
             page: Page::Controls,
@@ -225,6 +231,8 @@ impl Gallery {
             title_button: cx.focus_handle(),
             reason: None,
             pictures: media::Pictures::Pending,
+            animation_focus,
+            animation_pane: AnchorSlot::new(),
             viewer: None,
             viewer_focus: cx.focus_handle(),
             viewer_return: None,

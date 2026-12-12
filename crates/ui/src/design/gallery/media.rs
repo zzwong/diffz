@@ -101,6 +101,24 @@ fn pane(skin: Skin, width: Pixels, content: impl IntoElement) -> Div {
 const PANE_WIDTH: Pixels = px(800.);
 
 impl Gallery {
+    /// The cards share a row. Reveal its padding too so the focus ring stays inside the clip.
+    pub(super) fn reveal_animation(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = self.animation_pane.bounds() else {
+            return;
+        };
+        let viewport = self.scroll.bounds();
+        let dy = if pane.top() < viewport.top() {
+            viewport.top() - pane.top()
+        } else if pane.bottom() > viewport.bottom() {
+            viewport.bottom() - pane.bottom()
+        } else {
+            return;
+        };
+        self.scroll
+            .set_offset(self.scroll.offset() + point(px(0.), dy));
+        cx.notify();
+    }
+
     pub(super) fn media_page(&mut self, cx: &mut Context<Self>) -> Vec<Div> {
         let skin = self.skin();
         let [before, after, gif, webp] = match &self.pictures {
@@ -282,19 +300,24 @@ impl Gallery {
                     media_pair(
                         opens(
                             image("media-gif", MediaSide::Before, &gif, "GIF")
+                                .focus_handle(&self.animation_focus[0])
                                 .a11y_label(format!("Before: dusk.gif, {FIRST_FRAME}")),
                             Pair::Animation,
                             MediaSide::Before,
                         ),
                         opens(
                             image("media-webp", MediaSide::After, &webp, "WebP")
+                                .focus_handle(&self.animation_focus[1])
                                 .a11y_label(format!("After: night.webp, {FIRST_FRAME}")),
                             Pair::Animation,
                             MediaSide::After,
                         ),
                         false,
                     ),
-                ),
+                )
+                .relative()
+                .child(self.animation_pane.probe())
+                .debug_selector(|| "animation-pane".into()),
             ),
         ];
         vec![block("media", "Media card", None, skin, states)]
@@ -384,6 +407,11 @@ mod tests {
             gpui_kit::base::Root::new(content, window, cx)
         });
         let gallery = handle.borrow_mut().take().unwrap();
+        let window = cx.update(|window, _| {
+            window.activate_window();
+            window.window_handle()
+        });
+        cx.simulate_window_resize(window, size(px(900.), px(620.)));
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
@@ -400,27 +428,52 @@ mod tests {
                 assert!(picture.animated);
                 assert!(!Pair::Settings.select(side, pictures).1.animated);
             }
-            view.scroll.scroll_to_bottom();
+            assert_eq!(view.scroll.offset().y, px(0.));
             view.focus.clone().focus(window, cx);
             window.draw(cx).clear(cx);
         });
-        // The last two stops on the page are the animation pair.
-        cx.simulate_keystrokes("shift-tab");
-        let opener = cx.update(|window, cx| window.focused(cx).unwrap());
+        let visible = |cx: &mut VisualTestContext| {
+            // GPUI delivers focus events after layout. Check where the next frame paints.
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let pane = cx.debug_bounds("animation-pane").unwrap();
+            let viewport = gallery.read_with(cx, |g, _| g.scroll.bounds());
+            pane.top() >= viewport.top() && pane.bottom() <= viewport.bottom()
+        };
+        let scroll_away = |cx: &mut VisualTestContext| {
+            gallery.read_with(cx, |g, _| g.scroll.set_offset(Point::default()));
+            assert!(!visible(cx));
+        };
+        assert!(!visible(cx));
         let enter = |cx: &mut VisualTestContext| {
             cx.simulate_keystrokes("enter");
             cx.simulate_event(KeyUpEvent {
                 keystroke: Keystroke::parse("enter").unwrap(),
             });
         };
-        enter(cx);
         let at = |cx: &mut VisualTestContext| gallery.read_with(cx, |g, _| g.viewer);
-        assert_eq!(at(cx), Some((Pair::Animation, MediaSide::After)));
-        cx.simulate_keystrokes("left");
-        assert_eq!(at(cx), Some((Pair::Animation, MediaSide::Before)));
-        cx.simulate_keystrokes("escape");
-        assert_eq!(at(cx), None);
-        assert!(cx.update(|window, _| opener.is_focused(window)));
+        cx.simulate_keystrokes("tab tab tab tab tab tab tab");
+        for (side, arrow, other) in [
+            (MediaSide::Before, "right", MediaSide::After),
+            (MediaSide::After, "left", MediaSide::Before),
+        ] {
+            if side == MediaSide::After {
+                scroll_away(cx);
+            }
+            cx.simulate_keystrokes("tab");
+            let opener = cx.update(|window, cx| window.focused(cx).unwrap());
+            assert!(cx.update(|window, _| window.is_window_active()));
+            assert!(visible(cx), "Tab must reveal {side:?}");
+            enter(cx);
+            assert_eq!(at(cx), Some((Pair::Animation, side)));
+            cx.simulate_keystrokes(arrow);
+            assert_eq!(at(cx), Some((Pair::Animation, other)));
+            // The opener can move out of view while the overlay owns focus.
+            scroll_away(cx);
+            cx.simulate_keystrokes("escape");
+            assert_eq!(at(cx), None);
+            assert!(cx.update(|window, _| opener.is_focused(window)));
+            assert!(visible(cx), "Esc must reveal {side:?}");
+        }
         cx.simulate_keystrokes("shift-tab");
         enter(cx);
         assert_eq!(at(cx), Some((Pair::Animation, MediaSide::Before)));
