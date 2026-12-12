@@ -260,11 +260,16 @@ state directory and opens no review.
   The viewer shortens the path from the left to keep the side and the
   first-frame limit visible. Both views show the first canvas before
   disposal, with transparent space around an inset frame. The Media gallery
-  opens the same viewer from either animation card.
-  WebP previews have a separate 128 MiB working memory limit per decode.
-  Some valid files, including lossless frames and compressed alpha planes
-  whose decoding tables cannot be bounded more tightly, show a notice
-  instead. The limit is not a measurement of process memory.
+  opens the same viewer from either animation card. Tab reveals the focused
+  card, and Esc brings the opener back into view.
+  Before decoding WebP, diffz checks a conservative upper bound against a
+  separate 128 MiB working memory limit per decode. The estimate for decoding
+  tables can rule out even small, valid lossless frames or compressed alpha
+  planes. The notice says diffz cannot safely preview the image. It does not
+  claim the image actually needs that much memory.
+  For a recognized image, the reader explains why the preview is unavailable
+  instead of showing the generic binary notice. Hosted reviews require a local
+  review for previews. A patch alone has no repository to read from.
   `media_pair` sets Before beside After, or one above the other when the
   pane is narrower than 520 px. A picture fits the space it is given and is
   never enlarged.

@@ -68,7 +68,7 @@ pub(crate) fn side_path(file: &FileChange, side: Side) -> String {
         .map_or_else(|| file.display_path(), |path| path.display())
 }
 
-/// The sentence a file that is not drawn adds to its binary notice, when one applies.
+/// The image-specific reason for showing a notice instead of a preview.
 pub(crate) fn unavailable_sentence(snapshot: &Snapshot, file: &FileChange) -> Option<String> {
     if file.content != ContentKind::Binary {
         return None;
@@ -86,12 +86,11 @@ pub(crate) fn unavailable_sentence(snapshot: &Snapshot, file: &FileChange) -> Op
     }
 }
 
-/// The reader's note for a file with no lines, with the sentence on images added.
+/// The reader's note for a file with no lines.
 pub(crate) fn note_for(snapshot: &Snapshot, file: &FileChange) -> Option<String> {
-    let sentence = unavailable_sentence(snapshot, file).filter(|_| file.hunks.is_empty());
-    match (file.empty_note(), sentence) {
-        (Some(note), Some(sentence)) => Some(format!("{}. {sentence}", note.trim_end_matches('.'))),
-        (note, sentence) => note.or(sentence),
+    match unavailable_sentence(snapshot, file) {
+        Some(reason) => file.empty_note_with_binary(&reason),
+        None => file.empty_note(),
     }
 }
 
@@ -164,9 +163,7 @@ pub(crate) fn sentence(state: &ImageState, side: MediaSide, path: &str) -> Optio
                 format_bytes(*bytes),
                 format_bytes(budget.source_bytes)
             ),
-            MediaError::WebPWorkspace { .. } => {
-                "This WebP exceeds the preview memory budget.".into()
-            }
+            MediaError::WebPWorkspace { .. } => error.to_string(),
             MediaError::Corrupt => match format.or_else(|| format_from_path(path)) {
                 Some(format) => format!("Couldn't decode this {}.", format_name(format)),
                 None => "Couldn't decode this image.".into(),

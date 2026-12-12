@@ -155,6 +155,7 @@ fn only_supported_binary_images_in_local_reviews_are_drawn() {
                 unavailable_sentence(&snapshot, file).as_deref(),
                 Some(expected)
             );
+            assert_eq!(note_for(&snapshot, file).as_deref(), Some(expected));
         }
     }
 }
@@ -279,9 +280,7 @@ fn files_that_are_not_drawn_say_why() {
     );
     assert_eq!(
         note_for(&remote, &remote.patch.files[0]).as_deref(),
-        Some(
-            "Binary file. diffz does not open binary content. Image previews are available for local reviews."
-        )
+        Some("Image previews are available for local reviews.")
     );
     assert_eq!(
         note_for(&local, &local.patch.files[3]).as_deref(),
@@ -290,8 +289,20 @@ fn files_that_are_not_drawn_say_why() {
     let patch_file = review(&["a.png"], false);
     assert_eq!(
         note_for(&patch_file, &patch_file.patch.files[0]).as_deref(),
+        Some("This review has no repository to read images from.")
+    );
+    assert_eq!(
+        note_for(&local, &local.patch.files[4]).as_deref(),
+        Some("BMP previews are not available yet.")
+    );
+    let changed = parse_patch(
+        b"diff --git a/d.gif b/d.gif\nold mode 100644\nnew mode 100755\nBinary files a/d.gif and b/d.gif differ\n",
+        Default::default(),
+    ).unwrap();
+    assert_eq!(
+        note_for(&remote, &changed.files[0]).as_deref(),
         Some(
-            "Binary file. diffz does not open binary content. This review has no repository to read images from."
+            "Image previews are available for local reviews. The file mode changed (100644 → 100755)."
         )
     );
 }
@@ -349,7 +360,7 @@ fn each_refusal_has_its_sentence() {
     };
     assert_eq!(
         say(&workspace).as_deref(),
-        Some("This WebP exceeds the preview memory budget.")
+        Some("diffz can’t safely preview this WebP within its memory limit.")
     );
     assert_eq!(facts_line(&workspace).as_deref(), Some("64 × 64 · 4 KB"));
     assert_eq!(kind(&workspace), Some("WebP"));
