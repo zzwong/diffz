@@ -109,27 +109,11 @@ fn first_frame(mut bytes: &[u8], canvas: ImageFacts) -> Result<Frame<'_>, MediaE
 // has its own limit. Recheck these bounds before changing the pinned codec.
 const WORKSPACE: u64 = 128 << 20;
 
-/// VP8L and compressed ALPH share the same stream after the five-byte VP8L header.
-fn lossless_workspace(stream: &[u8], width: u64, height: u64) -> u64 {
-    // lossless.rs: predictor, colour and entropy images have at most one cell per
-    // 4 × 4 block each. The entropy image also becomes a u16 group index per cell.
-    let images = 14 * width.div_ceil(4) * height.div_ceil(4);
-    // LSB first: no transforms (0), or just subtract-green (101, 0), followed
-    // by no cache and no meta codes (00). A single group fits the fixed reserve.
-    if stream.first().is_some_and(|b| b & 7 == 0 || b & 63 == 5) {
-        return images;
-    }
-    // One meta pixel can name group 65535. Bound *constructed* trees by bits
-    // consumed, not dimensions. Each tree costs >= 4 bits and <= 5 KiB for its
-    // 1024 u32 lookup entries, group storage and simple nodes. A code longer
-    // than 10 needs at least 1 + 4 + 15*3 bits (CODE_LENGTH_CODE_ORDER must
-    // include 11 or higher; repeats start at 8). In huffman.rs each of <=2328
-    // symbols adds at most a root and five node pairs, even on invalid input.
-    // Capacity starts at twice the long-symbol count and doubles to at most
-    // 16 times that count. Nodes are <=16 bytes on 32/64-bit targets.
-    // 5 KiB / 4 + (2328 * 16 * 16) / 50 < 14 KiB per bit.
-    images + stream.len() as u64 * 8 * (14 << 10)
-}
+mod prefix;
+
+// One ancillary group (< 1 MiB), node growth copies, code lengths and caches,
+// palette and row scratch, VP8 borders, probabilities and the rebuilt RIFF map.
+const OVERHEAD: u64 = 4 << 20;
 
 impl Frame<'_> {
     /// The VP8 decoder allocates from its own dimensions before comparing them to VP8X
@@ -139,20 +123,23 @@ impl Frame<'_> {
         let mut chunks = self.chunks;
         let (w, h) = (u64::from(self.width), u64::from(self.height));
         let pixels = w * h;
-        // 4 MiB covers the current Huffman group and growth copies, code lengths,
-        // caches, palette and row scratch, VP8 borders, probabilities and RIFF map.
-        let mut cost = (4 << 20) + canvas.pixels() * 4;
+        if OVERHEAD + 4 * canvas.pixels() > WORKSPACE {
+            return Err(MediaError::WebPWorkspace { facts: canvas });
+        }
         let alpha = chunks.starts_with(b"ALPH");
-        if alpha {
+        let alpha_bytes = if alpha {
             let (_, plane) = chunk(&mut chunks)?;
             let (&flags, samples) = plane.split_first().ok_or(Corrupt)?;
             match flags & 3 {
-                0 if samples.len() as u64 == pixels => cost += pixels,
-                // extended.rs keeps RGBA and its extracted green channel.
-                1 if !samples.is_empty() => cost += 5 * pixels + lossless_workspace(samples, w, h),
+                0 if samples.len() as u64 == pixels => pixels,
+                // extended.rs decodes implicit-size VP8L to RGBA and extracts
+                // green while the transform images can still be alive.
+                1 if !samples.is_empty() => 5 * pixels + prefix::workspace(samples, w, h)?,
                 _ => return Err(Corrupt),
             }
-        }
+        } else {
+            0
+        };
         let (tag, data) = chunk(&mut chunks)?;
         if !matches!(tag, b"VP8 " | b"VP8L")
             || (alpha && tag != b"VP8 ")
@@ -160,37 +147,74 @@ impl Frame<'_> {
         {
             return Err(Corrupt);
         }
-        if tag == b"VP8 " {
+        let rgba = alpha || tag == b"VP8L";
+        let output = pixels * if rgba { 4 } else { 3 };
+        let scratch = if tag == b"VP8 " {
             if (le24(data) >> 5) as usize > data.len() - 10 {
                 return Err(Corrupt);
             }
-            // vp8.rs: 384 YUV bytes per padded block plus the 30-byte MacroBlock
-            // vector, including growth. Each successful partition consumes its
-            // bytes before the next allocation. One failed u24 read can request
-            // 16 MiB. Allow six payloads for read_to_end growth, chunks and boxing.
-            cost += 512 * w.div_ceil(16) * h.div_ceil(16) + (16 << 20) + 6 * data.len() as u64;
+            // vp8.rs: init_partitions consumes each partition before requesting
+            // another. A failed u24 request (<=16 MiB) cannot overlap the last
+            // read_to_end, for which six payloads cover growth, chunks and boxing.
+            // The macroblock vector (30 bytes each, including growth copies
+            // < 128 bytes/block) starts only after the partitions are read.
+            let blocks = w.div_ceil(16) * h.div_ceil(16);
+            let n = data.len() as u64;
+            let partitions = (n + (16 << 20)).max(6 * n);
+            let decoding = partitions.max(n + 128 * blocks);
+            // Only padded YUV survives decode_frame into the ALPH pass.
+            384 * blocks + decoding.max(alpha_bytes)
         } else {
-            cost += lossless_workspace(&data[5..], w, h);
-        }
+            prefix::workspace(&data[5..], w, h)?
+        };
         let payload = &self.chunks[..self.chunks.len() - chunks.len()];
-        cost += 30 + payload.len() as u64;
-        // A full RGBA frame is the output itself. RGB and inset frames need both.
-        if pixels != canvas.pixels() || (tag == b"VP8 " && !alpha) {
-            cost += 4 * pixels;
-        }
-        if cost > WORKSPACE {
+        let decoding = 30 + payload.len() as u64 + scratch;
+        // Drop the decoder and its rebuilt still before expanding RGB or placing
+        // an inset frame. A full RGBA frame already is the final canvas.
+        let expansion = if rgba && pixels == canvas.pixels() {
+            0
+        } else {
+            4 * canvas.pixels()
+        };
+        if OVERHEAD + output + decoding.max(expansion) > WORKSPACE {
             return Err(MediaError::WebPWorkspace { facts: canvas });
         }
         let mut still = Vec::with_capacity(30 + payload.len());
         still.extend_from_slice(b"RIFF");
         still.extend_from_slice(&(22 + payload.len() as u32).to_le_bytes());
         still.extend_from_slice(b"WEBPVP8X\x0a\0\0\0");
-        still.extend_from_slice(&[if alpha || tag == b"VP8L" { 0x10 } else { 0 }, 0, 0, 0]);
+        still.extend_from_slice(&[if rgba { 0x10 } else { 0 }, 0, 0, 0]);
         still.extend_from_slice(&(self.width - 1).to_le_bytes()[..3]);
         still.extend_from_slice(&(self.height - 1).to_le_bytes()[..3]);
         still.extend_from_slice(payload);
         Ok(still)
     }
+}
+
+#[test]
+fn opaque_photo_preflight_does_not_charge_the_final_canvas_during_vp8_decode() {
+    let facts = ImageFacts {
+        width: 4000,
+        height: 3000,
+        format: ImageFormat::WebP,
+    };
+    let check = |len: u32| {
+        let mut chunks = b"VP8 ".to_vec();
+        chunks.extend(len.to_le_bytes());
+        chunks.extend([16, 0, 0, 157, 1, 42, 160, 15, 184, 11]);
+        chunks.resize(8 + len.next_multiple_of(2) as usize, 0);
+        Frame {
+            x: 0,
+            y: 0,
+            width: facts.width,
+            height: facts.height,
+            animated: false,
+            chunks: &chunks,
+        }
+        .still(facts)
+    };
+    assert!(check((4 << 20) + 1).is_ok());
+    assert_eq!(check(12 << 20), Err(MediaError::WebPWorkspace { facts }));
 }
 
 pub(super) fn decode(
@@ -210,6 +234,8 @@ pub(super) fn decode(
     }
     let mut pixels = vec![0; count];
     decoder.read_image(&mut pixels).map_err(|_| Corrupt)?;
+    let channels = if decoder.has_alpha() { 4 } else { 3 };
+    drop(decoder);
     if cancel.cancelled() {
         return Err(MediaError::Cancelled);
     }
@@ -220,7 +246,6 @@ pub(super) fn decode(
         // colour is a hint, and disposal doesn't happen until the picture advances.
         let mut rgba = vec![0; len];
         let (canvas, _) = rgba.as_chunks_mut::<4>();
-        let channels = if decoder.has_alpha() { 4 } else { 3 };
         for (y, row) in pixels
             .chunks_exact(frame.width as usize * channels)
             .enumerate()

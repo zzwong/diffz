@@ -336,11 +336,24 @@ state directory and opens no review.
   The Media gallery opens the viewer from the Changed, Focused and
   Animation specimens. Tab and Shift-Tab reveal the focused card, and
   Esc brings the opener back into view.
-  Before decoding WebP, diffz checks a conservative upper bound against a
-  separate 128 MiB working memory limit per decode. The estimate for decoding
-  tables can rule out even small, valid lossless frames or compressed alpha
-  planes. The notice says diffz cannot safely preview the image. It does not
-  claim the image actually needs that much memory.
+  Before decoding WebP, diffz bounds simultaneous allocation requests against
+  128 MiB per decode, including 4 MiB of scratch allowance. The 16 MiB input
+  limit is separate. This is not a process memory limit. The decoder holds
+  a rebuilt still, frame output and codec workspace together. Only the frame
+  output survives into expansion to a separate RGBA canvas, if needed.
+  For opaque VP8, a 4000 × 3000 frame fits up to about 10.35 MiB of VP8
+  payload, a 4000 × 4000 frame up to about 7.91 MiB. The bound includes
+  padded YUV blocks, a possible failed 24-bit partition allocation and
+  partition copies. Compressed alpha also needs a lossless decode alongside
+  YUV and the RGBA frame, so it can reach the limit sooner.
+
+  For lossless WebP and compressed alpha, the transform and entropy images
+  determine the table count. The highest red:green index plus one counts
+  even unused groups. Each costs 296 KiB without a colour cache, up to
+  808 KiB with one. Even a tiny image can exceed the limit above 428 or
+  157 groups respectively. Larger frames have less space for tables.
+  These are conservative bounds: refusal does not mean the image actually
+  needs that much memory.
   For a recognized image, the reader explains why the preview is unavailable
   instead of showing the generic binary notice. GitHub pull requests use
   the old path at the comparison base and the new path at the head. The
