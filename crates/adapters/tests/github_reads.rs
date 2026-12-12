@@ -201,6 +201,113 @@ fn web_threads_follow_the_current_github_line_after_a_push_and_resume() {
 
 #[test]
 #[cfg(unix)]
+fn stable_head_rejects_only_threads_on_conflicting_blobs_even_after_resume() {
+    use diffz_adapters::store::Store;
+    use diffz_core::{
+        domain::{Side, SourcePoint},
+        review_details::{ThreadIndex, ThreadLocation},
+    };
+    use serde_json::json;
+    use std::fs;
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let reader = review_reader(dir);
+    let addr = PrAddress::parse("o/r#1").unwrap();
+    let head = "c".repeat(40);
+    let write = |name: &str, data: serde_json::Value| {
+        fs::write(dir.join(name), data.to_string()).unwrap();
+    };
+    write(
+        "metadata",
+        json!({"title":"Totals","changed_files":2,"state":"open",
+            "base":{"sha":"a".repeat(40),"repo":{"name":"r","id":1,"owner":{"login":"o"}}},
+            "head":{"sha":head}}),
+    );
+    let original = "@@ -1,4 +1,4 @@\n fn total() -> u32 {\n-    0\n+    price()";
+    let stale = format!("{original}\n }}\n \n");
+    let current = stale
+        .replace("+1,4", "+1,5")
+        .replace("+    price", "+    audit();\n+    price");
+    let removed = "@@ -1 +0,0 @@\n-old\n";
+    write(
+        "comments",
+        json!([
+            {"id":1,"user":{"login":"River"},"body":"Tax?","path":"a.rs","side":"RIGHT",
+             "line":3,"commit_id":head,"original_commit_id":"b".repeat(40),"original_line":2,"diff_hunk":original},
+            {"id":2,"user":{"login":"Sam"},"body":"Keep","path":"gone","side":"LEFT",
+             "line":1,"commit_id":head}
+        ]),
+    );
+    let before = "70854dd92568e5c3705cce45ff4f1c93a4f35174";
+    let after = "2a054b7b26a758cc0ffda605d983a8d5d9afefe8";
+    let deleted = "3367afdbbf91e638efe983616377c60477cc6612";
+    // The listing names the new blob for a modification and the old one for a deletion.
+    for (oid, old, listed_old, place_new, place_old) in [
+        (before, "3367AFD", Some(deleted), false, true),
+        ("2A054B7", "1234567", Some(deleted), true, false),
+        (after, "3367afd", None, true, true),
+        (after, "3367afd", Some(""), true, true),
+        ("", "", Some(deleted), true, true), // HTTP 406, no raw index
+    ] {
+        write(
+            "files",
+            json!([
+                {"filename":"gone","status":"removed","sha":listed_old,"patch":removed,"changes":1,"deletions":1,"additions":0},
+                {"filename":"a.rs","status":"modified","sha":after,"patch":current,"changes":3,"deletions":1,"additions":2}
+            ]),
+        );
+        let hunk = if oid == before { &stale } else { &current };
+        let diff = format!(
+            "diff --git a/a.rs b/a.rs\nindex abcdef0..{oid} 100644\n--- a/a.rs\n+++ b/a.rs\n{hunk}\
+             diff --git a/gone b/gone\ndeleted file mode 100644\nindex {old}..0000000\n--- a/gone\n+++ /dev/null\n{removed}"
+        );
+        fs::write(dir.join("diff"), if oid.is_empty() { "" } else { &diff }).unwrap();
+        let snapshot = reader.snapshot(&addr, Default::default()).unwrap();
+        Store::open(dir).unwrap().put_snapshot(&snapshot).unwrap();
+        let saved = Store::open(dir).unwrap().snapshot(&snapshot.id).unwrap();
+        for review in [&snapshot, &saved] {
+            assert_eq!(review.remote.as_ref().unwrap().head, head);
+            let index = ThreadIndex::new(review);
+            let third = if oid == before { "}" } else { "    price()" };
+            for (id, path, side, line, text, placed) in [
+                (1, "a.rs", Side::Right, 3, third, place_new),
+                (2, "gone", Side::Left, 1, "old", place_old),
+            ] {
+                let file = review
+                    .patch
+                    .files
+                    .iter()
+                    .find(|f| f.path().bytes() == path.as_bytes())
+                    .unwrap();
+                let point = SourcePoint {
+                    snapshot: review.id.clone(),
+                    file: file.id.clone(),
+                    side,
+                    line,
+                    byte_column: 0,
+                };
+                assert_eq!(&*review.validate_point(&point).unwrap().text, text);
+                if placed {
+                    assert_eq!(index.location(id), ThreadLocation::Line(point.clone()));
+                    assert_eq!(index.markers(&file.id), [(side, line)].into());
+                    assert_eq!(index.roots_at(review, &point), [id]);
+                } else {
+                    assert_eq!(
+                        index.location(id),
+                        ThreadLocation::Outdated,
+                        "{path}: {text}"
+                    );
+                    assert!(index.markers(&file.id).is_empty());
+                    assert!(index.roots_at(review, &point).is_empty());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[cfg(unix)]
 fn push_after_diff_retries_before_placing_a_moved_thread() {
     check_push_during_capture(false);
 }

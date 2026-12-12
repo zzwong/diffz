@@ -1295,6 +1295,11 @@ fn checked_thread(
     listing: &blob::Listing<'_>,
 ) -> Result<ThreadComment> {
     let mut comment = thread(v)?;
+    // Even with a stable head, the raw diff and file list can disagree
+    // about the blob. No line in that file is then safe to mark.
+    if comment.line.is_some() && listing.blob_conflicts.contains(comment.path.as_str()) {
+        comment.side = None;
+    }
     // GitHub updates the anchor after a push but keeps the original hunk.
     // Even when the line stays put, the hunk boundaries can change.
     if let (Some(side), Some(line)) = (comment.side, comment.line)
@@ -2016,7 +2021,19 @@ index 4766ea6703e100dc2ff083dd262b8f87fbe684cc05f4b21b04169b0fcbe25f39..473a0f4c
         assert!(!proven(&[context], rows));
         let mut conflict = entry.clone();
         conflict["sha"] = json!("a".repeat(64));
-        let listing = blob::unique_entries(&patch.files, std::slice::from_ref(&conflict));
+        let conflicts = std::slice::from_ref(&conflict);
+        let listing = blob::unique_entries(&patch.files, conflicts);
+        assert!(listing.blob_conflicts.contains("f"));
+        assert!(
+            blob::unique_entries(files, &[conflict.clone(), entry.clone()])
+                .blob_conflicts
+                .is_empty()
+        );
+        assert!(
+            blob::unique_entries(&[file.clone(), file.clone()], conflicts)
+                .blob_conflicts
+                .is_empty()
+        );
         let note = json!({"id":1,"user":{"login":"Bo"},"body":"Keep","path":"f",
             "side":"LEFT","line":1,"diff_hunk":"@@ -1 +1 @@\n-value",
             "commit_id":"b".repeat(40),"original_commit_id":"b".repeat(40),"original_line":1});
