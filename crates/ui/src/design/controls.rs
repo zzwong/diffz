@@ -1771,6 +1771,7 @@ pub struct Disclosure {
     id: ElementId,
     label: SharedString,
     expanded: bool,
+    panel_item: bool,
     count: Option<usize>,
     skin: Skin,
     ground: Ground,
@@ -1789,6 +1790,7 @@ pub fn disclosure(
         id: id.into(),
         label: label.into(),
         expanded,
+        panel_item: false,
         count: None,
         skin,
         ground: Ground::Surface,
@@ -1808,6 +1810,13 @@ pub fn disclosure_key(key: &str, expanded: bool) -> Option<bool> {
 }
 
 impl Disclosure {
+    /// Leave Left and Right to the panel. Let a click take focus so folding a
+    /// section with a focused child does not leave the panel without focus.
+    pub fn panel_item(mut self) -> Self {
+        self.panel_item = true;
+        self
+    }
+
     pub fn on(mut self, ground: Ground) -> Self {
         self.ground = ground;
         self
@@ -1899,10 +1908,14 @@ impl RenderOnce for Disclosure {
             None => header,
             Some(toggle) => {
                 let keys = toggle.clone();
-                tab_stop(header, self.focus.as_ref())
+                let header = tab_stop(header, self.focus.as_ref())
                     .cursor_pointer()
+                    .on_click(move |_, window, cx| toggle(!expanded, window, cx));
+                if self.panel_item {
+                    return header;
+                }
+                header
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_click(move |_, window, cx| toggle(!expanded, window, cx))
                     .on_key_down(move |event, window, cx| {
                         if event.keystroke.modifiers.modified() {
                             return;
