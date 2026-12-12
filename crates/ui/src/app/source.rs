@@ -1168,12 +1168,15 @@ impl Workbench {
         }
         let shown = self.viewport.as_ref().map(|v| v.borrow().file.clone());
         let files = &self.browser.visible_files;
+        // Resume can restore a file outside the inherited filter. Count it first
+        // in the same batch and prefetch only from the filtered tree.
         let start = shown
-            .and_then(|id| files.iter().position(|f| *f == id))
-            .unwrap_or(0);
-        let paths: Vec<String> = files
+            .as_ref()
+            .and_then(|id| files.iter().position(|f| f == id))
+            .map_or(0, |i| i + 1);
+        let paths: Vec<String> = shown
             .iter()
-            .skip(start)
+            .chain(&files[start..])
             .take(AHEAD + 1)
             .filter_map(|id| a.snapshot.file(id))
             .filter(|f| !a.blame.contains_key(&f.display_path()))
@@ -1546,7 +1549,20 @@ mod tests {
     #[cfg(unix)]
     #[gpui_kit::test]
     fn cold_resume_reads_only_missing_release_attribution(cx: &mut gpui_kit::TestAppContext) {
-        use crate::app::rich_ownership_test::offline_workbench;
+        check_resumed_attribution(cx, "");
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn resume_reads_only_missing_release_attribution_outside_the_inherited_filter(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        check_resumed_attribution(cx, "g");
+    }
+
+    #[cfg(unix)]
+    fn check_resumed_attribution(cx: &mut gpui_kit::TestAppContext, filter: &str) {
+        use crate::app::rich_ownership_test::{offline_workbench, opened};
         use diffz_adapters::{github::GithubProvider, service::Services};
         use diffz_core::{
             domain::{Draft, DraftId, Side},
@@ -1606,8 +1622,15 @@ mod tests {
             }
             fs::write(&calls, "").unwrap();
             let (window, workbench) = offline_workbench(cx);
-            cx.update_window(window, |_, _, cx| {
+            cx.update_window(window, |_, window, cx| {
                 workbench.update(cx, |app, cx| {
+                    if !filter.is_empty() {
+                        app.install(opened("guide.md", "guide"), vec![], cx);
+                        app.filter_input
+                            .update(cx, |input, cx| input.set_value(filter, window, cx));
+                        app.filter_files(cx);
+                        assert_eq!(app.browser.visible_files.len(), 1);
+                    }
                     app.services = services.clone();
                     app.open(resume.clone(), false, cx);
                 });
@@ -1618,6 +1641,8 @@ mod tests {
             cx.update_window(window, |_, _, cx| {
                 let app = workbench.read(cx);
                 assert!(app.releases_pending.is_none() && !app.blame_busy);
+                assert_eq!(app.filter_input.read(cx).value().as_ref(), filter);
+                assert_eq!(app.browser.visible_files.is_empty(), !filter.is_empty());
                 let active = app.active.as_ref().unwrap();
                 assert_eq!(active.progress, (1, 1));
                 assert_eq!(serde_json::to_value(&active.view).unwrap(), view);
