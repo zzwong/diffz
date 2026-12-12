@@ -468,6 +468,30 @@ fn home_keeps_labels_and_never_shows_generated_markdown_escapes() {
 }
 
 #[test]
+fn split_video_tokens_are_withheld_before_home_storage_and_resume() {
+    let f = Fixture::new();
+    let url = "https://user-images.githubusercontent.com/42/demo.mp4";
+    let private = url.replace("https://", "https://demo_name:DEMO_PRIVATE@");
+    let example = format!("<details>\n\n{url}?raw=1\n\n</details>");
+    let body = format!(
+        "{private}\n\n\u{a0}{private}?jwt=DEMO_SIGNED!\u{2003}\n\n{url}?raw=1\u{a0}\n\n{example}\n\n<pre>\n{private}\n</pre>\n\n{url}"
+    );
+    let safe = format!(
+        "Video unavailable\n\n\u{a0}Video unavailable\u{2003}\n\nVideo unavailable\u{a0}\n\n{example}\n\n<pre>\nVideo unavailable\n</pre>\n\n{url}"
+    );
+    let s = check_description(&f, &body, &safe);
+    let mut legacy = (*s).clone();
+    legacy.overview.description = Some(body);
+    for review in [s, Arc::new(legacy)] {
+        let parts = description::blocks(&review);
+        assert!(
+            matches!(&parts[..], [Block::WithVideos(p)] if matches!(&p[..], [description::Passage::Text(t), description::Passage::Video { .. }] if t == safe.strip_suffix(url).unwrap()))
+        );
+    }
+    assert!(f.calls().is_empty());
+}
+
+#[test]
 fn saved_video_projects_without_metadata_or_transport() {
     let f = Fixture::new();
     let url = "https://user-images.githubusercontent.com/42/demo.mp4";

@@ -141,6 +141,167 @@ fn withheld_uploads_consume_the_whole_token_but_not_prose_or_opaque_links() {
 }
 
 #[test]
+fn video_tokens_do_not_depend_on_gfm_link_boundaries() {
+    let private = VIDEO.replace("https://", "https://demo_name:DEMO_PRIVATE@");
+    for gap in ["", "\u{a0}", "\u{2003}", "\u{202f}\t"] {
+        for token in [
+            &private,
+            &format!("{private}!"),
+            &format!("{private}?jwt=DEMO_SIGNED!"),
+            &format!("{VIDEO}?raw=1"),
+            &format!("{VIDEO}!"),
+        ] {
+            let raw = format!("Before\r\n{gap}{token}{gap}\r\nAfter");
+            let expected = format!("Before\r\n{gap}Video unavailable{gap}\r\nAfter");
+            assert!(filter_media(&raw, |_| false) == expected);
+            assert!(filter_media_excerpt(&raw, |_| false) == expected);
+            assert!(matches!(&blocks(&review(&raw))[..], [Block::Text(t)] if t == &expected));
+        }
+        for raw in [format!("{gap}{VIDEO}"), format!("{VIDEO}{gap}")] {
+            assert!(match &blocks(&review(&raw))[..] {
+                [Block::WithVideos(p)] =>
+                    matches!(&p[..], [Passage::Video {name, ..}] if name == "sunset.mp4"),
+                [Block::Text(t)] => t.trim() == "Video unavailable",
+                _ => false,
+            });
+        }
+    }
+}
+
+#[test]
+fn video_admission_respects_original_html_code_and_prose() {
+    let clip = format!("{VIDEO}?raw=1");
+    for example in [
+        format!("<pre>\n{clip}\n</pre>"),
+        format!("<details>\n\n{clip}\n\n</details>"),
+        format!("<a href='guide'>\n{clip}\n</a>"),
+        format!("```md\n{clip}\n```"),
+        format!("    {clip}"),
+        format!("`example\n{clip}\nend`"),
+        format!("See\u{a0}{clip}\u{a0}here."),
+        format!("[demo]({clip})"),
+        format!("[demo\n{clip}\nlabel](https://example.org/guide)"),
+        format!(
+            "```text\n{}\n```",
+            clip.replace("https://", "https://example_name:test@")
+        ),
+    ] {
+        let raw = format!("Intro\n\n{example}\n\n{VIDEO}\n\nFinal.");
+        assert_eq!(filter_media(&raw, |_| false), raw);
+        assert_eq!(filter_media_excerpt(&raw, |_| false), raw);
+        let parts = blocks(&review(&raw));
+        assert!(
+            matches!(&parts[..], [Block::WithVideos(p)] if matches!(&p[..], [Passage::Text(a), Passage::Video { .. }, Passage::Text(b)] if a.contains(&example) && b.contains("Final.")))
+        );
+    }
+}
+
+#[test]
+fn video_continuations_cannot_become_definitions_fences_or_new_resources() {
+    for start in [
+        "[Ticket]: https://example.org/issue/55",
+        "    ```not a fence",
+        "\t~~~",
+        "    # Not a title",
+        "2. Not a list",
+    ] {
+        let raw = format!(
+            "Before [guide][n]\n{VIDEO}\n{start}\nRead [Ticket] and ![Slide][Ticket] with [guide][n].\n\nFinal **notes**.\n\n[n]: https://example.org/guide"
+        );
+        let parts = blocks(&review(&raw));
+        let [Block::WithVideos(p)] = &parts[..] else {
+            panic!()
+        };
+        let [Passage::Text(a), Passage::Video { .. }, Passage::Text(b)] = &p[..] else {
+            panic!()
+        };
+        assert!(a.contains("[guide](https://example.org/guide)"));
+        let root = markdown::to_mdast(b, &markdown::ParseOptions::gfm()).unwrap();
+        assert!(
+            matches!(root.children().unwrap().first(), Some(Node::Paragraph(_))),
+            "{start}"
+        );
+        assert!(root.to_string().contains(start.trim()), "{start}");
+        assert!(
+            root.to_string()
+                .contains("Read [Ticket] and ![Slide][Ticket]")
+        );
+        assert!(b.contains("[guide](https://example.org/guide)"));
+        assert!(b.contains("Final **notes**."));
+        assert!(
+            !markup::Document::new(&root)
+                .nodes
+                .iter()
+                .any(|n| matches!(n, Node::Code(_) | Node::Image(_) | Node::ImageReference(_)))
+        );
+    }
+}
+
+#[test]
+fn video_in_mixed_prose_preserves_literal_inline_and_block_code() {
+    let raw = format!(
+        "Read **this**.\n{VIDEO}\n    ```inline ![still](x)``` and [notes](guide).\n\n```md\n![example](y)\n{VIDEO}?raw=1\n```\n\nLast."
+    );
+    assert!(filter_media(&raw, |_| false) == raw);
+    let parts = blocks(&review(&raw));
+    let [Block::WithVideos(p)] = &parts[..] else {
+        panic!()
+    };
+    let [Passage::Text(_), Passage::Video { .. }, Passage::Text(b)] = &p[..] else {
+        panic!()
+    };
+    let tree = markdown::to_mdast(b, &markdown::ParseOptions::gfm()).unwrap();
+    let doc = markup::Document::new(&tree);
+    assert!(
+        doc.nodes
+            .iter()
+            .any(|n| matches!(n, Node::InlineCode(c) if c.value == "inline ![still](x)"))
+    );
+    assert!(
+        doc.nodes.iter().any(
+            |n| matches!(n, Node::Code(c) if c.value == format!("![example](y)\n{VIDEO}?raw=1"))
+        )
+    );
+    assert!(
+        doc.nodes
+            .iter()
+            .any(|n| matches!(n, Node::Link(l) if l.url == "guide"))
+    );
+    assert!(tree.to_string().ends_with("Last."));
+}
+
+#[test]
+fn video_budget_spans_image_slots_without_spending_image_indices() {
+    let line = "https://github.com/user-attachments/assets/a.mp4\nA **note**.\n\n";
+    let raw = format!("{}\n", line.repeat(1000));
+    assert_eq!(raw.len(), 62_001);
+    let parts = blocks(&review(&raw));
+    let [Block::WithVideos(p)] = &parts[..] else {
+        panic!()
+    };
+    assert_eq!(p.len(), 64);
+    let Some(Passage::Text(tail)) = p.last() else {
+        panic!()
+    };
+    assert_eq!(tail.matches("Video unavailable").count(), 968);
+    assert_eq!(tail.matches("A **note**.").count(), 969);
+    assert!(!tail.contains("https://"));
+    let mixed = format!("{}![demo](https://example.org/a)\n\n", line.repeat(2)).repeat(32);
+    let parts = blocks(&review(&mixed));
+    assert_eq!(parts.len(), 64);
+    for (i, pair) in parts.as_chunks::<2>().0.iter().enumerate() {
+        assert!(matches!(pair[1], Block::Image(_)));
+        if i < 16 {
+            assert!(matches!(&pair[0], Block::WithVideos(p) if p.len() == 4));
+        } else {
+            assert!(
+                matches!(&pair[0], Block::Text(t) if t.matches("Video unavailable").count() == 2)
+            );
+        }
+    }
+}
+
+#[test]
 fn splitting_a_video_preserves_paragraph_continuations_and_real_code() {
     for indent in ["    ", "\t", "      "] {
         let raw = format!(

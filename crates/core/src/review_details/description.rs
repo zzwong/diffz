@@ -234,7 +234,7 @@ pub fn blocks(review: &Arc<Snapshot>) -> Vec<Block> {
         .filter(|p| !html::inside(&containers, p.span.start))
         .peekable();
     let mut blocks = Vec::new();
-    let mut videos = video::candidates(&root, body, &containers);
+    let mut videos = video::candidates(&root, body, &code, &containers, |_| false);
     let mut prose = video::Prose::default();
     let mut count = 0;
     let (tail, _) = super::visible_with(
@@ -253,13 +253,8 @@ pub fn blocks(review: &Arc<Snapshot>) -> Vec<Block> {
                 count += 1;
                 return Some(end);
             }
-            if let Some((end, name)) = videos.remove(&at) {
-                if let Some(name) = name {
-                    prose.video(visible, at, name);
-                } else {
-                    visible.push_str(video::UNAVAILABLE);
-                }
-                return Some(end);
+            if let Some(video) = videos.remove(&at) {
+                return Some(prose.video(body, visible, at, video));
             }
             links.write(at, visible)
         }),

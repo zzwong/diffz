@@ -107,6 +107,34 @@ enum Replacement {
 }
 type Edits = Vec<(Range<usize>, Replacement)>;
 
+// The image scanner deliberately looks through HTML. For standalone uploads
+// use the same block boundaries and wrappers as the renderer.
+fn filter_videos(
+    body: &str,
+    root: &Node,
+    code: &[Range<usize>],
+    signed: fn(&str) -> bool,
+    edits: &mut Edits,
+) -> Option<()> {
+    let display;
+    let ranges;
+    let (tree, code) = if body.contains('<') {
+        display = markdown::to_mdast(body, &markdown::ParseOptions::gfm()).ok()?;
+        ranges = super::super::code_ranges(&display)?;
+        (&display, ranges.as_slice())
+    } else {
+        (root, code)
+    };
+    let comments = super::super::comment_ranges(body, code);
+    let containers = html::containers(body, code, &comments);
+    for (start, candidate) in video::candidates(tree, body, code, &containers, signed) {
+        if candidate.withheld() {
+            edits.push((start..candidate.end, Replacement::Unavailable(Media::Video)));
+        }
+    }
+    Some(())
+}
+
 fn filter(body: &str, signed: fn(&str) -> bool, plain: bool) -> String {
     let mut options = markdown::ParseOptions::gfm();
     // Only the ingest pass looks inside block HTML. Keep inline HTML enabled so
@@ -127,12 +155,9 @@ fn filter(body: &str, signed: fn(&str) -> bool, plain: bool) -> String {
     let Some(code) = super::super::code_ranges(&root) else {
         return UNAVAILABLE.into();
     };
-    // Use the same token boundaries as the saved-review projection. Unsigned
-    // decorations can also contain private data outside the GFM link span.
-    for (start, (end, name)) in video::candidates(&root, body, &[]) {
-        if name.is_none() {
-            edits.push((start..end, Replacement::Unavailable(Media::Video)));
-        }
+    if body.contains("https://") && filter_videos(body, &root, &code, signed, &mut edits).is_none()
+    {
+        return UNAVAILABLE.into();
     }
     // GFM can treat a browser-readable unquoted srcset as prose. Scan complete
     // tags independently, excluding literal code, before classifying wrappers.
