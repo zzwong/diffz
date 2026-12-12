@@ -768,9 +768,10 @@ pub(super) mod workbench_tests {
         };
         use crate::review_panels::ContextKind;
         use gpui_kit::{px, size};
-        for (updated, reopened) in [
-            ("2026-11-09T01:00:00.1+01:00", true),
-            ("2026-11-09T01:00:00+02:00", false),
+        for (updated, reopened, wheel) in [
+            ("2026-11-09T01:00:00.1+01:00", true, false),
+            ("2026-11-09T01:00:00+02:00", false, false),
+            ("2026-11-09T01:00:00.1+01:00", true, true),
         ] {
             let (app, visual) = rooted_workbench(cx);
             visual.simulate_resize(size(px(900.), px(620.)));
@@ -782,7 +783,7 @@ pub(super) mod workbench_tests {
                     a.install(review, vec![], cx);
                     a.inspector_visible = true;
                     a.overview_width = 280.;
-                    a.conversation.list = Load::Loaded(discussions(1));
+                    a.conversation.list = Load::Loaded(discussions(if wheel { 20 } else { 1 }));
                     a.choose_kind(ContextKind::Comments, w, cx);
                 });
                 w.render_frame(cx);
@@ -792,6 +793,14 @@ pub(super) mod workbench_tests {
                 assert_visible_focus(w, list, key.clone());
                 let opener = w.focused(cx).unwrap();
                 w.press("enter", cx);
+                let away = wheel.then(|| {
+                    use gpui_kit::{ScrollDelta, point};
+                    w.render_frame(cx);
+                    w.scroll(list, ScrollDelta::Pixels(point(px(0.), px(-440.))), cx);
+                    w.render_frame(cx);
+                    assert!(!w.find(key.clone()).visible());
+                    w.find(key.clone()).bounds().top()
+                });
                 app.update(cx, |a, cx| {
                     let state = &mut a.conversation;
                     let ticket = state.ticket(&snapshot, &head, state.thread_cancel.clone());
@@ -812,7 +821,18 @@ pub(super) mod workbench_tests {
                 assert_eq!(w.try_find(key.clone()).is_none(), reopened);
                 let detail = ("entire-detail", 0usize);
                 assert!(w.try_find(detail).is_some());
-                if reopened {
+                if let Some(top) = away {
+                    let card = ("entire-conversation-row", 0usize);
+                    assert!(!w.find(card).visible());
+                    // Replacing the disclosure adds the card's one-pixel border.
+                    assert!((w.find(card).bounds().top() - top).abs() <= px(1.));
+                    w.press("space", cx);
+                    w.render_frame(cx);
+                    assert!(w.try_find(detail).is_some());
+                    assert_eq!(w.find(list).focused(), Some(true));
+                    w.press("home", cx);
+                    assert_visible_focus(w, list, card);
+                } else if reopened {
                     let card = ("entire-conversation-row", 0usize);
                     assert_visible_focus(w, list, card);
                     w.press("space", cx);

@@ -924,6 +924,35 @@ fn scrolled_threads_open_by_keyboard_and_return_to_the_visible_opener(cx: &mut T
 }
 
 #[gpui_kit::test]
+fn resize_keeps_a_wheel_hidden_thread_out_of_view_and_inert(cx: &mut TestAppContext) {
+    let (app, visual) = narrow_comments(threaded_review(), cx);
+    let list = "overview-scroll-comments";
+    let first = ("overview-thread", 0usize);
+    let offset = |w: &Window| w.find(first).bounds().top() - w.find(list).bounds().top();
+    visual.simulate_resize(size(px(900.), px(900.)));
+    let away = visual.update(|w, cx| {
+        settle(w, cx);
+        assert_visible_focus(w, list, first);
+        w.scroll(list, ScrollDelta::Pixels(point(px(0.), px(-720.))), cx);
+        settle(w, cx);
+        assert!(!w.find(first).visible());
+        offset(w)
+    });
+    visual.simulate_resize(size(px(900.), px(620.)));
+    visual.update(|w, cx| {
+        settle(w, cx);
+        assert_eq!(offset(w), away);
+        assert!(!w.find(first).visible());
+        w.press("enter", cx);
+        settle(w, cx);
+        assert!(app.read(cx).thread_root.is_none());
+        assert_eq!(offset(w), away);
+        w.press("home", cx);
+        assert_visible_focus(w, list, first);
+    });
+}
+
+#[gpui_kit::test]
 fn thread_focus_survives_resize_reflow_and_keyboard_paging(cx: &mut TestAppContext) {
     cx.update(crate::commands::bind);
     let (app, visual) = rooted_workbench(cx);

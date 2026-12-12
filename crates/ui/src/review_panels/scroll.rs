@@ -256,14 +256,19 @@ impl RenderOnce for PanelItem {
                 shown.set(fits(control, viewport, px(0.)));
                 // Compare content coordinates: wheel scrolling moves the control
                 // and offset together. Reflow above it changes only its position.
-                let geometry = focused.then_some((
+                let geometry = (
                     self.expanded,
                     viewport.size,
                     control.size,
                     (control.top() - viewport.top() - scroll.offset().y).round(),
-                ));
-                if previous.replace(geometry) == geometry
-                    || !focused
+                );
+                // Remember visibility on wheel-only frames too. A new focus
+                // always reveals; reflow only follows a previously visible stop.
+                let last = previous.replace(focused.then_some((geometry, shown.get())));
+                if !focused
+                    || last.is_some_and(|(old, visible)| {
+                        old == geometry || (self.list.targets.is_some() && !visible)
+                    })
                     || (self.list.targets.is_none() && !window.last_input_was_keyboard())
                 {
                     return;
