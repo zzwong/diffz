@@ -1139,20 +1139,75 @@ fn narrow_comments(
     (app, visual)
 }
 
+fn threads_then_conversation(threads: usize, comments: u64) -> Opened {
+    let mut review = threaded_review();
+    review.snapshot.comments.truncate(threads);
+    review.snapshot.overview.conversation = (1..=comments)
+        .map(|id| diffz_core::review_details::ConversationComment {
+            id,
+            author: "Reader".into(),
+            body: format!("General question {id}."),
+            created_at: None,
+        })
+        .collect();
+    review
+}
+
+#[gpui_kit::test]
+fn paging_from_the_last_thread_into_conversation_keeps_focus_usable(cx: &mut TestAppContext) {
+    let (app, visual) = narrow_comments(threads_then_conversation(3, 10), cx);
+    visual.update(|w, cx| {
+        let list = "overview-scroll-comments";
+        let third = ("overview-thread", 2usize);
+        for _ in 0..6 {
+            w.press("tab", cx);
+        }
+        assert_visible_focus(w, list, third);
+        w.press("pagedown", cx);
+        settle(w, cx);
+        let clipped = w.find(third).bounds();
+        let viewport = w.find(list).bounds();
+        assert!(clipped.top() < viewport.top() && clipped.center().y >= viewport.top());
+        assert_eq!(
+            w.find(third).focused(),
+            Some(false),
+            "{clipped:?} in {viewport:?}"
+        );
+        assert_eq!(w.find(list).focused(), Some(true));
+        w.press("enter", cx);
+        assert!(app.read(cx).thread_root.is_none());
+        w.press("pagedown", cx);
+        settle(w, cx);
+        let end = w.find(third).bounds();
+        assert!(end.bottom() < viewport.top());
+        assert_eq!(w.find(list).focused(), Some(true));
+        w.press("end", cx);
+        settle(w, cx);
+        assert_eq!(w.find(third).bounds(), end);
+        assert_eq!(w.find(list).focused(), Some(true));
+        w.press("pageup", cx);
+        settle(w, cx);
+        assert_visible_focus(w, list, third);
+        w.press("enter", cx);
+        assert_eq!(app.read(cx).thread_root, Some(3));
+        w.press("escape", cx);
+        settle(w, cx);
+        assert_visible_focus(w, list, third);
+        let returned = w.find(third).bounds();
+        w.press("pageup", cx);
+        settle(w, cx);
+        assert!(w.find(third).bounds().top() > returned.top());
+        assert_visible_focus(w, list, ("overview-thread", 1usize));
+        w.press("home", cx);
+        settle(w, cx);
+        assert_visible_focus(w, list, ("overview-thread", 0usize));
+    });
+}
+
 #[gpui_kit::test]
 fn passive_pages_and_wheel_reading_do_not_activate_hidden_threads(cx: &mut TestAppContext) {
     for key in ["end", "wheel"] {
-        let mut review = threaded_review();
-        review.snapshot.comments.truncate(1);
-        review.snapshot.overview.conversation = (1..=16)
-            .map(|id| diffz_core::review_details::ConversationComment {
-                id,
-                author: "Reader".into(),
-                body: format!("General question {id}."),
-                created_at: None,
-            })
-            .collect();
-        let (app, visual) = narrow_comments(review, cx);
+        let (app, visual) = narrow_comments(threads_then_conversation(1, 16), cx);
         visual.update(|w, cx| {
             let list = "overview-scroll-comments";
             let first = ("overview-thread", 0usize);

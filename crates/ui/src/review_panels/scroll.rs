@@ -76,12 +76,22 @@ impl PanelList {
             "end" => viewport.bottom(),
             _ => viewport.center().y,
         };
+        // Two tall cards can straddle a page. Only reveal a new opener at
+        // the advancing edge: refocusing won't reveal the old one, and
+        // scrolling back to it would stall repeated page keys.
+        let entering = match key {
+            "pagedown" => aim..viewport.bottom(),
+            "pageup" => viewport.top()..aim,
+            _ => aim..aim,
+        };
         let target = targets
             .borrow()
             .iter()
-            // Two tall cards can straddle a page. Allow the one whose
-            // centre is here and let focus reveal the rest of its ring.
-            .filter(|(_, b)| (viewport.top()..viewport.bottom()).contains(&(b.center().y + shift)))
+            .filter(|(_, b)| b.size.height <= viewport.size.height - SPACE_12 * 2.)
+            .filter(|(focus, b)| {
+                fits(*b, viewport, shift)
+                    || (!focus.is_focused(window) && entering.contains(&(b.center().y + shift)))
+            })
             .min_by_key(|(_, b)| {
                 (
                     !fits(*b, viewport, shift),
