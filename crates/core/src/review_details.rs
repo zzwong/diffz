@@ -700,32 +700,59 @@ fn resolve(
 /// Built once per comment load, including refreshes that keep the patch ID.
 /// A reply cannot move its root or make an outdated thread look current.
 pub struct ThreadIndex {
-    locations: HashMap<u64, ThreadLocation>,
+    by_root: HashMap<u64, usize>,
+    groups: Vec<ThreadGroup>,
+}
+
+/// Indices in the loaded comment list, never in the snapshot identity.
+pub struct ThreadGroup {
+    pub root: usize,
+    pub messages: Vec<usize>,
+    location: ThreadLocation,
 }
 
 impl ThreadIndex {
     pub fn new(snapshot: &Snapshot) -> Self {
         let mut validated = HashMap::new();
-        let mut locations = HashMap::new();
-        for c in &snapshot.comments {
+        let mut by_root = HashMap::new();
+        let mut groups = Vec::new();
+        for (i, c) in snapshot.comments.iter().enumerate() {
+            let index = *by_root.entry(c.root_id).or_insert_with(|| {
+                groups.push(ThreadGroup {
+                    root: i,
+                    messages: vec![],
+                    location: ThreadLocation::Outdated,
+                });
+                groups.len() - 1
+            });
+            let group = &mut groups[index];
+            group.messages.push(i);
             if c.id == c.root_id {
-                locations.insert(c.id, resolve(snapshot, c, &mut validated));
+                group.root = i;
+                group.location = resolve(snapshot, c, &mut validated);
             }
         }
-        Self { locations }
+        Self { by_root, groups }
+    }
+
+    pub fn groups(&self) -> &[ThreadGroup] {
+        &self.groups
+    }
+
+    pub fn group(&self, root: u64) -> Option<&ThreadGroup> {
+        self.by_root.get(&root).map(|i| &self.groups[*i])
     }
 
     pub fn location(&self, root: u64) -> ThreadLocation {
-        self.locations
-            .get(&root)
-            .cloned()
+        self.group(root)
+            .map(|g| g.location.clone())
             .unwrap_or(ThreadLocation::Outdated)
     }
 
     pub fn markers(&self, file: &FileId) -> std::collections::HashSet<(Side, u32)> {
-        self.locations
-            .values()
-            .filter_map(|location| match location {
+        self.groups
+            .iter()
+            .filter_map(|group| match &group.location {
                 ThreadLocation::Line(p) if &p.file == file => Some((p.side, p.line)),
                 _ => None,
             })
@@ -742,12 +769,11 @@ impl ThreadIndex {
         let context = file
             .line(point.side, point.line)
             .filter(|r| r.kind == crate::patch::RowKind::Context);
-        snapshot
-            .comments
+        self.groups
             .iter()
-            .filter(|c| c.id == c.root_id)
-            .filter_map(|c| {
-                let matches = match self.locations.get(&c.id)? {
+            .filter_map(|group| {
+                let c = snapshot.comments.get(group.root)?;
+                let matches = match &group.location {
                     ThreadLocation::Line(p) if p.file == point.file => {
                         let n = if p.side == point.side {
                             point.line

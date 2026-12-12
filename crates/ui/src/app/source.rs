@@ -1,5 +1,5 @@
 use super::{shutdown::SaveState, *};
-use crate::{media, review_panels::thread_roots};
+use crate::media;
 use diffz_core::{
     commits::group_by_commit, file_tree::RowGroup, lens::Report, review_details::Release,
 };
@@ -11,7 +11,6 @@ impl Active {
         blame: diffz_core::review_details::BlameRead,
     ) {
         // The same patch can return with different comments on refresh.
-        self.thread_roots = thread_roots(&snapshot);
         self.threads = diffz_core::review_details::ThreadIndex::new(&snapshot);
         self.snapshot = snapshot;
         self.blame = blame;
@@ -656,7 +655,6 @@ impl Workbench {
             });
         }
         self.active = Some(Active {
-            thread_roots: thread_roots(&opened.snapshot),
             progress: Active::count_progress(&opened.snapshot, &opened.view),
             threads: diffz_core::review_details::ThreadIndex::new(&opened.snapshot),
             snapshot: Arc::new(opened.snapshot),

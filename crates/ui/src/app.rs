@@ -99,7 +99,6 @@ pub(crate) struct RevisionOffer {
 
 pub(crate) struct Active {
     pub snapshot: Arc<Snapshot>,
-    pub thread_roots: Vec<usize>,
     pub threads: diffz_core::review_details::ThreadIndex,
     pub expanded_checks: std::collections::BTreeSet<crate::review_panels::CheckGroup>,
     pub description_list: crate::review_panels::PanelList,

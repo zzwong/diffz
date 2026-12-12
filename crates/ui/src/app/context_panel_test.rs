@@ -844,6 +844,38 @@ fn jump_then_enter_reads_the_marked_line_and_refresh_removes_stale_markers(
 }
 
 #[gpui_kit::test]
+fn gutter_reader_keeps_interleaved_replies_under_their_own_excerpt(cx: &mut TestAppContext) {
+    cx.update(crate::commands::bind);
+    let (app, visual) = rooted_workbench(cx);
+    visual.update(|window, cx| {
+        let mut review = threaded_review();
+        let comments = &mut review.snapshot.comments;
+        comments.truncate(4);
+        // A reply arrives before its root. Preserve that order and the first
+        // appearance of each thread rather than sorting by provider ID.
+        comments[0].root_id = 3;
+        comments[3].root_id = 3;
+        app.update(cx, |a, cx| {
+            a.install(review, vec![], cx);
+            a.jump_to_thread(3, window, cx);
+        });
+        settle(window, cx);
+        window.press("enter", cx);
+        settle(window, cx);
+        let message = |id: usize| window.find(("line-thread-comment", id)).bounds().top();
+        let tops = [
+            window.find("thread-code-3").bounds().top(),
+            message(1),
+            message(3),
+            message(4),
+            window.find("thread-code-2").bounds().top(),
+            message(2),
+        ];
+        assert!(tops.windows(2).all(|p| p[0] < p[1]), "{tops:?}");
+    });
+}
+
+#[gpui_kit::test]
 fn scrolled_threads_open_by_keyboard_and_return_to_the_visible_opener(cx: &mut TestAppContext) {
     cx.update(crate::commands::bind);
     let (workbench, visual) = rooted_workbench(cx);

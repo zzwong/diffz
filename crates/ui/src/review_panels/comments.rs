@@ -9,25 +9,13 @@ use crate::{
     theme::Ground,
 };
 use diffz_core::{
-    domain::{Snapshot, ThreadComment},
+    domain::ThreadComment,
     review_details::{ThreadLocation, short_timestamp, visible_markdown},
 };
 use gpui_kit::{prelude::*, *};
-use std::collections::BTreeMap;
 
 /// How many entries one page of the list holds.
 const PAGE: usize = 20;
-
-/// Index each thread once per snapshot, using its earliest reply if the root is missing.
-pub(crate) fn thread_roots(snapshot: &Snapshot) -> Vec<usize> {
-    let mut roots = BTreeMap::new();
-    for (index, c) in snapshot.comments.iter().enumerate() {
-        if c.id == c.root_id || !roots.contains_key(&c.root_id) {
-            roots.insert(c.root_id, index);
-        }
-    }
-    roots
-}
 
 /// `1 message`, `3 messages`.
 fn messages(count: usize) -> String {
@@ -84,7 +72,7 @@ impl Workbench {
     pub(super) fn comment_total(&self) -> usize {
         let Some(active) = &self.active else { return 0 };
         active.drafts.len()
-            + active.thread_roots.len()
+            + active.threads.groups().len()
             + active.snapshot.overview.conversation.len()
     }
 
@@ -116,7 +104,7 @@ impl Workbench {
                 .into_any_element(),
             );
         }
-        let roots = &active.thread_roots;
+        let roots = active.threads.groups();
         let mut summary = comment_counts(
             active.drafts.len(),
             roots.len(),
@@ -190,14 +178,10 @@ impl Workbench {
                     out.push(item(entry, skin, budget, &active.comments_list));
                 }
                 1 => {
-                    let t = &active.snapshot.comments[roots[index]];
+                    let group = &roots[index];
+                    let t = &active.snapshot.comments[group.root];
                     let root = t.root_id;
-                    let count = active
-                        .snapshot
-                        .comments
-                        .iter()
-                        .filter(|c| c.root_id == root)
-                        .count();
+                    let count = group.messages.len();
                     let location = active.threads.location(root);
                     let suffix = match &location {
                         ThreadLocation::Line(_) => format!(":{}", t.line.unwrap_or(0)),
