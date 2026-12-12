@@ -782,21 +782,29 @@ impl Workbench {
             .bg(skin.surface)
             .ty(Ty::Caption)
             .text_color(skin.ink(Ink::Muted, skin.surface));
-        if self.failed_close && self.panel == Panel::None {
-            return strip
-                .child(div().flex_1().child("Could not save your changes."))
+        if self.panel == Panel::None && self.can_retry_saves() {
+            strip = strip
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_ellipsis()
+                        .child(self.footer_status().to_owned()),
+                )
                 .child(
                     button("retry-saves", "Retry Saving", skin)
                         .on(bar)
                         .on_click(cx.listener(|a, _, w, c| a.retry_saves(w, c))),
-                )
-                .child(
+                );
+            if self.failed_close {
+                strip = strip.child(
                     button("discard-on-exit", "Close Without Saving", skin)
                         .on(bar)
                         .style(ButtonStyle::Danger)
                         .on_click(cx.listener(|a, _, w, c| a.close_without_saving(w, c))),
-                )
-                .into_any_element();
+                );
+            }
+            return strip.into_any_element();
         }
         let hints: &[Hint] = if f32::from(window.viewport_size().width) < 600. {
             &[]

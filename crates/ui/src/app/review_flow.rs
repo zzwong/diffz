@@ -351,7 +351,11 @@ impl Workbench {
 
     pub(crate) fn footer_status(&self) -> &str {
         if self.failed_close {
-            "Save failed. Close the panel to retry or exit without saving."
+            if self.panel == Panel::None {
+                "Could not save your changes."
+            } else {
+                "Save failed. Close the panel to retry or exit without saving."
+            }
         } else if let Some(error) = self
             .active
             .as_ref()
@@ -369,7 +373,11 @@ impl Workbench {
         } else if self.unsaved() {
             "Saving…"
         } else if self.install_failed() {
-            "Could not save the recent review. Close to retry."
+            if self.panel == Panel::None {
+                "Could not save the recent review."
+            } else {
+                "Could not save the recent review. Close the panel to retry."
+            }
         } else {
             &self.status
         }

@@ -408,7 +408,7 @@ impl Workbench {
             cx.notify();
             return;
         }
-        if !self.can_switch_review(cx) {
+        if !self.can_queue_review(cx) {
             return;
         }
         if let Some(mut offer) = self.offered.take() {
@@ -422,11 +422,11 @@ impl Workbench {
             self.accepting = true;
             self.status = "Opening the new revision…".into();
             let generation = self.open_generation;
-            let writes = self.wait_for_recent_writes();
+            let writes = self.wait_for_installation();
             cx.spawn(async move |this, cx| {
-                writes.await;
+                let saved = writes.await;
                 let (result, offer) = cx.background_spawn(async move {
-                    let result = services.accept_revision(&mut offer.opened, initial);
+                    let result = saved.and_then(|()| services.accept_revision(&mut offer.opened, initial));
                     (result, offer)
                 }).await;
                 let _ = this.update(cx, |app, cx| {
@@ -441,7 +441,7 @@ impl Workbench {
                             app.offered = Some(offer);
                         }
                         Ok(()) => {
-                            app.install(offer.opened, offer.reports, cx);
+                            app.install_review(offer.opened, offer.reports, crate::app::Installation::Fresh, cx);
                             app.status = "The new revision is active. Older drafts stay in their session; comments were not remapped.".into();
                         }
                     }

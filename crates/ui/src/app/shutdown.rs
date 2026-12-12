@@ -1,5 +1,12 @@
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SaveState {
+    Ready,
+    Pending,
+    Failed,
+}
+
 impl Workbench {
     pub(super) fn bind_quit(view: &Entity<Self>, cx: &mut App) {
         let weak = view.downgrade();
@@ -10,19 +17,40 @@ impl Workbench {
         });
     }
 
-    fn writes_pending(&self) -> bool {
-        self.busy
+    // A source read can queue behind ordered writes. Replacing the reader or closing
+    // the window must also wait for the result of those writes.
+    pub(super) fn review_saves(&self) -> SaveState {
+        if self.busy
             || self.accepting
-            || self.recent_write.as_ref().is_some_and(|w| !w.is_closed())
             || self.view_task.is_some()
             || self
                 .active
                 .as_ref()
                 .is_some_and(|a| a.drafts.iter().any(|d| self.draft_pending(d)))
+        {
+            SaveState::Pending
+        } else if self.unsaved() || self.install_failed() {
+            SaveState::Failed
+        } else {
+            SaveState::Ready
+        }
+    }
+
+    pub(super) fn save_state(&self) -> SaveState {
+        if self.recent_write.as_ref().is_some_and(|w| !w.is_closed()) {
+            SaveState::Pending
+        } else {
+            self.review_saves()
+        }
+    }
+
+    pub(crate) fn can_retry_saves(&self) -> bool {
+        self.save_state() == SaveState::Failed
     }
 
     pub(crate) fn can_close(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.writes_pending() {
+        let state = self.save_state();
+        if state == SaveState::Pending {
             self.failed_close = false;
             self.status = "Let pending changes finish saving before you close.".into();
             cx.notify();
@@ -30,7 +58,7 @@ impl Workbench {
         }
         // A failed save has no completion left to wait for. Offer an explicit
         // choice rather than interpreting repeated Quit shortcuts as consent.
-        if self.unsaved() || self.install_failed() {
+        if state == SaveState::Failed {
             self.failed_close = true;
             cx.notify();
             return false;
@@ -41,7 +69,7 @@ impl Workbench {
     }
 
     pub(crate) fn close_without_saving(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.failed_close && !self.writes_pending() {
+        if self.failed_close && self.can_retry_saves() {
             self.open_cancel.cancel();
             self.media.close();
             self.discarding_on_exit = true;
@@ -52,7 +80,7 @@ impl Workbench {
     }
 
     pub(crate) fn retry_saves(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.failed_close || self.writes_pending() {
+        if !self.can_retry_saves() {
             return;
         }
         self.failed_close = false;
@@ -63,7 +91,7 @@ impl Workbench {
             self.diff_focus.focus(window, cx);
         }
         if self.install_failed() {
-            self.promote_active(self.last_promotion_resume, cx);
+            self.promote_active(self.last_promotion, cx);
         }
         if let Some(active) = &self.active {
             let drafts: Vec<_> = active

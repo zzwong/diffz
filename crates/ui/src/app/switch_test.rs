@@ -346,6 +346,8 @@ fn a_failed_resume_write_retains_home_order_and_can_retry(cx: &mut TestAppContex
     assert!(cx.simulate_close());
 }
 
+mod installation;
+
 #[gpui_kit::test]
 fn platform_quit_flushes_edits_before_the_debounce(cx: &mut TestAppContext) {
     let (_dir, services, view, cx) = offered(cx);

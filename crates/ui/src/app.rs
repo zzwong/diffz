@@ -85,6 +85,12 @@ pub(crate) enum ApprovalRead {
     Read(Vec<diffz_core::trail::ApprovalEvent>),
     Unavailable(String),
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Installation {
+    Resume,
+    Fresh,
+}
+
 pub(crate) struct RevisionOffer {
     pub opened: Opened,
     pub reports: Vec<diffz_core::lens::Report>,
@@ -190,7 +196,7 @@ pub(crate) struct Workbench {
     pub(crate) revision_focus: FocusHandle,
     pub(crate) failed_close: bool,
     discarding_on_exit: bool,
-    last_promotion_resume: bool,
+    last_promotion: Installation,
     promotion_failed: Arc<std::sync::atomic::AtomicBool>,
     pub prepared: Option<PreparedReview>,
     pub verdict: Verdict,
@@ -545,7 +551,7 @@ impl Workbench {
             revision_focus: cx.focus_handle(),
             failed_close: false,
             discarding_on_exit: false,
-            last_promotion_resume: false,
+            last_promotion: Installation::Fresh,
             promotion_failed: Default::default(),
             prepared: None,
             verdict: Verdict::Comment,
@@ -751,7 +757,14 @@ impl Workbench {
             let result = task.await;
             let _ = this.update(cx, |app, cx| {
                 app.status = match (result, success) {
-                    (Ok(()), None) => return,
+                    // Finishing an unrelated settings write can make Retry Saving
+                    // available again for a failed review write.
+                    (Ok(()), None) => {
+                        if app.can_retry_saves() {
+                            cx.notify();
+                        }
+                        return;
+                    }
                     (Ok(()), Some(message)) => message.into(),
                     (Err(e), _) => format!("{failure}: {}", e.message),
                 };
