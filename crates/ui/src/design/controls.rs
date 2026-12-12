@@ -704,6 +704,7 @@ pub struct Segmented {
     skin: Skin,
     ground: Ground,
     segments: Vec<Segment>,
+    wrap: bool,
     chosen: usize,
     on_pick: Option<PickHandler>,
     focus: Option<FocusHandle>,
@@ -721,6 +722,7 @@ pub fn segmented(
         skin,
         ground: Ground::Surface,
         segments: Vec::new(),
+        wrap: false,
         chosen: 0,
         on_pick: None,
         focus: None,
@@ -729,6 +731,12 @@ pub fn segmented(
 }
 
 impl Segmented {
+    /// Keep every choice in reach when a floating panel leaves less than a row.
+    pub fn wrap(mut self) -> Self {
+        self.wrap = true;
+        self
+    }
+
     pub fn on(mut self, ground: Ground) -> Self {
         self.ground = ground;
         self
@@ -826,6 +834,7 @@ impl Segmented {
             .role(Role::RadioGroup)
             .aria_label(self.label.clone())
             .h(SEGMENT_TRACK_HEIGHT)
+            .when(self.wrap, |s| s.h_auto().max_w_full().flex_wrap())
             .p(SPACE_2)
             .flex()
             .flex_shrink_0()

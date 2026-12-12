@@ -659,6 +659,28 @@ mod tests {
     }
 
     #[test]
+    fn comparison_controls_contrast_with_their_actual_fills() {
+        let check = |ink, fill, minimum| {
+            let ratio = to_rgb(ink).contrast_ratio(to_rgb(fill));
+            assert!(ratio >= minimum, "{ink:?} on {fill:?} is {ratio}:1");
+        };
+        for skin in [Skin::new(true), Skin::new(false)] {
+            for ground in [Ground::Raised, Ground::Base] {
+                let fill = skin.ground(ground);
+                check(skin.ink(Ink::Text, fill), fill, 4.5);
+                check(skin.ink(Ink::Muted, fill), fill, 4.5);
+                check(skin.focus_ring(ground), fill, 3.);
+            }
+            for chosen in [false, true] {
+                let colors = crate::design::segment_colors(chosen, skin, Ground::Base);
+                let fill = colors.fill.unwrap_or_else(|| skin.control(Ground::Base));
+                check(colors.ink, fill, 4.5);
+                check(colors.hover_ink, colors.hover.unwrap_or(fill), 4.5);
+            }
+        }
+    }
+
+    #[test]
     fn splitter_edges_contrast_with_the_panel_and_the_page() {
         let mut spec = SkinSpec::builtin(Mode::Dark);
         spec.base = Rgb(16, 16, 16);

@@ -1,9 +1,10 @@
-//! The 2-up compare shown in place of the diff rows for a changed image.
+//! Changed-file comparison. Only the selected pair participates in the extra modes.
+use super::comparison::{Mode, PairId, eligible};
 use super::*;
 use crate::app::{Panel, Workbench};
 use crate::design::{
-    MEDIA_STACK_BELOW, MediaBody, SPACE_8, SPACE_12, SPACE_16, button, media_card, media_note,
-    media_pair, note, reveal_media_bounds,
+    MEDIA_STACK_BELOW, MediaBody, SEGMENT_TRACK_HEIGHT, SPACE_4, SPACE_8, SPACE_16, Segment,
+    SetPercent, Swipe, comparison_mat, loading, media_card, media_pair, note, segmented, slider,
 };
 use crate::theme::Ground;
 use diffz_core::domain::Snapshot;
@@ -176,6 +177,72 @@ impl Workbench {
                 .iter()
                 .any(|state| matches!(state, ImageState::Failed(_) | ImageState::Refused { .. }));
         let skin = self.skin();
+        let availability = eligible(&before, &after);
+        let store = self.media.store.as_mut()?;
+        let pair = availability
+            .is_ok()
+            .then(|| PairId::current(store, &file_id))
+            .flatten();
+        let compare = &mut self.media.compare;
+        if compare.pair != pair {
+            compare.reset(store, pair);
+        }
+        let width = self.diff_pane_width(window);
+        let stacked = width < f32::from(MEDIA_STACK_BELOW);
+        let compare = &self.media.compare;
+        let header = div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .px(SPACE_16)
+            .flex_shrink_0()
+            .min_h(SEGMENT_TRACK_HEIGHT)
+            .mb(SPACE_4);
+        let header = match availability {
+            Ok(()) => header.child(self.mode_picker(cx)),
+            Err(why) => header.child(note("compare-why", why, skin, Ground::Base)),
+        };
+        let body = if let (ImageState::Ready(a), ImageState::Ready(b)) = (&before, &after)
+            && compare.mode != Mode::Pair
+        {
+            self.composite(a, b, &paths[1], cx).into_any_element()
+        } else {
+            self.side_by_side(&file_id, &paths, [&before, &after], stacked, cx)
+                .into_any_element()
+        };
+        let pane = div()
+            .id("image-compare")
+            .track_focus(&self.diff_focus)
+            .key_context("WorkbenchDiff")
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .bg(skin.base)
+            .when(
+                self.inspector_visible && f32::from(window.viewport_size().width) < 1100.,
+                |d| d.pr(px(self.overview_width)),
+            )
+            .child(
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .pt(SPACE_16)
+                    .child(header)
+                    .child(body),
+            );
+        Some(pane.into_any_element())
+    }
+
+    fn side_by_side(
+        &self,
+        file_id: &diffz_core::domain::FileId,
+        paths: &[String; 2],
+        [before, after]: [&ImageState; 2],
+        stacked: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let skin = self.skin();
         let card = |side: Side, state: &ImageState, cx: &mut Context<Self>| {
             let shown = media_side(side);
             let path = match side {
@@ -200,7 +267,8 @@ impl Workbench {
                 .when(compact_cards, |card| card.compact())
                 .a11y_label(a11y_label(shown, path, state))
                 .focus_handle(self.media.card_focus(side))
-                .measured_by(&self.media.cards[side as usize])
+                .measured_by(&self.media.compare.anchors[side as usize])
+                .when(self.media.compare.pair.is_some(), |c| c.checker())
                 .when_some(facts_line(state), |c, facts| c.facts(facts))
                 .when_some(kind(state), |c, kind| c.kind(kind))
                 .when(matches!(state, ImageState::Ready(_)), |c| {
@@ -209,62 +277,114 @@ impl Workbench {
                     }))
                 })
         };
-        let mut lines = Vec::new();
-        lines.extend(mode);
-        let dimensions = dimension_change(&before, &after, compact);
-        let bytes = byte_change(&before, &after);
-        // The arrow row elides its trailing text. Keep the byte count out of
-        // that row when the pane is too narrow to place the cards side by side.
-        match (dimensions, bytes) {
-            (Some(d), Some(b)) if !stacked => lines.push(format!("{d} · {b}")),
-            (d, b) => lines.extend(d.into_iter().chain(b)),
-        }
-        let label = lines.join(" · ");
-        let caption = div()
-            .id("image-change")
+        let pair = media_pair(
+            card(Side::Left, before, cx),
+            card(Side::Right, after, cx),
+            stacked,
+        );
+        div()
+            .id("comparison-cards")
+            .debug_selector(|| "comparison-cards".into())
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.media.compare.scroll)
+            .child(div().p(SPACE_16).child(pair))
+    }
+
+    fn mode_picker(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let compare = &self.media.compare;
+        let pick = cx.listener(|view, ix: &usize, window, cx| {
+            view.media.compare.mode_focus.focus(window, cx);
+            if view.media.compare.mode != Mode::ALL[*ix] {
+                view.change_comparison(Mode::ALL[*ix], 50, cx);
+            }
+        });
+        segmented("compare-modes", "Image comparison", self.skin())
+            .on(Ground::Base)
+            .wrap()
+            .segments(Mode::ALL.map(|m| Segment::new(m.label())))
+            .chosen(compare.mode as usize)
+            .focus_handle(&compare.mode_focus)
+            .on_pick(move |ix, w, c| pick(&ix, w, c))
+    }
+
+    fn composite(&self, a: &Ready, b: &Ready, path: &str, cx: &mut Context<Self>) -> Div {
+        let skin = self.skin();
+        let state = &self.media.compare;
+        let mode = state.mode;
+        let t = state.percent;
+        let mut body = div()
             .flex()
             .flex_col()
-            .when(!lines.is_empty(), |d| {
-                d.role(Role::Status).aria_label(label)
-            })
-            // Reserve the caption even when only one side exists.
-            .when(lines.is_empty(), |d| {
-                d.child(media_note(None::<String>, skin, Ground::Base))
-            })
-            .children(lines.into_iter().map(|line| {
-                media_note(Some(line.clone()), skin, Ground::Base).debug_selector(|| line)
-            }));
-        let before_card = card(Side::Left, &before, cx);
-        let after_card = card(Side::Right, &after, cx);
-        // With the context panel floating, keep stacked previews at single-card
-        // width so widening the column doesn't push the second landscape below it.
-        let pair = media_pair(before_card, after_card, stacked).when(stacked && floating, |pair| {
-            pair.max_w(MEDIA_STACK_BELOW / 2. - SPACE_16 * 2.)
-                .self_center()
-        });
-        Some(
-            div()
-                .id("image-compare")
-                .track_focus(&self.diff_focus)
-                .key_context("WorkbenchDiff")
-                .size_full()
-                .max_w(width)
-                .min_w_0()
-                .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(&self.media.compare_scroll)
-                .bg(skin.base)
-                .child(
-                    div()
-                        .p(if tight { SPACE_8 } else { SPACE_16 })
-                        .flex()
-                        .flex_col()
-                        .gap(SPACE_12)
-                        .child(caption)
-                        .child(self.reveal_focused_card(pair, window, cx)),
-                )
-                .into_any_element(),
-        )
+            .flex_1()
+            .min_h_0()
+            .gap(SPACE_8)
+            .p(SPACE_16);
+        let mut swipe = None;
+        if matches!(mode, Mode::Swipe | Mode::Onion) {
+            let update = cx.listener(move |view, percent: &u8, _, cx| {
+                view.change_comparison(mode, *percent, cx)
+            });
+            let set: SetPercent = Rc::new(move |v, w, c| update(&v, w, c));
+            let label = if mode == Mode::Swipe {
+                swipe = Some(Swipe {
+                    after: b.image.clone(),
+                    divider: t,
+                    focus: state.range_focus.clone(),
+                    set: set.clone(),
+                });
+                "Before"
+            } else {
+                "After"
+            };
+            body = body.child(slider(
+                "compare-percent",
+                label,
+                t,
+                &state.range_focus,
+                skin,
+                Ground::Base,
+                set,
+            ));
+        }
+        let mut label = format!("{}: {path}", mode.label());
+        let image = match (mode, t) {
+            (Mode::Swipe, _) | (Mode::Onion, 0) => a.image.clone(),
+            (Mode::Onion, 100) => b.image.clone(),
+            _ => {
+                let Some(output) = state.output() else {
+                    return if state.pending() {
+                        body.child(loading(
+                            "comparing",
+                            "Comparing images…",
+                            skin,
+                            Ground::Base,
+                        ))
+                    } else {
+                        body.child(note(
+                            "compare-limit",
+                            "The comparison exceeds the image memory limit.",
+                            skin,
+                            Ground::Base,
+                        ))
+                    };
+                };
+                if mode == Mode::Difference {
+                    let count = pixels::summary(output.changed, a.facts.pixels());
+                    label.push_str(&format!(", {count}"));
+                    body = body.child(note(
+                        "changed-pixels",
+                        format!("{count} · White marks changes."),
+                        skin,
+                        Ground::Base,
+                    ));
+                }
+                output.image.clone()
+            }
+        };
+        body.child(comparison_mat(image, label, swipe, skin))
     }
 
     /// The width the diff pane gets beside the panels that are open.

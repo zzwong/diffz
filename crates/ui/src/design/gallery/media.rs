@@ -208,12 +208,12 @@ impl Gallery {
                         .child(media_note(Some(change), skin, Ground::Base))
                         .child(media_pair(
                             opens(
-                                image("media-before", MediaSide::Before, &before, "PNG"),
+                                image("media-before", MediaSide::Before, &before, "PNG").checker(),
                                 Pair::Settings,
                                 MediaSide::Before,
                             ),
                             opens(
-                                image("media-after", MediaSide::After, &after, "JPEG"),
+                                image("media-after", MediaSide::After, &after, "JPEG").checker(),
                                 Pair::Settings,
                                 MediaSide::After,
                             ),
@@ -375,7 +375,10 @@ impl Gallery {
                 ),
             ),
         ];
-        vec![block("media", "Media card", None, skin, states)]
+        vec![
+            self.range_sample(cx),
+            block("media", "Media card", None, skin, states),
+        ]
     }
 
     /// The viewer over the gallery: the window less a margin, the picture fitted inside.
@@ -578,7 +581,8 @@ mod tests {
             });
         };
         let at = |cx: &mut VisualTestContext| gallery.read_with(cx, |g, _| g.viewer);
-        cx.simulate_keystrokes("tab tab tab tab tab tab tab");
+        // The slider is the first stop on the page after the gallery chrome.
+        cx.simulate_keystrokes("tab tab tab tab tab tab tab tab");
         for (side, arrow, other) in [
             (MediaSide::Before, "right", MediaSide::After),
             (MediaSide::After, "left", MediaSide::Before),

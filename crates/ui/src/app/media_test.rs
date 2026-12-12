@@ -1,6 +1,7 @@
 //! Changed images in a local review: the file on screen is read and nothing else, a review
 //! replaced while its images decode keeps none of them, and closing a review takes its images
 //! out of the window's atlas.
+mod comparison;
 use super::Workbench;
 use crate::media::{ImageKey, ImageState};
 use diffz_core::{

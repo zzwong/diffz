@@ -12,6 +12,7 @@ use gpui_kit::{Role as A11yRole, prelude::*, *};
 
 mod media;
 mod playback;
+mod range;
 
 /// The candidates the weight specimen draws. The interface family comes first; the rest are
 /// the families the Linux choice was made between.
@@ -107,6 +108,7 @@ pub struct Gallery {
     splitter_anchor: AnchorSlot,
     panel_width: Pixels,
     reason: Option<SharedString>,
+    range: range::Sample,
     pictures: media::Pictures,
     animation_focus: [FocusHandle; 2],
     animation_pane: AnchorSlot,
@@ -260,6 +262,7 @@ impl Gallery {
             splitter_anchor: AnchorSlot::new(),
             panel_width: SAMPLE_ROW_WIDTH / 2.,
             reason: None,
+            range: range::Sample::new(window, cx),
             pictures: media::Pictures::Pending,
             animation_focus,
             animation_pane: AnchorSlot::new(),
@@ -2051,7 +2054,8 @@ impl Gallery {
     fn pick_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         // The picker preserves focus on click. A hidden specimen must not scroll
         // its page back into position when the page mounts again.
-        if self.splitter_focus.is_focused(window)
+        if self.range.focus.is_focused(window)
+            || self.splitter_focus.is_focused(window)
             || self
                 .animation_focus
                 .iter()

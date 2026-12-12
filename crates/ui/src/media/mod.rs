@@ -1,6 +1,8 @@
 //! Changed images in local and GitHub PR reviews: which files are drawn, the store that reads
 //! and decodes them, the 2-up compare shown in place of the diff rows, and the viewer.
 mod compare;
+mod comparison;
+mod pixels;
 mod playback;
 mod store;
 mod viewer;
@@ -425,6 +427,7 @@ pub(crate) struct ViewerAt {
 /// two cards, which the viewer gives focus back to.
 pub(crate) struct MediaView {
     pub store: Option<MediaStore>,
+    compare: comparison::Comparison,
     slots: DecodeSlots,
     generation: u64,
     pub viewer: Option<ViewerAt>,
@@ -449,6 +452,7 @@ impl MediaView {
     pub fn new(cx: &mut App) -> Self {
         Self {
             store: None,
+            compare: comparison::Comparison::new(cx),
             slots: cx.default_global::<DecodeSlots>().clone(),
             generation: 0,
             viewer: None,
@@ -499,6 +503,7 @@ impl MediaView {
         self.viewer = None;
         self.reset_comparison();
         if let Some(mut store) = self.store.take() {
+            self.compare.reset(&mut store, None);
             self.retired.extend(store.close());
         }
     }
@@ -548,6 +553,11 @@ impl MediaView {
             out.extend(store.take_retired());
         }
         out
+    }
+
+    #[cfg(test)]
+    pub fn comparison_output(&self) -> Option<Arc<RenderImage>> {
+        self.compare.output().map(|o| o.image.clone())
     }
 
     /// Images decoded and not yet retired.

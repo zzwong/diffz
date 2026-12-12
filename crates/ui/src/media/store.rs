@@ -138,6 +138,9 @@ struct Entry {
     shown: u64,
 }
 
+/// A charge for one padded output, from dispatch through its last paint.
+pub(super) struct Reservation(u64);
+
 pub(crate) struct MediaStore {
     snapshot: SnapshotId,
     generation: u64,
@@ -376,11 +379,31 @@ impl MediaStore {
         }
     }
 
+    pub(super) fn reserve(&mut self, bytes: u64) -> Option<Reservation> {
+        if self.closed || self.cancel.cancelled() || bytes > self.limit {
+            return None;
+        }
+        self.retained += bytes;
+        self.trim();
+        if self.retained > self.limit {
+            self.retained -= bytes;
+            return None;
+        }
+        Some(Reservation(bytes))
+    }
+
+    pub(super) fn retire(&mut self, reservation: Reservation, image: Option<Arc<RenderImage>>) {
+        self.retained -= reservation.0;
+        if let Some(image) = image {
+            debug_assert_eq!(held(&image), reservation.0);
+            self.retired.push(image);
+        }
+    }
+
     pub fn state(&self, key: &ImageKey) -> Option<&ImageState> {
         self.entries.get(key).map(|entry| &entry.state)
     }
 
-    #[cfg(test)]
     pub fn ready(&self, key: &ImageKey) -> Option<&Ready> {
         match self.state(key)? {
             ImageState::Ready(ready) => Some(ready),

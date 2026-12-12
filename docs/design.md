@@ -235,6 +235,13 @@ state directory and opens no review.
   side solves the ring against its own ground, `Surface` on the panel and
   `Base` on the page. In Frames, Tab scrolls the divider into view. Drag it
   or use Left and Right.
+- `slider.rs`: `slider` is a single tab stop with a visible label and a
+  percentage. It exposes a named slider with the current value, bounds 0 and
+  100, step 1 and value actions. Left and Down subtract one point, Right and
+  Up add one, and Home and End jump to the ends. Press the rail to jump or
+  drag past its bounds to reach either end. The thumb and focus ring use the
+  ring ink on the actual ground; the rail uses Muted. Try it on Media in the
+  gallery. A second drag surface can share that keyboard stop.
 - `rows.rs`: `ListRow` with the cursor, current and chosen looks above (its tail
   can be set in the code font), match letters, one or several keycaps, a check
   for the row in use, an optional code prefix (a short SHA), a line of chips, a
@@ -396,6 +403,22 @@ state directory and opens no review.
   WebP stays still: the codec can allocate from a later frame’s dimensions
   before checking them, and even the checked still workspace exceeds the
   playback allowance.
+
+- `media/mat.rs`: changed still images start side by side. Only equal original
+  dimensions and two full-resolution textures enable the other modes. The
+  segmented choice stays above the scrolling cards and wraps in a narrow pane.
+  Both cards and controls leave room for a floating context panel. Tab and
+  Shift-Tab reveal the focused card, including on return from the viewer.
+  A checker of Base and its control hover fill marks transparent pixels inside
+  the fitted picture. A thin fit keeps at least one device pixel on each axis.
+  Swipe clips both versions at the same divider without changing their fit.
+  Drag the picture or adjust the Before slider. Onion Skin varies the share
+  of After, mixing colour weighted by alpha and returning straight pixels;
+  its endpoints use the originals. Difference marks a pixel white if any
+  straight colour or alpha byte differs and black otherwise. Its count and
+  percentage exclude the replicated border. Blend and difference run off the
+  interface thread and charge a single padded result to the review's image
+  budget.
 - `markdown.rs`: the rendered-Markdown style for descriptions and comments, and
   `markdown`, which applies it at the body size.
 - `a11y.rs`: the disabled state that assistive technology reads, and the
