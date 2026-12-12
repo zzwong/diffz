@@ -1812,15 +1812,176 @@ mod tests {
         assert!(!deleted.matches_excerpt("@@ -1 +1 @@\n-old", Side::Left, 1));
     }
 
+    // Git diff of lines 1..=15 with replacements at 2 and 14 and no final LF.
+    const TWO_HUNKS: &str = "diff --git a/f b/f
+--- a/f
++++ b/f
+@@ -1,5 +1,5 @@
+ 1
+-2
++new 2
+ 3
+ 4
+ 5
+@@ -11,5 +11,5 @@
+ 11
+ 12
+ 13
+-14
++new 14
+ 15
+\\ No newline at end of file
+";
+
+    #[test]
+    fn truncated_hunk_endpoints_follow_later_edits_and_context() {
+        let patch = parse_patch(TWO_HUNKS.as_bytes(), Default::default()).unwrap();
+        let file = &patch.files[0];
+        for old in 2..=16 {
+            for new in 2..=16 {
+                let prefix = format!("@@ -1,{old} +1,{new} @@\n 1\n-2\n+new 2");
+                // Only the removal at 14 advances one cursor without the other.
+                let valid = (old == new && old <= 15) || (old, new) == (14, 13);
+                assert_eq!(
+                    file.matches_excerpt(&prefix, Side::Right, 2),
+                    valid,
+                    "{prefix}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn truncated_hunk_endpoints_can_stop_inside_insertions_and_deletions() {
+        // Git diff -U0: insert three lines after 3, remove 7..=9, replace 13.
+        let patch = parse_patch(b"diff --git a/t b/t\n--- a/t\n+++ b/t\n@@ -1 +1 @@\n-1\n+one\n@@ -3,0 +4,3 @@\n+a\n+b\n+c\n@@ -7,3 +9,0 @@\n-7\n-8\n-9\n@@ -13 +13 @@\n-13\n+last\n", Default::default()).unwrap();
+        for (old, new, valid) in [
+            (3, 3, true),
+            (3, 4, true),
+            (3, 6, true),
+            (4, 5, false),
+            (4, 7, true),
+            (6, 9, true),
+            (7, 9, true),
+            (9, 9, true),
+            (8, 10, false),
+            (10, 10, true),
+            (12, 13, false),
+            (13, 12, true),
+            (13, 14, true),
+            (14, 13, true),
+            (14, 12, false),
+        ] {
+            let prefix = format!("@@ -1,{old} +1,{new} @@\n-1");
+            assert_eq!(
+                patch.files[0].matches_excerpt(&prefix, Side::Left, 1),
+                valid,
+                "{prefix}"
+            );
+        }
+    }
+
+    #[test]
+    fn truncated_hunk_endpoints_near_the_line_limit_do_not_wrap() {
+        let patch = parse_patch(b"diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-old\n+new\n@@ -4294967294 +4294967294 @@\n-last\n+changed\n", Default::default()).unwrap();
+        let last = u32::MAX - 1;
+        for (old, new, valid) in [
+            (last - 1, last - 1, true),
+            (last, last - 1, true),
+            (last - 1, last, false),
+            (last, last, true),
+            (last, u32::MAX, false),
+        ] {
+            let prefix = format!("@@ -1,{old} +1,{new} @@\n-old");
+            assert_eq!(
+                patch.files[0].matches_excerpt(&prefix, Side::Left, 1),
+                valid,
+                "{prefix}"
+            );
+        }
+    }
+
+    const FROM_EMPTY: &str = "diff --git a/f b/f
+index e69de29bb2d1d6434b8b29ae775ad8c2e48c5391..6d4e150796aec4d9ee5a728616ba079ea2121ab3 100644
+--- a/f
++++ b/f
+@@ -0,0 +1 @@
++value
+";
+    const TO_EMPTY: &str = "diff --git a/f b/f
+index 4766ea6703e100dc2ff083dd262b8f87fbe684cc05f4b21b04169b0fcbe25f39..473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813 100644
+--- a/f
++++ b/f
+@@ -1 +0,0 @@
+-value
+";
+
+    #[test]
+    fn truncated_hunks_respect_only_full_empty_blob_ids_on_existing_paths() {
+        for (text, side, valid, invalid, short) in [
+            (
+                FROM_EMPTY,
+                Side::Right,
+                "@@ -0,0 +1 @@\n+value",
+                "@@ -1 +1 @@\n+value",
+                "e69de29..6d4e150",
+            ),
+            (
+                TO_EMPTY,
+                Side::Left,
+                "@@ -1 +0,0 @@\n-value",
+                "@@ -1 +1 @@\n-value",
+                "4766ea6..473a0f4",
+            ),
+        ] {
+            let patch = parse_patch(text.as_bytes(), Default::default()).unwrap();
+            let file = &patch.files[0];
+            assert!(file.old_path.is_some() && file.new_path.is_some());
+            assert!(file.matches_excerpt(valid, side, 1));
+            assert!(!file.matches_excerpt(invalid, side, 1));
+            let index = text.lines().nth(1).unwrap();
+            for replacement in [format!("index {short} 100644"), String::new()] {
+                let text = text.replace(index, &replacement);
+                let patch = parse_patch(text.as_bytes(), Default::default()).unwrap();
+                assert!(patch.files[0].matches_excerpt(invalid, side, 1));
+            }
+        }
+    }
+
     #[test]
     fn truncated_hunk_past_context_eof_keeps_comments_without_a_location_after_resume() {
-        use diffz_core::review_details::{ThreadIndex, ThreadLocation};
-        use serde_json::json;
-
         let rows = " first\r\n-old\r\n+new\r";
         let text = format!(
             "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n{rows}\n last\n\\ No newline at end of file\n"
         );
+        check_unplaced_after_resume(
+            &text,
+            2,
+            &format!("@@ -1,3 +1,103 @@\n{rows}"),
+            &format!("@@ -1,3 +1,3 @@\n{rows}"),
+        );
+    }
+
+    #[test]
+    fn truncated_hunk_contradictions_stay_unplaced_after_resume() {
+        check_unplaced_after_resume(
+            TWO_HUNKS,
+            2,
+            "@@ -1,14 +1,15 @@\n 1\n-2\n+new 2",
+            "@@ -1,15 +1,15 @@\n 1\n-2\n+new 2",
+        );
+        check_unplaced_after_resume(
+            FROM_EMPTY,
+            1,
+            "@@ -1 +1 @@\n+value",
+            "@@ -0,0 +1 @@\n+value",
+        );
+    }
+
+    fn check_unplaced_after_resume(text: &str, line: u32, invalid: &str, valid: &str) {
+        use diffz_core::review_details::{ThreadIndex, ThreadLocation};
+        use serde_json::json;
+
         let patch = parse_patch(text.as_bytes(), Default::default()).unwrap();
         let head = "b".repeat(40);
         let remote = target(
@@ -1834,12 +1995,13 @@ mod tests {
         )
         .unwrap();
         let mut note = json!({"id":1,"user":{"login":"Bo"},"body":"Keep","path":"f",
-            "side":"RIGHT","line":2,"commit_id":head,"diff_hunk":format!("@@ -1,3 +1,103 @@\n{rows}")});
+            "side":"RIGHT","line":line,"commit_id":head,"diff_hunk":invalid});
         let root = checked_thread(&note, &patch).unwrap();
+        assert_eq!(root.side, None);
         note["id"] = 2.into();
         note["in_reply_to_id"] = 1.into();
         note["body"] = "Reply".into();
-        note["diff_hunk"] = format!("@@ -1,3 +1,3 @@\n{rows}").into();
+        note["diff_hunk"] = valid.into();
         let reply = checked_thread(&note, &patch).unwrap();
         assert_eq!(reply.side, Some(Side::Right));
         let snapshot = Snapshot::new("Demo".into(), patch, Some(remote), vec![root, reply]);
@@ -1851,6 +2013,7 @@ mod tests {
         assert_eq!(saved.comments[0].body, "Keep");
         assert_eq!(saved.comments[1].body, "Reply");
         assert_eq!(threads.groups().len(), 1);
+        assert_eq!(threads.groups()[0].messages, [0, 1]);
         assert_eq!(threads.location(1), ThreadLocation::Outdated);
         let file = saved.patch.files[0].id.clone();
         assert!(threads.markers(&file).is_empty());
@@ -1858,7 +2021,7 @@ mod tests {
             snapshot: saved.id.clone(),
             file,
             side: Side::Right,
-            line: 2,
+            line,
             byte_column: 0,
         };
         assert!(threads.roots_at(&saved, &point).is_empty());

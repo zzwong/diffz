@@ -114,11 +114,33 @@ impl Hunk {
         )
     }
 
+    fn end_cursors(&self) -> (u32, u32) {
+        let (old, new) = self.cursors();
+        // The parser rejects overflowing ranges, including in excerpt headers.
+        (old + self.old_count, new + self.new_count)
+    }
+
+    /// Both cursors must meet at the same row boundary. A run of additions
+    /// or removals can leave one cursor unchanged for many rows.
+    fn boundary(rows: &[PatchRow], mut at: (u32, u32), end: (u32, u32)) -> Option<usize> {
+        for (i, row) in rows.iter().enumerate() {
+            if at == end {
+                return Some(i);
+            }
+            if at.0 > end.0 || at.1 > end.1 {
+                return None;
+            }
+            at.0 = row.old_line.unwrap_or(at.0);
+            at.1 = row.new_line.unwrap_or(at.1);
+        }
+        (at == end).then_some(rows.len())
+    }
+
     /// GitHub can stop the comment's unified hunk at the anchor, before
     /// the header counts are exhausted. Locate its start on *both* sides,
     /// then consume exactly the supplied prefix of that sequence of rows.
     pub fn matches_excerpt(&self, excerpt: &str, side: Side, line: u32) -> bool {
-        self.matches_excerpt_with_end(excerpt, side, line, |side| self.known_end(side))
+        self.matches_excerpt_with_end(excerpt, side, line, &[], |side| self.known_end(side))
     }
 
     fn known_end(&self, side: Side) -> Option<u32> {
@@ -131,43 +153,33 @@ impl Hunk {
         excerpt: &str,
         side: Side,
         line: u32,
+        later: &[Hunk],
         known_end: impl Fn(Side) -> Option<u32>,
     ) -> bool {
         let mut lines = excerpt.split_terminator('\n');
         let Some(header) = lines.next().and_then(|s| hunk_header(s.as_bytes(), 0).ok()) else {
             return false;
         };
-        let mut rows = self.rows.iter();
-        let mut cursors = self.cursors();
-        while cursors != header.cursors() {
-            let Some(row) = rows.next() else { return false };
-            cursors.0 = row.old_line.unwrap_or(cursors.0);
-            cursors.1 = row.new_line.unwrap_or(cursors.1);
-        }
-        // The two ranges must describe a possible slice. Check its boundary
-        // against known rows even when the provider omits the tail text.
-        let (mut old, mut new) = (header.old_count, header.new_count);
-        let mut length = 0;
-        for row in rows.clone() {
-            if old == 0 && new == 0 {
-                break;
-            }
-            if (row.old_line.is_some() && old == 0) || (row.new_line.is_some() && new == 0) {
+        let start = header.cursors();
+        let end = header.end_cursors();
+        let Some(offset) = Self::boundary(&self.rows, self.cursors(), start) else {
+            return false;
+        };
+        let mut rows = &self.rows[offset..];
+        let last = self.end_cursors();
+        if end.0 < last.0 || end.1 < last.1 {
+            let Some(limit) = Self::boundary(rows, start, end) else {
                 return false;
-            }
-            old -= u32::from(row.old_line.is_some());
-            new -= u32::from(row.new_line.is_some());
-            length += 1;
-        }
-        // A patch may omit trailing context. Only a proven file end rules
-        // out a longer prefix, and a removal or addition proves just one side.
-        if old != 0 && known_end(Side::Left).is_some_and(|end| cursors.0 + header.old_count > end)
-            || new != 0
-                && known_end(Side::Right).is_some_and(|end| cursors.1 + header.new_count > end)
+            };
+            rows = &rows[..limit];
+        } else if end != last
+            && (!self.can_continue_to(later, end)
+                || (end.0 > last.0 && known_end(Side::Left).is_some_and(|n| end.0 > n))
+                || (end.1 > last.1 && known_end(Side::Right).is_some_and(|n| end.1 > n)))
         {
             return false;
         }
-        let mut rows = rows.take(length);
+        let mut rows = rows.iter();
         let mut anchored = false;
         let mut eof_allowed = false;
         for text in lines {
@@ -196,6 +208,26 @@ impl Hunk {
             anchored |= row.number(side) == Some(line);
         }
         anchored
+    }
+
+    fn can_continue_to(&self, later: &[Hunk], end: (u32, u32)) -> bool {
+        // Skip whole hunks by their headers. Only the hunk containing the
+        // endpoint can require inspecting rows. An unseen tail is not EOF.
+        let i = later.partition_point(|h| {
+            let last = h.end_cursors();
+            last.0 <= end.0 && last.1 <= end.1
+        });
+        let Some(next) = later.get(i) else {
+            return true;
+        };
+        let start = next.cursors();
+        if end.0 >= start.0 && end.1 >= start.1 {
+            return Self::boundary(&next.rows, start, end).is_some();
+        }
+        // Omitted context advances both sides together. A range cannot
+        // enter the next hunk on one side while still in the gap on the other.
+        let prev = later[..i].last().unwrap_or(self).end_cursors();
+        end.0 <= start.0 && end.1 <= start.1 && end.0 - prev.0 == end.1 - prev.1
     }
 
     fn extent(&self, side: Side) -> (u32, u32) {
@@ -454,14 +486,18 @@ impl FileChange {
         let Some(i) = self.range_hunk(side, line, line) else {
             return false;
         };
-        self.hunks[i].matches_excerpt_with_end(excerpt, side, line, |side| self.known_end(side))
+        self.hunks[i].matches_excerpt_with_end(excerpt, side, line, &self.hunks[i + 1..], |side| {
+            self.known_end(side)
+        })
     }
 
     fn known_end(&self, side: Side) -> Option<u32> {
-        match side {
-            Side::Left if self.old_path.is_none() => return Some(0),
-            Side::Right if self.new_path.is_none() => return Some(0),
-            _ => {}
+        let (path, oid) = match side {
+            Side::Left => (&self.old_path, self.old_oid.as_deref()),
+            Side::Right => (&self.new_path, self.new_oid.as_deref()),
+        };
+        if path.is_none() || oid.is_some_and(is_empty_blob) {
+            return Some(0);
         }
         self.hunks
             .iter()
