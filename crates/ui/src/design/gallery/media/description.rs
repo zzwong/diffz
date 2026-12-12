@@ -10,7 +10,7 @@ impl Gallery {
             &self.video_focus,
             &self.scroll,
             skin,
-            |_, _, _| {},
+            self.video_press.clone(),
             move |_, w, cx| {
                 press((), w, cx);
             },
@@ -23,7 +23,7 @@ impl Gallery {
                 "Opens the pull request. Try the action here without opening a browser."
             }),
             skin,
-            pane(skin, LABEL_WIDTH * 2., action)
+            pane(skin, LABEL_WIDTH * 2., action.test_support())
                 .relative()
                 .child(self.video_anchor.probe()),
         )
@@ -35,7 +35,7 @@ impl Gallery {
         let external = if self.description_loaded {
             ready()
         } else {
-            ImageMat::Load(self.scroll.clone())
+            ImageMat::Load(self.scroll.clone(), self.load_press.clone())
         };
         let samples = [
             ImageMat::Pending,

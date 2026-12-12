@@ -8,10 +8,10 @@ pub(crate) fn description_video(
     focus: &FocusHandle,
     scroll: &ScrollHandle,
     skin: Skin,
-    press: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    press: PromptPress,
     open: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    let prompt = Prompt::new(scroll.clone(), Some(focus));
+) -> Stateful<Div> {
+    let prompt = Prompt::new(scroll.clone(), Some(focus), press);
     let on = Ground::Raised;
     let action = button(("video-open", id), "Open in Browser", skin)
         .on(on)
@@ -19,7 +19,6 @@ pub(crate) fn description_video(
         .a11y_label(format!("Open in Browser: pull request for {name}"))
         .control(false)
         .into_enabled()
-        .on_mouse_down(MouseButton::Left, press)
         .on_click(prompt.click(open));
     let action = prompt
         .guard(action)
@@ -48,13 +47,11 @@ pub(crate) fn description_video(
                 .child(action),
         )
         .on_prepaint(move |bounds, window, cx| prompt.measure(bounds, window, cx))
-        .test_support()
-        .into_any_element()
 }
 
 pub(crate) enum ImageMat {
     Pending,
-    Load(ScrollHandle),
+    Load(ScrollHandle, PromptPress),
     Failed(String),
     Ready(PicturePreview),
 }
@@ -132,26 +129,60 @@ impl PromptLayout {
     }
 }
 
-/// The name or host and the action must be visible together on both frames
-/// of a click. A clipped press reveals the prompt without arming GPUI.
+/// The occurrence outlives each frame's layout. Prepaint must be able to
+/// cancel a press even if the same bounds return before GPUI delivers a click.
+#[derive(Clone, Default)]
+pub(crate) struct PromptPress(Rc<Exposure>);
+
+#[derive(Default)]
+struct Exposure {
+    pointer: std::cell::Cell<bool>,
+    keyboard: std::cell::Cell<bool>,
+}
+
+impl PromptPress {
+    fn interrupt(&self) {
+        self.0.pointer.set(false);
+        self.0.keyboard.set(false);
+    }
+
+    fn pointer_down(&self) {
+        self.0.pointer.set(true);
+    }
+
+    fn key_down(&self) {
+        self.0.keyboard.set(true);
+    }
+
+    fn accepts(&self, event: &ClickEvent) -> bool {
+        match event {
+            ClickEvent::Keyboard(_) => self.0.keyboard.take(),
+            _ => self.0.pointer.take(),
+        }
+    }
+}
+
+/// A clipped press reveals the prompt without arming GPUI.
 #[derive(Clone)]
 struct Prompt {
     layout: Rc<std::cell::RefCell<Option<PromptLayout>>>,
     scroll: ScrollHandle,
     focus: Option<FocusHandle>,
+    press: PromptPress,
 }
 
 impl Prompt {
-    fn new(scroll: ScrollHandle, focus: Option<&FocusHandle>) -> Self {
+    fn new(scroll: ScrollHandle, focus: Option<&FocusHandle>, press: PromptPress) -> Self {
         Self {
             layout: Default::default(),
             scroll,
             focus: focus.cloned(),
+            press,
         }
     }
 
     fn measure(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-        self.layout.replace(Some(PromptLayout {
+        let layout = PromptLayout {
             tip: crate::design::tooltip::watch_tip(window, cx),
             bounds,
             clip: window
@@ -160,7 +191,11 @@ impl Prompt {
                 .intersect(&self.scroll.bounds()),
             offset: self.scroll.offset(),
             window_size: window.viewport_size(),
-        }));
+        };
+        if !layout.visible(&self.scroll, window) {
+            self.press.interrupt();
+        }
+        self.layout.replace(Some(layout));
     }
 
     fn disclosed(&self, window: &mut Window, cx: &mut App) -> bool {
@@ -186,16 +221,21 @@ impl Prompt {
         let pointer = self.clone();
         action
             .capture_key_down(move |event, window, cx| {
-                if activation(event)
-                    && !window.default_prevented()
-                    && (event.is_held || !keyboard.disclosed(window, cx))
-                {
-                    window.prevent_default();
+                if activation(event) && !window.default_prevented() {
+                    if event.is_held || !keyboard.disclosed(window, cx) {
+                        window.prevent_default();
+                    } else {
+                        keyboard.press.key_down();
+                    }
                 }
             })
             .capture_any_mouse_down(move |event, window, cx| {
-                if event.button == MouseButton::Left && !pointer.disclosed(window, cx) {
-                    cx.stop_propagation();
+                if event.button == MouseButton::Left {
+                    if pointer.disclosed(window, cx) {
+                        pointer.press.pointer_down();
+                    } else {
+                        cx.stop_propagation();
+                    }
                 }
             })
     }
@@ -206,7 +246,7 @@ impl Prompt {
     ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
         let prompt = self.clone();
         move |event, window, cx| {
-            if prompt.disclosed(window, cx) {
+            if prompt.disclosed(window, cx) && prompt.press.accepts(event) {
                 activate(event, window, cx);
             }
         }
@@ -292,10 +332,10 @@ impl DescriptionImage<'_> {
                 .aria_label(format!("{name}: {why}"))
                 .focus_visible(move |s| s.shadow(ring))
                 .child(caption(why)),
-            ImageMat::Load(scroll) => {
+            ImageMat::Load(scroll, press) => {
                 let host = self.host.expect("Load requires a disclosed host");
                 let label = wrap_host(host);
-                let prompt = Prompt::new(scroll, self.focus);
+                let prompt = Prompt::new(scroll, self.focus, press);
                 let load = button(("description-load", i), "Load", skin)
                     .style(crate::design::ButtonStyle::Quiet)
                     .on(Ground::Base)

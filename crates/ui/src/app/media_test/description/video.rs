@@ -111,6 +111,60 @@ fn video_reveal_does_not_arm_repeats_or_a_release_after_scroll(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
+fn scrolling_away_and_back_interrupts_video_and_load_presses(cx: &mut TestAppContext) {
+    let body = format!("{STILL}\n\n{VIDEO}\n\n{}", "Details.\n\n".repeat(60));
+    let at = body.find(VIDEO).unwrap();
+    let video = ("video-open", at);
+    for action in [video, ("description-action", 0)] {
+        let blobs = Arc::new(Blobs::default());
+        let (app, v) = open(cx, &body, blobs.clone());
+        let center = v.update(|w, cx| {
+            cx.set_global(OpenedReviews::default());
+            first_picture(w, cx);
+            if action == video {
+                w.press("tab", cx);
+                video_visible(w, at);
+            }
+            w.find(action).bounds().center()
+        });
+        for key in [None, Some("space"), Some("enter")] {
+            if let Some(key) = key {
+                v.update(|w, cx| down(w, cx, key, false));
+            } else {
+                v.simulate_mouse_down(center, MouseButton::Left, Default::default());
+            }
+            for dy in [-600., 600.] {
+                v.update(|w, cx| w.scroll(PANEL, ScrollDelta::Pixels(point(px(0.), px(dy))), cx));
+                settle(v);
+                v.update(|w, _| assert_eq!(w.find(action).visible(), dy > 0.));
+            }
+            v.update(|w, _| assert_eq!(w.find(action).bounds().center(), center));
+            if let Some(key) = key {
+                v.update(|w, cx| up(w, cx, key));
+            } else {
+                v.simulate_mouse_up(center, MouseButton::Left, Default::default());
+            }
+            settle(v);
+            v.update(|_, cx| {
+                assert!(cx.global::<OpenedReviews>().0.borrow().is_empty());
+                let d = app.read(cx).media.description.as_ref().unwrap();
+                assert!(!d.image(0).unwrap().consent);
+            });
+            assert!(blobs.images.lock().unwrap().is_empty());
+        }
+        v.update(|w, cx| {
+            w.press("space", cx);
+            if action == video {
+                assert_eq!(*cx.global::<OpenedReviews>().0.borrow(), [PAGE]);
+            } else {
+                let d = app.read(cx).media.description.as_ref().unwrap();
+                assert!(d.image(0).unwrap().consent);
+            }
+        });
+    }
+}
+
+#[gpui_kit::test]
 fn only_the_last_video_key_can_activate_on_the_first_release(cx: &mut TestAppContext) {
     let body = format!("{STILL}\n\n{VIDEO}");
     let at = body.find(VIDEO).unwrap();

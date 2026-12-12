@@ -172,6 +172,7 @@ impl Workbench {
                                 offset,
                                 name,
                                 focus,
+                                press: exposure,
                             } => {
                                 let handle = focus.clone();
                                 let click = cx.listener(move |app, event, window, cx| {
@@ -188,9 +189,11 @@ impl Workbench {
                                     focus,
                                     &list.scroll,
                                     skin,
-                                    press(focus),
+                                    exposure.clone(),
                                     click,
-                                );
+                                )
+                                .on_mouse_down(MouseButton::Left, press(focus))
+                                .test_support();
                                 group.child(list.item(("description-video", *offset), card))
                             }
                         };
@@ -270,7 +273,9 @@ impl Workbench {
     fn image_mat(&self, i: usize, image: &Occurrence, scroll: &ScrollHandle) -> ImageMat {
         match &image.access {
             Access::Blocked => ImageMat::Failed(Failure::Blocked.to_string()),
-            Access::Load { .. } if !image.consent => ImageMat::Load(scroll.clone()),
+            Access::Load { .. } if !image.consent => {
+                ImageMat::Load(scroll.clone(), image.press.clone())
+            }
             _ => match self.media.image_state(i) {
                 None | Some(ImageState::Pending) => ImageMat::Pending,
                 Some(ImageState::Ready(_)) => {

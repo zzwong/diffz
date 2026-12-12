@@ -1,5 +1,6 @@
 //! A projection lives only as long as the exact review that supplied its sources.
 use super::*;
+use crate::design::PromptPress;
 use diffz_core::review_details::description::{
     Access, Block, Failure, Passage, Picture, Source, blocks,
 };
@@ -64,6 +65,7 @@ pub(crate) enum Section {
         offset: usize,
         name: String,
         focus: FocusHandle,
+        press: PromptPress,
     },
 }
 
@@ -71,6 +73,7 @@ pub(crate) struct Occurrence {
     // Keep the original byte span alongside the surrounding Markdown headings.
     pub picture: Picture,
     pub focus: FocusHandle,
+    pub press: PromptPress,
     pub access: Access,
     pub consent: bool,
     // Decoded dimensions survive texture eviction, so the list doesn't jump.
@@ -236,6 +239,7 @@ impl Description {
                                 offset,
                                 name,
                                 focus: cx.focus_handle(),
+                                press: PromptPress::default(),
                             },
                         })
                         .collect(),
@@ -244,6 +248,7 @@ impl Description {
                     picture,
                     access,
                     focus: cx.focus_handle(),
+                    press: PromptPress::default(),
                     consent: false,
                     natural: None,
                 }),

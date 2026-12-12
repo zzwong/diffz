@@ -466,8 +466,8 @@ state directory and opens no review.
   Only the Load action shows the full host. Its wrapped lines set a minimum
   height that also applies while loading, after success and after refusal.
   Restoring Load on refresh leaves later pictures in place. The full host
-  and Load must fit together in the scroll
-  viewport at press and release, clear of overlays and tooltips. A modal,
+  and Load must fit together in the scroll viewport throughout the press,
+  clear of overlays and tooltips. A modal,
   panel change or inactive window interrupts the press. Activating a clipped
   prompt only focuses it and brings it into view. Holding Enter or Space
   continues an accepted press without counting as another one. Each action has its own focus stop. Resizing or reflow reveals the
@@ -482,8 +482,8 @@ state directory and opens no review.
   Video chip and a Quiet Open in Browser button. A long name ends in an
   ellipsis. The group and action still name the whole file. Tab and Shift-Tab
   reveal the card. Click, Enter or Space opens the GitHub pull request, not
-  the file. As with Load, the name and action must be visible together at
-  press and release. A clipped action comes back into view without opening
+  the file. As with Load, scrolling the name or action out of view cancels
+  the press, even if it returns. A clipped action comes back into view without opening
   the browser. A window, panel, file or review change interrupts the press.
   If Enter and Space overlap, only the most recent press can open the review,
   and only if that key is released first. The Media gallery acknowledges the
