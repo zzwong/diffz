@@ -282,6 +282,72 @@ fn evidence_scroll_and_source_navigation_reveal_the_actual_target(cx: &mut TestA
 }
 
 #[gpui_kit::test]
+fn evidence_hidden_picture_source_cannot_switch_panels(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let (app, v) = open(cx, &format!("{PAIR}\n\n").repeat(5), blobs.clone());
+    evidence(&app, v);
+    v.update(|w, cx| {
+        w.press("tab", cx);
+        w.press("tab", cx);
+        let first = ("evidence-source", 0usize);
+        assert_eq!(w.find(first).focused(), Some(true));
+        w.press("end", cx);
+        assert!(!w.find(first).visible());
+        w.press("space", cx);
+        assert_eq!(app.read(cx).shown_kind(), ContextKind::Evidence);
+        assert!(!w.find(first).visible());
+        assert_eq!(w.find(first).focused(), Some(false));
+        w.press("home", cx);
+        assert!(w.find(first).visible());
+    });
+    assert!(blobs.images.lock().unwrap().is_empty());
+}
+
+#[gpui_kit::test]
+fn evidence_hidden_file_source_preserves_filter_and_wheel_position(cx: &mut TestAppContext) {
+    for held in [false, true] {
+        let blobs = Arc::new(Blobs::default());
+        let mut opened = review("");
+        opened.snapshot = crate::media::tests::hosted(&["one.png", "two.png"]);
+        opened.snapshot.overview.description = Some(format!("{PAIR}\n\n").repeat(4));
+        let other = opened.snapshot.patch.files[1].id.clone();
+        let (app, v) = open_review(cx, opened, blobs.clone(), crate::media::RETAINED_BYTES);
+        evidence(&app, v);
+        let file = ("evidence-file", 1usize);
+        v.update(|w, cx| {
+            app.update(cx, |a, cx| {
+                a.filter_input.update(cx, |i, cx| i.set_value("one", w, cx));
+                a.filter_files(cx);
+            });
+            for _ in 0..19 {
+                w.press("tab", cx);
+            }
+            assert!(w.find(file).visible() && w.find(file).focused() == Some(true));
+            if held {
+                geometry::down(w, cx, "enter", false);
+            }
+            w.scroll(PANEL, ScrollDelta::Pixels(point(px(0.), px(3000.))), cx);
+        });
+        settle(v);
+        v.update(|w, cx| {
+            assert!(!w.find(file).visible() && w.find(file).focused() == Some(true));
+            if held {
+                geometry::up(w, cx, "enter");
+            } else {
+                w.press("enter", cx);
+            }
+            w.render_frame(cx);
+            let a = app.read(cx);
+            assert_ne!(selected_file(a), other);
+            assert!(!a.browser.visible_files.contains(&other));
+            assert!(!w.find(file).visible());
+            assert!(w.find(("evidence-source", 0usize)).visible());
+        });
+        assert!(blobs.reads.lock().unwrap().is_empty());
+    }
+}
+
+#[gpui_kit::test]
 fn evidence_file_links_reveal_filtered_collapsed_sources_without_consent(cx: &mut TestAppContext) {
     let blobs = Arc::new(Blobs::default());
     let mut opened = review("");
@@ -521,6 +587,16 @@ fn evidence_tall_same_alt_actions_name_side_and_occurrence(cx: &mut TestAppConte
         }
     });
     assert!(blobs.images.lock().unwrap().is_empty());
+    v.update(|w, cx| {
+        w.scroll(PANEL, ScrollDelta::Pixels(point(px(0.), px(-90.))), cx);
+        assert!(!w.find(("evidence-source", 6usize)).visible());
+        assert!(
+            w.find(("description-image", 6usize)).bounds().top() < w.find(PANEL).bounds().top()
+        );
+        w.press("enter", cx);
+    });
+    settle(v);
+    assert_eq!(blobs.images.lock().unwrap().len(), 1);
 }
 
 #[gpui_kit::test]

@@ -521,8 +521,10 @@ state directory and opens no review.
   scroll its source row away. All three must fit together to approve a read.
   Load and Open name the occurrence and its side, even for repeated alt text.
   A Raised file row keeps the filename visible and reveals the file in the
-  reader, clearing filters that hide it. On refresh a dialog returns to the
-  same eligible file or to the selector, never a replacement row. A new
+  reader, clearing filters that hide it. If scrolling hides a source row,
+  Enter or Space focuses the list instead of following the link.
+  On refresh a dialog returns to the same eligible file or to the selector,
+  never a replacement row. A new
   description projection always retires its old source and mat handles. Listing
   a file does not load either revision or accept the GitHub CLI warning.
   The two panels share one texture and one Load decision per occurrence.

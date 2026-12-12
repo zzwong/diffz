@@ -137,7 +137,11 @@ impl Workbench {
                         app.show_evidence_file(id.clone(), window, cx);
                     }
                 }));
-                files = files.row(list.item(("evidence-file", i), row).destination(focus));
+                files = files.row(
+                    list.item(("evidence-file", i), row)
+                        .destination(focus)
+                        .guard_hidden(),
+                );
             }
             out.push(files.into_any_element());
         }
@@ -174,7 +178,7 @@ impl Workbench {
         card(("evidence-card", i), title, skin)
             .frame()
             .flex_shrink_0()
-            .child(list.item(("evidence-source", i), row))
+            .child(list.item(("evidence-source", i), row).guard_hidden())
             .child(div().px(SPACE_8).pb(SPACE_8).child(item))
             .when(pair.is_some_and(|[before, _]| before == i), |d| {
                 let hint = if self.media.approved_pair(i).is_some() {
