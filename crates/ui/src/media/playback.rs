@@ -139,11 +139,7 @@ impl Workbench {
     pub(super) fn viewer_surface(&self, ready: &Ready, cx: &mut Context<Self>) -> ImageSurface {
         let player = &self.media.playback;
         let image = player.image.as_ref().unwrap_or(&ready.image);
-        let surface = image_fill(
-            image.clone(),
-            ready.preview,
-            self.skin(),
-        );
+        let surface = image_fill(image.clone(), ready.preview, self.skin());
         if ready.source_digest.is_none() || player.refusal.is_some() {
             return surface;
         }

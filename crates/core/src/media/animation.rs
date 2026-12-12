@@ -154,6 +154,7 @@ impl Animation {
         Ok(Frame {
             image: Decoded {
                 facts: self.facts,
+                preview: self.facts.full_size(),
                 rgba,
                 animated: true,
             },

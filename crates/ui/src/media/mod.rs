@@ -310,7 +310,8 @@ fn image_label(side: MediaSide, path: &str, state: &ImageState, animation: &str)
             ready.facts.height,
             format_bytes(ready.bytes),
             match ready.note() {
-                crate::design::PreviewNote::FirstFrame | crate::design::PreviewNote::Animation => animation,
+                crate::design::PreviewNote::FirstFrame | crate::design::PreviewNote::Animation =>
+                    animation,
                 crate::design::PreviewNote::Reduced(_) => ", reduced preview",
                 crate::design::PreviewNote::None => "",
             }

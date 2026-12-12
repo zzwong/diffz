@@ -2,8 +2,8 @@
 use super::*;
 use crate::app::Workbench;
 use crate::design::{
-    NoticeTone, PlaybackAction, PreviewNote, RADIUS_MD, SPACE_12, button,
-    key_hints_without_enter, media_overlay, note, notice, playback_controls,
+    NoticeTone, PlaybackAction, PreviewNote, RADIUS_MD, SPACE_12, button, key_hints_without_enter,
+    media_overlay, note, notice, playback_controls,
 };
 use crate::theme::Ground;
 use gpui_kit::{prelude::*, *};
