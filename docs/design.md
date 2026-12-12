@@ -282,7 +282,10 @@ state directory and opens no review.
   The disclosure and cards use the space outside the context panel even
   when it floats. If two panels leave too little room for the action,
   close one to see Load Images. Keyboard and pointer activation both
-  require a visible disclosure.
+  require a visible disclosure. The refresh shortcut uses the same
+  unobscured width. Narrow GitHub cards stack Copy Path below the notice
+  and give the icon’s column to the explanation. Both loading indicators
+  share the height of one full-sized placeholder.
   The Caption above the cards gives the file size change when both byte
   counts are known, including a zero change. Subtract before rounding.
   In a stacked comparison, dimensions and the byte change get separate
@@ -309,8 +312,9 @@ state directory and opens no review.
   can suggest an image, but only the bytes establish its format. Known empty
   additions keep their empty-file note. For an older header-only entry
   without evidence, the reader gives the shortcut to refresh from GitHub.
-  A truncated file shows 0 B on the
-  empty side and the decrease once the other size is known. An API metadata
+  A complete empty-blob ID in the listing or verified patch establishes
+  0 B for a present side without a download. A prefix is not enough.
+  The change appears once the other size is known. An API metadata
   response is not the file and gives no byte count.
   A denied read or a file GitHub could not find gets a notice on its own side, not an
   added or deleted file label. Other hosted reviews still require a local

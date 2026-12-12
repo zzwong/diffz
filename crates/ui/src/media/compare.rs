@@ -166,6 +166,15 @@ impl Workbench {
                 .unwrap_or(ImageState::Pending)
         };
         let (before, after) = (state(Side::Left), state(Side::Right));
+        let stacked = width < MEDIA_STACK_BELOW;
+        let floating = self.inspector_visible && f32::from(window.viewport_size().width) < 1100.;
+        // A floating panel also caps the pair at single-card width below.
+        let compact_cards = snapshot.remote.is_some() && (compact || (stacked && floating));
+        let tight = compact_cards
+            && compact
+            && [&before, &after]
+                .iter()
+                .any(|state| matches!(state, ImageState::Failed(_) | ImageState::Refused { .. }));
         let skin = self.skin();
         let card = |side: Side, state: &ImageState, cx: &mut Context<Self>| {
             let shown = media_side(side);
@@ -188,6 +197,7 @@ impl Workbench {
             };
             let file = file_id.clone();
             media_card(("image-side", side as usize), shown, body, skin)
+                .when(compact_cards, |card| card.compact())
                 .a11y_label(a11y_label(shown, path, state))
                 .focus_handle(self.media.card_focus(side))
                 .measured_by(&self.media.cards[side as usize])
@@ -199,7 +209,6 @@ impl Workbench {
                     }))
                 })
         };
-        let stacked = width < MEDIA_STACK_BELOW;
         let mut lines = Vec::new();
         lines.extend(mode);
         let dimensions = dimension_change(&before, &after, compact);
@@ -229,7 +238,6 @@ impl Workbench {
         let after_card = card(Side::Right, &after, cx);
         // With the context panel floating, keep stacked previews at single-card
         // width so widening the column doesn't push the second landscape below it.
-        let floating = self.inspector_visible && f32::from(window.viewport_size().width) < 1100.;
         let pair = media_pair(before_card, after_card, stacked).when(stacked && floating, |pair| {
             pair.max_w(MEDIA_STACK_BELOW / 2. - SPACE_16 * 2.)
                 .self_center()
@@ -248,7 +256,7 @@ impl Workbench {
                 .bg(skin.base)
                 .child(
                     div()
-                        .p(SPACE_16)
+                        .p(if tight { SPACE_8 } else { SPACE_16 })
                         .flex()
                         .flex_col()
                         .gap(SPACE_12)
@@ -260,7 +268,7 @@ impl Workbench {
     }
 
     /// The width the diff pane gets beside the panels that are open.
-    fn diff_pane_width(&self, window: &Window) -> Pixels {
+    pub(crate) fn diff_pane_width(&self, window: &Window) -> Pixels {
         // A floating panel covers just as much of the picture as a docked one.
         let files = if self.files_visible {
             self.files_width

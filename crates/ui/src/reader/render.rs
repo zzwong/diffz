@@ -166,7 +166,7 @@ impl Render for Workbench {
                     .into_any_element()
             }
             (Some(content), None) => content,
-            (None, _) => self.reader(placement.clone(), cx),
+            (None, _) => self.reader(placement.clone(), window, cx),
         });
         let mut body = div()
             .h_flex()

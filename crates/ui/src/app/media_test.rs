@@ -56,12 +56,7 @@ impl WorkbenchServices for Blobs {
         self.reads.lock().unwrap().push((path.clone(), side));
         if s.remote.is_some() {
             self.hosted_reads.lock().unwrap().push(cancel);
-            if s.file(file)
-                .unwrap()
-                .image_proof
-                .as_ref()
-                .is_some_and(|proof| proof.empty_on(side))
-            {
+            if s.file(file).unwrap().is_empty_on(side) {
                 return BlobRead::Bytes(vec![]);
             }
         }
@@ -89,6 +84,12 @@ impl WorkbenchServices for Blobs {
             }
             ("damaged", Side::Left) => &TALL[..24],
             ("damaged", Side::Right) => &TALL[..TALL.len() - 1],
+            ("denied", _) => {
+                return BlobRead::Unavailable(match side {
+                    Side::Left => "GitHub denied access to this image.".into(),
+                    Side::Right => "GitHub could not find this image at this revision.".into(),
+                });
+            }
             ("metadata", Side::Left) => {
                 return BlobRead::Unavailable("GitHub could not return the image.".into());
             }
@@ -1419,12 +1420,23 @@ fn legacy_pr_headers_offer_refresh_before_any_image_read(cx: &mut TestAppContext
     } else {
         "This review cannot verify the image. Refresh with Ctrl+R to check GitHub."
     };
+    visual.simulate_resize(gpui_kit::size(gpui_kit::px(900.), gpui_kit::px(620.)));
     for file in &mut snapshot.patch.files {
         visual.update(|window, cx| {
-            view.update(cx, |app, cx| app.select_file(file.id.clone(), cx));
+            view.update(cx, |app, cx| {
+                app.files_visible = true;
+                app.inspector_visible = true;
+                app.select_file(file.id.clone(), cx);
+            });
             window.render_frame(cx);
         });
-        assert!(visual.debug_bounds(hint).is_some());
+        let bounds = visual.debug_bounds(hint).expect("refresh shortcut");
+        let panel = visual.debug_bounds("inspector-overlay").unwrap();
+        assert!(
+            bounds.left() >= gpui_kit::px(282.) && bounds.right() < panel.left(),
+            "{bounds:?}"
+        );
+        assert!(bounds.top() > panel.top() && bounds.bottom() < panel.bottom());
         assert!(visual.debug_bounds("Empty file.").is_none());
         assert!(visual.debug_bounds("load-images").is_none());
         file.image_proof = Some(diffz_core::patch::ImageProof::new(
@@ -1496,6 +1508,81 @@ fn floating_context_leaves_the_disclosure_action_caption_and_both_images_visible
             );
         }
     }
+}
+
+#[gpui_kit::test]
+fn narrow_failures_leave_room_for_both_explanations_and_keyboard_copy(cx: &mut TestAppContext) {
+    use gpui_kit::{px, size};
+    let blobs = Arc::new(Blobs::default());
+    let (window, view) = workbench(cx, blobs.clone());
+    cx.update(crate::commands::bind);
+    let mut visual = VisualTestContext::from_window(window, cx);
+    for width in [900., 865.] {
+        visual.simulate_resize(size(px(width), px(620.)));
+        let mut snapshot = pr_with_previous_path(true);
+        snapshot.title = "denied".into();
+        snapshot.warnings = vec!["GitHub used the per-file fallback. ".repeat(5)];
+        show_pr(&mut visual, &view, snapshot);
+        visual.update(|window, cx| {
+            view.update(cx, |app, _| {
+                app.files_visible = true;
+                app.inspector_visible = true;
+            });
+            window.render_frame(cx);
+        });
+        let panel = visual.debug_bounds("inspector-overlay").unwrap();
+        let disclosure = visual.debug_bounds("image-redirects").unwrap();
+        let load = visual.debug_bounds("load-images").unwrap();
+        assert!(disclosure.right() < panel.left() && disclosure.bottom() < load.top());
+        assert!(load.right() < panel.left() && load.bottom() < panel.bottom());
+        let permits = visual.update(|_, cx| crate::media::hold_decode_slots(cx));
+        click_load(&mut visual);
+        for selector in ["media-mat-before", "media-mat-after"] {
+            let mat = visual.debug_bounds(selector).expect("loading");
+            assert!(mat.left() > px(282.) && mat.right() < panel.left());
+            assert!(mat.top() > panel.top() && mat.bottom() < panel.bottom());
+        }
+        drop(permits);
+        visual.run_until_parked();
+        for (side, reason, action) in [
+            (Side::Left, "media-notice-before", "media-copy-before"),
+            (Side::Right, "media-notice-after", "media-copy-after"),
+        ] {
+            let text = visual.debug_bounds(reason).expect("compact notice");
+            let button = visual.debug_bounds(action).expect("Copy Path");
+            assert!(
+                (px(58.)..=px(120.)).contains(&text.size.height) && text.bottom() < button.top(),
+                "{text:?}"
+            );
+            for bounds in [text, button] {
+                assert!(
+                    bounds.left() > px(282.) && bounds.right() < panel.left(),
+                    "{bounds:?}"
+                );
+                assert!(
+                    bounds.top() > panel.top() && bounds.bottom() < panel.bottom(),
+                    "{bounds:?}"
+                );
+            }
+            visual.simulate_keystrokes("tab");
+            visual.update(|window, cx| {
+                assert!(view.read(cx).media.card_focus(side).is_focused(window))
+            });
+        }
+        visual.simulate_keystrokes("enter");
+        visual.simulate_event(gpui_kit::KeyUpEvent {
+            keystroke: gpui_kit::Keystroke::parse("enter").unwrap(),
+        });
+        visual.update(|_, cx| {
+            assert_eq!(
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref(),
+                Some("dusk.png")
+            );
+        });
+    }
+    assert_eq!(blobs.reads.lock().unwrap().len(), 4);
 }
 
 #[gpui_kit::test]

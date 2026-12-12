@@ -100,6 +100,14 @@ pub(crate) fn unavailable_sentence(snapshot: &Snapshot, file: &FileChange) -> Op
     }
 }
 
+pub(crate) fn github_image_path(snapshot: &Snapshot, file: &FileChange) -> bool {
+    snapshot
+        .remote
+        .as_ref()
+        .is_some_and(|t| t.provider.is_github() && t.pr != 0)
+        && format_from_path(&file.display_path()).is_some()
+}
+
 /// The reader's note for a file with no lines.
 pub(crate) fn note_for(snapshot: &Snapshot, file: &FileChange) -> Option<String> {
     // Older per-file patches use the same headers for an empty file and an
@@ -111,11 +119,7 @@ pub(crate) fn note_for(snapshot: &Snapshot, file: &FileChange) -> Option<String>
         && file.old_oid.is_none()
         && file.new_oid.is_none()
         && file.image_proof.is_none()
-        && snapshot
-            .remote
-            .as_ref()
-            .is_some_and(|t| t.provider.is_github() && t.pr != 0)
-        && format_from_path(&file.display_path()).is_some()
+        && github_image_path(snapshot, file)
     {
         let key = crate::commands::display_key("primary-r");
         return Some(format!(
