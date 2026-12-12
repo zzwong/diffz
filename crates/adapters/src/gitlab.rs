@@ -697,14 +697,13 @@ impl GitlabReader {
         };
         let mut complete = true;
         for reviewer in reviewers {
-            match reviewer["state"].as_str() {
+            match nonempty(&reviewer["state"]) {
                 Some("requested_changes") => {
                     overview.decision = Some(ReviewDecision::ChangesRequested)
                 }
-                Some(
-                    "unreviewed" | "reviewed" | "approved" | "unapproved" | "pending" | "started",
-                ) => {}
-                _ => complete = false,
+                // Only an explicit change request overrides the approvals response.
+                Some(_) => {}
+                None => complete = false,
             }
         }
         if !complete {
@@ -983,14 +982,18 @@ fn target(a: &MrAddress, m: &Value, user: &Value) -> Result<RemoteTarget> {
 // no votes can also report zero approvals left without anyone approving.
 fn confirmed_approval(v: &Value) -> Option<bool> {
     let approved = v["approved"].as_bool()?;
-    let left = v["approvals_left"].as_u64()?;
+    // Community Edition omits the count. A present but unreadable count is not zero.
+    let votes_remaining = match v.get("approvals_left") {
+        Some(left) => left.as_u64()? > 0,
+        None => false,
+    };
     let votes = v["approved_by"].as_array()?;
     for vote in votes {
         if vote["user"]["username"].as_str()?.trim().is_empty() {
             return None;
         }
     }
-    Some(approved && left == 0 && !votes.is_empty())
+    Some(approved && !votes_remaining && !votes.is_empty())
 }
 
 pub fn check(v: &Value, kind: &str) -> Option<Check> {
