@@ -150,6 +150,33 @@ fn duration_requires_every_clock_and_every_sample() {
 }
 
 #[test]
+fn fractional_sample_durations_are_unsupported_even_when_the_total_is_exact() {
+    let mut bytes = clip();
+    let table = find(&bytes, b"stts");
+    // At 10,000 ticks per second, 40.1 ms and 159.9 ms still match all three clocks.
+    put(&mut bytes, table + 12, 401);
+    put(&mut bytes, table + 20, 1599);
+    assert_eq!(inspect(&bytes), Err(Unsupported));
+}
+
+#[test]
+fn sample_counts_and_duration_limits_are_distinct_from_precision() {
+    let bytes = clip();
+    let table = find(&bytes, b"stts");
+    for (offset, value, error) in [
+        (8, 0, Corrupt),
+        (16, 2, Corrupt),
+        (12, 0, Limit),
+        (12, 190, Limit),
+        (20, 10010, Limit),
+    ] {
+        let mut b = bytes.clone();
+        put(&mut b, table + offset, value);
+        assert_eq!(inspect(&b), Err(error));
+    }
+}
+
+#[test]
 fn malformed_or_ambiguous_tables_and_pictures_fail_closed() {
     let bytes = clip();
     for end in 0..bytes.len() {
@@ -166,8 +193,6 @@ fn malformed_or_ambiguous_tables_and_pictures_fail_closed() {
         (b"dref", 4, 2u32.to_be_bytes()),
         (b"avc1", 4, 2u32.to_be_bytes()),
         (b"stts", 4, u32::MAX.to_be_bytes()),
-        (b"stts", 12, [0; 4]),
-        (b"stts", 20, 10010u32.to_be_bytes()),
         (b"stsz", 8, 301u32.to_be_bytes()),
         (b"stsc", 16, 2u32.to_be_bytes()),
         (b"stco", 12, [0; 4]),

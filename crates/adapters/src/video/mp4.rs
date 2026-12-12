@@ -218,8 +218,12 @@ fn timing(
         let n = word(run, 0)? as usize;
         let ticks = u64::from(word(run, 4)?) * 1000;
         let scale = u64::from(media_scale);
-        if n == 0 || n > count + 1 - times.len() || ticks % scale != 0 {
+        if n == 0 || n > count + 1 - times.len() {
             return Err(Corrupt);
+        }
+        // Rounding even one valid sample can move a frame boundary.
+        if !ticks.is_multiple_of(scale) {
+            return Err(Unsupported);
         }
         let ms = ticks / scale;
         if !(20..=1000).contains(&ms) {

@@ -30,6 +30,13 @@ The adapter checks a narrow subset before starting a child:
   timescale conversion. A zero or all-ones duration permits a poster only;
   a missing header or disagreement fails admission.
 
+This excludes many screen recordings. At a constant 30 fps each picture lasts
+33⅓ ms. The decoder returns `Unsupported` before starting `ffmpeg`, even when
+the total duration is exactly one second. It never rounds frame times. A
+25 fps recording (40 ms per picture) or a variable-rate recording with whole
+millisecond delays can pass the timing check. A microphone track, B-frames,
+an edit list or a 1920 × 1080 picture still rules out a preview.
+
 A successful poster has one 640 × 360 opaque BGRA canvas, scaled to fit with
 padding. Only a timed poster retains the source in a shared `Clip`.
 `boundaries_ms` gives container starts and the exclusive end, not timestamps
