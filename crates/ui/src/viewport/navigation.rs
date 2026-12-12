@@ -1,6 +1,30 @@
 use super::*;
 
 impl Viewport {
+    /// The source column and the entire display row, including padding and wraps on
+    /// either side. Only the frame being laid out knows which rows are on screen.
+    pub(crate) fn source_row_bounds(
+        &self,
+        frame: &Frame,
+        source: &SourcePoint,
+    ) -> Option<Bounds<Pixels>> {
+        if source.snapshot != self.snapshot.id || source.file != self.file || source.line == 0 {
+            return None;
+        }
+        frame.rows.iter().find_map(|p| {
+            let cell = p.row.cells.iter().find(|cell| {
+                cell.native.is_ok() && p.row.source_number(cell, source.side) == Some(source.line)
+            })?;
+            Some(Bounds::new(
+                point(
+                    frame.bounds.left() + px(cell.x),
+                    frame.bounds.top() + px(p.y),
+                ),
+                size(px(cell.width), px(p.row.height)),
+            ))
+        })
+    }
+
     pub fn move_selection(&mut self, motion: Motion, extend: bool) {
         use unicode_segmentation::UnicodeSegmentation;
         let current = self
@@ -116,17 +140,7 @@ impl Viewport {
         let visible = self.last.as_ref().is_some_and(|frame| {
             frame.rows.iter().any(|p| {
                 p.row.cells.iter().any(|c| {
-                    let number = if c.side == end.side {
-                        Some(c.cell.number)
-                    } else if p.row.unified
-                        && end.side == Side::Left
-                        && c.cell.kind == RowKind::Context
-                    {
-                        p.row.old_number
-                    } else {
-                        None
-                    };
-                    number == Some(end.line)
+                    p.row.source_number(c, end.side) == Some(end.line)
                         && c.native.as_ref().is_ok_and(|n| {
                             let y = p.y
                                 + PAD
@@ -340,6 +354,33 @@ impl Viewport {
             })
             .map(|_| point)
     }
+
+    /// Unified context paints both source coordinates under a single marker.
+    pub fn shared_marker_line(&self, point: &SourcePoint) -> Option<u32> {
+        if self.split || point.side != Side::Right {
+            return None;
+        }
+        self.last.as_ref()?.rows.iter().find_map(|p| {
+            let cell = p
+                .row
+                .cells
+                .iter()
+                .find(|c| c.side == point.side && c.cell.number == point.line)?;
+            p.row.source_number(cell, Side::Left)
+        })
+    }
+}
+
+impl MeasuredRow {
+    fn source_number(&self, cell: &MeasuredCell, side: Side) -> Option<u32> {
+        if cell.side == side {
+            Some(cell.cell.number)
+        } else if self.unified && side == Side::Left && cell.cell.kind == RowKind::Context {
+            self.old_number
+        } else {
+            None
+        }
+    }
 }
 
 #[cfg(test)]
@@ -384,6 +425,72 @@ mod selection_navigation_tests {
         let point = &v.selection.as_ref().unwrap().end;
         v.snapshot.validate_point(point).unwrap();
         (point.side, point.line, point.byte_column)
+    }
+
+    #[gpui_kit::test]
+    fn composer_uses_the_measured_column_and_full_row_only_in_this_frame(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{AppContext, Bounds, Empty, WindowOptions, point, px, size};
+        cx.update(gpui_kit::init);
+        let window = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Empty))
+                .unwrap()
+                .0
+        });
+        cx.update_window(window, |_, window, _| {
+            let mut v = viewport(PATCH, true);
+            v.configure(true, true, 14.);
+            let bounds = Bounds::new(point(px(42.), px(80.)), size(px(160.), px(900.)));
+            let frame = v.frame(bounds, window);
+            select(&mut v, Side::Left, 11, 0);
+            let mut p = v.selection.as_ref().unwrap().end.clone();
+            let left = v.source_row_bounds(&frame, &p).unwrap();
+            p.side = Side::Right;
+            assert!(v.source_row_bounds(&frame, &p).is_none());
+            p.line = 21;
+            let right = v.source_row_bounds(&frame, &p).unwrap();
+            assert_eq!(left.top(), right.top());
+            assert_eq!(left.bottom(), right.bottom());
+            assert!(right.size.height > px(22.), "the cell wraps");
+            assert_eq!(right.right(), bounds.right());
+            assert!(left.right() < right.left());
+            p.line = 22;
+            assert_eq!(
+                right.bottom(),
+                v.source_row_bounds(&frame, &p).unwrap().top()
+            );
+            p.side = Side::Left;
+            assert!(v.source_row_bounds(&frame, &p).is_none());
+            p.line = 12;
+            v.configure(false, false, 14.);
+            let unified = v.frame(bounds, window);
+            let old = v.source_row_bounds(&unified, &p).unwrap();
+            assert_eq!(old.size.width, bounds.size.width);
+            p.side = Side::Right;
+            p.line = 23;
+            assert_eq!(Some(old), v.source_row_bounds(&unified, &p));
+            let mut context = p.clone();
+            context.line = 19;
+            v.insert_context(0, true, 9, 19, vec!["hidden".into()]);
+            let expanded = v.frame(bounds, window);
+            assert!(v.source_row_bounds(&expanded, &context).is_some());
+            // Switching layouts folds expanded context back into the hunk gap.
+            v.configure(true, false, 14.);
+            let folded = v.frame(bounds, window);
+            assert!(v.source_row_bounds(&folded, &context).is_none());
+            assert!(v.source_row_bounds(&folded, &p).is_some());
+            let mut outside = bounds;
+            outside.size.height = px(30.);
+            let short = v.frame(outside, window);
+            assert!(v.source_row_bounds(&short, &p).is_none());
+            p.file = diffz_core::domain::FileId("other".into());
+            assert!(v.source_row_bounds(&unified, &p).is_none());
+            p.file = v.file.clone();
+            p.snapshot = diffz_core::domain::SnapshotId("other".into());
+            assert!(v.source_row_bounds(&unified, &p).is_none());
+        })
+        .unwrap();
     }
 
     #[test]

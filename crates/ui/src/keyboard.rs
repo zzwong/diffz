@@ -98,6 +98,21 @@ impl Workbench {
             _ => None,
         }
     }
+    /// Inputs dispatch Escape, other focus stops dispatch Cancel, and unbound keys
+    /// reach handle_keys. Removing a focused menu field must leave a live key target.
+    pub(crate) fn escape_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel == Panel::Line && self.composer.comment_slash.take().is_some() {
+            self.composer
+                .draft_input
+                .read(cx)
+                .focus_handle(cx)
+                .focus(window, cx);
+            cx.notify();
+        } else {
+            self.command(Command::Cancel, window, cx);
+        }
+    }
+
     pub(crate) fn handle_keys(
         &mut self,
         event: &KeyDownEvent,
@@ -203,7 +218,7 @@ impl Workbench {
             return;
         }
         if key == "escape" {
-            self.command(Command::Cancel, window, cx);
+            self.escape_panel(window, cx);
             cx.stop_propagation();
             return;
         }

@@ -89,6 +89,8 @@ pub struct Gallery {
     draft_read_only: Entity<TextareaState>,
     count: Entity<InputState>,
     grid_size: (usize, usize),
+    floating: bool,
+    form_button: FocusHandle,
     modal: Option<Modal>,
     modal_focus: FocusHandle,
     modal_return: Option<FocusHandle>,
@@ -229,6 +231,8 @@ impl Gallery {
                     .max(20.)
             }),
             grid_size: (3, 2),
+            floating: false,
+            form_button: cx.focus_handle(),
             modal: None,
             modal_focus: cx.focus_handle(),
             modal_return: None,
@@ -1468,7 +1472,7 @@ impl Gallery {
             )
     }
 
-    fn frames(&mut self, cx: &mut Context<Self>) -> Vec<Div> {
+    fn frames(&mut self, form_anchor: &AnchorSlot, cx: &mut Context<Self>) -> Vec<Div> {
         let skin = self.skin();
         let on = Ground::Raised;
         let open_title = Self::act(cx, |g, _: (), window, cx| {
@@ -1698,6 +1702,24 @@ impl Gallery {
                             .on_click(move |_, window, cx| open_sheet((), window, cx))
                             .into_any_element(),
                     ]),
+                ),
+                specimen(
+                    "Floating form",
+                    Some("Follows its row and docks at the bottom when the row scrolls away."),
+                    skin,
+                    div()
+                        .relative()
+                        .child(
+                            button("open-floating", "Open Form…", skin)
+                                .on(on)
+                                .focus_handle(&self.form_button)
+                                .on_click(cx.listener(|g, _, window, cx| {
+                                    g.floating = true;
+                                    g.modal_focus.focus(window, cx);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(form_anchor.probe()),
                 ),
                 specimen(
                     "Anchored menu",
@@ -2287,13 +2309,27 @@ impl Gallery {
 impl Render for Gallery {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let skin = self.skin();
+        let form_anchor = AnchorSlot::new();
         let sections = match self.page {
             Page::Controls => self.controls(cx),
             Page::Rows => self.rows(cx),
-            Page::Frames => self.frames(cx),
+            Page::Frames => self.frames(&form_anchor, cx),
             Page::Media => self.media_page(cx),
             Page::Type => self.type_page(cx),
         };
+        let pane = AnchorSlot::new();
+        let form = self.floating.then(|| {
+            let close = Self::act(cx, |g, _: (), _, _| g.floating = false);
+            floating("gallery-form", "Line comment", &pane, &form_anchor, skin)
+                .focus(&self.modal_focus)
+                .return_focus(Some(self.form_button.clone()))
+                .on_dismiss(move |window, cx| close((), window, cx))
+                .child(
+                    text_area("gallery-comment", "Comment", &self.draft, skin)
+                        .flexible()
+                        .on(Ground::Raised),
+                )
+        });
         let modal = self.modal.map(|m| self.modal_overlay(m, cx));
         let menu = self.menu.map(|at| self.menu_overlay(at, cx));
         let viewer = self
@@ -2351,6 +2387,8 @@ impl Render for Gallery {
                     ),
             )
             .child(self.footer(edge))
+            .child(pane.probe())
+            .children(form)
             .children(menu)
             .children(modal)
             .children(viewer)

@@ -3,9 +3,9 @@ mod menu;
 mod state;
 use self::markdown::{Edit, Format, block_context, code_block, format, table};
 pub(crate) use self::state::ComposerState;
-use crate::app::Workbench;
+use crate::app::{Panel, Workbench};
 use crate::design::{
-    ButtonStyle, Role as Ty, SPACE_2, SPACE_4, SPACE_8, SPACE_16, Segment, TEXT_PANE_MAX_HEIGHT,
+    ButtonStyle, Role as Ty, SPACE_2, SPACE_4, SPACE_16, Segment, TEXT_PANE_MAX_HEIGHT,
     TypeStyle as _, button, empty, icon_button, markdown_style, segmented, text_area, text_pane,
 };
 use crate::icons::AppIcon;
@@ -43,10 +43,10 @@ impl SlashCommand {
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::Table => "Table",
-            Self::Language => "Code with language",
-            Self::Replies => "Saved reply",
-            Self::QuoteSource => "Quote selected line",
+            Self::Table => "Table…",
+            Self::Language => "Code with Language…",
+            Self::Replies => "Saved Reply…",
+            Self::QuoteSource => "Quote Selected Line",
         }
     }
 
@@ -123,6 +123,9 @@ impl Workbench {
     }
 
     pub(crate) fn sync_comment_slash(&mut self, cx: &mut Context<Self>) {
+        if self.panel != Panel::Line {
+            return;
+        }
         let (text, cursor, selection_empty) = {
             let input = self.composer.draft_input.read(cx);
             (
@@ -160,6 +163,7 @@ impl Workbench {
     }
 
     fn format_comment(&mut self, action: Format, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_comment_preview(false, window, cx);
         let edit = {
             let input = self.composer.draft_input.read(cx);
             let text = input.value();
@@ -203,6 +207,7 @@ impl Workbench {
             block_context(edit, &text[..replace.start], &text[replace.end..])
         };
         self.edit_comment(edit, range, window, cx);
+        self.composer.inserted_caret = Some(self.composer.draft_input.read(cx).cursor());
     }
 
     fn matching_comment_commands(&self) -> Vec<SlashCommand> {
@@ -255,13 +260,14 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         self.composer.comment_slash_index = 0;
+        self.composer.menu_scroll.scroll_to_item(0);
         match cmd {
             SlashCommand::Table => {
                 self.composer.table_hover_dimensions = None;
                 self.composer.comment_slash = Some(SlashMenu::Table);
             }
             SlashCommand::Language => self.composer.comment_slash = Some(SlashMenu::Language),
-            SlashCommand::Replies => self.composer.comment_slash = Some(SlashMenu::Replies),
+            SlashCommand::Replies => self.open_saved_replies(cx),
             SlashCommand::QuoteSource => {
                 self.quote_source_comment(window, cx);
                 return;
@@ -277,11 +283,14 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> bool {
         let mods = event.keystroke.modifiers;
-        if mods.platform || mods.control || mods.alt {
+        if mods.platform
+            || mods.control
+            || mods.alt
+            || self.composer.menu_focus.contains_focused(window, cx)
+        {
             return false;
         }
         match event.keystroke.key.as_str() {
-            "escape" => self.dismiss_comment_menu(cx),
             "down" => self.move_comment_menu_vertical(1, window, cx),
             "up" => self.move_comment_menu_vertical(-1, window, cx),
             "right" => self.move_comment_menu_horizontal(1, window, cx),
@@ -289,16 +298,6 @@ impl Workbench {
             "enter" => self.activate_comment_menu(window, cx),
             _ => false,
         }
-    }
-
-    pub(crate) fn dismiss_comment_menu(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.composer.comment_slash.is_none() {
-            return false;
-        }
-        self.composer.comment_slash = None;
-        cx.stop_propagation();
-        cx.notify();
-        true
     }
 
     fn comment_menu_count(&self, menu: SlashMenu) -> usize {
@@ -360,8 +359,18 @@ impl Workbench {
         if count == 0 {
             return false;
         }
-        self.composer.comment_slash_index = (self.composer.comment_slash_index as isize + delta)
-            .rem_euclid(count as isize) as usize;
+        let first = usize::from(menu == SlashMenu::Replies && self.reply_to_save(cx).is_err());
+        if first == count {
+            cx.stop_propagation();
+            return true;
+        }
+        let index = self.composer.comment_slash_index as isize;
+        self.composer.comment_slash_index =
+            first + (index - first as isize + delta).rem_euclid((count - first) as isize) as usize;
+        let header = usize::from(menu != SlashMenu::Commands);
+        self.composer
+            .menu_scroll
+            .scroll_to_item(header + self.composer.comment_slash_index);
         cx.stop_propagation();
         cx.notify();
         true
@@ -373,6 +382,9 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.panel != Panel::Line {
+            return false;
+        }
         if self.composer.comment_slash == Some(SlashMenu::Table) {
             if self.table_number_focused(window, cx) {
                 return false;
@@ -396,6 +408,9 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.panel != Panel::Line {
+            return false;
+        }
         if self.composer.comment_slash == Some(SlashMenu::Table) {
             if self.table_number_focused(window, cx) {
                 return false;
@@ -461,19 +476,72 @@ impl Workbench {
         true
     }
 
-    fn current_reply_body(&self, cx: &App) -> String {
+    fn reply_to_save(&self, cx: &App) -> Result<String, &'static str> {
         let mut body = self.composer.draft_input.read(cx).value().to_string();
         if let Some(range) = self.active_slash_range(cx) {
             body.replace_range(range, "");
         }
-        body.trim().to_string()
+        let body = body.trim();
+        if body.is_empty() {
+            Err("Write a comment first")
+        } else if self.settings.saved_replies.iter().any(|r| r.body == body) {
+            Err("Already in your library")
+        } else {
+            Ok(body.to_owned())
+        }
+    }
+
+    fn open_saved_replies(&mut self, cx: &App) {
+        self.composer.comment_slash = Some(SlashMenu::Replies);
+        self.composer.comment_slash_index =
+            usize::from(!self.settings.saved_replies.is_empty() && self.reply_to_save(cx).is_err());
+        self.composer.reply_controls = std::iter::once(self.composer.menu_back.clone())
+            .chain(
+                self.settings
+                    .saved_replies
+                    .iter()
+                    .map(|_| cx.focus_handle()),
+            )
+            .collect();
+    }
+
+    fn remove_saved_reply(
+        &mut self,
+        index: usize,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A wheel scroll can hide an already focused button. Reveal it instead
+        // of deleting a reply the reader cannot see.
+        let scroll = &self.composer.menu_scroll;
+        if let ClickEvent::Keyboard(key) = event
+            && scroll.bounds().intersect(&key.bounds) != key.bounds
+        {
+            scroll.scroll_to_item(index + 2);
+            cx.notify();
+            return;
+        }
+        self.settings.saved_replies.remove(index);
+        self.composer.reply_controls.pop();
+        self.save_settings(cx);
+        // Focus must leave the disappearing button. Keep Enter on a visible reply,
+        // not the Save action at the other end of a long list.
+        self.composer
+            .draft_input
+            .read(cx)
+            .focus_handle(cx)
+            .focus(window, cx);
+        let next = (index + 1).min(self.settings.saved_replies.len());
+        self.composer.comment_slash_index = next;
+        self.composer.menu_scroll.scroll_to_item(next + 1);
+        cx.notify();
     }
 
     fn save_comment_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let body = self.current_reply_body(cx);
-        if body.is_empty() {
+        let Ok(body) = self.reply_to_save(cx) else {
             return;
-        }
+        };
         let title = body
             .lines()
             .next()
@@ -481,26 +549,19 @@ impl Workbench {
             .chars()
             .take(42)
             .collect::<String>();
-        if !self.settings.saved_replies.iter().any(|r| r.body == body) {
-            if self.settings.saved_replies.len() == 30 {
-                self.settings.saved_replies.remove(0);
-            }
-            self.settings.saved_replies.push(SavedReply {
-                title,
-                body: body.clone(),
-            });
-            self.save_settings(cx);
+        if self.settings.saved_replies.len() == 30 {
+            self.settings.saved_replies.remove(0);
         }
+        self.settings.saved_replies.push(SavedReply { title, body });
+        self.save_settings(cx);
         if let Some(range) = self.active_slash_range(cx) {
             self.edit_comment(Edit::caret(String::new(), 0), Some(range), window, cx);
         }
-        self.composer.comment_slash = Some(SlashMenu::Replies);
-        self.composer.comment_slash_index = self
-            .settings
-            .saved_replies
-            .iter()
-            .position(|reply| reply.body == body)
-            .map_or(0, |index| index + 1);
+        self.open_saved_replies(cx);
+        self.composer.comment_slash_index = self.settings.saved_replies.len();
+        self.composer
+            .menu_scroll
+            .scroll_to_item(self.composer.comment_slash_index + 1);
         cx.notify();
     }
 
@@ -510,7 +571,10 @@ impl Workbench {
         }
         self.composer.comment_preview = preview;
         self.composer.comment_slash = None;
-        if !preview {
+        if preview {
+            // The textarea leaves the focus tree in Preview.
+            self.panel_focus.focus(window, cx);
+        } else {
             self.composer
                 .draft_input
                 .read(cx)
@@ -520,7 +584,11 @@ impl Workbench {
         cx.notify();
     }
 
-    pub(crate) fn comment_composer(&self, readonly: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn comment_composer(
+        &self,
+        readonly: bool,
+        cx: &mut Context<Self>,
+    ) -> [AnyElement; 2] {
         let skin = self.skin();
         let on = Ground::Raised;
         let actions = [
@@ -528,16 +596,23 @@ impl Workbench {
             (Format::Bold, "bold", "Bold"),
             (Format::Italic, "italic", "Italic"),
             (Format::Quote, "quote", "Quote"),
-            (Format::InlineCode, "inline-code", "Inline code"),
-            (Format::CodeBlock, "code-block", "Code block"),
+            (Format::InlineCode, "inline-code", "Inline Code"),
+            (Format::CodeBlock, "code-block", "Code Block"),
             (Format::Link, "link", "Link"),
-            (Format::Bulleted, "bulleted", "Bulleted list"),
-            (Format::Numbered, "numbered", "Numbered list"),
+            (Format::Bulleted, "bulleted", "Bulleted List"),
+            (Format::Numbered, "numbered", "Numbered List"),
             (Format::Checklist, "checklist", "Checklist"),
         ];
         // The reason is for assistive technology; the status line already says why.
         let read_only = "The comment is read-only.";
-        let mut toolbar = div().flex().flex_wrap().items_center().gap(SPACE_2);
+        let mut toolbar = div()
+            .track_focus(&self.composer.toolbar_focus)
+            .debug_selector(|| "comment-toolbar".into())
+            .flex()
+            .flex_wrap()
+            .flex_shrink_0()
+            .items_center()
+            .gap(SPACE_2);
         for (ix, (action, icon, label)) in actions.into_iter().enumerate() {
             let format_button = icon_button(
                 ("comment-format", ix),
@@ -563,7 +638,9 @@ impl Workbench {
             .tooltip("Insert table, code, source quote or saved reply")
             .selected(self.composer.comment_slash.is_some())
             .on(on)
-            .on_click(cx.listener(|a, _, _, c| {
+            .on_click(cx.listener(|a, _, w, c| {
+                a.set_comment_preview(false, w, c);
+                a.composer.draft_input.read(c).focus_handle(c).focus(w, c);
                 a.composer.comment_slash = if a.composer.comment_slash.is_some() {
                     None
                 } else {
@@ -597,33 +674,26 @@ impl Workbench {
                     let _ = this.update(cx, |a, c| a.set_comment_preview(ix == 1, window, c));
                 }),
         );
-        div()
-            .id("comment-editor")
-            .flex()
-            .flex_col()
-            .gap(SPACE_8)
-            .child(toolbar)
-            .child(if self.composer.comment_preview {
-                let body = self.composer.draft_input.read(cx).value().to_string();
-                text_pane("comment-preview", "Rendered comment", skin)
-                    .child(
-                        div()
-                            .id("comment-preview-scroll")
-                            .max_h(TEXT_PANE_MAX_HEIGHT)
-                            .overflow_y_scroll()
-                            .child(if body.trim().is_empty() {
-                                empty(
-                                    "comment-preview-empty",
-                                    "Your rendered comment will appear here.",
-                                    skin,
-                                    on,
-                                )
-                                .into_any_element()
-                            } else {
-                                gpui_kit::base::text::TextView::markdown(
-                                    "comment-preview-body",
-                                    body,
-                                )
+        // Direct siblings give the scrolling body both minimums: the wrapped
+        // toolbar's intrinsic height and the field's flexible lower bound.
+        let field = if self.composer.comment_preview {
+            let body = self.composer.draft_input.read(cx).value().to_string();
+            text_pane("comment-preview", "Rendered comment", skin)
+                .child(
+                    div()
+                        .id("comment-preview-scroll")
+                        .max_h(TEXT_PANE_MAX_HEIGHT)
+                        .overflow_y_scroll()
+                        .child(if body.trim().is_empty() {
+                            empty(
+                                "comment-preview-empty",
+                                "Your rendered comment will appear here.",
+                                skin,
+                                on,
+                            )
+                            .into_any_element()
+                        } else {
+                            gpui_kit::base::text::TextView::markdown("comment-preview-body", body)
                                 .style(markdown_style(skin, on))
                                 .code_block_highlighter(move |block| {
                                     preview_code_styles(block, skin)
@@ -631,21 +701,22 @@ impl Workbench {
                                 .ty(Ty::Body)
                                 .selectable(true)
                                 .into_any_element()
-                            }),
-                    )
-                    .into_any_element()
-            } else {
-                text_area(
-                    "comment-draft",
-                    "Local review comment in Markdown",
-                    &self.composer.draft_input,
-                    skin,
+                        }),
                 )
-                .readonly(readonly)
-                .on(on)
                 .into_any_element()
-            })
+        } else {
+            text_area(
+                "comment-draft",
+                "Local review comment in Markdown",
+                &self.composer.draft_input,
+                skin,
+            )
+            .readonly(readonly)
+            .flexible()
+            .on(on)
             .into_any_element()
+        };
+        [toolbar.into_any_element(), field]
     }
 }
 

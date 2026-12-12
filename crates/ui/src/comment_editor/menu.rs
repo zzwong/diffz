@@ -1,11 +1,20 @@
 use super::*;
 use crate::design::{
-    ButtonStyle, FIELD_HEIGHT, ICON_SIZE, Role as Ty, SPACE_2, SPACE_4, SPACE_8, SPACE_12,
-    TypeStyle as _, anchored_overlay, button, chip, empty, field, icon_button, key_hints, list_row,
-    menu, menu_room_in_sheet, menu_row, size_grid,
+    ButtonStyle, FIELD_HEIGHT, ICON_SIZE, Overlay, Role as Ty, SPACE_2, SPACE_4, SPACE_8, SPACE_12,
+    TypeStyle as _, anchored_overlay, button, chip, empty, field, icon_button, key_hints,
+    key_hints_without_enter, list_row, menu, menu_row, size_grid,
 };
 use crate::theme::{Ground, Ink};
-use gpui_kit::component::IconName;
+use gpui_kit::{base::FocusTrapElement, component::IconName};
+
+fn reply_accessory_style(cursor: bool) -> ButtonStyle {
+    // Primary shares the cursor's accent fill and on-accent icon ink.
+    if cursor {
+        ButtonStyle::Primary
+    } else {
+        ButtonStyle::Quiet
+    }
+}
 
 /// The count a table dimension takes after a step of `delta`, kept inside what a table
 /// allows.
@@ -46,12 +55,18 @@ impl Workbench {
             let name = if delta < 0 { "Fewer" } else { "More" };
             icon_button((id, side), icon, format!("{name} {axis}"), skin)
                 .style(ButtonStyle::Quiet)
+                .focus_handle(if delta < 0 {
+                    &self.composer.table_buttons.fewer[side]
+                } else {
+                    &self.composer.table_buttons.more[side]
+                })
                 .on(on)
                 .on_click(
                     cx.listener(move |a, _, w, c| a.step_table_dimension(columns, delta, w, c)),
                 )
         };
         div()
+            .debug_selector(|| axis.into())
             .flex()
             .flex_col()
             .gap(SPACE_2)
@@ -88,6 +103,7 @@ impl Workbench {
     fn slash_step_header(&self, name: &'static str, cx: &mut Context<Self>) -> AnyElement {
         let skin = self.skin();
         let on = Ground::Raised;
+        let back = button("comment-menu-back", "Back", skin).focus_handle(&self.composer.menu_back);
         div()
             .flex()
             .items_center()
@@ -95,11 +111,12 @@ impl Workbench {
             .px(SPACE_4)
             .pb(SPACE_4)
             .child(
-                button("comment-menu-back", "Back", skin)
-                    .style(ButtonStyle::Quiet)
+                back.style(ButtonStyle::Quiet)
                     .icon(AppIcon::ArrowLeft)
                     .on(on)
-                    .on_click(cx.listener(|a, _, _, c| {
+                    .on_click(cx.listener(|a, _, w, c| {
+                        a.composer.draft_input.read(c).focus_handle(c).focus(w, c);
+                        a.composer.menu_scroll.scroll_to_item(0);
                         a.composer.comment_slash = Some(SlashMenu::Commands);
                         a.composer.comment_slash_index = 0;
                         c.notify();
@@ -109,14 +126,14 @@ impl Workbench {
             .into_any_element()
     }
 
-    /// The slash menu, anchored under the toolbar's slash button. The text area keeps
-    /// focus while it is open, so the cursor row follows the menu keys and not the
-    /// rows' own focus.
+    /// The menu follows the slash button above or below the toolbar. The textarea
+    /// drives the cursor until Tab or a click moves focus into the picker.
     pub(crate) fn comment_slash_menu(
         &self,
         menu_step: SlashMenu,
+        window: &Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Overlay {
         let skin = self.skin();
         let on = Ground::Raised;
         let index = self.composer.comment_slash_index;
@@ -129,8 +146,13 @@ impl Workbench {
         let this = cx.entity().downgrade();
         // A click outside lands here in the capture phase, so the click must go on to
         // whatever was under the pointer; only the Esc path stops propagation.
-        let dismiss = move |_: &mut Window, cx: &mut App| {
+        let dismiss = move |window: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |a, cx| {
+                a.composer
+                    .draft_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .focus(window, cx);
                 a.composer.comment_slash = None;
                 cx.notify();
             });
@@ -152,25 +174,24 @@ impl Workbench {
         }
         .esc_handled_elsewhere()
         .on_dismiss(dismiss);
-        // The sheet is at least tall enough for the menu while it is open, and taller with notes
-        // above the composer; a menu longer than the room scrolls inside it.
-        let overlay = match self.composer.slash_anchor.bounds() {
-            Some(anchor) => overlay.max_height(menu_room_in_sheet(
-                anchor.bottom(),
-                self.composer.sheet_bounds.bounds(),
-            )),
-            None => overlay,
-        };
-        let mut rows = div().flex().flex_col().gap(SPACE_2);
-        let mut enter = "Insert";
+        let mut rows = div()
+            .id("comment-menu-rows")
+            .debug_selector(|| "comment-menu-rows".into())
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap(SPACE_2)
+            .track_scroll(&self.composer.menu_scroll)
+            .overflow_y_scroll();
+        let mut enter = Some("Insert");
         let mut hints: &[(&str, &str)] = &[("↑↓", "Move"), ("Esc", "Close")];
         if menu_step != SlashMenu::Commands {
             rows = rows.child(self.slash_step_header(name, cx));
         }
         match menu_step {
             SlashMenu::Commands => {
-                enter = "Choose";
                 let commands = self.matching_comment_commands();
+                enter = (!commands.is_empty()).then_some("Choose");
                 if commands.is_empty() {
                     rows = rows.child(empty(
                         "comment-no-commands",
@@ -181,6 +202,7 @@ impl Workbench {
                 }
                 for (ix, cmd) in commands.into_iter().enumerate() {
                     let mut row = list_row(("comment-command", ix), cmd.title(), skin)
+                        .arrow_driven()
                         .pickable()
                         .detail(cmd.detail())
                         .leading(Icon::default().path(cmd.icon()).size(ICON_SIZE))
@@ -193,14 +215,27 @@ impl Workbench {
                 }
             }
             SlashMenu::Table => {
-                hints = &[("←↑→↓", "Resize"), ("Esc", "Close")];
+                let valid = self.valid_table_dimensions(cx).is_some();
+                enter = valid.then_some("Insert");
+                if self.composer.menu_focus.contains_focused(window, cx) {
+                    hints = &[("Tab", "Move"), ("Esc", "Close")];
+                    let buttons = &self.composer.table_buttons;
+                    if self.composer.menu_back.is_focused(window) {
+                        enter = Some("Back");
+                    } else if buttons.fewer.iter().any(|h| h.is_focused(window)) {
+                        enter = Some("Decrease");
+                    } else if buttons.more.iter().any(|h| h.is_focused(window)) {
+                        enter = Some("Increase");
+                    }
+                } else {
+                    hints = &[("←↑→↓", "Resize"), ("Esc", "Close")];
+                }
                 let columns = self.composer.table_columns;
                 let rows_count = self.composer.table_rows;
                 let (preview_columns, preview_rows) = self
                     .composer
                     .table_hover_dimensions
                     .unwrap_or((columns, rows_count));
-                let valid = self.valid_table_dimensions(cx).is_some();
                 let this = cx.entity().downgrade();
                 let pick = {
                     let this = this.clone();
@@ -231,6 +266,8 @@ impl Workbench {
                         div()
                             .flex()
                             .items_start()
+                            .flex_wrap()
+                            .flex_shrink_0()
                             .gap(SPACE_12)
                             .px(SPACE_4)
                             .child(
@@ -259,8 +296,9 @@ impl Workbench {
                             .flex()
                             .items_center()
                             .justify_end()
+                            .flex_shrink_0()
                             .px(SPACE_4)
-                            .pt(SPACE_4)
+                            .py(SPACE_8)
                             .child({
                                 let insert = button(
                                     "insert-table",
@@ -268,6 +306,7 @@ impl Workbench {
                                     skin,
                                 )
                                 .style(ButtonStyle::Primary)
+                                .focus_handle(&self.composer.table_buttons.insert)
                                 .on(on)
                                 .on_click(cx.listener(|a, _, w, c| {
                                     if let Some((columns, rows)) = a.valid_table_dimensions(c) {
@@ -285,13 +324,19 @@ impl Workbench {
                     );
             }
             SlashMenu::Language => {
+                let back = self.composer.menu_back.is_focused(window);
+                if back {
+                    hints = &[("Esc", "Close")];
+                    enter = Some("Back");
+                }
                 for (ix, (label, language)) in LANGUAGES.into_iter().enumerate() {
                     rows = rows.child(menu_row(
                         list_row(("code-language", ix), label, skin)
+                            .arrow_driven()
                             .pickable()
                             .tail(format!("```{language}"))
                             .tail_mono()
-                            .cursor(ix == index)
+                            .cursor(!back && ix == index)
                             .on_click(cx.listener(move |a, _, w, c| {
                                 a.insert_slash_edit(code_block(language, ""), w, c)
                             })),
@@ -299,29 +344,27 @@ impl Workbench {
                 }
             }
             SlashMenu::Replies => {
-                let candidate = self.current_reply_body(cx);
-                let already_saved = self
-                    .settings
-                    .saved_replies
-                    .iter()
-                    .any(|reply| reply.body == candidate);
-                let can_save = !candidate.is_empty() && !already_saved;
-                if can_save && index == 0 {
-                    enter = "Save";
+                let candidate = self.reply_to_save(cx);
+                let cursor = self.composer.reply_cursor(window, candidate.is_ok());
+                if self.composer.menu_focus.contains_focused(window, cx) {
+                    hints = &[("Tab", "Move"), ("Esc", "Close")];
+                    enter = Some(if index == 0 { "Back" } else { "Remove" });
+                } else if index == 0 {
+                    enter = candidate.is_ok().then_some("Save");
+                    if enter.is_none() {
+                        hints = &[("Tab", "Back"), ("Esc", "Close")];
+                    }
                 }
-                let save = list_row("save-reply", "Save this draft", skin)
+                let save = list_row("save-reply", "Save This Draft", skin)
+                    .arrow_driven()
                     .pickable()
-                    .leading(Icon::new(IconName::Plus).size(ICON_SIZE))
-                    .cursor(index == 0);
-                rows = rows.child(menu_row(if can_save {
-                    save.detail("Reuse it in another review")
-                        .on_click(cx.listener(|a, _, w, c| a.save_comment_reply(w, c)))
-                } else {
-                    save.disabled(if already_saved {
-                        "Already in your library"
-                    } else {
-                        "Write a comment first"
-                    })
+                    .leading(Icon::new(IconName::Plus).size(ICON_SIZE));
+                rows = rows.child(menu_row(match candidate {
+                    Ok(_) => save
+                        .detail("Reuse it in another review")
+                        .cursor(cursor == Some(0))
+                        .on_click(cx.listener(|a, _, w, c| a.save_comment_reply(w, c))),
+                    Err(reason) => save.disabled(reason),
                 }));
                 if self.settings.saved_replies.is_empty() {
                     rows = rows.child(empty(
@@ -344,9 +387,10 @@ impl Workbench {
                         .collect::<String>();
                     rows = rows.child(menu_row(
                         list_row(("saved-reply", ix), reply.title.clone(), skin)
+                            .arrow_driven()
                             .pickable()
                             .detail(excerpt)
-                            .cursor(index == ix + 1)
+                            .cursor(cursor == Some(ix + 1))
                             .on_click(cx.listener(move |a, _, w, c| {
                                 let at = body.len();
                                 a.insert_slash_edit(Edit::caret(body.clone(), at), w, c);
@@ -358,16 +402,12 @@ impl Workbench {
                                     format!("Remove saved reply: {}", reply.title),
                                     skin,
                                 )
-                                .style(ButtonStyle::Quiet)
+                                .style(reply_accessory_style(cursor == Some(ix + 1)))
+                                .focus_handle(&self.composer.reply_controls[ix + 1])
                                 .on(on)
                                 .tooltip("Remove")
                                 .on_click(cx.listener(
-                                    move |a, _, _, c| {
-                                        a.settings.saved_replies.remove(ix);
-                                        a.composer.comment_slash_index = 0;
-                                        a.save_settings(c);
-                                        c.notify();
-                                    },
+                                    move |a, event, w, c| a.remove_saved_reply(ix, event, w, c),
                                 )),
                             ),
                     ));
@@ -375,9 +415,11 @@ impl Workbench {
             }
         }
         overlay
-            .child(rows)
-            .footer(key_hints("comment-menu-keys", hints, enter, skin, on))
-            .into_any_element()
+            .child(rows.focus_trap("comment-menu-rows", &self.composer.menu_focus))
+            .footer(match enter {
+                Some(action) => key_hints("comment-menu-keys", hints, action, skin, on),
+                None => key_hints_without_enter("comment-menu-keys", hints, skin, on),
+            })
     }
 }
 
@@ -385,6 +427,24 @@ impl Workbench {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn saved_reply_remove_uses_the_cursor_ink_in_both_skins() {
+        for dark in [true, false] {
+            let skin = Skin::new(dark);
+            let colors = crate::design::button_colors(
+                reply_accessory_style(true),
+                false,
+                true,
+                skin,
+                Ground::Raised,
+            );
+            assert_eq!(colors.fill, skin.accent);
+            assert_eq!(colors.ink, skin.on_accent());
+            assert_eq!(colors.hover_ink, skin.on_accent());
+            assert_eq!(reply_accessory_style(false), ButtonStyle::Quiet);
+        }
+    }
 
     #[test]
     fn a_step_stays_inside_what_a_table_allows() {

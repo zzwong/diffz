@@ -1,10 +1,11 @@
 use crate::{
     app::{Panel, Workbench},
     commands::Command,
+    comment_editor::SlashMenu,
     design::{
-        ButtonStyle, Modal, NoticeTone, RADIUS_SM, Role as Ty, SHEET_WITH_MENU_HEIGHT, SPACE_4,
-        SPACE_8, SPACE_12, TEXT_PANE_MAX_HEIGHT, TypeStyle as _, button, empty, heading_path_chars,
-        markdown, modal, notice, path_heading,
+        AnchorSlot, ButtonStyle, Modal, NoticeTone, PICKER_WIDTH, RADIUS_SM, Role as Ty, SPACE_4,
+        SPACE_8, SPACE_12, TEXT_PANE_MAX_HEIGHT, TypeStyle as _, button, empty, floating,
+        heading_path_chars, markdown, modal, notice, path_heading, path_room,
     },
     theme::{Ground, Ink},
 };
@@ -137,8 +138,18 @@ impl Workbench {
         let Some((_, location)) = self.thread_target(root) else {
             return;
         };
-        self.line_context = None;
         if let ThreadLocation::Line(point) | ThreadLocation::File(point) = location {
+            // Open thread addresses a location rather than a draft ID.
+            if self.active.as_ref().is_some_and(|a| {
+                a.drafts.iter().any(|d| {
+                    self.discarding(d)
+                        && d.file == point.file
+                        && d.side == point.side
+                        && d.line == point.line
+                })
+            }) {
+                return;
+            }
             self.select_file(point.file.clone(), cx);
             if point.line > 0
                 && let Some(v) = &self.viewport
@@ -149,6 +160,8 @@ impl Workbench {
                 start: point.clone(),
                 end: point,
             });
+        } else {
+            self.line_context = None;
         }
         self.selected_draft = None;
         self.thread_root = Some(root);
@@ -163,7 +176,15 @@ impl Workbench {
         self.panel_focus.focus(window, cx);
         cx.notify();
     }
-    pub(crate) fn line_panel(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn line_panel(
+        &mut self,
+        pane: &AnchorSlot,
+        row: &AnchorSlot,
+        width: Pixels,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.composer.sync_menu_focus(window, cx);
         let skin = self.skin();
         let on = Ground::Raised;
         let Some(active) = &self.active else {
@@ -186,9 +207,17 @@ impl Workbench {
             .iter()
             .filter(|c| roots.contains(&c.root_id))
             .collect();
-        let notes: Vec<_> = source
+        // Keep the moving endpoint for placement, not for range ordering.
+        let range = source.map(|s| {
+            (
+                s.start.side,
+                s.start.line.min(s.end.line),
+                s.start.line.max(s.end.line),
+            )
+        });
+        let notes: Vec<_> = range
             .zip(path.as_deref())
-            .map(|(s, path)| {
+            .map(|((target, first, last), path)| {
                 self.annotations
                     .iter()
                     .filter(|n| n.anchor.path() == path)
@@ -196,7 +225,7 @@ impl Workbench {
                         Anchor::File { .. } => file_comment,
                         Anchor::Lines {
                             side, start, end, ..
-                        } => side == s.start.side && start <= s.end.line && s.start.line <= end,
+                        } => side == target && start <= last && first <= end,
                     })
                     .collect()
             })
@@ -210,13 +239,13 @@ impl Workbench {
                     .then(|| v.releases.get(&(s.start.side, s.start.line)).cloned())
                     .flatten()
             });
-        let (path_label, detail) = match (source, path.as_deref()) {
-            (Some(s), path) => {
+        let (path_label, detail) = match (range, path.as_deref()) {
+            (Some((side, first, last)), path) => {
                 let path = path.unwrap_or("Source").to_string();
                 let detail = if file_comment {
                     "file comment".to_string()
                 } else {
-                    s.start.side.span(s.start.line, s.end.line)
+                    side.span(first, last)
                 };
                 (Some(path), detail)
             }
@@ -236,7 +265,7 @@ impl Workbench {
             .selected_draft
             .as_ref()
             .and_then(|id| active.drafts.iter().find(|d| &d.id == id));
-        let reading = !comments.is_empty() && selected.is_none();
+        let reading = self.thread_root.is_some() || self.composer.reading_thread;
         let menu = self.composer.comment_slash.filter(|_| {
             source.is_some()
                 && !reading
@@ -245,25 +274,31 @@ impl Workbench {
                 && !self.composer.comment_preview
         });
         let reader_height = (f32::from(window.viewport_size().height) - 96.).max(240.);
-        let window_width = f32::from(window.viewport_size().width);
         let this = cx.entity().downgrade();
-        let mut frame = modal("line-comment", title, Modal::Sheet, skin)
-            .focus(&self.panel_focus)
-            .measured_by(&self.composer.sheet_bounds)
-            // The slash menu hangs from the toolbar and opens inside the sheet.
-            .when(menu.is_some(), |frame| {
-                frame.min_height(SHEET_WITH_MENU_HEIGHT)
-            })
-            // The workbench turns Esc into Cancel, which also puts focus back.
-            .esc_handled_elsewhere()
-            .on_dismiss(move |window, cx| {
-                let _ = this.update(cx, |a, cx| a.command(Command::Cancel, window, cx));
-            });
+        // A thread opened from the overview can refer to a different revision.
+        let mut frame = if self.thread_root.is_some() {
+            modal("line-comment", title, Modal::Sheet, skin)
+        } else {
+            floating("line-comment", title, pane, row, skin)
+        }
+        .focus(&self.panel_focus)
+        .when_some(menu, |frame, menu| {
+            frame.toolbar_menu(self.comment_slash_menu(menu, window, cx))
+        })
+        // The workbench turns Esc into Cancel, which also puts focus back.
+        .esc_handled_elsewhere()
+        .on_dismiss(move |window, cx| {
+            let _ = this.update(cx, |a, cx| a.command(Command::Cancel, window, cx));
+        });
         if let Some(path) = &path_label {
             frame = frame.heading(path_heading(
                 path,
                 detail.clone(),
-                heading_path_chars(window_width, Modal::Sheet, &detail),
+                if self.thread_root.is_some() {
+                    heading_path_chars(window.viewport_size().width.into(), Modal::Sheet, &detail)
+                } else {
+                    path_room(width, &detail)
+                },
                 skin,
                 on,
             ));
@@ -371,85 +406,111 @@ impl Workbench {
             frame = frame.child(thread);
         }
         if source.is_some() && !reading {
-            frame = frame.child(
+            let toolbar = frame.next_body_index();
+            frame = frame.track_scroll(&self.composer.body_scroll).children(
                 self.comment_composer(self.busy || selected.is_some_and(|d| d.published), cx),
             );
-            if selected.is_some_and(|d| !d.is_saved()) && self.status.contains("NOT saved") {
+            let error = selected.and_then(|d| self.draft_error(d));
+            let warning = error.is_some();
+            if let Some(message) = error {
                 frame = frame.child(
                     notice(
                         "line-save-failed",
                         NoticeTone::Warning,
-                        self.status.clone(),
+                        message.to_owned(),
                         skin,
                     )
                     .on(on),
                 );
             }
+            self.composer
+                .reveal_body(toolbar, width, warning, window, cx);
+            let retry = selected.is_some_and(|d| !d.is_saved() && !self.draft_pending(d));
+            let discard_reason = selected.filter(|d| !d.is_saved()).map(|_| {
+                if retry {
+                    "Not saved. Save before discarding."
+                } else {
+                    "Saving… Wait to discard."
+                }
+            });
             let status = if selected.is_some_and(|d| d.published) {
                 "Published comment"
-            } else if selected.is_some_and(|d| !d.is_saved()) {
-                "Saving draft…"
+            } else if let Some(reason) = discard_reason {
+                reason
             } else if selected.is_some() {
                 "Draft saved locally"
             } else {
-                "Drafts remain on this device until you submit a review"
+                "Drafts remain on this device until you submit a review."
             };
-            let confirming = self.discard_candidate.as_ref() == self.selected_draft.as_ref();
+            let confirming =
+                selected.is_some_and(|d| self.discard_candidate.as_ref() == Some(&d.id));
+            let actions = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_end()
+                .gap(SPACE_8)
+                .when(selected.is_some_and(|d| !d.published), |row| {
+                    let discard = button(
+                        "discard-line",
+                        if confirming {
+                            "Confirm Discard"
+                        } else {
+                            "Discard"
+                        },
+                        skin,
+                    )
+                    .style(if confirming {
+                        ButtonStyle::Danger
+                    } else {
+                        ButtonStyle::Quiet
+                    })
+                    .on(on)
+                    .on_click(cx.listener(|a, _, w, c| {
+                        if a.discard_selected(c) {
+                            a.command(Command::Cancel, w, c);
+                        }
+                    }));
+                    row.child(if let Some(reason) = discard_reason {
+                        discard.disabled(reason).reason_elsewhere(|_, _, _| {})
+                    } else {
+                        discard
+                    })
+                })
+                .when(retry, |row| {
+                    row.child(
+                        button("retry-line-save", "Retry Saving", skin)
+                            .focus_handle(&self.composer.retry_focus)
+                            .on(on)
+                            .on_click(cx.listener(|a, _, w, c| a.retry_selected(w, c))),
+                    )
+                })
+                .child(
+                    button("done-line", "Done", skin)
+                        .style(ButtonStyle::Primary)
+                        .on(on)
+                        .tooltip(format!(
+                            "Close · {}",
+                            crate::commands::display_key("primary-enter")
+                        ))
+                        .on_click(cx.listener(|a, _, w, c| a.command(Command::Cancel, w, c))),
+                );
+            let stack = width < PICKER_WIDTH && (retry || confirming);
             frame = frame.footer(
                 div()
                     .flex()
-                    .items_center()
                     .gap(SPACE_8)
+                    .when(stack, |d| d.flex_col())
+                    .when(!stack, |d| d.items_center())
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
+                            .debug_selector(|| "draft-status".into())
+                            .when(!stack, |d| d.flex_1().min_w_0())
                             .ty(Ty::Caption)
                             .text_color(skin.ink(Ink::Muted, skin.ground(on)))
                             .child(status),
                     )
-                    .when(selected.is_some_and(|d| !d.published), |row| {
-                        row.child(
-                            button(
-                                "discard-line",
-                                if confirming {
-                                    "Confirm Discard"
-                                } else {
-                                    "Discard"
-                                },
-                                skin,
-                            )
-                            .style(if confirming {
-                                ButtonStyle::Danger
-                            } else {
-                                ButtonStyle::Quiet
-                            })
-                            .on(on)
-                            .on_click(cx.listener(|a, _, w, c| {
-                                a.discard_selected(c);
-                                if a.busy {
-                                    a.command(Command::Cancel, w, c);
-                                }
-                            })),
-                        )
-                    })
-                    .when(selected.is_some_and(|d| !d.is_saved()), |row| {
-                        row.child(
-                            button("retry-line-save", "Retry Saving", skin)
-                                .on(on)
-                                .on_click(cx.listener(|a, _, _, c| a.retry_saves(c))),
-                        )
-                    })
-                    .child(
-                        button("done-line", "Done", skin)
-                            .style(ButtonStyle::Primary)
-                            .on(on)
-                            .tooltip(format!(
-                                "Close · {}",
-                                crate::commands::display_key("primary-enter")
-                            ))
-                            .on_click(cx.listener(|a, _, w, c| a.command(Command::Cancel, w, c))),
-                    ),
+                    .child(actions),
             );
         } else if source.is_none() {
             frame = frame.child(empty(
@@ -461,6 +522,49 @@ impl Workbench {
         }
         div()
             .id("line-comment-layer")
+            // Single-line inputs also bind Tab to indentation. Only the textarea
+            // enters the picker; inside it, follow the rendered, enabled tab stops.
+            .when_some(menu, |layer, step| {
+                let enter = move |a: &mut Self,
+                                  backwards,
+                                  w: &mut Window,
+                                  c: &mut Context<Self>| {
+                    if a.composer.menu_focus.contains_focused(w, c) {
+                        crate::design::a11y::cycle_focus(&a.composer.menu_focus, backwards, w, c);
+                    } else if step == SlashMenu::Table {
+                        let field = if backwards {
+                            &a.composer.table_rows_input
+                        } else {
+                            &a.composer.table_columns_input
+                        };
+                        field.read(c).focus_handle(c).focus(w, c);
+                    } else if step == SlashMenu::Replies {
+                        let count = a.settings.saved_replies.len();
+                        let index = match a.composer.comment_slash_index {
+                            0 if backwards => count,
+                            0 => count.min(1),
+                            current => current,
+                        };
+                        a.composer.reply_controls[index].focus(w, c);
+                    } else if step == SlashMenu::Language {
+                        a.composer.menu_back.focus(w, c);
+                    } else {
+                        a.escape_panel(w, c);
+                    }
+                    c.stop_propagation();
+                };
+                layer
+                    .capture_action(cx.listener(
+                        move |a, _: &gpui_kit::component::input::IndentInline, w, c| {
+                            enter(a, false, w, c)
+                        },
+                    ))
+                    .capture_action(cx.listener(
+                        move |a, _: &gpui_kit::component::input::OutdentInline, w, c| {
+                            enter(a, true, w, c)
+                        },
+                    ))
+            })
             .absolute()
             .inset_0()
             .when(reading, |d| {
@@ -481,7 +585,6 @@ impl Workbench {
                 }))
             })
             .child(frame)
-            .children(menu.map(|menu| self.comment_slash_menu(menu, cx)))
             .into_any_element()
     }
 }

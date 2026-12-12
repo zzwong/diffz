@@ -211,6 +211,7 @@ pub(crate) struct Workbench {
     pub scrollbar_drag: bool,
     pub horizontal_drag: bool,
     pub discard_candidate: Option<DraftId>,
+    pending_discard: Option<(SnapshotId, DraftId)>,
     pub open_generation: u64,
     pub open_cancel: Cancellation,
     pub source_choices: Option<Arc<dyn SourceChoices>>,
@@ -228,10 +229,11 @@ pub(crate) struct Workbench {
     /// Whole files the lenses claimed from the open review, once they have been read.
     pub revisions: Option<Arc<diffz_core::revisions::Revisions>>,
     revisions_cancel: Cancellation,
-    pub save_tasks: HashMap<DraftId, Task<()>>,
+    draft_saves: HashMap<DraftId, review_flow::DraftSave>,
     pub view_task: Option<Task<()>>,
     pub browser: FileBrowserState,
     pub panel_focus: FocusHandle,
+    pub(crate) focus_diff_after_install: bool,
     pub return_focus: Option<FocusHandle>,
     pub scrollbar_hide_task: Option<Task<()>>,
     pub palette_index: usize,
@@ -278,8 +280,10 @@ impl Workbench {
         let palette_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search commands…"));
         let draft_input = cx.new(|cx| {
+            // Kit treats rows as a minimum. The flexible field can shrink to two
+            // lines; a larger minimum puts the caret outside its scroll viewport.
             TextareaState::new(window, cx)
-                .rows(4)
+                .rows(2)
                 .placeholder("Leave a comment…")
         });
         let table_columns_input = cx.new(|cx| {
@@ -453,7 +457,7 @@ impl Workbench {
             filter_input,
             find_input,
             palette_input,
-            composer: ComposerState::new(draft_input, table_columns_input, table_rows_input),
+            composer: ComposerState::new(draft_input, table_columns_input, table_rows_input, cx),
             summary_input,
             export_input,
             diff_focus: cx.focus_handle().tab_stop(true),
@@ -530,6 +534,7 @@ impl Workbench {
             scrollbar_drag: false,
             horizontal_drag: false,
             discard_candidate: None,
+            pending_discard: None,
             open_generation: 0,
             open_cancel: Cancellation::default(),
             source_choices: None,
@@ -544,10 +549,11 @@ impl Workbench {
             annotate_cancel: Cancellation::default(),
             revisions: None,
             revisions_cancel: Cancellation::default(),
-            save_tasks: HashMap::new(),
+            draft_saves: HashMap::new(),
             view_task: None,
             browser: FileBrowserState::new(cx.focus_handle().tab_stop(true)),
             panel_focus: cx.focus_handle().tab_stop(false),
+            focus_diff_after_install: false,
             return_focus: None,
             scrollbar_hide_task: None,
             palette_index: 0,
@@ -1040,6 +1046,8 @@ mod performance_tests {
 mod chrome_test;
 #[cfg(test)]
 mod commits_test;
+#[cfg(test)]
+mod composer_test;
 #[cfg(test)]
 mod context_panel_test;
 #[cfg(test)]

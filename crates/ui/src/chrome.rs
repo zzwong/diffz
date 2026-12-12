@@ -736,11 +736,7 @@ impl Workbench {
                     .flex_1()
                     .min_w_0()
                     .text_ellipsis()
-                    .child(if self.unsaved() {
-                        "Saving…".into()
-                    } else {
-                        self.status.clone()
-                    }),
+                    .child(self.footer_status().to_owned()),
             )
             .child(
                 bar_button(
