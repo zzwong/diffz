@@ -220,6 +220,45 @@ fn pipeline_matching_ignores_hex_case_without_changing_the_saved_head() {
 
 #[test]
 #[cfg(unix)]
+fn resumed_threads_keep_comparison_proof_alongside_partial_checks() {
+    use diffz_core::review_details::{CheckCollection, ReviewNotice, ThreadIndex, ThreadLocation};
+    use serde_json::json;
+
+    let discussion = |id: u64, base: &str| {
+        json!({"id":id.to_string(), "notes":[{"id":id, "body":"Keep", "position":{
+            "position_type":"text", "old_path":"a.rs", "new_path":"a.rs", "new_line":2,
+            "base_sha":base.repeat(40), "start_sha":"A".repeat(40), "head_sha":"B".repeat(40)
+        }}]})
+    };
+    let snapshot = snapshot_with(json!({
+        "discussions":[200,[discussion(1, "A"), discussion(2, "c")]],
+        "pipelines":[200,[null, {"id":5,"sha":"B".repeat(40),"status":"running"}]]
+    }));
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(&temp.path().join("db")).unwrap();
+    store.put_snapshot(&snapshot).unwrap();
+    let saved = store.snapshot(&snapshot.id).unwrap();
+    assert_eq!(
+        saved.overview.check_collection,
+        Some(CheckCollection::Incomplete)
+    );
+    assert_eq!(saved.overview.checks.len(), 2);
+    assert!(matches!(
+        saved.overview.notices.as_slice(),
+        [ReviewNotice::Error(_)]
+    ));
+    let threads = ThreadIndex::new(&saved);
+    assert_eq!(threads.groups().len(), 2);
+    let ThreadLocation::Line(point) = threads.location(1) else {
+        panic!("upper-case comparison refs should match");
+    };
+    assert_eq!(threads.location(2), ThreadLocation::Outdated);
+    assert_eq!(threads.roots_at(&saved, &point), [1]);
+    assert_eq!(threads.counts()["a.rs"], 2);
+}
+
+#[test]
+#[cfg(unix)]
 fn malformed_pipelines_are_not_an_empty_read_or_another_revision() {
     use diffz_core::review_details::{CheckCollection, ReviewNotice};
     use serde_json::json;
