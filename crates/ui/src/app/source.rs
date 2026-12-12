@@ -186,6 +186,11 @@ impl Workbench {
         }
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
         self.cancel_allocator_trim();
+        // Refresh cancels the batch, not the installed reader's request. A batch
+        // may still be waiting on writes or on the previous reader's completion.
+        if refresh && self.blame_demand.as_ref().is_some_and(|d| !d.cancelled()) {
+            self.blame_deferred = self.active.as_ref().map(|a| a.snapshot.id.clone());
+        }
         self.open_cancel.cancel();
         self.source_choices = None;
         self.source_choice_index = 0;
@@ -299,7 +304,9 @@ impl Workbench {
                 // A failure or an offer leaves the reader in place. Recompute the
                 // batch from its latest selection, not the one at refresh start.
                 // An install makes its own request after restoring the new view.
-                if std::mem::take(&mut app.blame_deferred)
+                if let Some(id) = app.blame_deferred.take()
+                    && app.active.as_ref().is_some_and(|a| a.snapshot.id == id)
+                    && app.viewport.is_some()
                     && (blocked || refresh || result.is_err())
                 {
                     app.fetch_blame(cx);
@@ -409,7 +416,7 @@ impl Workbench {
     ) {
         self.loading = false;
         self.loading_request = None;
-        self.blame_deferred = false;
+        self.blame_deferred = None;
         cx.notify();
         let reread = self.should_reload_conversation(&snapshot);
         // A revision offered earlier can be accepted while the projection runs.
@@ -521,7 +528,7 @@ impl Workbench {
         }
         self.loading = false;
         self.loading_request = None;
-        self.blame_deferred = false;
+        self.blame_deferred = None;
         self.source_choices = None;
         self.source_choice_index = 0;
     }
@@ -1177,7 +1184,7 @@ impl Workbench {
         // During an open the new token already belongs to the incoming review,
         // but the viewport still belongs to the outgoing one.
         if self.loading {
-            self.blame_deferred = true;
+            self.blame_deferred = Some(a.snapshot.id.clone());
             return;
         }
         if self.open_cancel.cancelled() {
@@ -1609,17 +1616,52 @@ mod tests {
     #[cfg(unix)]
     #[gpui_kit::test]
     fn selection_during_a_failed_refresh_gets_attribution(cx: &mut gpui_kit::TestAppContext) {
-        check_refresh_selection(cx, false);
+        check_refresh_selection(cx, false, Demand::During);
     }
 
     #[cfg(unix)]
     #[gpui_kit::test]
     fn selection_during_a_revision_offer_gets_attribution(cx: &mut gpui_kit::TestAppContext) {
-        check_refresh_selection(cx, true);
+        check_refresh_selection(cx, true, Demand::During);
     }
 
     #[cfg(unix)]
-    fn check_refresh_selection(cx: &mut gpui_kit::TestAppContext, offer: bool) {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Demand {
+        Cold,
+        Selected,
+        Queued,
+        During,
+        Deselected,
+        Cancelled,
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn failed_refresh_preserves_pending_attribution(cx: &mut gpui_kit::TestAppContext) {
+        for demand in [Demand::Cold, Demand::Selected, Demand::Queued] {
+            check_refresh_selection(cx, false, demand);
+        }
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn revision_offer_preserves_pending_attribution(cx: &mut gpui_kit::TestAppContext) {
+        for demand in [Demand::Cold, Demand::Selected, Demand::Queued] {
+            check_refresh_selection(cx, true, demand);
+        }
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn refresh_does_not_revive_dropped_attribution(cx: &mut gpui_kit::TestAppContext) {
+        for demand in [Demand::Deselected, Demand::Cancelled] {
+            check_refresh_selection(cx, false, demand);
+        }
+    }
+
+    #[cfg(unix)]
+    fn check_refresh_selection(cx: &mut gpui_kit::TestAppContext, offer: bool, demand: Demand) {
         use crate::app::{
             Installation,
             rich_ownership_test::{offline_workbench, opened},
@@ -1644,8 +1686,36 @@ mod tests {
         cx.update_window(window, |_, _, cx| {
             workbench.update(cx, |app, cx| {
                 app.services = services.clone();
+                if matches!(demand, Demand::Selected | Demand::During) {
+                    first
+                        .snapshot
+                        .overview
+                        .blame
+                        .insert("feature.txt".into(), Some(vec![]));
+                }
                 app.install_review(first, vec![], Installation::Resume, cx);
-                // Interrupt the initial batch before it reaches the provider.
+                if matches!(demand, Demand::Selected | Demand::During) {
+                    assert!(app.blame_demand.is_none());
+                    app.active.as_mut().unwrap().blame.clear();
+                }
+                if demand == Demand::Selected {
+                    // Isolate the selection read from the view save, which blocks refresh.
+                    app.show_file(file.clone(), cx);
+                    app.fetch_blame(cx);
+                }
+            });
+        })
+        .unwrap();
+        // Hold a completed provider answer until refresh has invalidated its token.
+        let started = matches!(demand, Demand::Cold | Demand::Selected | Demand::Deselected);
+        if started {
+            while fs::read_to_string(&calls).unwrap().is_empty() {
+                assert!(cx.dispatcher.tick(false));
+            }
+        }
+        cx.update_window(window, |_, _, cx| {
+            workbench.update(cx, |app, cx| {
+                assert_eq!(app.blame_demand.is_some(), demand != Demand::During);
                 let task = cx.background_spawn(async move { receive.recv().await.unwrap() });
                 app.open_pending(
                     OpenRequest::Remote {
@@ -1657,38 +1727,63 @@ mod tests {
                     cx,
                 );
                 assert!(app.loading);
-                app.select_file(file.clone(), cx);
+                match demand {
+                    Demand::During => app.select_file(file.clone(), cx),
+                    Demand::Deselected => app.viewport = None,
+                    Demand::Cancelled => app.cancel_source_selection(),
+                    _ => {}
+                }
             });
         })
         .unwrap();
         cx.run_until_parked();
-        assert_eq!(fs::read_to_string(&calls).unwrap(), "");
-        send.try_send(if offer {
-            Ok(next)
-        } else {
-            Err(ServiceError::from("Refresh failed."))
-        })
-        .unwrap();
-        cx.run_until_parked();
+        let prior = if started { "graphql\n" } else { "" };
+        assert_eq!(fs::read_to_string(&calls).unwrap(), prior);
+        let saved = |id| services.preview(OpenRequest::Resume(id), Default::default());
+        assert!(
+            saved(id.clone())
+                .unwrap()
+                .snapshot
+                .overview
+                .blame
+                .is_empty()
+        );
+        if demand != Demand::Cancelled {
+            send.try_send(if offer {
+                Ok(next)
+            } else {
+                Err(ServiceError::from("Refresh failed."))
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+        let dropped = matches!(demand, Demand::Deselected | Demand::Cancelled);
         cx.update_window(window, |_, _, cx| {
             let app = workbench.read(cx);
-            assert!(!app.loading && !app.blame_deferred && app.blame_demand.is_none());
+            assert!(!app.loading && app.blame_deferred.is_none() && app.blame_demand.is_none());
             assert_eq!(app.active.as_ref().unwrap().snapshot.id, id);
             assert_eq!(app.offered.is_some(), offer);
+            if dropped {
+                assert_eq!(fs::read_to_string(&calls).unwrap(), prior);
+                return;
+            }
             let view = app.viewport.as_ref().unwrap().borrow();
             assert_eq!(view.file, file);
-            assert_eq!(fs::read_to_string(&calls).unwrap(), "graphql\n");
+            assert_eq!(
+                fs::read_to_string(&calls).unwrap(),
+                format!("{prior}graphql\n")
+            );
             assert!(!view.releases.is_empty());
         })
         .unwrap();
-        let saved = |id| services.preview(OpenRequest::Resume(id), Default::default());
-        assert!(
+        assert_eq!(
             saved(id)
                 .unwrap()
                 .snapshot
                 .overview
                 .blame
-                .contains_key("feature.txt")
+                .contains_key("feature.txt"),
+            !dropped
         );
         assert!(saved(offered).is_err());
     }
@@ -1841,7 +1936,7 @@ mod tests {
         assert_eq!(saved(replacement.clone()).len(), usize::from(compare));
         cx.update_window(window, |_, _, cx| {
             let app = workbench.read(cx);
-            assert!(!app.loading && !app.blame_deferred && app.blame_demand.is_none());
+            assert!(!app.loading && app.blame_deferred.is_none() && app.blame_demand.is_none());
             let current = OpenRequest::Resume(app.active.as_ref().unwrap().snapshot.id.clone());
             assert_eq!(current, if cancelled { original } else { replacement });
             assert_eq!(

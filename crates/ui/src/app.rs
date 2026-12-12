@@ -226,8 +226,8 @@ pub(crate) struct Workbench {
     pub context_busy: bool,
     /// While a batch runs, keep the token of the latest review asking for attribution.
     blame_demand: Option<Cancellation>,
-    /// The reader requested attribution while an open could still replace it.
-    blame_deferred: bool,
+    /// Only this reader can resume a request interrupted by an open.
+    blame_deferred: Option<SnapshotId>,
     pub overview_hovered: bool,
     pub overview_focus: FocusHandle,
     pub reviewed_focus: FocusHandle,
@@ -597,7 +597,7 @@ impl Workbench {
             thread_scroll: ScrollHandle::new(),
             context_busy: false,
             blame_demand: None,
-            blame_deferred: false,
+            blame_deferred: None,
             overview_hovered: false,
             overview_focus: cx.focus_handle(),
             reviewed_focus: cx.focus_handle(),
