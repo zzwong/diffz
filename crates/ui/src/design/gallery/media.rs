@@ -109,7 +109,7 @@ const PANE_WIDTH: Pixels = px(800.);
 
 impl Gallery {
     /// Reveal the pane's padding too so the focus ring stays inside the clip.
-    pub(super) fn reveal_media(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn reveal_media(&mut self, window: &mut Window, _: &mut Context<Self>) {
         let slot = if self.reduced_focus.is_focused(window) {
             &self.reduced_pane
         } else {
@@ -118,17 +118,7 @@ impl Gallery {
         let Some(pane) = slot.bounds() else {
             return;
         };
-        let viewport = self.scroll.bounds();
-        let dy = if pane.top() < viewport.top() {
-            viewport.top() - pane.top()
-        } else if pane.bottom() > viewport.bottom() {
-            viewport.bottom() - pane.bottom()
-        } else {
-            return;
-        };
-        self.scroll
-            .set_offset(self.scroll.offset() + point(px(0.), dy));
-        cx.notify();
+        reveal_media_bounds(&self.scroll, pane, window);
     }
 
     pub(super) fn media_page(&mut self, cx: &mut Context<Self>) -> Vec<Div> {
@@ -477,18 +467,18 @@ mod tests {
             view.focus.clone().focus(window, cx);
             window.draw(cx).clear(cx);
         });
-        let visible = |cx: &mut VisualTestContext| {
+        let visible = |cx: &mut VisualTestContext, selector| {
             // GPUI delivers focus events after layout. Check where the next frame paints.
             cx.update(|window, cx| window.draw(cx).clear(cx));
-            let pane = cx.debug_bounds("animation-pane").unwrap();
+            let pane = cx.debug_bounds(selector).unwrap();
             let viewport = gallery.read_with(cx, |g, _| g.scroll.bounds());
             pane.top() >= viewport.top() && pane.bottom() <= viewport.bottom()
         };
-        let scroll_away = |cx: &mut VisualTestContext| {
+        let scroll_away = |cx: &mut VisualTestContext, selector| {
             gallery.read_with(cx, |g, _| g.scroll.set_offset(Point::default()));
-            assert!(!visible(cx));
+            assert!(!visible(cx, selector));
         };
-        assert!(!visible(cx));
+        assert!(!visible(cx, "animation-pane"));
         let enter = |cx: &mut VisualTestContext| {
             cx.simulate_keystrokes("enter");
             cx.simulate_event(KeyUpEvent {
@@ -502,22 +492,22 @@ mod tests {
             (MediaSide::After, "left", MediaSide::Before),
         ] {
             if side == MediaSide::After {
-                scroll_away(cx);
+                scroll_away(cx, "animation-pane");
             }
             cx.simulate_keystrokes("tab");
             let opener = cx.update(|window, cx| window.focused(cx).unwrap());
             assert!(cx.update(|window, _| window.is_window_active()));
-            assert!(visible(cx), "Tab must reveal {side:?}");
+            assert!(visible(cx, "animation-pane"), "Tab must reveal {side:?}");
             enter(cx);
             assert_eq!(at(cx), Some((Pair::Animation, side)));
             cx.simulate_keystrokes(arrow);
             assert_eq!(at(cx), Some((Pair::Animation, other)));
             // The opener can move out of view while the overlay owns focus.
-            scroll_away(cx);
+            scroll_away(cx, "animation-pane");
             cx.simulate_keystrokes("escape");
             assert_eq!(at(cx), None);
             assert!(cx.update(|window, _| opener.is_focused(window)));
-            assert!(visible(cx), "Esc must reveal {side:?}");
+            assert!(visible(cx, "animation-pane"), "Esc must reveal {side:?}");
         }
         cx.simulate_keystrokes("shift-tab");
         enter(cx);
@@ -527,15 +517,18 @@ mod tests {
         cx.simulate_keystrokes("escape");
 
         cx.simulate_keystrokes("tab tab");
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        let pane = cx.debug_bounds("reduced-pane").unwrap();
-        let viewport = gallery.read_with(cx, |g, _| g.scroll.bounds());
-        assert!(pane.top() >= viewport.top() && pane.bottom() <= viewport.bottom());
+        assert!(visible(cx, "reduced-pane"));
         enter(cx);
         cx.simulate_keystrokes("left");
         assert_eq!(at(cx), Some((Pair::Screenshot, MediaSide::After)));
+        scroll_away(cx, "reduced-pane");
         cx.simulate_keystrokes("escape");
+        assert_eq!(at(cx), None);
         assert!(cx.update(|window, cx| gallery.read(cx).reduced_focus.is_focused(window)));
+        assert!(
+            visible(cx, "reduced-pane"),
+            "Esc must reveal the reduced card"
+        );
 
         // A pointer pick leaves keyboard focus alone, unlike tabbing to the page picker.
         for page in [
@@ -559,6 +552,6 @@ mod tests {
                 "{page:?}"
             );
         }
-        assert!(!visible(cx));
+        assert!(!visible(cx, "animation-pane"));
     }
 }

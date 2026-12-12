@@ -6,7 +6,7 @@ mod viewer;
 
 pub(crate) use store::*;
 
-use crate::design::MediaSide;
+use crate::design::{AnchorSlot, MediaSide};
 use diffz_core::{
     domain::{FileId, Side, Snapshot},
     media::{self, Budget, ImageFacts, ImageFormat, MediaError},
@@ -14,7 +14,7 @@ use diffz_core::{
     provider::WorkbenchServices,
     revisions::BlobRead,
 };
-use gpui_kit::{App, FocusHandle, RenderImage};
+use gpui_kit::{App, FocusHandle, RenderImage, ScrollHandle};
 use std::sync::Arc;
 
 /// A review whose files diffz can read from a repository on this machine.
@@ -337,6 +337,8 @@ pub(crate) struct MediaView {
     slots: DecodeSlots,
     generation: u64,
     pub viewer: Option<ViewerAt>,
+    pub compare_scroll: ScrollHandle,
+    cards: [AnchorSlot; 2],
     pub before_focus: FocusHandle,
     pub after_focus: FocusHandle,
     pub viewer_focus: FocusHandle,
@@ -352,6 +354,8 @@ impl MediaView {
             slots: cx.default_global::<DecodeSlots>().clone(),
             generation: 0,
             viewer: None,
+            compare_scroll: ScrollHandle::new(),
+            cards: Default::default(),
             before_focus: cx.focus_handle(),
             after_focus: cx.focus_handle(),
             viewer_focus: cx.focus_handle(),

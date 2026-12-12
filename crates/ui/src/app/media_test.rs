@@ -48,6 +48,7 @@ impl WorkbenchServices for Blobs {
         }
         let bytes = match (s.title.as_str(), side) {
             ("first", _) => PNG,
+            ("tall", _) => TALL,
             ("damaged", Side::Left) => &TALL[..24],
             ("damaged", Side::Right) => &TALL[..TALL.len() - 1],
             ("stills", Side::Left) => GIF,
@@ -587,6 +588,73 @@ fn the_keyboard_opens_switches_and_closes_the_viewer(cx: &mut TestAppContext) {
         );
         assert!(app.media.card_focus(Side::Left).is_focused(window));
     });
+}
+
+#[gpui_kit::test]
+fn stacked_cards_show_the_focused_opener_on_tab_and_escape(cx: &mut TestAppContext) {
+    use gpui_kit::{KeyUpEvent, Keystroke, px, size};
+    let (window, workbench) = workbench(cx, Arc::new(Blobs::default()));
+    cx.update(crate::commands::bind);
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    cx.simulate_window_resize(window, size(px(900.), px(620.)));
+    cx.update(|window, cx| {
+        window.activate_window();
+        workbench.update(cx, |app, cx| {
+            app.install(local("tall", &names("shot", 1)), vec![], cx);
+            app.files_width = 405.;
+        });
+        window.render_frame(cx);
+    });
+    cx.run_until_parked();
+    let (scroll, after) = workbench.read_with(cx, |app, _| {
+        (
+            app.media.compare_scroll.clone(),
+            app.media.card_focus(Side::Right).clone(),
+        )
+    });
+    let visible = |cx: &mut VisualTestContext, selector| {
+        cx.update(|window, cx| window.render_frame(cx));
+        let card = cx.debug_bounds(selector).unwrap();
+        let viewport = scroll.bounds();
+        card.top() > viewport.top() && card.bottom() < viewport.bottom()
+    };
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let focus = workbench.read(cx).media.card_focus(Side::Left).clone();
+        focus.focus(window, cx);
+    });
+    assert!(visible(cx, "media-card-before"));
+    assert!(!visible(cx, "media-card-after"));
+    let check_reveal = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            assert!(after.is_focused(window));
+            assert!(
+                window.simulate_next_frame(cx) > 0,
+                "scrolling must schedule a repaint"
+            );
+        });
+        assert!(visible(cx, "media-card-after"));
+    };
+    cx.simulate_keystrokes("tab");
+    check_reveal(cx);
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse("enter").unwrap(),
+    });
+    assert_eq!(
+        workbench.read_with(cx, |app, _| app.media.viewer.as_ref().unwrap().side),
+        Side::Right
+    );
+    scroll.set_offset(Default::default());
+    assert!(!visible(cx, "media-card-after"));
+    cx.simulate_keystrokes("escape");
+    assert!(workbench.read_with(cx, |app, _| app.media.viewer.is_none()));
+    check_reveal(cx);
+    cx.simulate_keystrokes("shift-tab");
+    assert!(
+        visible(cx, "media-card-before"),
+        "Shift-Tab must reveal Before"
+    );
 }
 
 #[gpui_kit::test]

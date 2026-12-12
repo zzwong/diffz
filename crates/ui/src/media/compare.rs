@@ -2,13 +2,34 @@
 use super::*;
 use crate::app::Workbench;
 use crate::design::{
-    MEDIA_STACK_BELOW, MediaBody, SPACE_12, SPACE_16, media_card, media_note, media_pair,
+    MEDIA_STACK_BELOW, MediaBody, SPACE_8, SPACE_12, SPACE_16, media_card, media_note, media_pair,
+    reveal_media_bounds,
 };
 use crate::theme::Ground;
 use diffz_core::domain::Snapshot;
 use gpui_kit::{prelude::*, *};
 
 impl Workbench {
+    /// Tab and viewer dismissal both focus a card. Leave space for its ring inside the clip.
+    pub(crate) fn track_media_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        for side in [Side::Left, Side::Right] {
+            cx.on_focus(
+                self.media.card_focus(side),
+                window,
+                move |app, window, _| {
+                    if let Some(card) = app.media.cards[side as usize].bounds() {
+                        reveal_media_bounds(
+                            &app.media.compare_scroll,
+                            card.dilate(SPACE_8),
+                            window,
+                        );
+                    }
+                },
+            )
+            .detach();
+        }
+    }
+
     /// The compare for the file on screen when it is a supported image in a local review, and
     /// `None` for every other file. Showing it asks the store for that file's two sides.
     pub(crate) fn image_compare(
@@ -65,6 +86,7 @@ impl Workbench {
             media_card(("image-side", side as usize), shown, body, skin)
                 .a11y_label(a11y_label(shown, path, state))
                 .focus_handle(self.media.card_focus(side))
+                .measured_by(&self.media.cards[side as usize])
                 .when_some(facts_line(state), |c, facts| c.facts(facts))
                 .when_some(kind(state), |c, kind| c.kind(kind))
                 .when(matches!(state, ImageState::Ready(_)), |c| {
@@ -86,6 +108,7 @@ impl Workbench {
                 .min_w_0()
                 .min_h_0()
                 .overflow_y_scroll()
+                .track_scroll(&self.media.compare_scroll)
                 .bg(skin.base)
                 .child(
                     div()

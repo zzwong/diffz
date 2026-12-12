@@ -283,8 +283,10 @@ state directory and opens no review.
   instead of showing the generic binary notice. Hosted reviews require a local
   review for previews. A patch alone has no repository to read from.
   `media_pair` sets Before beside After, or one above the other when the
-  pane is narrower than 520 px. A picture fits the space it is given and is
-  never enlarged. If the device cannot draw the padded texture, the card
+  pane is narrower than 520 px. Tab and Esc reveal the focused card even
+  when the cards stack. If the card is taller than the pane, its heading
+  comes into view. A picture fits its space and is never enlarged.
+  If the device cannot draw the padded texture, the card
   and viewer show a notice instead of a blank mat.
 
   A non-interlaced PNG over 8192 px on a side or 16 million pixels can show a

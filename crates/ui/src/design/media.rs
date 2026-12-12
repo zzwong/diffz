@@ -2,7 +2,9 @@
 //! of cards a changed image is compared in, and the surface that paints a decoded image.
 //! Textures follow rex-ox's `images.rs` at 62522270: BGRA pixels with a replicated border.
 use super::controls::{ClickHandler, Shown, focus_ring, tab_stop};
-use super::frames::{NoticeTone, Overlay, fill_overlay, notice, path_heading, path_room};
+use super::frames::{
+    AnchorSlot, NoticeTone, Overlay, fill_overlay, notice, path_heading, path_room,
+};
 use super::glyphs::with_arrows;
 use super::rows::card;
 use super::tokens::{Role as Ty, *};
@@ -302,6 +304,7 @@ pub struct MediaCard {
     kind: Option<SharedString>,
     on_open: Option<ClickHandler>,
     focus: Option<FocusHandle>,
+    measure: Option<AnchorSlot>,
     shown: Shown,
 }
 
@@ -321,6 +324,7 @@ pub fn media_card(
         kind: None,
         on_open: None,
         focus: None,
+        measure: None,
         shown: Shown::Live,
     }
 }
@@ -353,6 +357,11 @@ impl MediaCard {
 
     pub fn focus_handle(mut self, handle: &FocusHandle) -> Self {
         self.focus = Some(handle.clone());
+        self
+    }
+
+    pub fn measured_by(mut self, slot: &AnchorSlot) -> Self {
+        self.measure = Some(slot.clone());
         self
     }
 
@@ -464,6 +473,7 @@ impl RenderOnce for MediaCard {
         });
         let mut frame = card(self.id.clone(), self.label.clone(), skin)
             .frame()
+            .debug_selector(|| format!("media-card-{}", side.label().to_lowercase()))
             .role(if opens { Role::Image } else { Role::Group })
             .aria_label(self.label.clone())
             .w_full()
@@ -486,7 +496,10 @@ impl RenderOnce for MediaCard {
                     }),
             )
             .child(body)
-            .children(facts);
+            .children(facts)
+            .when_some(self.measure, |frame, slot| {
+                frame.relative().child(slot.probe())
+            });
         if let (true, Some(open)) = (opens, self.on_open.clone()) {
             let ring = focus_ring(skin, Ground::Base);
             frame = tab_stop(frame, self.focus.as_ref())
@@ -500,6 +513,21 @@ impl RenderOnce for MediaCard {
         }
         frame
     }
+}
+
+/// Prefer the heading when the whole card cannot fit in the viewport.
+pub(crate) fn reveal_media_bounds(scroll: &ScrollHandle, card: Bounds<Pixels>, window: &Window) {
+    let viewport = scroll.bounds();
+    let dy = if card.top() < viewport.top() || card.size.height > viewport.size.height {
+        viewport.top() - card.top()
+    } else if card.bottom() > viewport.bottom() {
+        viewport.bottom() - card.bottom()
+    } else {
+        return;
+    };
+    scroll.set_offset(scroll.offset() + point(px(0.), dy));
+    // GPUI delivers focus after paint. The new offset needs a frame of its own.
+    window.on_next_frame(|window, _| window.refresh());
 }
 
 /// The two cards of a changed image, side by side, or one above the other when `stacked`.
