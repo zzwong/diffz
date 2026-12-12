@@ -1,7 +1,28 @@
 use super::*;
 
+#[derive(Default)]
+pub(super) struct DraftSave {
+    // Retrying a failed write starts a new attempt at the same draft version.
+    pub(super) generation: u64,
+    pending: Option<Task<()>>,
+    error: Option<String>,
+}
+
 impl Workbench {
     pub fn new_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_line_comment(false, window, cx);
+    }
+
+    pub(crate) fn open_marker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_line_comment(true, window, cx);
+    }
+
+    fn open_line_comment(
+        &mut self,
+        from_marker: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(v) = self.viewport.clone() else {
             self.status = "Open a file before adding a comment.".into();
             return;
@@ -32,7 +53,7 @@ impl Workbench {
                 "The selection reaches into unloaded context or across a hunk boundary.".into();
             return;
         }
-        self.open_draft_panel(s, window, cx);
+        self.open_draft_panel(s, from_marker, window, cx);
     }
     /// Attach the comment to the entire open file, not to one line.
     pub fn new_draft_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -62,11 +83,12 @@ impl Workbench {
             start: zero.clone(),
             end: zero,
         };
-        self.open_draft_panel(selection, window, cx);
+        self.open_draft_panel(selection, false, window, cx);
     }
     fn open_draft_panel(
         &mut self,
-        selection: SourceSelection,
+        mut selection: SourceSelection,
+        from_marker: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -74,28 +96,75 @@ impl Workbench {
             selection.start.line.min(selection.end.line),
             selection.start.line.max(selection.end.line),
         );
-        let Some(a) = &mut self.active else { return };
+        let Some(a) = &self.active else { return };
+        let shared = if from_marker {
+            self.viewport
+                .as_ref()
+                .and_then(|v| v.borrow().shared_marker_line(&selection.end))
+        } else {
+            None
+        };
         let existing = a
             .drafts
             .iter()
-            .find(|d| {
-                d.file == selection.start.file
-                    && d.side == selection.start.side
-                    && d.start_line == start_line
-                    && d.line == line
+            .filter(|d| {
+                d.snapshot == selection.start.snapshot
+                    && d.file == selection.start.file
                     && !d.published
+                    && (from_marker || d.start_line == start_line)
+                    && ((d.side == selection.start.side && d.line == line)
+                        || (d.side == Side::Left && Some(d.line) == shared))
+            })
+            // When drafts share a marker, prefer its painted side, then the
+            // shortest range. C always uses the exact selection.
+            .min_by_key(|d| {
+                (
+                    d.side != selection.start.side,
+                    std::cmp::Reverse(d.start_line),
+                )
             })
             .cloned();
+        // Resolve shared markers first. Skipping the pending row in the search
+        // would open a blank editor or a different draft under the same marker.
+        if existing.as_ref().is_some_and(|d| self.discarding(d)) {
+            return;
+        }
+        if from_marker && let Some(d) = &existing {
+            selection.start.side = d.side;
+            selection.start.line = d.start_line;
+            selection.start.byte_column = 0;
+            selection.end.side = d.side;
+            selection.end.line = d.line;
+            if let Some(v) = &self.viewport {
+                v.borrow_mut().selection = Some(selection.clone());
+            }
+        }
+        // A thread marker opens the reader unless there is a local draft to resume.
+        // C always opens the form, with any thread above it.
+        let reading = from_marker
+            && existing.is_none()
+            && !diffz_core::review_details::thread_roots_at(&a.snapshot, &selection.end).is_empty();
         self.selected_draft = existing.as_ref().map(|d| d.id.clone());
         self.line_context = Some(selection);
         self.thread_root = None;
+        // Home has no source pane to measure and its focus stops disappear on return.
+        if self.showing_home {
+            self.showing_home = false;
+            self.diff_focus.focus(window, cx);
+        }
         self.return_focus = window.focused(cx);
         self.set_panel(Panel::Line);
         self.reset_comment_editor();
         self.composer.draft_input.update(cx, |input, cx| {
             input.set_value(existing.map_or_else(String::new, |d| d.body), window, cx)
         });
-        let focus = self.composer.draft_input.read(cx).focus_handle(cx);
+        self.composer.reading_thread = reading;
+        let focus = if reading {
+            self.thread_scroll.set_offset(point(px(0.), px(0.)));
+            self.panel_focus.clone()
+        } else {
+            self.composer.draft_input.read(cx).focus_handle(cx)
+        };
         focus.focus(window, cx);
         window.defer(cx, move |window, cx| focus.focus(window, cx));
         cx.notify();
@@ -109,6 +178,9 @@ impl Workbench {
         else {
             return;
         };
+        if self.discarding(&d) {
+            return;
+        }
         self.select_file(d.file.clone(), cx);
         let start = SourcePoint {
             snapshot: d.snapshot.clone(),
@@ -199,16 +271,20 @@ impl Workbench {
             }
         }
         let draft = d.clone();
+        self.discard_candidate = None;
         self.prepared = None;
         self.save_draft(draft, cx);
         cx.notify();
     }
     pub fn save_draft(&mut self, draft: Draft, cx: &mut Context<Self>) {
         let id = draft.id.clone();
-        let key = id.clone();
+        let save = self.draft_saves.entry(id.clone()).or_default();
+        save.generation += 1;
+        let generation = save.generation;
+        let version = draft.version;
         let services = self.services.clone();
         let snapshot = draft.snapshot.clone();
-        let task = cx.spawn(async move |this, cx| {
+        save.pending = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(180))
                 .await;
@@ -216,87 +292,184 @@ impl Workbench {
                 .background_spawn(async move { services.save_draft(draft) })
                 .await;
             let _ = this.update(cx, |app, cx| {
-                if let Some(d) = app
-                    .active
-                    .as_mut()
-                    .filter(|a| a.snapshot.id == snapshot)
-                    .and_then(|a| a.drafts.iter_mut().find(|d| d.id == id))
-                {
-                    match result {
-                        Ok(version) => diffz_core::session::acknowledge_save(d, version),
-                        Err(e) => {
-                            app.status = format!(
-                                "Draft NOT saved: {}. The text is still in memory.",
-                                e.message
-                            )
-                        }
-                    }
-                }
+                app.finish_draft_save(&snapshot, &id, version, generation, result);
                 cx.notify();
             });
-        });
-        self.save_tasks.insert(key, task);
+        }));
     }
-    pub fn discard_selected(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.selected_draft.clone() else {
+
+    pub(super) fn finish_draft_save(
+        &mut self,
+        snapshot: &SnapshotId,
+        id: &DraftId,
+        version: u64,
+        generation: u64,
+        result: Result<u64, ServiceError>,
+    ) {
+        let Some(save) = self.draft_saves.get_mut(id) else {
             return;
         };
-        if self.discard_candidate.as_ref() != Some(&id) {
-            self.discard_candidate = Some(id);
-            self.status = "Click Confirm discard; that deletes this local draft.".into();
-            cx.notify();
-            return;
-        }
-        let Some(d) = self
+        let Some(draft) = self
             .active
-            .as_ref()
-            .and_then(|a| a.drafts.iter().find(|d| d.id == id))
-            .cloned()
+            .as_mut()
+            .filter(|a| &a.snapshot.id == snapshot)
+            .and_then(|a| a.drafts.iter_mut().find(|d| &d.id == id))
         else {
             return;
         };
-        if !d.is_saved() {
-            self.status = "Let this draft finish saving before you discard it.".into();
+        if draft.version != version || save.generation != generation || save.pending.is_none() {
             return;
         }
-        let services = self.services.clone();
+        save.pending = None;
+        match result {
+            Ok(saved) => {
+                diffz_core::session::acknowledge_save(draft, saved);
+                if draft.is_saved() {
+                    save.error = None;
+                }
+            }
+            Err(e) => {
+                save.error = Some(format!(
+                    "Draft not saved: {}. The text is still in memory.",
+                    e.message
+                ))
+            }
+        }
+    }
+
+    pub(crate) fn draft_error(&self, draft: &Draft) -> Option<&str> {
+        self.draft_saves.get(&draft.id)?.error.as_deref()
+    }
+
+    pub(crate) fn draft_pending(&self, draft: &Draft) -> bool {
+        self.draft_saves
+            .get(&draft.id)
+            .is_some_and(|save| save.pending.is_some())
+    }
+
+    pub(crate) fn footer_status(&self) -> &str {
+        if let Some(error) = self
+            .active
+            .as_ref()
+            .and_then(|a| a.drafts.iter().find_map(|d| self.draft_error(d)))
+        {
+            error
+        } else if self.active.as_ref().is_some_and(|a| {
+            a.drafts
+                .iter()
+                .any(|d| !d.is_saved() && !self.draft_pending(d))
+        }) {
+            "Draft not saved."
+        } else if self.unsaved() {
+            "Saving…"
+        } else {
+            &self.status
+        }
+    }
+    pub(crate) fn discarding(&self, draft: &Draft) -> bool {
+        self.pending_discard
+            .as_ref()
+            .is_some_and(|(snapshot, id)| snapshot == &draft.snapshot && id == &draft.id)
+    }
+
+    pub(super) fn begin_discard(&mut self, cx: &mut Context<Self>) -> Option<Draft> {
+        let id = self.selected_draft.as_ref()?;
+        let d = self.active.as_ref()?.drafts.iter().find(|d| &d.id == id)?;
+        if self.busy || d.published || !d.is_saved() {
+            return None;
+        }
+        if self.discard_candidate.as_ref() != Some(id) {
+            self.discard_candidate = Some(id.clone());
+            cx.notify();
+            return None;
+        }
+        // Closing the form clears confirmation, but the write still owns this draft.
+        self.pending_discard = Some((d.snapshot.clone(), id.clone()));
         self.busy = true;
-        let job = id.clone();
+        Some(d.clone())
+    }
+
+    /// Close the editor only when this press actually started a discard.
+    pub fn discard_selected(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(d) = self.begin_discard(cx) else {
+            return false;
+        };
+        let services = self.services.clone();
+        let job = d.id.clone();
         cx.spawn(async move |this, cx| {
-            let r = cx
+            let result = cx
                 .background_spawn(async move { services.discard_draft(job, d.version) })
                 .await;
             let _ = this.update(cx, |app, cx| {
-                app.busy = false;
-                match r {
-                    Ok(()) => {
-                        if let Some(a) = &mut app.active {
-                            a.drafts.retain(|d| d.id != id);
-                        }
-                        app.selected_draft = None;
-                        app.discard_candidate = None;
-                        app.prepared = None;
-                        app.status = "Discarded the local draft; nothing was published.".into();
-                    }
-                    Err(e) => app.status = e.message,
-                }
+                app.finish_discard(&d, result);
                 cx.notify();
             });
         })
         .detach();
+        true
     }
-    pub fn retry_saves(&mut self, cx: &mut Context<Self>) {
-        let drafts = self.active.as_ref().map_or_else(Vec::new, |a| {
-            a.drafts
-                .iter()
-                .filter(|d| !d.is_saved())
-                .cloned()
-                .collect::<Vec<_>>()
-        });
-        for d in drafts {
-            self.save_draft(d, cx)
+
+    pub(super) fn finish_discard(&mut self, discarded: &Draft, result: Result<(), ServiceError>) {
+        self.pending_discard = None;
+        self.busy = false;
+        // The form closes before the write finishes. A different draft can already be open.
+        let Some(active) = self
+            .active
+            .as_mut()
+            .filter(|a| a.snapshot.id == discarded.snapshot)
+        else {
+            return;
+        };
+        let Some(index) = active.drafts.iter().position(|d| {
+            d.id == discarded.id
+                && d.snapshot == discarded.snapshot
+                && d.version == discarded.version
+        }) else {
+            return;
+        };
+        if let Err(e) = result {
+            self.status = e.message;
+            return;
         }
+        active.drafts.remove(index);
+        self.draft_saves.remove(&discarded.id);
+        if self.selected_draft.as_ref() == Some(&discarded.id) {
+            self.selected_draft = None;
+        }
+        if self.discard_candidate.as_ref() == Some(&discarded.id) {
+            self.discard_candidate = None;
+        }
+        self.prepared = None;
+        self.status = "Discarded the local draft; nothing was published.".into();
+    }
+
+    pub fn retry_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = self
+            .active
+            .as_ref()
+            .and_then(|a| {
+                a.drafts
+                    .iter()
+                    .find(|d| Some(&d.id) == self.selected_draft.as_ref() && !d.is_saved())
+            })
+            .cloned()
+        else {
+            return;
+        };
+        // Retry leaves the focus tree while the write is pending.
+        if self.composer.comment_preview {
+            self.panel_focus.focus(window, cx);
+        } else {
+            self.composer
+                .draft_input
+                .read(cx)
+                .focus_handle(cx)
+                .focus(window, cx);
+        }
+        self.discard_candidate = None;
+        self.save_draft(draft, cx);
         self.schedule_view_save(cx);
+        cx.notify();
     }
     pub fn prepare(&mut self, cx: &mut Context<Self>) {
         if self.busy {

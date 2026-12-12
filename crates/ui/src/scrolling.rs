@@ -81,7 +81,8 @@ impl Workbench {
                 event.delta
             );
         }
-        if self.panel != Panel::None {
+        let floating = self.panel == Panel::Line && self.thread_root.is_none();
+        if self.panel != Panel::None && !floating {
             return;
         }
         let font = self.viewport.as_ref().map_or(14., |v| v.borrow().font_size);
@@ -124,7 +125,10 @@ impl Workbench {
         }));
 
         let mut turn = None;
-        if y.abs() > x.abs() && y.abs() > 0.1 {
+        // A file turn would move focus out of the form and change its source.
+        if floating {
+            self.gesture.reset_boundary();
+        } else if y.abs() > x.abs() && y.abs() > 0.1 {
             let edge = match &target {
                 ScrollTarget::Source => self
                     .viewport

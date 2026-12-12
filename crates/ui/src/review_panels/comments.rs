@@ -31,12 +31,12 @@ fn messages(count: usize) -> String {
     diffz_core::plural::count(count, "message", "messages")
 }
 
-/// The line under the Comments list: what the review holds.
-fn saved_counts(drafts: usize, threads: usize, conversation: usize) -> String {
+/// The list includes edits that are still in memory, even after a failed write.
+fn comment_counts(drafts: usize, threads: usize, conversation: usize) -> String {
     use diffz_core::plural::count;
     format!(
-        "{} saved locally · {} · {}",
-        count(drafts, "draft", "drafts"),
+        "{} · {} · {}",
+        count(drafts, "local draft", "local drafts"),
         count(threads, "review thread", "review threads"),
         count(
             conversation,
@@ -84,7 +84,7 @@ impl Workbench {
             );
         }
         let roots = &active.thread_roots;
-        let mut summary = saved_counts(
+        let mut summary = comment_counts(
             active.drafts.len(),
             roots.len(),
             active.snapshot.overview.conversation.len(),
@@ -129,10 +129,15 @@ impl Workbench {
                     let line_label = if d.is_file_level() {
                         "file comment".to_string()
                     } else {
-                        d.side.span(d.line, d.line)
+                        d.side.span(d.start_line, d.line)
                     };
-                    let mut entry = Item::new(("overview-draft", index), "Local draft");
-                    entry.label = format!("Draft {path}:{line_label}").into();
+                    let title = if d.is_saved() {
+                        "Local draft"
+                    } else {
+                        "Unsaved draft"
+                    };
+                    let mut entry = Item::new(("overview-draft", index), title);
+                    entry.label = format!("{title} {path}:{line_label}").into();
                     entry.place = Some((path, format!(" · {line_label}")));
                     entry.body = Some(Body::Plain(preview(&d.body, 100)));
                     entry.press = Some(press(cx, move |a, w, c| a.select_draft(id.clone(), w, c)));
@@ -261,7 +266,7 @@ pub(super) fn press(
 
 #[cfg(test)]
 mod tests {
-    use super::{messages, saved_counts};
+    use super::{comment_counts, messages};
 
     #[test]
     fn a_thread_counts_its_messages_in_the_right_number() {
@@ -270,14 +275,14 @@ mod tests {
     }
 
     #[test]
-    fn the_saved_counts_agree_with_each_number() {
+    fn comment_counts_include_local_drafts_without_claiming_they_are_saved() {
         assert_eq!(
-            saved_counts(1, 1, 1),
-            "1 draft saved locally · 1 review thread · 1 conversation comment"
+            comment_counts(1, 1, 1),
+            "1 local draft · 1 review thread · 1 conversation comment"
         );
         assert_eq!(
-            saved_counts(0, 2, 3),
-            "0 drafts saved locally · 2 review threads · 3 conversation comments"
+            comment_counts(0, 2, 3),
+            "0 local drafts · 2 review threads · 3 conversation comments"
         );
     }
 }

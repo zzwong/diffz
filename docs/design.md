@@ -245,7 +245,8 @@ state directory and opens no review.
   that opens a menu of the panel's kinds), `panel_summary` with `summary_cell`
   buttons, `Overlay` (a centred modal, Picker
   560 px or Sheet 680 px wide, a fill overlay that covers the window less 24 px
-  for a picture, or a menu anchored to a control, 240 to 360 px wide), `menu`
+  for a picture, a floating form beside a row, or a menu anchored to a control,
+  240 to 360 px wide), `menu`
   and `menu_row`, `path_heading` for a header whose title is a path, `Notice` in
   five tones (Neutral, Accent, Ok, Warning, Danger), `note` (a grey Caption
   sentence that states a fact), `empty`, `loading` (a Caption beside the Kit
@@ -356,12 +357,46 @@ keep focus in. An anchored menu opens below its anchor and flips above it,
 and stays 8 px inside the window. Up and Down move between its rows, and a
 second click on its anchor closes it. An anchored overlay that holds a long
 form takes `max_height` for the room the window has, and scrolls past it.
-A sheet with a menu hanging from its toolbar takes `min_height` while the menu
-is open (`SHEET_WITH_MENU_HEIGHT`, 360 px), and the menu's `max_height` is
-what is left of the sheet below its anchor (`menu_room_in_sheet`), so the
-menu opens inside the sheet's frame. The sheet reports where it was last drawn
-(`measured_by`), so a sheet taller than that minimum, with notes or a thread
-above the composer, gives the menu the extra room. The backdrop is black at 45%.
+The modal backdrop is black at 45%.
+
+A `floating` form keeps the header, scrolling body, footer and focus trap of
+an overlay, with the floating card's radius and shadows and no dimming. The
+pane and row report their bounds in the same prepaint pass. The form opens
+4 px below the whole row, including wraps, then tries above. If neither fits
+or the row is absent, it docks at the bottom. It stays 8 px inside the usable
+pane and no wider than a sheet. If the pane cannot fit a 320 px form, the
+form extends over Files, stopping before the inspector. It still follows the
+row vertically. If a resize leaves less room even there, the inspector stays
+hidden until it fits again or the form closes. This applies to docked and
+overlaid inspectors. The path and footer use the resulting card width.
+A flexible text area can give up one two-line row (44 px) when a wrapped
+toolbar would otherwise force the form to dock. The toolbar, field and notices
+share the scrolling body so the field keeps its minimum height and a warning
+cannot cover it. The body reveals the focused field after a resize or a
+return from a menu. Tab to Retry Saving to reveal the warning. Scrolling
+by hand still lets you read the notes. A click outside dismisses without
+activating what is underneath. The wheel still scrolls the pane
+outside the form.
+
+A `toolbar_menu` replaces the form footer so covered actions cannot take
+focus. It asks for 360 px of form height, or 380 px for a nested form,
+limited by the pane. It measures the toolbar and form together, opens on
+the side with more room, shifts inward and scrolls long lists inside its
+frame. At the width limit it measures wrapped text before placing the footer.
+The textarea drives the cursor in a slash list. In Code language, Tab and
+Shift-Tab focus Back. Enter there returns to the commands. In the table
+picker, Tab enters Columns and Shift-Tab enters Rows. Both then cycle through
+Back, the steppers, the fields and Insert, skipping disabled controls.
+Saved replies skips Save This Draft when the draft is empty or already saved.
+If no action is available, Tab reaches Back. Otherwise Tab reaches the
+selected reply’s Remove button when there is one. The picker reveals each
+control as it gains focus, even after a wheel scroll. If you scroll the
+focused Remove button out of view, Enter or Space reveals it instead of
+removing the reply. Its icon uses the cursor row’s `on_accent` ink.
+When Back has focus, Save This Draft
+does not show the cursor. Removing a reply returns focus to the
+textarea and reveals the next reply, or the previous one at the end.
+Esc closes the picker and returns to the textarea before it closes the form.
 
 A keycap draws arrows and Enter as icons. Noto Sans has no arrow glyphs,
 and the face fontconfig falls back to draws them too small to read at the

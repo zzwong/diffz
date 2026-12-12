@@ -1,7 +1,7 @@
 use super::*;
 use crate::design::{
-    BAR_HEIGHT, ButtonStyle, NoticeTone, PICKER_WIDTH, Role as Ty, SPACE_8, SPACE_12, TypeStyle,
-    button, field, notice,
+    BAR_HEIGHT, ButtonStyle, FLOATING_MIN_WIDTH, NoticeTone, PICKER_WIDTH, Role as Ty, SPACE_8,
+    SPACE_12, TypeStyle, button, field, floating_span, floating_width, notice,
 };
 use crate::theme::Ground;
 use gpui_kit::component::IconName;
@@ -23,6 +23,12 @@ fn find_count(query_empty: bool, shown: usize, hits: usize) -> Option<String> {
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         diffz_core::timing::mark_once("first render");
+        if std::mem::take(&mut self.focus_diff_after_install)
+            && self.panel == Panel::None
+            && !self.showing_home
+        {
+            self.diff_focus.focus(window, cx);
+        }
         for image in self.media.take_retired() {
             cx.drop_image(image, Some(window));
         }
@@ -114,14 +120,53 @@ impl Render for Workbench {
         if noticed {
             source = source.child(notices);
         }
-        // Image cards choose their arrangement from the space beside the panels.
-        let overlay_inspector = !self.showing_home && self.layout_panels(window);
-        source = source.child(if self.rich_active() {
-            self.rich_view(cx)
-        } else if let Some(compare) = self.image_compare(window, cx) {
-            compare
+        // Clamp both panels before sizing the image cards or the comment form.
+        let inspector_floats = !self.showing_home && self.layout_panels(window);
+        let width = window.viewport_size().width;
+        let beside = width - px(self.overview_width);
+        let show_inspector = self.inspector_visible
+            && (self.panel != Panel::Line
+                || self.thread_root.is_some()
+                || floating_width(beside) >= FLOATING_MIN_WIDTH);
+        let overlay_inspector = show_inspector && inspector_floats;
+        let placement = (self.panel == Panel::Line).then(|| LinePlacement {
+            span: floating_span(
+                if self.files_visible {
+                    px(self.files_width)
+                } else {
+                    px(0.)
+                },
+                if show_inspector { beside } else { width },
+            ),
+            ..Default::default()
+        });
+        let alternate = if self.rich_active() {
+            Some(self.rich_view(cx))
         } else {
-            self.reader(cx)
+            self.image_compare(window, cx)
+        };
+        source = source.child(match (alternate, placement.as_ref()) {
+            // Rendered content has a pane but no measured source rows.
+            (Some(content), Some(target)) => {
+                let target = target.clone();
+                div()
+                    .relative()
+                    .v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(content)
+                    .child(
+                        canvas(
+                            move |bounds, _, _| target.report_pane(bounds),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                    .into_any_element()
+            }
+            (Some(content), None) => content,
+            (None, _) => self.reader(placement.clone(), cx),
         });
         let mut body = div()
             .h_flex()
@@ -137,13 +182,13 @@ impl Render for Workbench {
                 body = body.child(self.files(window, cx));
             }
             body = body.child(source);
-            if self.inspector_visible && !overlay_inspector {
+            if show_inspector && !overlay_inspector {
                 body = body.child(self.inspector(cx));
             }
             if self.files_visible {
                 body = body.child(self.panel_divider(true, cx));
             }
-            if self.inspector_visible && !overlay_inspector {
+            if show_inspector && !overlay_inspector {
                 body = body.child(self.panel_divider(false, cx));
             }
             if overlay_inspector {
@@ -319,10 +364,8 @@ impl Render for Workbench {
             )
             .capture_action(
                 cx.listener(|a, _: &gpui_kit::component::input::Escape, w, c| {
-                    if a.panel == Panel::Line && a.dismiss_comment_menu(c) {
-                        c.stop_propagation();
-                    } else if a.panel != Panel::None {
-                        a.command(Command::Cancel, w, c);
+                    if a.panel != Panel::None {
+                        a.escape_panel(w, c);
                         c.stop_propagation();
                     } else {
                         c.propagate();
@@ -408,9 +451,14 @@ impl Render for Workbench {
             .on_action(cx.listener(|a, _: &commands::PreviousFile, w, c| {
                 a.command(Command::PreviousFile, w, c)
             }))
-            .on_action(
-                cx.listener(|a, _: &commands::Preview, w, c| a.command(Command::Preview, w, c)),
-            )
+            .on_action(cx.listener(|a, _: &commands::Preview, w, c| {
+                let command = if a.panel == Panel::Line {
+                    Command::Cancel
+                } else {
+                    Command::Preview
+                };
+                a.command(command, w, c);
+            }))
             .on_action(
                 cx.listener(|a, _: &commands::Refresh, w, c| a.command(Command::Refresh, w, c)),
             )
@@ -421,14 +469,13 @@ impl Render for Workbench {
                 cx.listener(|a, _: &commands::ZoomOut, w, c| a.command(Command::ZoomOut, w, c)),
             )
             .on_action(cx.listener(|a, _: &commands::Keys, w, c| a.command(Command::Keys, w, c)))
-            .on_action(
-                cx.listener(|a, _: &commands::Cancel, w, c| a.command(Command::Cancel, w, c)),
-            )
+            .on_action(cx.listener(|a, _: &commands::Cancel, w, c| a.escape_panel(w, c)))
             .child(titlebar)
             .child(body)
             .child(footer);
-        if self.panel == Panel::Line {
-            root = root.child(self.line_panel(window, cx));
+        if let Some(target) = placement {
+            let width = floating_width(target.span.end - target.span.start);
+            root = root.child(self.line_panel(&target.pane, &target.row, width, window, cx));
         } else if self.panel != Panel::None {
             root = root.child(self.panel_view(window, cx));
         }
