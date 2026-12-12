@@ -51,6 +51,7 @@ pub(crate) fn comparison_mat(
 ) -> impl IntoElement {
     let surface = ImageSurface {
         presentation: Some(presentation),
+        on_paint: None,
         image,
         preview,
         skin,

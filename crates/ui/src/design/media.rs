@@ -203,7 +203,10 @@ impl ImageSurface {
             |_, _, _| (),
             move |bounds, _, window, cx| {
                 // The other card or the viewer can paint in this same frame.
-                if presentation.failed() || bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
+                if presentation.failed()
+                    || bounds.size.width <= px(0.)
+                    || bounds.size.height <= px(0.)
+                {
                     return;
                 }
                 #[cfg(test)]
