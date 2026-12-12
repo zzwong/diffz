@@ -369,18 +369,22 @@ impl MediaStore {
     pub fn reserve_playback(&mut self, bytes: u64) -> bool {
         self.reserved = bytes;
         self.trim();
-        if self.retained + bytes > self.limit {
+        if self.over_limit() {
             self.reserved = 0;
             return false;
         }
         true
     }
 
+    fn over_limit(&self) -> bool {
+        self.retained + self.reserved > self.limit
+    }
+
     /// Retires the images shown least recently until the rest fit the limit. The file on
     /// screen keeps its images: two of them always fit, since each side is capped well
     /// under half the limit.
     fn trim(&mut self) {
-        while self.retained + self.reserved > self.limit {
+        while self.over_limit() {
             let oldest = self
                 .entries
                 .iter()
@@ -412,7 +416,7 @@ impl MediaStore {
         }
         self.retained += bytes;
         self.trim();
-        if self.retained > self.limit {
+        if self.over_limit() {
             self.retained -= bytes;
             return None;
         }
@@ -672,6 +676,30 @@ mod tests {
         for side in [Side::Left, Side::Right] {
             assert!(store.ready(&key("current.gif", side)).is_some());
         }
+    }
+
+    #[test]
+    fn derived_and_playback_reservations_share_the_limit_in_either_order() {
+        let one = texture_bytes(10, 10);
+        let mut store = MediaStore::new(SnapshotId("s".into()), 1, one * 4);
+        let jobs = store.show(&FileId("current.png".into()));
+        finish_all(&mut store, jobs, || picture(10, 10));
+
+        assert!(store.reserve_playback(one * 2));
+        assert!(store.reserve(one).is_none());
+        assert_eq!(store.retained(), one * 2);
+        assert_eq!(store.playback_reserved(), one * 2);
+        assert!(store.take_retired().is_empty());
+
+        assert!(store.reserve_playback(0));
+        let derived = store.reserve(one).unwrap();
+        assert!(!store.reserve_playback(one * 2));
+        assert_eq!(store.playback_reserved(), 0);
+        assert!(store.reserve_playback(one));
+        assert_eq!(store.retained() + store.playback_reserved(), store.limit);
+        store.retire_derived(derived, None);
+        assert_eq!(store.retained(), one * 2);
+        assert_eq!(store.live(), 2);
     }
 
     #[test]
