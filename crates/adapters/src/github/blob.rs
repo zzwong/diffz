@@ -11,7 +11,11 @@ use diffz_core::{
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
-pub(super) type Listing<'a> = HashMap<&'a str, Option<&'a Value>>;
+#[derive(Default)]
+pub(super) struct Listing<'a> {
+    pub(super) entries: HashMap<&'a str, Option<&'a Value>>,
+    pub(super) blob_conflicts: HashSet<&'a str>,
+}
 
 /// A path must identify one entry on both sides of the join.
 pub(super) fn unique_entries<'a>(patch: &[FileChange], listing: &'a [Value]) -> Listing<'a> {
@@ -25,21 +29,33 @@ pub(super) fn unique_entries<'a>(patch: &[FileChange], listing: &'a [Value]) -> 
         }
     }
     let mut seen = HashSet::new();
-    for file in patch.iter() {
-        if let Ok(name) = file.path().utf8()
-            && !seen.insert(name)
-        {
+    let mut blob_conflicts = HashSet::new();
+    for file in patch {
+        let Ok(name) = file.path().utf8() else {
+            continue;
+        };
+        if !seen.insert(name) {
             entries.remove(name);
+            blob_conflicts.remove(name);
+        } else if let Some((&path, Some(entry))) = entries.get_key_value(name)
+            && entry["sha"] != ""
+            // A text patch can name /dev/null without a deleted mode header.
+            && conflicting_blob(file, entry, file.new_path.is_none())
+        {
+            blob_conflicts.insert(path);
         }
     }
-    entries
+    Listing {
+        entries,
+        blob_conflicts,
+    }
 }
 
-pub(super) fn empty_head(file: &FileChange, entries: &Listing<'_>) -> bool {
+pub(super) fn empty_head(file: &FileChange, listing: &Listing<'_>) -> bool {
     let Ok(name) = file.path().utf8() else {
         return false;
     };
-    let Some(Some(entry)) = entries.get(name) else {
+    let Some(Some(entry)) = listing.entries.get(name) else {
         return false;
     };
     // A removal lists the base blob. Unlike an image read, a text anchor
@@ -65,12 +81,12 @@ pub(super) fn empty_head(file: &FileChange, entries: &Listing<'_>) -> bool {
 }
 
 /// A saved patch alone cannot establish that GitHub listed the same paths.
-pub(super) fn match_images(snapshot: &mut Snapshot, entries: &Listing<'_>, fallback: bool) {
+pub(super) fn match_images(snapshot: &mut Snapshot, listing: &Listing<'_>, fallback: bool) {
     for file in &mut snapshot.patch.files {
         let Ok(name) = file.path().utf8() else {
             continue;
         };
-        let Some(Some(entry)) = entries.get(name) else {
+        let Some(Some(entry)) = listing.entries.get(name) else {
             continue;
         };
         if !github_image_entry(file) || !matches_listing(file, entry, fallback) {
@@ -105,18 +121,22 @@ pub(super) fn match_images(snapshot: &mut Snapshot, entries: &Listing<'_>, fallb
     }
 }
 
-fn matches_listing(file: &FileChange, entry: &Value, fallback: bool) -> bool {
+fn conflicting_blob(file: &FileChange, entry: &Value, deleted: bool) -> bool {
     // The listing names the surviving blob, or the old one for a deletion.
-    let oid = if file.kind == ChangeKind::Deleted {
+    let oid = if deleted {
         &file.old_oid
     } else {
         &file.new_oid
     };
-    if let (Some(oid), Some(sha)) = (oid, entry["sha"].as_str())
-        && !sha
-            .get(..oid.len())
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(oid))
-    {
+    let (Some(oid), Some(sha)) = (oid, entry["sha"].as_str()) else {
+        return false;
+    };
+    !sha.get(..oid.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(oid))
+}
+
+fn matches_listing(file: &FileChange, entry: &Value, fallback: bool) -> bool {
+    if conflicting_blob(file, entry, file.kind == ChangeKind::Deleted) {
         return false;
     }
     let previous = &entry["previous_filename"];

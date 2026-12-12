@@ -2,6 +2,7 @@
 pub(crate) mod attachments;
 mod blob;
 pub(crate) mod description;
+mod placement;
 
 use crate::{
     AdapterError, Result,
@@ -637,13 +638,12 @@ impl GithubReader {
         let root = a.root();
         let issue_comments = format!("repos/{}/{}/issues/{}/comments", a.owner, a.repo, a.number);
         for attempt in 0..3 {
-            // A retry samples fresh metadata before downloading another diff.
-            let retry_metadata = if attempt == 0 {
-                None
-            } else {
-                Some(self.metadata(a, cancel.clone())?)
-            };
-            let (first_account, before, raw, files, comments, reviews, conversation) =
+            // These endpoints follow the PR number, not a pinned commit. If the
+            // diff starts first, both metadata reads can miss a push after it.
+            let before = self.metadata(a, cancel.clone())?;
+            let base = oid(&before, "/base/sha")?;
+            let head = oid(&before, "/head/sha")?;
+            let (first_account, raw, files, comments, reviews, conversation) =
                 std::thread::scope(|s| {
                     let account =
                         (attempt == 0).then(|| s.spawn(|| self.account(&a.host, cancel.clone())));
@@ -658,11 +658,8 @@ impl GithubReader {
                         s.spawn(|| self.pages(&a.host, &format!("{root}/reviews"), cancel.clone()));
                     let conversation =
                         s.spawn(|| self.pages(&a.host, &issue_comments, cancel.clone()));
-                    let before =
-                        retry_metadata.map_or_else(|| self.metadata(a, cancel.clone()), Ok);
                     (
                         account.map(joined),
-                        before,
                         joined(raw),
                         joined(files),
                         joined(comments),
@@ -673,9 +670,6 @@ impl GithubReader {
             if let Some(first_account) = first_account {
                 account = first_account?;
             }
-            let before = before?;
-            let base = oid(&before, "/base/sha")?;
-            let head = oid(&before, "/head/sha")?;
             let (compare, mut overview) =
                 self.snapshot_details(a, &base, &head, conversation, &cancel);
             let compare = compare?;
@@ -725,10 +719,7 @@ impl GithubReader {
                 return Err("the GitHub account changed while the snapshot was captured".into());
             }
             let listing = blob::unique_entries(&patch.files, &files);
-            let threads = comments
-                .iter()
-                .map(|v| checked_thread(v, &patch, &listing))
-                .collect::<Result<_>>()?;
+            let threads = placement::checked_threads(&comments, &patch, &listing, from_files)?;
             let mut s = Snapshot::new(
                 format!(
                     "{} · {}/{} #{}",
@@ -1296,33 +1287,6 @@ fn target(
 fn is_merged(m: &Value) -> bool {
     m["merged"] == true || m["merged_at"].is_string()
 }
-fn checked_thread(
-    v: &Value,
-    patch: &diffz_core::patch::PatchReport,
-    listing: &blob::Listing<'_>,
-) -> Result<ThreadComment> {
-    let mut comment = thread(v)?;
-    // A missing (or deprecated null) position is not evidence against the
-    // current line. A supplied diff, however, must agree with this patch.
-    if let (Some(side), Some(line)) = (comment.side, comment.line)
-        && !v["diff_hunk"].is_null()
-        && !v["diff_hunk"].as_str().is_some_and(|text| {
-            patch.files.iter().any(|file| {
-                file.path().bytes() == comment.path.as_bytes()
-                    && file.matches_excerpt_with_listing(
-                        text,
-                        side,
-                        line,
-                        blob::empty_head(file, listing),
-                    )
-            })
-        })
-    {
-        // Keep the negative result through save and resume, not the supplied code.
-        comment.side = None;
-    }
-    Ok(comment)
-}
 
 fn thread(v: &Value) -> Result<ThreadComment> {
     let id = number(v, "/id")?;
@@ -1700,6 +1664,17 @@ fn joined<T>(handle: std::thread::ScopedJoinHandle<'_, Result<T>>) -> Result<T> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn checked_thread(
+        note: &Value,
+        patch: &diffz_core::patch::PatchReport,
+        listing: &blob::Listing<'_>,
+    ) -> Result<ThreadComment> {
+        Ok(
+            placement::checked_threads(std::slice::from_ref(note), patch, listing, false)?
+                .remove(0),
+        )
+    }
     #[test]
     fn review_comment_retains_range_side_and_text_without_a_revision() {
         let mut note = serde_json::json!({"id":1,"user":{"login":"Bo"}, "path":"a.rs",
@@ -1717,9 +1692,44 @@ mod tests {
         assert_eq!(unplaced.body, "Keep this");
     }
     #[test]
+    fn only_a_hunk_from_the_same_commit_and_line_can_contradict_an_anchor() {
+        use serde_json::json;
+        let patch = parse_patch(b"diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,3 +1,4 @@\n first\n-old\n+price\n+tax\n last\n\\ No newline at end of file\n", Default::default()).unwrap();
+        let head = "b".repeat(40);
+        let original = "a".repeat(40);
+        let mut note = json!({"id":1,"user":{"login":"Bo"},"body":"Keep","path":"f",
+            "side":"RIGHT","line":2,"commit_id":head,"original_line":2,"original_commit_id":original});
+        let side = |note: &Value| {
+            checked_thread(note, &patch, &Default::default())
+                .unwrap()
+                .side
+        };
+        for stale in [
+            "@@ -1,3 +1,3 @@\n first\n-old\n+price",
+            "@@ -1,3 +1,5 @@\n first\n-old\n+price",
+        ] {
+            assert!(!patch.files[0].matches_excerpt(stale, Side::Right, 2));
+            note["diff_hunk"] = json!(stale);
+            assert_eq!(side(&note), Some(Side::Right));
+        }
+        note["original_line"] = json!(3);
+        note["diff_hunk"] = json!("@@ -1,3 +1,5 @@\n first\n-old\n+audit\n+price");
+        assert_eq!(side(&note), Some(Side::Right));
+        note["original_commit_id"] = json!(head.to_uppercase());
+        assert_eq!(side(&note), Some(Side::Right));
+        note["original_line"] = json!(2);
+        assert_eq!(side(&note), None);
+        for key in ["original_line", "original_commit_id"] {
+            let mut missing = note.clone();
+            missing.as_object_mut().unwrap().remove(key);
+            assert_eq!(side(&missing), Some(Side::Right));
+        }
+    }
+    #[test]
     fn supplied_hunks_must_match_the_loaded_rows_through_the_anchor() {
         let patch = parse_patch(b"diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -10,2 +10,2 @@\n context\n-old\n+new\n", Default::default()).unwrap();
-        let mut note = serde_json::json!({"id":1, "user":{"login":"Bo"}, "body":"Keep", "path":"a.rs", "side":"LEFT", "line":11});
+        let mut note = serde_json::json!({"id":1, "user":{"login":"Bo"}, "body":"Keep", "path":"a.rs", "side":"LEFT", "line":11,
+            "commit_id":"b".repeat(40),"original_commit_id":"b".repeat(40),"original_line":11});
         for (text, valid) in [
             ("@@ -10,2 +10,2 @@\n context\n-old", true),
             ("@@ -10,2 +10,2 @@\n context\n-else", false),
@@ -1766,7 +1776,8 @@ mod tests {
             ("RIGHT", 31, "@@ -30,0 +31 @@\n+insert", true),
             ("LEFT", 41, "@@ -41 +41,0 @@\n-remove", true),
         ] {
-            let note = serde_json::json!({"id":1,"user":{"login":"Bo"},"body":"Keep","path":"a.rs","side":side,"line":line,"diff_hunk":hunk});
+            let note = serde_json::json!({"id":1,"user":{"login":"Bo"},"body":"Keep","path":"a.rs","side":side,"line":line,"diff_hunk":hunk,
+                "commit_id":"b".repeat(40),"original_commit_id":"b".repeat(40),"original_line":line});
             let comment = checked_thread(&note, &patch, &Default::default()).unwrap();
             let saved: ThreadComment =
                 serde_json::from_value(serde_json::to_value(comment).unwrap()).unwrap();
@@ -1983,9 +1994,22 @@ index 4766ea6703e100dc2ff083dd262b8f87fbe684cc05f4b21b04169b0fcbe25f39..473a0f4c
         assert!(!proven(&[context], rows));
         let mut conflict = entry.clone();
         conflict["sha"] = json!("a".repeat(64));
-        let listing = blob::unique_entries(&patch.files, std::slice::from_ref(&conflict));
+        let conflicts = std::slice::from_ref(&conflict);
+        let listing = blob::unique_entries(&patch.files, conflicts);
+        assert!(listing.blob_conflicts.contains("f"));
+        assert!(
+            blob::unique_entries(files, &[conflict.clone(), entry.clone()])
+                .blob_conflicts
+                .is_empty()
+        );
+        assert!(
+            blob::unique_entries(&[file.clone(), file.clone()], conflicts)
+                .blob_conflicts
+                .is_empty()
+        );
         let note = json!({"id":1,"user":{"login":"Bo"},"body":"Keep","path":"f",
-            "side":"LEFT","line":1,"diff_hunk":"@@ -1 +1 @@\n-value"});
+            "side":"LEFT","line":1,"diff_hunk":"@@ -1 +1 @@\n-value",
+            "commit_id":"b".repeat(40),"original_commit_id":"b".repeat(40),"original_line":1});
         assert_eq!(checked_thread(&note, &patch, &listing).unwrap().side, None);
         for (key, value) in [
             ("filename", json!("other")),
@@ -2066,7 +2090,8 @@ index 4766ea6703e100dc2ff083dd262b8f87fbe684cc05f4b21b04169b0fcbe25f39..473a0f4c
         )
         .unwrap();
         let mut note = json!({"id":1,"user":{"login":"Bo"},"body":"Keep","path":"f",
-            "side":"RIGHT","line":line,"commit_id":head,"diff_hunk":invalid});
+            "side":"RIGHT","line":line,"commit_id":head,"diff_hunk":invalid,
+            "original_commit_id":head,"original_line":line});
         let root = checked_thread(&note, &patch, &Default::default()).unwrap();
         assert_eq!(root.side, None);
         note["id"] = 2.into();

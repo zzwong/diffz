@@ -478,8 +478,11 @@ pub struct GitlabRefs {
     pub other_line: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub other_start_line: Option<u32>,
-    /// Optional range evidence. A zero in a line code asserts that the
-    /// source row is absent on that side; an omitted coordinate does not.
+    /// A removal followed by an addition has no same-side span to show.
+    /// Retain the actual start separately so reopening can still verify it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_start_line: Option<u32>,
+    /// On changed rows the absent side can be zero or a running counter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_line_code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -487,6 +490,24 @@ pub struct GitlabRefs {
 }
 
 impl GitlabRefs {
+    pub(crate) fn matches_code(path: &[u8], row: &crate::patch::PatchRow, code: &str) -> bool {
+        let Some((hash, lines)) = code.split_once('_') else {
+            return false;
+        };
+        let Some((old, new)) = lines.split_once('_') else {
+            return false;
+        };
+        // Normalize only a decimal counter on the absent side. Context
+        // must match the entire code, including both source coordinates.
+        let counter = |s: &str| s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<u32>().is_ok();
+        let expected = Self::code(path, row);
+        match row.kind {
+            crate::patch::RowKind::Added => counter(old) && format!("{hash}_0_{new}") == expected,
+            crate::patch::RowKind::Removed => counter(new) && format!("{hash}_{old}_0") == expected,
+            crate::patch::RowKind::Context => code == expected,
+        }
+    }
+
     /// GitLab uses the listed path even on an old-side range of a rename.
     pub fn code(path: &[u8], row: &crate::patch::PatchRow) -> String {
         use sha1::{Digest, Sha1};

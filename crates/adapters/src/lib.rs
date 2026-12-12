@@ -16,6 +16,7 @@ pub mod handoff;
 pub mod home;
 pub mod local_git;
 pub mod outbox;
+mod placement;
 pub mod process;
 pub mod provider;
 pub mod releases;
