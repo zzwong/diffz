@@ -236,6 +236,19 @@ impl MediaView {
         store.show_description(description.visible.clone())
     }
 
+    pub fn picture_preview(&self, i: usize) -> Option<crate::design::PicturePreview> {
+        let store = self.store.as_ref()?;
+        let key = ImageKey::Description(i);
+        let ready = store.ready(&key)?;
+        Some(crate::design::PicturePreview {
+            image: ready.image.clone(),
+            facts: ready.facts,
+            preview: ready.preview,
+            note: ready.note(),
+            presentation: Some(store.presentation(&key)),
+        })
+    }
+
     pub fn image_state(&self, i: usize) -> Option<&ImageState> {
         self.store.as_ref()?.state(&ImageKey::Description(i))
     }

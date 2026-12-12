@@ -198,7 +198,9 @@ impl Workbench {
             }
             _ => match self.media.image_state(i) {
                 None | Some(ImageState::Pending) => ImageMat::Pending,
-                Some(ImageState::Ready(r)) => ImageMat::Ready(r.image.clone(), r.preview),
+                Some(ImageState::Ready(_)) => {
+                    ImageMat::Ready(self.media.picture_preview(i).expect("ready occurrence"))
+                }
                 Some(ImageState::Failed(reason)) => ImageMat::Failed(reason.to_string()),
                 _ => ImageMat::Failed("Couldn’t decode this image.".into()),
             },

@@ -62,6 +62,16 @@ impl Picture {
         })
     }
 
+    fn description_preview(&self) -> PicturePreview {
+        PicturePreview {
+            image: self.image.clone(),
+            facts: self.facts,
+            preview: self.preview,
+            note: self.note(),
+            presentation: None,
+        }
+    }
+
     fn body(&self) -> MediaBody {
         MediaBody::Image {
             image: self.image.clone(),
@@ -420,13 +430,7 @@ impl Gallery {
             _ => {}
         });
         let overlay = if pair == Pair::Description {
-            picture_overlay(
-                path,
-                picture.image.clone(),
-                picture.facts,
-                picture.preview,
-                skin,
-            )
+            picture_overlay(path, picture.description_preview(), skin)
         } else {
             let hints: &[(&str, &str)] = if comparison {
                 &[("← →", "Before or after"), ("Esc", "Close")]
@@ -444,7 +448,12 @@ impl Gallery {
                         .bg(skin.ground(Ground::Base))
                         .border_1()
                         .border_color(skin.border)
-                        .child(image_fill(picture.image.clone(), picture.preview, skin)),
+                        .child(image_fill(
+                            picture.image.clone(),
+                            picture.preview,
+                            skin,
+                            None,
+                        )),
                 )
                 .footer(key_hints_without_enter(
                     "gallery-viewer-keys",
@@ -532,6 +541,34 @@ mod tests {
                 "{card:?} outside {viewport:?}"
             );
         };
+        for index in [0, 1] {
+            away(&mut cx);
+            cx.simulate_keystrokes("tab");
+            let opener = gallery.read_with(&cx, |g, _| g.description_focus[index].clone());
+            let check = |cx: &mut VisualTestContext| {
+                cx.update(|w, c| {
+                    w.render_frame(c);
+                    let g = gallery.read(c);
+                    assert!(opener.is_focused(w));
+                    let row = g.description_anchor.bounds().unwrap();
+                    assert_eq!(g.scroll.bounds().intersect(&row), row);
+                });
+            };
+            check(&mut cx);
+            if index == 1 {
+                cx.update(|w, c| w.press("enter", c));
+                assert!(gallery.read_with(&cx, |g, _| g.description_loaded));
+                check(&mut cx);
+            }
+            cx.update(|w, c| w.press("enter", c));
+            assert_eq!(
+                gallery.read_with(&cx, |g, _| g.viewer),
+                Some((Pair::Description, MediaSide::Before))
+            );
+            away(&mut cx);
+            cx.simulate_keystrokes("escape");
+            check(&mut cx);
+        }
         for (key, index, side) in [
             ("tab", 0, MediaSide::Before),
             ("tab", 1, MediaSide::After),
@@ -696,6 +733,10 @@ mod tests {
         cx.update(|w, cx| {
             assert_eq!(gallery.read(cx).viewer, None);
             assert!(gallery.read(cx).description_focus[0].is_focused(w));
+            gallery.update(cx, |g, cx| {
+                g.pick_page(Page::Controls, w, cx);
+                assert!(g.focus.is_focused(w));
+            });
         });
     }
 
@@ -742,8 +783,14 @@ mod tests {
             });
         };
         let at = |cx: &mut VisualTestContext| gallery.read_with(cx, |g, _| g.viewer);
-        // The ready description and Load are stops before the comparison cards.
-        cx.simulate_keystrokes("tab tab tab tab tab tab tab tab tab");
+        cx.simulate_keystrokes("tab tab tab");
+        assert!(cx.update(|w, c| gallery.read(c).range.focus.is_focused(w)));
+        for index in [0, 1] {
+            cx.simulate_keystrokes("tab");
+            assert!(cx.update(|w, c| gallery.read(c).description_focus[index].is_focused(w)));
+        }
+        // Three still cards and two Copy Path actions precede the animations.
+        cx.simulate_keystrokes("tab tab tab tab tab");
         for (side, arrow, other) in [
             (MediaSide::Before, "right", MediaSide::After),
             (MediaSide::After, "left", MediaSide::Before),

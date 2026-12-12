@@ -2,8 +2,8 @@
 //! a fitted viewer. Only changed files have a two-sided comparison.
 mod compare;
 mod comparison;
-mod pixels;
 mod description;
+mod pixels;
 pub(crate) use description::*;
 mod playback;
 mod store;
@@ -543,7 +543,8 @@ impl MediaView {
                 continue;
             }
             reset_pair |= store.invalidate(&after.id, candidate(new, after));
-            if matches!(self.viewer.as_ref(), Some(ViewerAt::File {file, ..}) if *file == after.id) {
+            if matches!(self.viewer.as_ref(), Some(ViewerAt::File {file, ..}) if *file == after.id)
+            {
                 self.viewer = None;
                 closed_viewer = true;
             }

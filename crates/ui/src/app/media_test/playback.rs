@@ -154,7 +154,7 @@ fn apng_defaults_never_enable_comparison_playback_or_extra_reads(cx: &mut TestAp
             tick(&mut cx, 500);
             cx.update(|window, cx| {
                 let app = view.read(cx);
-                assert_eq!(app.media.viewer.as_ref().unwrap().side, side);
+                assert_eq!(viewer_sides(app).0, side);
                 let store = app.media.store.as_ref().unwrap();
                 let ready = store.ready(&key(app, side)).unwrap();
                 assert!(ready.animated && ready.source_digest.is_none());

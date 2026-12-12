@@ -3,7 +3,7 @@ use super::*;
 impl Gallery {
     pub(super) fn description_specimen(&self, picture: &Picture, cx: &mut Context<Self>) -> Div {
         let skin = self.skin();
-        let ready = || ImageMat::Ready(picture.image.clone(), picture.preview);
+        let ready = || ImageMat::Ready(picture.description_preview());
         let external = if self.description_loaded {
             ready()
         } else {

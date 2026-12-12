@@ -31,7 +31,8 @@ impl Render for Workbench {
         {
             self.diff_focus.focus(window, cx);
         }
-        self.media.restore_diff_focus(&self.diff_focus, window, cx);
+        self.media
+            .restore_diff_focus(&self.diff_focus, &mut self.return_focus, window, cx);
         // The description prompt must use the same panel geometry as this frame.
         let inspector_floats = !self.showing_home && self.layout_panels(window);
         self.prepare_description(window, cx);

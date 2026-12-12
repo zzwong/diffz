@@ -4,7 +4,28 @@ pub(crate) enum ImageMat {
     Pending,
     Load(String, ScrollHandle),
     Failed(String),
-    Ready(Arc<RenderImage>, PreviewSize),
+    Ready(PicturePreview),
+}
+
+pub(crate) struct PicturePreview {
+    pub image: Arc<RenderImage>,
+    pub facts: ImageFacts,
+    pub preview: PreviewSize,
+    pub note: PreviewNote,
+    pub presentation: Option<Presentation>,
+}
+
+impl PicturePreview {
+    fn surface(self, skin: Skin) -> ImageSurface {
+        image_fill(self.image, self.preview, skin, self.presentation)
+    }
+
+    fn label(&self, name: &str) -> String {
+        match self.note.chip() {
+            Some(detail) => format!("{name}, {detail}"),
+            None => name.to_owned(),
+        }
+    }
 }
 
 pub(crate) struct DescriptionImage<'a> {
@@ -221,41 +242,71 @@ impl DescriptionImage<'_> {
                             }),
                     )
             }
-            ImageMat::Ready(image, preview) => frame
-                .role(Role::Button)
-                .aria_label(format!("Open {name}"))
-                .cursor_pointer()
-                .focus_visible(move |s| s.shadow(ring))
-                .on_click(activate)
-                .relative()
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .p(SPACE_6)
-                        .child(image_fill(image, preview, skin)),
-                ),
+            ImageMat::Ready(picture) => {
+                let detail = picture.note.chip();
+                frame
+                    .role(Role::Button)
+                    .aria_label(format!("Open {}", picture.label(name)))
+                    .cursor_pointer()
+                    .focus_visible(move |s| s.shadow(ring))
+                    .on_click(activate)
+                    .relative()
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .p(SPACE_6)
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(SPACE_4)
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .child(picture.surface(skin)),
+                            )
+                            .when_some(detail, |d, text| {
+                                d.child(
+                                    crate::design::note(
+                                        ("description-note", i),
+                                        text,
+                                        skin,
+                                        Ground::Base,
+                                    )
+                                    .flex_shrink_0()
+                                    .test_support(),
+                                )
+                            }),
+                    )
+            }
         }
     }
 }
 
 /// A standalone picture has no comparison side or side-switching shortcut.
-pub(crate) fn picture_overlay(
-    name: &str,
-    image: Arc<RenderImage>,
-    facts: ImageFacts,
-    preview: PreviewSize,
-    skin: Skin,
-) -> Overlay {
+pub(crate) fn picture_overlay(name: &str, picture: PicturePreview, skin: Skin) -> Overlay {
+    let facts = picture.facts;
+    let detail = picture.note.chip().map(|label| match picture.note {
+        PreviewNote::Reduced { .. } => format!("{label} · {} × {}", facts.width, facts.height),
+        _ => label.to_owned(),
+    });
+    let keys = crate::design::key_hints_without_enter(
+        "picture-keys",
+        &[("Esc", "Close")],
+        skin,
+        Ground::Raised,
+    );
     fill_overlay("picture-viewer", name.to_owned(), skin)
         .child(
             div()
                 .id("viewer-image")
                 .role(Role::Image)
-                .aria_label(format!(
+                .aria_label(picture.label(&format!(
                     "{name}, {} by {} pixels",
                     facts.width, facts.height
-                ))
+                )))
                 .flex_1()
                 .min_h_0()
                 .flex()
@@ -264,14 +315,23 @@ pub(crate) fn picture_overlay(
                 .bg(skin.ground(Ground::Base))
                 .border_1()
                 .border_color(skin.border)
-                .child(image_fill(image, preview, skin)),
+                .child(picture.surface(skin))
+                .test_support(),
         )
-        .footer(crate::design::key_hints_without_enter(
-            "picture-keys",
-            &[("Esc", "Close")],
-            skin,
-            Ground::Raised,
-        ))
+        .footer(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(SPACE_12)
+                .when_some(detail, |d, text| {
+                    d.child(
+                        crate::design::note("picture-detail", text, skin, Ground::Raised)
+                            .test_support(),
+                    )
+                })
+                .child(keys),
+        )
 }
 
 #[cfg(test)]
@@ -298,13 +358,20 @@ mod tests {
                 index: 2,
                 name: "Settings",
                 dimensions: None,
-                mat: ImageMat::Ready(
-                    texture,
-                    PreviewSize {
+                mat: ImageMat::Ready(PicturePreview {
+                    image: texture,
+                    facts: ImageFacts {
+                        width: 1,
+                        height: 1,
+                        format: ImageFormat::Png,
+                    },
+                    preview: PreviewSize {
                         width: 1,
                         height: 1,
                     },
-                ),
+                    note: PreviewNote::None,
+                    presentation: None,
+                }),
                 focus: Some(&focus),
                 on: Ground::Surface,
             };

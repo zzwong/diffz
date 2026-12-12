@@ -340,10 +340,15 @@ impl Workbench {
                 .when_some(facts_line(state), |c, facts| c.facts(facts))
                 .when_some(kind(state), |c, kind| c.kind(kind))
                 .when(matches!(state, ImageState::Ready(_)), |c| {
-                    let presentation = self.media.store.as_ref().unwrap().presentation(&ImageKey {
-                        file: file.clone(),
-                        side,
-                    });
+                    let presentation =
+                        self.media
+                            .store
+                            .as_ref()
+                            .unwrap()
+                            .presentation(&ImageKey::File {
+                                file: file.clone(),
+                                side,
+                            });
                     c.presentation(presentation)
                         .on_open(cx.listener(move |this, _, window, cx| {
                             this.open_viewer(file.clone(), side, window, cx)

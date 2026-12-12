@@ -2087,6 +2087,7 @@ impl Gallery {
             || self
                 .animation_focus
                 .iter()
+                .chain(&self.description_focus)
                 .chain(&self.still_focus)
                 .chain(&self.playback_focus)
                 .chain([&self.reduced_focus])

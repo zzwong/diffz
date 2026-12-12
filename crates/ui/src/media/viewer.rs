@@ -121,9 +121,9 @@ impl Workbench {
         let (id, side) = match self.media.viewer.as_ref()? {
             ViewerAt::File { file, side, .. } => (file, *side),
             ViewerAt::Description(i) => {
-                let (Some(p), Some(ImageState::Ready(r))) = (
+                let (Some(p), Some(picture)) = (
                     self.media.description.as_ref().and_then(|d| d.image(*i)),
-                    self.media.image_state(*i),
+                    self.media.picture_preview(*i),
                 ) else {
                     self.media.viewer = None;
                     if let Some(store) = &mut self.media.store {
@@ -133,17 +133,11 @@ impl Workbench {
                     return None;
                 };
                 return Some(
-                    crate::design::picture_overlay(
-                        p.name(),
-                        r.image.clone(),
-                        r.facts,
-                        r.preview,
-                        self.skin(),
-                    )
-                    .focus(&self.media.viewer_focus)
-                    .esc_handled_elsewhere()
-                    .on_dismiss(move |w, c| close(&(), w, c))
-                    .into_any_element(),
+                    crate::design::picture_overlay(p.name(), picture, self.skin())
+                        .focus(&self.media.viewer_focus)
+                        .esc_handled_elsewhere()
+                        .on_dismiss(move |w, c| close(&(), w, c))
+                        .into_any_element(),
                 );
             }
         };

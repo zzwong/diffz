@@ -316,6 +316,7 @@ impl MediaStore {
                 }
                 Entry {
                     state: ImageState::Pending,
+                    presentation: Default::default(),
                     shown: self.clock,
                 }
             });
@@ -465,7 +466,7 @@ impl MediaStore {
 
     /// Make room for one stream without evicting either still on screen.
     pub fn reserve_playback(&mut self, bytes: u64) -> bool {
-        if bytes != 0 && bytes > self.available() {
+        if bytes != 0 && (self.closed || self.cancel.cancelled() || bytes > self.available()) {
             return false;
         }
         self.reserved = bytes;
@@ -477,12 +478,20 @@ impl MediaStore {
         self.retained + self.reserved > self.limit
     }
 
-    // Derived work is charged to retained but has no evictable store entry.
+    // Capacity after reclaiming unpinned textures, before playback. A new stream
+    // replaces that charge; a derived output must fit alongside it. Derived
+    // work is already in retained and has no evictable store entry.
     fn available(&self) -> u64 {
-        let evictable: u64 = self.entries.iter().filter_map(|(key, entry)| {
-            let ImageState::Ready(ready) = &entry.state else { return None };
-            (!self.pinned(key)).then(|| held(&ready.image))
-        }).sum();
+        let evictable: u64 = self
+            .entries
+            .iter()
+            .filter_map(|(key, entry)| {
+                let ImageState::Ready(ready) = &entry.state else {
+                    return None;
+                };
+                (!self.pinned(key)).then(|| held(&ready.image))
+            })
+            .sum();
         self.limit.saturating_sub(self.retained - evictable)
     }
 
@@ -535,7 +544,10 @@ impl MediaStore {
     }
 
     pub(super) fn reserve(&mut self, bytes: u64) -> Option<Reservation> {
-        if self.closed || self.cancel.cancelled() || bytes > self.available().saturating_sub(self.reserved) {
+        if self.closed
+            || self.cancel.cancelled()
+            || bytes > self.available().saturating_sub(self.reserved)
+        {
             return None;
         }
         self.retained += bytes;
@@ -559,7 +571,7 @@ impl MediaStore {
         }
     }
 
-    pub(super) fn presentation(&self, key: &ImageKey) -> crate::design::Presentation {
+    pub(crate) fn presentation(&self, key: &ImageKey) -> crate::design::Presentation {
         self.entries[key].presentation.clone()
     }
 
@@ -829,6 +841,69 @@ mod tests {
         store.retire_derived(derived, None);
         assert_eq!(store.retained(), one * 2);
         assert_eq!(store.live(), 2);
+    }
+
+    #[test]
+    fn both_reservation_orders_protect_the_pair_and_viewer_before_evicting_a_thumbnail() {
+        let one = texture_bytes(10, 10);
+        for playback_first in [false, true] {
+            let mut store = MediaStore::new(SnapshotId("s".into()), 1, one * 5);
+            let file = FileId("current.png".into());
+            let jobs = store.show(&file);
+            finish_all(&mut store, jobs, || picture(10, 10));
+            let jobs = store.show_description(vec![0, 1]);
+            finish_all(&mut store, jobs, || picture(10, 10));
+            let viewer = store
+                .ready(&ImageKey::Description(0))
+                .unwrap()
+                .image
+                .clone();
+            let thumbnail = store
+                .ready(&ImageKey::Description(1))
+                .unwrap()
+                .image
+                .clone();
+            store.pin(Some(0));
+            assert_eq!(store.available(), 2 * one);
+            if playback_first {
+                assert!(store.reserve_playback(one));
+                assert!(store.reserve(one + 1).is_none());
+            }
+            let charge = store.reserve(one).unwrap();
+            if !playback_first {
+                assert!(!store.reserve_playback(one + 1));
+                assert!(store.take_retired().is_empty());
+                assert!(store.reserve_playback(one));
+            }
+            assert_eq!(store.retained() + store.playback_reserved(), store.limit);
+            assert!(store.reserve(1).is_none());
+            assert!(!store.reserve_playback(one + 1));
+            assert_eq!(store.playback_reserved(), one);
+            assert_eq!(store.take_retired(), [thumbnail]);
+            assert!(store.show_description(vec![1]).is_empty());
+            assert!(store.show(&file).is_empty());
+            assert!(!store.invalidate(&FileId("unrelated.png".into()), false));
+            assert_eq!(store.live(), 3);
+            assert_eq!(
+                store.ready(&ImageKey::Description(0)).unwrap().image,
+                viewer
+            );
+            store.clear_description();
+            assert_eq!(store.take_retired(), [viewer]);
+            assert_eq!(store.retained(), 3 * one);
+            assert!(store.invalidate(&file, true));
+            assert_eq!(store.take_retired().len(), 2);
+            assert_eq!(store.retained(), one);
+            let Outcome::Decoded(output) = picture(10, 10) else {
+                unreachable!()
+            };
+            store.retire_derived(charge, Some(output.image.clone()));
+            assert_eq!(store.take_retired(), [output.image]);
+            assert_eq!(store.retained(), 0);
+            assert!(store.close().is_empty());
+            assert!(store.reserve(one).is_none());
+            assert!(!store.reserve_playback(one));
+        }
     }
 
     #[test]

@@ -88,6 +88,10 @@ impl WorkbenchServices for Blobs {
         let dimensions = match source.address(snapshot).unwrap().rsplit('/').next() {
             Some("wide") => (8192, 32),
             Some("tall") => (32, 8192),
+            Some("apng") => return Ok(playback::apng(Side::Left, 300, 200)),
+            Some("reduced-apng") => return Ok(playback::apng(Side::Left, 320, 9000)),
+            Some("reduced") => return Ok(TALL.to_vec()),
+            Some("gif") => return Ok(GIF.to_vec()),
             _ => return Ok(PNG.to_vec()),
         };
         let mut png = std::io::Cursor::new(Vec::new());

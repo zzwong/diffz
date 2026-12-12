@@ -134,12 +134,14 @@ impl Workbench {
         let image = player.image.as_ref().unwrap_or(&ready.image);
         // Share a still's device refusal across cards and the viewer. A failed
         // animation frame must not poison the still that replaces it.
-        let presentation = if player.image.is_none() {
-            self.media.viewer.as_ref().and_then(|at| {
-                Some(self.media.store.as_ref()?.presentation(&ImageKey {
-                    file: at.file.clone(),
-                    side: at.side,
-                }))
+        let presentation = if player.image.is_none()
+            && let Some(ViewerAt::File { file, side, .. }) = &self.media.viewer
+        {
+            self.media.store.as_ref().map(|store| {
+                store.presentation(&ImageKey::File {
+                    file: file.clone(),
+                    side: *side,
+                })
             })
         } else {
             None

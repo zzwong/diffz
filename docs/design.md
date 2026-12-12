@@ -457,7 +457,11 @@ state directory and opens no review.
   continues an accepted press without counting as another one. Each action has its own focus stop. Resizing or reflow reveals the
   focused item without reversing ordinary scrolling. Enter or a click on a
   picture opens the fitted viewer without comparison controls. Esc reveals the
-  same picture again. The Media page demonstrates Load with a bundled picture.
+  same picture again. A caption inside the reserved mat and in the viewer
+  identifies an animation’s first frame or APNG default image. A reduced
+  preview keeps its original dimensions in the viewer. A device refusal
+  follows that occurrence between the mat and viewer, not other pictures
+  or changed files. The Media page demonstrates Load with a bundled picture.
 - `markdown.rs`: the rendered-Markdown style for descriptions and comments, and
   `markdown`, which applies it at the body size. `description_text` disables
   image resolution during both measurement and painting.

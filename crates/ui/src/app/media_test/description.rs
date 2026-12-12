@@ -1,3 +1,4 @@
+mod comparison;
 mod foreground;
 mod geometry;
 mod mixed;
@@ -28,6 +29,15 @@ fn open<'a>(
     body: &str,
     blobs: Arc<Blobs>,
 ) -> (Entity<Workbench>, &'a mut VisualTestContext) {
+    open_review(cx, review(body), blobs, crate::media::RETAINED_BYTES)
+}
+
+fn open_review(
+    cx: &mut TestAppContext,
+    review: Opened,
+    blobs: Arc<Blobs>,
+    limit: u64,
+) -> (Entity<Workbench>, &mut VisualTestContext) {
     let (app, v) = crate::app::rich_ownership_test::rooted_workbench(cx);
     v.update(|w, cx| {
         w.activate_window();
@@ -37,7 +47,8 @@ fn open<'a>(
     v.update(|w, cx| {
         app.update(cx, |app, cx| {
             app.services = blobs;
-            app.install(review(body), vec![], cx);
+            app.media.limit = limit;
+            app.install(review, vec![], cx);
             app.overview_width = 280.;
             app.inspector_visible = true;
             app.choose_kind(ContextKind::Description, w, cx);

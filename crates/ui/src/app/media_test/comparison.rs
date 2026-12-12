@@ -68,7 +68,7 @@ fn tab_in_both_directions_and_escape_reveal_the_named_opener(cx: &mut TestAppCon
     });
     cx.update(|window, cx| {
         let media = &view.read(cx).media;
-        assert_eq!(media.viewer.as_ref().unwrap().from, Side::Right);
+        assert_eq!(viewer_sides(view.read(cx)), (Side::Right, Side::Right));
         assert!(media.viewer_focus.contains_focused(window, cx));
     });
     cx.simulate_keystrokes("left escape");
@@ -152,7 +152,7 @@ fn copy_path_on_an_oversized_file_keeps_both_file_shortcuts(cx: &mut TestAppCont
         cx.update(|w, c| {
             let app = view.read(c);
             assert_eq!(
-                key(app, Side::Left).file,
+                selected_file(app),
                 app.active.as_ref().unwrap().snapshot.patch.files[index].id
             );
             assert!(app.diff_focus.is_focused(w));
@@ -170,7 +170,7 @@ fn repeated_file_shortcuts_leave_either_slider_for_the_mounted_diff(cx: &mut Tes
                 w.render_frame(c);
                 let app = view.read(c);
                 assert_eq!(
-                    key(app, Side::Left).file,
+                    selected_file(app),
                     app.active.as_ref().unwrap().snapshot.patch.files[index].id
                 );
                 assert!(app.diff_focus.is_focused(w));
