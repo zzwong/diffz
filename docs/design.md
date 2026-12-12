@@ -424,7 +424,8 @@ state directory and opens no review.
   straight colour or alpha byte differs and black otherwise. Its count and
   percentage exclude the replicated border. Blend and difference run off the
   interface thread and charge a single padded result to the review's image
-  budget. If the device rejects a texture, matching sides, the viewer and
+  budget. Refreshing an unchanged review replaces the comparison result,
+  not the decoded originals. If the device rejects a texture, matching sides, the viewer and
   derived modes share the failure while the pair is retained. The notice
   replaces the image, the result is retired and adjustments do not retry.
 - `markdown.rs`: the rendered-Markdown style for descriptions and comments, and

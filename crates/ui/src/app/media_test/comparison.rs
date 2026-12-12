@@ -198,7 +198,7 @@ fn two_maximized_panels_leave_the_modes_and_rail_in_reach(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
-fn same_snapshot_refresh_cancels_pending_output_and_drops_painted_output(cx: &mut TestAppContext) {
+fn reinstall_cancels_pending_output_and_drops_painted_output(cx: &mut TestAppContext) {
     let (view, mut cx) = narrow(cx);
     let held = cx.update(|_, c| crate::media::hold_decode_slots(c));
     cx.simulate_keystrokes("end");
@@ -237,6 +237,80 @@ fn same_snapshot_refresh_cancels_pending_output_and_drops_painted_output(cx: &mu
     cx.update(|w, _| assert!(!w.has_image_atlas_entry(&output)));
 }
 
+fn refresh(view: &Entity<Workbench>, cx: &mut VisualTestContext) {
+    let previous = view.update(cx, |app, cx| {
+        let next = local("first", &names("shot", 2));
+        let active = app.active.as_mut().unwrap();
+        let previous = active.snapshot.clone();
+        assert_eq!(previous.id, next.snapshot.id);
+        // The debounced view save hasn't run on the test clock.
+        active.view_ack = active.view.revision;
+        app.open_pending(
+            OpenRequest::LocalWorktree("/var/empty/repo".into()),
+            true,
+            Some((Cancellation::default(), gpui_kit::Task::ready(Ok(next)))),
+            cx,
+        );
+        assert!(app.loading, "{}", app.status);
+        previous
+    });
+    cx.run_until_parked();
+    cx.update(|w, c| {
+        w.render_frame(c);
+        let app = view.read(c);
+        assert!(!app.loading && app.offered.is_none());
+        assert!(!Arc::ptr_eq(
+            &previous,
+            &app.active.as_ref().unwrap().snapshot
+        ));
+    });
+}
+
+#[gpui_kit::test]
+fn same_snapshot_refresh_restarts_only_derived_work(cx: &mut TestAppContext) {
+    let (view, mut cx) = narrow(cx);
+    let originals = |cx: &VisualTestContext| {
+        view.read_with(cx, |app, _| {
+            let store = app.media.store.as_ref().unwrap();
+            [Side::Left, Side::Right].map(|side| store.ready(&key(app, side)).unwrap().image.id)
+        })
+    };
+    let images = originals(&cx);
+    let held = cx.update(|_, c| crate::media::hold_decode_slots(c));
+    cx.simulate_keystrokes("right right tab right");
+    cx.run_until_parked();
+    let (epoch, old) = view.read_with(&cx, |app, _| app.media.comparison_job());
+    assert!(!old.cancelled());
+    refresh(&view, &mut cx);
+    assert!(old.cancelled());
+    assert_eq!(originals(&cx), images);
+    let one = crate::design::texture_bytes(320, 200);
+    view.read_with(&cx, |app, _| {
+        let (next_epoch, new) = app.media.comparison_job();
+        assert_ne!(epoch, next_epoch);
+        assert!(!new.cancelled());
+        assert!(app.media.comparison_output().is_none());
+        assert_eq!(app.media.comparison_percent(), 51);
+        assert_eq!(app.media.store.as_ref().unwrap().retained(), one * 3);
+    });
+    drop(held);
+    cx.run_until_parked();
+    let output = cx.update(|w, c| {
+        w.render_frame(c);
+        let output = view.read(c).media.comparison_output().unwrap();
+        assert!(w.has_image_atlas_entry(&output));
+        output
+    });
+    refresh(&view, &mut cx);
+    assert_eq!(originals(&cx), images);
+    cx.update(|w, c| {
+        assert!(!w.has_image_atlas_entry(&output));
+        let media = &view.read(c).media;
+        assert_ne!(media.comparison_output().unwrap().id, output.id);
+        assert_eq!(media.store.as_ref().unwrap().retained(), one * 3);
+    });
+}
+
 #[gpui_kit::test]
 fn rejected_output_retires_once_and_stays_rejected_across_modes_and_remounts(
     cx: &mut TestAppContext,
@@ -256,6 +330,7 @@ fn rejected_output_retires_once_and_stays_rejected_across_modes_and_remounts(
         w.render_frame(c);
         output
     });
+    refresh(&view, &mut cx);
     let one = crate::design::texture_bytes(320, 200);
     for keys in [
         "right",

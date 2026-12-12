@@ -107,6 +107,8 @@ struct Derived {
 
 pub(super) struct Comparison {
     pub pair: Option<PairId>,
+    /// A refresh can keep both decoded sides and still invalidate a comparison.
+    pub epoch: usize,
     pub presentation: crate::design::Presentation,
     pub mode: Mode,
     pub percent: u8,
@@ -122,6 +124,7 @@ impl Comparison {
     pub fn new(cx: &mut App) -> Self {
         Self {
             pair: None,
+            epoch: 0,
             presentation: Default::default(),
             mode: Mode::Pair,
             percent: 50,
@@ -157,6 +160,7 @@ impl Comparison {
     }
 
     pub fn reset(&mut self, store: &mut MediaStore, pair: Option<PairId>) {
+        self.epoch += 1;
         self.retire(store);
         self.presentation = pair
             .as_ref()
@@ -178,6 +182,14 @@ impl Comparison {
 }
 
 impl MediaView {
+    #[cfg(test)]
+    pub(crate) fn comparison_job(&self) -> (usize, Cancellation) {
+        (
+            self.compare.epoch,
+            self.compare.derived.as_ref().unwrap().cancel.clone(),
+        )
+    }
+
     pub(crate) fn select(&mut self, file: &FileId) {
         if let Some(store) = self.store.as_mut()
             && store.select(file)
@@ -209,31 +221,44 @@ impl MediaView {
 }
 
 impl Workbench {
-    /// A slider endpoint reuses the exact original, including transparent pixels.
     pub(super) fn change_comparison(&mut self, mode: Mode, percent: u8, cx: &mut Context<Self>) {
+        let compare = &mut self.media.compare;
+        if compare.pair.is_none() || (compare.mode, compare.percent) == (mode, percent) {
+            return;
+        }
+        if compare.mode != mode {
+            compare.epoch += 1;
+        }
+        compare.mode = mode;
+        compare.percent = percent;
+        compare.scroll.set_offset(Default::default());
+        self.restart_derivation(cx);
+        cx.notify();
+    }
+
+    /// Preserve the original textures, their device verdict and the current controls.
+    pub(crate) fn refresh_comparison(&mut self, cx: &mut Context<Self>) {
+        self.media.compare.epoch += 1;
+        self.restart_derivation(cx);
+    }
+
+    fn restart_derivation(&mut self, cx: &mut Context<Self>) {
         let Some(store) = self.media.store.as_mut() else {
             return;
         };
         let compare = &mut self.media.compare;
+        compare.retire(store);
+        // A slider endpoint reuses the exact original, including transparent pixels.
+        let Some(op) = compare.mode.operation(compare.percent) else {
+            return;
+        };
+        let epoch = compare.epoch;
         let Some(id) = compare.pair.clone() else {
             return;
         };
-        if (compare.mode, compare.percent) == (mode, percent)
-            || PairId::current(store, &id.file).as_ref() != Some(&id)
-        {
+        if compare.presentation.failed() || PairId::current(store, &id.file).as_ref() != Some(&id) {
             return;
         }
-        compare.retire(store);
-        compare.mode = mode;
-        compare.percent = percent;
-        compare.scroll.set_offset(Default::default());
-        cx.notify();
-        if compare.presentation.failed() {
-            return;
-        }
-        let Some(op) = mode.operation(percent) else {
-            return;
-        };
         let ready = |side| {
             store
                 .ready(&ImageKey {
@@ -266,7 +291,8 @@ impl Workbench {
                     return;
                 };
                 let compare = &mut view.media.compare;
-                if compare.pair.as_ref() != Some(&id)
+                if compare.epoch != epoch
+                    || compare.pair.as_ref() != Some(&id)
                     || PairId::current(store, &id.file).as_ref() != Some(&id)
                 {
                     return;
