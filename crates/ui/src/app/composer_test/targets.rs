@@ -172,6 +172,67 @@ fn composer_marker_resumes_the_stored_side_and_range_without_a_second_draft(
 }
 
 #[gpui_kit::test]
+fn composer_delayed_discard_only_changes_its_own_review_and_draft(cx: &mut TestAppContext) {
+    let (app, cx) = context_lines(cx);
+    let keep = DraftId("keep".into());
+    let discarded = cx.update(|w, c| {
+        app.update(c, |a, c| {
+            let p = source(a, Side::Right, 3);
+            let first = Draft {
+                id: keep.clone(),
+                snapshot: p.snapshot,
+                file: p.file,
+                side: Side::Right,
+                start_line: 3,
+                line: 3,
+                file_level: false,
+                body: "hello /".into(),
+                version: 7,
+                saved_version: 7,
+                published: false,
+            };
+            let second = Draft {
+                id: DraftId("discard".into()),
+                start_line: 5,
+                line: 5,
+                body: "Discard me.".into(),
+                ..first.clone()
+            };
+            a.active.as_mut().unwrap().drafts = vec![first, second.clone()];
+            a.select_draft(second.id.clone(), w, c);
+            a.discard_selected(c);
+            assert_eq!(a.discard_candidate.as_ref(), Some(&second.id));
+            a.busy = true;
+            a.command(crate::commands::Command::Cancel, w, c);
+            a.select_draft(keep.clone(), w, c);
+            second
+        })
+    });
+    cx.update(|w, c| {
+        app.update(c, |a, c| {
+            let mut stale = discarded.clone();
+            stale.snapshot.0.push_str("-other");
+            a.finish_discard(&stale, Ok(()));
+            assert_eq!(a.active.as_ref().unwrap().drafts.len(), 2);
+            a.discard_selected(c);
+            a.finish_discard(&discarded, Ok(()));
+            assert_eq!(a.discard_candidate.as_ref(), Some(&keep));
+            assert_eq!(a.selected_draft.as_ref(), Some(&keep));
+            c.notify();
+        });
+        w.render_frame(c);
+    });
+    cx.simulate_keystrokes("end space e d i t .");
+    cx.update(|_, c| {
+        let a = app.read(c);
+        assert_eq!(a.active.as_ref().unwrap().drafts.len(), 1);
+        assert_eq!(draft(a).id, keep);
+        assert_eq!(draft(a).body, "hello / edit.");
+        assert!(a.discard_candidate.is_none());
+    });
+}
+
+#[gpui_kit::test]
 fn composer_upward_selection_includes_all_notes_and_keeps_the_field_above_the_warning(
     cx: &mut TestAppContext,
 ) {

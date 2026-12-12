@@ -382,29 +382,50 @@ impl Workbench {
         self.busy = true;
         let job = id.clone();
         cx.spawn(async move |this, cx| {
-            let r = cx
+            let result = cx
                 .background_spawn(async move { services.discard_draft(job, d.version) })
                 .await;
             let _ = this.update(cx, |app, cx| {
-                app.busy = false;
-                match r {
-                    Ok(()) => {
-                        if let Some(a) = &mut app.active {
-                            a.drafts.retain(|d| d.id != id);
-                        }
-                        app.draft_saves.remove(&id);
-                        app.selected_draft = None;
-                        app.discard_candidate = None;
-                        app.prepared = None;
-                        app.status = "Discarded the local draft; nothing was published.".into();
-                    }
-                    Err(e) => app.status = e.message,
-                }
+                app.finish_discard(&d, result);
                 cx.notify();
             });
         })
         .detach();
     }
+
+    pub(super) fn finish_discard(&mut self, discarded: &Draft, result: Result<(), ServiceError>) {
+        self.busy = false;
+        // The form closes before the write finishes. A different draft can already be open.
+        let Some(active) = self
+            .active
+            .as_mut()
+            .filter(|a| a.snapshot.id == discarded.snapshot)
+        else {
+            return;
+        };
+        let Some(index) = active.drafts.iter().position(|d| {
+            d.id == discarded.id
+                && d.snapshot == discarded.snapshot
+                && d.version == discarded.version
+        }) else {
+            return;
+        };
+        if let Err(e) = result {
+            self.status = e.message;
+            return;
+        }
+        active.drafts.remove(index);
+        self.draft_saves.remove(&discarded.id);
+        if self.selected_draft.as_ref() == Some(&discarded.id) {
+            self.selected_draft = None;
+        }
+        if self.discard_candidate.as_ref() == Some(&discarded.id) {
+            self.discard_candidate = None;
+        }
+        self.prepared = None;
+        self.status = "Discarded the local draft; nothing was published.".into();
+    }
+
     pub fn retry_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(draft) = self
             .active

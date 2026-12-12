@@ -454,6 +454,7 @@ impl Workbench {
         self.lens_reports = reports;
         self.viewport = None;
         self.selected_draft = None;
+        self.discard_candidate = None;
         self.line_context = None;
         self.thread_root = None;
         self.comment_page = 0;
