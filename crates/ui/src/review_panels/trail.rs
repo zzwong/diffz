@@ -29,8 +29,8 @@ pub(super) fn reviewer_status(reviewer: &Reviewer) -> Status {
     }
 }
 
-/// One approval event as a row of the history's frame: who did what and when, the commit it
-/// was for, and the start of what they wrote.
+/// One approval event as an entry of the history's frame: a row with who did what, when and for
+/// which commit, and the start of what they wrote under it.
 fn approval_row(
     index: usize,
     event: &trail::ApprovalEvent,
@@ -46,20 +46,13 @@ fn approval_row(
         .as_deref()
         .filter(|b| !b.trim().is_empty())
         .map(|b| super::item::preview(&visible_markdown(b), 300));
-    // The time leads the detail line: in a narrow panel the end of the line is what gets cut,
-    // and the body is the part a reader can best lose.
-    let when = short_timestamp(&event.created_at);
-    let detail = match &body {
-        Some(body) => format!("{when} · {commit} · {body}"),
-        None => format!("{when} · {commit}"),
-    };
     let mut row = list_row(
         ("approval", index),
         format!("{} {}", event.author, event.action()),
         skin,
     )
     .on(Ground::Raised)
-    .detail(detail)
+    .detail(format!("{} · {commit}", short_timestamp(&event.created_at)))
     .tooltip(event.describe());
     if event.on_earlier_commit(head) {
         row = row.chips([chip(
@@ -70,7 +63,21 @@ fn approval_row(
             Ground::Raised,
         )]);
     }
-    row
+    // The comment can be a sentence or more, so it wraps under its row instead of being cut
+    // to the end of the detail line.
+    let mut entry = div().flex().flex_col().child(row);
+    if let Some(body) = body {
+        entry = entry.child(
+            div()
+                .px(SPACE_8)
+                .pb(SPACE_8)
+                .ty(Role::Caption)
+                .text_color(skin.ink(Ink::Muted, skin.ground(Ground::Raised)))
+                .whitespace_normal()
+                .child(body),
+        );
+    }
+    entry
 }
 
 impl Workbench {

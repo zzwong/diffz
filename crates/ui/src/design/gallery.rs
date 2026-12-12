@@ -1311,7 +1311,7 @@ impl Gallery {
                 ),
                 specimen(
                     "Card of list rows",
-                    Some("How a panel lists things: a heading, one card of list rows with the state mark first and a Quiet action last, then a note and an empty sentence on the heading's edge."),
+                    Some("How a panel lists things: a heading, a note above the rows, one card of list rows with the state mark first and a Quiet action last, then an empty sentence on the heading's edge."),
                     skin,
                     div()
                         .w(px(280.))
@@ -1324,8 +1324,14 @@ impl Gallery {
                         .child(
                             section_heading("list-card-heading", "Checks", skin)
                                 .first()
-                                .count("1/2 completed"),
+                                .count("2/2 completed"),
                         )
+                        .child(note(
+                            "list-card-note",
+                            "Saved with this review. Reload it from the provider for current status.",
+                            skin,
+                            Ground::Surface,
+                        ))
                         .child(card("list-card", "Checks", skin).rows([
                             list_row("list-card-build", "build", skin)
                                 .on(Ground::Raised)
@@ -1351,12 +1357,6 @@ impl Gallery {
                                 ))
                                 .detail("failure"),
                         ]))
-                        .child(note(
-                            "list-card-note",
-                            "Saved with this review. Reload it from the provider for current status.",
-                            skin,
-                            Ground::Surface,
-                        ))
                         .child(panel_empty(
                             "list-card-empty",
                             "No annotations for this review.",

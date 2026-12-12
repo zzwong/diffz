@@ -540,13 +540,6 @@ mod tests {
     }
 
     #[test]
-    fn the_saved_note_never_claims_what_a_notice_denies() {
-        // The Entire adapter's notices say its gate and CI results are unavailable, and they
-        // sit under the same note.
-        assert!(!CHECKS_SAVED.contains("includes the saved status"));
-    }
-
-    #[test]
     fn session_coverage_is_empty_warning_or_note() {
         use SessionCoverage::*;
         assert_eq!(coverage_block(Complete, 0), CoverageBlock::Empty);

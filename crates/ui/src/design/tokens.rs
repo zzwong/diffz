@@ -62,8 +62,9 @@ pub const SPACE_16: Pixels = px(16.);
 pub const SPACE_20: Pixels = px(20.);
 
 /// Where text that sits outside a frame starts in a panel whose lists are framed: a section
-/// heading, a note, a sub-label and a sentence that stands in for a list. They share it with
-/// the frames' outer edge, so the eye runs down one line instead of stepping in and out.
+/// heading, a note, a sub-label and a sentence that stands in for a list. It is a little inside
+/// the frames' outer edge, so the glyphs line up with the frame's visible corner instead of
+/// stepping out past it.
 pub const TEXT_EDGE: Pixels = SPACE_2;
 
 /// The space between Markdown paragraphs.
