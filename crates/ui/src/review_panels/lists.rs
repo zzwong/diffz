@@ -377,12 +377,23 @@ impl Workbench {
             return Vec::new();
         };
         let overview = &active.snapshot.overview;
+        let compare = active
+            .snapshot
+            .remote
+            .as_ref()
+            .is_some_and(|r| r.compare.is_some());
         let mut out: Vec<AnyElement> = Vec::new();
         match checks_lead(
             overview.captured_at.is_some(),
             overview.checks.len(),
             overview.notices.len(),
         ) {
+            // Compare readers timestamp the commit list without fetching checks.
+            _ if compare && overview.checks.is_empty() => out.push(
+                panel_empty("checks-compare", "Checks are not captured for this compare.", skin, on)
+                    .test_support()
+                    .into_any_element(),
+            ),
             ChecksLead::Missing => out.push(
                 panel_empty(
                     "checks-missing",
@@ -402,6 +413,7 @@ impl Workbench {
             }
             ChecksLead::Empty => out.push(
                 panel_empty("checks-empty", "This revision reported no checks.", skin, on)
+                    .test_support()
                     .into_any_element(),
             ),
             ChecksLead::Nothing => {}
@@ -537,7 +549,7 @@ impl Workbench {
             heading = heading.action(
                 list.item(
                     "release-reset",
-                    button("release-all", "Show all files", skin)
+                    button("release-all", "Show All Files", skin)
                         .style(ButtonStyle::Quiet)
                         .on(on)
                         .tooltip("Stop narrowing the file tree to one release")

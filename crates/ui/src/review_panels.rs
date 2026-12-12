@@ -4,6 +4,7 @@ use crate::{
     design::{
         Role, SPACE_8, SPACE_12, TEXT_EDGE, TypeStyle as _, list_row, markdown, menu, menu_row,
         panel_empty, panel_header, panel_summary, section_heading, summary_cell, title_selector,
+        with_arrows,
     },
     theme::{Ground, Ink},
 };
@@ -285,6 +286,7 @@ impl Workbench {
             ))
         });
         let summary = panel_summary(status, sentence, cells, skin, on);
+        let title_ink = skin.ink(Ink::Text, skin.ground(on));
         let mut out = vec![
             active
                 .description_list
@@ -293,9 +295,9 @@ impl Workbench {
             div()
                 .px(TEXT_EDGE)
                 .ty(Role::Title)
-                .text_color(skin.ink(Ink::Text, skin.ground(on)))
+                .text_color(title_ink)
                 .whitespace_normal()
-                .child(active.snapshot.title.clone())
+                .child(with_arrows(&active.snapshot.title, title_ink))
                 .into_any_element(),
         ];
         let mut sections = false;

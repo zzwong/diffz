@@ -323,6 +323,38 @@ fn local_drafts_count_in_the_shortcut_and_checks_need_no_provider(cx: &mut TestA
 }
 
 #[gpui_kit::test]
+fn a_compare_without_checks_is_not_an_empty_provider_report(cx: &mut TestAppContext) {
+    use diffz_core::domain::{CompareRefs, ProviderId};
+    for provider in [ProviderId::GITHUB, ProviderId::GITLAB] {
+        let mut review = entire_review();
+        let remote = review.snapshot.remote.as_mut().unwrap();
+        remote.provider = provider;
+        remote.compare = Some(CompareRefs {
+            base: "a".into(),
+            head: "b".into(),
+            direct: false,
+        });
+        review.snapshot.overview.captured_at = Some(1);
+        let (_, visual) = narrow_checks(review, cx);
+        visual.update(|window, _| {
+            assert_eq!(
+                window.find("checks-compare").label(),
+                Some("Checks are not captured for this compare.")
+            );
+        });
+    }
+    let mut review = entire_review();
+    review.snapshot.overview.captured_at = Some(1);
+    let (_, visual) = narrow_checks(review, cx);
+    visual.update(|window, _| {
+        assert_eq!(
+            window.find("checks-empty").label(),
+            Some("This revision reported no checks.")
+        );
+    });
+}
+
+#[gpui_kit::test]
 fn hosted_checks_keep_the_provider_recovery_action(cx: &mut TestAppContext) {
     let (_, visual) = narrow_checks(entire_review(), cx);
     visual.update(|window, _| {

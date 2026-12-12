@@ -330,6 +330,8 @@ menu and returns focus to the title selector. Zero still opens the view,
 which explains what was saved or what could not be read. The Comments total
 includes saved threads, conversation comments and drafts, not on-demand
 findings or discussions. Check results never stand in for a review decision.
+An individual vote says “Approval recorded”, not that the review is approved.
+A read-only compare says checks were not captured, not that none were reported.
 The count and caption use inks solved for the current fill. Keyboard focus
 adds a ring without changing that fill.
 
