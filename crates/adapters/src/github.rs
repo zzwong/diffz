@@ -1293,21 +1293,31 @@ fn is_merged(m: &Value) -> bool {
 }
 fn thread(v: &Value) -> Result<ThreadComment> {
     let id = number(v, "/id")?;
+    let side = |value: &Value| match value.as_str() {
+        Some("LEFT") => Some(Side::Left),
+        Some("RIGHT") => Some(Side::Right),
+        _ => None,
+    };
+    let start_line = v["start_line"].as_u64().and_then(|n| n.try_into().ok());
+    let start_side = side(&v["start_side"]);
+    let single = v["start_line"].is_null() && v["start_side"].is_null();
     Ok(ThreadComment {
         id,
         root_id: v["in_reply_to_id"].as_u64().unwrap_or(id),
         path: text(v, "/path")?.into(),
-        side: match v["side"].as_str() {
-            Some("LEFT") => Some(Side::Left),
-            Some("RIGHT") => Some(Side::Right),
-            _ => None,
+        side: if single || (start_line.is_some() && start_side.is_some()) {
+            side(&v["side"])
+        } else {
+            None
         },
         line: v["line"].as_u64().and_then(|n| n.try_into().ok()),
-        start_line: v["start_line"].as_u64().and_then(|n| n.try_into().ok()),
+        start_line,
+        start_side,
+        gitlab_refs: None,
         file_level: Some(v["subject_type"] == "file"),
         body: text(v, "/body")?.into(),
         author: text(v, "/user/login")?.into(),
-        commit_id: text(v, "/commit_id")?.into(),
+        commit_id: v["commit_id"].as_str().unwrap_or_default().into(),
         created_at: v["created_at"].as_str().map(Into::into),
     })
 }
@@ -1652,6 +1662,18 @@ fn joined<T>(handle: std::thread::ScopedJoinHandle<'_, Result<T>>) -> Result<T> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn review_comment_retains_range_side_and_text_without_a_revision() {
+        let mut note = serde_json::json!({"id":1,"user":{"login":"Bo"}, "path":"a.rs",
+            "body":"Keep this", "side":"RIGHT", "line":12, "start_line":11, "start_side":"LEFT"});
+        let c = thread(&note).unwrap();
+        assert_eq!(c.start_side, Some(Side::Left));
+        assert_eq!(c.side, Some(Side::Right));
+        assert!(c.commit_id.is_empty());
+        assert_eq!(c.body, "Keep this");
+        note["start_side"] = Value::Null;
+        assert!(thread(&note).unwrap().side.is_none());
+    }
     #[test]
     fn review_comment_anchor_kind_distinguishes_file_from_missing_line() {
         let base = serde_json::json!({

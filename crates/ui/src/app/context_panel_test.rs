@@ -782,6 +782,8 @@ fn scrolled_threads_open_by_keyboard_and_return_to_the_visible_opener(cx: &mut T
                 side: Some(Side::Right),
                 line: Some(1),
                 start_line: None,
+                start_side: None,
+                gitlab_refs: None,
                 file_level: None,
                 body: "Resolved.".into(),
                 author: "Bo".into(),

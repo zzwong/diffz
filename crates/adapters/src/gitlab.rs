@@ -767,14 +767,8 @@ impl GitlabReader {
             ..Default::default()
         };
         self.read_decision(a, c.clone(), &mut overview);
-        let mut comments = discussion_comments(&discussions, &mut overview);
+        let comments = discussion_comments(&discussions, &mut overview);
         drop(discussions);
-        for comment in &mut comments {
-            if comment.commit_id != t.head {
-                comment.line = None;
-                comment.start_line = None;
-            }
-        }
         overview.check_collection = Some(CheckCollection::Complete);
         // Validate before filtering: a missing SHA is not evidence of another revision.
         let mut pipelines = read_rows(
@@ -1043,20 +1037,45 @@ pub fn discussion_comments(ds: &[Value], overview: &mut Overview) -> Vec<ThreadC
                 .to_string();
             if pos["position_type"] == "text" || pos["position_type"] == "file" {
                 let file_level = pos["position_type"] == "file";
-                let right = file_level || pos["new_line"].as_u64().is_some();
-                let key = if right { "new" } else { "old" };
-                let line = pos[format!("{key}_line")]
-                    .as_u64()
-                    .and_then(|n| n.try_into().ok());
+                let range = &pos["line_range"];
+                let side = |p: &Value| match p["type"].as_str() {
+                    Some("new") => Some(Side::Right),
+                    Some("old") => Some(Side::Left),
+                    _ => None,
+                };
+                // Context rows can carry both coordinates. For a range the
+                // explicit endpoint types determine which ones to use.
+                let mut end = if !range.is_null() {
+                    side(&range["end"])
+                } else if file_level || !pos["new_line"].is_null() {
+                    Some(Side::Right)
+                } else {
+                    Some(Side::Left)
+                };
+                let (path, key) = if end == Some(Side::Left) {
+                    ("old_path", "old_line")
+                } else {
+                    ("new_path", "new_line")
+                };
+                let number = |p: &Value| p[key].as_u64().and_then(|n| u32::try_from(n).ok());
+                let line = number(pos);
+                let start_side = side(&range["start"]);
+                let start_line = number(&range["start"]);
+                if !range.is_null() && (start_line.is_none() || number(&range["end"]) != line) {
+                    end = None;
+                }
                 out.push(ThreadComment {
                     id,
                     root_id: root["id"].as_u64().unwrap_or(id),
-                    path: pos[format!("{key}_path")].as_str().unwrap_or("").into(),
-                    side: Some(if right { Side::Right } else { Side::Left }),
+                    path: pos[path].as_str().unwrap_or_default().into(),
+                    side: end,
                     line,
-                    start_line: pos["line_range"]["start"][format!("{key}_line")]
-                        .as_u64()
-                        .and_then(|n| n.try_into().ok()),
+                    start_line,
+                    start_side,
+                    gitlab_refs: Some(GitlabRefs {
+                        base_sha: pos["base_sha"].as_str().unwrap_or_default().into(),
+                        start_sha: pos["start_sha"].as_str().unwrap_or_default().into(),
+                    }),
                     file_level: Some(file_level),
                     body,
                     author,
@@ -1596,6 +1615,27 @@ impl ReviewRemote for GitlabWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn discussion_keeps_comparison_and_range_proof_without_inventing_refs() {
+        let mut data = json!({"notes":[{"id":1, "body":"Note", "position":{
+            "position_type":"text", "old_path":"old.rs", "new_path":"new.rs",
+            "base_sha":"a".repeat(40), "head_sha":"B".repeat(40), "new_line":4, "old_line":3,
+            "line_range":{"start":{"type":"new", "old_line":2, "new_line":2},
+                "end":{"type":"old", "old_line":3,"new_line":4}}
+        }}]});
+        let read = |data| discussion_comments(&[data], &mut Overview::default()).remove(0);
+        let c = read(data.clone());
+        assert_eq!(
+            (c.side, c.start_side),
+            (Some(Side::Left), Some(Side::Right))
+        );
+        assert_eq!(c.path, "old.rs");
+        let refs = c.gitlab_refs.unwrap();
+        assert_eq!(refs.base_sha, "a".repeat(40));
+        assert!(refs.start_sha.is_empty());
+        data["notes"][0]["position"]["line_range"]["end"]["old_line"] = json!(4);
+        assert!(read(data).side.is_none());
+    }
     #[test]
     fn positioned_file_discussion_keeps_its_anchor_kind() {
         let discussion = serde_json::json!({"notes": [{

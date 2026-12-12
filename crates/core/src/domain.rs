@@ -458,6 +458,20 @@ pub struct EntireTarget {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_trail_id: Option<String>,
 }
+/// Compare only complete Git object IDs. Provider IDs and abbreviated hashes
+/// are not evidence that a comment belongs to this comparison.
+pub fn same_object_id(a: &str, b: &str) -> bool {
+    matches!(a.len(), 40 | 64)
+        && a.bytes().all(|b| b.is_ascii_hexdigit())
+        && a.eq_ignore_ascii_case(b)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitlabRefs {
+    pub base_sha: String,
+    pub start_sha: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ThreadComment {
     pub id: u64,
@@ -466,6 +480,12 @@ pub struct ThreadComment {
     pub side: Option<Side>,
     pub line: Option<u32>,
     pub start_line: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_side: Option<Side>,
+    /// The head alone does not identify a GitLab comparison. Older snapshots
+    /// lack these refs and can still show the discussion, but not its code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gitlab_refs: Option<GitlabRefs>,
     /// Explicit provider anchor. Older snapshots leave this unset and use location inference.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_level: Option<bool>,

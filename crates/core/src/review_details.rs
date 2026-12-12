@@ -612,6 +612,23 @@ pub enum ThreadLocation {
     Outdated,
 }
 
+fn verified_comparison(snapshot: &crate::domain::Snapshot, comment: &ThreadComment) -> bool {
+    use crate::domain::{ProviderId, same_object_id};
+    let Some(remote) = &snapshot.remote else {
+        return comment.commit_id.is_empty();
+    };
+    if !same_object_id(&comment.commit_id, &remote.head) {
+        return false;
+    }
+    if remote.provider == ProviderId::GITLAB {
+        return comment.gitlab_refs.as_ref().is_some_and(|refs| {
+            same_object_id(&refs.base_sha, &remote.comparison_base)
+                && same_object_id(&refs.start_sha, &remote.target_tip)
+        });
+    }
+    remote.provider.is_github()
+}
+
 pub fn thread_location(
     snapshot: &crate::domain::Snapshot,
     comment: &crate::domain::ThreadComment,
@@ -619,6 +636,14 @@ pub fn thread_location(
     let Some(side) = comment.side else {
         return ThreadLocation::Outdated;
     };
+    if !verified_comparison(snapshot, comment)
+        || comment.start_side != comment.start_line.map(|_| side)
+        || comment
+            .start_line
+            .is_some_and(|n| n == 0 || comment.line.is_none_or(|end| n > end))
+    {
+        return ThreadLocation::Outdated;
+    }
     let line = comment.line.filter(|_| comment.file_level != Some(true));
     let mut files = snapshot.patch.files.iter().filter(|file| {
         if line.is_none() {
@@ -638,14 +663,6 @@ pub fn thread_location(
         return ThreadLocation::Outdated;
     }
     if let Some(line) = line {
-        // Both providers pin the comparison by its head, even on a removed line.
-        let current = match &snapshot.remote {
-            Some(remote) => !remote.head.is_empty() && comment.commit_id == remote.head,
-            None => comment.commit_id.is_empty(),
-        };
-        if !current {
-            return ThreadLocation::Outdated;
-        }
         let point = crate::domain::SourcePoint {
             snapshot: snapshot.id.clone(),
             file: file.id.clone(),
@@ -661,10 +678,7 @@ pub fn thread_location(
     }
     if side != Side::Right
         || !comment.file_level.unwrap_or(comment.line.is_none())
-        || snapshot
-            .remote
-            .as_ref()
-            .is_some_and(|remote| comment.commit_id != remote.head)
+        || comment.start_line.is_some()
     {
         return ThreadLocation::Outdated;
     }
