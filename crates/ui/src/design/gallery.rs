@@ -1793,12 +1793,25 @@ fn weight_report(text_system: &std::sync::Arc<TextSystem>, family: &str) -> Stri
 }
 
 impl Gallery {
+    fn pick_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        // The picker preserves focus on click. A lingering card would scroll Media back
+        // to the animation row when the page mounts again.
+        if self
+            .animation_focus
+            .iter()
+            .any(|card| card.is_focused(window))
+        {
+            self.focus.focus(window, cx);
+        }
+        self.page = page;
+        self.menu = None;
+        self.scroll.set_offset(point(px(0.), px(0.)));
+    }
+
     fn header(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let skin = self.skin();
-        let page = Self::act(cx, |g, ix: usize, _, _| {
-            g.page = Page::ALL[ix];
-            g.menu = None;
-            g.scroll.set_offset(point(px(0.), px(0.)));
+        let page = Self::act(cx, |g, ix: usize, window, cx| {
+            g.pick_page(Page::ALL[ix], window, cx)
         });
         let dark = Self::act(cx, |g, ix: usize, _, cx| {
             g.dark = ix == 0;

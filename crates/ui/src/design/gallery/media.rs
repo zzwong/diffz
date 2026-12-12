@@ -480,5 +480,30 @@ mod tests {
         assert_eq!(at(cx), Some((Pair::Animation, MediaSide::Before)));
         cx.simulate_keystrokes("right");
         assert_eq!(at(cx), Some((Pair::Animation, MediaSide::After)));
+        cx.simulate_keystrokes("escape");
+
+        // A pointer pick leaves keyboard focus alone, unlike tabbing to the page picker.
+        for page in [
+            Page::Controls,
+            Page::Rows,
+            Page::Frames,
+            Page::Type,
+            Page::Media,
+        ] {
+            cx.update(|window, cx| {
+                gallery.update(cx, |g, cx| {
+                    g.pick_page(page, window, cx);
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(
+                gallery.read_with(cx, |g, _| g.scroll.offset().y),
+                px(0.),
+                "{page:?}"
+            );
+        }
+        assert!(!visible(cx));
     }
 }
