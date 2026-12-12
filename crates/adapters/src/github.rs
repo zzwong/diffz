@@ -1,6 +1,8 @@
 //! gh CLI transport: fixed host and account, capped pagination, immutable PR snapshots that stay coherent.
 pub(crate) mod attachments;
+mod blob;
 pub(crate) mod description;
+
 use crate::{
     AdapterError, Result,
     check_collection::{nonempty, read_rows},
@@ -13,6 +15,7 @@ use diffz_core::{
     patch::{OMITTED_TEXT, ParseLimits, parse_patch},
     provider::{Cancellation, ReviewRules},
     review::PreparedReview,
+    revisions::BlobRead,
     source_link::encode,
 };
 use serde::Serialize;
@@ -252,13 +255,13 @@ pub struct HttpResponse {
     pub body: Vec<u8>,
 }
 pub fn decode_http(bytes: &[u8]) -> Result<HttpResponse> {
-    let (at, skip) = if let Some(i) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
-        (i, 4)
-    } else if let Some(i) = bytes.windows(2).position(|w| w == b"\n\n") {
-        (i, 2)
-    } else {
-        return Err("no HTTP headers in the gh output could be parsed".into());
-    };
+    // Stop at the first separator. With LF headers, a CRLF pair can be part of the blob.
+    let at = bytes
+        .windows(2)
+        .enumerate()
+        .find_map(|(i, w)| (w == b"\n\n" || bytes[i..].starts_with(b"\r\n\r\n")).then_some(i))
+        .ok_or("no HTTP headers in the gh output could be parsed")?;
+    let skip = if bytes[at] == b'\r' { 4 } else { 2 };
     let headers = std::str::from_utf8(&bytes[..at])
         .map_err(|_| AdapterError::Message("invalid HTTP header encoding".into()))?;
     let mut first = headers
@@ -354,24 +357,7 @@ impl GithubReader {
         accept: &str,
         cancel: Cancellation,
     ) -> Result<HttpResponse> {
-        // Every endpoint is built from a validated identity plus numeric IDs; no call site passes a remote link.
-        if endpoint.starts_with('-') || endpoint.starts_with('/') || endpoint.contains("://") {
-            return Err("invalid relative GitHub API endpoint".into());
-        }
-        let mut r = ProcessRequest::new(self.program.clone()).args([
-            "api",
-            "--hostname",
-            host,
-            "--include",
-            "--method",
-            method,
-            "-H",
-            accept,
-            "-H",
-            "X-GitHub-Api-Version: 2026-03-10",
-            endpoint,
-        ]);
-        r.deadline = Duration::from_secs(60);
+        let mut r = self.api_command(host, endpoint, method, accept)?;
         if let Some(body) = body {
             r.args.extend(["--input".into(), "-".into()]);
             r.stdin = serde_json::to_vec(body)?;
@@ -395,6 +381,33 @@ impl GithubReader {
                 incomplete_http("gh", &output)
             }
         })
+    }
+    fn api_command(
+        &self,
+        host: &str,
+        endpoint: &str,
+        method: &str,
+        accept: &str,
+    ) -> Result<ProcessRequest> {
+        // Every endpoint is built from a validated identity plus numeric IDs; no call site passes a remote link.
+        if endpoint.starts_with('-') || endpoint.starts_with('/') || endpoint.contains("://") {
+            return Err("invalid relative GitHub API endpoint".into());
+        }
+        let mut r = ProcessRequest::new(self.program.clone()).args([
+            "api",
+            "--hostname",
+            host,
+            "--include",
+            "--method",
+            method,
+            "-H",
+            accept,
+            "-H",
+            "X-GitHub-Api-Version: 2026-03-10",
+            endpoint,
+        ]);
+        r.deadline = Duration::from_secs(60);
+        Ok(r)
     }
     pub fn source(
         &self,
@@ -723,6 +736,7 @@ impl GithubReader {
                 Some(remote),
                 comments.iter().map(thread).collect::<Result<_>>()?,
             );
+            blob::match_images(&mut s, &files, from_files);
             if from_files {
                 let omitted = files
                     .iter()
@@ -1444,6 +1458,29 @@ impl ReviewProvider for GithubProvider {
     ) -> Result<Vec<u8>> {
         self.reader()?.source(t, path, revision, cancel)
     }
+    fn image_blob(
+        &self,
+        snapshot: &Snapshot,
+        file: &FileId,
+        side: Side,
+        cap: u64,
+        cancel: Cancellation,
+    ) -> BlobRead {
+        let verified = snapshot.file(file).and_then(|file| {
+            diffz_core::revisions::github_image(snapshot, file)?;
+            Some((snapshot.remote.as_ref()?, file))
+        });
+        let Some((target, file)) = verified.filter(|_| snapshot.verify_identity()) else {
+            return BlobRead::Unavailable("Cannot verify this image in the pull request.".into());
+        };
+        if file.is_empty_on(side) {
+            return BlobRead::Bytes(Vec::new());
+        }
+        match self.reader() {
+            Ok(reader) => reader.image_blob(target, file, side, cap, cancel),
+            Err(_) => BlobRead::Unavailable("Install gh to preview pull request images.".into()),
+        }
+    }
     fn remote(&self) -> Result<Arc<dyn ReviewRemote>> {
         Ok(Arc::new(GithubWriter::new(self.reader()?.clone())))
     }
@@ -1526,7 +1563,10 @@ pub fn patch_from_files(files: &[Value]) -> Vec<u8> {
         let Some(name) = f["filename"].as_str() else {
             continue;
         };
-        let prev = f["previous_filename"].as_str().unwrap_or(name);
+        let prev = f["previous_filename"]
+            .as_str()
+            .filter(|p| !p.is_empty())
+            .unwrap_or(name);
         let status = f["status"].as_str().unwrap_or("modified");
         let changes = f["changes"].as_u64().unwrap_or(0);
         let patch = f["patch"].as_str();

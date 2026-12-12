@@ -126,7 +126,8 @@ impl Workbench {
             )
             .on(Ground::Raised)
             .when(
-                !matches!(other, ImageState::Missing | ImageState::Pending),
+                !matches!(other, ImageState::Missing | ImageState::Pending)
+                    && !unknown_path(file, at.side),
                 |n| {
                     n.action(
                         button("viewer-copy-path", "Copy Path", skin)

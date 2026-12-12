@@ -417,10 +417,25 @@ impl Workbench {
             },
         ));
         subscriptions.push(cx.observe_window_bounds(window, |_, _, cx| cx.notify()));
+        subscriptions.push(cx.on_app_quit(|app: &mut Self, _| {
+            app.media.close();
+            std::future::ready(())
+        }));
+        subscriptions.push(cx.on_release(|app: &mut Self, _| app.media.close()));
         let weak = cx.entity().downgrade();
-        window.on_window_should_close(cx,move |_,cx|weak.update(cx,|app,cx|{
-            if app.unsaved()||app.busy{app.status="Close blocked: saves/publication still running. Failed drafts are kept in memory; export before closing.".into();cx.notify();false}else{app.open_cancel.cancel();true}
-        }).unwrap_or(true));
+        window.on_window_should_close(cx, move |_, cx| {
+            weak.update(cx, |app, cx| {
+                if app.unsaved() || app.busy {
+                    app.status = "Close blocked: saves/publication still running. Failed drafts are kept in memory; export before closing.".into();
+                    cx.notify();
+                    false
+                } else {
+                    app.open_cancel.cancel();
+                    app.media.close();
+                    true
+                }
+            }).unwrap_or(true)
+        });
         let home = crate::home::HomeState::new(&services, window, cx);
         subscriptions.push(cx.subscribe(
             &home.omnibox_input,
@@ -849,6 +864,7 @@ pub fn launch(services: Arc<dyn WorkbenchServices>, mut options: LaunchOptions) 
             });
             gpui_kit::init(cx);
             commands::bind(cx);
+            cx.on_app_quit(crate::media::MediaView::drain).detach();
             cx.on_action(|_: &commands::Quit, cx| cx.quit());
             cx.set_menus(commands::menus());
             cx.activate(true);

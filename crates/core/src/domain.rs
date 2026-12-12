@@ -183,24 +183,26 @@ impl SourceDocument {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RepoPath(Vec<u8>);
 thread_local! {
-    static LEGACY_PATH_ENCODING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static SOURCE_IDENTITY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
-/// Runs `f` with every [`RepoPath`] serialized as a byte array, as it was before paths became strings.
-/// Identity digests hash that encoding so stored snapshot IDs keep verifying.
-fn with_legacy_path_encoding<T>(f: impl FnOnce() -> T) -> T {
+pub(crate) fn serializing_identity() -> bool {
+    SOURCE_IDENTITY.get()
+}
+/// Keep the original byte-array paths and omit supplemental listing evidence from source IDs.
+fn with_identity_encoding<T>(f: impl FnOnce() -> T) -> T {
     struct Restore(bool);
     impl Drop for Restore {
         fn drop(&mut self) {
-            LEGACY_PATH_ENCODING.set(self.0);
+            SOURCE_IDENTITY.set(self.0);
         }
     }
-    let _restore = Restore(LEGACY_PATH_ENCODING.replace(true));
+    let _restore = Restore(SOURCE_IDENTITY.replace(true));
     f()
 }
 impl Serialize for RepoPath {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match std::str::from_utf8(&self.0) {
-            Ok(text) if !LEGACY_PATH_ENCODING.get() => serializer.serialize_str(text),
+            Ok(text) if !serializing_identity() => serializer.serialize_str(text),
             _ => self.0.serialize(serializer),
         }
     }
@@ -579,7 +581,7 @@ impl Snapshot {
     fn identity(patch: &PatchReport, remote: Option<&RemoteTarget>, origin: &str) -> SnapshotId {
         // Identity input leaves out title changes, pending status, comment data, and account display.
         // Paths keep their original byte-array encoding here so existing snapshot IDs stay valid.
-        let bytes = with_legacy_path_encoding(|| {
+        let bytes = with_identity_encoding(|| {
             serde_json::to_vec(&(
                 origin,
                 patch,

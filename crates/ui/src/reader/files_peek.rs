@@ -82,7 +82,7 @@ impl FilesPeek {
             ..Self::default()
         };
     }
-    pub(super) fn shown(&self) -> bool {
+    pub(crate) fn shown(&self) -> bool {
         self.open || self.visibility > 0.
     }
     fn target(&self) -> f32 {

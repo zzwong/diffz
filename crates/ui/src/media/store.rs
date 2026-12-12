@@ -18,7 +18,7 @@ use diffz_core::{
 };
 use gpui_kit::{RenderImage, SharedString};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::Arc,
 };
 
@@ -41,6 +41,14 @@ impl Default for DecodeSlots {
 }
 
 impl DecodeSlots {
+    /// A slot stays held until the synchronous runner has terminated and reaped its child.
+    pub async fn drain(self) {
+        let mut permits = Vec::with_capacity(MAX_IN_FLIGHT);
+        for _ in 0..MAX_IN_FLIGHT {
+            permits.push(self.0.acquire().await);
+        }
+    }
+
     pub async fn run<T>(&self, work: impl FnOnce() -> T) -> T {
         let _permit = self.0.acquire().await;
         work()
@@ -118,7 +126,7 @@ pub(crate) struct Job {
     pub key: ImageKey,
     pub generation: u64,
     pub cancel: Cancellation,
-    /// A file switch invalidates queued work and stops decoding between rows.
+    /// A file switch cancels queued work, hosted reads and decoding between rows.
     pub selection: Cancellation,
 }
 
@@ -134,8 +142,10 @@ pub(crate) struct MediaStore {
     cancel: Cancellation,
     limit: u64,
     entries: HashMap<ImageKey, Entry>,
+    allowed: HashSet<FileId>,
     waiting: VecDeque<ImageKey>,
-    in_flight: usize,
+    // Keep the key reserved until the runner returns, even after invalidation.
+    in_flight: HashSet<ImageKey>,
     on_screen: Option<FileId>,
     selection: Cancellation,
     clock: u64,
@@ -152,8 +162,9 @@ impl MediaStore {
             cancel: Cancellation::default(),
             limit,
             entries: HashMap::new(),
+            allowed: HashSet::new(),
             waiting: VecDeque::new(),
-            in_flight: 0,
+            in_flight: HashSet::new(),
             on_screen: None,
             selection: Cancellation::default(),
             clock: 0,
@@ -179,7 +190,25 @@ impl MediaStore {
 
     #[cfg(test)]
     pub fn in_flight(&self) -> usize {
-        self.in_flight
+        self.in_flight.len()
+    }
+
+    /// Listing evidence can change without changing the patch or the user's choice.
+    pub(super) fn invalidate(&mut self, file: &FileId, eligible: bool) {
+        if !eligible {
+            self.allowed.remove(file);
+        }
+        if self.on_screen.as_ref() == Some(file) {
+            self.selection.cancel();
+            self.selection = Cancellation::default();
+            self.waiting.clear();
+        }
+        for side in [Side::Left, Side::Right] {
+            self.retire(&ImageKey {
+                file: file.clone(),
+                side,
+            });
+        }
     }
 
     /// Invalidate both queues at selection time, even when the next file has no image.
@@ -197,6 +226,18 @@ impl MediaStore {
         true
     }
 
+    /// Consent belongs to this open review, not the saved snapshot or a cached texture.
+    pub fn allow(&mut self, generation: u64, file: &FileId) -> bool {
+        !self.closed
+            && generation == self.generation
+            && self.on_screen.as_ref() == Some(file)
+            && self.allowed.insert(file.clone())
+    }
+
+    pub fn allowed(&self, file: &FileId) -> bool {
+        self.allowed.contains(file)
+    }
+
     /// Ask for both sides on first display and return the work that may start now.
     pub fn show(&mut self, file: &FileId) -> Vec<Job> {
         if self.closed || self.cancel.cancelled() {
@@ -211,6 +252,7 @@ impl MediaStore {
             };
             match self.entries.get_mut(&key) {
                 Some(entry) => entry.shown = self.clock,
+                None if self.in_flight.contains(&key) => continue,
                 None => {
                     self.entries.insert(
                         key.clone(),
@@ -228,11 +270,11 @@ impl MediaStore {
 
     fn start(&mut self) -> Vec<Job> {
         let mut jobs = Vec::new();
-        while self.in_flight < MAX_IN_FLIGHT {
+        while self.in_flight.len() < MAX_IN_FLIGHT {
             let Some(key) = self.waiting.pop_front() else {
                 break;
             };
-            self.in_flight += 1;
+            self.in_flight.insert(key.clone());
             jobs.push(Job {
                 key,
                 generation: self.generation,
@@ -246,10 +288,14 @@ impl MediaStore {
     /// Takes the result of a job and returns the work that may start next. A result for
     /// another generation, or for a closed store, is dropped.
     pub fn finish(&mut self, generation: u64, key: &ImageKey, outcome: Outcome) -> Vec<Job> {
-        if generation != self.generation || self.closed {
+        if generation != self.generation || self.closed || !self.in_flight.remove(key) {
             return Vec::new();
         }
-        self.in_flight = self.in_flight.saturating_sub(1);
+        // A refresh removed this entry. Even a successful decode belongs to the
+        // old evidence. The next frame can now schedule the replacement.
+        let Some(entry) = self.entries.get_mut(key) else {
+            return self.start();
+        };
         let state = match outcome {
             Outcome::Decoded(ready) => {
                 self.retained += held(&ready.image);
@@ -276,17 +322,7 @@ impl MediaStore {
             Outcome::Cancelled => None,
         };
         match state {
-            Some(state) => {
-                let shown = self.clock;
-                let entry = self.entries.entry(key.clone()).or_insert(Entry {
-                    state: ImageState::Pending,
-                    shown,
-                });
-                if let ImageState::Ready(old) = std::mem::replace(&mut entry.state, state) {
-                    self.retained -= held(&old.image);
-                    self.retired.push(old.image);
-                }
-            }
+            Some(state) => entry.state = state,
             None => {
                 self.entries.remove(key);
             }
@@ -310,14 +346,18 @@ impl MediaStore {
                 .min_by_key(|(_, entry)| entry.shown)
                 .map(|(key, _)| key.clone());
             let Some(key) = oldest else { break };
-            if let Some(Entry {
-                state: ImageState::Ready(ready),
-                ..
-            }) = self.entries.remove(&key)
-            {
-                self.retained -= held(&ready.image);
-                self.retired.push(ready.image);
-            }
+            self.retire(&key);
+        }
+    }
+
+    fn retire(&mut self, key: &ImageKey) {
+        if let Some(Entry {
+            state: ImageState::Ready(ready),
+            ..
+        }) = self.entries.remove(key)
+        {
+            self.retained -= held(&ready.image);
+            self.retired.push(ready.image);
         }
     }
 
@@ -359,8 +399,9 @@ impl MediaStore {
         self.closed = true;
         self.cancel.cancel();
         self.selection.cancel();
+        self.allowed.clear();
         self.waiting.clear();
-        self.in_flight = 0;
+        self.in_flight.clear();
         let mut out = std::mem::take(&mut self.retired);
         for (_, entry) in self.entries.drain() {
             if let ImageState::Ready(ready) = entry.state {
@@ -423,6 +464,21 @@ mod tests {
     }
 
     #[test]
+    fn a_stale_load_action_cannot_grant_consent() {
+        let mut store = MediaStore::new(SnapshotId("s".into()), 2, RETAINED_BYTES);
+        let file = FileId("portrait".into());
+        store.select(&file);
+        assert!(!store.allow(1, &file));
+        assert!(!store.allow(2, &FileId("other".into())));
+        assert!(!store.allowed(&file));
+        assert!(store.allow(2, &file));
+        assert!(store.allowed(&file));
+        store.close();
+        assert!(!store.allowed(&file));
+        assert!(!store.allow(2, &file));
+    }
+
+    #[test]
     fn showing_a_file_asks_for_both_sides_and_nothing_else() {
         let mut store = MediaStore::new(SnapshotId("s".into()), 1, RETAINED_BYTES);
         let jobs = store.show(&FileId("a.png".into()));
@@ -468,6 +524,29 @@ mod tests {
             assert!(store.ready(&key("first.gif", side)).is_some());
             assert!(store.state(&key("second.webp", side)).is_none());
         }
+    }
+
+    #[test]
+    fn invalidation_discards_queued_work_and_late_pixels_and_sizes() {
+        let mut store = MediaStore::new(SnapshotId("s".into()), 1, RETAINED_BYTES);
+        let file = FileId("a.png".into());
+        let old = store.show(&file);
+        store.invalidate(&file, true);
+        assert!(old.iter().all(|job| job.selection.cancelled()));
+        assert!(store.show(&file).is_empty());
+        let queued = FileId("b.png".into());
+        assert!(store.show(&queued).is_empty());
+        store.invalidate(&queued, false);
+        assert!(store.finish(1, &old[0].key, picture(4, 4)).is_empty());
+        let late = Outcome::Refused {
+            error: MediaError::Unsupported,
+            bytes: Some(0),
+            format: None,
+        };
+        assert!(store.finish(1, &old[1].key, late).is_empty());
+        assert!(old.iter().all(|job| store.state(&job.key).is_none()));
+        assert_eq!(store.retained(), 0);
+        assert_eq!(store.show(&file).len(), 2);
     }
 
     #[test]

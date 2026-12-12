@@ -92,18 +92,74 @@ pub struct FileChange {
     pub new_oid: Option<String>,
     pub hunks: Vec<Hunk>,
     pub metadata: Vec<String>,
+    /// Supplemental evidence must not change the IDs used for drafts and review progress.
+    #[serde(default, skip_serializing_if = "ImageProof::omit")]
+    pub image_proof: Option<ImageProof>,
 }
+
+/// The listing corroborates this file in one frozen snapshot. Bind the side facts too:
+/// a header-only patch alone cannot distinguish a modification from an incomplete move.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageProof {
+    binding: String,
+    head_only: bool,
+    empty: Option<Side>,
+}
+
+impl ImageProof {
+    fn omit(proof: &Option<Self>) -> bool {
+        proof.is_none() || serializing_identity()
+    }
+
+    pub fn new(snapshot: &SnapshotId, file: &FileId, head_only: bool, empty: Option<Side>) -> Self {
+        let binding = digest(&[
+            b"github-image-v1",
+            snapshot.0.as_bytes(),
+            file.0.as_bytes(),
+            &[u8::from(head_only)],
+            empty.map_or("", Side::api).as_bytes(),
+        ]);
+        Self {
+            binding,
+            head_only,
+            empty,
+        }
+    }
+
+    pub fn matches(&self, snapshot: &SnapshotId, file: &FileId) -> bool {
+        *self == Self::new(snapshot, file, self.head_only, self.empty)
+    }
+
+    pub fn empty_on(&self, side: Side) -> bool {
+        self.empty == Some(side)
+    }
+}
+
 /// Git's object IDs for an empty blob, in SHA-1 and SHA-256.
 const EMPTY_BLOBS: [&str; 2] = [
     "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
     "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813",
 ];
+/// Only a complete object ID can replace a hosted image read.
+pub fn is_empty_blob(oid: &str) -> bool {
+    EMPTY_BLOBS.contains(&oid)
+}
+
 impl FileChange {
     pub fn path(&self) -> &RepoPath {
         self.new_path
             .as_ref()
             .or(self.old_path.as_ref())
             .expect("parser requires a path")
+    }
+    /// The fallback patch repeats the new path when a move has no source path.
+    /// That placeholder is part of the saved patch, not evidence for a base read.
+    pub fn image_path(&self, side: Side) -> Option<&RepoPath> {
+        match side {
+            Side::Left if self.image_proof.as_ref().is_some_and(|p| p.head_only) => None,
+            Side::Left => self.old_path.as_ref(),
+            Side::Right => self.new_path.as_ref(),
+        }
     }
     pub fn display_path(&self) -> String {
         self.path().display()
@@ -153,11 +209,21 @@ impl FileChange {
             None => format!("{host} left out the text of this change."),
         })
     }
-    /// Whether a text file with no hunks is empty on `side`. Git writes no hunk for an empty
+    /// Whether a file with no hunks is empty on `side`. Git writes no hunk for an empty
     /// file, but hosted patches also drop the hunks of a file whose text the provider left out,
     /// and mark it with [`OMITTED_TEXT`]. An object ID other than the empty blob's also means
     /// there is text.
     pub fn is_empty_on(&self, side: Side) -> bool {
+        let oid = match side {
+            Side::Left => self.old_oid.as_deref(),
+            Side::Right => self.new_oid.as_deref(),
+        };
+        if let Some(proof) = &self.image_proof {
+            // The listing describes only the surviving blob. The verified patch
+            // can independently prove either side, including in saved reviews.
+            return self.image_path(side).is_some()
+                && (proof.empty_on(side) || oid.is_some_and(is_empty_blob));
+        }
         if self
             .metadata
             .iter()
@@ -165,10 +231,6 @@ impl FileChange {
         {
             return false;
         }
-        let oid = match side {
-            Side::Left => self.old_oid.as_deref(),
-            Side::Right => self.new_oid.as_deref(),
-        };
         oid.is_none_or(|oid| {
             let oid = oid.to_ascii_lowercase();
             // Git abbreviates object IDs to at least 4 digits.
@@ -181,17 +243,24 @@ impl FileChange {
         self.empty_note_with_binary(BINARY_NOTE)
     }
 
+    pub fn mode_change(&self) -> Option<(&str, &str)> {
+        let old = self.old_mode.as_deref()?;
+        let new = self.new_mode.as_deref()?;
+        (old != new).then_some((old, new))
+    }
+
+    pub fn mode_change_note(&self) -> Option<String> {
+        self.mode_change()
+            .map(|(old, new)| format!("The file mode changed ({old} → {new})."))
+    }
+
     /// Use a format-specific explanation without losing a concurrent file mode change.
     pub fn empty_note_with_binary(&self, binary_note: &str) -> Option<String> {
         if !self.hunks.is_empty() {
             return None;
         }
-        let mode_change = match (&self.old_mode, &self.new_mode) {
-            (Some(old), Some(new)) if old != new => Some((old, new)),
-            _ => None,
-        };
-        let with_mode = |note: String| match mode_change {
-            Some((old, new)) => format!("{note} The file mode changed ({old} → {new})."),
+        let with_mode = |note: String| match self.mode_change_note() {
+            Some(mode) => format!("{note} {mode}"),
             None => note,
         };
         if self.content == ContentKind::Binary {
@@ -214,7 +283,7 @@ impl FileChange {
             (ChangeKind::Copied, Some(p)) => Some(with_mode(format!(
                 "Copied from {p}. The contents are unchanged{similar}."
             ))),
-            _ => match (mode_change, self.kind) {
+            _ => match (self.mode_change(), self.kind) {
                 (Some((old, new)), _) => {
                     Some(format!("Only the file mode changed ({old} → {new})."))
                 }
@@ -494,6 +563,7 @@ pub fn parse_patch(bytes: &[u8], limits: ParseLimits) -> Result<PatchReport, Pat
             new_oid: None,
             hunks: vec![],
             metadata: vec![],
+            image_proof: None,
         };
         i += 1;
         while i < lines.len() && !lines[i].starts_with(b"diff --git ") {

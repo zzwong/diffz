@@ -25,8 +25,8 @@ fn review(paths: &[&str], local: bool) -> Snapshot {
 }
 
 pub(crate) fn hosted(paths: &[&str]) -> Snapshot {
-    let mut snapshot = review(paths, false);
-    snapshot.remote = Some(RemoteTarget {
+    let snapshot = review(paths, false);
+    let target = RemoteTarget {
         provider: ProviderId::GITHUB,
         repository: RepositoryKey {
             host: "github.com".into(),
@@ -45,7 +45,16 @@ pub(crate) fn hosted(paths: &[&str]) -> Snapshot {
         pending_review: false,
         compare: None,
         entire: None,
-    });
+    };
+    let mut snapshot = Snapshot::new(snapshot.title, snapshot.patch, Some(target), vec![]);
+    for file in &mut snapshot.patch.files {
+        file.image_proof = Some(diffz_core::patch::ImageProof::new(
+            &snapshot.id,
+            &file.id,
+            false,
+            None,
+        ));
+    }
     snapshot
 }
 
@@ -89,8 +98,12 @@ fn reduced_cards_describe_the_source_but_retire_by_padded_preview_bytes() {
     assert!(a11y_label(MediaSide::After, "tall.png", &state).contains("600 by 10000 pixels"));
     assert!(a11y_label(MediaSide::After, "tall.png", &state).ends_with(", reduced preview"));
     assert_eq!(
-        dimension_change(&ready(3, 2, 1), &state).unwrap(),
+        dimension_change(&ready(3, 2, 1), &state, false).unwrap(),
         "Dimensions changed: 3 × 2 → 600 × 10000"
+    );
+    assert_eq!(
+        dimension_change(&ready(3, 2, 1), &state, true).unwrap(),
+        "3 × 2 → 600 × 10000"
     );
 
     let one = crate::design::texture_bytes(246, 4096);
@@ -186,7 +199,13 @@ fn only_supported_binary_images_in_local_reviews_are_drawn() {
         .collect();
     assert_eq!(drawn, [true, true, true, true, false, false, true, true]);
     let paths = ["a.png", "b.gif", "c.webp"];
-    for snapshot in [review(&paths, false), hosted(&paths)] {
+    let mut hosted = hosted(&paths);
+    assert!(hosted.patch.files.iter().all(|f| candidate(&hosted, f)));
+    for provider in [ProviderId::GITLAB, ProviderId::ENTIRE] {
+        hosted.remote.as_mut().unwrap().provider = provider;
+        assert!(hosted.patch.files.iter().all(|f| !candidate(&hosted, f)));
+    }
+    for snapshot in [review(&paths, false), hosted] {
         for file in &snapshot.patch.files {
             assert!(!candidate(&snapshot, file));
             let expected = if snapshot.remote.is_some() {
@@ -274,6 +293,82 @@ fn an_image_path_git_diffs_as_text_keeps_its_lines() {
 }
 
 #[test]
+fn a_refresh_hint_never_replaces_known_file_contents_or_changes() {
+    let snapshot = hosted(&["file.png"]);
+    let report = parse_patch(
+        concat!(
+            "diff --git a/new.png b/new.png\nnew file mode 100644\nindex 0000000..e69de29\n",
+            "diff --git a/mode.png b/mode.png\nold mode 100644\nnew mode 100755\n",
+            "diff --git a/text.png b/text.png\n@@ -1 +1 @@\n-old\n+new\n",
+        )
+        .as_bytes(),
+        Default::default(),
+    )
+    .unwrap();
+    for file in &report.files {
+        assert_eq!(note_for(&snapshot, file), file.empty_note());
+    }
+    let mut file = parse_patch(
+        b"diff --git a/new.png b/new.png\nnew file mode 100644\n",
+        Default::default(),
+    )
+    .unwrap()
+    .files
+    .remove(0);
+    file.metadata.push(format!(
+        "8-line change; GitHub {}",
+        diffz_core::patch::OMITTED_TEXT
+    ));
+    assert!(note_for(&snapshot, &file).unwrap().contains("left out"));
+    file.metadata.clear();
+    file.image_proof = Some(diffz_core::patch::ImageProof::new(
+        &snapshot.id,
+        &file.id,
+        false,
+        Some(Side::Right),
+    ));
+    assert_eq!(note_for(&snapshot, &file).as_deref(), Some("Empty file."));
+    assert!(!candidate(&snapshot, &file));
+}
+
+pub(crate) fn incomplete_move(empty: bool) -> Snapshot {
+    let mut snapshot = Snapshot::new(
+        "move".into(),
+        parse_patch(b"diff --git a/move.png b/move.png\n", Default::default()).unwrap(),
+        hosted(&["move.png"]).remote,
+        vec![],
+    );
+    let file = &mut snapshot.patch.files[0];
+    file.image_proof = Some(diffz_core::patch::ImageProof::new(
+        &snapshot.id,
+        &file.id,
+        true,
+        empty.then_some(Side::Right),
+    ));
+    snapshot
+}
+
+#[test]
+fn an_empty_move_notice_requires_a_matching_github_pr() {
+    let snapshot = incomplete_move(true);
+    let file = &snapshot.patch.files[0];
+    assert!(note_for(&snapshot, file).unwrap().contains("0 B"));
+    for provider in [ProviderId::GITLAB, ProviderId::ENTIRE] {
+        let mut invalid = snapshot.clone();
+        invalid.remote.as_mut().unwrap().provider = provider;
+        assert_eq!(note_for(&invalid, file), None);
+    }
+    let mut invalid = snapshot.clone();
+    invalid.remote.as_mut().unwrap().head.clear();
+    assert_eq!(note_for(&invalid, file), None);
+    invalid.remote = None;
+    assert_eq!(note_for(&invalid, file), None);
+    let mut stale = snapshot.clone();
+    stale.id.0.clear();
+    assert_eq!(note_for(&stale, file), None);
+}
+
+#[test]
 fn a_renamed_image_reads_each_side_from_its_own_path() {
     let local = local_patch(concat!(
         "diff --git a/old.png b/new.png
@@ -316,7 +411,9 @@ fn files_that_are_not_drawn_say_why() {
             Some("BMP previews are not available yet.".into()),
         ]
     );
-    let remote = hosted(&["a.png", "d.gif"]);
+    let mut remote = hosted(&["a.png", "d.gif"]);
+    assert_eq!(unavailable_sentence(&remote, &remote.patch.files[0]), None);
+    remote.remote.as_mut().unwrap().provider = ProviderId::GITLAB;
     assert_eq!(
         unavailable_sentence(&remote, &remote.patch.files[0]).as_deref(),
         Some("Image previews are available for local reviews.")
@@ -348,6 +445,57 @@ fn files_that_are_not_drawn_say_why() {
             "Image previews are available for local reviews. The file mode changed (100644 → 100755)."
         )
     );
+}
+
+#[test]
+fn byte_changes_use_known_counts_even_when_a_file_is_empty_or_refused() {
+    let empty = ImageState::Refused {
+        error: MediaError::Unsupported,
+        bytes: Some(0),
+        format: None,
+    };
+    assert_eq!(
+        sentence(&empty, MediaSide::After, "empty.png").as_deref(),
+        Some("Empty file.")
+    );
+    assert_eq!(facts_line(&empty).as_deref(), Some("0 B"));
+    let image = ready(1, 1, 2048);
+    assert_eq!(
+        byte_change(&empty, &image).as_deref(),
+        Some("Size change: +2 KB")
+    );
+    assert_eq!(
+        byte_change(&image, &empty).as_deref(),
+        Some("Size change: −2 KB")
+    );
+    assert_eq!(
+        byte_change(&image, &ready(2, 2, 2048)).as_deref(),
+        Some("Size change: 0 B")
+    );
+    assert_eq!(
+        byte_change(&image, &ready(1, 1, 2049)).as_deref(),
+        Some("Size change: +1 B")
+    );
+    for unknown in [
+        ImageState::Pending,
+        ImageState::Missing,
+        ImageState::Failed("Denied".into()),
+        ImageState::Refused {
+            error: MediaError::Corrupt,
+            bytes: None,
+            format: None,
+        },
+    ] {
+        assert_eq!(byte_change(&image, &unknown), None);
+        assert_eq!(byte_change(&unknown, &image), None);
+    }
+}
+
+#[test]
+fn a_metadata_response_has_no_size_or_delta() {
+    let state = ImageState::Failed("GitHub could not return the image.".into());
+    assert_eq!(facts_line(&state), None);
+    assert_eq!(byte_change(&state, &ready(420, 234, 7654)), None);
 }
 
 #[test]
@@ -477,12 +625,15 @@ fn facts_are_shown_only_when_known() {
 #[test]
 fn a_size_change_is_named_only_when_both_sides_are_drawn() {
     assert_eq!(
-        dimension_change(&ready(800, 600, 1), &ready(1024, 768, 1)).as_deref(),
+        dimension_change(&ready(800, 600, 1), &ready(1024, 768, 1), false).as_deref(),
         Some("Dimensions changed: 800 × 600 → 1024 × 768")
     );
-    assert_eq!(dimension_change(&ready(8, 6, 1), &ready(8, 6, 2)), None);
     assert_eq!(
-        dimension_change(&ImageState::Missing, &ready(8, 6, 2)),
+        dimension_change(&ready(8, 6, 1), &ready(8, 6, 2), false),
+        None
+    );
+    assert_eq!(
+        dimension_change(&ImageState::Missing, &ready(8, 6, 2), false),
         None
     );
 }

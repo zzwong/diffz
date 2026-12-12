@@ -186,8 +186,12 @@ impl Gallery {
             )
         };
         let change = format!(
-            "Dimensions changed: {} × {} → {} × {}",
-            before.facts.width, before.facts.height, after.facts.width, after.facts.height
+            "Dimensions changed: {} × {} → {} × {} · {}",
+            before.facts.width,
+            before.facts.height,
+            after.facts.width,
+            after.facts.height,
+            crate::media::size_change(before.bytes as u64, after.bytes as u64)
         );
         let states = vec![
             specimen(
@@ -352,6 +356,22 @@ impl Gallery {
                 .relative()
                 .child(self.reduced_pane.probe())
                 .debug_selector(|| "reduced-pane".into()),
+            ),
+            specimen(
+                "Narrow notice",
+                Some("Copy Path sits below the explanation when a panel leaves little room."),
+                skin,
+                pane(
+                    skin,
+                    MEDIA_STACK_BELOW / 2.,
+                    notice_card(
+                        "media-denied",
+                        MediaSide::Before,
+                        "GitHub denied access to this image.",
+                        true,
+                    )
+                    .compact(),
+                ),
             ),
         ];
         vec![block("media", "Media card", None, skin, states)]

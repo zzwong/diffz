@@ -316,6 +316,7 @@ pub struct MediaCard {
     on_open: Option<ClickHandler>,
     focus: Option<FocusHandle>,
     measure: Option<AnchorSlot>,
+    compact: bool,
     shown: Shown,
 }
 
@@ -336,6 +337,7 @@ pub fn media_card(
         on_open: None,
         focus: None,
         measure: None,
+        compact: false,
         shown: Shown::Live,
     }
 }
@@ -373,6 +375,11 @@ impl MediaCard {
 
     pub fn measured_by(mut self, slot: &AnchorSlot) -> Self {
         self.measure = Some(slot.clone());
+        self
+    }
+    /// Keep the explanation at full width and stack its action in a narrow card.
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
         self
     }
 
@@ -425,7 +432,11 @@ impl RenderOnce for MediaCard {
                 })
                 .into_any_element(),
             MediaBody::Loading => mat()
-                .h(MEDIA_PLACEHOLDER_HEIGHT)
+                .h(if self.compact {
+                    MEDIA_PLACEHOLDER_HEIGHT / 2.
+                } else {
+                    MEDIA_PLACEHOLDER_HEIGHT
+                })
                 .child(
                     Spinner::new()
                         .with_size(ICON_SIZE)
@@ -433,29 +444,60 @@ impl RenderOnce for MediaCard {
                 )
                 .into_any_element(),
             MediaBody::Notice { text, copy_path } => {
-                let id = self.id.clone();
-                notice(
-                    ElementId::NamedChild(Arc::new(id.clone()), "notice".into()),
+                let id = Arc::new(self.id.clone());
+                let explanation = notice(
+                    ElementId::NamedChild(id.clone(), "notice".into()),
                     NoticeTone::Neutral,
-                    text,
+                    text.clone(),
                     skin,
                 )
-                .on(on)
-                .when_some(copy_path, |n, path| {
-                    n.action(
-                        button(
-                            ElementId::NamedChild(Arc::new(id), "copy-path".into()),
-                            "Copy Path",
-                            skin,
-                        )
-                        .on(on)
-                        .when_some(self.focus.as_ref(), |button, handle| {
-                            button.focus_handle(handle)
-                        })
-                        .copies(path),
+                .on(on);
+                let copy = copy_path.map(|path| {
+                    button(
+                        ElementId::NamedChild(id, "copy-path".into()),
+                        "Copy Path",
+                        skin,
                     )
-                })
-                .into_any_element()
+                    .on(on)
+                    .a11y_label(format!("Copy Path for {}: {path}", side.label()))
+                    .when_some(self.focus.as_ref(), |b, focus| b.focus_handle(focus))
+                    .copies(path)
+                });
+                match copy {
+                    Some(copy) if self.compact => div()
+                        .flex()
+                        .flex_col()
+                        .gap(SPACE_8)
+                        .child(
+                            // The side heading already identifies this notice. Give
+                            // the icon's column to the explanation at this width.
+                            explanation
+                                .frame()
+                                .debug_selector(|| {
+                                    format!("media-notice-{}", side.label().to_lowercase())
+                                })
+                                .px(SPACE_8)
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .ty(Ty::Body)
+                                        .text_color(skin.ink(Ink::Text, explanation.fill()))
+                                        .child(text),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| {
+                                    format!("media-copy-{}", side.label().to_lowercase())
+                                })
+                                .flex()
+                                .child(copy),
+                        )
+                        .into_any_element(),
+                    Some(copy) => explanation.action(copy).into_any_element(),
+                    None => explanation.into_any_element(),
+                }
             }
         };
         let facts = (self.facts.is_some() || self.kind.is_some()).then(|| {
@@ -463,15 +505,17 @@ impl RenderOnce for MediaCard {
                 .flex()
                 .items_center()
                 .gap(SPACE_8)
+                .debug_selector(|| format!("media-facts-{}", side.label().to_lowercase()))
+                .when(self.compact, |d| d.flex_wrap())
                 .when_some(self.facts.clone(), |d, facts| {
                     d.child(
                         div()
                             .min_w_0()
                             .ty(Ty::Caption)
                             .text_color(skin.ink(Ink::Muted, fill))
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
+                            .when(!self.compact, |d| {
+                                d.overflow_hidden().text_ellipsis().whitespace_nowrap()
+                            })
                             .child(facts),
                     )
                 })
@@ -492,7 +536,11 @@ impl RenderOnce for MediaCard {
             .aria_label(self.label.clone())
             .w_full()
             .min_w_0()
-            .p(SPACE_12)
+            .p(if self.compact && !opens {
+                SPACE_8
+            } else {
+                SPACE_12
+            })
             .gap(SPACE_8)
             .child(
                 div()

@@ -269,7 +269,31 @@ state directory and opens no review.
   them. The heading keeps its full accessible name.
 - `media.rs`: `MediaCard`, one version of a changed image on a mat with its
   size and format, or a neutral notice that says why it is not drawn.
-  Local reviews draw PNG, JPEG, GIF and WebP. Only an animated GIF or WebP
+  Local reviews draw PNG, JPEG, GIF and WebP automatically. In a GitHub
+  pull request, the reader offers Load Images for the selected file and
+  warns that GitHub CLI may follow redirects to other hosts. Click the
+  button or Tab to it and press Enter. The action covers both sides of
+  this file until you close or replace the review. Opening the same review
+  again requires a new choice. No image bytes or choices enter saved state.
+  Refresh checks the listing again. If the evidence changes, the reader
+  closes that file’s viewer and replaces its previews and size facts.
+  Other files keep their previews and choices. If the file loses eligibility,
+  loading it again requires a new choice.
+  The disclosure and cards use the space outside the context panel even
+  when it floats. If two panels leave too little room for the action,
+  close one to see Load Images. Keyboard and pointer activation both
+  require a visible disclosure. The refresh shortcut uses the same
+  unobscured width. Narrow GitHub cards stack Copy Path below the notice
+  and give the icon’s column to the explanation. The format chip wraps
+  below the dimensions and file size when they cannot share a line.
+  Both loading indicators share the height of one full-sized placeholder.
+  The Caption above the cards gives the file size change when both byte
+  counts are known, including a zero change. Subtract before rounding.
+  In a stacked comparison, dimensions and the byte change get separate
+  lines. A concurrent file mode change keeps its own line even when a
+  preview fails. A missing side has no size. Equal sizes do not imply equal
+  images.
+  Only an animated GIF or WebP
   gets the neutral “Animation · first frame only” chip beside the side name.
   The viewer shortens the path from the left to keep the side and the
   first-frame limit visible. Both views show the first canvas before
@@ -282,7 +306,22 @@ state directory and opens no review.
   planes. The notice says diffz cannot safely preview the image. It does not
   claim the image actually needs that much memory.
   For a recognized image, the reader explains why the preview is unavailable
-  instead of showing the generic binary notice. Hosted reviews require a local
+  instead of showing the generic binary notice. GitHub pull requests use
+  the old path at the comparison base and the new path at the head. The
+  file listing must confirm the patch paths. A move without a previous path
+  in the per-file fallback can show only the new version. If GitHub also
+  identifies the new file as empty, the reader shows 0 B and explains that
+  the previous path is unavailable. It offers no load action and shows no
+  size change. A zero-line entry can suggest an image, but only the bytes
+  establish its format. Known empty additions keep their empty-file note.
+  For an older header-only entry without evidence, the reader gives the
+  shortcut to refresh from GitHub.
+  A complete empty-blob ID in the listing or verified patch establishes
+  0 B for a present side without a download. A prefix is not enough.
+  The change appears once the other size is known. An API metadata
+  response is not the file and gives no byte count.
+  A denied read or a file GitHub could not find gets a notice on its own side, not an
+  added or deleted file label. Other hosted reviews still require a local
   review for previews. A patch alone has no repository to read from.
   `media_pair` sets Before beside After, or one above the other when the
   pane is narrower than 520 px. Tab reveals the focused image or the card
