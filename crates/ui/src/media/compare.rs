@@ -127,12 +127,15 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         for job in jobs {
+            let slots = self.media.slots.clone();
             let services = self.services.clone();
             let snapshot = snapshot.clone();
             cx.spawn(async move |this, cx| {
                 let work = job.clone();
                 let outcome = cx
-                    .background_spawn(async move { load(&*services, &snapshot, &work) })
+                    .background_spawn(async move {
+                        slots.run(|| load(&*services, &snapshot, &work)).await
+                    })
                     .await;
                 let _ = this.update(cx, |app, cx| app.media_finished(job, outcome, cx));
             })

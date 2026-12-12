@@ -27,6 +27,26 @@ pub(crate) const RETAINED_BYTES: u64 = 192 * 1024 * 1024;
 /// Reads and decodes that may run at once.
 pub(crate) const MAX_IN_FLIGHT: usize = 2;
 
+/// A store limits what it dispatches. Only the background task knows when a
+/// synchronous codec has actually stopped, even after its store has gone away.
+#[derive(Clone)]
+pub(super) struct DecodeSlots(Arc<smol::lock::Semaphore>);
+
+impl gpui_kit::Global for DecodeSlots {}
+
+impl Default for DecodeSlots {
+    fn default() -> Self {
+        Self(Arc::new(smol::lock::Semaphore::new(MAX_IN_FLIGHT)))
+    }
+}
+
+impl DecodeSlots {
+    pub async fn run<T>(&self, work: impl FnOnce() -> T) -> T {
+        let _permit = self.0.acquire().await;
+        work()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ImageKey {
     pub file: FileId,

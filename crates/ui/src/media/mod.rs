@@ -322,6 +322,7 @@ pub(crate) struct ViewerAt {
 /// two cards, which the viewer gives focus back to.
 pub(crate) struct MediaView {
     pub store: Option<MediaStore>,
+    slots: DecodeSlots,
     generation: u64,
     pub viewer: Option<ViewerAt>,
     pub before_focus: FocusHandle,
@@ -336,6 +337,7 @@ impl MediaView {
     pub fn new(cx: &mut App) -> Self {
         Self {
             store: None,
+            slots: cx.default_global::<DecodeSlots>().clone(),
             generation: 0,
             viewer: None,
             before_focus: cx.focus_handle(),

@@ -67,6 +67,66 @@ fn ready(width: u32, height: u32, bytes: u64) -> ImageState {
     })
 }
 
+#[gpui_kit::test]
+fn replacing_a_review_does_not_release_running_decodes(cx: &mut gpui_kit::TestAppContext) {
+    use smol::{block_on, future::poll_once};
+    use std::sync::{
+        Barrier,
+        atomic::{AtomicUsize, Ordering::SeqCst},
+    };
+
+    let mut view = cx.update(MediaView::new);
+    let first = review(&["first.gif"], true);
+    let second = review(&["second.gif"], true);
+    let old = view.store_for(&first).show(&first.patch.files[0].id);
+    assert_eq!(old.len(), 2);
+    let active = AtomicUsize::new(0);
+    let peak = AtomicUsize::new(0);
+    let gate = Barrier::new(3);
+    let decode = |hold| {
+        peak.fetch_max(active.fetch_add(1, SeqCst) + 1, SeqCst);
+        // A synchronous call cannot see cancellation while it is blocked.
+        if hold {
+            gate.wait();
+            gate.wait();
+        }
+        let result = media::decode(
+            include_bytes!("../../gallery/dusk.gif"),
+            &Budget::default(),
+            &Default::default(),
+        );
+        active.fetch_sub(1, SeqCst);
+        result.unwrap();
+    };
+    std::thread::scope(|scope| {
+        for _ in &old {
+            let slots = view.slots.clone();
+            let decode = &decode;
+            scope.spawn(move || block_on(slots.run(|| decode(true))));
+        }
+        gate.wait();
+        view.close();
+        let new = view.store_for(&second).show(&second.patch.files[0].id);
+        let mut pending: Vec<_> = new
+            .iter()
+            .map(|_| Box::pin(view.slots.run(|| decode(false))))
+            .collect();
+        let started = pending
+            .iter_mut()
+            .filter_map(|job| block_on(poll_once(job)))
+            .count();
+        gate.wait();
+        assert!(old.iter().all(|job| job.cancel.cancelled()));
+        assert_eq!(pending.len(), 2);
+        assert_eq!(started, 0, "neither replacement may start early");
+        for job in pending {
+            block_on(job);
+        }
+    });
+    assert_eq!(peak.load(SeqCst), 2);
+    assert_eq!(active.load(SeqCst), 0);
+}
+
 #[test]
 fn only_supported_binary_images_in_local_reviews_are_drawn() {
     let local = review(
