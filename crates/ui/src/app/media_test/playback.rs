@@ -113,6 +113,110 @@ fn buttons_step_pause_restart_and_return_accessible_focus(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn resume_counts_only_playing_time_on_the_scheduler(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let mut long = GIF.to_vec();
+    let start = long.windows(3).position(|s| s == b"!\xf9\x04").unwrap();
+    long[start + 4..start + 6].copy_from_slice(&250u16.to_le_bytes());
+    *blobs.animation.lock().unwrap() = Some(long);
+    let (_, mut cx) = viewer(cx, blobs.clone());
+    let cx = &mut cx;
+    press(cx, "space");
+    for elapsed in [780, 1000] {
+        tick(cx, elapsed);
+        press(cx, "space");
+        tick(cx, 3000);
+        shown(cx, "Paused · Frame 1");
+        press(cx, "space");
+        shown(cx, "Playing · Frame 1");
+    }
+    tick(cx, 719);
+    shown(cx, "Playing · Frame 1");
+    tick(cx, 1);
+    shown(cx, "Ended · Frame 2");
+    assert_eq!(blobs.reads.lock().unwrap().len(), 3);
+}
+
+#[gpui_kit::test]
+fn pause_during_open_or_step_holds_the_pull_until_requested(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let (_, mut cx) = viewer(cx, blobs.clone());
+    let cx = &mut cx;
+    for action in ["space", "."] {
+        let permits = cx.update(|_, cx| crate::media::hold_decode_slots(cx));
+        press(cx, "space");
+        press(cx, "space");
+        drop(permits);
+        tick(cx, 500);
+        shown(cx, "Paused · Frame 1");
+        press(cx, action);
+        if action == "space" {
+            tick(cx, 99);
+            shown(cx, "Playing · Frame 1");
+            tick(cx, 1);
+        }
+        shown(cx, "Ended · Frame 2");
+        press(cx, "r");
+    }
+
+    press(cx, "space");
+    let permits = cx.update(|_, cx| crate::media::hold_decode_slots(cx));
+    press(cx, ".");
+    press(cx, "space");
+    press(cx, "space");
+    drop(permits);
+    tick(cx, 500);
+    shown(cx, "Paused · Frame 1");
+    // The requested step was already due, not partway through a delay.
+    press(cx, "space");
+    shown(cx, "Ended · Frame 2");
+    assert_eq!(blobs.reads.lock().unwrap().len(), 5);
+}
+
+#[gpui_kit::test]
+fn restart_and_step_replace_the_old_deadline(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    *blobs.animation.lock().unwrap() = Some(recording());
+    let (_, mut cx) = viewer(cx, blobs.clone());
+    let cx = &mut cx;
+    press(cx, "space");
+    tick(cx, 60);
+    press(cx, "r");
+    shown(cx, "Frame 1");
+    press(cx, "space");
+    tick(cx, 80);
+    shown(cx, "Playing · Frame 1");
+    press(cx, ".");
+    shown(cx, "Paused · Frame 2");
+    press(cx, "space");
+    tick(cx, 99);
+    shown(cx, "Playing · Frame 2");
+    tick(cx, 1);
+    shown(cx, "Playing · Frame 3");
+    assert_eq!(blobs.reads.lock().unwrap().len(), 4);
+}
+
+#[gpui_kit::test]
+fn viewer_shortcuts_leave_space_to_the_focused_button(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    *blobs.animation.lock().unwrap() = Some(recording());
+    let (_, mut cx) = viewer(cx, blobs);
+    let cx = &mut cx;
+    cx.simulate_keystrokes("tab tab tab");
+    press(cx, "space");
+    shown(cx, "Paused · Frame 2");
+    press(cx, ".");
+    shown(cx, "Paused · Frame 3");
+    press(cx, "r");
+    shown(cx, "Frame 1");
+    press(cx, "space");
+    shown(cx, "Paused · Frame 2");
+    cx.simulate_keystrokes("tab");
+    press(cx, "space");
+    shown(cx, "Frame 1");
+}
+
+#[gpui_kit::test]
 fn hidden_switched_and_closed_viewers_cancel_queued_reads(cx: &mut TestAppContext) {
     let blobs = Arc::new(Blobs::default());
     let (app, mut cx) = viewer(cx, blobs.clone());

@@ -1,4 +1,4 @@
-//! A pull belongs to one viewer opening. Only its completion can arm the next timer.
+//! A pull belongs to one viewer opening. A displayed frame waits without a decode slot.
 use super::*;
 use crate::{
     app::Workbench,
@@ -10,7 +10,13 @@ use diffz_core::{
     provider::Cancellation,
 };
 use gpui_kit::{AppContext, Context, Task, Window};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+// No delay while opening or pulling: a completed pull is already due.
+enum Delay {
+    Running { deadline: Instant, _timer: Task<()> },
+    Paused(Duration),
+}
 
 #[derive(Default)]
 pub(super) struct Playback {
@@ -19,7 +25,7 @@ pub(super) struct Playback {
     pub refusal: Option<String>,
     stream: Option<Box<Animation>>,
     cancel: Cancellation,
-    timer: Option<Task<()>>,
+    delay: Option<Delay>,
     job: Option<Task<()>>,
     // Pause can race a synchronous pull. Keep its result, but don't present it.
     pending: Option<Pull>,
@@ -127,9 +133,13 @@ impl Workbench {
             }
         }
         let player = &mut self.media.playback;
-        player.timer = None;
+        let delay = player.delay.take();
         let n = match player.state {
             Playing(n) if action == Toggle => {
+                if let Some(Delay::Running { deadline, .. }) = delay {
+                    let now = cx.background_executor().now();
+                    player.delay = Some(Delay::Paused(deadline.saturating_duration_since(now)));
+                }
                 player.state = Paused(n);
                 cx.notify();
                 return;
@@ -144,7 +154,9 @@ impl Workbench {
             Playing(n)
         };
         cx.notify();
-        if let Some(frame) = player.pending.take() {
+        if let (Toggle, Some(Delay::Paused(remaining))) = (action, delay) {
+            self.wait_for_frame(remaining, window, cx);
+        } else if let Some(frame) = player.pending.take() {
             self.present(frame, window, cx);
         } else if player.job.is_none() {
             self.request_frame(window, cx);
@@ -254,20 +266,32 @@ impl Workbench {
                 self.request_frame(window, cx);
             } else {
                 player.state = Transport::Paused(number);
+                player.delay = Some(Delay::Paused(delay));
             }
         } else {
             player.state = Transport::Playing(number);
-            let cancel = player.cancel.clone();
-            player.timer = Some(cx.spawn_in(window, async move |this, cx| {
-                cx.background_executor().timer(delay).await;
-                let _ = this.update_in(cx, |app, window, cx| {
-                    if !cancel.cancelled()
-                        && matches!(app.media.playback.state, Transport::Playing(_))
-                    {
-                        app.request_frame(window, cx);
-                    }
-                });
-            }));
+            self.wait_for_frame(delay, window, cx);
         }
+    }
+
+    fn wait_for_frame(&mut self, delay: Duration, window: &mut Window, cx: &mut Context<Self>) {
+        let player = &mut self.media.playback;
+        let cancel = player.cancel.clone();
+        let deadline = cx.background_executor().now() + delay;
+        let wait = cx.background_executor().timer(delay);
+        let timer = cx.spawn_in(window, async move |this, cx| {
+            wait.await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                if !cancel.cancelled() && matches!(app.media.playback.state, Transport::Playing(_))
+                {
+                    app.media.playback.delay = None;
+                    app.request_frame(window, cx);
+                }
+            });
+        });
+        player.delay = Some(Delay::Running {
+            deadline,
+            _timer: timer,
+        });
     }
 }
