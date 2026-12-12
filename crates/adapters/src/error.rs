@@ -1,4 +1,33 @@
-use diffz_core::provider::ServiceError;
+use diffz_core::{provider::ServiceError, review_details::ReviewNotice};
+
+pub(crate) fn sentence_end(text: &str) -> &'static str {
+    if text.ends_with(['.', '?', '!', '…']) {
+        ""
+    } else {
+        "."
+    }
+}
+
+/// Format new diagnostics only. Saved notices keep their original text.
+pub(crate) fn read_failure(resource: &str, error: AdapterError) -> ReviewNotice {
+    // A type error can quote the entire unexpected value. Notices are saved with the review.
+    if matches!(error, AdapterError::Json(_)) {
+        return ReviewNotice::Error(format!("{resource} could not be read."));
+    }
+    let mut text = format!("{resource} unavailable: {error}");
+    text.truncate(text.trim_end().len());
+    text.push_str(sentence_end(&text));
+    ReviewNotice::Error(text)
+}
+
+#[test]
+fn read_failure_preserves_existing_sentence_endings() {
+    for message in ["Try again.", "Signed in?", "Stopped!", "Waiting…"] {
+        let notice = read_failure("Checks", format!("{message}\n").into());
+        assert_eq!(notice.text(), format!("Checks unavailable: {message}"));
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum AdapterError {
     #[error("{0}")]

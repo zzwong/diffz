@@ -12,6 +12,9 @@ position={'position_type':'text','old_path':'a.rs','new_path':'a.rs','old_line':
 notes=[{'id':1,'body':'Existing thread','author':{'username':'reviewer'},'position':position},{'id':2,'body':'Reply','author':{'username':'me'}}]
 discussions=[{'id':'thread','notes':notes},{'id':'general','notes':[{'id':3,'body':'General note','author':{'username':'me'}}]}]+state['discussions']
 code=200; raw=False
+for resource in ('pipelines', 'jobs'):
+    if endpoint.endswith('/'+resource) and (root/('fail-'+resource)).exists():
+        sys.exit('Could not read '+resource+'.')
 if method=='POST':
     assert args[args.index('--header')+1]=='Content-Type: application/json'
     body=json.load(sys.stdin)
@@ -39,11 +42,14 @@ elif endpoint.endswith('/diffs'):value=[{'old_path':'a.rs','new_path':'a.rs','to
 elif endpoint.endswith('/discussions'):value=discussions
 elif endpoint.endswith('/pipelines'):value=[{'id':5,'sha':head,'status':'running','web_url':'https://gitlab.com/team/sub/repo/-/pipelines/5'}]
 elif endpoint.endswith('/jobs'):value=[{'id':6,'name':'Test','status':'success'}]
-elif endpoint.endswith('/approvals'):value={'approved_by':[{'user':{'username':'me'}}] if state['approved'] else []}
+elif endpoint.endswith('/approvals'):value={'approved':state['approved'],'approvals_left':0 if state['approved'] else 1,'approved_by':[{'user':{'username':'me'}}] if state['approved'] else []}
 elif endpoint.endswith('/reviewers'):value=[{'user':{'username':'me'},'state':'requested_changes'}] if state['requested_changes'] else []
 elif '/notes/' in endpoint:value=next(n for n in state['notes'] if n['id']==int(endpoint.rsplit('/',1)[1]))
 elif endpoint.endswith('/notes'):value=state['notes']
 elif endpoint.endswith('/merge_requests/7'):value=meta
 else:raise AssertionError(endpoint)
+responses = root/'responses.json'
+if responses.exists():
+    code, value = json.loads(responses.read_text()).get(endpoint.rsplit('/', 1)[-1], (code, value))
 sys.stdout.write('HTTP/1.1 %d Mock\r\nContent-Type: application/json\r\n\r\n'%code)
 sys.stdout.write(value if raw else json.dumps(value))

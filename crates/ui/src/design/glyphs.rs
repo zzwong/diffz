@@ -5,6 +5,7 @@ use super::controls::icon_el;
 use super::tokens::{ICON_SIZE_SMALL, Role as Ty, SPACE_4};
 use super::type_style::TypeStyle;
 use crate::icons::AppIcon;
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::Icon;
 use gpui_kit::{prelude::*, *};
 
@@ -107,6 +108,31 @@ fn range_row(
         .min_w_0()
         .child(end().child(prefix))
         .child(pair)
+}
+
+/// Prose can break on either side of the icon or between words on the same side.
+pub(super) fn wrapping_arrows(text: &str, ink: Hsla) -> Div {
+    if !text.contains(ARROW) {
+        return div().child(text.to_owned());
+    }
+    let mut row = div().flex().flex_wrap().gap_x(SPACE_4).items_center();
+    for (index, piece) in text.split(ARROW).enumerate() {
+        if index > 0 {
+            row = row.child(arrow(ink).flex_shrink_0().test_alt_text("→"));
+        }
+        for word in piece.split_whitespace() {
+            let word = SharedString::from(word.to_owned());
+            // A bare flex item keeps its intrinsic width. Give a long path the
+            // width of a line so the text shaper can wrap inside it.
+            row = row.child(
+                div()
+                    .min_w_0()
+                    .max_w_full()
+                    .child(word.clone().test_text(word)),
+            );
+        }
+    }
+    row
 }
 
 /// `from` and `to` with the arrow icon between them, for two names a caller holds apart.

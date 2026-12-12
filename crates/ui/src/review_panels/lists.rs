@@ -13,7 +13,10 @@ use diffz_core::{
     annotation::{Anchor, Severity},
     commits::COMMIT_LIMIT,
     domain::ProviderId,
-    review_details::{AgentSessions, Check, SessionCoverage, short_timestamp, visible_markdown},
+    review_details::{
+        AgentSessions, Check, CheckCollection, ReviewNotice, SessionCoverage, short_timestamp,
+        visible_markdown,
+    },
 };
 use gpui_kit::{prelude::*, *};
 use std::collections::BTreeMap;
@@ -140,7 +143,7 @@ enum ChecksLead {
     Missing,
     /// A note about where the rows below come from.
     Saved,
-    /// The revision reported no checks and no notice says why: nothing to show.
+    /// The provider returned no checks for this revision.
     Empty,
     /// The notices below say everything there is to say.
     Nothing,
@@ -149,12 +152,22 @@ enum ChecksLead {
 const CHECKS_SAVED: &str =
     "Saved with this review. Reload it from the provider for current status.";
 
-fn checks_lead(captured: bool, checks: usize, notices: usize) -> ChecksLead {
+fn checks_lead(
+    captured: bool,
+    checks: usize,
+    notices: usize,
+    collection: Option<CheckCollection>,
+) -> ChecksLead {
     match (captured, checks) {
         (false, 0) => ChecksLead::Missing,
         (false, _) => ChecksLead::Nothing,
-        (true, 0) if notices == 0 => ChecksLead::Empty,
-        (true, 0) => ChecksLead::Nothing,
+        (true, 0) => match collection {
+            Some(CheckCollection::Complete) => ChecksLead::Empty,
+            Some(CheckCollection::Incomplete) => ChecksLead::Nothing,
+            // Older snapshots and Entire rely on the saved notes for context.
+            None if notices == 0 => ChecksLead::Empty,
+            None => ChecksLead::Nothing,
+        },
         (true, _) => ChecksLead::Saved,
     }
 }
@@ -184,7 +197,8 @@ impl Workbench {
     pub(super) fn commit_list(&self, cx: &mut Context<Self>) -> Option<Vec<AnyElement>> {
         let skin = self.skin();
         let on = Ground::Surface;
-        let list = self.active.as_ref()?.snapshot.overview.commits.as_ref()?;
+        let active = self.active.as_ref()?;
+        let list = active.snapshot.overview.commits.as_ref()?;
         let heading = section_heading("commits-heading", "Commits", skin)
             .count(list.commits.len().to_string());
         let mut out = vec![heading.into_any_element()];
@@ -223,15 +237,18 @@ impl Workbench {
                 }));
             if list.open_request(index).is_some() {
                 row = row.accessory(
-                    button(("commit-open", index), "Open", skin)
-                        .style(ButtonStyle::Quiet)
-                        .on(FRAMED)
-                        .a11y_label(format!("Open commit {}", c.short_sha()))
-                        .tooltip(format!(
-                            "Open {} alone as a new local review",
-                            c.short_sha()
-                        ))
-                        .on_click(cx.listener(move |a, _, _, c| a.open_commit(index, c))),
+                    active.description_list.item(
+                        ("commit-action", index),
+                        button(("commit-open", index), "Open", skin)
+                            .style(ButtonStyle::Quiet)
+                            .on(FRAMED)
+                            .a11y_label(format!("Open commit {}", c.short_sha()))
+                            .tooltip(format!(
+                                "Open {} alone as a new local review",
+                                c.short_sha()
+                            ))
+                            .on_click(cx.listener(move |a, _, _, c| a.open_commit(index, c))),
+                    ),
                 );
             }
             row
@@ -269,11 +286,10 @@ impl Workbench {
     pub(super) fn sessions_tab(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let skin = self.skin();
         let on = Ground::Surface;
-        let Some(sessions) = self
-            .active
-            .as_ref()
-            .and_then(|a| a.snapshot.overview.sessions.as_ref())
-        else {
+        let Some(active) = &self.active else {
+            return Vec::new();
+        };
+        let Some(sessions) = &active.snapshot.overview.sessions else {
             return Vec::new();
         };
         let mut out = vec![self.session_coverage(sessions)];
@@ -295,16 +311,19 @@ impl Workbench {
                 row.short_id()
             ))
             .accessory(
-                button(("session-copy", index), "Copy ID", skin)
-                    .style(ButtonStyle::Quiet)
-                    .on(FRAMED)
-                    .a11y_label("Copy session ID")
-                    .tooltip(row.id.clone())
-                    .copies(row.id.clone())
-                    .on_click(cx.listener(|a, _, _, c| {
-                        a.status = "Copied session ID".into();
-                        c.notify();
-                    })),
+                active.sessions_list.item(
+                    ("session-action", index),
+                    button(("session-copy", index), "Copy ID", skin)
+                        .style(ButtonStyle::Quiet)
+                        .on(FRAMED)
+                        .a11y_label("Copy session ID")
+                        .tooltip(row.id.clone())
+                        .copies(row.id.clone())
+                        .on_click(cx.listener(|a, _, _, c| {
+                            a.status = "Copied session ID".into();
+                            c.notify();
+                        })),
+                ),
             );
             if !when.is_empty() {
                 // Under the detail, not at the row's end: the Copy ID button and a date
@@ -325,16 +344,21 @@ impl Workbench {
         }
         if self.entire_change_url().is_some() {
             out.push(
-                div()
-                    .flex()
-                    .child(
-                        button("sessions-open-entire", "Open Change in Entire", skin)
-                            .style(ButtonStyle::Quiet)
-                            .on(on)
-                            .tooltip("Full session records live on Entire")
-                            .on_click(
-                                cx.listener(|a, _, w, c| a.command(Command::OpenInEntire, w, c)),
-                            ),
+                active
+                    .sessions_list
+                    .item(
+                        "sessions-footer",
+                        div().flex().child(
+                            button("sessions-open-entire", "Open Change in Entire", skin)
+                                .quiet_at_text_edge()
+                                .on(on)
+                                .tooltip("Full session records live on Entire")
+                                .on_click(
+                                    cx.listener(|a, _, w, c| {
+                                        a.command(Command::OpenInEntire, w, c)
+                                    }),
+                                ),
+                        ),
                     )
                     .into_any_element(),
             );
@@ -364,19 +388,36 @@ impl Workbench {
             return Vec::new();
         };
         let overview = &active.snapshot.overview;
+        let compare = active
+            .snapshot
+            .remote
+            .as_ref()
+            .is_some_and(|r| r.compare.is_some());
         let mut out: Vec<AnyElement> = Vec::new();
         match checks_lead(
             overview.captured_at.is_some(),
             overview.checks.len(),
             overview.notices.len(),
+            overview.check_collection,
         ) {
+            // Compare readers timestamp the commit list without fetching checks.
+            _ if compare && overview.checks.is_empty() => out.push(
+                panel_empty("checks-compare", "Checks are not captured for this compare.", skin, on)
+                    .test_support()
+                    .into_any_element(),
+            ),
             ChecksLead::Missing => out.push(
                 panel_empty(
                     "checks-missing",
-                    "The saved review did not capture the checks; reload it from the provider to bring them in.",
+                    if active.snapshot.remote.is_some() {
+                        "The saved review did not capture the checks; reload it from the provider to bring them in."
+                    } else {
+                        "This local review has no saved checks."
+                    },
                     skin,
                     on,
                 )
+                .test_support()
                 .into_any_element(),
             ),
             ChecksLead::Saved => {
@@ -384,6 +425,7 @@ impl Workbench {
             }
             ChecksLead::Empty => out.push(
                 panel_empty("checks-empty", "This revision reported no checks.", skin, on)
+                    .test_support()
                     .into_any_element(),
             ),
             ChecksLead::Nothing => {}
@@ -439,16 +481,14 @@ impl Workbench {
                 .into_any_element(),
             );
         }
-        for (i, text) in overview.notices.iter().enumerate() {
-            out.push(
-                notice(
-                    ("checks-notice", i),
-                    NoticeTone::Neutral,
-                    text.clone(),
-                    skin,
-                )
-                .into_any_element(),
-            );
+        for (i, item) in overview.notices.iter().enumerate() {
+            let id = ("checks-notice", i);
+            out.push(match item {
+                ReviewNotice::Fact(text) => note(id, text.clone(), skin, on).into_any_element(),
+                ReviewNotice::Error(text) => {
+                    notice(id, NoticeTone::Danger, text.clone(), skin).into_any_element()
+                }
+            });
         }
         out
     }
@@ -502,7 +542,9 @@ impl Workbench {
     pub(super) fn release_timeline(&self, cx: &mut Context<Self>) -> Option<Vec<AnyElement>> {
         let skin = self.skin();
         let on = Ground::Surface;
-        let snapshot = &self.active.as_ref()?.snapshot;
+        let active = self.active.as_ref()?;
+        let snapshot = &active.snapshot;
+        let list = &active.description_list;
         let refs = snapshot.remote.as_ref()?.compare.as_ref()?;
         let releases = &snapshot.overview.releases;
         if releases.is_empty() {
@@ -517,11 +559,18 @@ impl Workbench {
             section_heading("releases-heading", "Releases", skin).count(releases.len().to_string());
         if self.release_filter.is_some() {
             heading = heading.action(
-                button("release-all", "Show all files", skin)
-                    .style(ButtonStyle::Quiet)
-                    .on(on)
-                    .tooltip("Stop narrowing the file tree to one release")
-                    .on_click(cx.listener(|a, _, _, c| a.filter_release(None, c))),
+                list.item(
+                    "release-reset",
+                    button("release-all", "Show All Files", skin)
+                        .focus_handle(&self.release_reset_focus)
+                        .style(ButtonStyle::Quiet)
+                        .on(on)
+                        .tooltip("Stop narrowing the file tree to one release")
+                        .on_click(cx.listener(|a, _, window, cx| {
+                            a.context_selector.focus(window, cx);
+                            a.filter_release(None, cx);
+                        })),
+                ),
             );
         }
         let mut out = vec![heading.into_any_element()];
@@ -580,11 +629,15 @@ impl Workbench {
                     }));
             }
             // The notes belong to their release, so they share its slot in the frame.
-            let mut entry = div().flex().flex_col().child(row);
+            let mut entry = div()
+                .flex()
+                .flex_col()
+                .child(list.item(("release-actions", index), row));
             if let Some(notes) = r.notes.as_deref() {
-                entry = entry.child(
+                let header =
                     disclosure(("release-notes", index), "Release notes", open_notes, skin)
                         .on(FRAMED)
+                        .panel_item()
                         .on_toggle({
                             let this = cx.entity().downgrade();
                             move |_, _, cx| {
@@ -595,7 +648,10 @@ impl Workbench {
                                     cx.notify();
                                 });
                             }
-                        }),
+                        });
+                entry = entry.child(
+                    list.item(("release-disclosure", index), header)
+                        .expanded(open_notes),
                 );
                 if open_notes {
                     entry = entry.child(div().px(SPACE_12).pb(SPACE_8).child(markdown(
@@ -640,20 +696,20 @@ mod tests {
 
         let checks = [
             github::check_row(
-                &json!({"status":"completed", "conclusion":"success"}),
+                &json!({"id":1,"name":"Build","status":"completed", "conclusion":"success"}),
                 "Workflow",
-            ),
-            gitlab::check(&json!({"status":"running"}), "Pipeline"),
+            ).unwrap(),
+            gitlab::check(&json!({"id":2,"status":"running"}), "Pipeline").unwrap(),
             check("Gate", "completed", Some("skipped")),
             gitlab::check(
-                &json!({"status":"failed", "web_url":"https://ci.example/test"}),
+                &json!({"id":3,"name":"Test","status":"failed", "web_url":"https://ci.example/test"}),
                 "Job",
-            ),
-            github::check_row(&json!({"state":"pending"}), "Status"),
+            ).unwrap(),
+            github::check_row(&json!({"id":4,"context":"CI","state":"pending"}), "Status").unwrap(),
             check("Future", "success", Some("unrecognized")),
             check("Check", "completed", Some("neutral")),
             check("Gate", "completed", Some("error")),
-            gitlab::check(&json!({"status":"canceled"}), "Job"),
+            gitlab::check(&json!({"id":5,"name":"Test","status":"canceled"}), "Job").unwrap(),
             check("Check", "completed", Some("timed_out")),
         ];
         let groups = grouped_checks(&checks);
@@ -717,21 +773,25 @@ mod tests {
 
     #[test]
     fn checks_without_a_capture_say_so_in_the_empty_block() {
-        assert_eq!(checks_lead(false, 0, 0), ChecksLead::Missing);
-        assert_eq!(checks_lead(false, 0, 2), ChecksLead::Missing);
-        assert_eq!(checks_lead(false, 1, 0), ChecksLead::Nothing);
+        assert_eq!(checks_lead(false, 0, 0, None), ChecksLead::Missing);
+        assert_eq!(checks_lead(false, 0, 2, None), ChecksLead::Missing);
+        assert_eq!(checks_lead(false, 1, 0, None), ChecksLead::Nothing);
     }
 
     #[test]
     fn checks_with_a_capture_and_rows_get_a_note() {
-        assert_eq!(checks_lead(true, 3, 0), ChecksLead::Saved);
-        assert_eq!(checks_lead(true, 3, 1), ChecksLead::Saved);
+        assert_eq!(checks_lead(true, 3, 0, None), ChecksLead::Saved);
+        assert_eq!(checks_lead(true, 3, 1, None), ChecksLead::Saved);
+        assert_eq!(
+            checks_lead(true, 3, 1, Some(CheckCollection::Incomplete)),
+            ChecksLead::Saved
+        );
     }
 
     #[test]
-    fn a_capture_with_no_checks_is_empty_unless_a_notice_explains_why() {
-        assert_eq!(checks_lead(true, 0, 0), ChecksLead::Empty);
-        assert_eq!(checks_lead(true, 0, 1), ChecksLead::Nothing);
+    fn legacy_captures_keep_their_empty_state_and_notices() {
+        assert_eq!(checks_lead(true, 0, 0, None), ChecksLead::Empty);
+        assert_eq!(checks_lead(true, 0, 1, None), ChecksLead::Nothing);
     }
 
     #[test]

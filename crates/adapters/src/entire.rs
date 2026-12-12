@@ -12,6 +12,7 @@ use diffz_core::{
     patch::{ParseLimits, PatchReport, parse_patch},
     provider::{Cancellation, OpenRequest, ReviewRules, SourceChoice},
     review::{PreparedReview, Verdict},
+    review_details::ReviewNotice,
     source_link::encode,
 };
 use serde::Deserialize;
@@ -1014,11 +1015,13 @@ impl EntireReader {
                 .as_str()
                 .and_then(|url| crate::entire_sessions::change_url(url, &a.host));
             snapshot.overview.sessions = Some(sessions);
-            snapshot.overview.notices.push(READ_ONLY.into());
             snapshot
                 .overview
                 .notices
-                .push("Entire findings and discussions load on demand in the Comments tab.".into());
+                .push(ReviewNotice::Fact(READ_ONLY.into()));
+            snapshot.overview.notices.push(ReviewNotice::Fact(
+                "Entire findings and discussions load on demand in Comments.".into(),
+            ));
             return Ok(snapshot);
         }
         Err("The Entire Change moved throughout capture; the existing session and its drafts are unchanged".into())

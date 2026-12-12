@@ -5,6 +5,7 @@ use diffz_core::domain::*;
 use diffz_core::patch::*;
 use diffz_core::provider::ReviewRules;
 use diffz_core::review::*;
+use diffz_core::review_details::{CheckCollection, ReviewNotice};
 
 #[cfg(unix)]
 #[path = "support/fake_cli.rs"]
@@ -125,6 +126,59 @@ fn remote_targets_serialize_unchanged() {
 }
 
 #[test]
+fn a_failed_read_and_an_identical_legacy_fact_round_trip_without_changing_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = diffz_adapters::store::Store::open(dir.path()).unwrap();
+    let mut review = snapshot(Some(target(ProviderId::GITHUB)));
+    let id = review.id.clone();
+    let message = "Checks could not be read.";
+    review.overview.notices = serde_json::from_value(serde_json::json!([message])).unwrap();
+    assert_eq!(
+        review.overview.notices,
+        [ReviewNotice::Fact(message.into())]
+    );
+    review
+        .overview
+        .notices
+        .push(ReviewNotice::Error(message.into()));
+    assert_eq!(
+        serde_json::to_value(&review.overview.notices).unwrap(),
+        serde_json::json!([message, {"error":message}])
+    );
+    store.put_snapshot(&review).unwrap();
+    let saved = store.snapshot(&id).unwrap();
+    assert!(saved.verify_identity());
+    assert_eq!(saved.id, id);
+    assert_eq!(saved.overview.notices, review.overview.notices);
+    assert_eq!(saved.overview.check_collection, None);
+    assert!(
+        serde_json::to_value(&saved.overview)
+            .unwrap()
+            .get("check_collection")
+            .is_none()
+    );
+    let draft = drafts(&review).remove(0);
+    store.save_draft(draft.clone()).unwrap();
+    let view = diffz_core::provider::SavedView {
+        revision: 3,
+        selected_file: Some(draft.file.clone()),
+        ..Default::default()
+    };
+    store.save_view(&id, &view).unwrap();
+    for collection in [CheckCollection::Complete, CheckCollection::Incomplete] {
+        review.overview.check_collection = Some(collection);
+        store.put_snapshot(&review).unwrap();
+        let saved = store.snapshot(&id).unwrap();
+        assert!(saved.verify_identity());
+        assert_eq!(saved.id, id);
+        assert_eq!(saved.overview.check_collection, Some(collection));
+        assert_eq!(saved.overview.notices, review.overview.notices);
+        assert_eq!(store.view(&id).unwrap().selected_file, view.selected_file);
+        assert_eq!(store.drafts(&id).unwrap()[0].body, draft.body);
+    }
+}
+
+#[test]
 fn snapshot_identities_are_unchanged() {
     for g in &GOLDEN {
         let s = snapshot(Some(target(g.provider.clone())));
@@ -214,14 +268,24 @@ fn entire_v0_4_2_snapshot_resumes_and_reopens_with_the_same_id() {
         "resume is offline"
     );
     // The saved session lines stay where v0.4.2 put them, and no Sessions tab repeats them.
+    assert!(resumed.snapshot.verify_identity());
     assert!(resumed.snapshot.overview.sessions.is_none());
+    assert_eq!(resumed.snapshot.overview.check_collection, None);
     assert!(
         resumed
             .snapshot
             .overview
             .notices
             .iter()
-            .any(|n| n.starts_with("Entire session session-one"))
+            .all(|n| matches!(n, ReviewNotice::Fact(_)))
+    );
+    assert!(
+        resumed
+            .snapshot
+            .overview
+            .notices
+            .iter()
+            .any(|n| n.text().starts_with("Entire session session-one"))
     );
     let target = resumed.snapshot.remote.as_ref().unwrap();
     assert_eq!(target.entire.as_ref().unwrap().address, SAVED_URL);
@@ -247,7 +311,7 @@ fn entire_v0_4_2_snapshot_resumes_and_reopens_with_the_same_id() {
         !overview
             .notices
             .iter()
-            .any(|n| n.contains("Entire session"))
+            .any(|n| n.text().contains("Entire session"))
     );
 }
 

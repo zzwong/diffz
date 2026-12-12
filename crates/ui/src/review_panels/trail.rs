@@ -2,9 +2,9 @@ use crate::{
     app::{ApprovalRead, Workbench},
     commands::Command,
     design::{
-        ButtonStyle, NoticeTone, Role, SPACE_6, SPACE_8, SPACE_12, Status, TypeStyle as _, button,
-        card, chip, disclosure, list_row, markdown, note, notice, panel_empty, panel_loading,
-        section_heading, status_mark,
+        ButtonStyle, NoticeTone, ROW_HEIGHT_TWO_LINE, Role, SPACE_6, SPACE_8, SPACE_12, Status,
+        TypeStyle as _, button, card, chip, disclosure, list_row, markdown, note, notice,
+        panel_empty, panel_loading, section_heading, status_mark,
     },
     theme::{Ground, Ink, Tone},
 };
@@ -65,7 +65,12 @@ fn approval_row(
     }
     // The comment can be a sentence or more, so it wraps under its row instead of being cut
     // to the end of the detail line.
-    let mut entry = div().flex().flex_col().child(row);
+    let mut entry = div()
+        .id(("approval-entry", index))
+        .test_support()
+        .flex()
+        .flex_col()
+        .child(row);
     if let Some(body) = body {
         entry = entry.child(
             div()
@@ -85,7 +90,8 @@ impl Workbench {
     pub(super) fn trail_intent(&self, cx: &mut Context<Self>) -> Option<Vec<AnyElement>> {
         let skin = self.skin();
         let on = Ground::Raised;
-        let trail = self.active.as_ref()?.snapshot.overview.trail.as_ref()?;
+        let active = self.active.as_ref()?;
+        let trail = active.snapshot.overview.trail.as_ref()?;
         let title = if trail.title.is_empty() {
             "Untitled Trail".to_string()
         } else {
@@ -98,6 +104,11 @@ impl Workbench {
             _ => panel_empty("trail-intent-empty", "This Trail has no intent.", skin, on)
                 .into_any_element(),
         };
+        let changes = button("trail-changes", "Other Changes…", skin)
+            .style(ButtonStyle::Quiet)
+            .on(on)
+            .tooltip("Choose another Change in this Trail")
+            .on_click(cx.listener(|a, _, w, c| a.command(Command::TrailChanges, w, c)));
         let content = div()
             .flex()
             .flex_col()
@@ -107,15 +118,7 @@ impl Workbench {
                 section_heading("trail-heading", "Trail intent", skin)
                     .on(on)
                     .first()
-                    .action(
-                        button("trail-changes", "Other Changes…", skin)
-                            .style(ButtonStyle::Quiet)
-                            .on(on)
-                            .tooltip("Choose another Change in this Trail")
-                            .on_click(
-                                cx.listener(|a, _, w, c| a.command(Command::TrailChanges, w, c)),
-                            ),
-                    ),
+                    .action(active.description_list.item("trail-action", changes)),
             )
             .child(
                 div()
@@ -151,9 +154,10 @@ impl Workbench {
     pub(super) fn reviewers(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let skin = self.skin();
         let on = Ground::Surface;
-        let Some(snapshot) = self.active.as_ref().map(|a| &a.snapshot) else {
+        let Some(active) = &self.active else {
             return Vec::new();
         };
+        let snapshot = &active.snapshot;
         let Some(remote) = snapshot
             .remote
             .as_ref()
@@ -206,21 +210,28 @@ impl Workbench {
             ),
         }
         if let Some(text) = trail::approval_note(Some(remote)) {
-            out.push(notice("approval-note", NoticeTone::Neutral, text, skin).into_any_element());
+            out.push(note("approval-note", text, skin, on).into_any_element());
         }
         let view = self
             .approvals
             .as_ref()
             .filter(|v| v.snapshot == snapshot.id && v.open);
         let this = cx.entity().downgrade();
-        out.push(
-            disclosure("approval-history", "Approval history", view.is_some(), skin)
-                .on(on)
-                .on_toggle(move |_, _, cx| {
-                    let _ = this.update(cx, |a, cx| a.toggle_approvals(cx));
-                })
-                .into_any_element(),
-        );
+        let history = disclosure("approval-history", "Approval history", view.is_some(), skin)
+            .on(on)
+            .panel_item()
+            .on_toggle(move |_, _, cx| {
+                let _ = this.update(cx, |a, cx| a.toggle_approvals(cx));
+            });
+        let mut item = active
+            .description_list
+            .item("history-action", history)
+            .expanded(view.is_some());
+        if matches!(view.map(|v| &v.read), Some(ApprovalRead::Read(events)) if !events.is_empty()) {
+            // The caveat wraps above the first event, after the loading row goes away.
+            item = item.reveal_below(ROW_HEIGHT_TWO_LINE * 3.);
+        }
+        out.push(item.into_any_element());
         let Some(view) = view else {
             return out;
         };

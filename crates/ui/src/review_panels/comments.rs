@@ -6,7 +6,7 @@ use crate::{
     theme::Ground,
 };
 use diffz_core::{
-    domain::{Snapshot, ThreadComment},
+    domain::Snapshot,
     review_details::{ThreadLocation, short_timestamp, thread_location, visible_markdown},
 };
 use gpui_kit::{prelude::*, *};
@@ -15,12 +15,12 @@ use std::collections::BTreeMap;
 /// How many entries one page of the list holds.
 const PAGE: usize = 20;
 
-/// One comment per thread: the root, or the earliest one seen when the root is missing.
-pub(super) fn thread_roots(snapshot: &Snapshot) -> Vec<&ThreadComment> {
+/// Index each thread once per snapshot, using its earliest reply if the root is missing.
+pub(crate) fn thread_roots(snapshot: &Snapshot) -> Vec<usize> {
     let mut roots = BTreeMap::new();
-    for c in &snapshot.comments {
+    for (index, c) in snapshot.comments.iter().enumerate() {
         if c.id == c.root_id || !roots.contains_key(&c.root_id) {
-            roots.insert(c.root_id, c);
+            roots.insert(c.root_id, index);
         }
     }
     roots.into_values().collect()
@@ -51,7 +51,7 @@ impl Workbench {
     pub(super) fn comment_total(&self) -> usize {
         let Some(active) = &self.active else { return 0 };
         active.drafts.len()
-            + thread_roots(&active.snapshot).len()
+            + active.thread_roots.len()
             + active.snapshot.overview.conversation.len()
     }
 
@@ -83,7 +83,7 @@ impl Workbench {
                 .into_any_element(),
             );
         }
-        let roots = thread_roots(&active.snapshot);
+        let roots = &active.thread_roots;
         let mut summary = saved_counts(
             active.drafts.len(),
             roots.len(),
@@ -95,7 +95,7 @@ impl Workbench {
                 diffz_core::timefmt::short_unix_timestamp(secs)
             ));
         }
-        let total = active.drafts.len() + roots.len() + active.snapshot.overview.conversation.len();
+        let total = self.comment_total();
         if total == 0 {
             out.push(
                 panel_empty(
@@ -139,7 +139,7 @@ impl Workbench {
                     out.push(item(entry, skin, budget));
                 }
                 1 => {
-                    let t = roots[index];
+                    let t = &active.snapshot.comments[roots[index]];
                     let root = t.root_id;
                     let count = active
                         .snapshot

@@ -16,6 +16,136 @@ use std::{cell::Cell, rc::Rc};
 
 pub type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// A local range can fill the panel on its own. Give the short revisions
+/// their own line rather than dividing its width with the repository path.
+pub fn description_title(
+    name: &str,
+    revisions: Option<&str>,
+    skin: Skin,
+    ground: Ground,
+) -> Stateful<Div> {
+    let ink = skin.ink(Ink::Text, skin.ground(ground));
+    let title = revisions.map_or_else(|| name.to_owned(), |pair| format!("{name} · {pair}"));
+    let heading = div()
+        .id("description-title")
+        .role(Role::Heading)
+        .aria_level(2)
+        .aria_label(title)
+        .px(TEXT_EDGE)
+        .ty(Ty::Title)
+        .text_color(ink)
+        .whitespace_normal()
+        .child(super::wrapping_arrows(name, ink));
+    if let Some(revisions) = revisions {
+        heading.child(
+            super::with_arrows(revisions, ink)
+                .id("description-revisions")
+                .test_support(),
+        )
+    } else {
+        heading
+    }
+}
+
+/// A panel's status and explanation, followed by shortcuts to its other views.
+pub fn panel_summary(
+    status: &'static str,
+    sentence: impl Into<SharedString>,
+    cells: impl IntoIterator<Item = Stateful<Div>>,
+    skin: Skin,
+    ground: Ground,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(SPACE_2)
+        .flex_shrink_0()
+        .child(
+            div()
+                .id("summary-status")
+                .role(Role::Heading)
+                .aria_level(2)
+                .aria_label(status)
+                .test_support()
+                .px(TEXT_EDGE)
+                .ty(Ty::Heading)
+                .text_color(skin.ink(Ink::Text, skin.ground(ground)))
+                .child(status),
+        )
+        .child(note("summary-detail", sentence, skin, ground))
+        .child(
+            div()
+                .flex()
+                .mt(SPACE_6)
+                .gap(SPACE_6)
+                .children(cells.into_iter().map(|cell| cell.test_support())),
+        )
+}
+
+struct SummaryColors {
+    fill: Hsla,
+    count: Hsla,
+    caption: Hsla,
+}
+
+fn summary_colors(skin: Skin, ground: Ground, hovered: bool) -> SummaryColors {
+    let fill = if hovered {
+        skin.control_hover(ground)
+    } else {
+        skin.control(ground)
+    };
+    SummaryColors {
+        fill,
+        count: skin.ink(Ink::Text, fill),
+        caption: skin.ink(Ink::Muted, fill),
+    }
+}
+
+const SUMMARY_GROUP: &str = "summary-cell";
+
+fn summary_line(id: &'static str, role: Ty, rest: Hsla, hover: Hsla) -> Stateful<Div> {
+    // Text takes its ink at layout time, before the group's hitbox exists.
+    // A stable ID lets GPUI carry the hover state into that pass.
+    div()
+        .id(id)
+        .ty(role)
+        .text_color(rest)
+        .group_hover(SUMMARY_GROUP, move |s| s.text_color(hover))
+}
+
+/// Stack the count over its label so three buttons fit a narrow panel.
+pub fn summary_cell(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    count: usize,
+    skin: Skin,
+    ground: Ground,
+    click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let rest = summary_colors(skin, ground, false);
+    let hover = summary_colors(skin, ground, true);
+    let cell = div()
+        .group(SUMMARY_GROUP)
+        .id(id)
+        .role(Role::Button)
+        .aria_label(format!("{label}: {count}"))
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .min_h(ROW_HEIGHT_TWO_LINE)
+        .rounded(RADIUS_MD)
+        .bg(rest.fill)
+        .hover(move |s| s.bg(hover.fill))
+        .cursor_pointer()
+        .on_click(click)
+        .child(summary_line("count", Ty::Heading, rest.count, hover.count).child(count.to_string()))
+        .child(summary_line("caption", Ty::Caption, rest.caption, hover.caption).child(label));
+    with_ring(tab_stop(cell, None), focus_ring(skin, ground), Shown::Live)
+}
+
 /// The horizontal padding inside a title selector, which gives its hover fill room around
 /// the label.
 const SELECTOR_INSET: Pixels = SPACE_8;
@@ -1067,6 +1197,62 @@ pub fn loading(
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn summary_inks_read_on_the_fill_inside_the_focus_ring_and_under_the_pointer() {
+        use crate::theme::to_rgb;
+        use diffz_core::theme::Theme;
+        let theme = Theme::parse(
+            "[skin]\nbase = \"#000000\"\nsurface = \"#666666\"\ntext = \"#ffffff\"\nmuted = \"#bebebe\"\n",
+            std::path::Path::new("."),
+        ).unwrap();
+        let skin = Skin::from_theme(&theme);
+        let on = Ground::Surface;
+        for hovered in [false, true] {
+            let colors = summary_colors(skin, on, hovered);
+            for ink in [colors.count, colors.caption] {
+                let ratio = to_rgb(ink).contrast_ratio(to_rgb(colors.fill));
+                assert!(ratio >= 4.5, "hovered={hovered}: {ratio}");
+            }
+        }
+        let ring = focus_ring(skin, on);
+        assert!(to_rgb(ring[0].color).contrast_ratio(to_rgb(ring[1].color)) >= 3.0);
+    }
+
+    #[gpui_kit::test]
+    fn hovering_the_cell_changes_the_ink_during_text_layout(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt;
+
+        #[derive(IntoElement)]
+        struct ReadInk(Rc<Cell<Hsla>>);
+        impl RenderOnce for ReadInk {
+            fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+                self.0.set(window.text_style().color);
+                "Comments"
+            }
+        }
+        struct Sample(Rc<Cell<Hsla>>);
+        impl Render for Sample {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let skin = Skin::new(true);
+                div().p(SPACE_12).child(
+                    div().id("cell").group(SUMMARY_GROUP).test_support().child(
+                        summary_line("caption", Ty::Caption, skin.text, skin.muted)
+                            .child(ReadInk(self.0.clone())),
+                    ),
+                )
+            }
+        }
+        let ink = Rc::new(Cell::new(Hsla::default()));
+        let (_, visual) = cx.add_window_view(|_, _| Sample(ink.clone()));
+        visual.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(ink.get(), Skin::new(true).text);
+            window.hover("cell", cx);
+            window.render_frame(cx);
+            assert_eq!(ink.get(), Skin::new(true).muted);
+        });
+    }
 
     #[test]
     fn a_path_that_fits_is_left_alone() {

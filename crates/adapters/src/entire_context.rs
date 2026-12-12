@@ -8,7 +8,7 @@
 //! derive a merge verdict from the number of passing checks.
 
 use diffz_core::{
-    review_details::{Check, Overview},
+    review_details::{Check, Overview, ReviewNotice},
     trail::{Reviewer, TrailIntent},
 };
 use serde::Deserialize;
@@ -49,15 +49,19 @@ struct Run {
 /// Add only evidence that can be associated with the displayed commit. All data
 /// comes from the detail already fetched by the reader; this performs no I/O.
 pub(crate) fn apply(overview: &mut Overview, mergeability: &Value, expected_head: &str) {
-    if !mergeability.is_object() {
-        notice(
+    if mergeability.is_null() {
+        fact(
             overview,
             "Entire did not provide gate and CI results for this revision.",
         );
         return;
     }
+    if !mergeability.is_object() {
+        error(overview, "Entire gate and CI results could not be read.");
+        return;
+    }
     if !same_revision(mergeability["head_sha"].as_str(), expected_head) {
-        notice(
+        error(
             overview,
             "Entire gate and CI results are not pinned to the displayed revision, so none are shown.",
         );
@@ -69,12 +73,12 @@ pub(crate) fn apply(overview: &mut Overview, mergeability: &Value, expected_head
             for value in gates {
                 match serde_json::from_value::<Gate>(value.clone()) {
                     Ok(gate) => add_gate(overview, gate, expected_head),
-                    Err(_) => notice(overview, "Some Entire gate results could not be read."),
+                    Err(_) => error(overview, "Some Entire gate results could not be read."),
                 }
             }
         }
         Some(Value::Null) => {}
-        _ => notice(overview, "Entire did not provide a valid gate result list."),
+        _ => error(overview, "Entire did not provide a valid gate result list."),
     }
     add_runs(overview, &mergeability["checks"]);
 }
@@ -85,23 +89,28 @@ fn same_revision(actual: Option<&str>, expected: &str) -> bool {
         && actual.is_some_and(|sha| sha.eq_ignore_ascii_case(expected))
 }
 
-// Status, conclusion, and a reason why a claimed result cannot be used.
-type Verdict = (&'static str, Option<&'static str>, Option<&'static str>);
+type Verdict = (&'static str, Option<&'static str>, Option<ReviewNotice>);
 
-fn gate_verdict(gate: &Gate, head: &str) -> Verdict {
+fn gate_verdict(gate: &Gate, head: &str, name: &str) -> Verdict {
+    let message = |reason: &str| format!("Entire gate {name}: {reason}.");
+    let invalid = |reason| Some(ReviewNotice::Error(message(reason)));
     let status = gate.status.as_deref().unwrap_or("");
     if !matches!(
         status,
         "passed" | "failed" | "pending" | "error" | "skipped" | "not_applicable"
     ) {
-        return ("unavailable", None, Some("its status is unknown"));
+        return ("unavailable", None, invalid("its status is unknown"));
     }
     let state = gate.state.as_deref();
     if !matches!(
         state,
         None | Some("evaluated" | "running" | "pending" | "disabled" | "stale" | "not_applicable")
     ) {
-        return ("unavailable", None, Some("its evaluation state is unknown"));
+        return (
+            "unavailable",
+            None,
+            invalid("its evaluation state is unknown"),
+        );
     }
     if state == Some("not_applicable") || status == "not_applicable" {
         return ("completed", Some("not_applicable"), None);
@@ -114,22 +123,32 @@ fn gate_verdict(gate: &Gate, head: &str) -> Verdict {
             .stale_reason
             .as_deref()
             .is_some_and(|s| !s.trim().is_empty())
-        || gate
-            .evaluated_at_sha
-            .as_deref()
-            .is_some_and(|sha| !same_revision(Some(sha), head))
     {
         return (
             "pending",
             None,
-            Some("its result is stale for the displayed revision"),
+            Some(ReviewNotice::Fact(message(
+                "its result is stale for the displayed revision",
+            ))),
+        );
+    }
+    // Without a reported stale state, an inconsistent pin is unverifiable.
+    if gate
+        .evaluated_at_sha
+        .as_deref()
+        .is_some_and(|sha| !same_revision(Some(sha), head))
+    {
+        return (
+            "pending",
+            None,
+            invalid("its evaluation does not match the displayed revision"),
         );
     }
     if !same_revision(gate.head_sha.as_deref(), head) {
         return (
             "pending",
             None,
-            Some("it has no result pinned to the displayed revision"),
+            invalid("it has no result pinned to the displayed revision"),
         );
     }
     if state == Some("running") {
@@ -142,21 +161,21 @@ fn gate_verdict(gate: &Gate, head: &str) -> Verdict {
         return (
             "unavailable",
             None,
-            Some("its evaluation revision is unavailable"),
+            invalid("its evaluation revision is unavailable"),
         );
     }
     if gate.outcome.as_deref().is_some_and(|o| o != status) {
         return (
             "unavailable",
             None,
-            Some("its status and evaluation outcome disagree"),
+            invalid("its status and evaluation outcome disagree"),
         );
     }
     match status {
         "passed" => ("completed", Some("success"), None),
         "failed" => ("completed", Some("failure"), None),
         "error" => ("completed", Some("error"), None),
-        _ => ("unavailable", None, Some("its status is unknown")),
+        _ => ("unavailable", None, invalid("its status is unknown")),
     }
 }
 
@@ -166,20 +185,20 @@ fn add_gate(overview: &mut Overview, gate: Gate, head: &str) {
         name = display_text(&gate.gate_type);
     }
     if name.is_empty() {
-        notice(overview, "An Entire gate result did not identify its gate.");
+        error(overview, "An Entire gate result did not identify its gate.");
         return;
     }
     if gate.blocking == Some(false) {
         name.push_str(" (non-blocking)");
     }
-    let (status, conclusion, problem) = gate_verdict(&gate, head);
-    if let Some(problem) = problem {
-        notice(overview, &format!("Entire gate {name}: {problem}."));
+    let (status, conclusion, explanation) = gate_verdict(&gate, head, &name);
+    if let Some(explanation) = explanation {
+        notice(overview, explanation);
     }
     if conclusion == Some("not_applicable")
         && gate.not_applicable_reason.as_deref() == Some("no_changes")
     {
-        notice(
+        fact(
             overview,
             &format!("Entire gate {name}: no code changes; the gate was not evaluated."),
         );
@@ -188,7 +207,7 @@ fn add_gate(overview: &mut Overview, gate: Gate, head: &str) {
         && let Some(rationale) = gate.rationale.as_deref().map(display_text)
         && !rationale.is_empty()
     {
-        notice(overview, &format!("Entire gate {name}: {rationale}"));
+        fact(overview, &format!("Entire gate {name}: {rationale}"));
     }
     overview.checks.push(Check {
         name,
@@ -204,15 +223,15 @@ fn add_runs(overview: &mut Overview, checks: &Value) {
     let available = availability == Some("available");
     match availability {
         Some("available") => {}
-        Some("unavailable") => notice(
+        Some("unavailable") => error(
             overview,
             "Entire CI evidence is unavailable for this revision.",
         ),
-        Some("not_applicable") => notice(
+        Some("not_applicable") => fact(
             overview,
             "Entire reports no applicable CI evidence for this revision.",
         ),
-        _ => notice(
+        _ => error(
             overview,
             "Entire did not report a recognized CI availability for this revision.",
         ),
@@ -221,19 +240,19 @@ fn add_runs(overview: &mut Overview, checks: &Value) {
         Some(Value::Array(runs)) => runs.as_slice(),
         Some(Value::Null) => &[],
         _ => {
-            notice(overview, "Entire did not provide a valid CI run list.");
+            error(overview, "Entire did not provide a valid CI run list.");
             return;
         }
     };
     if available && runs.is_empty() {
-        notice(
+        fact(
             overview,
             "Entire reports no external CI runs for this revision.",
         );
     }
     for value in runs {
         let Ok(run) = serde_json::from_value::<Run>(value.clone()) else {
-            notice(overview, "Some Entire CI results could not be read.");
+            error(overview, "Some Entire CI results could not be read.");
             continue;
         };
         // The contract includes missing required checks as queued placeholders
@@ -282,7 +301,7 @@ fn add_runs(overview: &mut Overview, checks: &Value) {
                 ("completed", run.conclusion.clone())
             }
             _ => {
-                notice(
+                error(
                     overview,
                     &format!("Entire CI check {name}: its status or conclusion is unavailable."),
                 );
@@ -307,7 +326,7 @@ pub(crate) fn reviewers(overview: &mut Overview, detail: &Value) {
         Some(Value::Array(rows)) => rows.as_slice(),
         Some(Value::Null) => &[],
         _ => {
-            notice(
+            error(
                 overview,
                 "Entire did not provide reviewer states for this Change.",
             );
@@ -318,11 +337,11 @@ pub(crate) fn reviewers(overview: &mut Overview, detail: &Value) {
     for row in rows.iter().take(MAX_REVIEWERS) {
         match reviewer(row) {
             Some(reviewer) => reviewers.push(reviewer),
-            None => notice(overview, "Some Entire reviewer states could not be read."),
+            None => error(overview, "Some Entire reviewer states could not be read."),
         }
     }
     if rows.len() > MAX_REVIEWERS {
-        notice(
+        fact(
             overview,
             &format!(
                 "Entire listed more than {MAX_REVIEWERS} reviewers; only the first {MAX_REVIEWERS} are shown."
@@ -379,9 +398,17 @@ fn bounded(text: &str, max: usize) -> String {
     display_text(text).chars().take(max).collect()
 }
 
-fn notice(overview: &mut Overview, text: &str) {
-    if !overview.notices.iter().any(|existing| existing == text) {
-        overview.notices.push(text.into());
+fn fact(overview: &mut Overview, text: &str) {
+    notice(overview, ReviewNotice::Fact(text.into()));
+}
+
+fn error(overview: &mut Overview, text: &str) {
+    notice(overview, ReviewNotice::Error(text.into()));
+}
+
+fn notice(overview: &mut Overview, item: ReviewNotice) {
+    if !overview.notices.contains(&item) {
+        overview.notices.push(item);
     }
 }
 
@@ -504,7 +531,7 @@ mod tests {
         assert!(
             got.notices
                 .iter()
-                .any(|n| n.contains("Build failed See the CI log"))
+                .any(|n| matches!(n, ReviewNotice::Fact(text) if text.contains("Build failed See the CI log")))
         );
         assert_eq!(got.decision, None);
     }
@@ -523,10 +550,23 @@ mod tests {
             assert!(got.checks.is_empty());
             assert!(!got.notices.is_empty());
         }
-        for data in [Value::Null, json!({}), json!([])] {
+        for data in [
+            Value::Null,
+            json!({}),
+            json!([]),
+            json!("unknown"),
+            json!(false),
+        ] {
             let got = loaded(&data);
             assert!(got.checks.is_empty());
-            assert!(!got.notices.is_empty());
+            if data.is_null() {
+                assert!(matches!(got.notices.as_slice(), [ReviewNotice::Fact(_)]));
+            } else {
+                assert!(
+                    matches!(got.notices.as_slice(), [ReviewNotice::Error(_)]),
+                    "{data}"
+                );
+            }
         }
         let mut got = Overview::default();
         let mut unpinned = good;
@@ -550,6 +590,7 @@ mod tests {
             ("status", Value::Null),
         ];
         for (field, value) in changes {
+            let reported_stale = field == "stale_reason" || value == "stale";
             let mut stale = gate("passed");
             stale[field] = value;
             let got = loaded(&evidence(vec![stale, gate("passed")], "available", vec![]));
@@ -560,10 +601,24 @@ mod tests {
             );
             assert_ne!(got.checks[0].status, "completed", "{field}");
             assert_eq!(got.checks[1].conclusion.as_deref(), Some("success"));
-            assert!(
-                got.notices.iter().any(|n| n.starts_with("Entire gate")),
-                "{field}"
+            let notice = got
+                .notices
+                .iter()
+                .find(|n| n.text().starts_with("Entire gate"))
+                .unwrap();
+            assert_eq!(
+                matches!(notice, ReviewNotice::Fact(_)),
+                reported_stale,
+                "{field}: {notice:?}"
             );
+            if reported_stale {
+                assert_eq!(got.checks[0].status, "pending");
+                assert!(
+                    got.notices
+                        .iter()
+                        .all(|n| matches!(n, ReviewNotice::Fact(_)))
+                );
+            }
         }
     }
 
@@ -583,7 +638,9 @@ mod tests {
             });
             let got = loaded(&evidence(vec![not_applicable], "available", vec![]));
             assert_eq!(got.checks[0].conclusion.as_deref(), Some("not_applicable"));
-            assert!(got.notices.iter().any(|n| n.contains("was not evaluated")));
+            assert!(got.notices.iter().any(
+                |n| matches!(n, ReviewNotice::Fact(text) if text.contains("was not evaluated"))
+            ));
         }
     }
 
@@ -682,7 +739,9 @@ mod tests {
         assert_eq!(
             got.notices
                 .iter()
-                .filter(|n| n.contains("could not be read"))
+                .filter(
+                    |n| matches!(n, ReviewNotice::Error(text) if text.contains("could not be read"))
+                )
                 .count(),
             2
         );
@@ -695,7 +754,9 @@ mod tests {
             data["checks"] = bad;
             let got = loaded(&data);
             assert!(got.checks.is_empty());
-            assert!(got.notices.iter().any(|n| n.contains("valid CI run list")));
+            assert!(got.notices.iter().any(
+                |n| matches!(n, ReviewNotice::Error(text) if text.contains("valid CI run list"))
+            ));
         }
     }
 
@@ -750,18 +811,20 @@ mod tests {
         let mut got = Overview {
             description: Some("Description".into()),
             captured_at: Some(17),
-            notices: vec!["Local drafts stay local.".into()],
+            notices: vec![ReviewNotice::Fact("Local drafts stay local.".into())],
             ..Overview::default()
         };
         apply(&mut got, &evidence(vec![], "available", vec![]), HEAD);
         assert_eq!(got.description.as_deref(), Some("Description"));
         assert_eq!(got.captured_at, Some(17));
-        assert!(got.notices.iter().any(|n| n == "Local drafts stay local."));
         assert!(
             got.notices
                 .iter()
-                .any(|n| n.contains("no external CI runs"))
+                .any(|n| n.text() == "Local drafts stay local.")
         );
+        assert!(got.notices.iter().any(
+            |n| matches!(n, ReviewNotice::Fact(text) if text.contains("no external CI runs"))
+        ));
     }
 
     #[test]
@@ -799,7 +862,7 @@ mod tests {
         assert!(
             got.notices
                 .iter()
-                .any(|n| n.contains("reviewer states could not be read"))
+                .any(|n| matches!(n, ReviewNotice::Error(text) if text.contains("reviewer states could not be read")))
         );
         assert_eq!(got.decision, None);
 

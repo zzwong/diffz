@@ -45,15 +45,17 @@ fn path_encoder() {
 #[test]
 fn check_metadata_distinguishes_running_and_completed() {
     let running = diffz_adapters::github::check_row(
-        &serde_json::json!({"name":"Build","status":"in_progress","conclusion":null}),
+        &serde_json::json!({"id":1,"name":"Build","status":"in_progress","conclusion":null}),
         "Workflow",
-    );
+    )
+    .unwrap();
     assert_eq!(running.status, "in_progress");
     assert!(running.conclusion.is_none());
     let failed = diffz_adapters::github::check_row(
-        &serde_json::json!({"context":"Tests","state":"failure"}),
+        &serde_json::json!({"id":2,"context":"Tests","state":"failure"}),
         "Status",
-    );
+    )
+    .unwrap();
     assert_eq!(failed.conclusion.as_deref(), Some("failure"));
 }
 
@@ -72,7 +74,23 @@ fn failed_gh_run_reports_its_redacted_stderr() {
         .to_string();
     assert_eq!(
         err,
-        "gh exited before a full HTTP response arrived (exit Some(1)); gh reported: mise ERROR no tasks defined in ~ token [redacted]; verify gh auth status covers this host"
+        "gh exited before a full HTTP response arrived (exit 1). gh reported: mise ERROR no tasks defined in ~ token [redacted]. Verify that gh auth status covers this host."
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn a_truncated_cli_diagnostic_ends_with_only_an_ellipsis() {
+    let temp = tempfile::tempdir().unwrap();
+    let gh = temp.path().join("gh");
+    fake_cli::write_executable(&gh, "#!/bin/sh\nprintf '%0400d' 0 >&2\nexit 1\n");
+    let err = diffz_adapters::github::GithubReader::new(gh)
+        .account("github.com", diffz_core::provider::Cancellation::default())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.ends_with("… Verify that gh auth status covers this host."),
+        "{err}"
     );
 }
 
@@ -80,9 +98,18 @@ fn failed_gh_run_reports_its_redacted_stderr() {
 #[cfg(unix)]
 fn pipelined_snapshot_rechecks_head_and_account_and_refetches_after_a_move() {
     use diffz_adapters::github::GithubReader;
-    use diffz_core::provider::Cancellation;
+    use diffz_core::{provider::Cancellation, review_details::CheckCollection};
 
-    for mode in ["head-keeps-moving", "account-changes", "head-moves-once"] {
+    for mode in [
+        "head-keeps-moving",
+        "account-changes",
+        "head-moves-once",
+        "http-errors",
+        "conversation-error",
+        "malformed-lists",
+        "mixed-rows",
+        "conflicting-results",
+    ] {
         let temp = tempfile::tempdir().unwrap();
         let gh = temp.path().join("gh");
         std::fs::write(temp.path().join("mode"), mode).unwrap();
@@ -93,7 +120,19 @@ set -eu
 cd "$(dirname "$0")"
 mode="$(cat mode)"
 for endpoint do :; done
-http() { printf 'HTTP/2 200\r\n\r\n%s' "$1"; }
+http() {
+    case "$mode:$endpoint" in
+        malformed-lists:*/issues/1/comments*|malformed-lists:*/actions/runs*) printf 'HTTP/2 200\r\n\r\n"private"' ;;
+        malformed-lists:*/check-runs*) printf 'HTTP/2 200\r\n\r\n{"check_runs":"private"}' ;;
+        malformed-lists:*/status*) printf 'HTTP/2 200\r\n\r\n{"statuses": private}' ;;
+        conflicting-results:*/check-runs*) printf 'HTTP/2 200\r\n\r\n{"check_runs":[{"id":1,"name":"Build","status":"in_progress","conclusion":"success"},{"id":2,"name":"Test","status":"queued","conclusion":null}]}' ;;
+        mixed-rows:*/check-runs*) printf 'HTTP/2 200\r\n\r\n{"check_runs":[null,{"id":1,"name":"Test","status":"queued"},{"id":2,"status":"queued"},{"id":"private","name":"Test","status":"queued"}]}' ;;
+        mixed-rows:*/actions/runs*) printf 'HTTP/2 200\r\n\r\n{"workflow_runs":[{"id":3,"name":"Build","status":"completed","conclusion":"success"},{"id":4,"name":"Build"},{"id":5,"name":" ","status":"queued"}]}' ;;
+        mixed-rows:*/status*) printf 'HTTP/2 200\r\n\r\n{"statuses":[{"id":6,"context":"CI","state":"pending"},{"id":7,"state":"success"},{"id":8,"context":"CI","state":null}]}' ;;
+        conversation-error:*/issues/1/comments*|http-errors:*/issues/1/comments*|http-errors:*/actions/runs*) printf 'HTTP/2 503\r\n\r\nprivate' ;;
+        *) printf 'HTTP/2 200\r\n\r\n%s' "$1" ;;
+    esac
+}
 barrier() {
     group="$1"
     touch "$group-$2"
@@ -168,6 +207,75 @@ esac
                 assert_eq!(
                     result.unwrap_err().to_string(),
                     "the GitHub account changed while the snapshot was captured",
+                );
+                1
+            }
+            "conflicting-results" => {
+                use diffz_core::review_details::ReviewNotice;
+                let overview = result.unwrap().overview;
+                assert_eq!(overview.check_collection, Some(CheckCollection::Incomplete));
+                assert_eq!(overview.checks.len(), 1);
+                assert_eq!(overview.checks[0].name, "Test");
+                assert_eq!(overview.checks[0].status, "queued");
+                assert_eq!(overview.checks[0].conclusion, None);
+                assert_eq!(
+                    overview.notices,
+                    [ReviewNotice::Error(
+                        "Some check metadata could not be read.".into()
+                    )]
+                );
+                1
+            }
+            "mixed-rows" | "malformed-lists" => {
+                use diffz_core::review_details::ReviewNotice;
+                let overview = result.unwrap().overview;
+                assert_eq!(overview.check_collection, Some(CheckCollection::Incomplete));
+                let saved = serde_json::to_string(&overview.notices).unwrap();
+                assert!(!saved.contains("private"));
+                assert!(
+                    overview
+                        .notices
+                        .iter()
+                        .all(|n| matches!(n, ReviewNotice::Error(s) if s.len() < 100))
+                );
+                if mode == "mixed-rows" {
+                    assert_eq!(
+                        overview
+                            .checks
+                            .iter()
+                            .map(|c| c.name.as_str())
+                            .collect::<Vec<_>>(),
+                        ["Test", "Build", "CI"]
+                    );
+                    assert_eq!(overview.notices.len(), 3);
+                } else {
+                    assert!(overview.checks.is_empty());
+                    assert_eq!(overview.notices.len(), 4);
+                }
+                1
+            }
+            "conversation-error" => {
+                let overview = result.unwrap().overview;
+                assert_eq!(overview.check_collection, Some(CheckCollection::Complete));
+                assert!(overview.checks.is_empty());
+                assert_eq!(overview.notices.len(), 1);
+                1
+            }
+            "http-errors" => {
+                use diffz_core::review_details::ReviewNotice;
+                let snapshot = result.unwrap();
+                assert_eq!(
+                    snapshot.overview.check_collection,
+                    Some(CheckCollection::Incomplete)
+                );
+                let error =
+                    "GitHub read failed with HTTP 503; no credentials or content were logged.";
+                assert_eq!(
+                    snapshot.overview.notices,
+                    [
+                        ReviewNotice::Error(format!("Workflow metadata unavailable: {error}")),
+                        ReviewNotice::Error(format!("Conversation unavailable: {error}")),
+                    ]
                 );
                 1
             }
