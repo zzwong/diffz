@@ -1738,6 +1738,68 @@ mod tests {
         assert_eq!(thread(&note).unwrap().side, Some(Side::Right));
     }
     #[test]
+    fn signed_rows_require_both_cursors_even_for_empty_ranges() {
+        let patch = parse_patch(b"diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -10,3 +20,3 @@\n context\n-old\n+new\n last\n@@ -30,0 +31 @@\n+insert\n@@ -41 +41,0 @@\n-remove\n", Default::default()).unwrap();
+        for (side, line, hunk, valid) in [
+            ("LEFT", 11, "@@ -11 +999,0 @@\n-old", false),
+            ("RIGHT", 21, "@@ -999,0 +21 @@\n+new", false),
+            ("LEFT", 11, "@@ -11 +20,0 @@\n-old", true),
+            ("RIGHT", 21, "@@ -11,0 +21 @@\n+new", true),
+            ("LEFT", 11, "@@ -11 +21,0 @@\n-old", false),
+            ("RIGHT", 21, "@@ -10,0 +21 @@\n+new", false),
+            ("LEFT", 11, "@@ -11,2 +21,2 @@\n-old", true),
+            ("LEFT", 11, "@@ -11 +21,2 @@\n-old", false),
+            ("LEFT", 11, "@@ -11,2 +21 @@\n-old", false),
+            ("LEFT", 11, "@@ -11 +20,0 @@\n-old\n+new", false),
+            ("LEFT", 11, "@@ -11,2 +20,2 @@\n-old", false),
+            ("RIGHT", 21, "@@ -11 +21 @@\n+new", false),
+            ("RIGHT", 31, "@@ -30,0 +31 @@\n+insert", true),
+            ("LEFT", 41, "@@ -41 +41,0 @@\n-remove", true),
+        ] {
+            let note = serde_json::json!({"id":1,"user":{"login":"Bo"},"body":"Keep","path":"a.rs","side":side,"line":line,"diff_hunk":hunk});
+            let comment = checked_thread(&note, &patch).unwrap();
+            let saved: ThreadComment =
+                serde_json::from_value(serde_json::to_value(comment).unwrap()).unwrap();
+            assert_eq!(saved.side.is_some(), valid, "{hunk}");
+            assert_eq!(saved.body, "Keep");
+        }
+    }
+
+    #[test]
+    fn excerpt_crlf_distinguishes_source_cr_at_eof() {
+        for (source, excerpt, valid) in [
+            ("value\r\n", "value\r", true),
+            ("value\r\n", "value\r\n", true),
+            ("value\r\n", "value", true),
+            ("value\n", "value\r", false),
+            ("value\r\r\n", "value\r\r", true),
+            ("value\r\r\n", "value\r", false),
+            ("value\r\n\\ No newline at end of file\n", "value\r\n", true),
+            (
+                "value\r\n\\ No newline at end of file\n",
+                "value\r\n\\ No newline at end of file",
+                true,
+            ),
+            ("value\r\n\\ No newline at end of file\n", "value\r", true),
+            ("value\r\n\\ No newline at end of file\n", "value", false),
+            ("value\r\n", "value\r\n\\ No newline at end of file", false),
+        ] {
+            let header = "@@ -1 +1 @@\n-before\r\n+";
+            let text = format!("diff --git a/a b/a\n--- a/a\n+++ b/a\n{header}{source}");
+            let patch = parse_patch(text.as_bytes(), Default::default()).unwrap();
+            assert_eq!(
+                patch.files[0].hunks[0].matches_excerpt(
+                    &format!("{header}{excerpt}"),
+                    Side::Right,
+                    1
+                ),
+                valid,
+                "{source:?} vs {excerpt:?}"
+            );
+        }
+    }
+
+    #[test]
     fn review_comment_anchor_kind_distinguishes_file_from_missing_line() {
         let base = serde_json::json!({
             "id": 1,

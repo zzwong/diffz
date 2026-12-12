@@ -104,46 +104,73 @@ impl SideRows {
     }
 }
 impl Hunk {
+    /// Lines consumed before the first row. A zero-length range names the
+    /// preceding line, not the next one (including at the start of a file).
+    fn cursors(&self) -> (u32, u32) {
+        let before = |start: u32, count| start.saturating_sub(u32::from(count != 0));
+        (
+            before(self.old_start, self.old_count),
+            before(self.new_start, self.new_count),
+        )
+    }
+
     /// GitHub can stop the comment's unified hunk at the anchor, before
-    /// the header counts are exhausted. Compare the supplied rows in order,
-    /// including both coordinates of context, without saving a second patch.
+    /// the header counts are exhausted. Locate its start on *both* sides,
+    /// then consume exactly the supplied prefix of that sequence of rows.
     pub fn matches_excerpt(&self, excerpt: &str, side: Side, line: u32) -> bool {
-        let mut lines = excerpt.lines();
+        let mut lines = excerpt.split_terminator('\n');
         let Some(header) = lines.next().and_then(|s| hunk_header(s.as_bytes(), 0).ok()) else {
             return false;
         };
-        let mut old = header.old_start;
-        let mut new = header.new_start;
         let mut rows = self.rows.iter();
-        let mut first = true;
-        let mut anchored = false;
-        for text in lines {
-            if text == "\\ No newline at end of file" {
-                continue;
+        let mut cursors = self.cursors();
+        while cursors != header.cursors() {
+            let Some(row) = rows.next() else { return false };
+            cursors.0 = row.old_line.unwrap_or(cursors.0);
+            cursors.1 = row.new_line.unwrap_or(cursors.1);
+        }
+        // The two ranges must describe a possible slice. Check its boundary
+        // against known rows even when the provider omits the tail text.
+        let (mut old, mut new) = (header.old_count, header.new_count);
+        let mut length = 0;
+        for row in rows.clone() {
+            if old == 0 && new == 0 {
+                break;
             }
-            let (left, right) = match text.as_bytes().first() {
-                Some(b' ') => (Some(old), Some(new)),
-                Some(b'-') => (Some(old), None),
-                Some(b'+') => (None, Some(new)),
-                _ => return false,
-            };
-            let matches = |r: &&PatchRow| r.old_line == left && r.new_line == right;
-            let row = if first {
-                first = false;
-                rows.find(matches)
-            } else {
-                rows.next().filter(matches)
-            };
-            let Some(row) = row else { return false };
-            if *row.text != text[1..]
-                || (left.is_some() && old - header.old_start >= header.old_count)
-                || (right.is_some() && new - header.new_start >= header.new_count)
-            {
+            if (row.old_line.is_some() && old == 0) || (row.new_line.is_some() && new == 0) {
                 return false;
             }
+            old -= u32::from(row.old_line.is_some());
+            new -= u32::from(row.new_line.is_some());
+            length += 1;
+        }
+        let mut rows = rows.take(length);
+        let mut anchored = false;
+        let mut eof_allowed = false;
+        for text in lines {
+            if text == "\\ No newline at end of file" && eof_allowed {
+                eof_allowed = false;
+                continue;
+            }
+            let Some(row) = rows.next() else { return false };
+            let prefix = match row.kind {
+                RowKind::Context => ' ',
+                RowKind::Removed => '-',
+                RowKind::Added => '+',
+            };
+            let Some(mut source) = text.strip_prefix(prefix) else {
+                return false;
+            };
+            // The last LF can be missing. Only a recorded CRLF allows a
+            // terminator CR; a bare CR before Git's EOF marker is source.
+            if row.ending == LineEnding::CrLf {
+                source = source.strip_suffix('\r').unwrap_or(source);
+            }
+            if source != &*row.text {
+                return false;
+            }
+            eof_allowed = row.ending == LineEnding::None;
             anchored |= row.number(side) == Some(line);
-            old += u32::from(left.is_some());
-            new += u32::from(right.is_some());
         }
         anchored
     }
