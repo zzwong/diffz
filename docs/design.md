@@ -233,7 +233,8 @@ state directory and opens no review.
   six-pixel drag strip in the Tab order. Its focus ring follows the strip as
   Left and Right move it, whether the panel is docked or floating. Each
   side solves the ring against its own ground, `Surface` on the panel and
-  `Base` on the page. The Frames gallery has a keyboard example.
+  `Base` on the page. In Frames, Tab scrolls the divider into view. Drag it
+  or use Left and Right.
 - `rows.rs`: `ListRow` with the cursor, current and chosen looks above (its tail
   can be set in the code font), match letters, one or several keycaps, a check
   for the row in use, an optional code prefix (a short SHA), a line of chips, a
