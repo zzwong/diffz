@@ -225,6 +225,103 @@ fn unavailable_occurrences_are_inert_after_ingest_and_projection() {
 }
 
 #[test]
+fn hidden_comments_do_not_join_placeholders_to_links_in_either_preview() {
+    for (raw, expected, expected_links) in [
+        (
+            "![Grid](data:image/png,DEMO)<!-- draft -->(now).",
+            "[Image unavailable] (now).",
+            vec![],
+        ),
+        (
+            "Wait!<!-- a -->![Grid](data:image/png,DEMO)<!-- b --><!-- c -->(now).",
+            "Wait! [Image unavailable] (now).",
+            vec![],
+        ),
+        (
+            "[Note]<!-- a -->![Grid](data:image/png,DEMO)<!-- b -->[info](guide).",
+            "[Note] [Image unavailable] [info](guide).",
+            vec!["guide"],
+        ),
+    ] {
+        let stored = filter_media(raw, |_| false);
+        let parts = blocks(&review(&stored));
+        let [Block::Text(text)] = parts.as_slice() else {
+            panic!()
+        };
+        for preview in [super::super::visible_markdown(&stored), text.clone()] {
+            let tree = markdown::to_mdast(&preview, &markdown::ParseOptions::gfm()).unwrap();
+            let links: Vec<_> = markup::Document::new(&tree)
+                .nodes
+                .into_iter()
+                .filter_map(|node| match node {
+                    Node::Link(l) => Some(l.url.as_str()),
+                    Node::LinkReference(_) | Node::Image(_) | Node::ImageReference(_) => {
+                        panic!("unexpected resource")
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(links, expected_links);
+            assert_eq!(preview, expected);
+            assert_eq!(tree.to_string(), expected.replace("[info](guide)", "info"));
+        }
+    }
+}
+
+#[test]
+fn nested_images_never_grant_a_read_or_hide_sensitive_destinations() {
+    let stable = "![Toolbar ![Grid](a.png)](https://example.org/grid.png)";
+    assert_eq!(filter_media(stable, |_| false), stable);
+    assert!(images(&review(stable)).is_empty());
+    assert_eq!(parsed_links(stable), ["https://example.org/grid.png"]);
+    let nested = "![A ![B ![C](data:image/png,DEMO)](b) ![D](https://example.org/d?sig=demo)](https://example.org/a)";
+    let safe = filter_media(nested, |u| u.ends_with("?sig=demo"));
+    assert_eq!(
+        safe,
+        "![A ![B [Image unavailable]](b) [Image unavailable]](https://example.org/a)"
+    );
+    assert!(images(&review(&safe)).is_empty());
+    let reference = "![![Preview][grid]](a.png)\n\n[grid]: https://example.org/full?sig=demo";
+    assert_eq!(
+        filter_media(reference, |u| u.ends_with("?sig=demo")),
+        "![[Image unavailable]](a.png)\n\n"
+    );
+    let example = "![Toolbar `![example](data:image/png,example)`](https://example.org/a)";
+    assert_eq!(filter_media(example, |_| false), example);
+}
+
+#[test]
+fn hidden_image_examples_also_withhold_nested_data() {
+    let raw = "<!-- ![A ![B](data:image/png,DEMO)](a) -->";
+    assert_eq!(
+        filter_media(raw, |_| false),
+        "<!-- ![A [Image unavailable]](a) -->"
+    );
+}
+
+#[test]
+fn deep_image_and_html_nesting_stays_text_only() {
+    let raw = format!(
+        "{}![Grid](data:image/png,DEMO){}",
+        "![outer ".repeat(256),
+        "](https://example.org/grid.png)".repeat(256)
+    );
+    let stored = filter_media(&raw, |_| false);
+    assert!(!stored.contains("DEMO"));
+    assert!(images(&review(&stored)).is_empty());
+    let signed = raw.replace("data:image/png,DEMO", "https://example.org/a?sig=DEMO");
+    assert!(!filter_media(&signed, |u| u.contains("?sig=")).contains("DEMO"));
+    let stable = raw.replace("data:image/png,DEMO", "preview.png?size=2");
+    assert!(filter_media(&stable, |_| false) == stable);
+    let wrapped = format!(
+        "{}\n\n![Grid](https://example.org/a)\n\n{}",
+        "<aside>".repeat(4096),
+        "</aside>".repeat(4096)
+    );
+    assert!(images(&review(&wrapped)).is_empty());
+}
+
+#[test]
 fn punctuation_stays_prose_through_both_description_projections() {
     let hidden = filter_media(
         "Wait!<!-- hidden -->![grid](data:image/png,DEMO)(later)",

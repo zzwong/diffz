@@ -501,7 +501,12 @@ fn visible_with(
             }
         } else {
             separate_code_delimiters(&mut visible, rest, comment_gap);
-            if comment_gap && visible.ends_with('!') && rest.starts_with(description::UNAVAILABLE) {
+            // A hidden gap can expose either delimiter of a link or image.
+            if comment_gap
+                && ((visible.ends_with(['!', ']']) && rest.starts_with(description::UNAVAILABLE))
+                    || (visible.ends_with(description::UNAVAILABLE)
+                        && rest.starts_with(['(', '[', ':'])))
+            {
                 visible.push(' ');
             } else if comment_gap && project.is_some() {
                 // A removed comment must not join the two halves of an image opener.

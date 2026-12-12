@@ -165,7 +165,9 @@ fn picture(review: &Arc<Snapshot>, body: &str, node: &Node) -> Option<Picture> {
                 .strip_suffix(')')?
                 .strip_suffix(&i.url)?
                 .strip_suffix("](")?;
-            if i.title.is_some() || suffix.contains(['<', '>', '\n', '\r']) {
+            // GFM flattens nested labels into alt text and can omit inner images entirely.
+            let label = suffix.strip_prefix("![")?;
+            if i.title.is_some() || label.contains(['[', ']', '<', '>', '\n', '\r']) {
                 return None;
             }
             (i.alt.as_str(), i.url.as_str(), None, suffix.len() + 2)

@@ -96,6 +96,8 @@ mod tests {
             "See [comma](https://docs.example.org/grammar?token=comma).",
             "See [`https://docs.example.org/?token=comma`](https://docs.example.org/?sig=term).",
             "`https://docs.example.org/grammar?token=comma`",
+            "Example: `https://docs.example.org/grammar?%74oken=comma`.",
+            "First `https://example.org/x?%74oken=DEMO` Last",
             "`<source srcset='https://example.org/a.png?sig=example'>`",
             "[Grid](https://docs.example.org/?token=grid) ![Grid](https://example.org/a.png)",
             "See [**comma**][c] or [c].\n\n[c]: https://docs.example.org/grammar?signature=comma",
@@ -106,6 +108,27 @@ mod tests {
         ] {
             assert_eq!(for_storage(raw), raw);
         }
+    }
+
+    #[test]
+    fn code_labels_do_not_repeat_withheld_addresses() {
+        let image = "https://private-user-images.githubusercontent.com/a.png?jwt=DEMO";
+        for link in [
+            format!("[`{image}`]({image})"),
+            format!("[`{image}`][grid]\n\n[grid]: {image}"),
+        ] {
+            assert_eq!(for_storage(&link).trim(), "[Image unavailable]");
+        }
+        let body = format!("[See `{image}` or `Grid`]({image})");
+        assert_eq!(
+            for_storage(&body),
+            "See [Image unavailable] or `Grid` [Image unavailable]"
+        );
+        let docs = "`https://docs.example.org/grammar?%74oken=comma`";
+        assert_eq!(
+            for_storage(&format!("[{docs}]({image})")),
+            format!("{docs} [Image unavailable]")
+        );
     }
 
     #[test]
@@ -186,7 +209,9 @@ mod tests {
         for token in [
             "![a](https://example.org/a?X-Amz-Signature=DEMO)",
             "<img src='https://example.org/x?size=2&amp;sig=DEMO'>",
-            "`https://example.org/x?%74oken=DEMO`",
+            "`https://example.org/x.png?%74oken=DEMO`",
+            "`https://user-images.githubusercontent.com/x?%74oken=DEMO`",
+            "![Grid](https://example.org/x?%74oken=DEMO)",
             "[ref]: https://private-user-images.githubusercontent.com/a?jwt=DEMO",
             "<!-- ![a](data:image/jpeg;base64,DEMO) -->",
             "<img src=\"DATA:image/svg+xml,<svg>DEMO</svg>\">",

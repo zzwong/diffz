@@ -98,6 +98,13 @@ fn filter(body: &str, signed: fn(&str) -> bool, plain: bool) -> String {
     };
     let mut doc = Document::new(&root);
     let mut edits = vec![];
+    let nested = nested_images(body, &doc, &options, signed, 0, &mut edits);
+    for node in &nested {
+        if let Node::ImageReference(i) = node {
+            doc.image_labels.insert(&i.identifier);
+        }
+        doc.nodes.push(node);
+    }
     let Some(code) = super::super::code_ranges(&root) else {
         return UNAVAILABLE.into();
     };
@@ -158,12 +165,8 @@ fn filter(body: &str, signed: fn(&str) -> bool, plain: bool) -> String {
         .iter()
         .filter_map(|(&id, d)| sensitive_def(d).then_some(id))
         .collect();
-    let mut link_end = 0;
     for &node in &doc.nodes {
         let range = span(node).unwrap();
-        if matches!(node, Node::Link(_) | Node::LinkReference(_)) {
-            link_end = range.end;
-        }
         let remove = match node {
             Node::Image(i) => sensitive(&i.url, true),
             Node::ImageReference(i) => labels.contains(i.identifier.as_str()),
@@ -173,19 +176,29 @@ fn filter(body: &str, signed: fn(&str) -> bool, plain: bool) -> String {
             }
             Node::Link(l) => sensitive(&l.url, wraps_image(range.clone())),
             Node::LinkReference(l) => labels.contains(l.identifier.as_str()),
-            // Never redact a code-formatted label. Keep the existing guard for a
-            // standalone credential URL whose signing key is percent-encoded.
-            Node::InlineCode(c) if range.start >= link_end => {
+            Node::InlineCode(c) => {
                 !c.value.contains(char::is_whitespace)
                     && signed(&c.value)
-                    && (image_address(&c.value) || encoded_key(&c.value))
+                    && image_address(&c.value)
             }
             _ => false,
         };
         if remove {
-            // Keep the author's label and any nested edits. Autolinks have no
-            // independent label: their displayed text is the destination itself.
-            if body[range.clone()].starts_with('[')
+            // A repeated address is not an independent label, even in backticks.
+            let destination = match node {
+                Node::Link(l) => Some(&l.url),
+                Node::LinkReference(l) => {
+                    doc.definitions.get(l.identifier.as_str()).map(|d| &d.url)
+                }
+                _ => None,
+            };
+            let repeated = match node.children().map(Vec::as_slice) {
+                Some([Node::InlineCode(c)]) => Some(&c.value) == destination,
+                Some([Node::Text(t)]) => Some(&t.value) == destination,
+                _ => false,
+            };
+            if !repeated
+                && body[range.clone()].starts_with('[')
                 && let Some(last) = node.children().and_then(|children| children.last())
                 && let Some(label) = span(last)
             {
@@ -207,8 +220,65 @@ fn filter(body: &str, signed: fn(&str) -> bool, plain: bool) -> String {
     )
 }
 
+// GFM discards an image's children when building its alt text. Turn just
+// the enclosing openers into ordinary labels, keeping byte offsets, code
+// and reference definitions intact. Bound the passes even for deep input.
+fn nested_images(
+    body: &str,
+    doc: &Document<'_>,
+    options: &markdown::ParseOptions,
+    signed: fn(&str) -> bool,
+    offset: usize,
+    edits: &mut Edits,
+) -> Vec<Node> {
+    const MAX_PASSES: usize = 8;
+    let parents_in = |doc: &Document<'_>| {
+        doc.nodes
+            .iter()
+            .filter(|n| matches!(n, Node::Image(_) | Node::ImageReference(_)))
+            .filter_map(|n| span(n))
+            .filter(|r| body[r.start + 2..r.end].contains("!["))
+            .collect::<Vec<_>>()
+    };
+    let mut parents = parents_in(doc);
+    let mut nested = Vec::new();
+    if parents.is_empty() {
+        return nested;
+    }
+    let mut masked = body.to_owned();
+    for _ in 0..MAX_PASSES {
+        for r in &parents {
+            masked.replace_range(r.start..r.start + 1, "x");
+        }
+        let Ok(root) = markdown::to_mdast(&masked, options) else {
+            break;
+        };
+        let mut layer = Document::new(&root);
+        layer.nodes.retain(|n| {
+            matches!(n, Node::Image(_) | Node::ImageReference(_))
+                && span(n).is_some_and(|r| html::inside(&parents, r.start))
+        });
+        parents = parents_in(&layer);
+        nested.extend(layer.nodes.into_iter().cloned());
+        if parents.is_empty() {
+            return nested;
+        }
+    }
+    // At the limit check destination tails once, rather than reparse every
+    // ancestor. Withhold the unresolved image, never the surrounding prose.
+    for r in parents {
+        if body[r.clone()].split("](").skip(1).any(|tail| {
+            let url = html::decode(tail.trim_start().trim_start_matches('<'));
+            embedded(&url, true) || signed(&url)
+        }) {
+            edits.push((offset + r.start..offset + r.end, Replacement::Image));
+        }
+    }
+    nested
+}
+
 fn filter_html(
-    tags: &[html::Tag],
+    tags: &[html::Tag<'_>],
     end: usize,
     wraps_image: impl Fn(Range<usize>) -> bool,
     sensitive: impl Fn(&str, bool) -> bool,
@@ -266,14 +336,6 @@ fn apply(body: &str, mut edits: Edits, placeholder: &str) -> String {
     result
 }
 
-fn encoded_key(url: &str) -> bool {
-    url.split_once('?').is_some_and(|(_, query)| {
-        query
-            .split('&')
-            .any(|pair| pair.split_once('=').is_some_and(|(k, _)| k.contains('%')))
-    })
-}
-
 // A nonempty query parameter alone says nothing about an ordinary prose link.
 fn image_address(url: &str) -> bool {
     let path = url
@@ -293,8 +355,11 @@ fn image_address(url: &str) -> bool {
 }
 
 fn data_examples(raw: &str, offset: usize, signed: fn(&str) -> bool, edits: &mut Edits) {
-    if let Ok(root) = markdown::to_mdast(raw, &markdown::ParseOptions::gfm()) {
-        for node in Document::new(&root).nodes {
+    let options = markdown::ParseOptions::gfm();
+    if let Ok(root) = markdown::to_mdast(raw, &options) {
+        let doc = Document::new(&root);
+        let nested = nested_images(raw, &doc, &options, signed, offset, edits);
+        for node in doc.nodes.into_iter().chain(&nested) {
             if let Node::Image(i) = node
                 && (embedded(&i.url, true) || signed(&i.url))
                 && let Some(range) = span(node)

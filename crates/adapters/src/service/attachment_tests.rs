@@ -276,23 +276,8 @@ fn validates_every_hop_and_rejects_mixed_resolution_before_connect() {
     assert_eq!(f.calls(), "dns\ncurl\n".repeat(7) + "dns\n");
 }
 
-#[test]
-fn mixed_media_stays_inert_in_home_description_and_inflated_snapshots() {
-    let f = Fixture::new();
-    let prose = "See [comma](https://docs.example.org/grammar?token=comma) and [period][dot].\n\n[dot]: https://docs.example.org/grammar?token=period";
-    let body = format!(
-        "{prose}\n\nWait!![Chart]({FIRST})(before saving).\n\n\
-        <picture><source media='(dark)' srcset='{OUTSIDE}?sig=DEMO_DARK 2x'><img src='light.png'></picture>\n\n\
-        <a href='{OUTSIDE}?token=DEMO_FULL'>Full <img src='thumb.png'></a>\n\n\
-        <p align='center'>![Inline](data:image/png;base64,DEMO_CENTER)</p>\n\nAfter."
-    );
-    let safe = format!(
-        "{prose}\n\nWait! [Image unavailable] (before saving).\n\n\
-        <picture>[Image unavailable]<img src='light.png'></picture>\n\n\
-        <a>Full <img src='thumb.png'></a> [Image unavailable]\n\n\
-        <p align='center'>[Image unavailable]</p>\n\nAfter."
-    );
-    let s = f.open(&body);
+fn check_description(f: &Fixture, body: &str, safe: &str) -> Arc<Snapshot> {
+    let s = f.open(body);
     let home = f.briefing();
     let db = rusqlite::Connection::open(f.dir.path().join("state/review.sqlite3")).unwrap();
     let packed: Vec<u8> = db
@@ -314,11 +299,101 @@ fn mixed_media_stays_inert_in_home_description_and_inflated_snapshots() {
     assert_eq!(home, safe);
     for snapshot in [s.as_ref(), &stored, &resumed] {
         assert!(snapshot.verify_identity());
-        assert_eq!(
-            snapshot.overview.description.as_deref(),
-            Some(safe.as_str())
-        );
+        assert_eq!(snapshot.id, s.id);
+        assert_eq!(snapshot.overview.description.as_deref(), Some(safe));
     }
+    assert!(f.calls().is_empty());
+    s
+}
+
+#[test]
+fn nested_destinations_stay_out_of_home_and_inflated_snapshots() {
+    let f = Fixture::new();
+    let body = format!(
+        "![Toolbar ![Preview](data:image/png;base64,DEMO_INLINE)]({ENTRY})\n\n\
+         ![Grid ![Preview]({FIRST})]({OUTSIDE})"
+    );
+    let safe = format!(
+        "![Toolbar [Image unavailable]]({ENTRY})\n\n![Grid [Image unavailable]]({OUTSIDE})"
+    );
+    let s = check_description(&f, &body, &safe);
+    assert!(sources(&s).is_empty());
+}
+
+#[test]
+fn code_labels_and_examples_in_home_and_inflated_snapshots_require_media_evidence() {
+    let f = Fixture::new();
+    let docs = "`https://docs.example.org/grammar?%74oken=comma`";
+    let body = format!(
+        "See [`{FIRST}`]({FIRST}) and [`Grid`]({FIRST}).\n\n\
+         Example: {docs} and `{OUTSIDE}?%74oken=DEMO_FILE`."
+    );
+    let safe = format!(
+        "See [Image unavailable] and `Grid` [Image unavailable].\n\n\
+         Example: {docs} and [Image unavailable]."
+    );
+    check_description(&f, &body, &safe);
+}
+
+#[test]
+fn only_root_images_qualify_for_attachment_access_after_html_wrappers() {
+    let f = Fixture::new();
+    let mut body = String::new();
+    for (open, close) in [
+        ("<blockquote>", "</blockquote>"),
+        ("<ul>\n<li>", "</li>\n</ul>"),
+        ("<CENTER>", "</center>"),
+        ("<custom-view data-x='>'>", "</custom-view>"),
+        ("<section><!-- </section> -->", "</section>"),
+        ("<div/>", "</div>"),
+        ("<div></aside>", "</div>"),
+        ("<div><details></div></details>", "</div>"),
+    ] {
+        body.push_str(&format!(
+            "{open}\n\n![Nested]({ENTRY})\n\n<img width='3' height='4' src='{ENTRY}'>\n\n{close}\n\n"
+        ));
+    }
+    let controls = format!(
+        "<hr><br/><!-- <div> -->\n\n`<blockquote>`\n\n![Root]({ENTRY})\n\n<img width='3' height='4' src='{ENTRY}'>"
+    );
+    body.push_str(&controls);
+    body.push_str(&format!("\n\n<aside>\n\n![Unclosed]({ENTRY})"));
+    let s = f.open(&body);
+    assert_eq!(s.overview.description.as_deref(), Some(body.as_str()));
+    let grants: Vec<_> = description::blocks(&s)
+        .into_iter()
+        .filter_map(|block| match block {
+            Block::Image(p) => Some((p.span.start, f.services.description_access(&s, &p.source))),
+            Block::Text(_) => None,
+        })
+        .collect();
+    assert_eq!(
+        grants,
+        [
+            (body.find("![Root]").unwrap(), Access::Attachment),
+            (body.rfind("<img").unwrap(), Access::Attachment),
+        ]
+    );
+    assert!(f.calls().is_empty());
+}
+
+#[test]
+fn mixed_media_stays_inert_in_home_description_and_inflated_snapshots() {
+    let f = Fixture::new();
+    let prose = "See [comma](https://docs.example.org/grammar?token=comma) and [period][dot].\n\n[dot]: https://docs.example.org/grammar?token=period";
+    let body = format!(
+        "{prose}\n\nWait!![Chart]({FIRST})(before saving).\n\n\
+        <picture><source media='(dark)' srcset='{OUTSIDE}?sig=DEMO_DARK 2x'><img src='light.png'></picture>\n\n\
+        <a href='{OUTSIDE}?token=DEMO_FULL'>Full <img src='thumb.png'></a>\n\n\
+        <p align='center'>![Inline](data:image/png;base64,DEMO_CENTER)</p>\n\nAfter."
+    );
+    let safe = format!(
+        "{prose}\n\nWait! [Image unavailable] (before saving).\n\n\
+        <picture>[Image unavailable]<img src='light.png'></picture>\n\n\
+        <a>Full <img src='thumb.png'></a> [Image unavailable]\n\n\
+        <p align='center'>[Image unavailable]</p>\n\nAfter."
+    );
+    let s = check_description(&f, &body, &safe);
     let preview =
         diffz_core::review_details::visible_markdown(s.overview.description.as_deref().unwrap());
     assert_eq!(

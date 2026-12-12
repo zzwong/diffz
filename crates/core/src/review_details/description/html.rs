@@ -8,18 +8,18 @@ pub(super) enum Kind {
     Source,
     Anchor,
     EndAnchor,
-    Container,
-    EndContainer,
     Other,
 }
 
-pub(super) struct Tag {
+pub(super) struct Tag<'a> {
+    name: &'a str,
+    closing: bool,
     pub kind: Kind,
     pub span: Range<usize>,
     pub sources: Vec<String>,
 }
 
-pub(super) fn tags(raw: &str, offset: usize, code: &[Range<usize>]) -> Vec<Tag> {
+pub(super) fn tags<'a>(raw: &'a str, offset: usize, code: &[Range<usize>]) -> Vec<Tag<'a>> {
     let mut tags = Vec::new();
     let mut end = 0;
     for (at, _) in raw.match_indices('<') {
@@ -49,29 +49,36 @@ pub(super) fn containers(
     comments: &[Range<usize>],
 ) -> Vec<Range<usize>> {
     let mut ranges = Vec::new();
-    let mut depth = 0;
+    let mut stack: Vec<&str> = Vec::new();
     let mut start = 0;
-    for tag in tags(body, 0, code) {
-        if inside(comments, tag.span.start) {
+    let mut end = 0;
+    for (at, _) in body.match_indices('<') {
+        if at < end || inside(code, at) || inside(comments, at) {
             continue;
         }
-        match tag.kind {
-            Kind::Anchor | Kind::Container => {
-                if depth == 0 {
-                    start = tag.span.start;
+        let Some(tag) = parse(&body[at..], at, false) else {
+            continue;
+        };
+        end = tag.span.end;
+        if tag.closing {
+            // A stray closing tag cannot prove that another wrapper ended.
+            if stack
+                .last()
+                .is_some_and(|n| n.eq_ignore_ascii_case(tag.name))
+            {
+                stack.pop();
+                if stack.is_empty() {
+                    ranges.push(start..end);
                 }
-                depth += 1;
             }
-            Kind::EndAnchor | Kind::EndContainer if depth > 0 => {
-                depth -= 1;
-                if depth == 0 {
-                    ranges.push(start..tag.span.end);
-                }
+        } else if !void(tag.name) {
+            if stack.is_empty() {
+                start = at;
             }
-            _ => (),
+            stack.push(tag.name);
         }
     }
-    if depth > 0 {
+    if !stack.is_empty() {
         ranges.push(start..body.len());
     }
     ranges
@@ -83,7 +90,18 @@ pub(in crate::review_details) fn tag_len(raw: &str) -> Option<usize> {
     Some(parse(raw, 0, false)?.span.end)
 }
 
-fn parse(raw: &str, start: usize, collect: bool) -> Option<Tag> {
+// Only void HTML elements cannot enclose content. A trailing slash alone
+// doesn't close a non-void element in HTML.
+fn void(name: &str) -> bool {
+    [
+        "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param",
+        "source", "track", "wbr",
+    ]
+    .iter()
+    .any(|n| name.eq_ignore_ascii_case(n))
+}
+
+fn parse(raw: &str, start: usize, collect: bool) -> Option<Tag<'_>> {
     let mut rest = raw.strip_prefix('<')?;
     let closing = rest.starts_with('/');
     rest = rest.strip_prefix('/').unwrap_or(rest);
@@ -99,15 +117,6 @@ fn parse(raw: &str, start: usize, collect: bool) -> Option<Tag> {
         } else {
             Kind::Anchor
         }
-    } else if ["picture", "p", "div", "figure", "table", "details"]
-        .iter()
-        .any(|n| name.eq_ignore_ascii_case(n))
-    {
-        if closing {
-            Kind::EndContainer
-        } else {
-            Kind::Container
-        }
     } else if !closing && name.eq_ignore_ascii_case("img") {
         Kind::Image
     } else if !closing && name.eq_ignore_ascii_case("source") {
@@ -120,6 +129,8 @@ fn parse(raw: &str, start: usize, collect: bool) -> Option<Tag> {
         rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '/');
         if let Some(tail) = rest.strip_prefix('>') {
             return Some(Tag {
+                name,
+                closing,
                 kind,
                 span: start..start + raw.len() - tail.len(),
                 sources,
@@ -187,7 +198,7 @@ fn word<'a>(rest: &mut &'a str) -> &'a str {
     word
 }
 
-fn decode(mut raw: &str) -> String {
+pub(super) fn decode(mut raw: &str) -> String {
     let mut result = String::with_capacity(raw.len());
     while let Some((before, tail)) = raw.split_once('&') {
         result.push_str(before);
