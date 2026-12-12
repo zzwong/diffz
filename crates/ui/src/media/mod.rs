@@ -498,6 +498,10 @@ impl MediaView {
         if let Some(store) = &mut self.store
             && store.select(file)
         {
+            // End a pending action without withdrawing visible picture demand.
+            if let Some(description) = &mut self.description {
+                description.interrupt();
+            }
             self.reset_comparison();
         }
     }

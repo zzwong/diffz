@@ -1,13 +1,41 @@
 use super::*;
 
 impl Gallery {
+    pub(super) fn video_specimen(&self, cx: &mut Context<Self>) -> Div {
+        let skin = self.skin();
+        let press = Self::act(cx, |g, (), _, _| g.video_pressed = true);
+        let action = description_video(
+            0,
+            "sunset.mp4",
+            &self.video_focus,
+            &self.scroll,
+            skin,
+            self.video_press.clone(),
+            move |_, w, cx| {
+                press((), w, cx);
+            },
+        );
+        specimen(
+            "Description video",
+            Some(if self.video_pressed {
+                "Action received. No browser opened."
+            } else {
+                "Opens the pull request. Try the action here without opening a browser."
+            }),
+            skin,
+            pane(skin, LABEL_WIDTH * 2., action.test_support())
+                .relative()
+                .child(self.video_anchor.probe()),
+        )
+    }
+
     pub(super) fn description_specimen(&self, picture: &Picture, cx: &mut Context<Self>) -> Div {
         let skin = self.skin();
         let ready = || ImageMat::Ready(picture.description_preview());
         let external = if self.description_loaded {
             ready()
         } else {
-            ImageMat::Load(self.scroll.clone())
+            ImageMat::Load(self.scroll.clone(), self.load_press.clone())
         };
         let samples = [
             ImageMat::Pending,

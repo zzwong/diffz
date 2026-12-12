@@ -1,8 +1,57 @@
 use super::*;
+use gpui_kit::component::ElementExt;
+
+/// The action opens the review. Neither the card nor its callback takes a media URL.
+pub(crate) fn description_video(
+    id: usize,
+    name: &str,
+    focus: &FocusHandle,
+    scroll: &ScrollHandle,
+    skin: Skin,
+    press: PromptPress,
+    open: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let prompt = Prompt::new(scroll.clone(), Some(focus), press);
+    let on = Ground::Raised;
+    let action = button(("video-open", id), "Open in Browser", skin)
+        .on(on)
+        .style(crate::design::ButtonStyle::Quiet)
+        .a11y_label(format!("Open in Browser: pull request for {name}"))
+        .control(false)
+        .into_enabled()
+        .on_click(prompt.click(open));
+    let action = prompt
+        .guard(action)
+        .test_support()
+        .track_focus(&focus.clone().tab_stop(true));
+    card(("video-card", id), format!("Video: {name}"), skin)
+        .frame()
+        .w_full()
+        .flex_shrink_0()
+        .p(SPACE_8)
+        .gap(SPACE_4)
+        .child(
+            div()
+                .ty(Ty::Heading)
+                .text_color(skin.ink(Ink::Text, skin.ground(on)))
+                .truncate()
+                .child(name.to_owned()),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(SPACE_8)
+                .child(chip(("video-chip", id), "Video", None, skin, on).test_support())
+                .child(action),
+        )
+        .on_prepaint(move |bounds, window, cx| prompt.measure(bounds, window, cx))
+}
 
 pub(crate) enum ImageMat {
     Pending,
-    Load(ScrollHandle),
+    Load(ScrollHandle, PromptPress),
     Failed(String),
     Ready(PicturePreview),
 }
@@ -77,6 +126,130 @@ impl PromptLayout {
             && self.bounds.size.width > px(0.)
             && self.bounds.size.height > px(0.)
             && self.clip.intersect(&self.bounds) == self.bounds
+    }
+}
+
+/// The occurrence outlives each frame's layout. Prepaint must be able to
+/// cancel a press even if the same bounds return before GPUI delivers a click.
+#[derive(Clone, Default)]
+pub(crate) struct PromptPress(Rc<Exposure>);
+
+#[derive(Default)]
+struct Exposure {
+    pointer: std::cell::Cell<bool>,
+    keyboard: std::cell::Cell<bool>,
+}
+
+impl PromptPress {
+    fn interrupt(&self) {
+        self.0.pointer.set(false);
+        self.0.keyboard.set(false);
+    }
+
+    fn pointer_down(&self) {
+        self.0.pointer.set(true);
+    }
+
+    fn key_down(&self) {
+        self.0.keyboard.set(true);
+    }
+
+    fn accepts(&self, event: &ClickEvent) -> bool {
+        match event {
+            ClickEvent::Keyboard(_) => self.0.keyboard.take(),
+            _ => self.0.pointer.take(),
+        }
+    }
+}
+
+/// A clipped press reveals the prompt without arming GPUI.
+#[derive(Clone)]
+struct Prompt {
+    layout: Rc<std::cell::RefCell<Option<PromptLayout>>>,
+    scroll: ScrollHandle,
+    focus: Option<FocusHandle>,
+    press: PromptPress,
+}
+
+impl Prompt {
+    fn new(scroll: ScrollHandle, focus: Option<&FocusHandle>, press: PromptPress) -> Self {
+        Self {
+            layout: Default::default(),
+            scroll,
+            focus: focus.cloned(),
+            press,
+        }
+    }
+
+    fn measure(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        let layout = PromptLayout {
+            tip: crate::design::tooltip::watch_tip(window, cx),
+            bounds,
+            clip: window
+                .content_mask()
+                .bounds
+                .intersect(&self.scroll.bounds()),
+            offset: self.scroll.offset(),
+            window_size: window.viewport_size(),
+        };
+        if !layout.visible(&self.scroll, window) {
+            self.press.interrupt();
+        }
+        self.layout.replace(Some(layout));
+    }
+
+    fn disclosed(&self, window: &mut Window, cx: &mut App) -> bool {
+        let measured = self.layout.borrow();
+        let Some(layout) = measured.as_ref() else {
+            return false;
+        };
+        if layout.visible(&self.scroll, window) {
+            return true;
+        }
+        if let Some(handle) = &self.focus {
+            handle.focus(window, cx);
+        }
+        let mut target = layout.offset;
+        target.y += layout.clip.center().y - layout.bounds.center().y;
+        self.scroll.set_offset(target);
+        window.refresh();
+        false
+    }
+
+    fn guard(&self, action: Stateful<Div>) -> Stateful<Div> {
+        let keyboard = self.clone();
+        let pointer = self.clone();
+        action
+            .capture_key_down(move |event, window, cx| {
+                if activation(event) && !window.default_prevented() {
+                    if event.is_held || !keyboard.disclosed(window, cx) {
+                        window.prevent_default();
+                    } else {
+                        keyboard.press.key_down();
+                    }
+                }
+            })
+            .capture_any_mouse_down(move |event, window, cx| {
+                if event.button == MouseButton::Left {
+                    if pointer.disclosed(window, cx) {
+                        pointer.press.pointer_down();
+                    } else {
+                        cx.stop_propagation();
+                    }
+                }
+            })
+    }
+
+    fn click(
+        &self,
+        activate: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        let prompt = self.clone();
+        move |event, window, cx| {
+            if prompt.disclosed(window, cx) && prompt.press.accepts(event) {
+                activate(event, window, cx);
+            }
+        }
     }
 }
 
@@ -159,46 +332,16 @@ impl DescriptionImage<'_> {
                 .aria_label(format!("{name}: {why}"))
                 .focus_visible(move |s| s.shadow(ring))
                 .child(caption(why)),
-            ImageMat::Load(scroll) => {
+            ImageMat::Load(scroll, press) => {
                 let host = self.host.expect("Load requires a disclosed host");
                 let label = wrap_host(host);
-                // Bind the hit target to this frame's actual disclosure, not
-                // the intersection used to schedule already permitted reads.
-                let prompt = Rc::new(std::cell::RefCell::<Option<PromptLayout>>::default());
-                let measured = prompt.clone();
-                let viewport = scroll.clone();
-                let focus = self.focus.cloned();
-                let disclosed = move |window: &mut Window, cx: &mut App| {
-                    let prompt = prompt.borrow();
-                    let Some(layout) = prompt.as_ref() else {
-                        return false;
-                    };
-                    if layout.visible(&scroll, window) {
-                        return true;
-                    }
-                    if let Some(handle) = &focus {
-                        handle.focus(window, cx);
-                    }
-                    let mut target = layout.offset;
-                    target.y += layout.clip.center().y - layout.bounds.center().y;
-                    scroll.set_offset(target);
-                    window.refresh();
-                    false
-                };
-                // GPUI arms a click on down and delivers it on release. Check
-                // both frames: revealing the prompt must never arm the click.
-                let keyboard = disclosed.clone();
-                let pointer = disclosed.clone();
+                let prompt = Prompt::new(scroll, self.focus, press);
                 let load = button(("description-load", i), "Load", skin)
                     .style(crate::design::ButtonStyle::Quiet)
                     .on(Ground::Base)
                     .a11y_label(format!("Load {name} from {host}"))
                     .when_some(self.focus, |b, f| b.focus_handle(f))
-                    .on_click(move |event, window, cx| {
-                        if disclosed(window, cx) {
-                            activate(event, window, cx);
-                        }
-                    });
+                    .on_click(prompt.click(activate));
                 frame
                     .aria_label(format!("{name} from {host}"))
                     // Measure the host and action together, not the surrounding mat.
@@ -216,37 +359,14 @@ impl DescriptionImage<'_> {
                                     .test_support(),
                             )
                             .child(
-                                div()
-                                    .id(("description-action", i))
-                                    .capture_key_down(move |event, window, cx| {
-                                        if activation(event)
-                                            && !window.default_prevented()
-                                            && !keyboard(window, cx)
-                                        {
-                                            window.prevent_default();
-                                        }
-                                    })
-                                    .capture_any_mouse_down(move |event, window, cx| {
-                                        if event.button == MouseButton::Left && !pointer(window, cx)
-                                        {
-                                            cx.stop_propagation();
-                                        }
-                                    })
+                                prompt
+                                    .guard(div().id(("description-action", i)))
                                     .test_support()
                                     .child(load),
                             )
                             .on_children_prepainted(move |children, window, cx| {
                                 let bounds = children[0].union(&children[1].dilate(SPACE_4));
-                                measured.replace(Some(PromptLayout {
-                                    tip: crate::design::tooltip::watch_tip(window, cx),
-                                    bounds,
-                                    clip: window
-                                        .content_mask()
-                                        .bounds
-                                        .intersect(&viewport.bounds()),
-                                    offset: viewport.offset(),
-                                    window_size: window.viewport_size(),
-                                }));
+                                prompt.measure(bounds, window, cx);
                             }),
                     )
             }

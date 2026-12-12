@@ -15,6 +15,12 @@ impl Control {
         Self { inner, enabled }
     }
 
+    /// Observe the actual focusable node, not a wrapper around the button.
+    pub(super) fn into_enabled(self) -> Stateful<Div> {
+        assert!(self.enabled);
+        self.inner
+    }
+
     pub fn enabled(&self) -> bool {
         self.enabled
     }

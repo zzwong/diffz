@@ -1,4 +1,7 @@
-use super::html::{self, Kind};
+use super::{
+    html::{self, Kind},
+    video,
+};
 use markdown::mdast::{Definition, Node};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
@@ -80,13 +83,57 @@ pub fn filter_media_excerpt(body: &str, signed: fn(&str) -> bool) -> String {
     filter(body, signed, true)
 }
 
+#[derive(Clone, Copy)]
+enum Media {
+    Image,
+    Video,
+}
+
+impl Media {
+    fn for_link(url: &str) -> Self {
+        if video::recognized(url) {
+            Self::Video
+        } else {
+            Self::Image
+        }
+    }
+}
+
 enum Replacement {
     Remove,
     Anchor,
-    Image,
-    AfterLabel,
+    Unavailable(Media),
+    AfterLabel(Media),
 }
 type Edits = Vec<(Range<usize>, Replacement)>;
+
+// The image scanner deliberately looks through HTML. For standalone uploads
+// use the same block boundaries and wrappers as the renderer.
+fn filter_videos(
+    body: &str,
+    root: &Node,
+    code: &[Range<usize>],
+    signed: fn(&str) -> bool,
+    edits: &mut Edits,
+) -> Option<()> {
+    let display;
+    let ranges;
+    let (tree, code) = if body.contains('<') {
+        display = markdown::to_mdast(body, &markdown::ParseOptions::gfm()).ok()?;
+        ranges = super::super::code_ranges(&display)?;
+        (&display, ranges.as_slice())
+    } else {
+        (root, code)
+    };
+    let comments = super::super::comment_ranges(body, code);
+    let containers = html::containers(body, code, &comments);
+    for (start, candidate) in video::candidates(tree, body, code, &containers, signed) {
+        if candidate.withheld() {
+            edits.push((start..candidate.end, Replacement::Unavailable(Media::Video)));
+        }
+    }
+    Some(())
+}
 
 fn filter(body: &str, signed: fn(&str) -> bool, plain: bool) -> String {
     let mut options = markdown::ParseOptions::gfm();
@@ -108,6 +155,11 @@ fn filter(body: &str, signed: fn(&str) -> bool, plain: bool) -> String {
     let Some(code) = super::super::code_ranges(&root) else {
         return UNAVAILABLE.into();
     };
+    if (body.contains("://") || body.contains('&'))
+        && filter_videos(body, &root, &code, signed, &mut edits).is_none()
+    {
+        return UNAVAILABLE.into();
+    }
     // GFM can treat a browser-readable unquoted srcset as prose. Scan complete
     // tags independently, excluding literal code, before classifying wrappers.
     let tags = html::tags(body, 0, &code);
@@ -154,7 +206,9 @@ fn filter(body: &str, signed: fn(&str) -> bool, plain: bool) -> String {
         }
     }
     let sensitive = |url: &str, media: bool| {
-        embedded(url, media) || (signed(url) && (media || image_address(url)))
+        embedded(url, media)
+            || video::credentialed(url)
+            || (signed(url) && (media || image_address(url)))
     };
     filter_html(&tags, body.len(), wraps_image, sensitive, &mut edits);
     // Classify a long definition once, regardless of the number of shortcuts.
@@ -192,6 +246,10 @@ fn filter(body: &str, signed: fn(&str) -> bool, plain: bool) -> String {
                 }
                 _ => None,
             };
+            let media = match node {
+                Node::InlineCode(c) => Media::for_link(&c.value),
+                _ => destination.map_or(Media::Image, |url| Media::for_link(url)),
+            };
             let repeated = match node.children().map(Vec::as_slice) {
                 Some([Node::InlineCode(c)]) => Some(&c.value) == destination,
                 Some([Node::Text(t)]) => Some(&t.value) == destination,
@@ -203,9 +261,9 @@ fn filter(body: &str, signed: fn(&str) -> bool, plain: bool) -> String {
                 && let Some(label) = span(last)
             {
                 edits.push((range.start..range.start + 1, Replacement::Remove));
-                edits.push((label.end..range.end, Replacement::AfterLabel));
+                edits.push((label.end..range.end, Replacement::AfterLabel(media)));
             } else {
-                edits.push((range, Replacement::Image));
+                edits.push((range, Replacement::Unavailable(media)));
             }
         }
     }
@@ -271,7 +329,10 @@ fn nested_images(
             let url = html::decode(tail.trim_start().trim_start_matches('<'));
             embedded(&url, true) || signed(&url)
         }) {
-            edits.push((offset + r.start..offset + r.end, Replacement::Image));
+            edits.push((
+                offset + r.start..offset + r.end,
+                Replacement::Unavailable(Media::Image),
+            ));
         }
     }
     nested
@@ -291,16 +352,16 @@ fn filter_html(
             Kind::Anchor => {
                 let close = anchor.take();
                 let media = wraps_image(tag.span.end..close.map_or(end, |t| t.span.start));
-                if tag.sources.iter().any(|url| sensitive(url, media)) {
+                if let Some(url) = tag.sources.iter().find(|url| sensitive(url, media)) {
                     // Keep the boundary so a multiline thumbnail can't become a
                     // standalone image when the signed destination disappears.
                     edits.push((tag.span.clone(), Replacement::Anchor));
                     let at = close.map_or(tag.span.end, |t| t.span.end);
-                    edits.push((at..at, Replacement::AfterLabel));
+                    edits.push((at..at, Replacement::AfterLabel(Media::for_link(url))));
                 }
             }
             Kind::Image | Kind::Source if tag.sources.iter().any(|url| sensitive(url, true)) => {
-                edits.push((tag.span.clone(), Replacement::Image));
+                edits.push((tag.span.clone(), Replacement::Unavailable(Media::Image)));
             }
             _ => (),
         }
@@ -319,12 +380,16 @@ fn apply(body: &str, mut edits: Edits, placeholder: &str) -> String {
         match replacement {
             Replacement::Remove => (),
             Replacement::Anchor => result.push_str("<a>"),
-            Replacement::Image | Replacement::AfterLabel => {
+            Replacement::Unavailable(media) | Replacement::AfterLabel(media) => {
                 // Separate both sides without leaving Markdown escapes in plain copy.
-                if result.ends_with(['!', ']']) || matches!(replacement, Replacement::AfterLabel) {
+                if result.ends_with(['!', ']']) || matches!(replacement, Replacement::AfterLabel(_))
+                {
                     result.push(' ');
                 }
-                result.push_str(placeholder);
+                result.push_str(match media {
+                    Media::Image => placeholder,
+                    Media::Video => video::UNAVAILABLE,
+                });
                 if body[range.end..].starts_with(['(', '[', ':']) {
                     result.push(' ');
                 }
@@ -364,7 +429,10 @@ fn data_examples(raw: &str, offset: usize, signed: fn(&str) -> bool, edits: &mut
                 && (embedded(&i.url, true) || signed(&i.url))
                 && let Some(range) = span(node)
             {
-                edits.push((offset + range.start..offset + range.end, Replacement::Image));
+                edits.push((
+                    offset + range.start..offset + range.end,
+                    Replacement::Unavailable(Media::Image),
+                ));
             }
         }
     }

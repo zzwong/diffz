@@ -397,7 +397,7 @@ fn only_root_images_qualify_for_attachment_access_after_html_wrappers() {
         .into_iter()
         .filter_map(|block| match block {
             Block::Image(p) => Some((p.span.start, f.services.description_access(&s, &p.source))),
-            Block::Text(_) => None,
+            Block::Text(_) | Block::WithVideos(_) => None,
         })
         .collect();
     assert_eq!(
@@ -468,6 +468,155 @@ fn home_keeps_labels_and_never_shows_generated_markdown_escapes() {
 }
 
 #[test]
+fn split_video_tokens_are_withheld_before_home_storage_and_resume() {
+    let f = Fixture::new();
+    let url = "https://user-images.githubusercontent.com/42/demo.mp4";
+    let private = url.replace("https://", "https://demo_name:DEMO_PRIVATE@");
+    let example = format!("<details>\n\n{url}?raw=1\n\n</details>");
+    let body = format!(
+        "{private}\n\n\u{a0}{private}?jwt=DEMO_SIGNED!\u{2003}\n\n{url}?raw=1\u{a0}\n\n{example}\n\n<pre>\n{private}\n</pre>\n\n{url}"
+    );
+    let safe = format!(
+        "Video unavailable\n\n\u{a0}Video unavailable\u{2003}\n\nVideo unavailable\u{a0}\n\n{example}\n\n<pre>\nVideo unavailable\n</pre>\n\n{url}"
+    );
+    let s = check_description(&f, &body, &safe);
+    let mut legacy = (*s).clone();
+    legacy.overview.description = Some(body);
+    for review in [s, Arc::new(legacy)] {
+        let parts = description::blocks(&review);
+        assert!(
+            matches!(&parts[..], [Block::WithVideos(p)] if matches!(&p[..], [description::Passage::Text(t), description::Passage::Video { .. }] if t == safe.strip_suffix(url).unwrap()))
+        );
+    }
+    assert!(f.calls().is_empty());
+}
+
+#[test]
+fn decorated_uploads_are_withheld_in_home_sqlite_resume_and_legacy_prose() {
+    let f = Fixture::new();
+    let clip = "https://user-images.githubusercontent.com/42/river.mp4";
+    let private = clip.replace("https://", "https://demo_name:DEMO_PRIVATE@");
+    let body = format!(
+        "{private}&nbsp;\n\n{private}<\n\n&#160;{}&#xA0;\n\n{clip}?raw=1<\n\n{clip}<\n\n{clip}?name=a&nbsp;b\n\n{private}?jwt=a&#32;b\n\nFinal.",
+        private.to_ascii_uppercase()
+    );
+    let safe = format!("{}Final.", "Video unavailable\n\n".repeat(7));
+    let s = check_description(&f, &body, &safe);
+    fs::remove_file(f.dir.path().join("gh")).unwrap();
+    let mut legacy = f
+        .services
+        .open(OpenRequest::Resume(s.id.clone()), Cancellation::default())
+        .unwrap()
+        .snapshot;
+    assert!(
+        matches!(&description::blocks(&Arc::new(legacy.clone()))[..], [Block::Text(t)] if t == &safe)
+    );
+    legacy.overview.description = Some(body);
+    assert!(matches!(&description::blocks(&Arc::new(legacy))[..], [Block::Text(t)] if t == &safe));
+    assert!(f.calls().is_empty());
+}
+
+#[test]
+fn invisible_padding_is_inert_in_home_storage_resume_and_legacy_prose() {
+    let clip = "https://user-images.githubusercontent.com/42/river.mp4";
+    let private = clip.replace("https://", "https://demo_name:DEMO_PRIVATE@");
+    for (first, second) in [(clip, private.as_str()), (private.as_str(), clip)] {
+        let f = Fixture::new();
+        let suffix = if first == clip { "" } else { "&nbsp;" };
+        let body = format!(
+            "\u{feff}{first}{suffix}\n\n\u{200b}{second}&nbsp;\n\n\
+             &nbsp; {clip} &#32;\n\n&#x200b; \u{200e} {private}?name=a&nbsp;b &nbsp;\n\nDone."
+        );
+        let safe = format!("{}Done.", "Video unavailable\n\n".repeat(4));
+        let saved = check_description(&f, &body, &safe);
+        let mut legacy = (*saved).clone();
+        legacy.overview.description = Some(body);
+        for review in [saved, Arc::new(legacy)] {
+            assert!(matches!(&description::blocks(&review)[..], [Block::Text(t)] if t == &safe));
+        }
+        assert!(f.calls().is_empty());
+    }
+}
+
+#[test]
+fn gfm_upload_boundaries_agree_in_home_storage_resume_and_legacy_prose() {
+    let f = Fixture::new();
+    let clip = "https://user-images.githubusercontent.com/42/river.mp4";
+    let private = clip.replace("https://", "https://demo_name:DEMO_PRIVATE@");
+    let encoded = private.replacen('h', "&#104;", 1);
+    let prose =
+        format!("&#0000000032; {clip}\n\n{clip} &#0000000032;\n\n<{clip}> and [watch]({clip}).");
+    let body = format!(
+        "&lt;\u{200b}{private}&gt;\n\n&lt;&#8203;{private}&gt;\n\n\
+         &lt;\u{200b}{clip}&gt;\n\n&lt;&#8203;{clip}&gt;\n\n{encoded}\n\n{prose}"
+    );
+    let safe = format!("{}{prose}", "Video unavailable\n\n".repeat(5));
+    let saved = check_description(&f, &body, &safe);
+    fs::remove_file(f.dir.path().join("gh")).unwrap();
+    let mut review = f
+        .services
+        .open(
+            OpenRequest::Resume(saved.id.clone()),
+            Cancellation::default(),
+        )
+        .unwrap()
+        .snapshot;
+    assert!(
+        matches!(&description::blocks(&Arc::new(review.clone()))[..], [Block::Text(t)] if t == &safe)
+    );
+    review.overview.description = Some(body);
+    assert!(matches!(&description::blocks(&Arc::new(review))[..], [Block::Text(t)] if t == &safe));
+    assert!(f.calls().is_empty());
+}
+
+#[test]
+fn saved_video_projects_without_metadata_or_transport() {
+    let f = Fixture::new();
+    let url = "https://user-images.githubusercontent.com/42/demo.mp4";
+    let credentials = url.replace("https://", "https://demo:DEMO_PRIVATE@");
+    let s = f.open(&format!("{url}\n\n{url}?jwt=DEMO_SIGNED\n\n{credentials}\n\n{url}?\n\n{url}?raw=1&name=DEMO_PRIVATE!\n\nRead [**notes**]({url}?jwt=DEMO_SIGNED) here."));
+    let expected = format!(
+        "{url}{}\n\nRead **notes** Video unavailable here.",
+        "\n\nVideo unavailable".repeat(4)
+    );
+    assert_eq!(f.briefing(), expected);
+    assert_eq!(s.overview.description.as_deref(), Some(expected.as_str()));
+    fs::remove_file(f.dir.path().join("gh")).unwrap();
+    let saved = Arc::new(
+        f.services
+            .open(OpenRequest::Resume(s.id.clone()), Cancellation::default())
+            .unwrap()
+            .snapshot,
+    );
+    assert_eq!(saved.overview.description, s.overview.description);
+    assert!(
+        !saved
+            .overview
+            .description
+            .as_ref()
+            .unwrap()
+            .contains("DEMO_SIGNED")
+    );
+    let parts = description::blocks(&saved);
+    let [Block::WithVideos(prose)] = parts.as_slice() else {
+        panic!("expected a video")
+    };
+    assert!(
+        matches!(prose.as_slice(), [description::Passage::Video { name, .. }, description::Passage::Text(_)] if name == "demo.mp4")
+    );
+    let target = saved.remote.as_ref().unwrap();
+    assert_eq!(
+        f.services
+            .provider(&target.provider)
+            .unwrap()
+            .reopen_address(target),
+        "https://github.com/acme/demo/pull/7"
+    );
+    assert!(sources(&saved).is_empty());
+    assert!(f.calls().is_empty());
+}
+
+#[test]
 fn storage_only_contains_stable_markdown_and_legacy_resume_does_not_rewrite() {
     let f = Fixture::new();
     let stable = format!(
@@ -530,7 +679,7 @@ fn storage_only_contains_stable_markdown_and_legacy_resume_does_not_rewrite() {
             .into_iter()
             .filter_map(|part| match part {
                 Block::Text(t) => Some(t),
-                Block::Image(_) => None,
+                Block::Image(_) | Block::WithVideos(_) => None,
             })
             .collect::<String>()
     };

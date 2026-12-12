@@ -248,17 +248,35 @@ struct DescriptionProse {
 
 impl Render for DescriptionProse {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        use diffz_core::review_details::description::{Block, blocks};
+        use diffz_core::review_details::description::{Block, Passage, blocks};
         let mut snapshot = crate::media::tests::hosted(&["demo.png"]);
         snapshot.overview.description = Some("Before\n\n<img width='320' height='200' src='https://example.org/demo'>\n\nBetween\n\n![alt](https://example.org/b)\n\nAfter\n\n|A|\n|---|\n|![cell](https://example.org/img)|\n\n`![code](x)` and ![inline](https://example.org/a)\n\n<!-- ![hidden](x) -->\n\n```\n![fence](y)\n```".into());
+        snapshot.overview.description.as_mut().unwrap().push_str("\n\nhttps://user-images.githubusercontent.com/42/demo.mp4\n\nSee ![inline](test://example).\n\nhttps://github.com/user-attachments/assets/opaque");
+        let body = snapshot.overview.description.as_mut().unwrap();
+        body.push_str("\n\nIntro\nhttps://user-images.githubusercontent.com/42/a.mp4\n[Ticket]: https://example.org/issue/55\nRead ![Slide][Ticket].\n\nFinal **notes**.\n\n");
+        body.push_str(
+            &"https://github.com/user-attachments/assets/a.mp4\nA **note**.\n\n".repeat(1000),
+        );
         let mut parts = blocks(&std::sync::Arc::new(snapshot));
         assert_eq!(parts.len(), 5);
+        let Some(Block::WithVideos(sections)) = parts.last() else {
+            panic!()
+        };
+        assert!(sections.iter().any(|s| matches!(s, Passage::Text(t) if t.contains("![Slide][Ticket]") && t.contains("Final **notes**."))));
+        assert!(
+            matches!(sections.last(), Some(Passage::Text(t)) if t.matches("Video unavailable").count() == 970)
+        );
         if self.control {
             parts.push(Block::Text("![control](test://example)".into()));
         }
         let mut view = div().flex().flex_col().w_full();
-        for (i, part) in parts.into_iter().enumerate() {
-            if let Block::Text(text) = part {
+        let passages = parts.into_iter().flat_map(|part| match part {
+            Block::Text(t) => vec![Passage::Text(t)],
+            Block::WithVideos(parts) => parts,
+            Block::Image(_) => vec![],
+        });
+        for (i, part) in passages.enumerate() {
+            if let Passage::Text(text) = part {
                 let hits = self.calls.clone();
                 view = view.child(
                     description_text(i, text.into(), Skin::new(true)).image_source(move |_| {

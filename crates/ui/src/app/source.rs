@@ -393,13 +393,13 @@ impl Workbench {
             if self
                 .return_focus
                 .as_ref()
-                .is_some_and(|f| description.owns_picture_focus(f))
+                .is_some_and(|f| description.any_action(|focus| focus == f))
             {
                 self.return_focus = Some(self.context_selector.clone());
             }
             replacement = parts.map(|parts| description.refreshed(parts, cx));
             cx.with_window(cx.entity_id(), |window, cx| {
-                if description.picture_focused(window)
+                if description.action_focused(window)
                     || matches!(self.media.viewer, Some(media::ViewerAt::Description(_)))
                 {
                     self.context_selector.focus(window, cx);

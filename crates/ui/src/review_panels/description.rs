@@ -1,13 +1,47 @@
 use super::{ContextKind, PanelList};
 use crate::{
     app::Workbench,
-    design::{DescriptionImage, ImageMat, SPACE_8, description_text},
-    media::{Description, ImageState, Occurrence, Part, ViewerAt, project, projects_description},
+    design::{DescriptionImage, ImageMat, SPACE_8, description_text, description_video},
+    media::{
+        Description, ImageState, Occurrence, Part, Section, ViewerAt, project, projects_description,
+    },
     theme::Ground,
 };
 use diffz_core::review_details::description::{Access, Failure};
 use gpui_kit::{prelude::*, *};
 use std::sync::Arc;
+
+/// Only the active pull request can supply a destination, including offline.
+struct ReviewUrl(String);
+
+impl ReviewUrl {
+    fn current(app: &Workbench) -> Option<Self> {
+        let snapshot = &app.active.as_ref()?.snapshot;
+        let target = snapshot.remote.as_ref()?;
+        let repo = &target.repository;
+        let segment = |s: &str| {
+            !matches!(s, "" | "." | "..")
+                && s.len() <= 100
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        };
+        if !projects_description(snapshot) || !segment(&repo.owner) || !segment(&repo.name) {
+            return None;
+        }
+        let rules = app.services.provider(&target.provider)?;
+        Some(Self(rules.reopen_address(target)))
+    }
+
+    fn open(self, cx: &mut App) {
+        #[cfg(test)]
+        cx.global::<crate::media::OpenedReviews>()
+            .0
+            .borrow_mut()
+            .push(self.0);
+        #[cfg(not(test))]
+        cx.open_url(&self.0);
+    }
+}
 
 impl Workbench {
     fn showing_description(&self) -> bool {
@@ -89,6 +123,25 @@ impl Workbench {
         let current = move |app: &Self, window: &Window| {
             frame.is_some() && app.description_frame(window) == frame
         };
+        let press = |focus: &FocusHandle| {
+            let handle = focus.clone();
+            cx.listener(move |app, _: &MouseDownEvent, window, _| {
+                if current(app, window)
+                    && let Some(d) = &mut app.media.description
+                {
+                    d.press(&handle);
+                }
+            })
+        };
+        let accepted =
+            move |app: &mut Self, event: &ClickEvent, window: &Window, focus: &FocusHandle| {
+                current(app, window)
+                    && app
+                        .media
+                        .description
+                        .as_mut()
+                        .is_some_and(|d| d.accepts(event, focus))
+            };
         let mut column = div()
             .w_full()
             .flex_shrink_0()
@@ -98,12 +151,54 @@ impl Workbench {
         let mut eligible = Vec::new();
         for (i, part) in description.parts.iter().enumerate() {
             match part {
-                Part::Text(text) => {
-                    column = column.child(div().w_full().flex_shrink_0().child(description_text(
-                        i,
-                        text.clone(),
-                        skin,
-                    )))
+                Part::Prose(sections) => {
+                    let mut group = div()
+                        .id(("description-group", i))
+                        .w_full()
+                        .flex_shrink_0()
+                        .flex()
+                        .flex_col()
+                        .gap(SPACE_8);
+                    for (index, section) in sections.iter().enumerate() {
+                        group = match section {
+                            Section::Text(text) => {
+                                group.child(div().w_full().flex_shrink_0().child(description_text(
+                                    index,
+                                    text.clone(),
+                                    skin,
+                                )))
+                            }
+                            Section::Video {
+                                offset,
+                                name,
+                                focus,
+                                press: exposure,
+                            } => {
+                                let handle = focus.clone();
+                                let click = cx.listener(move |app, event, window, cx| {
+                                    if accepted(app, event, window, &handle)
+                                        && let Some(url) = ReviewUrl::current(app)
+                                    {
+                                        handle.focus(window, cx);
+                                        url.open(cx);
+                                    }
+                                });
+                                let card = description_video(
+                                    *offset,
+                                    name,
+                                    focus,
+                                    &list.scroll,
+                                    skin,
+                                    exposure.clone(),
+                                    click,
+                                )
+                                .on_mouse_down(MouseButton::Left, press(focus))
+                                .test_support();
+                                group.child(list.item(("description-video", *offset), card))
+                            }
+                        };
+                    }
+                    column = column.child(group);
                 }
                 Part::Image(p) => {
                     if p.allowed() {
@@ -123,34 +218,15 @@ impl Workbench {
                         focus: Some(&p.focus),
                         on: Ground::Surface,
                     };
-                    let press = cx.listener(move |app, _, window, _| {
-                        if current(app, window)
-                            && let Some(d) = &mut app.media.description
-                        {
-                            d.pointer_down = Some(i);
+                    let handle = p.focus.clone();
+                    let click = cx.listener(move |app, event, window, cx| {
+                        if accepted(app, event, window, &handle) {
+                            app.activate_picture(i, load, window, cx);
                         }
-                    });
-                    let click = cx.listener(move |app, event: &ClickEvent, window, cx| {
-                        if !current(app, window) {
-                            return;
-                        }
-                        // GPUI preserves a pending mouse click by element ID,
-                        // even if a new review reuses that occurrence index.
-                        if !matches!(event, ClickEvent::Keyboard(_))
-                            && app
-                                .media
-                                .description
-                                .as_mut()
-                                .and_then(|d| d.pointer_down.take())
-                                != Some(i)
-                        {
-                            return;
-                        }
-                        app.activate_picture(i, load, window, cx);
                     });
                     let block = image
                         .draw(skin, click)
-                        .on_mouse_down(MouseButton::Left, press);
+                        .on_mouse_down(MouseButton::Left, press(&p.focus));
                     column = column.child(list.item(("description-item", i), block));
                 }
             }
@@ -197,7 +273,9 @@ impl Workbench {
     fn image_mat(&self, i: usize, image: &Occurrence, scroll: &ScrollHandle) -> ImageMat {
         match &image.access {
             Access::Blocked => ImageMat::Failed(Failure::Blocked.to_string()),
-            Access::Load { .. } if !image.consent => ImageMat::Load(scroll.clone()),
+            Access::Load { .. } if !image.consent => {
+                ImageMat::Load(scroll.clone(), image.press.clone())
+            }
             _ => match self.media.image_state(i) {
                 None | Some(ImageState::Pending) => ImageMat::Pending,
                 Some(ImageState::Ready(_)) => {

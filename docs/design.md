@@ -466,8 +466,8 @@ state directory and opens no review.
   Only the Load action shows the full host. Its wrapped lines set a minimum
   height that also applies while loading, after success and after refusal.
   Restoring Load on refresh leaves later pictures in place. The full host
-  and Load must fit together in the scroll
-  viewport at press and release, clear of overlays and tooltips. A modal,
+  and Load must fit together in the scroll viewport throughout the press,
+  clear of overlays and tooltips. A modal,
   panel change or inactive window interrupts the press. Activating a clipped
   prompt only focuses it and brings it into view. Holding Enter or Space
   continues an accepted press without counting as another one. Each action has its own focus stop. Resizing or reflow reveals the
@@ -478,6 +478,33 @@ state directory and opens no review.
   preview keeps its original dimensions in the viewer. A device refusal
   follows that occurrence between the mat and viewer, not other pictures
   or changed files. The Media page demonstrates Load with a bundled picture.
+  `description_video` uses a Raised card with a Heading file name, a neutral
+  Video chip and a Quiet Open in Browser button. A long name ends in an
+  ellipsis. The group and action still name the whole file. Tab and Shift-Tab
+  reveal the card. Click, Enter or Space opens the GitHub pull request, not
+  the file. As with Load, scrolling the name or action out of view cancels
+  the press, even if it returns. A clipped action comes back into view without opening
+  the browser. A window, panel, file or review change interrupts the press.
+  If Enter and Space overlap, only the most recent press can open the review,
+  and only if that key is released first. The Media gallery acknowledges the
+  action without opening a browser.
+
+  Only a bare HTTPS upload on its own line in a top-level paragraph qualifies.
+  The paths are `github.com/user-attachments/assets/NAME` and `ID/NAME` on
+  `user-images.githubusercontent.com` or `private-user-images.githubusercontent.com`,
+  with a numeric ID. Names use letters, digits, dots, underscores and hyphens,
+  with an explicit MP4, MOV or WebM extension. Opaque attachments and links
+  inside sentences stay links. A recognized standalone upload with credentials,
+  a query, a fragment or ambiguous punctuation says “Video unavailable” instead,
+  including in a newly saved review. The check covers the whole line, including
+  addresses split by Markdown or surrounded by Unicode whitespace or
+  character references. A space written as a character reference inside a
+  query does not split the address. Code and
+  ordinary HTML examples do not become cards. A card contains no download
+  address or player and starts no read. Each description shows at most 32
+  video cards. Later uploads say “Video unavailable” in the surrounding prose
+  without adding controls. The video limit is separate from the picture limit.
+  Pictures keep their occurrence indices and independent Load choices.
 - `markdown.rs`: the rendered-Markdown style for descriptions and comments, and
   `markdown`, which applies it at the body size. `description_text` disables
   image resolution during both measurement and painting.
