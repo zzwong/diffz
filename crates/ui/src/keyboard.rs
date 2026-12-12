@@ -75,6 +75,9 @@ impl Workbench {
             {
                 Some(NO_REVIEW)
             }
+            Command::NextFile | Command::PreviousFile if self.showing_home => {
+                Some("Return to the review first.")
+            }
             Command::Wrap | Command::Split | Command::ZoomIn | Command::ZoomOut
                 if self.viewport.is_none() =>
             {
@@ -496,7 +499,9 @@ impl Workbench {
                 }
                 _ => return,
             }
-            self.browser.list.scroll_to_reveal_item(self.browser.cursor);
+            if !self.browser.rows.is_empty() {
+                self.browser.list.scroll_to_reveal_item(self.browser.cursor);
+            }
             cx.stop_propagation();
             cx.notify();
             return;

@@ -17,22 +17,81 @@ pub(crate) struct FileBrowserState {
     grouped: Option<CommitTree>,
     pub rows: Arc<Vec<diffz_core::file_tree::TreeRow>>,
     pub collapsed: HashSet<String>,
+    pub hide_reviewed: bool,
     pub cursor: usize,
     pub focus: FocusHandle,
+    pub reviewed_filter_focus: FocusHandle,
     pub list: ListState,
     pub visible_files: Vec<FileId>,
 }
 
 impl FileBrowserState {
-    pub(crate) fn new(focus: FocusHandle) -> Self {
+    pub(crate) fn new(focus: FocusHandle, reviewed_filter_focus: FocusHandle) -> Self {
         Self {
             grouped: None,
             rows: Arc::new(vec![]),
             collapsed: Default::default(),
+            hide_reviewed: false,
             cursor: 0,
             focus,
+            reviewed_filter_focus,
             list: ListState::new(0, ListAlignment::Top, px(200.)),
             visible_files: vec![],
+        }
+    }
+
+    /// Walk the filtered, deduplicated order before hiding the file just marked.
+    pub(crate) fn next_unreviewed(
+        &self,
+        current: &FileId,
+        marks: &diffz_core::domain::Preferences,
+    ) -> Option<FileId> {
+        let files = &self.visible_files;
+        let start = files
+            .iter()
+            .position(|id| id == current)
+            .map_or(0, |i| i + 1);
+        files[start..]
+            .iter()
+            .chain(&files[..start])
+            .find(|id| *id != current && !marks.reviewed(id))
+            .cloned()
+    }
+
+    /// Navigation includes folded rows. Open just the target's ancestors so
+    /// another Space acts on the file the reader now shows.
+    pub(crate) fn expand_for(&mut self, file: &diffz_core::patch::FileChange) -> bool {
+        if self.collapsed.is_empty() || self.rows.iter().any(|r| r.file.as_ref() == Some(&file.id))
+        {
+            return false;
+        }
+        if let Some(tree) = &self.grouped {
+            return tree
+                .groups
+                .iter()
+                .find(|group| group.files.iter().any(|(id, _)| id == &file.id))
+                .is_some_and(|group| self.collapsed.remove(&group.key));
+        }
+        let path = file.display_path();
+        let before = self.collapsed.len();
+        self.collapsed.retain(|folder| {
+            !path
+                .strip_prefix(folder)
+                .is_some_and(|rest| rest.starts_with('/'))
+        });
+        before != self.collapsed.len()
+    }
+
+    pub(crate) fn reveal(&mut self, id: &FileId) {
+        if self.rows.get(self.cursor).and_then(|r| r.file.as_ref()) == Some(id) {
+            self.list.scroll_to_reveal_item(self.cursor);
+        } else if let Some(i) = self
+            .rows
+            .iter()
+            .position(|row| row.file.as_ref() == Some(id))
+        {
+            self.cursor = i;
+            self.list.scroll_to_reveal_item(i);
         }
     }
 

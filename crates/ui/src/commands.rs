@@ -33,6 +33,9 @@ pub enum Command {
     Keys,
     Cancel,
 }
+const NEXT_FILE_ALIAS: &str = "shift-j";
+const PREVIOUS_FILE_ALIAS: &str = "shift-k";
+
 pub const COMMANDS: &[(Command, &str, &str)] = &[
     (Command::Home, "Go to Home", ""),
     (Command::Recent, "Switch recent review", "primary-shift-o"),
@@ -152,6 +155,10 @@ pub const SHEET: &[SheetGroup] = &[
             run(
                 &[Command::NextFile, Command::PreviousFile],
                 "Next / previous file",
+            ),
+            fixed(
+                &[("shift-", "J"), ("shift-", "K")],
+                "Next / previous file in diff",
             ),
             run(
                 &[Command::NextHunk, Command::PreviousHunk],
@@ -276,6 +283,10 @@ pub fn menus() -> Vec<Menu> {
     ]
 }
 pub fn bind(cx: &mut App) {
+    cx.bind_keys(bindings());
+}
+
+fn bindings() -> impl IntoIterator<Item = KeyBinding> {
     macro_rules! primary {
         ($key:literal) => {
             if cfg!(target_os = "macos") {
@@ -285,7 +296,7 @@ pub fn bind(cx: &mut App) {
             }
         };
     }
-    cx.bind_keys([
+    [
         KeyBinding::new(primary!("shift-o"), Recent, Some("Workbench")),
         KeyBinding::new(primary!("o"), Open, Some("Workbench")),
         // A focused text field binds paste in its own, deeper context, so this one applies
@@ -306,6 +317,8 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new(primary!("shift-i"), RichInline, Some("WorkbenchDiff")),
         KeyBinding::new("]", NextFile, Some("WorkbenchDiff")),
         KeyBinding::new("[", PreviousFile, Some("WorkbenchDiff")),
+        KeyBinding::new(NEXT_FILE_ALIAS, NextFile, Some("WorkbenchDiff")),
+        KeyBinding::new(PREVIOUS_FILE_ALIAS, PreviousFile, Some("WorkbenchDiff")),
         KeyBinding::new("n", NextHunk, Some("WorkbenchDiff")),
         KeyBinding::new("p", PreviousHunk, Some("WorkbenchDiff")),
         KeyBinding::new(primary!("c"), CopySource, Some("WorkbenchDiff")),
@@ -316,7 +329,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new(primary!("-"), ZoomOut, Some("WorkbenchDiff")),
         KeyBinding::new("escape", Cancel, Some("Workbench")),
         KeyBinding::new(primary!("q"), Quit, None),
-    ]);
+    ]
 }
 /// Return the platform-specific shortcut text for `command`, when defined.
 pub fn shortcut(command: Command) -> Option<String> {
@@ -359,6 +372,41 @@ mod tests {
         assert_eq!(display_key_for("primary-shift-o", true), "⌘⇧O");
         assert_eq!(display_key_for("primary-shift-o", false), "Ctrl+Shift+O");
         assert_eq!(display_key_for("primary-alt-s", false), "Ctrl+Alt+S");
+    }
+    #[test]
+    fn diff_file_aliases_leave_the_other_bindings_alone() {
+        let bindings = super::bindings().into_iter().collect::<Vec<_>>();
+        for expected in [
+            super::KeyBinding::new("shift-j", super::NextFile, Some("WorkbenchDiff")),
+            super::KeyBinding::new("]", super::NextFile, Some("WorkbenchDiff")),
+            super::KeyBinding::new("shift-k", super::PreviousFile, Some("WorkbenchDiff")),
+            super::KeyBinding::new("[", super::PreviousFile, Some("WorkbenchDiff")),
+        ] {
+            let mut matches = bindings
+                .iter()
+                .filter(|b| b.keystrokes() == expected.keystrokes());
+            let binding = matches.next().expect("file shortcut registered");
+            assert_eq!(binding.action().name(), expected.action().name());
+            assert_eq!(binding.predicate(), expected.predicate());
+            assert!(matches.next().is_none(), "duplicate file shortcut");
+        }
+        for alias in [super::NEXT_FILE_ALIAS, super::PREVIOUS_FILE_ALIAS] {
+            for (command, _, key) in COMMANDS {
+                assert_ne!(alias, *key, "collision with {command:?}");
+            }
+            assert!(
+                ![
+                    "primary-+",
+                    "?",
+                    "alt-up",
+                    "alt-down",
+                    "j",
+                    "k",
+                    "primary-j"
+                ]
+                .contains(&alias)
+            );
+        }
     }
     #[test]
     fn reserved_chat_shortcut_is_not_bound() {

@@ -419,18 +419,17 @@ pub fn thread_counts(comments: &[ThreadComment]) -> std::collections::BTreeMap<S
     }
     counts
 }
-/// `(seen, total)`: `seen` is how many keys in `viewed` map to `true`.
-pub fn reviewed_progress(
+/// Count a file once, even if several commits touched it. Ignore stale view keys.
+pub fn reviewed_progress<'a>(
     viewed: &std::collections::BTreeMap<String, bool>,
-    files: &[String],
+    files: impl IntoIterator<Item = &'a String>,
 ) -> (usize, usize) {
-    (
-        files
-            .iter()
-            .filter(|f| viewed.get(f.as_str()).copied() == Some(true))
-            .count(),
-        files.len(),
-    )
+    let files: std::collections::HashSet<_> = files.into_iter().collect();
+    let reviewed = files
+        .iter()
+        .filter(|id| viewed.get(**id) == Some(&true))
+        .count();
+    (reviewed, files.len())
 }
 /// Use this field solely for display; retain the unmodified provider body separately for export and identity.
 pub fn visible_markdown(body: &str) -> String {

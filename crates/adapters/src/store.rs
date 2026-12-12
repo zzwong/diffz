@@ -2,9 +2,9 @@
 use crate::{AdapterError, Result};
 use diffz_core::{
     domain::*,
-    provider::{Opened, RecentSession, ReviewRules, SavedView},
+    provider::{Cancellation, Opened, RecentSession, ReviewRules, SavedView},
     review::*,
-    review_details::{BlameRead, Blamed, releases_key},
+    review_details::{BlameRead, Blamed, releases_key, reviewed_progress},
 };
 use fs2::FileExt;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -14,6 +14,13 @@ use std::{
     sync::Mutex,
     time::Duration,
 };
+
+fn encode_snapshot(s: &Snapshot) -> Result<Vec<u8>> {
+    if !s.verify_identity() {
+        return Err("snapshot identity and its source data do not agree".into());
+    }
+    compress(serde_json::to_string(s)?.as_bytes())
+}
 
 fn compress(bytes: &[u8]) -> Result<Vec<u8>> {
     use std::io::Write;
@@ -47,6 +54,13 @@ fn local_path_from_origin(origin: &str) -> Option<String> {
     serde_json::from_str::<String>(&rest[..=end]).ok()
 }
 const KEEP_RECENT: usize = 50;
+
+enum SnapshotWrite<'a> {
+    Save,
+    Stage(Option<&'a SavedView>, &'a Cancellation),
+    Install(&'a Cancellation),
+}
+
 pub struct Store {
     conn: Mutex<Connection>,
     _lock: File,
@@ -137,7 +151,9 @@ impl Store {
         tx.execute_batch("DROP TABLE IF EXISTS temp.doomed")?;
         tx.execute(
             "CREATE TEMP TABLE doomed AS SELECT id FROM snapshots s
-             WHERE id NOT IN (SELECT id FROM snapshots ORDER BY updated_at DESC, rowid DESC LIMIT ?1)
+             WHERE id NOT IN (SELECT id FROM snapshot_recency
+                              WHERE id NOT IN (SELECT snapshot_id FROM staged_snapshots)
+                              ORDER BY updated_at DESC, sequence DESC, saved_order DESC LIMIT ?1)
              AND NOT EXISTS (SELECT 1 FROM drafts d WHERE d.snapshot_id = s.id AND d.published = 0)
              AND id NOT IN (SELECT json_extract(data, '$.prepared.snapshot') FROM outbox
                             WHERE state IN ('prepared', 'in_flight', 'unknown'))",
@@ -168,15 +184,99 @@ impl Store {
             .map_err(|_| "draft store lock was poisoned".into())
     }
     pub fn put_snapshot(&self, s: &Snapshot) -> Result<()> {
-        if !s.verify_identity() {
-            return Err("snapshot identity and its source data do not agree".into());
+        self.write_snapshot(s, SnapshotWrite::Save)
+    }
+    pub(crate) fn stage_snapshot(
+        &self,
+        s: &Snapshot,
+        initial: Option<&SavedView>,
+        cancel: &Cancellation,
+    ) -> Result<()> {
+        self.write_snapshot(s, SnapshotWrite::Stage(initial, cancel))
+    }
+    pub(crate) fn install_snapshot(&self, s: &Snapshot) -> Result<()> {
+        // A new snapshot already has its metadata. Only a revisit needs to replace it.
+        if Self::staged(&*self.db()?, &s.id)? {
+            self.show_recent(&s.id)
+        } else {
+            self.open_snapshot(s, &Cancellation::default())
         }
-        // Encoding a large patch must not hold up settings and other readers of the store.
-        let data = compress(serde_json::to_string(s)?.as_bytes())?;
+    }
+    pub(crate) fn open_snapshot(&self, s: &Snapshot, cancel: &Cancellation) -> Result<()> {
+        self.write_snapshot(s, SnapshotWrite::Install(cancel))
+    }
+    fn staged(c: &Connection, id: &SnapshotId) -> Result<bool> {
+        Ok(c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM staged_snapshots WHERE snapshot_id=?1)",
+            [&id.0],
+            |row| row.get(0),
+        )?)
+    }
+    /// A refresh can replace a saved snapshot's metadata, never create a session or seed a view.
+    pub(crate) fn refresh_snapshot(&self, s: &Snapshot, cancel: &Cancellation) -> Result<()> {
+        let data = encode_snapshot(s)?;
         let mut c = self.db()?;
         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if cancel.cancelled() {
+            return Err("Refresh cancelled.".into());
+        }
+        if tx.execute(
+            "UPDATE snapshots SET title=?2,data=?3 WHERE id=?1",
+            params![s.id.0, s.title, data],
+        )? != 1
+        {
+            return Err("The saved snapshot is no longer available.".into());
+        }
+        // Release numbering can change even when the patch is identical.
         tx.execute("DELETE FROM snapshot_blame WHERE snapshot_id=?1", [&s.id.0])?;
-        tx.execute("INSERT INTO snapshots(id,title,data) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET title=excluded.title,data=excluded.data,updated_at=unixepoch()",params![s.id.0,s.title,data])?;
+        if cancel.cancelled() {
+            return Err("Refresh cancelled.".into());
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    fn write_snapshot(&self, s: &Snapshot, write: SnapshotWrite<'_>) -> Result<()> {
+        // Encoding a large patch must not hold up settings and other readers of the store.
+        let data = encode_snapshot(s)?;
+        let mut c = self.db()?;
+        let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Even a session without a view owns its metadata. An interrupted first open,
+        // however, can be restaged with the marks from the latest acceptance.
+        if let SnapshotWrite::Stage(_, cancel) = write {
+            if cancel.cancelled() {
+                return Err("Opening cancelled.".into());
+            }
+            if Self::staged(&tx, &s.id)? {
+                tx.execute("DELETE FROM views WHERE snapshot_id=?1", [&s.id.0])?;
+            } else if tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM snapshots WHERE id=?1)",
+                [&s.id.0],
+                |row| row.get::<_, bool>(0),
+            )? {
+                return Ok(());
+            }
+        }
+        tx.execute("DELETE FROM snapshot_blame WHERE snapshot_id=?1", [&s.id.0])?;
+        tx.execute("INSERT INTO snapshots(id,title,data) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET title=excluded.title,data=excluded.data",params![s.id.0,s.title,data])?;
+        if let SnapshotWrite::Stage(initial, _) = write {
+            tx.execute(
+                "INSERT OR IGNORE INTO staged_snapshots VALUES(?1)",
+                [&s.id.0],
+            )?;
+            if let Some(view) = initial {
+                tx.execute(
+                    "INSERT INTO views(snapshot_id,revision,data) VALUES(?1,?2,?3)",
+                    params![
+                        s.id.0,
+                        view.revision.min(i64::MAX as u64) as i64,
+                        serde_json::to_string(view)?
+                    ],
+                )?;
+            }
+        } else if matches!(write, SnapshotWrite::Install(_)) {
+            Self::record_open(&tx, &s.id)?;
+        }
+        Self::index_files(&tx, s)?;
         let file_count = s.patch.files.len() as i64;
         let (provider, repo_slug, pr_number, head_oid, local_path) = match &s.remote {
             Some(r) => (
@@ -208,7 +308,20 @@ impl Store {
                 local_path
             ],
         )?;
+        if let SnapshotWrite::Install(cancel) = write
+            && cancel.cancelled()
+        {
+            return Err("Opening cancelled.".into());
+        }
         tx.commit()?;
+        Ok(())
+    }
+    fn index_files(c: &Connection, s: &Snapshot) -> Result<()> {
+        let ids: Vec<_> = s.patch.files.iter().map(|f| &f.id.0).collect();
+        c.execute(
+            "INSERT OR IGNORE INTO snapshot_file_ids(snapshot_id,ids) VALUES(?1,?2)",
+            params![s.id.0, serde_json::to_string(&ids)?],
+        )?;
         Ok(())
     }
     /// Writes only successful blame reads. The release key prevents a late write from an old
@@ -232,13 +345,12 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
-    pub fn snapshot(&self, id: &SnapshotId) -> Result<Snapshot> {
-        let c = self.db()?;
+    fn read_snapshot(c: &Connection, id: &SnapshotId) -> Result<Snapshot> {
         let raw: rusqlite::types::Value =
             c.query_row("SELECT data FROM snapshots WHERE id=?1", [&id.0], |r| {
                 r.get(0)
             })?;
-        let mut s: Snapshot = match raw {
+        let s: Snapshot = match raw {
             rusqlite::types::Value::Text(json) => serde_json::from_str(&json)?,
             rusqlite::types::Value::Blob(packed) => {
                 use std::io::Read;
@@ -248,9 +360,14 @@ impl Store {
             }
             _ => return Err("saved snapshot has an unknown encoding".into()),
         };
-        if !s.verify_identity() {
+        if &s.id != id || !s.verify_identity() {
             return Err("saved snapshot integrity check failed".into());
         }
+        Ok(s)
+    }
+    pub fn snapshot(&self, id: &SnapshotId) -> Result<Snapshot> {
+        let c = self.db()?;
+        let mut s = Self::read_snapshot(&c, id)?;
         let key = releases_key(&s.overview.releases);
         let mut q = c.prepare(
             "SELECT path,data FROM snapshot_blame WHERE snapshot_id=?1 AND releases_key=?2",
@@ -308,6 +425,7 @@ impl Store {
         d.saved_version = d.version;
         let raw = serde_json::to_string(&d)?;
         tx.execute("INSERT INTO drafts(id,snapshot_id,version,data,published) VALUES(?1,?2,?3,?4,0) ON CONFLICT(id) DO UPDATE SET version=excluded.version,data=excluded.data",params![d.id.0,d.snapshot.0,d.version as i64,raw])?;
+        Self::keep_session(&tx, &d.snapshot)?;
         tx.commit()?;
         Ok(d.version)
     }
@@ -332,7 +450,11 @@ impl Store {
             .collect()
     }
     pub fn save_view(&self, id: &SnapshotId, v: &SavedView) -> Result<()> {
-        self.db()?.execute("INSERT INTO views(snapshot_id,revision,data) VALUES(?1,?2,?3) ON CONFLICT(snapshot_id) DO UPDATE SET revision=excluded.revision,data=excluded.data WHERE excluded.revision >= views.revision",params![id.0,v.revision.min(i64::MAX as u64) as i64,serde_json::to_string(v)?])?;
+        let mut c = self.db()?;
+        let tx = c.transaction()?;
+        tx.execute("INSERT INTO views(snapshot_id,revision,data) VALUES(?1,?2,?3) ON CONFLICT(snapshot_id) DO UPDATE SET revision=excluded.revision,data=excluded.data WHERE excluded.revision >= views.revision",params![id.0,v.revision.min(i64::MAX as u64) as i64,serde_json::to_string(v)?])?;
+        Self::keep_session(&tx, id)?;
+        tx.commit()?;
         Ok(())
     }
     pub fn view(&self, id: &SnapshotId) -> Result<SavedView> {
@@ -397,22 +519,46 @@ impl Store {
         self.save_home_cache(&cache)
     }
     pub fn opened(&self, id: &SnapshotId) -> Result<Opened> {
-        self.show_recent(id)?;
-        Ok(Opened {
+        let opened = Opened {
             snapshot: self.snapshot(id)?,
             drafts: self.drafts(id)?,
             view: self.view(id)?,
-        })
+        };
+        self.show_recent(id)?;
+        Ok(opened)
     }
     pub fn show_recent(&self, id: &SnapshotId) -> Result<()> {
+        self.show_recent_unless_cancelled(id, &Cancellation::default())
+    }
+    pub(crate) fn show_recent_unless_cancelled(
+        &self,
+        id: &SnapshotId,
+        cancel: &Cancellation,
+    ) -> Result<()> {
         let mut c = self.db()?;
         let tx = c.transaction()?;
+        Self::record_open(&tx, id)?;
+        // The write can wait for SQLite after the snapshot has already loaded.
+        if cancel.cancelled() {
+            return Err("Opening cancelled.".into());
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    // An acknowledged edit belongs to an installed reader even if its ordered
+    // recency write failed. Never prune or reseed that session as a preview.
+    fn keep_session(tx: &rusqlite::Transaction<'_>, id: &SnapshotId) -> Result<()> {
+        tx.execute("DELETE FROM staged_snapshots WHERE snapshot_id=?1", [&id.0])?;
+        Ok(())
+    }
+    fn record_open(tx: &rusqlite::Transaction<'_>, id: &SnapshotId) -> Result<()> {
+        Self::keep_session(tx, id)?;
         tx.execute("DELETE FROM hidden_recents WHERE snapshot_id=?1", [&id.0])?;
+        // Replacing this small row assigns a fresh sequence even when the timestamp ties.
         tx.execute(
-            "UPDATE snapshots SET updated_at=unixepoch() WHERE id=?1",
+            "INSERT OR REPLACE INTO snapshot_opens(snapshot_id) VALUES(?1)",
             [&id.0],
         )?;
-        tx.commit()?;
         Ok(())
     }
     pub fn hide_recent(&self, id: Option<&SnapshotId>) -> Result<()> {
@@ -443,30 +589,46 @@ impl Store {
                 m.repo_slug,
                 m.pr_number,
                 m.head_oid,
-                m.local_path
-             FROM snapshots s
+                m.local_path,
+                f.ids
+             FROM snapshot_recency s
              LEFT JOIN snapshot_meta m ON m.snapshot_id = s.id
              LEFT JOIN views v ON v.snapshot_id = s.id
+             LEFT JOIN snapshot_file_ids f ON f.snapshot_id = v.snapshot_id AND m.file_count IS NOT NULL
              WHERE s.id NOT IN (SELECT snapshot_id FROM hidden_recents)
-             ORDER BY s.updated_at DESC, s.rowid DESC
+             AND s.id NOT IN (SELECT snapshot_id FROM staged_snapshots)
+             ORDER BY s.updated_at DESC, s.sequence DESC, s.saved_order DESC
              LIMIT 30",
         )?;
-        Ok(q.query_map([], |r| {
+        let mut missing = Vec::new();
+        let mut sessions = Vec::new();
+        let mut rows = q.query([])?;
+        while let Some(r) = rows.next()? {
             let view_raw: Option<String> = r.get(4)?;
-            let reviewed_files = view_raw
-                .and_then(|raw| serde_json::from_str::<SavedView>(&raw).ok())
-                .map_or(0, |view| {
-                    view.preferences.viewed.values().filter(|&&v| v).count()
-                });
             let draft_count = r.get::<_, i64>(3)?.max(0) as usize;
-            let total_files = r.get::<_, i64>(5)?.max(0) as usize;
+            let total = r.get::<_, i64>(5)?.max(0) as usize;
+            let view = view_raw.and_then(|raw| serde_json::from_str::<SavedView>(&raw).ok());
+            let (reviewed_files, total_files) = match view {
+                Some(view) if total > 0 && view.preferences.viewed.values().any(|&v| v) => {
+                    let viewed = view.preferences.viewed;
+                    match r.get::<_, Option<String>>(11)? {
+                        Some(raw) => serde_json::from_str::<Vec<String>>(&raw)
+                            .map_or((0, total), |ids| reviewed_progress(&viewed, &ids)),
+                        None => {
+                            missing.push((sessions.len(), viewed));
+                            (0, total)
+                        }
+                    }
+                }
+                _ => (0, total),
+            };
             let provider = r.get::<_, Option<String>>(6)?.map(ProviderId::new);
             let pr_number = r
                 .get::<_, Option<i64>>(8)?
                 .and_then(|n| u64::try_from(n).ok())
                 .filter(|&n| n > 0);
             let local_path = r.get::<_, Option<String>>(10)?.map(PathBuf::from);
-            Ok(RecentSession {
+            sessions.push(RecentSession {
                 id: SnapshotId(r.get(0)?),
                 title: r.get(1)?,
                 updated_at: r.get(2)?,
@@ -478,9 +640,19 @@ impl Store {
                 pr_number,
                 head_oid: r.get(9)?,
                 local_path,
-            })
-        })?
-        .collect::<std::result::Result<Vec<_>, _>>()?)
+            });
+        }
+        // Only a legacy session with true marks needs its patch. An unreadable patch
+        // cannot confirm any marks and must not hide the other reviews on Home.
+        for (index, viewed) in missing {
+            let session = &mut sessions[index];
+            if let Ok(snapshot) = Self::read_snapshot(&c, &session.id) {
+                Self::index_files(&c, &snapshot)?;
+                (session.reviewed_files, session.total_files) =
+                    reviewed_progress(&viewed, snapshot.patch.files.iter().map(|f| &f.id.0));
+            }
+        }
+        Ok(sessions)
     }
     pub fn insert_prepared(
         &self,
@@ -581,4 +753,37 @@ impl Store {
         }
         Ok(())
     }
+}
+
+#[test]
+fn cancelling_while_sqlite_is_busy_rolls_back_visibility_and_order() {
+    use std::time::Instant;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let patch = diffz_core::patch::PatchReport { files: vec![] };
+    let snapshot = Snapshot::new("Saved".into(), patch, None, vec![]);
+    let id = &snapshot.id;
+    store.put_snapshot(&snapshot).unwrap();
+    store.hide_recent(Some(id)).unwrap();
+    let writer = Connection::open(dir.path().join("review.sqlite3")).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let cancel = Cancellation::default();
+    std::thread::scope(|scope| {
+        let attempt = scope.spawn(|| store.show_recent_unless_cancelled(id, &cancel));
+        // Only the promotion takes the store mutex. Wait for it rather than sleeping.
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while store.conn.try_lock().is_ok() {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        cancel.cancel();
+        writer.execute_batch("ROLLBACK").unwrap();
+        assert!(attempt.join().unwrap().is_err());
+    });
+    assert!(store.recent().unwrap().is_empty());
+    let opens: i64 = writer
+        .query_row("SELECT COUNT(*) FROM snapshot_opens", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(opens, 0);
 }

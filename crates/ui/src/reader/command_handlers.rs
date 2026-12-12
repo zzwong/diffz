@@ -233,7 +233,9 @@ impl Workbench {
                 self.diff_focus.focus(window, cx);
             }
             Command::NextFile | Command::PreviousFile => {
-                self.step_file(command == Command::NextFile, cx);
+                if self.command_blocked(command).is_none() {
+                    self.step_file(command == Command::NextFile, cx);
+                }
             }
             Command::Keys => {
                 if self.panel == Panel::Keys {
@@ -321,8 +323,7 @@ impl Workbench {
                         self.home.briefing_overlay_open = false;
                         self.home.focus.focus(window, cx);
                     } else if self.active.is_some() {
-                        self.showing_home = false;
-                        self.diff_focus.focus(window, cx);
+                        self.return_to_reader(cx);
                     } else {
                         self.home.focus.focus(window, cx);
                     }
@@ -399,12 +400,55 @@ impl Workbench {
         cx.notify();
     }
     pub fn accept_offer(&mut self, cx: &mut Context<Self>) {
-        if !self.can_switch_review(cx) {
+        if self.accepting {
             return;
         }
-        if let Some((opened, reports)) = self.offered.take() {
-            self.install(opened, reports, cx);
-            self.status="The new revision is active. Older drafts stay in their session; comments were not remapped.".into();
+        if self.loading {
+            self.status = "Wait for the current operation before changing revisions.".into();
+            cx.notify();
+            return;
+        }
+        if !self.can_queue_review(cx) {
+            return;
+        }
+        if let Some(mut offer) = self.offered.take() {
+            let mut initial = Default::default();
+            if let (Some(progress), Some(active)) = (&offer.progress, &self.active) {
+                progress.apply(&active.snapshot.id, &active.view.preferences, &mut initial);
+            }
+            let services = self.services.clone();
+            // The old reader remains editable. Even an edit that finishes saving
+            // before SQLite returns invalidates this handoff and its inherited marks.
+            self.accepting = true;
+            self.status = "Opening the new revision…".into();
+            let generation = self.open_generation;
+            let writes = self.wait_for_installation();
+            cx.spawn(async move |this, cx| {
+                let saved = writes.await;
+                let (result, offer) = cx.background_spawn(async move {
+                    let result = saved.and_then(|()| services.accept_revision(&mut offer.opened, initial));
+                    (result, offer)
+                }).await;
+                let _ = this.update(cx, |app, cx| {
+                    app.accepting = false;
+                    match result {
+                        Err(e) => {
+                            app.status = e.message;
+                            app.offered = Some(offer);
+                        }
+                        Ok(()) if app.open_generation != generation || app.handoff_blocker(cx).is_some() => {
+                            app.status = "Kept the current review. Open the new revision when you’re ready.".into();
+                            app.offered = Some(offer);
+                        }
+                        Ok(()) => {
+                            app.install_review(offer.opened, offer.reports, crate::app::Installation::Fresh, cx);
+                            app.status = "The new revision is active. Older drafts stay in their session; comments were not remapped.".into();
+                        }
+                    }
+                    cx.notify();
+                });
+            }).detach();
+            cx.notify();
         }
     }
 }

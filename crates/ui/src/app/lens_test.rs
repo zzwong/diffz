@@ -29,6 +29,17 @@ impl WorkbenchServices for Queued {
     fn open(&self, _: OpenRequest, _: Cancellation) -> Result<Opened, ServiceError> {
         Ok(self.next.lock().unwrap().clone().expect("a queued review"))
     }
+    fn preview(&self, r: OpenRequest, c: Cancellation) -> Result<Opened, ServiceError> {
+        self.open(r, c)
+    }
+    fn accept_revision(
+        &self,
+        opened: &mut Opened,
+        initial: Preferences,
+    ) -> Result<(), ServiceError> {
+        opened.view.preferences = initial;
+        Ok(())
+    }
     fn save_draft(&self, _: Draft) -> Result<u64, ServiceError> {
         panic!("unexpected write")
     }
@@ -258,6 +269,244 @@ fn a_normal_open_installs_the_reports_for_its_snapshot(cx: &mut TestAppContext) 
     });
 }
 
+// Exercise Home's real SQLite read without starting its independent provider sync.
+fn show_saved_reviews(app: &mut Workbench, cx: &mut gpui_kit::Context<Workbench>) {
+    app.showing_home = true;
+    app.refresh_recent(cx);
+}
+
+fn saved_reviews() -> (
+    tempfile::TempDir,
+    Arc<dyn WorkbenchServices>,
+    [SnapshotId; 2],
+) {
+    use diffz_adapters::{service::Services, store::Store};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let ids = ["a.txt", "b.txt"].map(|path| {
+        let mut snapshot = review(path).snapshot;
+        snapshot.title = "Defaults".into();
+        store.put_snapshot(&snapshot).unwrap();
+        store.show_recent(&snapshot.id).unwrap();
+        if path == "a.txt" {
+            let mut view = SavedView {
+                revision: 7,
+                ..Default::default()
+            };
+            view.preferences
+                .toggle_reviewed(&snapshot.patch.files[0].id);
+            store.save_view(&snapshot.id, &view).unwrap();
+        }
+        snapshot.id
+    });
+    drop(store);
+    let services = Arc::new(Services::new(dir.path(), false).unwrap());
+    (dir, services, ids)
+}
+
+#[gpui_kit::test]
+fn rejected_source_and_revision_leave_the_installed_review_first(cx: &mut TestAppContext) {
+    let (_dir, services, [a, b]) = saved_reviews();
+    let (window, workbench, _) = workbench(cx, Default::default());
+    with(cx, window, &workbench, |app, _, cx| {
+        app.services = services.clone();
+        app.open(OpenRequest::Resume(b.clone()), false, cx);
+    });
+    cx.run_until_parked();
+    for revision in [false, true] {
+        with(cx, window, &workbench, |app, _, cx| {
+            if revision {
+                app.offered = Some(super::RevisionOffer {
+                    opened: services
+                        .preview(OpenRequest::Resume(a.clone()), Default::default())
+                        .unwrap(),
+                    reports: vec![],
+                    progress: None,
+                });
+                app.accept_offer(cx);
+            } else {
+                app.open(OpenRequest::Fixture("F01".into()), false, cx);
+            }
+            app.toggle_reviewed(cx);
+        });
+        cx.run_until_parked();
+        with(cx, window, &workbench, |app, _, _| {
+            assert_eq!(reviewing(app), "b.txt");
+            assert!(app.unsaved());
+        });
+        let recent = services.recent().unwrap();
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0].id, b);
+        assert_eq!(recent[1].id, a);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+        cx.run_until_parked();
+    }
+}
+
+#[gpui_kit::test]
+fn returning_from_home_cancels_a_queued_resume_and_same_active_never_reads(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, services, [a, b]) = saved_reviews();
+    let (window, workbench, lens) = workbench(cx, Default::default());
+    with(cx, window, &workbench, |app, _, cx| {
+        app.services = services.clone();
+        app.open(OpenRequest::Resume(b.clone()), false, cx);
+    });
+    cx.run_until_parked();
+    with(cx, window, &workbench, |app, window, cx| {
+        show_saved_reviews(app, cx);
+        app.open(OpenRequest::Resume(a.clone()), false, cx);
+        app.home.focus.focus(window, cx);
+        app.command(crate::commands::Command::Cancel, window, cx);
+        assert!(!app.showing_home && !app.loading);
+    });
+    cx.run_until_parked();
+    for home in [false, true] {
+        services.record_resume(&a).unwrap();
+        with(cx, window, &workbench, |app, _, cx| {
+            app.showing_home = home;
+            app.recent = services.recent().unwrap();
+            app.last_request = Some(request());
+            app.open(OpenRequest::Resume(b.clone()), false, cx);
+            assert!(!app.loading && !app.showing_home);
+            assert_eq!(app.last_request, Some(request()));
+            assert_eq!(app.recent[0].id, b);
+        });
+        cx.run_until_parked();
+        assert_eq!(services.recent().unwrap()[0].id, b);
+        assert_eq!(lens.0.load(Ordering::Relaxed), 1);
+    }
+}
+
+#[gpui_kit::test]
+fn resume_superseded_after_projection_never_becomes_recent(cx: &mut TestAppContext) {
+    let (_dir, services, [a, b]) = saved_reviews();
+    let (window, workbench, lens) = workbench(cx, Default::default());
+    with(cx, window, &workbench, |app, _, cx| {
+        app.services = services.clone();
+        app.open(OpenRequest::Resume(b.clone()), false, cx);
+    });
+    cx.run_until_parked();
+    with(cx, window, &workbench, |app, _, cx| {
+        show_saved_reviews(app, cx);
+        app.open(OpenRequest::Resume(a), false, cx);
+    });
+    // The background read has finished, but the foreground hasn't accepted it yet.
+    while lens.0.load(Ordering::Relaxed) < 2 {
+        assert!(cx.dispatcher.tick(false));
+    }
+    with(cx, window, &workbench, |app, window, cx| {
+        assert!(app.loading);
+        app.command(crate::commands::Command::Palette, window, cx);
+    });
+    cx.run_until_parked();
+    with(cx, window, &workbench, |app, _, cx| {
+        assert_eq!(reviewing(app), "b.txt");
+        app.open(OpenRequest::Resume(b.clone()), false, cx);
+        assert!(!app.loading && !app.showing_home);
+    });
+    cx.run_until_parked();
+    assert_eq!(services.recent().unwrap()[0].id, b);
+}
+
+#[gpui_kit::test]
+fn resume_does_not_replace_a_review_with_a_newly_pending_save(cx: &mut TestAppContext) {
+    let (_dir, services, [a, b]) = saved_reviews();
+    let (window, workbench, _) = workbench(cx, Default::default());
+    with(cx, window, &workbench, |app, _, cx| {
+        app.services = services.clone();
+        app.open(OpenRequest::Resume(b.clone()), false, cx);
+    });
+    cx.run_until_parked();
+    with(cx, window, &workbench, |app, _, cx| {
+        app.open(OpenRequest::Resume(a), false, cx);
+        app.toggle_reviewed(cx);
+        assert!(app.unsaved());
+    });
+    cx.run_until_parked();
+    with(cx, window, &workbench, |app, _, _| {
+        assert_eq!(reviewing(app), "b.txt");
+        assert_eq!(app.active.as_ref().unwrap().progress, (1, 1));
+        assert!(app.view_task.is_some());
+    });
+    assert_eq!(services.recent().unwrap()[0].id, b);
+}
+
+#[gpui_kit::test]
+fn resume_updates_home_immediately_and_later_opens_win_on_disk(cx: &mut TestAppContext) {
+    let (_dir, services, [a, b]) = saved_reviews();
+    let (window, workbench, _) = workbench(cx, Default::default());
+    with(cx, window, &workbench, |app, _, _| {
+        app.services = services.clone();
+        app.recent = services.recent().unwrap();
+    });
+    for id in [&a, &b, &a] {
+        with(cx, window, &workbench, |app, _, cx| {
+            app.open(OpenRequest::Resume(id.clone()), false, cx);
+        });
+        // Return to Home on the very next foreground turn, before the write can run.
+        while workbench.read_with(cx, |app, _| app.loading) {
+            assert!(cx.dispatcher.tick(false));
+        }
+        with(cx, window, &workbench, |app, _, cx| {
+            assert_eq!(&app.active.as_ref().unwrap().snapshot.id, id);
+            show_saved_reviews(app, cx);
+            assert_eq!(&app.recent[0].id, id);
+            assert_eq!(
+                (app.recent[0].reviewed_files, app.recent[0].total_files),
+                app.active.as_ref().unwrap().progress
+            );
+        });
+    }
+    with(cx, window, &workbench, |app, _, cx| {
+        app.open(OpenRequest::Fixture("F01".into()), false, cx);
+    });
+    cx.run_until_parked();
+    with(cx, window, &workbench, |app, _, _| {
+        let disk = services.recent().unwrap();
+        assert_eq!(disk[0].id, app.active.as_ref().unwrap().snapshot.id);
+        assert_eq!(app.recent[0].id, disk[0].id);
+        assert_eq!(disk[1].id, a);
+        assert_eq!(disk[2].id, b);
+    });
+}
+
+#[gpui_kit::test]
+fn resume_keeps_the_selected_briefing_when_titles_match(cx: &mut TestAppContext) {
+    use crate::home::state::{HomeNav, HomeRow};
+    let (_dir, services, [a, b]) = saved_reviews();
+    let (window, workbench, _) = workbench(cx, Default::default());
+    with(cx, window, &workbench, |app, window, cx| {
+        app.services = services.clone();
+        app.recent = services.recent().unwrap();
+        assert_eq!(app.recent[0].id, b);
+        app.showing_home = true;
+        app.home.nav = HomeNav::Continue;
+        app.home.selected = 1;
+        app.activate_home_row(1, window, cx);
+    });
+    cx.run_until_parked();
+    with(cx, window, &workbench, |app, _, cx| {
+        assert_eq!(reviewing(app), "a.txt");
+        show_saved_reviews(app, cx);
+    });
+    cx.run_until_parked();
+    with(cx, window, &workbench, |app, _, cx| {
+        assert_eq!(app.recent[0].id, a);
+        let rows = app.home_rows(cx);
+        let HomeRow::Continue(s) = &rows[app.home.selected].1 else {
+            panic!()
+        };
+        assert_eq!(s.id, a);
+        assert_eq!((s.reviewed_files, s.total_files), (1, 1));
+        assert_eq!(app.active.as_ref().unwrap().view.revision, 7);
+        assert!(app.view_task.is_none());
+    });
+}
+
 #[gpui_kit::test]
 fn a_source_choice_installs_the_reports_for_its_snapshot(cx: &mut TestAppContext) {
     let services = Arc::new(Queued::default());
@@ -276,6 +525,26 @@ fn a_source_choice_installs_the_reports_for_its_snapshot(cx: &mut TestAppContext
     with(cx, window, &workbench, |app, _, _| {
         assert_eq!(reviewing(app), "chosen.txt");
         assert_eq!(listed(app), both("chosen.txt"));
+    });
+}
+
+#[gpui_kit::test]
+fn a_cancelled_refresh_cannot_offer_or_install_its_late_result(cx: &mut TestAppContext) {
+    let services = Arc::new(Queued::default());
+    *services.next.lock().unwrap() = Some(review("second.txt"));
+    let (window, workbench, _) = workbench(cx, services);
+    with(cx, window, &workbench, |app, _, cx| {
+        app.install(review("first.txt"), vec![], cx);
+        app.open(request(), true, cx);
+        assert!(app.loading);
+        app.cancel_source_selection();
+    });
+    cx.run_until_parked();
+    with(cx, window, &workbench, |app, _, _| {
+        assert_eq!(reviewing(app), "first.txt");
+        assert!(!app.loading && app.offered.is_none());
+        assert_eq!(app.active.as_ref().unwrap().view.revision, 0);
+        assert!(app.view_task.is_none());
     });
 }
 
@@ -308,21 +577,36 @@ fn an_offered_revision_keeps_its_reports_until_accepted(cx: &mut TestAppContext)
         app.open(request(), true, cx)
     });
     cx.run_until_parked();
-    with(cx, window, &workbench, |app, _, cx| {
-        let (offer, reports) = app.offered.as_ref().unwrap();
-        assert_eq!(offer.snapshot.patch.files[0].display_path(), "second.txt");
-        assert_eq!(reports[0].summary, "run 3");
+    let installed = std::rc::Rc::new(std::cell::OnceCell::new());
+    let _subscription = with(cx, window, &workbench, |app, _, cx| {
+        let offer = app.offered.as_ref().unwrap();
+        assert_eq!(
+            offer.opened.snapshot.patch.files[0].display_path(),
+            "second.txt"
+        );
+        assert_eq!(offer.reports[0].summary, "run 3");
         assert_eq!(reviewing(app), "first.txt");
         assert_eq!(app.lens_reports[0].summary, "run 1");
         assert_eq!(listed(app), both("first.txt"));
         saved(app);
+        let first = installed.clone();
+        let observer = cx.observe_self(move |app, _| {
+            if reviewing(app) == "second.txt" {
+                first.get_or_init(|| listed(app));
+            }
+        });
         app.accept_offer(cx);
-        assert_eq!(reviewing(app), "second.txt");
-        assert_eq!(app.lens_reports[0].summary, "run 3");
-        assert_eq!(listed(app), [("flagger".into(), "second.txt".into(), 3)]);
+        assert_eq!(reviewing(app), "first.txt", "wait for the store");
+        observer
     });
     cx.run_until_parked();
     with(cx, window, &workbench, |app, _, _| {
+        assert_eq!(reviewing(app), "second.txt");
+        assert_eq!(app.lens_reports[0].summary, "run 3");
+        assert_eq!(
+            installed.get().unwrap().as_slice(),
+            [("flagger".into(), "second.txt".into(), 3)]
+        );
         assert_eq!(listed(app), both("second.txt"));
     });
 }
