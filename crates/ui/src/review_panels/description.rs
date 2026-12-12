@@ -13,19 +13,13 @@ impl Workbench {
     fn description_visible(&self) -> bool {
         !self.showing_home
             && self.inspector_visible
+            && self.media.viewer.is_none()
             && self.shown_kind() == ContextKind::Description
     }
 
     pub(crate) fn prepare_description(&mut self, cx: &mut Context<Self>) {
         if !self.description_visible() {
-            if self
-                .media
-                .description
-                .as_ref()
-                .is_some_and(|d| !d.visible.is_empty())
-            {
-                self.media.panel_jobs(vec![]);
-            }
+            self.media.suspend_panel();
             return;
         }
         let Some(active) = &self.active else { return };
@@ -124,6 +118,9 @@ impl Workbench {
                 }
             }
         }
+        if !self.description_visible() {
+            return column.into_any_element();
+        }
         // The scroll clip, not the preferred panel width or an estimated row
         // count, determines demand. Query after layout on every scroll frame.
         let previous = description.visible.clone();
@@ -140,6 +137,7 @@ impl Workbench {
                     let this = this.clone();
                     window.defer(cx, move |_, cx| {
                         let _ = this.update(cx, |app, cx| {
+                            // A fitted viewer can open after prepaint but before delivery.
                             if app.current_panel(generation) {
                                 let jobs = app.media.panel_jobs(visible);
                                 let snapshot = app.active.as_ref().unwrap().snapshot.clone();
@@ -199,6 +197,7 @@ impl Workbench {
             }
         } else if matches!(self.media.image_state(i), Some(ImageState::Ready(_))) {
             self.media.store.as_mut().unwrap().pin(Some(i));
+            self.media.suspend_panel();
             self.media.viewer = Some(ViewerAt::Description(i));
             self.media.viewer_focus.focus(window, cx);
         }

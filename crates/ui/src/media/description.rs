@@ -147,6 +147,17 @@ impl Description {
 }
 
 impl MediaView {
+    /// Withdraw demand immediately, before a slot or a completed read can
+    /// advance the queue. Keep the projection and any pinned viewer intact.
+    pub fn suspend_panel(&mut self) {
+        if let (Some(description), Some(store)) = (&mut self.description, &mut self.store)
+            && !description.visible.is_empty()
+        {
+            description.visible.clear();
+            store.suspend_panel();
+        }
+    }
+
     pub fn panel_jobs(&mut self, visible: Vec<usize>) -> Vec<Job> {
         let (Some(description), Some(store)) = (&mut self.description, &mut self.store) else {
             return Vec::new();

@@ -315,6 +315,11 @@ impl MediaStore {
         self.viewer = viewer;
     }
 
+    pub fn suspend_panel(&mut self) {
+        self.visible.clear();
+        self.prune();
+    }
+
     /// Replace just the panel's demand. Scrolling must not unpin an open picture.
     pub fn show_description(&mut self, visible: Vec<usize>) -> Vec<Job> {
         if self.closed || self.cancel.cancelled() {

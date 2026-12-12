@@ -17,6 +17,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         self.media.stop_playback();
+        self.media.suspend_panel();
         self.media.viewer = Some(ViewerAt::File {
             file,
             side,
@@ -136,6 +137,8 @@ impl Workbench {
             // The file changed under the viewer, through the palette or a new revision.
             self.media.stop_playback();
             self.media.viewer = None;
+            // The panel was still covered when this frame measured demand.
+            cx.notify();
             return None;
         };
         let path = side_path(file, side);

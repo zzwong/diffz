@@ -155,6 +155,114 @@ fn description_reveals_load_and_the_larger_focused_picture(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn fitted_viewers_suspend_panel_reads_until_escape(cx: &mut TestAppContext) {
+    for file_viewer in [false, true] {
+        let blobs = Arc::new(Blobs::default());
+        let body = format!(
+            "<img width='320' height='200' src='https://images.example.org/a' alt='Canvas'>\n\n{}",
+            "<img width='320' height='200' src='https://example.org/b' alt='Other'>\n\n".repeat(8)
+        );
+        let (app, v) = open(cx, &body, blobs.clone());
+        v.update(|w, cx| {
+            w.press("tab", cx);
+            w.press("tab", cx);
+            w.press("enter", cx);
+        });
+        settle(v);
+        let reads = || blobs.images.lock().unwrap().len();
+        let before = reads();
+        assert!((2..=4).contains(&before));
+        let opener = v.update(|w, cx| {
+            revealed(w, 0);
+            let opener = app
+                .read(cx)
+                .media
+                .description
+                .as_ref()
+                .unwrap()
+                .image(0)
+                .unwrap()
+                .focus
+                .clone();
+            if file_viewer {
+                // Inject the other fitted viewer without adding a hosted file service.
+                app.update(cx, |app, cx| {
+                    let file = app.viewport.as_ref().unwrap().borrow().file.clone();
+                    app.open_viewer(file, Side::Right, w, cx);
+                });
+            } else {
+                w.press("enter", cx);
+            }
+            opener
+        });
+        settle(v);
+        v.simulate_resize(size(px(1360.), px(1040.)));
+        settle(v);
+        assert_eq!(reads(), before);
+        v.update(|w, cx| {
+            let media = &app.read(cx).media;
+            assert!(media.viewer_focus.is_focused(w));
+            assert!(media.description.as_ref().unwrap().visible.is_empty());
+            assert!(matches!(media.image_state(0), Some(ImageState::Ready(_))));
+            w.press("escape", cx);
+        });
+        settle(v);
+        assert!(reads() > before);
+        v.update(|w, cx| {
+            let d = app.read(cx).media.description.as_ref().unwrap();
+            assert!(d.image(0).unwrap().consent);
+            assert_eq!(d.visible.len(), reads());
+            if !file_viewer {
+                assert!(opener.is_focused(w));
+                revealed(w, 0);
+                assert_eq!(
+                    w.find(("description-image", 0usize)).label(),
+                    Some("Open Canvas")
+                );
+            }
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn fitted_viewer_cancels_panel_work_before_the_next_frame(cx: &mut TestAppContext) {
+    let holds = cx.update(crate::media::hold_decode_slots);
+    let blobs = Arc::new(Blobs::default());
+    let body = "![Canvas](https://example.org/a)\n\n".repeat(12);
+    let (app, v) = open(cx, &body, blobs.clone());
+    v.update(|w, cx| {
+        // Leave a new measurement to be delivered after the viewer opens.
+        w.scroll(
+            "overview-scroll-description",
+            ScrollDelta::Pixels(point(px(0.), px(-1800.))),
+            cx,
+        );
+        w.render_frame(cx);
+        assert!(w.find(("description-image", 11usize)).visible());
+        app.update(cx, |app, cx| {
+            assert_eq!(app.media.store.as_ref().unwrap().in_flight(), 2);
+            let file = app.viewport.as_ref().unwrap().borrow().file.clone();
+            app.open_viewer(file, Side::Left, w, cx);
+            assert!(app.media.description.as_ref().unwrap().visible.is_empty());
+        });
+        let app = app.clone();
+        w.defer(cx, move |_, cx| {
+            let d = app.read(cx).media.description.as_ref().unwrap();
+            assert!(d.visible.is_empty(), "stale prepaint restored demand");
+        });
+    });
+    drop(holds);
+    settle(v);
+    assert!(blobs.images.lock().unwrap().is_empty());
+    v.update(|w, cx| {
+        assert_eq!(app.read(cx).media.store.as_ref().unwrap().in_flight(), 0);
+        w.press("escape", cx);
+    });
+    settle(v);
+    assert!(!blobs.images.lock().unwrap().is_empty());
+}
+
+#[gpui_kit::test]
 fn description_hidden_panel_drops_transport_waiting_for_a_shared_slot(cx: &mut TestAppContext) {
     let holds = cx.update(crate::media::hold_decode_slots);
     let blobs = Arc::new(Blobs::default());
