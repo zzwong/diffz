@@ -539,6 +539,37 @@ fn invisible_padding_is_inert_in_home_storage_resume_and_legacy_prose() {
 }
 
 #[test]
+fn gfm_upload_boundaries_agree_in_home_storage_resume_and_legacy_prose() {
+    let f = Fixture::new();
+    let clip = "https://user-images.githubusercontent.com/42/river.mp4";
+    let private = clip.replace("https://", "https://demo_name:DEMO_PRIVATE@");
+    let encoded = private.replacen('h', "&#104;", 1);
+    let prose =
+        format!("&#0000000032; {clip}\n\n{clip} &#0000000032;\n\n<{clip}> and [watch]({clip}).");
+    let body = format!(
+        "&lt;\u{200b}{private}&gt;\n\n&lt;&#8203;{private}&gt;\n\n\
+         &lt;\u{200b}{clip}&gt;\n\n&lt;&#8203;{clip}&gt;\n\n{encoded}\n\n{prose}"
+    );
+    let safe = format!("{}{prose}", "Video unavailable\n\n".repeat(5));
+    let saved = check_description(&f, &body, &safe);
+    fs::remove_file(f.dir.path().join("gh")).unwrap();
+    let mut review = f
+        .services
+        .open(
+            OpenRequest::Resume(saved.id.clone()),
+            Cancellation::default(),
+        )
+        .unwrap()
+        .snapshot;
+    assert!(
+        matches!(&description::blocks(&Arc::new(review.clone()))[..], [Block::Text(t)] if t == &safe)
+    );
+    review.overview.description = Some(body);
+    assert!(matches!(&description::blocks(&Arc::new(review))[..], [Block::Text(t)] if t == &safe));
+    assert!(f.calls().is_empty());
+}
+
+#[test]
 fn saved_video_projects_without_metadata_or_transport() {
     let f = Fixture::new();
     let url = "https://user-images.githubusercontent.com/42/demo.mp4";

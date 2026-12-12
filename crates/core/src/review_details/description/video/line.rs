@@ -1,5 +1,3 @@
-use super::html;
-
 // Unicode Default_Ignorable_Code_Point includes the BOM, joiners, direction
 // controls and variation selectors. Only ignore them at an upload boundary.
 fn padding(c: char) -> bool {
@@ -13,24 +11,65 @@ fn padding(c: char) -> bool {
         )
 }
 
-// Keep the physical offset for Markdown context. GFM can consume a leading
-// BOM or split userinfo, so neither the first node nor its URL sets the range.
+// GFM leaves longer references and signed numbers as literal text. Its
+// numeric decoder expects the caller to validate the digits first.
+fn reference(raw: &str) -> Option<(String, &str)> {
+    let rest = raw.strip_prefix('&')?;
+    let end = rest.bytes().take(32).position(|b| b == b';')?;
+    let name = &rest[..end];
+    let value = if let Some(number) = name.strip_prefix('#') {
+        let (digits, radix, limit) = number
+            .strip_prefix(['x', 'X'])
+            .map_or((number, 10, 7), |hex| (hex, 16, 6));
+        if digits.is_empty() || digits.len() > limit || !digits.chars().all(|c| c.is_digit(radix)) {
+            return None;
+        }
+        markdown::decode_numeric(digits, radix)
+    } else {
+        markdown::decode_named(name, true)?
+    };
+    Some((value, &rest[end + 1..]))
+}
+
+// Keep the original byte offset even when GFM consumes a BOM or decodes
+// several source bytes into the first letter of the scheme.
 pub(super) fn address(line: &str) -> Option<(usize, String)> {
-    let start = line.find("://")?.checked_sub("https".len())?;
-    let (before, rest) = line.split_at_checked(start)?;
-    // An escaped opening angle is text, unlike an author's <https://…> link.
-    let prefix = html::decode(before);
-    let escaped_angle = before.ends_with(';') && prefix.trim_start_matches(padding) == "<";
-    if !escaped_angle && !prefix.chars().all(padding) {
-        return None;
+    let mut rest = line;
+    let mut angle = false;
+    let mut start = None;
+    let mut address = String::new();
+    let mut separated = false;
+    while let Some(c) = rest.chars().next() {
+        let at = line.len() - rest.len();
+        let decoded = reference(rest);
+        let (atom, tail) = match &decoded {
+            Some((value, tail)) => (value.as_str(), *tail),
+            None => rest.split_at(c.len_utf8()),
+        };
+        rest = tail;
+        if start.is_none() {
+            if atom.chars().all(padding) {
+                continue;
+            }
+            // A literal '<' belongs to an author's angle autolink.
+            if !angle && decoded.is_some() && atom == "<" {
+                angle = true;
+                continue;
+            }
+            if !atom.eq_ignore_ascii_case("h") {
+                return None;
+            }
+            start = Some(at);
+        }
+        // Only physical whitespace separates prose from the address. A
+        // reference to a space in a query still belongs to that query.
+        separated |= c.is_whitespace();
+        if !separated {
+            address.push_str(atom);
+        } else if !atom.chars().all(padding) {
+            return None;
+        }
     }
-    // A physical space separates prose. A reference to a space in a query
-    // belongs to the address, even when more padding follows the query.
-    let (url, after) = rest.split_at(rest.find(char::is_whitespace).unwrap_or(rest.len()));
-    if !html::decode(after).chars().all(padding) {
-        return None;
-    }
-    let mut address = html::decode(url);
     address.truncate(address.trim_end_matches(padding).len());
-    Some((start, address))
+    Some((start?, address))
 }
