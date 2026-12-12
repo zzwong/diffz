@@ -9,9 +9,15 @@ impl Active {
         &mut self,
         snapshot: Arc<Snapshot>,
         blame: diffz_core::review_details::BlameRead,
+        viewport: Option<&RefCell<Viewport>>,
     ) {
         // The same patch can return with different comments on refresh.
         self.threads = diffz_core::review_details::ThreadIndex::new(&snapshot);
+        if let Some(viewport) = viewport {
+            let mut view = viewport.borrow_mut();
+            view.comment_lines = self.threads.markers(&view.file);
+            view.snapshot = snapshot.clone();
+        }
         self.snapshot = snapshot;
         self.blame = blame;
     }
@@ -416,11 +422,8 @@ impl Workbench {
             });
         }
         self.media.description = replacement;
-        a.replace_snapshot(snapshot.clone(), blame);
+        a.replace_snapshot(snapshot, blame, self.viewport.as_deref());
         self.refresh_comparison(cx);
-        if let Some(v) = &self.viewport {
-            v.borrow_mut().snapshot = snapshot;
-        }
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
         self.trim_allocator_after_switch(cx);
         // The release list is read again, so indexes into the old one no longer hold.
@@ -1102,10 +1105,7 @@ impl Workbench {
                         let blame = std::mem::take(&mut snapshot.overview.blame);
                         let snapshot = Arc::new(snapshot);
                         if let Some(a) = &mut app.active {
-                            a.replace_snapshot(snapshot.clone(), blame);
-                        }
-                        if let Some(v) = &app.viewport {
-                            v.borrow_mut().snapshot = snapshot;
+                            a.replace_snapshot(snapshot, blame, app.viewport.as_deref());
                         }
                         // Attribution needs the releases, so it starts once they are here.
                         app.mark_releases();

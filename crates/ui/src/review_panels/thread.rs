@@ -155,17 +155,8 @@ impl Workbench {
         } else {
             self.line_context = None;
         }
-        self.open_thread_reader(Some(root), window, cx);
-    }
-
-    pub(crate) fn open_thread_reader(
-        &mut self,
-        root: Option<u64>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
         self.selected_draft = None;
-        self.thread_root = root;
+        self.thread_root = Some(root);
         self.thread_scroll
             .set_offset(gpui_kit::point(px(0.), px(0.)));
         self.return_focus = window.focused(cx);

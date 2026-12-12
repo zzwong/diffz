@@ -534,8 +534,8 @@ impl Workbench {
                     .roots_at(&active.snapshot, &selection.end)
                     .is_empty()
             {
-                self.line_context = Some(selection);
-                self.open_thread_reader(None, window, cx);
+                // Keyboard and pointer must resume the same draft or reader.
+                self.open_marker(window, cx);
                 cx.stop_propagation();
                 return;
             }

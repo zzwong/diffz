@@ -120,7 +120,7 @@ impl PanelList {
             id: id.into(),
             control: Control::Plain(control.into_any_element()),
             list: self.clone(),
-            expanded: false,
+            below: SPACE_12,
         }
     }
 
@@ -129,7 +129,7 @@ impl PanelList {
             id,
             control: Control::Action(Box::new(button), press),
             list: self.clone(),
-            expanded: false,
+            below: SPACE_12,
         }
     }
 
@@ -143,7 +143,7 @@ impl PanelList {
             id: id.into(),
             control: Control::Target(focus_key, Box::new(build)),
             list: self.clone(),
-            expanded: false,
+            below: SPACE_12,
         }
     }
 }
@@ -171,7 +171,7 @@ pub(super) struct PanelItem {
     id: ElementId,
     control: Control,
     list: PanelList,
-    expanded: bool,
+    below: Pixels,
 }
 
 impl PanelItem {
@@ -203,7 +203,11 @@ impl RenderOnce for PanelItem {
             )
         });
         let (scope, handle, previous) = state.read(cx);
-        let focused = scope.contains_focused(window, cx);
+        // The summary and pager each have several stops inside one row.
+        let focused = window
+            .focused(cx)
+            .filter(|focus| scope.contains(focus, window))
+            .map(|focus| focus.downgrade());
         let previous = previous.clone();
         let (control, target) = match self.control {
             Control::Plain(control) => (control, None),
@@ -254,34 +258,33 @@ impl RenderOnce for PanelItem {
                 let scroll = &self.list.scroll;
                 let viewport = scroll.bounds();
                 shown.set(fits(control, viewport, px(0.)));
+                let Some(focus) = &focused else {
+                    previous.set(None);
+                    return;
+                };
                 // Compare content coordinates: wheel scrolling moves the control
                 // and offset together. Reflow above it changes only its position.
-                let geometry = (
-                    self.expanded,
-                    viewport.size,
-                    control.size,
-                    (control.top() - viewport.top() - scroll.offset().y).round(),
-                );
-                // Remember visibility on wheel-only frames too. A new focus
-                // always reveals; reflow only follows a previously visible stop.
-                let last = previous.replace(focused.then_some((geometry, shown.get())));
-                if !focused
-                    || last.is_some_and(|(old, visible)| {
-                        old == geometry || (self.list.targets.is_some() && !visible)
-                    })
-                    || (self.list.targets.is_none() && !window.last_input_was_keyboard())
+                let reflow = self.list.targets.as_ref().map(|_| {
+                    (
+                        viewport.size,
+                        control.size,
+                        (control.top() - viewport.top() - scroll.offset().y).round(),
+                    )
+                });
+                // Remember wheel-only frames too. Follow reflow only for a
+                // previously visible stop, but always reveal a new keyboard stop.
+                let geometry = (self.below, reflow);
+                let last = previous.replace(Some((focus.clone(), geometry, shown.get())));
+                if last.is_some_and(|(old, bounds, visible)| {
+                    old == *focus && (bounds == geometry || (reflow.is_some() && !visible))
+                }) || (reflow.is_none() && !window.last_input_was_keyboard())
                 {
                     return;
                 }
-                let below = if self.expanded {
-                    ROW_HEIGHT_TWO_LINE + SPACE_8
-                } else {
-                    SPACE_12
-                };
                 let top = control.top() - SPACE_12;
                 let bottom = (control.bottom() + self.below).min(top + viewport.size.height);
                 let mut offset = scroll.offset();
-                if top < viewport.top() || bottom - top > viewport.size.height {
+                if top < viewport.top() {
                     offset.y += viewport.top() - top;
                 } else if bottom > viewport.bottom() {
                     offset.y -= bottom - viewport.bottom();

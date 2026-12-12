@@ -30,7 +30,7 @@ impl Workbench {
         let v = v.borrow();
         let selection = v.draft_selection();
         drop(v);
-        let Some(s) = selection else {
+        let Some(mut s) = selection else {
             if self.active.is_some() && self.viewport.is_some() {
                 self.new_draft_file(window, cx);
             } else {
@@ -38,6 +38,11 @@ impl Workbench {
             }
             return;
         };
+        // Enter follows the marker at the moving end, even in an upward
+        // selection. Only the comment command addresses the selected range.
+        if from_marker {
+            s.start = s.end.clone();
+        }
         if s.start.side != s.end.side || s.start.file != s.end.file {
             self.status = "Comments are limited to a single side of a single file.".into();
             return;
@@ -143,7 +148,7 @@ impl Workbench {
         // C always opens the form, with any thread above it.
         let reading = from_marker
             && existing.is_none()
-            && !diffz_core::review_details::thread_roots_at(&a.snapshot, &selection.end).is_empty();
+            && !a.threads.roots_at(&a.snapshot, &selection.end).is_empty();
         self.selected_draft = existing.as_ref().map(|d| d.id.clone());
         self.line_context = Some(selection);
         self.thread_root = None;

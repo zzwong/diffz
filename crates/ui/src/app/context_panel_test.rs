@@ -819,6 +819,8 @@ fn jump_then_enter_reads_the_marked_line_and_refresh_removes_stale_markers(
         window.press("enter", cx);
         settle(window, cx);
         assert!(window.find("thread-code-1").visible());
+        assert!(app.read(cx).composer.reading_thread);
+        assert!(window.try_find("comment-draft").is_none());
         assert!(app.read(cx).panel_focus.contains_focused(window, cx));
         window.press("escape", cx);
         assert!(app.read(cx).diff_focus.is_focused(window));
@@ -840,6 +842,90 @@ fn jump_then_enter_reads_the_marked_line_and_refresh_removes_stale_markers(
         settle(window, cx);
         assert!(window.find("thread-code-1").visible());
         assert!(app.read(cx).line_context.is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn files_and_comments_navigate_the_same_index_until_source_replacement(cx: &mut TestAppContext) {
+    use diffz_adapters::fixtures;
+    use diffz_core::{
+        domain::{Side, Snapshot},
+        patch::parse_patch,
+    };
+
+    cx.update(crate::commands::bind);
+    let (app, visual) = rooted_workbench(cx);
+    visual.update(|window, cx| {
+        let mut review = opened("src/review.rs", "new");
+        let patch = parse_patch(fixtures::patch("F18").unwrap(), Default::default()).unwrap();
+        review.snapshot = Snapshot::new("Review".into(), patch, None, vec![]);
+        fixtures::decorate(&mut review.snapshot, "F18");
+        let source = review.snapshot.patch.files[0].id.clone();
+        let other = review.snapshot.patch.files[1].id.clone();
+        app.update(cx, |a, cx| {
+            a.install(review, vec![], cx);
+            a.files_visible = true;
+            a.inspector_visible = true;
+            a.browser.cursor = a
+                .browser
+                .rows
+                .iter()
+                .position(|r| r.file.as_ref() == Some(&other))
+                .unwrap();
+            a.browser.focus.focus(window, cx);
+        });
+        settle(window, cx);
+        window.press("enter", cx);
+        settle(window, cx);
+        let check = |a: &Workbench, marked: bool| {
+            let active = a.active.as_ref().unwrap();
+            let view = a.viewport.as_ref().unwrap().borrow();
+            assert!(std::sync::Arc::ptr_eq(&active.snapshot, &view.snapshot));
+            assert_eq!(view.comment_lines.contains(&(Side::Right, 12)), marked);
+            assert_eq!(view.comment_lines.len(), usize::from(marked));
+        };
+        check(app.read(cx), false);
+        assert_eq!(app.read(cx).viewport.as_ref().unwrap().borrow().file, other);
+        app.update(cx, |a, cx| a.choose_kind(ContextKind::Comments, window, cx));
+        settle(window, cx);
+        assert_eq!(app.read(cx).kind_count(ContextKind::Comments), Some(2));
+        assert_eq!(
+            app.read(cx).active.as_ref().unwrap().threads.counts()["src/review.rs"],
+            1
+        );
+        for key in ["down", "down", "tab", "enter"] {
+            window.press(key, cx);
+        }
+        settle(window, cx);
+        check(app.read(cx), true);
+        assert_eq!(
+            app.read(cx).viewport.as_ref().unwrap().borrow().file,
+            source
+        );
+        assert!(app.read(cx).diff_focus.is_focused(window));
+        window.press("enter", cx);
+        settle(window, cx);
+        assert!(
+            window
+                .within("line-comment")
+                .find("thread-code-6001")
+                .visible()
+        );
+        assert!(window.find(("line-thread-comment", 6002usize)).visible());
+        window.press("escape", cx);
+        app.update(cx, |a, cx| a.install(opened("other.rs", "new"), vec![], cx));
+        settle(window, cx);
+        check(app.read(cx), false);
+        assert_eq!(app.read(cx).kind_count(ContextKind::Comments), Some(0));
+        assert!(
+            app.read(cx)
+                .active
+                .as_ref()
+                .unwrap()
+                .threads
+                .counts()
+                .is_empty()
+        );
     });
 }
 
