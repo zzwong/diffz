@@ -766,33 +766,91 @@ pub(super) fn assert_visible_focus(window: &Window, list: &'static str, id: impl
     );
 }
 
+fn threaded_review() -> Opened {
+    use diffz_core::domain::{Side, ThreadComment};
+    let mut review = opened("a.rs", &"long_name".repeat(150));
+    review.snapshot.comments = (1..=12)
+        .map(|id| ThreadComment {
+            id,
+            root_id: id,
+            path: "a.rs".into(),
+            side: Some(Side::Right),
+            line: Some(1),
+            start_line: None,
+            start_side: None,
+            gitlab_refs: None,
+            file_level: None,
+            body: "Resolved.".into(),
+            author: "Bo".into(),
+            commit_id: String::new(),
+            created_at: None,
+        })
+        .collect();
+    review
+}
+
+#[gpui_kit::test]
+fn jump_then_enter_reads_the_marked_line_and_refresh_removes_stale_markers(
+    cx: &mut TestAppContext,
+) {
+    use diffz_core::domain::Side;
+    cx.update(crate::commands::bind);
+    let (app, visual) = rooted_workbench(cx);
+    let review = || {
+        let mut r = threaded_review();
+        r.snapshot.comments.truncate(1);
+        r.snapshot.comments[0].side = Some(Side::Left);
+        r
+    };
+    visual.update(|window, cx| {
+        app.update(cx, |a, cx| {
+            a.install(review(), vec![], cx);
+            a.jump_to_thread(1, window, cx);
+            assert!(
+                a.viewport
+                    .as_ref()
+                    .unwrap()
+                    .borrow()
+                    .comment_lines
+                    .contains(&(Side::Left, 1))
+            );
+        });
+        settle(window, cx);
+        window.press("enter", cx);
+        settle(window, cx);
+        assert!(window.find("thread-code-1").visible());
+        assert!(app.read(cx).panel_focus.contains_focused(window, cx));
+        window.press("escape", cx);
+        assert!(app.read(cx).diff_focus.is_focused(window));
+    });
+    let mut stale = review();
+    stale.snapshot.comments[0].commit_id = "unknown".into();
+    refresh(&app, stale, visual);
+    visual.update(|window, cx| {
+        assert!(
+            app.read(cx)
+                .viewport
+                .as_ref()
+                .unwrap()
+                .borrow()
+                .comment_lines
+                .is_empty()
+        );
+        app.update(cx, |a, cx| a.show_thread(1, window, cx));
+        settle(window, cx);
+        assert!(window.find("thread-code-1").visible());
+        assert!(app.read(cx).line_context.is_none());
+    });
+}
+
 #[gpui_kit::test]
 fn scrolled_threads_open_by_keyboard_and_return_to_the_visible_opener(cx: &mut TestAppContext) {
-    use diffz_core::domain::{Side, ThreadComment};
     cx.update(crate::commands::bind);
     let (workbench, visual) = rooted_workbench(cx);
     visual.simulate_resize(size(px(900.), px(620.)));
     visual.update(|window, cx| {
-        let mut review = opened("a.rs", &"long_name".repeat(150));
-        review.snapshot.comments = (1..=12)
-            .map(|id| ThreadComment {
-                id,
-                root_id: id,
-                path: "a.rs".into(),
-                side: Some(Side::Right),
-                line: Some(1),
-                start_line: None,
-                start_side: None,
-                gitlab_refs: None,
-                file_level: None,
-                body: "Resolved.".into(),
-                author: "Bo".into(),
-                commit_id: String::new(),
-                created_at: None,
-            })
-            .collect();
         workbench.update(cx, |app, cx| {
-            app.install(review, vec![], cx);
+            app.install(threaded_review(), vec![], cx);
             app.inspector_visible = true;
             app.overview_width = 280.;
             app.choose_kind(ContextKind::Comments, window, cx);

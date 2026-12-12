@@ -408,6 +408,81 @@ fn file_thread_from_an_older_head_is_outdated() {
 }
 
 #[test]
+fn renamed_threads_follow_provider_paths_in_the_gutter_and_reader() {
+    use diffz_core::domain::*;
+    let patch = parse_patch(b"diff --git a/old.rs b/new.rs\nrename from old.rs\nrename to new.rs\n--- a/old.rs\n+++ b/new.rs\n@@ -10,2 +10,2 @@\n context\n-old\n+new\n", ParseLimits::default()).unwrap();
+    for (provider, path, wrong) in [
+        (ProviderId::GITHUB, "new.rs", "old.rs"),
+        (ProviderId::GITLAB, "old.rs", "new.rs"),
+    ] {
+        let mut target = hosted_snapshot().remote.unwrap();
+        target.provider = provider;
+        let mut root = comment(1, 1, path);
+        root.side = Some(Side::Left);
+        root.line = Some(11);
+        root.start_side = root.side;
+        root.start_line = Some(10);
+        root.commit_id = target.head.clone();
+        if target.provider == ProviderId::GITLAB {
+            root.gitlab_refs = Some(GitlabRefs {
+                base_sha: target.comparison_base.clone(),
+                start_sha: target.target_tip.clone(),
+            });
+        }
+        let mut s = Snapshot::new(
+            "test".into(),
+            patch.clone(),
+            Some(target),
+            vec![root.clone()],
+        );
+        let point = SourcePoint {
+            snapshot: s.id.clone(),
+            file: s.patch.files[0].id.clone(),
+            side: Side::Left,
+            line: 11,
+            byte_column: 0,
+        };
+        let index = ThreadIndex::new(&s);
+        assert_eq!(index.location(1), ThreadLocation::Line(point.clone()));
+        assert!(index.markers(&point.file).contains(&(Side::Left, 11)));
+        assert_eq!(thread_roots_at(&s, &point), [1]);
+        let context = SourcePoint {
+            side: Side::Right,
+            line: 10,
+            ..point.clone()
+        };
+        assert_eq!(thread_roots_at(&s, &context), [1]);
+        let mut reply = root.clone();
+        reply.id = 2;
+        s.comments.push(reply);
+        for invalid in [
+            ThreadComment {
+                path: wrong.into(),
+                ..root.clone()
+            },
+            ThreadComment {
+                start_line: Some(9),
+                ..root.clone()
+            },
+            ThreadComment {
+                start_side: Some(Side::Right),
+                ..root.clone()
+            },
+            ThreadComment {
+                commit_id: "d".repeat(40),
+                ..root.clone()
+            },
+        ] {
+            s.comments[0] = invalid;
+            let index = ThreadIndex::new(&s);
+            assert_eq!(index.location(1), ThreadLocation::Outdated);
+            assert!(index.markers(&point.file).is_empty());
+            assert!(index.roots_at(&s, &point).is_empty());
+        }
+    }
+}
+
+#[test]
 fn only_full_hex_revisions_are_comparable() {
     use diffz_core::domain::same_object_id;
     for size in [40, 64] {

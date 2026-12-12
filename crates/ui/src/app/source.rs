@@ -12,6 +12,7 @@ impl Active {
     ) {
         // The same patch can return with different comments on refresh.
         self.thread_roots = thread_roots(&snapshot);
+        self.threads = diffz_core::review_details::ThreadIndex::new(&snapshot);
         self.snapshot = snapshot;
         self.blame = blame;
     }
@@ -657,6 +658,7 @@ impl Workbench {
         self.active = Some(Active {
             thread_roots: thread_roots(&opened.snapshot),
             progress: Active::count_progress(&opened.snapshot, &opened.view),
+            threads: diffz_core::review_details::ThreadIndex::new(&opened.snapshot),
             snapshot: Arc::new(opened.snapshot),
             expanded_checks: Default::default(),
             description_list: crate::review_panels::PanelList::new(cx),
@@ -977,7 +979,7 @@ impl Workbench {
             .unwrap_or_else(|| presentation::default_wrap(&file.display_path()));
         let anchor = a.view.anchors.get(&id.0).cloned();
         a.view.selected_file = Some(id.clone());
-        self.viewport = Some(Rc::new(RefCell::new(Viewport::new(
+        let mut viewport = Viewport::new(
             a.snapshot.clone(),
             id.clone(),
             self.settings.split,
@@ -985,7 +987,9 @@ impl Workbench {
             self.settings.font_size,
             self.font_family.clone(),
             anchor,
-        ))));
+        );
+        viewport.comment_lines = a.threads.markers(&id);
+        self.viewport = Some(Rc::new(RefCell::new(viewport)));
         self.drag_start = None;
         self.mark_annotations();
         self.mark_releases();

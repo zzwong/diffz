@@ -217,19 +217,9 @@ impl Viewport {
                 .len()
                 .max(3)
         });
-        let path = snapshot
-            .file(&file)
-            .map(|f| f.display_path())
-            .unwrap_or_default();
-        let comment_lines = snapshot
-            .comments
-            .iter()
-            .filter(|c| c.path == path)
-            .filter_map(|c| Some((c.side?, c.line?)))
-            .collect();
         Self {
             expanded: HashMap::new(),
-            comment_lines,
+            comment_lines: Default::default(),
             draft_lines: Default::default(),
             digits,
             hunk_rows: hunk_rows(&rows),

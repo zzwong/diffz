@@ -12,9 +12,7 @@ use crate::{
 use diffz_core::{
     annotation::{Anchor, Severity},
     domain::*,
-    review_details::{
-        ThreadLocation, short_timestamp, thread_location, thread_roots_at, visible_markdown,
-    },
+    review_details::{ThreadLocation, short_timestamp, visible_markdown},
 };
 use gpui_kit::{prelude::*, *};
 
@@ -28,7 +26,7 @@ impl Workbench {
             .find(|c| c.id == root)
             .or_else(|| a.snapshot.comments.iter().find(|c| c.root_id == root))
             .cloned()?;
-        let location = thread_location(&a.snapshot, &comment);
+        let location = a.threads.location(root);
         Some((comment, location))
     }
     /// Select and highlight a thread line from the overview without opening the reader.
@@ -163,8 +161,17 @@ impl Workbench {
         } else {
             self.line_context = None;
         }
+        self.open_thread_reader(Some(root), window, cx);
+    }
+
+    pub(crate) fn open_thread_reader(
+        &mut self,
+        root: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.selected_draft = None;
-        self.thread_root = Some(root);
+        self.thread_root = root;
         self.thread_scroll
             .set_offset(gpui_kit::point(px(0.), px(0.)));
         self.return_focus = window.focused(cx);
@@ -199,7 +206,9 @@ impl Workbench {
         let roots = if let Some(root) = self.thread_root {
             vec![root]
         } else {
-            source.map_or_else(Vec::new, |s| thread_roots_at(&active.snapshot, &s.end))
+            source.map_or_else(Vec::new, |s| {
+                active.threads.roots_at(&active.snapshot, &s.end)
+            })
         };
         let comments: Vec<_> = active
             .snapshot
@@ -365,7 +374,7 @@ impl Workbench {
             for c in comments {
                 // A reply can precede its root in the provider's list.
                 if let Some(root) = roots.remove(&c.root_id) {
-                    let location = thread_location(&active.snapshot, root);
+                    let location = active.threads.location(root.root_id);
                     thread = thread.children(self.thread_excerpt(root, &location));
                 }
                 thread = thread.child(

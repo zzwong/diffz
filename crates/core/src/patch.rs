@@ -76,6 +76,41 @@ pub struct Hunk {
     pub section: String,
     pub rows: Vec<PatchRow>,
 }
+/// Physical row offsets for the consecutive source lines on one side of a hunk.
+/// An inconsistent header or duplicate coordinate cannot prove an anchor.
+pub struct SideRows {
+    first: u32,
+    offsets: Vec<usize>,
+}
+impl SideRows {
+    pub fn index(hunk: &Hunk, side: Side) -> Option<Self> {
+        let (first, count) = hunk.extent(side);
+        let mut offsets = Vec::new();
+        for (i, row) in hunk.rows.iter().enumerate() {
+            if let Some(n) = row.number(side) {
+                if first.checked_add(offsets.len() as u32)? != n {
+                    return None;
+                }
+                offsets.push(i);
+            }
+        }
+        (offsets.len() == count as usize).then_some(Self { first, offsets })
+    }
+
+    pub fn offset(&self, line: u32) -> Option<usize> {
+        self.offsets
+            .get(line.checked_sub(self.first)? as usize)
+            .copied()
+    }
+}
+impl Hunk {
+    fn extent(&self, side: Side) -> (u32, u32) {
+        match side {
+            Side::Left => (self.old_start, self.old_count),
+            Side::Right => (self.new_start, self.new_count),
+        }
+    }
+}
 /// Ends the header line a hosted patch writes for a file whose lines the provider left out. Such a
 /// file has `---`/`+++` headers and no hunks, which otherwise reads as an empty file.
 pub const OMITTED_TEXT: &str = "omitted its text";
@@ -319,6 +354,25 @@ impl FileChange {
             .flat_map(|h| &h.rows)
             .filter(|r| r.kind == RowKind::Removed)
             .count()
+    }
+    /// Find a single loaded hunk covering the range, without scanning its rows.
+    /// Check its coordinates with `SideRows` before displaying source.
+    pub fn range_hunk(&self, side: Side, start: u32, end: u32) -> Option<usize> {
+        if self.content != ContentKind::Text || start == 0 || start > end || end - start > 10_000 {
+            return None;
+        }
+        let mut found = None;
+        for (i, hunk) in self.hunks.iter().enumerate() {
+            let (first, count) = hunk.extent(side);
+            if count == 0 || end < first || start.saturating_sub(first) >= count {
+                continue;
+            }
+            if found.is_some() || start < first || end - first >= count {
+                return None;
+            }
+            found = Some(i);
+        }
+        found
     }
     pub fn eligible(&self, side: Side, start: u32, end: u32) -> bool {
         self.content == ContentKind::Text

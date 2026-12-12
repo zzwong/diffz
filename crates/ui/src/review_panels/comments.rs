@@ -9,8 +9,8 @@ use crate::{
     theme::Ground,
 };
 use diffz_core::{
-    domain::Snapshot,
-    review_details::{ThreadLocation, short_timestamp, thread_location, visible_markdown},
+    domain::{Snapshot, ThreadComment},
+    review_details::{ThreadLocation, short_timestamp, visible_markdown},
 };
 use gpui_kit::{prelude::*, *};
 use std::collections::BTreeMap;
@@ -198,7 +198,7 @@ impl Workbench {
                         .iter()
                         .filter(|c| c.root_id == root)
                         .count();
-                    let location = thread_location(&active.snapshot, t);
+                    let location = active.threads.location(root);
                     let suffix = match &location {
                         ThreadLocation::Line(_) => format!(":{}", t.line.unwrap_or(0)),
                         ThreadLocation::File(_) => " · file comment".to_string(),
