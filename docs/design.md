@@ -241,7 +241,8 @@ state directory and opens no review.
   and `menu_row`, `path_heading` for a header whose title is a path, `Notice` in
   five tones (Neutral, Accent, Ok, Warning, Danger), `note` (a grey Caption
   sentence that states a fact), `empty`, `loading` (a Caption beside the Kit
-  spinner).
+  spinner), and `panel_empty` and `panel_loading`, the same two on a panel's
+  text edge.
 - `tooltip.rs`: the tooltip card (Caption on the raised ground with the overlay's
   border and shadow, the key after a " · " in the muted ink) and `with_tooltip`.
   GPUI puts a tooltip at the pointer, where it covers the next control on a bar,
@@ -290,6 +291,38 @@ title or path is drawn as the same icon (`with_arrows`).
 The focus ring is two shadows: a 2 px ring with a 1 px gap in the ground's
 colour. A row paints its fill on its inner element, because the gap shadow
 of a focused row would otherwise cover the row's own fill.
+
+## Lists in a panel
+
+The context panel holds one list per kind: commits, releases, checks,
+annotations, reviewers, sessions and approval history. They share one look,
+and a new kind of list copies it.
+
+- One container. A list is a `card` of `list_row`s on `Ground::Raised`, under
+  a `section_heading` when it has a name. A row inside it builds its chips,
+  marks and buttons on the same ground.
+- The state mark comes first. A reviewer's approval, a check's result and
+  any later state use `leading(status_mark(…))`, and the detail line says
+  the same thing in words. An action ends the row as an accessory.
+- Text that belongs to one row but is too long for its detail line (release
+  notes, an approval's comment) goes under the row, in the same slot of the
+  card, as wrapped text. The detail line stays one line.
+- Threads and findings are cards of their own, not rows. They carry an
+  author, a time, a place, rendered Markdown and their own actions, which the
+  one title line and one detail line of a row cannot hold. They keep the
+  card's ground, line and radius, so the panel still reads as one container
+  family.
+- "Nothing to show" is always `panel_empty`, and a wait is `panel_loading`. A
+  `note` is extra information beside content, such as where the rows came
+  from. A gap the reader has to act on is a `notice`.
+- Text outside a frame starts on `TEXT_EDGE`: the heading, a note, a
+  sub-label (`panel_label`) and a sentence that stands in for a list
+  (`panel_empty`, `panel_loading`). It sits `TEXT_EDGE` inside the frames'
+  outer edge, so a heading reads as lined up with its list without sitting
+  against the frame's line. A Quiet button has no fill at rest, so its label
+  starts further in, after the button's own padding.
+- Every action in the panel is Quiet: a row's, a heading's, a pager's and a
+  footer's. Neutral is for the second action of a dialog or a form.
 
 ## Where the pieces came from
 

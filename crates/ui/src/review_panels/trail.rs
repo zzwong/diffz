@@ -2,15 +2,15 @@ use crate::{
     app::{ApprovalRead, Workbench},
     commands::Command,
     design::{
-        ButtonStyle, NoticeTone, Role, SPACE_4, SPACE_6, SPACE_8, SPACE_12, Status, TypeStyle as _,
-        button, card, chip, disclosure, empty, markdown, note, notice, row, section_heading,
-        status_mark,
+        ButtonStyle, NoticeTone, Role, SPACE_6, SPACE_8, SPACE_12, Status, TypeStyle as _, button,
+        card, chip, disclosure, list_row, markdown, note, notice, panel_empty, panel_loading,
+        section_heading, status_mark,
     },
     theme::{Ground, Ink, Tone},
 };
 use diffz_core::{
     domain::ProviderId,
-    review_details::visible_markdown,
+    review_details::{short_timestamp, visible_markdown},
     trail::{self, Reviewer},
 };
 use gpui_kit::{prelude::*, *};
@@ -29,6 +29,57 @@ pub(super) fn reviewer_status(reviewer: &Reviewer) -> Status {
     }
 }
 
+/// One approval event as an entry of the history's frame: a row with who did what, when and for
+/// which commit, and the start of what they wrote under it.
+fn approval_row(
+    index: usize,
+    event: &trail::ApprovalEvent,
+    head: &str,
+    skin: crate::theme::Skin,
+) -> impl IntoElement {
+    let commit: String = event.commit.as_deref().map_or_else(
+        || "commit unavailable".into(),
+        |c| c.chars().take(10).collect(),
+    );
+    let body = event
+        .body
+        .as_deref()
+        .filter(|b| !b.trim().is_empty())
+        .map(|b| super::item::preview(&visible_markdown(b), 300));
+    let mut row = list_row(
+        ("approval", index),
+        format!("{} {}", event.author, event.action()),
+        skin,
+    )
+    .on(Ground::Raised)
+    .detail(format!("{} · {commit}", short_timestamp(&event.created_at)))
+    .tooltip(event.describe());
+    if event.on_earlier_commit(head) {
+        row = row.chips([chip(
+            ("approval-earlier", index),
+            "On an earlier commit",
+            Some(Tone::Warn),
+            skin,
+            Ground::Raised,
+        )]);
+    }
+    // The comment can be a sentence or more, so it wraps under its row instead of being cut
+    // to the end of the detail line.
+    let mut entry = div().flex().flex_col().child(row);
+    if let Some(body) = body {
+        entry = entry.child(
+            div()
+                .px(SPACE_8)
+                .pb(SPACE_8)
+                .ty(Role::Caption)
+                .text_color(skin.ink(Ink::Muted, skin.ground(Ground::Raised)))
+                .whitespace_normal()
+                .child(body),
+        );
+    }
+    entry
+}
+
 impl Workbench {
     /// The parent Trail's title and intent, shown above the Change description.
     pub(super) fn trail_intent(&self, cx: &mut Context<Self>) -> Option<Vec<AnyElement>> {
@@ -44,7 +95,7 @@ impl Workbench {
             Some(text) if !text.trim().is_empty() => {
                 markdown("trail-intent", visible_markdown(text), skin, on).into_any_element()
             }
-            _ => empty("trail-intent-empty", "This Trail has no intent.", skin, on)
+            _ => panel_empty("trail-intent-empty", "This Trail has no intent.", skin, on)
                 .into_any_element(),
         };
         let content = div()
@@ -114,7 +165,7 @@ impl Workbench {
             vec![section_heading("reviewers-heading", "Reviewers", skin).into_any_element()];
         match &snapshot.overview.reviewers {
             None => out.push(
-                empty(
+                panel_empty(
                     "reviewers-missing",
                     "The saved review did not capture reviewer states; reload it from Entire to bring them in.",
                     skin,
@@ -123,7 +174,7 @@ impl Workbench {
                 .into_any_element(),
             ),
             Some(rows) if rows.is_empty() => out.push(
-                empty(
+                panel_empty(
                     "reviewers-none",
                     "Entire reports no reviewers for this Change.",
                     skin,
@@ -141,14 +192,15 @@ impl Workbench {
                             ),
                             None => (reviewer.login.clone(), reviewer.state()),
                         };
-                        row(("reviewer", i), who, skin)
-                            .subtitle(subtitle)
-                            .control(status_mark(
+                        list_row(("reviewer", i), who, skin)
+                            .on(Ground::Raised)
+                            .leading(status_mark(
                                 ("reviewer-mark", i),
                                 reviewer_status(reviewer),
                                 skin,
                                 Ground::Raised,
                             ))
+                            .detail(subtitle)
                     }))
                     .into_any_element(),
             ),
@@ -174,7 +226,8 @@ impl Workbench {
         };
         match &view.read {
             ApprovalRead::Loading => out.push(
-                note("approvals-loading", "Reading approval history…", skin, on).into_any_element(),
+                panel_loading("approvals-loading", "Reading approval history…", skin, on)
+                    .into_any_element(),
             ),
             ApprovalRead::Unavailable(reason) => out.push(
                 notice(
@@ -185,50 +238,23 @@ impl Workbench {
                 )
                 .into_any_element(),
             ),
-            ApprovalRead::Read(events) if events.is_empty() => {
-                out.push(note("approvals-empty", trail::EMPTY_HISTORY, skin, on).into_any_element())
-            }
+            ApprovalRead::Read(events) if events.is_empty() => out.push(
+                panel_empty("approvals-empty", trail::EMPTY_HISTORY, skin, on).into_any_element(),
+            ),
             ApprovalRead::Read(events) => {
                 out.push(
                     note("approvals-caveat", trail::HISTORY_CAVEAT, skin, on).into_any_element(),
                 );
-                for (i, event) in events.iter().enumerate() {
-                    let mut line = div().flex().flex_wrap().items_center().gap(SPACE_4).child(
-                        div()
-                            .ty(Role::Caption)
-                            .text_color(skin.ink(Ink::Text, skin.ground(on)))
-                            // A line wider than the panel wraps; without a zero minimum the text keeps its full width and is cut at the edge.
-                            .min_w_0()
-                            .whitespace_normal()
-                            .child(event.describe()),
-                    );
-                    if event.on_earlier_commit(&remote.head) {
-                        line = line.child(chip(
-                            ("approval-earlier", i),
-                            "On an earlier commit",
-                            Some(Tone::Warn),
-                            skin,
-                            on,
-                        ));
-                    }
-                    let mut entry = div()
-                        .id(("approval", i))
-                        .flex()
-                        .flex_col()
-                        .gap(SPACE_4)
-                        .px(SPACE_8)
-                        .child(line);
-                    if let Some(body) = event.body.as_deref().filter(|b| !b.trim().is_empty()) {
-                        entry = entry.child(
-                            div()
-                                .ty(Role::Caption)
-                                .text_color(skin.ink(Ink::Muted, skin.ground(on)))
-                                .whitespace_normal()
-                                .child(super::item::preview(&visible_markdown(body), 300)),
-                        );
-                    }
-                    out.push(entry.into_any_element());
-                }
+                out.push(
+                    card("approvals", "Approval history", skin)
+                        .rows(
+                            events
+                                .iter()
+                                .enumerate()
+                                .map(|(i, event)| approval_row(i, event, &remote.head, skin)),
+                        )
+                        .into_any_element(),
+                );
             }
         }
         out

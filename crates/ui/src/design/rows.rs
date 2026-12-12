@@ -586,6 +586,17 @@ pub fn section_label(
         .child(text)
 }
 
+/// `section_label` for a panel whose lists are framed: it starts on the same edge as the
+/// section heading above it.
+pub fn panel_label(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    skin: Skin,
+    ground: Ground,
+) -> Stateful<Div> {
+    section_label(id, text, skin, ground).px(TEXT_EDGE)
+}
+
 /// The heading of a section, with an optional count and an action at its end. It keeps 20 px
 /// above it unless it is the first thing in its container.
 #[derive(IntoElement)]
@@ -645,7 +656,7 @@ impl SectionHeading {
             .aria_label(self.title.clone())
             .when(!self.first, |d| d.mt(SPACE_20))
             .mb(SPACE_8)
-            .px(SPACE_2)
+            .px(TEXT_EDGE)
             .min_h(CONTROL_HEIGHT)
             .flex()
             .items_center()
