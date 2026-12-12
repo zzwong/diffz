@@ -224,8 +224,8 @@ pub(crate) struct Workbench {
     pub thread_root: Option<u64>,
     pub thread_scroll: ScrollHandle,
     pub context_busy: bool,
-    /// A read of release attribution is running; one runs at a time so each builds on the last.
-    pub blame_busy: bool,
+    /// While a batch runs, keep the token of the latest review asking for attribution.
+    blame_demand: Option<Cancellation>,
     pub overview_hovered: bool,
     pub overview_focus: FocusHandle,
     pub reviewed_focus: FocusHandle,
@@ -594,7 +594,7 @@ impl Workbench {
             thread_root: None,
             thread_scroll: ScrollHandle::new(),
             context_busy: false,
-            blame_busy: false,
+            blame_demand: None,
             overview_hovered: false,
             overview_focus: cx.focus_handle(),
             reviewed_focus: cx.focus_handle(),

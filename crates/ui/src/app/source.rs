@@ -1163,7 +1163,13 @@ impl Workbench {
         /// The shown file and this many after it are read together.
         const AHEAD: usize = 3;
         let Some(a) = &self.active else { return };
-        if self.blame_busy {
+        // During an open the new token already belongs to the incoming review,
+        // but the viewport still belongs to the outgoing one.
+        if self.loading || self.open_cancel.cancelled() {
+            return;
+        }
+        if self.blame_demand.is_some() {
+            self.blame_demand = Some(self.open_cancel.clone());
             return;
         }
         let shown = self.viewport.as_ref().map(|v| v.borrow().file.clone());
@@ -1186,7 +1192,7 @@ impl Workbench {
         if paths.is_empty() {
             return;
         }
-        self.blame_busy = true;
+        self.blame_demand = Some(self.open_cancel.clone());
         let from = a.snapshot.clone();
         let services = self.services.clone();
         let cancel = self.open_cancel.clone();
@@ -1199,8 +1205,13 @@ impl Workbench {
                 .background_spawn(async move { services.blame(read, paths, cancel) })
                 .await;
             let _ = this.update(cx, |app, cx| {
-                app.blame_busy = false;
+                // A cancelled batch may hand off to an installed replacement, but
+                // its completion alone must never restart the outgoing review.
+                if app.blame_demand.take().is_none_or(|d| d.cancelled()) {
+                    return;
+                }
                 match result {
+                    _ if cancelled.cancelled() => {}
                     Ok(found)
                         if app.active.as_ref().is_some_and(|a| {
                             diffz_core::review_details::blame_applies(&a.snapshot, &from)
@@ -1229,9 +1240,7 @@ impl Workbench {
                         })
                         .detach();
                     }
-                    // A reload replaced the snapshot, or cancelled the read, while it ran.
                     Ok(_) => {}
-                    Err(_) if cancelled.cancelled() => {}
                     Err(e) => {
                         app.status = e.message;
                         cx.notify();
@@ -1539,7 +1548,7 @@ mod tests {
                 let stale = app.releases_pending.clone().unwrap();
                 app.install_review(opened("local.rs", "new"), vec![], Installation::Resume, cx);
                 assert!(stale.cancelled());
-                assert!(app.releases_pending.is_none() && !app.blame_busy);
+                assert!(app.releases_pending.is_none() && app.blame_demand.is_none());
             });
         })
         .unwrap();
@@ -1561,27 +1570,197 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn saved_compare(
+        dir: &std::path::Path,
+    ) -> (
+        std::sync::Arc<diffz_adapters::service::Services>,
+        diffz_core::provider::Opened,
+    ) {
+        use diffz_adapters::{github::GithubProvider, service::Services};
+        use diffz_core::provider::WorkbenchServices;
+        use std::sync::Arc;
+
+        let mut services = Services::new(&dir.join("state"), false).unwrap();
+        let reader = Arc::new(compare_reader(dir));
+        services.register(Arc::new(GithubProvider::new(Some(reader))), false);
+        let request = OpenRequest::Remote {
+            provider: ProviderId::GITHUB,
+            address: "https://github.com/example/project/compare/base..head".into(),
+        };
+        let opened = services.open(request, Default::default()).unwrap();
+        (Arc::new(services), opened)
+    }
+
+    #[cfg(unix)]
+    #[derive(Clone, Copy)]
+    enum Switch {
+        Local,
+        Compare,
+        AlreadyInstalled,
+        Cancelled,
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn delayed_resume_discards_outgoing_attribution(cx: &mut gpui_kit::TestAppContext) {
+        check_switch(cx, Switch::Local);
+        check_switch(cx, Switch::Compare);
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn resume_keeps_attribution_demand_while_the_previous_read_finishes(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        check_switch(cx, Switch::AlreadyInstalled);
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn cancelled_resume_requires_fresh_attribution_demand(cx: &mut gpui_kit::TestAppContext) {
+        check_switch(cx, Switch::Cancelled);
+    }
+
+    #[cfg(unix)]
+    fn check_switch(cx: &mut gpui_kit::TestAppContext, switch: Switch) {
+        use crate::app::{
+            Installation,
+            rich_ownership_test::{offline_workbench, opened},
+        };
+        use diffz_core::{domain::Snapshot, provider::WorkbenchServices};
+        use gpui_kit::AppContext;
+        use std::fs;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (services, mut first) = saved_compare(dir.path());
+        first.snapshot = services
+            .releases(&first.snapshot, Default::default())
+            .unwrap();
+        let original = OpenRequest::Resume(first.snapshot.id.clone());
+        let file = first.snapshot.patch.files[0].id.clone();
+        let mut next = opened("local.rs", "new");
+        if !matches!(switch, Switch::Local) {
+            next.snapshot = Snapshot::with_origin(
+                "Other comparison".into(),
+                first.snapshot.patch.clone(),
+                first.snapshot.remote.clone(),
+                vec![],
+                "other-compare".into(),
+            );
+            next.snapshot.overview = first.snapshot.overview.clone();
+        }
+        services.record_install(&next.snapshot).unwrap();
+        let replacement = OpenRequest::Resume(next.snapshot.id.clone());
+        let calls = dir.path().join("calls");
+        fs::write(&calls, "").unwrap();
+        let (window, workbench) = offline_workbench(cx);
+        cx.update_window(window, |_, _, cx| {
+            workbench.update(cx, |app, cx| {
+                app.services = services.clone();
+                app.install_review(first, vec![], Installation::Resume, cx);
+                // A second request for the outgoing file must not survive the switch.
+                app.fetch_blame(cx);
+            });
+        })
+        .unwrap();
+        // Stop between the provider returning and the foreground applying its answer.
+        // In the cancelled case, interrupt even earlier, before the provider starts.
+        if !matches!(switch, Switch::Cancelled) {
+            while fs::read_to_string(&calls).unwrap().is_empty() {
+                assert!(cx.dispatcher.tick(false));
+            }
+        }
+        let (send, receive) = smol::channel::bounded(1);
+        cx.update_window(window, |_, _, cx| {
+            workbench.update(cx, |app, cx| {
+                assert!(app.blame_demand.is_some());
+                if matches!(switch, Switch::AlreadyInstalled) {
+                    app.cancel_source_selection();
+                    app.install_review(next.clone(), vec![], Installation::Resume, cx);
+                } else {
+                    let task =
+                        cx.background_spawn(async move { Ok(receive.recv().await.unwrap()) });
+                    app.open_pending(
+                        replacement.clone(),
+                        false,
+                        Some((Default::default(), task)),
+                        cx,
+                    );
+                    assert!(app.is_opening(&replacement));
+                    if matches!(switch, Switch::Cancelled) {
+                        app.cancel_source_selection();
+                    }
+                }
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let saved = |request| {
+            services
+                .preview(request, Default::default())
+                .unwrap()
+                .snapshot
+                .overview
+                .blame
+        };
+        assert!(saved(original.clone()).is_empty());
+        let cancelled = matches!(switch, Switch::Cancelled);
+        if !matches!(switch, Switch::AlreadyInstalled) {
+            cx.update_window(window, |_, _, cx| {
+                workbench.update(cx, |app, cx| {
+                    assert!(app.active.as_ref().unwrap().blame.is_empty());
+                    assert!(app.viewport.as_ref().unwrap().borrow().releases.is_empty());
+                    assert_eq!(app.loading, !cancelled);
+                    if cancelled {
+                        assert_eq!(fs::read_to_string(&calls).unwrap(), "");
+                        app.select_file(file, cx);
+                    } else {
+                        assert_eq!(fs::read_to_string(&calls).unwrap(), "graphql\n");
+                        send.try_send(next).unwrap();
+                    }
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+        let compare = matches!(switch, Switch::Compare | Switch::AlreadyInstalled);
+        assert_eq!(
+            fs::read_to_string(&calls).unwrap(),
+            if compare {
+                "graphql\ngraphql\n"
+            } else {
+                "graphql\n"
+            }
+        );
+        assert_eq!(saved(original.clone()).len(), usize::from(cancelled));
+        assert_eq!(saved(replacement.clone()).len(), usize::from(compare));
+        cx.update_window(window, |_, _, cx| {
+            let app = workbench.read(cx);
+            assert!(!app.loading && app.blame_demand.is_none());
+            let current = OpenRequest::Resume(app.active.as_ref().unwrap().snapshot.id.clone());
+            assert_eq!(current, if cancelled { original } else { replacement });
+            assert_eq!(
+                app.viewport.as_ref().unwrap().borrow().releases.is_empty(),
+                matches!(switch, Switch::Local)
+            );
+        })
+        .unwrap();
+    }
+
+    #[cfg(unix)]
     fn check_resumed_attribution(cx: &mut gpui_kit::TestAppContext, filter: &str) {
         use crate::app::rich_ownership_test::{offline_workbench, opened};
-        use diffz_adapters::{github::GithubProvider, service::Services};
         use diffz_core::{
             domain::{Draft, DraftId, Side},
             provider::{SavedView, WorkbenchServices},
         };
         use gpui_kit::AppContext;
-        use std::{fs, sync::Arc};
+        use std::fs;
 
         let dir = tempfile::tempdir().unwrap();
         let calls = dir.path().join("calls");
-        let mut services = Services::new(&dir.path().join("state"), false).unwrap();
-        let reader = Arc::new(compare_reader(dir.path()));
-        services.register(Arc::new(GithubProvider::new(Some(reader))), false);
-        let services = Arc::new(services);
-        let request = OpenRequest::Remote {
-            provider: ProviderId::GITHUB,
-            address: "https://github.com/example/project/compare/base..head".into(),
-        };
-        let mut snapshot = services.open(request, Default::default()).unwrap().snapshot;
+        let (services, compare) = saved_compare(dir.path());
+        let mut snapshot = compare.snapshot;
         let resume = OpenRequest::Resume(snapshot.id.clone());
         let file = snapshot.patch.files[0].id.clone();
         let mut view = SavedView {
@@ -1640,7 +1819,7 @@ mod tests {
             assert_eq!(fs::read_to_string(&calls).unwrap(), expected_calls);
             cx.update_window(window, |_, _, cx| {
                 let app = workbench.read(cx);
-                assert!(app.releases_pending.is_none() && !app.blame_busy);
+                assert!(app.releases_pending.is_none() && app.blame_demand.is_none());
                 assert_eq!(app.filter_input.read(cx).value().as_ref(), filter);
                 assert_eq!(app.browser.visible_files.is_empty(), !filter.is_empty());
                 let active = app.active.as_ref().unwrap();
