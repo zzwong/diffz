@@ -228,8 +228,13 @@ state directory and opens no review.
   Down), `TextArea` with `text_pane` for its rendered form, `SizeGrid`,
   `Disclosure`. A disclosure in a panel list (`panel_item`) takes focus on
   click and leaves Left and Right to the panel. Click, Enter and Space toggle
-  it. A disabled button says why, beside it or in the status bar. A copy
-  button says Copied for two seconds.
+  it. A disabled button says why, beside it or in the status bar. A
+  copy button says Copied for two seconds. `panel_splitter` puts a panel's
+  six-pixel drag strip in the Tab order. Its focus ring follows the strip as
+  Left and Right move it, whether the panel is docked or floating. Each
+  side solves the ring against its own ground, `Surface` on the panel and
+  `Base` on the page. In Frames, Tab scrolls the divider into view. Drag it
+  or use Left and Right.
 - `rows.rs`: `ListRow` with the cursor, current and chosen looks above (its tail
   can be set in the code font), match letters, one or several keycaps, a check
   for the row in use, an optional code prefix (a short SHA), a line of chips, a
@@ -249,10 +254,17 @@ state directory and opens no review.
   border and shadow, the key after a " · " in the muted ink) and `with_tooltip`.
   GPUI puts a tooltip at the pointer, where it covers the next control on a bar,
   so a control's tooltip opens under it, or above it at the bottom of the window.
-  A list row keeps it beside the pointer (`with_pointer_tooltip`).
+  Buttons above another bar use `tooltip_below_next_bar` to clear that bar
+  too. A list row keeps it beside the pointer (`with_pointer_tooltip`).
 - `glyphs.rs`: `with_arrows`, text in which each "→" is drawn as the arrow icon, and
   `arrow`, the icon alone. Use it for any name or title built as text that can
-  hold an arrow.
+  hold an arrow. `review_title` keeps ordinary arrows in the text. A local
+  Git comparison gives the revision pair space before the path and ref
+  names. Older saved comparisons identify the pair by the two object IDs
+  in the Git origin. A gap separates the pair from a path that contains
+  an arrow. Both revisions take their natural widths. If the pair alone is
+  too wide, each end drops text from the left and the arrow stays between
+  them. The heading keeps its full accessible name.
 - `media.rs`: `MediaCard`, one version of a changed image on a mat with its
   size and format, or a neutral notice that says why it is not drawn.
   Local reviews draw PNG, JPEG, GIF and WebP. Only an animated GIF or WebP

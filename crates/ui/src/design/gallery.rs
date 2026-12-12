@@ -100,6 +100,9 @@ pub struct Gallery {
     edge_button: FocusHandle,
     title_anchor: AnchorSlot,
     title_button: FocusHandle,
+    splitter_focus: FocusHandle,
+    splitter_anchor: AnchorSlot,
+    panel_width: Pixels,
     reason: Option<SharedString>,
     pictures: media::Pictures,
     animation_focus: [FocusHandle; 2],
@@ -177,6 +180,11 @@ impl Gallery {
         for handle in &animation_focus {
             cx.on_focus(handle, window, Self::reveal_animation).detach();
         }
+        let splitter_focus = cx.focus_handle();
+        cx.on_focus(&splitter_focus, window, |gallery, _, cx| {
+            gallery.reveal_sample(&gallery.splitter_anchor, cx);
+        })
+        .detach();
         Self {
             dark: true,
             page: Page::Controls,
@@ -229,6 +237,9 @@ impl Gallery {
             edge_button: cx.focus_handle(),
             title_anchor: AnchorSlot::new(),
             title_button: cx.focus_handle(),
+            splitter_focus,
+            splitter_anchor: AnchorSlot::new(),
+            panel_width: SAMPLE_ROW_WIDTH / 2.,
             reason: None,
             pictures: media::Pictures::Pending,
             animation_focus,
@@ -1385,12 +1396,122 @@ impl Gallery {
         vec![rows, containers]
     }
 
+    fn reveal_sample(&self, anchor: &AnchorSlot, cx: &mut Context<Self>) {
+        let Some(sample) = anchor.bounds() else {
+            return;
+        };
+        let viewport = self.scroll.bounds();
+        let dy = if sample.bottom() > viewport.bottom() {
+            viewport.bottom() - sample.bottom() - SPACE_8
+        } else if sample.top() < viewport.top() {
+            viewport.top() - sample.top() + SPACE_8
+        } else {
+            return;
+        };
+        self.scroll
+            .set_offset(self.scroll.offset() + point(px(0.), dy));
+        cx.notify();
+    }
+
+    fn splitter_sample(&self, skin: Skin, cx: &mut Context<Self>) -> Div {
+        struct SampleResize;
+        let resize = |g: &mut Gallery, width: Pixels, cx: &mut Context<Gallery>| {
+            let min = SAMPLE_ROW_WIDTH / 4.;
+            g.panel_width = width.clamp(min, SAMPLE_ROW_WIDTH - min);
+            cx.notify();
+        };
+        let width = self.panel_width;
+        div()
+            .relative()
+            .w(SAMPLE_ROW_WIDTH)
+            .max_w_full()
+            .h(BAR_HEIGHT)
+            .bg(skin.base)
+            .child(self.splitter_anchor.probe())
+            .on_drag_move(
+                cx.listener(move |g, event: &DragMoveEvent<SampleResize>, _, cx| {
+                    resize(g, event.event.position.x - event.bounds.left(), cx);
+                }),
+            )
+            .child(
+                div()
+                    .w(width)
+                    .h_full()
+                    .bg(skin.surface)
+                    .border_r_1()
+                    .border_color(skin.border),
+            )
+            .child(
+                panel_splitter(
+                    "bar-splitter",
+                    "Sample panel width",
+                    &self.splitter_focus,
+                    skin,
+                    true,
+                )
+                .absolute()
+                .top_0()
+                .debug_selector(|| "sample-divider".into())
+                .left(width - SPACE_6 / 2.)
+                .on_drag(SampleResize, |_, _, _, cx| cx.new(|_| Empty))
+                .on_key_down(cx.listener(move |g, event: &KeyDownEvent, _, cx| {
+                    if let Some(step) = splitter_step(&event.keystroke.key) {
+                        resize(g, g.panel_width + step, cx);
+                        cx.stop_propagation();
+                    }
+                })),
+            )
+    }
+
     fn frames(&mut self, cx: &mut Context<Self>) -> Vec<Div> {
         let skin = self.skin();
         let on = Ground::Raised;
         let open_title = Self::act(cx, |g, _: (), window, cx| {
             g.open_menu(MenuAt::Title, window, cx)
         });
+        let ink = skin.ink(Ink::Text, skin.ground(on));
+        let bar = || div().flex().items_center().gap(SPACE_8).h(BAR_HEIGHT);
+        let review_bars = div()
+            .flex()
+            .flex_col()
+            .w(SAMPLE_ROW_WIDTH)
+            .max_w_full()
+            .child(
+                bar()
+                    .child(
+                        button("bar-review", "Review", skin)
+                            .on(on)
+                            .tooltip("Review summary and local drafts")
+                            .tooltip_below_next_bar(),
+                    )
+                    .child(
+                        review_title(
+                            "bar-range",
+                            ReviewTitle::Range {
+                                prefix: "projects/example/reader · main…HEAD · ",
+                                from: "e64a54f128fa",
+                                to: "e720152854cb",
+                            },
+                            ink,
+                        )
+                        .flex_1(),
+                    ),
+            )
+            .child(
+                bar()
+                    .child(
+                        button("bar-find", "Find", skin)
+                            .on(on)
+                            .tooltip("Find in diff · Ctrl+F"),
+                    )
+                    .child(
+                        div()
+                            .ty(Role::Body)
+                            .mono()
+                            .text_color(ink)
+                            .child("src/main.rs"),
+                    ),
+            );
         let headers = block(
             "panel-header",
             "Panel header",
@@ -1448,6 +1569,33 @@ impl Gallery {
                             ))
                             .on_close(|_, _| {}),
                     ),
+                ),
+                specimen(
+                    "Review bars",
+                    Some("Hover Review. Its tooltip clears Find and the file name below."),
+                    skin,
+                    review_bars,
+                ),
+                specimen(
+                    "Narrow range",
+                    Some("Both ends keep the part that distinguishes them."),
+                    skin,
+                    review_title(
+                        "narrow-range",
+                        ReviewTitle::Range {
+                            prefix: "",
+                            from: "releases/stable/old",
+                            to: "releases/stable/new",
+                        },
+                        ink,
+                    )
+                    .w(LABEL_WIDTH),
+                ),
+                specimen(
+                    "Panel divider",
+                    Some("Drag or use Left and Right."),
+                    skin,
+                    self.splitter_sample(skin, cx),
                 ),
             ],
         );
@@ -1794,12 +1942,13 @@ fn weight_report(text_system: &std::sync::Arc<TextSystem>, family: &str) -> Stri
 
 impl Gallery {
     fn pick_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
-        // The picker preserves focus on click. A lingering card would scroll Media back
-        // to the animation row when the page mounts again.
-        if self
-            .animation_focus
-            .iter()
-            .any(|card| card.is_focused(window))
+        // The picker preserves focus on click. A hidden specimen must not scroll
+        // its page back into position when the page mounts again.
+        if self.splitter_focus.is_focused(window)
+            || self
+                .animation_focus
+                .iter()
+                .any(|card| card.is_focused(window))
         {
             self.focus.focus(window, cx);
         }
@@ -2136,4 +2285,79 @@ impl Render for Gallery {
             .children(modal)
             .children(viewer)
     }
+}
+
+#[cfg(test)]
+use core::prelude::v1::test;
+
+#[cfg(test)]
+#[gpui_kit::test]
+fn frames_divider_stays_visible_and_resizes_after_returning(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    cx.update(gpui_kit::init);
+    let (window, view) = cx.update(|cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            let view = cx.new(|cx| Gallery::new(window, cx));
+            view.read(cx).focus.clone().focus(window, cx);
+            view
+        })
+        .unwrap()
+    });
+    let mut cx = VisualTestContext::from_window(window, cx);
+    cx.simulate_resize(size(px(780.), px(520.)));
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.press("tab", cx);
+        window.press("right", cx);
+        window.press("right", cx);
+    });
+    for visit in 0..2 {
+        let mut tabs = 0;
+        let viewport = cx.update(|window, cx| {
+            assert_eq!(view.read(cx).page, Page::Frames);
+            while tabs < 20 {
+                tabs += 1;
+                window.press("tab", cx);
+                if view.read(cx).splitter_focus.is_focused(window) {
+                    break;
+                }
+            }
+            window.render_frame(cx);
+            let gallery = view.read(cx);
+            assert!(gallery.splitter_focus.is_focused(window));
+            gallery.scroll.bounds()
+        });
+        let strip = cx.debug_bounds("sample-divider").unwrap();
+        assert!(
+            strip.top() >= viewport.top() && strip.bottom() <= viewport.bottom(),
+            "{strip:?} in {viewport:?}"
+        );
+        cx.update(|window, cx| {
+            let start = view.read(cx).panel_width;
+            window.press("right", cx);
+            assert_eq!(view.read(cx).panel_width, start + SPACE_16);
+            window.press("left", cx);
+            assert_eq!(view.read(cx).panel_width, start);
+            if visit == 0 {
+                for _ in 0..tabs {
+                    window.press("shift-tab", cx);
+                }
+                window.press("left", cx);
+                assert_eq!(view.read(cx).page, Page::Rows);
+                window.press("right", cx);
+                assert_eq!(view.read(cx).scroll.offset().y, px(0.));
+            } else {
+                let from = strip.center();
+                window.drag(from, from + point(px(90.), px(0.)), cx);
+                assert_eq!(view.read(cx).panel_width, start + px(90.));
+            }
+        });
+    }
+    let moved = cx.debug_bounds("sample-divider").unwrap();
+    cx.update(|window, cx| {
+        let from = moved.center();
+        window.drag(from, from - point(SAMPLE_ROW_WIDTH, px(0.)), cx);
+        assert_eq!(view.read(cx).panel_width, SAMPLE_ROW_WIDTH / 4.);
+    });
 }

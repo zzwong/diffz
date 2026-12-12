@@ -7,14 +7,59 @@ use crate::{
     app::{Panel, Workbench},
     commands::Command,
     design::{
-        BAR_HEIGHT, ButtonStyle, ICON_SIZE, Role as Ty, SPACE_4, SPACE_8, SPACE_12, TypeStyle,
-        arrow, button, chip, icon_button, key_hint, with_arrows,
+        BAR_HEIGHT, ButtonStyle, ICON_SIZE, ReviewTitle, Role as Ty, SPACE_4, SPACE_8, SPACE_12,
+        TypeStyle, arrow, button, chip, icon_button, key_hint, review_title,
     },
     theme::{Ground, Ink, Skin, Tone},
 };
-use diffz_core::domain::RemoteTarget;
+use diffz_core::domain::{LocalCapture, RemoteTarget, Snapshot};
 use gpui_kit::component::{Icon, IconName, StyledExt, TitleBar};
 use gpui_kit::{prelude::*, *};
+
+// Saved comparisons predate LocalRepository. LocalGit also recorded both full
+// object IDs in the origin, after a quoted root that can itself contain colons.
+fn legacy_git_range(origin: &str, from: &str, to: &str) -> bool {
+    let Some((root, ids)) = origin
+        .strip_prefix("git:\"")
+        .and_then(|s| s.rsplit_once("\":"))
+    else {
+        return false;
+    };
+    let Some((base, head)) = ids.split_once(':') else {
+        return false;
+    };
+    !root.is_empty()
+        && matches!(base.len(), 40 | 64)
+        && head.len() == base.len()
+        && base
+            .bytes()
+            .chain(head.bytes())
+            .all(|b| b.is_ascii_hexdigit())
+        && from == &base[..12]
+        && to == &head[..12]
+}
+
+fn snapshot_title(snapshot: &Snapshot) -> ReviewTitle<'_> {
+    let text = snapshot.title.as_str();
+    // Only a local comparison appends a pair of object IDs. The path and ref
+    // names before that suffix can contain the same separators.
+    if let Some((left, to)) = text.rsplit_once(" → ")
+        && let Some((_, from)) = left.rsplit_once(" · ")
+        && !from.is_empty()
+        && !to.is_empty()
+        && match &snapshot.local {
+            Some(repo) => repo.capture == LocalCapture::Compare,
+            None => snapshot.remote.is_none() && legacy_git_range(&snapshot.origin, from, to),
+        }
+    {
+        return ReviewTitle::Range {
+            prefix: &left[..left.len() - from.len()],
+            from,
+            to,
+        };
+    }
+    ReviewTitle::Text(text)
+}
 
 fn titlebar_left_inset(is_macos: bool, is_fullscreen: bool) -> Option<f32> {
     (is_macos && is_fullscreen).then_some(0.)
@@ -163,7 +208,7 @@ impl Workbench {
         let title = self
             .active
             .as_ref()
-            .map_or("diffz", |a| a.snapshot.title.as_str());
+            .map_or(ReviewTitle::Text("diffz"), |a| snapshot_title(&a.snapshot));
         let remote = self
             .active
             .as_ref()
@@ -296,6 +341,7 @@ impl Workbench {
                                 bar_button("reader-home", "Home", skin, bar)
                                     .icon(AppIcon::ArrowLeft)
                                     .tooltip("Back to Home")
+                                    .tooltip_below_next_bar()
                                     .on_click(
                                         cx.listener(|a, _, w, c| a.command(Command::Home, w, c)),
                                     ),
@@ -321,6 +367,7 @@ impl Workbench {
                                             bar,
                                         )
                                         .tooltip(tip("Toggle file tree", Command::Files))
+                                        .tooltip_below_next_bar()
                                         .on_click(
                                             cx.listener(|a, _, w, c| {
                                                 a.command(Command::Files, w, c)
@@ -332,15 +379,7 @@ impl Workbench {
                             .when_some(state, |d, (label, tone)| {
                                 d.child(chip("state-chip", label, tone, skin, bar))
                             })
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_ellipsis()
-                                    .ty(Ty::Title)
-                                    .text_color(ink(Ink::Text))
-                                    .child(with_arrows(title, ink(Ink::Text))),
-                            )
+                            .child(review_title("review-title", title, ink(Ink::Text)).flex_1())
                             .when_some(author, |d, author| {
                                 d.child(
                                     div()
@@ -370,6 +409,7 @@ impl Workbench {
                             .child(
                                 bar_button("open", "Open", skin, bar)
                                     .tooltip(tip("Open source", Command::Open))
+                                    .tooltip_below_next_bar()
                                     .on_click(
                                         cx.listener(|a, _, w, c| a.command(Command::Open, w, c)),
                                     ),
@@ -382,6 +422,7 @@ impl Workbench {
                                         "Review summary and local drafts",
                                         Command::Preview,
                                     ))
+                                    .tooltip_below_next_bar()
                                     .on_click(
                                         cx.listener(|a, _, w, c| a.command(Command::Preview, w, c)),
                                     ),
