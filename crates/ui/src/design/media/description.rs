@@ -1,5 +1,49 @@
 use super::*;
 
+/// The action opens the review. Neither the card nor its callback takes a media URL.
+pub(crate) fn description_video(
+    id: usize,
+    name: &str,
+    focus: &FocusHandle,
+    skin: Skin,
+    open: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let on = Ground::Raised;
+    let action = button(("video-open", id), "Open in Browser", skin)
+        .on(on)
+        .style(crate::design::ButtonStyle::Quiet)
+        .a11y_label(format!("Open in Browser: pull request for {name}"))
+        .control(false)
+        .into_enabled()
+        .on_click(open)
+        .test_support()
+        .track_focus(&focus.clone().tab_stop(true));
+    card(("video-card", id), format!("Video: {name}"), skin)
+        .frame()
+        .test_support()
+        .w_full()
+        .flex_shrink_0()
+        .p(SPACE_8)
+        .gap(SPACE_4)
+        .child(
+            div()
+                .ty(Ty::Heading)
+                .text_color(skin.ink(Ink::Text, skin.ground(on)))
+                .truncate()
+                .child(name.to_owned()),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(SPACE_8)
+                .child(chip(("video-chip", id), "Video", None, skin, on).test_support())
+                .child(action),
+        )
+        .into_any_element()
+}
+
 pub(crate) enum ImageMat {
     Pending,
     Load(ScrollHandle),

@@ -39,6 +39,9 @@ struct Blobs {
     close_during_read: Mutex<Option<Cancellation>>,
 }
 impl WorkbenchServices for Blobs {
+    fn providers(&self) -> Vec<Arc<dyn diffz_core::provider::ReviewRules>> {
+        vec![Arc::new(diffz_adapters::github::GithubRules)]
+    }
     fn open(&self, _: OpenRequest, _: Cancellation) -> Result<Opened, ServiceError> {
         panic!("a refresh must not open a saved review")
     }

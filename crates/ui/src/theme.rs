@@ -724,10 +724,17 @@ mod tests {
             let skin = Skin::new(dark);
             let base = skin.ground(Ground::Base);
             let load = button_colors(ButtonStyle::Quiet, false, true, skin, Ground::Base);
+            let raised = skin.ground(Ground::Raised);
+            let chip = skin.control(Ground::Raised);
+            let open = button_colors(ButtonStyle::Quiet, false, true, skin, Ground::Raised);
             for (role, ink, fill) in [
                 ("caption", skin.ink(Ink::Muted, base), base),
                 ("Load", load.ink, base),
                 ("hover", load.hover_ink, load.hover),
+                ("video name", skin.ink(Ink::Text, raised), raised),
+                ("Video", skin.ink(Ink::Muted, chip), chip),
+                ("Open in Browser", open.ink, raised),
+                ("Open in Browser hover", open.hover_ink, open.hover),
             ] {
                 let ratio = to_rgb(ink).contrast_ratio(to_rgb(fill));
                 eprintln!("dark={dark} {role}: {ratio:.2}:1");

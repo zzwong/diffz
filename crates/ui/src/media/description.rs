@@ -1,7 +1,15 @@
 //! A projection lives only as long as the exact review that supplied its sources.
 use super::*;
-use diffz_core::review_details::description::{Access, Block, Failure, Picture, Source, blocks};
+use diffz_core::review_details::description::{
+    Access, Block, Failure, Passage, Picture, Source, blocks,
+};
 use gpui_kit::{KeyDownEvent, KeyboardButton, SharedString, Window};
+
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct OpenedReviews(pub std::cell::RefCell<Vec<String>>);
+#[cfg(test)]
+impl gpui_kit::Global for OpenedReviews {}
 
 pub(crate) struct Description {
     pub parts: Vec<Part>,
@@ -46,8 +54,17 @@ impl PictureKeys {
 }
 
 pub(crate) enum Part {
-    Text(SharedString),
+    Prose(Vec<Section>),
     Image(Occurrence),
+}
+
+pub(crate) enum Section {
+    Text(SharedString),
+    Video {
+        offset: usize,
+        name: String,
+        focus: FocusHandle,
+    },
 }
 
 pub(crate) struct Occurrence {
@@ -87,7 +104,7 @@ impl Occurrence {
 }
 
 pub(crate) enum Projected {
-    Text(String),
+    Prose(Vec<Passage>),
     Image(Picture, Access),
 }
 
@@ -114,7 +131,8 @@ pub(crate) fn project(
     blocks(snapshot)
         .into_iter()
         .map(|block| match block {
-            Block::Text(text) => Projected::Text(text),
+            Block::Text(text) => Projected::Prose(vec![Passage::Text(text)]),
+            Block::WithVideos(parts) => Projected::Prose(parts),
             Block::Image(picture) => {
                 let access = services.description_access(snapshot, &picture.source);
                 Projected::Image(picture, access)
@@ -145,7 +163,7 @@ impl Description {
         if let Some(button) = button
             && !event.is_held
             && std::mem::replace(self.keys.held(button), true)
-            && self.picture_focused(window)
+            && self.action_focused(window)
         {
             window.prevent_default();
         }
@@ -155,22 +173,23 @@ impl Description {
         let armed = self.keys.armed.take();
         if let Some(button) = PictureKeys::button(key) {
             *self.keys.held(button) = false;
-            if armed != Some(button) && self.picture_focused(window) {
+            if armed != Some(button) && self.action_focused(window) {
                 window.prevent_default();
             }
         }
     }
 
-    pub fn picture_focused(&self, window: &Window) -> bool {
-        self.parts
-            .iter()
-            .any(|part| matches!(part, Part::Image(p) if p.focus.is_focused(window)))
+    pub fn action_focused(&self, window: &Window) -> bool {
+        self.any_action(|focus| focus.is_focused(window))
     }
 
-    pub fn owns_picture_focus(&self, handle: &FocusHandle) -> bool {
-        self.parts
-            .iter()
-            .any(|part| matches!(part, Part::Image(p) if p.focus == *handle))
+    pub fn any_action(&self, matches: impl Fn(&FocusHandle) -> bool) -> bool {
+        self.parts.iter().any(|part| match part {
+            Part::Image(p) => matches(&p.focus),
+            Part::Prose(sections) => sections
+                .iter()
+                .any(|s| matches!(s, Section::Video { focus, .. } if matches(focus))),
+        })
     }
 
     /// Only an identical body has the same occurrences in the same order.
@@ -190,7 +209,19 @@ impl Description {
         self.parts = parts
             .into_iter()
             .map(|part| match part {
-                Projected::Text(text) => Part::Text(text.into()),
+                Projected::Prose(parts) => Part::Prose(
+                    parts
+                        .into_iter()
+                        .map(|s| match s {
+                            Passage::Text(text) => Section::Text(text.into()),
+                            Passage::Video { offset, name } => Section::Video {
+                                offset,
+                                name,
+                                focus: cx.focus_handle(),
+                            },
+                        })
+                        .collect(),
+                ),
                 Projected::Image(picture, access) => Part::Image(Occurrence {
                     picture,
                     access,

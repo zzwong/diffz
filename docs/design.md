@@ -478,6 +478,20 @@ state directory and opens no review.
   preview keeps its original dimensions in the viewer. A device refusal
   follows that occurrence between the mat and viewer, not other pictures
   or changed files. The Media page demonstrates Load with a bundled picture.
+  `description_video` uses a Raised card with a Heading file name, a neutral
+  Video chip and a Quiet Open in Browser button. A long name ends in an
+  ellipsis. The group and action still name the whole file. Tab and Shift-Tab
+  reveal the card. Click, Enter or Space opens the GitHub pull request, not
+  the file. The Media gallery acknowledges the action without opening a browser.
+
+  Only a bare HTTPS upload on its own line in a top-level paragraph qualifies.
+  The paths are `github.com/user-attachments/assets/NAME` and `ID/NAME` on
+  `user-images.githubusercontent.com` or `private-user-images.githubusercontent.com`,
+  with a numeric ID. Names use letters, digits, dots, underscores and hyphens,
+  with an explicit MP4, MOV or WebM extension. Opaque attachments and links
+  inside sentences stay links. A card contains no download address or player
+  and starts no read. It stays in the original prose slot, so surrounding
+  pictures keep their occurrence indices and independent Load choices.
 - `markdown.rs`: the rendered-Markdown style for descriptions and comments, and
   `markdown`, which applies it at the body size. `description_text` disables
   image resolution during both measurement and painting.

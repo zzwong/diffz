@@ -1,13 +1,47 @@
 use super::{ContextKind, PanelList};
 use crate::{
     app::Workbench,
-    design::{DescriptionImage, ImageMat, SPACE_8, description_text},
-    media::{Description, ImageState, Occurrence, Part, ViewerAt, project, projects_description},
+    design::{DescriptionImage, ImageMat, SPACE_8, description_text, description_video},
+    media::{
+        Description, ImageState, Occurrence, Part, Section, ViewerAt, project, projects_description,
+    },
     theme::Ground,
 };
 use diffz_core::review_details::description::{Access, Failure};
 use gpui_kit::{prelude::*, *};
 use std::sync::Arc;
+
+/// Only the active pull request can supply a destination, including offline.
+struct ReviewUrl(String);
+
+impl ReviewUrl {
+    fn current(app: &Workbench) -> Option<Self> {
+        let snapshot = &app.active.as_ref()?.snapshot;
+        let target = snapshot.remote.as_ref()?;
+        let repo = &target.repository;
+        let segment = |s: &str| {
+            !matches!(s, "" | "." | "..")
+                && s.len() <= 100
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        };
+        if !projects_description(snapshot) || !segment(&repo.owner) || !segment(&repo.name) {
+            return None;
+        }
+        let rules = app.services.provider(&target.provider)?;
+        Some(Self(rules.reopen_address(target)))
+    }
+
+    fn open(self, cx: &mut App) {
+        #[cfg(test)]
+        cx.global::<crate::media::OpenedReviews>()
+            .0
+            .borrow_mut()
+            .push(self.0);
+        #[cfg(not(test))]
+        cx.open_url(&self.0);
+    }
+}
 
 impl Workbench {
     fn showing_description(&self) -> bool {
@@ -98,12 +132,43 @@ impl Workbench {
         let mut eligible = Vec::new();
         for (i, part) in description.parts.iter().enumerate() {
             match part {
-                Part::Text(text) => {
-                    column = column.child(div().w_full().flex_shrink_0().child(description_text(
-                        i,
-                        text.clone(),
-                        skin,
-                    )))
+                Part::Prose(sections) => {
+                    let mut group = div()
+                        .id(("description-group", i))
+                        .w_full()
+                        .flex_shrink_0()
+                        .flex()
+                        .flex_col()
+                        .gap(SPACE_8);
+                    for (index, section) in sections.iter().enumerate() {
+                        group = match section {
+                            Section::Text(text) => {
+                                group.child(div().w_full().flex_shrink_0().child(description_text(
+                                    index,
+                                    text.clone(),
+                                    skin,
+                                )))
+                            }
+                            Section::Video {
+                                offset,
+                                name,
+                                focus,
+                            } => {
+                                let handle = focus.clone();
+                                let click = cx.listener(move |app, _, window, cx| {
+                                    if current(app, window)
+                                        && let Some(url) = ReviewUrl::current(app)
+                                    {
+                                        handle.focus(window, cx);
+                                        url.open(cx);
+                                    }
+                                });
+                                let card = description_video(*offset, name, focus, skin, click);
+                                group.child(list.item(("description-video", *offset), card))
+                            }
+                        };
+                    }
+                    column = column.child(group);
                 }
                 Part::Image(p) => {
                     if p.allowed() {

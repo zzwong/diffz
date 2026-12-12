@@ -2,8 +2,8 @@ use crate::{
     app::Workbench,
     commands::Command,
     design::{
-        SPACE_8, SPACE_12, description_title, list_row, markdown, menu, menu_row, panel_empty,
-        panel_header, panel_summary, section_heading, summary_cell, title_selector,
+        SPACE_8, SPACE_12, description_text, description_title, list_row, menu, menu_row,
+        panel_empty, panel_header, panel_summary, section_heading, summary_cell, title_selector,
     },
     theme::Ground,
 };
@@ -356,11 +356,10 @@ impl Workbench {
             Some(_) if let Some(d) = &self.media.description => {
                 self.description_blocks(d, &active.description_list, window, cx)
             }
-            Some(description) => markdown(
-                "pr-description",
-                visible_markdown(description),
+            Some(description) => description_text(
+                0,
+                visible_markdown(description).into(),
                 skin,
-                on,
             )
             .into_any_element(),
             None if active.snapshot.remote.is_some() => panel_empty(

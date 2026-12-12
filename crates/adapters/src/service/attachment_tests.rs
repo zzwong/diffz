@@ -397,7 +397,7 @@ fn only_root_images_qualify_for_attachment_access_after_html_wrappers() {
         .into_iter()
         .filter_map(|block| match block {
             Block::Image(p) => Some((p.span.start, f.services.description_access(&s, &p.source))),
-            Block::Text(_) => None,
+            Block::Text(_) | Block::WithVideos(_) => None,
         })
         .collect();
     assert_eq!(
@@ -468,6 +468,47 @@ fn home_keeps_labels_and_never_shows_generated_markdown_escapes() {
 }
 
 #[test]
+fn saved_video_projects_without_metadata_or_transport() {
+    let f = Fixture::new();
+    let url = "https://user-images.githubusercontent.com/42/demo.mp4";
+    let s = f.open(&format!("{url}\n\n{url}?jwt=DEMO_SIGNED"));
+    assert!(!f.briefing().contains("DEMO_SIGNED"));
+    fs::remove_file(f.dir.path().join("gh")).unwrap();
+    let saved = Arc::new(
+        f.services
+            .open(OpenRequest::Resume(s.id.clone()), Cancellation::default())
+            .unwrap()
+            .snapshot,
+    );
+    assert_eq!(saved.overview.description, s.overview.description);
+    assert!(
+        !saved
+            .overview
+            .description
+            .as_ref()
+            .unwrap()
+            .contains("DEMO_SIGNED")
+    );
+    let parts = description::blocks(&saved);
+    let [Block::WithVideos(prose)] = parts.as_slice() else {
+        panic!("expected a video")
+    };
+    assert!(
+        matches!(prose.as_slice(), [description::Passage::Video { name, .. }, description::Passage::Text(_)] if name == "demo.mp4")
+    );
+    let target = saved.remote.as_ref().unwrap();
+    assert_eq!(
+        f.services
+            .provider(&target.provider)
+            .unwrap()
+            .reopen_address(target),
+        "https://github.com/acme/demo/pull/7"
+    );
+    assert!(sources(&saved).is_empty());
+    assert!(f.calls().is_empty());
+}
+
+#[test]
 fn storage_only_contains_stable_markdown_and_legacy_resume_does_not_rewrite() {
     let f = Fixture::new();
     let stable = format!(
@@ -530,7 +571,7 @@ fn storage_only_contains_stable_markdown_and_legacy_resume_does_not_rewrite() {
             .into_iter()
             .filter_map(|part| match part {
                 Block::Text(t) => Some(t),
-                Block::Image(_) => None,
+                Block::Image(_) | Block::WithVideos(_) => None,
             })
             .collect::<String>()
     };

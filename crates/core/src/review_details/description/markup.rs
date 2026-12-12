@@ -154,7 +154,9 @@ fn filter(body: &str, signed: fn(&str) -> bool, plain: bool) -> String {
         }
     }
     let sensitive = |url: &str, media: bool| {
-        embedded(url, media) || (signed(url) && (media || image_address(url)))
+        embedded(url, media)
+            || super::video::credentialed(url)
+            || (signed(url) && (media || image_address(url)))
     };
     filter_html(&tags, body.len(), wraps_image, sensitive, &mut edits);
     // Classify a long definition once, regardless of the number of shortcuts.

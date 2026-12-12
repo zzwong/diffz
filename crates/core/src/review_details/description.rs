@@ -12,6 +12,7 @@ mod links;
 mod markup;
 #[cfg(test)]
 mod tests;
+mod video;
 
 pub(super) use markup::UNAVAILABLE;
 pub use markup::{filter_media, filter_media_excerpt};
@@ -23,6 +24,13 @@ const MAX_MARKUP: usize = 4096;
 pub enum Block {
     Text(String),
     Image(Picture),
+    /// Keep one prose slot between pictures: image identities use block indices.
+    WithVideos(Vec<Passage>),
+}
+
+pub enum Passage {
+    Text(String),
+    Video { offset: usize, name: String },
 }
 
 pub struct Picture {
@@ -226,11 +234,8 @@ pub fn blocks(review: &Arc<Snapshot>) -> Vec<Block> {
         .filter(|p| !html::inside(&containers, p.span.start))
         .peekable();
     let mut blocks = Vec::new();
-    let text = |blocks: &mut Vec<Block>, s: String| {
-        if !s.trim().is_empty() {
-            blocks.push(Block::Text(links::checked(s)));
-        }
-    };
+    let mut videos = video::candidates(&root, body, &containers);
+    let mut prose = video::Prose::default();
     let mut count = 0;
     let (tail, _) = super::visible_with(
         body,
@@ -243,14 +248,22 @@ pub fn blocks(review: &Arc<Snapshot>) -> Vec<Block> {
             if count < MAX_IMAGES && candidates.peek().is_some_and(|p| p.span.start == at) {
                 let p = candidates.next()?;
                 let end = p.span.end;
-                text(&mut blocks, std::mem::take(visible));
+                prose.finish(std::mem::take(visible), &mut blocks);
                 blocks.push(Block::Image(p));
                 count += 1;
+                return Some(end);
+            }
+            if let Some((end, name)) = videos.remove(&at) {
+                if let Some(name) = name {
+                    prose.video(visible, at, name);
+                } else {
+                    visible.push_str("Video unavailable");
+                }
                 return Some(end);
             }
             links.write(at, visible)
         }),
     );
-    text(&mut blocks, tail);
+    prose.finish(tail, &mut blocks);
     blocks
 }
