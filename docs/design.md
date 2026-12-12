@@ -467,8 +467,8 @@ The count and caption use inks solved for the current fill. Keyboard focus
 adds a ring without changing that fill. Below the shortcuts, `description_title`
 uses `wrapping_arrows` to keep the full title, repository and review number
 visible. Only a local comparison gives its short revisions a separate line
-with `with_arrows`. When Show All Files disappears on activation or refresh,
-focus returns to the selector if the action had focus.
+with `with_arrows`. When Clear Release Filter disappears on activation or
+refresh, focus returns to the selector if the action had focus.
 
 In Checks, a saved fact, including a gate that Entire reports as stale, uses
 `note`. A failed read or malformed result uses a Danger `notice`. Older
