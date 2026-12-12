@@ -549,7 +549,7 @@ impl Workbench {
         if mode == Mode::Onion {
             // Keep the mat and slider still as each replacement arrives.
             let shown = state.shown_percent();
-            let status = if state.pending() {
+            let status = if state.pending() && t != shown {
                 format!("Updating… Showing {shown}% After.")
             } else if t != shown {
                 "Memory limit reached. Showing Before.".to_string()

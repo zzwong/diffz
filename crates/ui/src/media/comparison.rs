@@ -112,6 +112,7 @@ pub(super) struct Comparison {
     pub presentation: crate::design::Presentation,
     pub mode: Mode,
     pub percent: u8,
+    serial: usize,
     running: Option<Running>,
     displayed: Option<Displayed>,
     pub mode_focus: FocusHandle,
@@ -126,6 +127,7 @@ impl Comparison {
             presentation: Default::default(),
             mode: Mode::Pair,
             percent: 50,
+            serial: 0,
             running: None,
             displayed: None,
             mode_focus: cx.focus_handle(),
@@ -204,6 +206,11 @@ impl MediaView {
     }
 
     #[cfg(test)]
+    pub(crate) fn comparison_serial(&self) -> usize {
+        self.compare.serial
+    }
+
+    #[cfg(test)]
     pub(crate) fn comparison_job(&self) -> (usize, Cancellation) {
         (
             self.compare.epoch,
@@ -274,7 +281,15 @@ impl Workbench {
             compare.retire(store);
         }
         let Some(op) = operation else { return };
-        if compare.pending() || compare.displayed.as_ref().is_some_and(|d| d.op == op) {
+        if compare.displayed.as_ref().is_some_and(|d| d.op == op) {
+            // Keep the reservation until the worker returns, even if the
+            // slider moves away again before it observes cancellation.
+            if let Some(active) = &compare.running {
+                active.cancel.cancel();
+            }
+            return;
+        }
+        if compare.pending() {
             return;
         }
         let epoch = compare.epoch;
@@ -303,6 +318,8 @@ impl Workbench {
             store.reserve(bytes)
         });
         let Some(charge) = charge else { return };
+        compare.serial += 1;
+        let serial = compare.serial;
         let cancel = Cancellation::default();
         let token = cancel.clone();
         let slots = self.media.slots.clone();
@@ -314,14 +331,12 @@ impl Workbench {
                 )
                 .await;
             let _ = weak.update(cx, |view, cx| {
-                if token.cancelled() {
-                    return;
-                }
                 let Some(store) = view.media.store.as_mut() else {
                     return;
                 };
                 let compare = &mut view.media.compare;
-                if compare.epoch != epoch
+                if compare.serial != serial
+                    || compare.epoch != epoch
                     || compare.pair.as_ref() != Some(&id)
                     || PairId::current(store, &id.file).as_ref() != Some(&id)
                 {
@@ -330,7 +345,12 @@ impl Workbench {
                 let Some(active) = compare.running.take() else {
                     return;
                 };
-                if let Some(output) = output.filter(|_| !compare.presentation.failed()) {
+                if token.cancelled() {
+                    // A completed but unpublished blend can race the reversal.
+                    drop(output);
+                    store.retire_derived(active.charge, None);
+                    view.derive_comparison(false, cx);
+                } else if let Some(output) = output.filter(|_| !compare.presentation.failed()) {
                     compare.clear_output(store);
                     compare.displayed = Some(Displayed {
                         op,

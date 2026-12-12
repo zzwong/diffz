@@ -475,7 +475,9 @@ state directory and opens no review.
   percentage exclude the replicated border. Blend and difference run off the
   interface thread. Onion Skin shows the last blend and its actual percentage
   while the next blend runs. It keeps only the latest slider request behind
-  that job. The displayed result and its replacement each cost one padded
+  that job. Returning to the percentage on screen cancels the replacement
+  and keeps the displayed texture. The store holds the cancelled job’s
+  reservation until the worker returns. The displayed result and its replacement each cost one padded
   texture in the review's image budget. While the first blend runs or the
   budget fits only one result, the mat shows Before instead.
   Switching modes uses the two decoded images without reading the

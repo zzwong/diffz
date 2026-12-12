@@ -710,6 +710,83 @@ fn a_rejected_card_blocks_its_peer_and_derived_paints(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn onion_reversal_keeps_the_displayed_texture_and_releases_only_the_replacement(
+    cx: &mut TestAppContext,
+) {
+    let (view, mut cx) = narrow_with(cx, "blend", 1);
+    let one = crate::design::texture_bytes(320, 200);
+    cx.simulate_keystrokes("right right tab");
+    cx.run_until_parked();
+    let (old, held) = cx.update(|w, c| {
+        w.render_frame(c);
+        (
+            view.read(c).media.comparison_output().unwrap(),
+            crate::media::hold_decode_slots(c),
+        )
+    });
+    let rail = cx.debug_bounds("slider-rail").unwrap();
+    let mut at = rail.center();
+    at.x += (rail.size.width - crate::design::TOGGLE_KNOB) * 0.43;
+    cx.simulate_click(at, Default::default());
+    cx.update(|w, c| {
+        w.render_frame(c);
+        let m = &view.read(c).media;
+        assert_eq!(m.comparison_percent(), 93);
+        assert_eq!(m.store.as_ref().unwrap().retained(), 4 * one);
+    });
+    let serial = view.read_with(&cx, |app, _| app.media.comparison_serial());
+    let (_, obsolete) = view.read_with(&cx, |app, _| app.media.comparison_job());
+    cx.simulate_click(rail.center(), Default::default());
+    let check = |cx: &mut VisualTestContext| {
+        cx.update(|w, c| {
+            w.render_frame(c);
+            let m = &view.read(c).media;
+            assert_eq!(m.comparison_percent(), 50);
+            assert_eq!(m.comparison_output().unwrap().id, old.id);
+            assert!(w.has_image_atlas_entry(&old));
+            m.store.as_ref().unwrap().retained()
+        })
+    };
+    assert_eq!(check(&mut cx), 4 * one);
+    drop(held);
+    cx.run_until_parked();
+    assert_eq!(check(&mut cx), 3 * one);
+    assert!(obsolete.cancelled());
+    assert_eq!(
+        view.read_with(&cx, |app, _| app.media.comparison_serial()),
+        serial
+    );
+    assert!(cx.debug_bounds("Showing 50% After.").is_some());
+    // A later request waits for the cancelled worker to release its slot and charge.
+    let held = cx.update(|_, c| crate::media::hold_decode_slots(c));
+    cx.simulate_keystrokes("right left left");
+    view.read_with(&cx, |app, _| {
+        assert_eq!(app.media.comparison_serial(), serial + 1);
+        assert_eq!(app.media.store.as_ref().unwrap().retained(), 4 * one);
+        assert!(app.media.comparison_job().1.cancelled());
+    });
+    drop(held);
+    cx.run_until_parked();
+    view.read_with(&cx, |app, _| {
+        assert_eq!(app.media.comparison_serial(), serial + 2);
+        assert_eq!(app.media.store.as_ref().unwrap().retained(), 3 * one);
+        assert_eq!(
+            app.media.comparison_output().unwrap().as_bytes(0).unwrap()[0],
+            49
+        );
+    });
+    cx.simulate_keystrokes("end");
+    cx.update(|w, c| {
+        w.render_frame(c);
+        assert_eq!(
+            view.read(c).media.store.as_ref().unwrap().retained(),
+            2 * one
+        );
+        assert!(!w.has_image_atlas_entry(&old));
+    });
+}
+
+#[gpui_kit::test]
 fn onion_keeps_painting_while_drag_and_repeat_coalesce(cx: &mut TestAppContext) {
     use gpui_kit::{Modifiers, MouseButton, point};
     let (view, mut cx) = narrow_with(cx, "blend", 1);
@@ -726,7 +803,10 @@ fn onion_keeps_painting_while_drag_and_repeat_coalesce(cx: &mut TestAppContext) 
     let mat = cx.debug_bounds("comparison-mat").unwrap();
     assert!(mat.size.height > px(100.));
     let rail = cx.debug_bounds("slider-rail").unwrap();
-    cx.simulate_mouse_down(rail.center(), MouseButton::Left, Modifiers::default());
+    // Stay away from the displayed 50% so the running blend is still useful.
+    let mut start = rail.center();
+    start.x += (rail.size.width - crate::design::TOGGLE_KNOB) * 0.01;
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
     for dx in [-40., 30., 60.] {
         let at = point(rail.center().x + px(dx), rail.center().y);
         cx.simulate_mouse_move(at, MouseButton::Left, Modifiers::default());
@@ -740,7 +820,7 @@ fn onion_keeps_painting_while_drag_and_repeat_coalesce(cx: &mut TestAppContext) 
         assert_eq!(cx.debug_bounds("comparison-mat"), Some(mat));
         assert!(cx.debug_bounds("Updating… Showing 50% After.").is_some());
     }
-    cx.simulate_mouse_up(rail.center(), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::default());
     for is_held in [false, true, true, true] {
         cx.simulate_event(gpui_kit::KeyDownEvent {
             keystroke: Keystroke::parse("right").unwrap(),
@@ -755,7 +835,7 @@ fn onion_keeps_painting_while_drag_and_repeat_coalesce(cx: &mut TestAppContext) 
     cx.update(|w, c| {
         w.render_frame(c);
         let m = &view.read(c).media;
-        assert_eq!(m.comparison_percent(), 54);
+        assert_eq!(m.comparison_percent(), 55);
         assert_eq!(m.store.as_ref().unwrap().retained(), 3 * one);
         assert!(!w.has_image_atlas_entry(&old));
         let output = m.comparison_output().unwrap();
@@ -767,7 +847,7 @@ fn onion_keeps_painting_while_drag_and_repeat_coalesce(cx: &mut TestAppContext) 
                 .as_chunks::<4>()
                 .0
                 .iter()
-                .all(|p| *p == [54, 54, 54, 255])
+                .all(|p| *p == [55, 55, 55, 255])
         );
     });
 }
