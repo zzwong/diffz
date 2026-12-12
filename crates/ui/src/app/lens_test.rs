@@ -309,9 +309,12 @@ fn an_offered_revision_keeps_its_reports_until_accepted(cx: &mut TestAppContext)
     });
     cx.run_until_parked();
     with(cx, window, &workbench, |app, _, cx| {
-        let (offer, reports) = app.offered.as_ref().unwrap();
-        assert_eq!(offer.snapshot.patch.files[0].display_path(), "second.txt");
-        assert_eq!(reports[0].summary, "run 3");
+        let offer = app.offered.as_ref().unwrap();
+        assert_eq!(
+            offer.opened.snapshot.patch.files[0].display_path(),
+            "second.txt"
+        );
+        assert_eq!(offer.reports[0].summary, "run 3");
         assert_eq!(reviewing(app), "first.txt");
         assert_eq!(app.lens_reports[0].summary, "run 1");
         assert_eq!(listed(app), both("first.txt"));

@@ -15,6 +15,11 @@ CREATE TABLE IF NOT EXISTS snapshot_meta (
  head_oid TEXT,
  local_path TEXT
 );
+-- Check saved marks against the full patch without decoding it on Home.
+CREATE TABLE IF NOT EXISTS snapshot_file_ids (
+ snapshot_id TEXT PRIMARY KEY NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE,
+ ids TEXT NOT NULL
+);
 -- Additive schema: older binaries ignore these rows and still read snapshots.
 CREATE TABLE IF NOT EXISTS snapshot_blame (
  snapshot_id TEXT NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE,

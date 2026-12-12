@@ -99,7 +99,9 @@ fn put_snapshot_enriches_recent_with_metadata_drafts_and_reviewed_files() {
         revision: 1,
         ..Default::default()
     };
-    view.preferences.viewed.insert("a".into(), true);
+    view.preferences
+        .viewed
+        .insert(s.patch.files[0].id.0.clone(), true);
     view.preferences.viewed.insert("b".into(), true);
     view.preferences.viewed.insert("c".into(), false);
     store.save_view(&s.id, &view).unwrap();
@@ -142,12 +144,88 @@ fn put_snapshot_enriches_recent_with_metadata_drafts_and_reviewed_files() {
     assert_eq!(entry.updated_at, 1_700_000_000);
     assert_eq!(entry.total_files, 1);
     assert_eq!(entry.draft_count, 1, "published drafts are not counted");
-    assert_eq!(entry.reviewed_files, 2, "only viewed=true files count");
+    assert_eq!(entry.reviewed_files, 1, "only marks for this patch count");
+    view.preferences
+        .viewed
+        .insert(s.patch.files[0].id.0.clone(), false);
+    store.save_view(&s.id, &view).unwrap();
+    assert_eq!(
+        store.recent().unwrap()[0].reviewed_files,
+        0,
+        "a stale key is not a mark"
+    );
     assert_eq!(entry.provider.as_ref(), Some(&ProviderId::GITHUB));
     assert_eq!(entry.repo_slug.as_deref(), Some("o/r"));
     assert_eq!(entry.pr_number, Some(12));
     assert_eq!(entry.head_oid, Some("b".repeat(40)));
     assert_eq!(entry.local_path, None);
+}
+
+#[test]
+fn a_matching_patch_on_another_review_does_not_inherit_marks() {
+    use diffz_core::progress::RevisionProgress;
+    let mut old = remote_snapshot("old");
+    let mut next = remote_snapshot("new");
+    let target = next.remote.as_mut().unwrap();
+    target.pr += 1;
+    assert!(RevisionProgress::compare(&old, &next, true).is_none());
+    next.remote.as_mut().unwrap().pr -= 1;
+    next.remote.as_mut().unwrap().repository.id += 1;
+    assert!(RevisionProgress::compare(&old, &next, true).is_none());
+    let mut compare = remote_target(0, "c".repeat(40));
+    compare.compare = Some(CompareRefs {
+        base: "main".into(),
+        head: "topic".into(),
+        direct: false,
+    });
+    old.remote = Some(compare.clone());
+    compare.compare.as_mut().unwrap().direct = true;
+    next.remote = Some(compare);
+    assert!(RevisionProgress::compare(&old, &next, true).is_none());
+}
+
+#[test]
+fn an_older_view_round_trips_and_acceptance_leaves_it_alone() {
+    use diffz_core::progress::RevisionProgress;
+    let temp = tempfile::tempdir().unwrap();
+    let s = remote_snapshot("before");
+    let id = &s.patch.files[0].id;
+    let raw = format!(
+        r#"{{"revision":4,"preferences":{{"viewed":{{"{}":true}}}},"anchors":{{}},"selected_file":"{}"}}"#,
+        id.0, id.0
+    );
+    {
+        let store = Store::open(temp.path()).unwrap();
+        store.put_snapshot(&s).unwrap();
+        let conn = db(temp.path());
+        conn.execute("DROP TABLE snapshot_file_ids", []).unwrap();
+        conn.execute("INSERT INTO views VALUES (?1,4,?2)", [&s.id.0, &raw])
+            .unwrap();
+    }
+    let store = Store::open(temp.path()).unwrap();
+    let before = store.opened(&s.id).unwrap();
+    assert_eq!(store.recent().unwrap()[0].reviewed_files, 1);
+    assert_eq!(before.view.selected_file.as_ref(), Some(id));
+    assert!(before.view.preferences.reviewed(id));
+    assert!(before.view.preferences.changed_since_review.is_empty());
+    let next = remote_snapshot("next");
+    store.put_snapshot(&next).unwrap();
+    let mut view = store.view(&next.id).unwrap();
+    RevisionProgress::compare(&s, &next, false).unwrap().apply(
+        &s.id,
+        &before.view.preferences,
+        &mut view.preferences,
+    );
+    store.save_view(&next.id, &view).unwrap();
+    assert!(store.view(&next.id).unwrap().preferences.reviewed(id));
+    let saved: String = db(temp.path())
+        .query_row(
+            "SELECT data FROM views WHERE snapshot_id=?1",
+            [&s.id.0],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(saved, raw);
 }
 
 #[test]

@@ -33,6 +33,9 @@ pub enum Command {
     Keys,
     Cancel,
 }
+const NEXT_FILE_ALIAS: &str = "shift-j";
+const PREVIOUS_FILE_ALIAS: &str = "shift-k";
+
 pub const COMMANDS: &[(Command, &str, &str)] = &[
     (Command::Home, "Go to Home", ""),
     (Command::Recent, "Switch recent review", "primary-shift-o"),
@@ -152,6 +155,10 @@ pub const SHEET: &[SheetGroup] = &[
             run(
                 &[Command::NextFile, Command::PreviousFile],
                 "Next / previous file",
+            ),
+            fixed(
+                &[("shift-", "J"), ("shift-", "K")],
+                "Next / previous file in diff",
             ),
             run(
                 &[Command::NextHunk, Command::PreviousHunk],
@@ -306,6 +313,8 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new(primary!("shift-i"), RichInline, Some("WorkbenchDiff")),
         KeyBinding::new("]", NextFile, Some("WorkbenchDiff")),
         KeyBinding::new("[", PreviousFile, Some("WorkbenchDiff")),
+        KeyBinding::new(NEXT_FILE_ALIAS, NextFile, Some("WorkbenchDiff")),
+        KeyBinding::new(PREVIOUS_FILE_ALIAS, PreviousFile, Some("WorkbenchDiff")),
         KeyBinding::new("n", NextHunk, Some("WorkbenchDiff")),
         KeyBinding::new("p", PreviousHunk, Some("WorkbenchDiff")),
         KeyBinding::new(primary!("c"), CopySource, Some("WorkbenchDiff")),
@@ -359,6 +368,26 @@ mod tests {
         assert_eq!(display_key_for("primary-shift-o", true), "⌘⇧O");
         assert_eq!(display_key_for("primary-shift-o", false), "Ctrl+Shift+O");
         assert_eq!(display_key_for("primary-alt-s", false), "Ctrl+Alt+S");
+    }
+    #[test]
+    fn diff_file_aliases_leave_the_other_bindings_alone() {
+        for alias in [super::NEXT_FILE_ALIAS, super::PREVIOUS_FILE_ALIAS] {
+            for (command, _, key) in COMMANDS {
+                assert_ne!(alias, *key, "collision with {command:?}");
+            }
+            assert!(
+                ![
+                    "primary-+",
+                    "?",
+                    "alt-up",
+                    "alt-down",
+                    "j",
+                    "k",
+                    "primary-j"
+                ]
+                .contains(&alias)
+            );
+        }
     }
     #[test]
     fn reserved_chat_shortcut_is_not_bound() {

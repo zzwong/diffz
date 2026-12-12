@@ -16,6 +16,7 @@ pub mod palette;
 pub mod patch;
 pub mod plural;
 pub mod presentation;
+pub mod progress;
 pub mod provider;
 pub mod registry;
 pub mod review;

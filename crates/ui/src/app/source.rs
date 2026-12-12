@@ -156,6 +156,12 @@ impl Workbench {
         let registry = self.registry.clone();
         let lens_cancel = cancel.clone();
         let job = request.clone();
+        let previous = self
+            .active
+            .as_ref()
+            .filter(|_| refresh)
+            .map(|a| a.snapshot.clone());
+        let same_request = self.last_request.as_ref() == Some(&request);
         self.loading = true;
         self.open_failure = None;
         self.status = Self::opening_status(&request);
@@ -172,7 +178,10 @@ impl Workbench {
                 Ok(opened) => Ok(cx
                     .background_spawn(async move {
                         let reports = registry.project(&opened.snapshot, &lens_cancel);
-                        (opened, reports)
+                        let progress = previous.and_then(|old| {
+                            diffz_core::progress::RevisionProgress::compare(&old, &opened.snapshot, same_request)
+                        });
+                        RevisionOffer { opened, reports, progress }
                     })
                     .await),
                 Err(e) => Err(e),
@@ -194,9 +203,9 @@ impl Workbench {
                     return;
                 }
                 match result {
-                    Ok((opened, reports)) if refresh => {
-                        if app.active.as_ref().is_some_and(|a| a.snapshot.id != opened.snapshot.id) {
-                            app.offered = Some((opened, reports));
+                    Ok(offer) if refresh => {
+                        if app.active.as_ref().is_some_and(|a| a.snapshot.id != offer.opened.snapshot.id) {
+                            app.offered = Some(offer);
                             app.status = "New revision available. The snapshot on screen has not changed.".into();
                             #[cfg(all(target_os = "linux", target_env = "gnu"))]
                             if app.active.is_some() {
@@ -205,7 +214,8 @@ impl Workbench {
                         } else {
                             // Snapshot identity hashes the patch, so the lens reports on screen
                             // still describe it.
-                            let mut refreshed = opened.snapshot;
+                            app.offered = None;
+                            let mut refreshed = offer.opened.snapshot;
                             let blame = std::mem::take(&mut refreshed.overview.blame);
                             let snapshot = Arc::new(refreshed);
                             if let Some(a) = &mut app.active {
@@ -248,9 +258,9 @@ impl Workbench {
                             app.status = "Source unchanged; comment list and review state refreshed without moving the view.".into();
                         }
                     }
-                    Ok((opened, reports)) => {
+                    Ok(offer) => {
                         app.last_request = Some(request);
-                        app.install(opened, reports, cx);
+                        app.install(offer.opened, offer.reports, cx);
                     }
                     Err(e) => {
                         // With a review open the body still shows it, and the status bar
@@ -461,8 +471,10 @@ impl Workbench {
             .or_else(|| opened.snapshot.patch.files.first().map(|f| f.id.clone()));
         self.verdict = opened.view.review_verdict.unwrap_or(Verdict::Comment);
         self.draft_saves.clear();
+        self.browser.hide_reviewed = false;
         self.active = Some(Active {
             thread_roots: thread_roots(&opened.snapshot),
+            progress: Active::count_progress(&opened.snapshot, &opened.view),
             snapshot: Arc::new(opened.snapshot),
             expanded_checks: Default::default(),
             description_list: crate::review_panels::PanelList::new(cx),
@@ -512,6 +524,7 @@ impl Workbench {
         self.drag_start = None;
         self.annotator_results = vec![];
         self.merge_annotations();
+        self.sync_recent_progress();
         self.filter_files(cx);
         if let Some(id) = selected {
             self.select_file(id, cx)
@@ -550,6 +563,7 @@ impl Workbench {
                 .patch
                 .files
                 .iter()
+                .filter(|f| !self.browser.hide_reviewed || !a.view.preferences.reviewed(&f.id))
                 .map(|f| (f.id.clone(), f.display_path(), f.kind))
                 .filter(|(_, path, _)| {
                     self.release_filter
@@ -637,8 +651,12 @@ impl Workbench {
         let Some(a) = &self.active else { return };
         self.status = match index.and_then(|i| a.snapshot.overview.releases.get(i)) {
             Some(r) => format!(
-                "Showing the {} changed files {} touched.",
-                self.browser.visible_files.len(),
+                "Showing the {} {} touched.",
+                diffz_core::plural::count(
+                    self.browser.visible_files.len(),
+                    "changed file",
+                    "changed files"
+                ),
                 r.name("the head")
             ),
             None => "Showing every changed file.".into(),

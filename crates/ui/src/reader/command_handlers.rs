@@ -402,8 +402,15 @@ impl Workbench {
         if !self.can_switch_review(cx) {
             return;
         }
-        if let Some((opened, reports)) = self.offered.take() {
-            self.install(opened, reports, cx);
+        if let Some(mut offer) = self.offered.take() {
+            if let (Some(progress), Some(active)) = (offer.progress, &self.active) {
+                progress.apply(
+                    &active.snapshot.id,
+                    &active.view.preferences,
+                    &mut offer.opened.view.preferences,
+                );
+            }
+            self.install(offer.opened, offer.reports, cx);
             self.status="The new revision is active. Older drafts stay in their session; comments were not remapped.".into();
         }
     }

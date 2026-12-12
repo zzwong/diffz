@@ -84,6 +84,12 @@ pub(crate) enum ApprovalRead {
     Read(Vec<diffz_core::trail::ApprovalEvent>),
     Unavailable(String),
 }
+pub(crate) struct RevisionOffer {
+    pub opened: Opened,
+    pub reports: Vec<diffz_core::lens::Report>,
+    pub progress: Option<diffz_core::progress::RevisionProgress>,
+}
+
 pub(crate) struct Active {
     pub snapshot: Arc<Snapshot>,
     pub thread_roots: Vec<usize>,
@@ -95,6 +101,16 @@ pub(crate) struct Active {
     pub drafts: Vec<Draft>,
     pub view: SavedView,
     pub view_ack: u64,
+    pub progress: (usize, usize),
+}
+
+impl Active {
+    pub fn count_progress(snapshot: &Snapshot, view: &SavedView) -> (usize, usize) {
+        diffz_core::review_details::reviewed_progress(
+            &view.preferences.viewed,
+            snapshot.patch.files.iter().map(|file| &file.id.0),
+        )
+    }
 }
 /// An open that failed before any review was on screen: what was asked for, and the
 /// message the source gave back.
@@ -203,7 +219,7 @@ pub(crate) struct Workbench {
     pub outbox: Vec<OutboxEntry>,
     pub recent: Vec<RecentSession>,
     /// A newer revision found by a refresh, with its lens reports, until it is accepted.
-    pub offered: Option<(Opened, Vec<diffz_core::lens::Report>)>,
+    pub offered: Option<RevisionOffer>,
     pub last_request: Option<OpenRequest>,
     pub search_hits: Vec<presentation::SearchHit>,
     pub search_index: usize,
@@ -680,6 +696,14 @@ impl Workbench {
         })
         .detach();
     }
+    // Home can open before the debounced view write reaches the store.
+    pub(crate) fn sync_recent_progress(&mut self) {
+        if let Some(active) = &self.active
+            && let Some(session) = self.recent.iter_mut().find(|s| s.id == active.snapshot.id)
+        {
+            (session.reviewed_files, session.total_files) = active.progress;
+        }
+    }
     pub fn refresh_recent(&mut self, cx: &mut Context<Self>) {
         let s = self.services.clone();
         cx.spawn(async move |this, cx| {
@@ -687,6 +711,7 @@ impl Workbench {
             let _ = this.update(cx, |app, cx| {
                 if let Ok(v) = r {
                     app.recent = v;
+                    app.sync_recent_progress();
                 }
                 cx.notify();
             });
@@ -1080,6 +1105,8 @@ mod context_panel_test;
 mod lens_test;
 #[cfg(test)]
 mod media_test;
+#[cfg(test)]
+mod progress_test;
 #[cfg(test)]
 mod revisions_test;
 #[cfg(test)]

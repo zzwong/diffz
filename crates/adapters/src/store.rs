@@ -4,7 +4,7 @@ use diffz_core::{
     domain::*,
     provider::{Opened, RecentSession, ReviewRules, SavedView},
     review::*,
-    review_details::{BlameRead, Blamed, releases_key},
+    review_details::{BlameRead, Blamed, releases_key, reviewed_progress},
 };
 use fs2::FileExt;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -177,7 +177,12 @@ impl Store {
         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute("DELETE FROM snapshot_blame WHERE snapshot_id=?1", [&s.id.0])?;
         tx.execute("INSERT INTO snapshots(id,title,data) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET title=excluded.title,data=excluded.data,updated_at=unixepoch()",params![s.id.0,s.title,data])?;
-        let file_count = s.patch.files.len() as i64;
+        let ids: Vec<_> = s.patch.files.iter().map(|f| &f.id.0).collect();
+        let file_count = ids.len() as i64;
+        tx.execute(
+            "INSERT OR IGNORE INTO snapshot_file_ids(snapshot_id,ids) VALUES(?1,?2)",
+            params![s.id.0, serde_json::to_string(&ids)?],
+        )?;
         let (provider, repo_slug, pr_number, head_oid, local_path) = match &s.remote {
             Some(r) => (
                 Some(r.provider.as_str().to_string()),
@@ -443,23 +448,35 @@ impl Store {
                 m.repo_slug,
                 m.pr_number,
                 m.head_oid,
-                m.local_path
+                m.local_path,
+                f.ids
              FROM snapshots s
              LEFT JOIN snapshot_meta m ON m.snapshot_id = s.id
              LEFT JOIN views v ON v.snapshot_id = s.id
+             LEFT JOIN snapshot_file_ids f ON f.snapshot_id = v.snapshot_id AND m.file_count IS NOT NULL
              WHERE s.id NOT IN (SELECT snapshot_id FROM hidden_recents)
              ORDER BY s.updated_at DESC, s.rowid DESC
              LIMIT 30",
         )?;
         Ok(q.query_map([], |r| {
             let view_raw: Option<String> = r.get(4)?;
-            let reviewed_files = view_raw
-                .and_then(|raw| serde_json::from_str::<SavedView>(&raw).ok())
-                .map_or(0, |view| {
-                    view.preferences.viewed.values().filter(|&&v| v).count()
-                });
             let draft_count = r.get::<_, i64>(3)?.max(0) as usize;
-            let total_files = r.get::<_, i64>(5)?.max(0) as usize;
+            let total = r.get::<_, i64>(5)?.max(0) as usize;
+            let view = view_raw.and_then(|raw| serde_json::from_str::<SavedView>(&raw).ok());
+            let (reviewed_files, total_files) = match view {
+                Some(view) if !view.preferences.viewed.is_empty() => {
+                    let viewed = &view.preferences.viewed;
+                    match r
+                        .get::<_, Option<String>>(11)?
+                        .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+                    {
+                        Some(ids) => reviewed_progress(viewed, &ids),
+                        // Older sessions have only the file count and the snapshot's own marks.
+                        None => (viewed.values().filter(|&&v| v).count().min(total), total),
+                    }
+                }
+                _ => (0, total),
+            };
             let provider = r.get::<_, Option<String>>(6)?.map(ProviderId::new);
             let pr_number = r
                 .get::<_, Option<i64>>(8)?

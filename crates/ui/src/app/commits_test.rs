@@ -183,6 +183,22 @@ fn commits_group_the_tree_and_each_opens_alone(cx: &mut TestAppContext) {
     filter(cx, "OLD", 0, 0);
     filter(cx, "NEW", 4, 1);
     filter(cx, "", 4, 1);
+    cx.update_window(window, |_, _, cx| {
+        workbench.update(cx, |app, cx| {
+            app.toggle_reviewed(cx);
+            assert_eq!(app.active.as_ref().unwrap().progress, (1, 1));
+            app.toggle_hide_reviewed(cx);
+            assert!(app.browser.rows.is_empty(), "both occurrences disappear");
+            assert_eq!(app.active.as_ref().unwrap().progress, (1, 1));
+        });
+    })
+    .unwrap();
+    filter(cx, "NEW", 0, 0);
+    cx.update_window(window, |_, _, cx| {
+        workbench.update(cx, |app, cx| app.toggle_hide_reviewed(cx));
+    })
+    .unwrap();
+    filter(cx, "", 4, 1);
 
     open(cx, &|app, cx| app.open_commit(1, cx));
     cx.update_window(window, |_, window, cx| {

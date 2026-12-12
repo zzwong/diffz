@@ -170,7 +170,11 @@ impl Workbench {
                 let age = format_relative_age(top.updated_at, now);
                 let mut details: Vec<String> = Vec::new();
                 if top.total_files > 0 {
-                    details.push(format!("{}/{} files", top.reviewed_files, top.total_files));
+                    details.push(format!(
+                        "{}/{}",
+                        top.reviewed_files,
+                        diffz_core::plural::count(top.total_files, "file", "files")
+                    ));
                 }
                 if top.draft_count > 0 {
                     details.push(format!(

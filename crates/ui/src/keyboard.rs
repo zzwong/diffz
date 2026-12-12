@@ -496,7 +496,9 @@ impl Workbench {
                 }
                 _ => return,
             }
-            self.browser.list.scroll_to_reveal_item(self.browser.cursor);
+            if !self.browser.rows.is_empty() {
+                self.browser.list.scroll_to_reveal_item(self.browser.cursor);
+            }
             cx.stop_propagation();
             cx.notify();
             return;

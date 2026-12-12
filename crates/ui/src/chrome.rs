@@ -460,14 +460,7 @@ impl Workbench {
             .active
             .as_ref()
             .zip(self.viewport.as_ref())
-            .is_some_and(|(a, v)| {
-                a.view
-                    .preferences
-                    .viewed
-                    .get(&v.borrow().file.0)
-                    .copied()
-                    .unwrap_or(false)
-            });
+            .is_some_and(|(a, v)| a.view.preferences.reviewed(&v.borrow().file));
         let kinds = self
             .available_kinds()
             .iter()
@@ -523,6 +516,20 @@ impl Workbench {
                     .child(path)
                     .into_any_element(),
             })
+            .when_some(self.active.as_ref(), |d, active| {
+                let (done, total) = active.progress;
+                let label = format!("{done}/{total} reviewed");
+                d.child(
+                    div()
+                        .id("review-progress")
+                        .role(Role::Label)
+                        .aria_label(label.clone())
+                        .flex_shrink_0()
+                        .ty(Ty::Caption)
+                        .text_color(ink(Ink::Muted))
+                        .child(label),
+                )
+            })
             .child(
                 bar_button(
                     "reviewed",
@@ -541,7 +548,11 @@ impl Workbench {
                 } else {
                     "Mark file reviewed"
                 })
-                .tooltip("Mark this file reviewed or unreviewed · Space in the file tree")
+                .tooltip(if reviewed {
+                    "Mark this file unreviewed · Space in the file tree"
+                } else {
+                    "Mark reviewed and go to the next unreviewed file · Space in the file tree"
+                })
                 .on_click(cx.listener(|a, _, _, c| a.toggle_reviewed(c))),
             )
             .when_some(
