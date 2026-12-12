@@ -141,7 +141,8 @@ code font: `diff_label_size` is one point under it and `diff_glyph_size` two.
 - **Current** is what the main view is showing: the open file, the active
   thread. It is the accent `tint` with `Text` ink, in Semibold.
 - **Chosen** is a segment selected in a set. It is a solid accent fill in
-  Semibold, with `on_accent` ink.
+  Semibold, with `chosen_ink`: `on_accent` when it reads at 4.5:1, otherwise
+  solved against the accent fill.
 
 A row can be current and under the cursor at once. Then the cursor look wins
 and the row keeps Semibold. Hover is the `control_hover` fill. Focus is the
@@ -239,7 +240,8 @@ state directory and opens no review.
   percentage. It exposes a named slider with the current value, bounds 0 and
   100, step 1 and value actions. Left and Down subtract one point, Right and
   Up add one, and Home and End jump to the ends. Press the rail to jump or
-  drag past its bounds to reach either end. The thumb and focus ring use the
+  drag past its bounds to reach either end. Only the pressed surface tracks
+  movement, from the first motion through release. The thumb and focus ring use the
   ring ink on the actual ground; the rail uses Muted. Try it on Media in the
   gallery. A second drag surface can share that keyboard stop.
 - `rows.rs`: `ListRow` with the cursor, current and chosen looks above (its tail
@@ -407,18 +409,24 @@ state directory and opens no review.
 - `media/mat.rs`: changed still images start side by side. Only equal original
   dimensions and two full-resolution textures enable the other modes. The
   segmented choice stays above the scrolling cards and wraps in a narrow pane.
-  Both cards and controls leave room for a floating context panel. Tab and
-  Shift-Tab reveal the focused card, including on return from the viewer.
+  Image comparisons reserve room for the controls even when the context panel
+  floats. Tab and Shift-Tab reveal the focused card, including on return from
+  the viewer. Layout changes reveal it again, but wheel scrolling stays put.
+  Switching files from a comparison control returns focus to the diff.
   A checker of Base and its control hover fill marks transparent pixels inside
-  the fitted picture. A thin fit keeps at least one device pixel on each axis.
-  Swipe clips both versions at the same divider without changing their fit.
+  each fitted still, even for an added file or unequal sizes. A thin fit keeps
+  at least one device pixel on each axis inside the mat. Swipe clips both
+  versions at the same divider without changing their fit. The line disappears
+  if the image is too narrow to show both the divider and the picture.
   Drag the picture or adjust the Before slider. Onion Skin varies the share
   of After, mixing colour weighted by alpha and returning straight pixels;
   its endpoints use the originals. Difference marks a pixel white if any
   straight colour or alpha byte differs and black otherwise. Its count and
   percentage exclude the replicated border. Blend and difference run off the
   interface thread and charge a single padded result to the review's image
-  budget.
+  budget. If the device rejects a texture, matching sides, the viewer and
+  derived modes share the failure while the pair is retained. The notice
+  replaces the image, the result is retired and adjustments do not retry.
 - `markdown.rs`: the rendered-Markdown style for descriptions and comments, and
   `markdown`, which applies it at the body size.
 - `a11y.rs`: the disabled state that assistive technology reads, and the

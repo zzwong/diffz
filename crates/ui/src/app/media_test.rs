@@ -122,7 +122,7 @@ impl WorkbenchServices for Blobs {
             ("mixed", Side::Left) if s.file(file).unwrap().display_path() == "shot-1.png" => {
                 return BlobRead::Missing;
             }
-            ("mixed", _) => PNG,
+            ("unequal", Side::Left) | ("mixed", _) => PNG,
             ("stills", Side::Left) => GIF,
             ("stills", Side::Right) => WEBP,
             _ => JPEG,

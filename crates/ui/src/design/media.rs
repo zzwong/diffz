@@ -186,6 +186,7 @@ impl ImageSurface {
         }
         let PreviewSize { width, height } = self.preview;
         let fill = self.fill;
+        let checker = self.checker;
         let surface = canvas(
             |_, _, _| (),
             move |bounds, _, window, cx| {
@@ -217,14 +218,16 @@ impl ImageSurface {
         if fill {
             return div().size_full().child(surface);
         }
-        // Layout derives height before clamping width. Apply the ratio inside the clamp.
-        div().w_full().max_w(px(width as f32)).child(
-            div()
-                .w_full()
-                .min_h(px(1. / window.scale_factor()))
-                .aspect_ratio(width as f32 / height as f32)
-                .child(surface),
-        )
+        // Only the spacer has an aspect ratio. A minimum on that node would
+        // expand its width to thousands of pixels for a single-row image.
+        div()
+            .relative()
+            .w_full()
+            .max_w(px(width as f32))
+            .min_h(px(1. / window.scale_factor()))
+            .when(checker, |d| d.debug_selector(|| "checker-image".into()))
+            .child(div().w_full().aspect_ratio(width as f32 / height as f32))
+            .child(surface.absolute().inset_0())
     }
 }
 
@@ -396,7 +399,6 @@ pub struct MediaCard {
     measure: Option<AnchorSlot>,
     compact: bool,
     shown: Shown,
-    checker: bool,
     anchor: Option<super::AnchorSlot>,
     presentation: Option<Presentation>,
 }
@@ -420,7 +422,6 @@ pub fn media_card(
         measure: None,
         compact: false,
         shown: Shown::Live,
-        checker: false,
         anchor: None,
         presentation: None,
     }
@@ -432,10 +433,6 @@ impl MediaCard {
         self
     }
 
-    pub(crate) fn checker(mut self) -> Self {
-        self.checker = true;
-        self
-    }
     pub(crate) fn measured_by(mut self, anchor: &super::AnchorSlot) -> Self {
         self.anchor = Some(anchor.clone());
         self
@@ -501,6 +498,7 @@ impl RenderOnce for MediaCard {
         let mat = move || {
             div()
                 .debug_selector(|| format!("media-mat-{}", side.label().to_lowercase()))
+                .overflow_hidden()
                 .w_full()
                 .flex()
                 .flex_col()
@@ -529,7 +527,7 @@ impl RenderOnce for MediaCard {
                     skin,
                     fill: false,
                     on_paint: None,
-                    checker: self.checker,
+                    checker: !animated,
                 })
                 .into_any_element(),
             MediaBody::Loading => mat()
@@ -834,6 +832,51 @@ mod tests {
             &[3, 2, 1, 4, 3, 2, 1, 4, 7, 6, 5, 8, 7, 6, 5, 8]
         );
         assert_eq!(bytes.len() as u64, texture_bytes(2, 1));
+    }
+
+    #[gpui_kit::test]
+    fn a_single_row_stays_inside_the_mat_after_layout(cx: &mut TestAppContext) {
+        struct Row(Arc<RenderImage>);
+        impl Render for Row {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let surface = ImageSurface {
+                    presentation: None,
+                    image: self.0.clone(),
+                    width: 8190,
+                    height: 1,
+                    skin: Skin::new(true),
+                    checker: true,
+                    fill: false,
+                };
+                div().w(px(316.)).child(surface.render_with(
+                    window,
+                    cx,
+                    |surface, bounds, window| {
+                        assert_eq!(bounds.size.width, px(316.));
+                        assert!(bounds.size.height * window.scale_factor() >= px(1.));
+                        paint_fitted(surface, bounds, window)
+                    },
+                ))
+            }
+        }
+        let image = texture(&Decoded {
+            facts: ImageFacts {
+                format: ImageFormat::Png,
+                width: 8190,
+                height: 1,
+            },
+            rgba: vec![255; 8190 * 4],
+            animated: false,
+        })
+        .unwrap();
+        let (_, cx) = cx.add_window_view(|_, _| Row(image.clone()));
+        for scale in [1., 1.25, 2.] {
+            cx.simulate_scale_factor_change(scale);
+            cx.update(|w, c| {
+                w.draw(c).clear(c);
+                assert!(w.has_image_atlas_entry(&image));
+            });
+        }
     }
 
     #[gpui_kit::test]

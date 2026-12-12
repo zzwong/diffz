@@ -196,7 +196,7 @@ impl Gallery {
         let states = vec![
             specimen(
                 "Changed",
-                Some("Old beside new on the page ground. A size change is named above."),
+                Some("The checker marks transparent pixels. A size change is named above."),
                 skin,
                 pane(
                     skin,
@@ -208,12 +208,12 @@ impl Gallery {
                         .child(media_note(Some(change), skin, Ground::Base))
                         .child(media_pair(
                             opens(
-                                image("media-before", MediaSide::Before, &before, "PNG").checker(),
+                                image("media-before", MediaSide::Before, &before, "PNG"),
                                 Pair::Settings,
                                 MediaSide::Before,
                             ),
                             opens(
-                                image("media-after", MediaSide::After, &after, "JPEG").checker(),
+                                image("media-after", MediaSide::After, &after, "JPEG"),
                                 Pair::Settings,
                                 MediaSide::After,
                             ),
@@ -448,6 +448,14 @@ impl Gallery {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn the_changed_specimen_exposes_the_checker_around_the_picture() {
+        let before = Picture::decode(BEFORE).unwrap();
+        let pixels = before.image.as_bytes(0).unwrap().as_chunks::<4>().0;
+        assert!(pixels.iter().any(|p| p[3] == 0));
+        assert!(pixels.iter().any(|p| p[3] == 255));
+    }
 
     fn media_gallery(cx: &mut TestAppContext) -> (Entity<Gallery>, &mut VisualTestContext) {
         use std::{cell::RefCell, rc::Rc};

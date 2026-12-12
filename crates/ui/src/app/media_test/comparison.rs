@@ -104,6 +104,13 @@ fn resizing_reveals_after_without_another_key_but_wheel_scroll_wins(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+fn unequal_stills_keep_the_checker_without_extra_modes(cx: &mut TestAppContext) {
+    let (_, mut cx) = narrow_with(cx, "unequal", 1);
+    assert!(cx.debug_bounds("wrapped-segment-0").is_none());
+    assert!(cx.debug_bounds("checker-image").is_some());
+}
+
+#[gpui_kit::test]
 fn repeated_file_shortcuts_leave_either_slider_for_the_mounted_diff(cx: &mut TestAppContext) {
     for title in ["first", "mixed"] {
         let (view, mut cx) = narrow_with(cx, title, 3);
@@ -128,6 +135,7 @@ fn repeated_file_shortcuts_leave_either_slider_for_the_mounted_diff(cx: &mut Tes
         if title == "mixed" {
             cx.simulate_keystrokes("tab ]");
             check(&mut cx, 1);
+            assert!(cx.debug_bounds("checker-image").is_some());
             cx.simulate_keystrokes("tab");
             cx.update(|w, c| assert!(view.read(c).media.after_focus.is_focused(w)));
         }

@@ -44,8 +44,8 @@ impl Gallery {
             None,
             skin,
             vec![specimen(
-                "Onion skin",
-                Some("Drag or use the arrow keys. Home and End show each original."),
+                "Percentage",
+                Some("Drag or use the arrow keys. Home sets 0% and End sets 100%."),
                 skin,
                 div()
                     .relative()

@@ -269,7 +269,6 @@ impl Workbench {
                 .a11y_label(a11y_label(shown, path, state))
                 .focus_handle(self.media.card_focus(side))
                 .measured_by(&self.media.compare.anchors[side as usize])
-                .when(self.media.compare.pair.is_some(), |c| c.checker())
                 .when_some(facts_line(state), |c, facts| c.facts(facts))
                 .when_some(kind(state), |c, kind| c.kind(kind))
                 .when(matches!(state, ImageState::Ready(_)), |c| {

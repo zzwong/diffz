@@ -72,6 +72,11 @@ pub(crate) fn comparison_mat(
         .child(Mat { surface, swipe })
 }
 
+/// Leave at least one pixel of the actual image beside the two strokes.
+fn show_divider(divider: u8, width: Pixels, scale: f32) -> bool {
+    (1..100).contains(&divider) && width >= SPACE_2 * 2. + px(1. / scale)
+}
+
 impl RenderOnce for Mat {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Some(Swipe {
@@ -98,7 +103,7 @@ impl RenderOnce for Mat {
                     return true;
                 };
                 checker(dest, surface.skin, window);
-                let x = dest.left() + dest.size.width * (divider as f32 / 100.);
+                let x = window.pixel_snap(dest.left() + dest.size.width * (divider as f32 / 100.));
                 let mut half = |image, left, right| {
                     let bounds =
                         Bounds::from_corners(point(left, dest.top()), point(right, dest.bottom()));
@@ -111,7 +116,7 @@ impl RenderOnce for Mat {
                 {
                     return false;
                 }
-                if (1..100).contains(&divider) {
+                if show_divider(divider, dest.size.width, scale) {
                     let line = |left| {
                         Bounds::new(point(left, dest.top()), size(SPACE_2, dest.size.height))
                             .intersect(&dest)
@@ -150,6 +155,9 @@ mod tests {
                 let dest = fitted(w, h, bounds, scale).unwrap();
                 assert!(dest.size.width.min(dest.size.height) * scale >= px(1.));
                 assert_eq!(dest.center(), bounds.center());
+                for value in [1, 50, 99] {
+                    assert_eq!(show_divider(value, dest.size.width, scale), w > 1);
+                }
             }
         }
     }
