@@ -12,7 +12,7 @@ use crate::{
     },
     theme::{Ground, Ink, Skin, Tone},
 };
-use diffz_core::{domain::RemoteTarget, patch::ContentKind};
+use diffz_core::domain::RemoteTarget;
 use gpui_kit::component::{Icon, IconName, StyledExt, TitleBar};
 use gpui_kit::{prelude::*, *};
 
@@ -407,8 +407,7 @@ impl Workbench {
                     file.as_ref().map_or(String::new(), |f| f.display_path()),
                     file.as_ref().and_then(|f| f.move_label()),
                     file.as_ref()
-                        .filter(|f| f.content == ContentKind::Text)
-                        .map(|f| (f.additions(), f.deletions())),
+                        .and_then(|f| files::line_counts(f.content, f.additions(), f.deletions())),
                 )
             })
             .unwrap_or((true, false, 14., String::new(), None, None));

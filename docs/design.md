@@ -192,6 +192,20 @@ Noto Sans here is a variable font; the renderer patch in `patches/`
 instances its weight axis. Adwaita Sans ships static Medium and SemiBold
 faces.
 
+## Code font
+
+`.mono()` asks for `code_font()`. On macOS that is Menlo. On Linux it is the
+first installed family of `LINUX_CODE_FONTS` in `crates/ui/src/theme.rs`: Noto
+Sans Mono, Adwaita Mono, DejaVu Sans Mono, Liberation Mono. GPUI does not
+follow fontconfig's substitution here either, so a name that is not installed
+draws as a proportional font with one face. Noto Sans Mono comes first because
+it has a weight axis, so the current row in the file tree can be Semibold. Diff
+text takes the family fontconfig names for `monospace`, which is the same
+family wherever Noto Sans Mono is installed.
+
+The Type page of `diffz --gallery` has a specimen for the code family that
+says which family it resolved and how many faces its four weights use.
+
 ## Shared blocks
 
 `crates/ui/src/design/` holds one block per job. Run `diffz --gallery` to see

@@ -49,7 +49,7 @@ fn pure_rename_explains_the_empty_reader() {
     assert_eq!(f.similarity(), Some(100));
     assert_eq!(
         f.empty_note().unwrap(),
-        "Renamed from old.md, contents unchanged (100% similar)"
+        "Renamed from old.md. The contents are unchanged (100% similar)."
     );
 }
 
@@ -63,11 +63,11 @@ fn copy_mode_and_binary_notes() {
     );
     assert_eq!(
         r.files[0].empty_note().unwrap(),
-        "Copied from a, contents unchanged (100% similar)"
+        "Copied from a. The contents are unchanged (100% similar)."
     );
     assert_eq!(
         r.files[1].empty_note().unwrap(),
-        "Mode changed 100644 → 100755"
+        "Only the file mode changed (100644 → 100755)."
     );
     assert_eq!(
         r.files[2].empty_note().unwrap(),

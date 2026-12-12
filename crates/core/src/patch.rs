@@ -148,16 +148,25 @@ impl FileChange {
             None => format!("{host} left out the text of this change."),
         })
     }
-    /// Why the reader has no lines to show for this file, if that is so.
+    /// Why the reader has no lines to show for this file, if that is so. Always a plain
+    /// sentence: the reader shows it as the file's only content.
     pub fn empty_note(&self) -> Option<String> {
         if !self.hunks.is_empty() {
             return None;
         }
+        let mode_change = match (&self.old_mode, &self.new_mode) {
+            (Some(old), Some(new)) if old != new => Some((old, new)),
+            _ => None,
+        };
+        let with_mode = |note: String| match mode_change {
+            Some((old, new)) => format!("{note} The file mode changed ({old} → {new})."),
+            None => note,
+        };
         if self.content == ContentKind::Binary {
-            return Some(BINARY_NOTE.into());
+            return Some(with_mode(BINARY_NOTE.into()));
         }
         if self.content == ContentKind::Submodule {
-            return Some("Submodule changed".into());
+            return Some("Submodule changed.".into());
         }
         if let Some(note) = self.omitted_text_note() {
             return Some(note);
@@ -167,14 +176,17 @@ impl FileChange {
             .map_or(String::new(), |n| format!(" ({n}% similar)"));
         let from = self.moved_from().map(RepoPath::display);
         match (self.kind, from) {
-            (ChangeKind::Renamed, Some(p)) => {
-                Some(format!("Renamed from {p}, contents unchanged{similar}"))
-            }
-            (ChangeKind::Copied, Some(p)) => {
-                Some(format!("Copied from {p}, contents unchanged{similar}"))
-            }
-            _ => match (&self.old_mode, &self.new_mode) {
-                (Some(a), Some(b)) if a != b => Some(format!("Mode changed {a} → {b}")),
+            (ChangeKind::Renamed, Some(p)) => Some(with_mode(format!(
+                "Renamed from {p}. The contents are unchanged{similar}."
+            ))),
+            (ChangeKind::Copied, Some(p)) => Some(with_mode(format!(
+                "Copied from {p}. The contents are unchanged{similar}."
+            ))),
+            _ => match (mode_change, self.kind) {
+                (Some((old, new)), _) => {
+                    Some(format!("Only the file mode changed ({old} → {new})."))
+                }
+                (None, ChangeKind::Added | ChangeKind::Deleted) => Some("Empty file.".into()),
                 _ => None,
             },
         }

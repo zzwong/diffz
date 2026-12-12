@@ -350,10 +350,37 @@ pub fn pick_ui_font(installed: &[String]) -> &'static str {
         .unwrap_or(LINUX_UI_FALLBACK)
 }
 
+/// Code families tried on Linux, in order, for chrome text that is code: file names, SHAs,
+/// refs. GPUI does not use fontconfig's substitution, so a family that is not installed
+/// draws as the first font of its own fallback list: proportional, with one face. Diff text
+/// avoids that by taking the family fontconfig names for `monospace`. Noto Sans Mono comes
+/// first because it has a weight axis and no ligatures, so a current row can be Semibold and
+/// "->" stays two characters. Adwaita Mono follows, then the fonts with only Regular and Bold.
+pub const LINUX_CODE_FONTS: [&str; 4] = [
+    "Noto Sans Mono",
+    "Adwaita Mono",
+    "DejaVu Sans Mono",
+    "Liberation Mono",
+];
+
+/// What chrome code asks for when none of `LINUX_CODE_FONTS` is installed.
+const LINUX_CODE_FALLBACK: &str = "DejaVu Sans Mono";
+
+static CODE_FONT: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+/// The first preferred code family that `installed` names.
+pub fn pick_code_font(installed: &[String]) -> &'static str {
+    LINUX_CODE_FONTS
+        .into_iter()
+        .find(|family| installed.iter().any(|name| name == family))
+        .unwrap_or(LINUX_CODE_FALLBACK)
+}
+
 pub fn configure_typography(cx: &mut gpui_kit::App) {
     if !cfg!(target_os = "macos") {
         let installed = cx.text_system().all_font_names();
         let _ = UI_FONT.set(pick_ui_font(&installed));
+        let _ = CODE_FONT.set(pick_code_font(&installed));
     }
     let theme = gpui_kit::component::Theme::global_mut(cx);
     theme.font_family = ui_font().into();
@@ -361,11 +388,13 @@ pub fn configure_typography(cx: &mut gpui_kit::App) {
     theme.mono_font_family = code_font().into();
 }
 
+/// The code family for chrome: Menlo on macOS, else the first of `LINUX_CODE_FONTS` that the
+/// text system has, chosen once by `configure_typography`.
 pub fn code_font() -> &'static str {
     if cfg!(target_os = "macos") {
         "Menlo"
     } else {
-        "DejaVu Sans Mono"
+        CODE_FONT.get().copied().unwrap_or(LINUX_CODE_FALLBACK)
     }
 }
 
@@ -435,6 +464,29 @@ mod tests {
         );
         assert_eq!(pick_ui_font(&names(&["Noto Sans Mono"])), "DejaVu Sans");
         assert_eq!(pick_ui_font(&[]), "DejaVu Sans");
+    }
+
+    #[test]
+    fn the_code_font_is_the_first_preferred_family_installed() {
+        let names = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            pick_code_font(&names(&["DejaVu Sans Mono", "Noto Sans Mono", "Noto Sans"])),
+            "Noto Sans Mono"
+        );
+        assert_eq!(
+            pick_code_font(&names(&["Liberation Mono", "Adwaita Mono"])),
+            "Adwaita Mono"
+        );
+        assert_eq!(
+            pick_code_font(&names(&["Liberation Mono", "DejaVu Sans Mono"])),
+            "DejaVu Sans Mono"
+        );
+        assert_eq!(
+            pick_code_font(&names(&["Liberation Mono"])),
+            "Liberation Mono"
+        );
+        assert_eq!(pick_code_font(&names(&["Noto Sans"])), "DejaVu Sans Mono");
+        assert_eq!(pick_code_font(&[]), "DejaVu Sans Mono");
     }
 
     const BUILTIN: [bool; 2] = [true, false];

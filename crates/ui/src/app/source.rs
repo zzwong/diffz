@@ -143,6 +143,7 @@ impl Workbench {
         let lens_cancel = cancel.clone();
         let job = request.clone();
         self.loading = true;
+        self.open_failure = None;
         self.status = Self::opening_status(&request);
         self.loading_request = Some(request.clone());
         cx.spawn(async move |this, cx| {
@@ -210,6 +211,14 @@ impl Workbench {
                         app.install(opened, reports, cx);
                     }
                     Err(e) => {
+                        // With a review open the body still shows it, and the status bar
+                        // carries the message alone.
+                        if e.choices.is_none() && app.active.is_none() {
+                            app.open_failure = Some(OpenFailure {
+                                request,
+                                message: e.message.clone(),
+                            });
+                        }
                         app.status = e.message;
                         app.source_choices = e.choices;
                         app.source_choice_index = 0;
@@ -380,6 +389,7 @@ impl Workbench {
     /// Shows `opened` with `reports`, the lens reports run on its patch.
     pub fn install(&mut self, opened: Opened, reports: Vec<Report>, cx: &mut Context<Self>) {
         let mut opened = opened;
+        self.open_failure = None;
         let blame = std::mem::take(&mut opened.snapshot.overview.blame);
         let replacing = self.active.is_some();
         // A refresh of the same Change reads its findings again and places them on the new head.
