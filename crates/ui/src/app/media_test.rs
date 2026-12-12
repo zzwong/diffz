@@ -1547,6 +1547,30 @@ fn floating_context_leaves_the_disclosure_action_caption_and_both_images_visible
 }
 
 #[gpui_kit::test]
+fn compact_reduced_image_facts_wrap_with_the_format_chip(cx: &mut TestAppContext) {
+    use gpui_kit::{px, size};
+    let (window, view) = workbench(cx, Arc::new(Blobs::default()));
+    let mut visual = VisualTestContext::from_window(window, cx);
+    visual.simulate_resize(size(px(865.), px(620.)));
+    let mut snapshot = crate::media::tests::hosted(&["dusk.png"]);
+    snapshot.title = "tall".into();
+    show_pr(&mut visual, &view, snapshot);
+    visual.update(|window, cx| {
+        view.update(cx, |app, _| {
+            app.files_visible = true;
+            app.inspector_visible = true;
+        });
+        window.render_frame(cx);
+    });
+    click_load(&mut visual);
+    visual.update(|window, cx| window.render_frame(cx));
+    let facts = visual.debug_bounds("media-facts-before").unwrap();
+    let card = visual.debug_bounds("media-card-before").unwrap();
+    assert!(facts.size.height >= px(32.), "{facts:?}");
+    assert_eq!(facts.intersect(&card), facts);
+}
+
+#[gpui_kit::test]
 fn narrow_failures_leave_room_for_both_explanations_and_keyboard_copy(cx: &mut TestAppContext) {
     use gpui_kit::{px, size};
     let blobs = Arc::new(Blobs::default());

@@ -284,8 +284,9 @@ state directory and opens no review.
   close one to see Load Images. Keyboard and pointer activation both
   require a visible disclosure. The refresh shortcut uses the same
   unobscured width. Narrow GitHub cards stack Copy Path below the notice
-  and give the icon’s column to the explanation. Both loading indicators
-  share the height of one full-sized placeholder.
+  and give the icon’s column to the explanation. The format chip wraps
+  below the dimensions and file size when they cannot share a line.
+  Both loading indicators share the height of one full-sized placeholder.
   The Caption above the cards gives the file size change when both byte
   counts are known, including a zero change. Subtract before rounding.
   In a stacked comparison, dimensions and the byte change get separate

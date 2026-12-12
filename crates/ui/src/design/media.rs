@@ -505,15 +505,17 @@ impl RenderOnce for MediaCard {
                 .flex()
                 .items_center()
                 .gap(SPACE_8)
+                .debug_selector(|| format!("media-facts-{}", side.label().to_lowercase()))
+                .when(self.compact, |d| d.flex_wrap())
                 .when_some(self.facts.clone(), |d, facts| {
                     d.child(
                         div()
                             .min_w_0()
                             .ty(Ty::Caption)
                             .text_color(skin.ink(Ink::Muted, fill))
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
+                            .when(!self.compact, |d| {
+                                d.overflow_hidden().text_ellipsis().whitespace_nowrap()
+                            })
                             .child(facts),
                     )
                 })
