@@ -253,6 +253,27 @@ fn withheld_upload_labels_count_competing_images_but_not_videos_in_evidence() {
 }
 
 #[test]
+fn withheld_upload_labels_keep_credentialed_opaque_names_out_of_image_pairs() {
+    let pair = "Before\n\n![A](https://example.org/a)\n\nAfter\n\n![B](https://example.org/b)";
+    for path in [
+        "github.com/user-attachments/assets/export.png-",
+        "user-images.githubusercontent.com/42/export.jpg_",
+        "private-user-images.githubusercontent.com/42/export.JpG_!",
+    ] {
+        let raw = format!("https://demo:DEMO@{path}");
+        let stored = filter_media(&raw, |_| false);
+        for body in [&raw, &stored] {
+            assert!(
+                matches!(&blocks(&review(body))[..], [Block::Text(t)] if t == "Video unavailable")
+            );
+            let pictures = images(&review(&format!("{pair}\n\n{body}")));
+            assert_eq!(pictures.len(), 2);
+            assert!(pictures[0].paired_before, "{path}");
+        }
+    }
+}
+
+#[test]
 fn upload_filter_preserves_author_markup_and_unrelated_tokens() {
     for (i, raw) in [
         format!("Read&nbsp;{VIDEO} now."),

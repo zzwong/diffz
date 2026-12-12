@@ -14,12 +14,6 @@ struct Upload<'a> {
     credentialed: bool,
 }
 
-impl Upload<'_> {
-    fn undecorated_name(&self) -> &str {
-        self.name.trim_end_matches(|c: char| !c.is_alphanumeric())
-    }
-}
-
 // Recognize the authority and upload directory independently of the file type.
 // Neither a split username nor decoration on the name makes userinfo safe.
 fn route(raw: &str) -> Option<Upload<'_>> {
@@ -111,7 +105,7 @@ fn standalone<'a>(
     };
     // The parser may omit trailing punctuation or split the token. Either
     // spelling can justify withholding, but only an exact literal can open.
-    let name = upload.undecorated_name();
+    let name = upload.name.trim_end_matches(|c: char| !c.is_alphanumeric());
     if !video_name(name)
         && (name.contains(char::is_whitespace) || !link.is_some_and(|l| recognized(&l.url)))
     {
@@ -163,12 +157,14 @@ pub(super) fn candidates<'a>(
         // Userinfo can split into several GFM nodes, none of which contains
         // the address. Withhold sensitive tokens even inside HTML wrappers.
         if upload.credentialed || signed(&address) {
-            // Only the end of the token can carry trailing punctuation. Everything
-            // before a query or fragment belongs to the filename, even '-' or '_'.
+            // Punctuation can follow the token, not precede its query or fragment.
+            // Hyphens and underscores belong to the filename even at the end.
             let name = if folded.contains(['?', '#']) {
                 upload.name
             } else {
-                upload.undecorated_name()
+                upload
+                    .name
+                    .trim_end_matches(|c: char| !c.is_alphanumeric() && !matches!(c, '-' | '_'))
             };
             let media = if markup::image_extension(name) {
                 Media::Image
