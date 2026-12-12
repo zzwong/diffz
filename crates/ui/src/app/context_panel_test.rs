@@ -589,6 +589,26 @@ fn refresh(workbench: &Entity<Workbench>, mut review: Opened, visual: &mut Visua
 }
 
 #[gpui_kit::test]
+fn refreshing_the_same_patch_recounts_threads_including_orphan_replies(cx: &mut TestAppContext) {
+    let sample = || {
+        let mut review = opened("src/review.rs", "new");
+        diffz_adapters::fixtures::decorate(&mut review.snapshot, "F18");
+        review
+    };
+    let (app, visual) = description(sample(), cx);
+    let mut updated = sample();
+    updated.snapshot.comments[1].root_id = 999;
+    refresh(&app, updated, visual);
+    visual.update(|window, _| {
+        assert_eq!(window.find("summary-comments").label(), Some("Comments: 3"));
+    });
+    refresh(&app, opened("src/review.rs", "new"), visual);
+    visual.update(|window, _| {
+        assert_eq!(window.find("summary-comments").label(), Some("Comments: 0"));
+    });
+}
+
+#[gpui_kit::test]
 fn refresh_folding_a_running_check_keeps_navigation_in_the_panel(cx: &mut TestAppContext) {
     let (app, visual) = narrow_checks(linked_checks("a.rs", &["running"]), cx);
     visual.update(|window, cx| {

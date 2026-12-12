@@ -23,6 +23,7 @@ mod scroll;
 mod thread;
 mod trail;
 
+pub(crate) use comments::thread_roots;
 pub(crate) use kind::ContextKind;
 use kind::{kinds_for, resolve, step};
 pub(crate) use lists::CheckGroup;
