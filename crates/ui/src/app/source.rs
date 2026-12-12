@@ -485,6 +485,10 @@ impl Workbench {
         }
         self.prepared = None;
         self.offered = None;
+        // A handoff can remove the focused editor without going through Cancel.
+        self.focus_diff_after_install = self.panel == Panel::Line;
+        self.return_focus = None;
+        self.reset_comment_editor();
         self.panel = Panel::None;
         self.showing_home = false;
         if let Some(

@@ -23,6 +23,12 @@ fn find_count(query_empty: bool, shown: usize, hits: usize) -> Option<String> {
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         diffz_core::timing::mark_once("first render");
+        if std::mem::take(&mut self.focus_diff_after_install)
+            && self.panel == Panel::None
+            && !self.showing_home
+        {
+            self.diff_focus.focus(window, cx);
+        }
         for image in self.media.take_retired() {
             cx.drop_image(image, Some(window));
         }

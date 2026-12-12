@@ -3,7 +3,7 @@ mod menu;
 mod state;
 use self::markdown::{Edit, Format, block_context, code_block, format, table};
 pub(crate) use self::state::ComposerState;
-use crate::app::Workbench;
+use crate::app::{Panel, Workbench};
 use crate::design::{
     ButtonStyle, Role as Ty, SPACE_2, SPACE_4, SPACE_16, Segment, TEXT_PANE_MAX_HEIGHT,
     TypeStyle as _, button, empty, icon_button, markdown_style, segmented, text_area, text_pane,
@@ -123,6 +123,9 @@ impl Workbench {
     }
 
     pub(crate) fn sync_comment_slash(&mut self, cx: &mut Context<Self>) {
+        if self.panel != Panel::Line {
+            return;
+        }
         let (text, cursor, selection_empty) = {
             let input = self.composer.draft_input.read(cx);
             (
@@ -378,6 +381,9 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.panel != Panel::Line {
+            return false;
+        }
         if self.composer.comment_slash == Some(SlashMenu::Table) {
             if self.table_number_focused(window, cx) {
                 return false;
@@ -401,6 +407,9 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.panel != Panel::Line {
+            return false;
+        }
         if self.composer.comment_slash == Some(SlashMenu::Table) {
             if self.table_number_focused(window, cx) {
                 return false;
