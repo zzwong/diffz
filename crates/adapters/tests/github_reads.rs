@@ -72,7 +72,7 @@ fn failed_gh_run_reports_its_redacted_stderr() {
         .to_string();
     assert_eq!(
         err,
-        "gh exited before a full HTTP response arrived (exit Some(1)); gh reported: mise ERROR no tasks defined in ~ token [redacted]; verify gh auth status covers this host"
+        "gh exited before a full HTTP response arrived (exit 1). gh reported: mise ERROR no tasks defined in ~ token [redacted]. Verify that gh auth status covers this host."
     );
 }
 

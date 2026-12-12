@@ -12,6 +12,9 @@ position={'position_type':'text','old_path':'a.rs','new_path':'a.rs','old_line':
 notes=[{'id':1,'body':'Existing thread','author':{'username':'reviewer'},'position':position},{'id':2,'body':'Reply','author':{'username':'me'}}]
 discussions=[{'id':'thread','notes':notes},{'id':'general','notes':[{'id':3,'body':'General note','author':{'username':'me'}}]}]+state['discussions']
 code=200; raw=False
+for resource in ('pipelines', 'jobs'):
+    if endpoint.endswith('/'+resource) and (root/('fail-'+resource)).exists():
+        sys.exit('Could not read '+resource+'.')
 if method=='POST':
     assert args[args.index('--header')+1]=='Content-Type: application/json'
     body=json.load(sys.stdin)

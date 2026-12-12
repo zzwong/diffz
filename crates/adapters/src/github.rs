@@ -284,12 +284,23 @@ pub fn decode_http(bytes: &[u8]) -> Result<HttpResponse> {
 }
 /// Explains a CLI run without a parseable response, including what the tool itself reported.
 pub(crate) fn incomplete_http(tool: &str, output: &ProcessOutput) -> AdapterError {
+    let exit = output
+        .status
+        .code()
+        .map(|code| format!(" (exit {code})"))
+        .unwrap_or_default();
     let said = stderr_excerpt(&output.stderr)
-        .map(|e| format!("; {tool} reported: {e}"))
+        .map(|e| {
+            let end = if e.ends_with(['.', '?', '!']) {
+                ""
+            } else {
+                "."
+            };
+            format!(" {tool} reported: {e}{end}")
+        })
         .unwrap_or_default();
     AdapterError::Message(format!(
-        "{tool} exited before a full HTTP response arrived (exit {:?}){said}; verify {tool} auth status covers this host",
-        output.status.code()
+        "{tool} exited before a full HTTP response arrived{exit}.{said} Verify that {tool} auth status covers this host."
     ))
 }
 /// Percent-encode repo paths so they fit inside a URL.

@@ -53,14 +53,34 @@ fn failed_glab_run_reports_its_stderr() {
         .err()
         .unwrap()
         .to_string();
-    assert!(
-        err.contains("glab exited before a full HTTP response arrived (exit Some(1))"),
-        "{err}"
+    assert_eq!(
+        err,
+        "glab exited before a full HTTP response arrived (exit 1). glab reported: glab: 401 Unauthorized. Verify that glab auth status covers this host."
     );
-    assert!(
-        err.contains("glab reported: glab: 401 Unauthorized;"),
-        "{err}"
-    );
+}
+
+#[test]
+#[cfg(unix)]
+fn failed_pipeline_reads_preserve_the_review_and_identify_the_missing_checks() {
+    use diffz_core::review_details::ReviewNotice;
+    for (resource, label, checks) in [("pipelines", "Pipelines", 0), ("jobs", "Pipeline jobs", 1)] {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join(format!("fail-{resource}")), "").unwrap();
+        let snapshot = reader(temp.path())
+            .snapshot(
+                &MrAddress::parse("team/sub/repo!7").unwrap(),
+                Cancellation::default(),
+            )
+            .unwrap();
+        assert!(snapshot.verify_identity());
+        assert_eq!(snapshot.overview.checks.len(), checks);
+        assert_eq!(
+            snapshot.overview.notices,
+            [ReviewNotice::Error(format!(
+                "{label} unavailable: glab exited before a full HTTP response arrived (exit 1). glab reported: Could not read {resource}. Verify that glab auth status covers this host."
+            ))]
+        );
+    }
 }
 #[test]
 #[cfg(unix)]
