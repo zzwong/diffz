@@ -1,6 +1,8 @@
 //! One entry of the Comments view: a draft, a review thread, a conversation comment or an
 //! Entire finding or discussion. They share a card so the author, the time, the place and
-//! the body sit in the same spots whatever they came from.
+//! the body sit in the same spots whatever they came from. A list row holds one title line and
+//! one detail line, which is too little for an author, a rendered body and two actions, so
+//! these stay cards while every other kind of list is a card of rows.
 use crate::design::{
     ClickHandler, RADIUS_LG, Role, SPACE_2, SPACE_4, SPACE_8, SPACE_12, Shown, TypeStyle as _,
     chip,

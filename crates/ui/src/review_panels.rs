@@ -2,8 +2,8 @@ use crate::{
     app::Workbench,
     commands::Command,
     design::{
-        Role, SPACE_2, SPACE_8, SPACE_12, TypeStyle as _, empty, list_row, markdown, menu,
-        menu_row, note, panel_header, section_heading, title_selector,
+        Role, SPACE_2, SPACE_8, SPACE_12, TypeStyle as _, list_row, markdown, menu, menu_row, note,
+        panel_empty, panel_header, section_heading, title_selector,
     },
     theme::{Ground, Ink},
 };
@@ -264,7 +264,7 @@ impl Workbench {
         }
         out.push(match &active.snapshot.overview.description {
             Some(description) if description.trim().is_empty() => {
-                empty("description-empty", "This review has no description.", skin, on)
+                panel_empty("description-empty", "This review has no description.", skin, on)
                     .into_any_element()
             }
             Some(description) => markdown(
@@ -274,14 +274,14 @@ impl Workbench {
                 on,
             )
             .into_any_element(),
-            None if active.snapshot.remote.is_some() => empty(
+            None if active.snapshot.remote.is_some() => panel_empty(
                 "description-missing",
                 "The saved review did not capture the pull request description; reload it from the provider to bring it in.",
                 skin,
                 on,
             )
             .into_any_element(),
-            None => empty(
+            None => panel_empty(
                 "description-local",
                 "Local review; no pull request details.",
                 skin,

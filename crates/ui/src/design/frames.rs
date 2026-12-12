@@ -987,11 +987,32 @@ pub fn note(
         .id(id)
         .role(Role::Status)
         .aria_label(text.clone())
-        .px(SPACE_2)
+        .px(TEXT_EDGE)
         .ty(Ty::Caption)
         .text_color(skin.ink(Ink::Muted, skin.ground(ground)))
         .whitespace_normal()
         .child(text)
+}
+
+/// `empty` for a panel whose lists are framed: it starts on the panel's text edge, where the
+/// rows it stands in for would have their frame.
+pub fn panel_empty(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    skin: Skin,
+    ground: Ground,
+) -> Stateful<Div> {
+    empty(id, text, skin, ground).px(TEXT_EDGE)
+}
+
+/// `loading` for a panel whose lists are framed, on the panel's text edge.
+pub fn panel_loading(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    skin: Skin,
+    ground: Ground,
+) -> Stateful<Div> {
+    loading(id, text, skin, ground).px(TEXT_EDGE)
 }
 
 /// One sentence where rows would be, when there are none.

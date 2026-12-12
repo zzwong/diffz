@@ -8,8 +8,9 @@ use crate::{
         conversation::{Load, list_status, placement_summary},
     },
     design::{
-        ButtonStyle, NoticeTone, Role, SPACE_4, SPACE_8, SPACE_12, Segment, TypeStyle as _, button,
-        markdown, note, notice, section_heading, section_label, segmented,
+        ButtonStyle, NoticeTone, Role, SPACE_4, SPACE_8, SPACE_12, Segment, TEXT_EDGE,
+        TypeStyle as _, button, markdown, note, notice, panel_empty, panel_label, panel_loading,
+        section_heading, segmented,
     },
     theme::{Ground, Ink, Tone},
 };
@@ -20,7 +21,6 @@ use diffz_core::{
     },
     review_details::{short_timestamp, visible_markdown},
 };
-use gpui_kit::component::{Sizable as _, Size, spinner::Spinner};
 use gpui_kit::{prelude::*, *};
 
 const PAGE: usize = 20;
@@ -46,6 +46,7 @@ impl Workbench {
                     },
                     skin,
                 )
+                .style(ButtonStyle::Quiet)
                 .on(on)
                 .on_click(cx.listener(|a, _, _, c| a.load_conversation(c))),
             );
@@ -58,18 +59,9 @@ impl Workbench {
             .child(heading);
         let status = list_status(&state.list);
         pane = pane.child(match &state.list {
-            Load::Loading => div()
-                .flex()
-                .items_center()
-                .gap(SPACE_8)
-                .px(SPACE_8)
-                .child(
-                    Spinner::new()
-                        .with_size(Size::XSmall)
-                        .color(skin.ink(Ink::Muted, skin.ground(on))),
-                )
-                .child(note("entire-conversation-status", status, skin, on))
-                .into_any_element(),
+            Load::Loading => {
+                panel_loading("entire-conversation-status", status, skin, on).into_any_element()
+            }
             Load::Failed(_) => notice(
                 "entire-conversation-status",
                 NoticeTone::Warning,
@@ -84,7 +76,15 @@ impl Workbench {
                 skin,
             )
             .into_any_element(),
-            _ => note("entire-conversation-status", status, skin, on).into_any_element(),
+            Load::NotLoaded => {
+                panel_empty("entire-conversation-status", status, skin, on).into_any_element()
+            }
+            Load::Loaded(r) if r.rows.is_empty() => {
+                panel_empty("entire-conversation-status", status, skin, on).into_any_element()
+            }
+            Load::Loaded(_) => {
+                note("entire-conversation-status", status, skin, on).into_any_element()
+            }
         });
         let Load::Loaded(loaded) = &state.list else {
             return pane.into_any_element();
@@ -171,7 +171,7 @@ impl Workbench {
                     ConversationGroup::Change => "Findings on the whole Change".into(),
                     ConversationGroup::Discussions => "Discussions".into(),
                 };
-                pane = pane.child(section_label(("entire-group", shown), label, skin, on));
+                pane = pane.child(panel_label(("entire-group", shown), label, skin, on));
             }
             pane = pane.child(self.conversation_row(index, row, budget, cx));
             if state.selected == Some(index) {
@@ -241,7 +241,7 @@ impl Workbench {
             .gap(SPACE_4)
             .child(
                 div()
-                    .px(SPACE_8)
+                    .px(TEXT_EDGE)
                     .ty(Role::CaptionStrong)
                     .text_color(skin.ink(Ink::Muted, skin.ground(on)))
                     .child(name),
@@ -348,7 +348,6 @@ impl Workbench {
         let skin = self.skin();
         let on = Ground::Surface;
         let ink = skin.ink(Ink::Text, skin.ground(on));
-        let muted = skin.ink(Ink::Muted, skin.ground(on));
         let mut detail = div()
             .flex()
             .flex_col()
@@ -453,17 +452,12 @@ impl Workbench {
             return detail.into_any_element();
         }
         detail = detail.child(match &self.conversation.thread {
-            Load::NotLoaded | Load::Loading => div()
-                .flex()
-                .items_center()
-                .gap(SPACE_8)
-                .child(Spinner::new().with_size(Size::XSmall).color(muted))
-                .child(note(
-                    ("entire-thread-status", index),
-                    "Loading messages…",
-                    skin,
-                    on,
-                )),
+            Load::NotLoaded | Load::Loading => div().child(panel_loading(
+                ("entire-thread-status", index),
+                "Loading messages…",
+                skin,
+                on,
+            )),
             Load::Failed(e) => div().child(notice(
                 ("entire-thread-status", index),
                 NoticeTone::Warning,
@@ -480,7 +474,7 @@ impl Workbench {
         let on = Ground::Surface;
         let mut list = div().flex().flex_col().gap(SPACE_8);
         if thread.messages.is_empty() {
-            return list.child(note(
+            return list.child(panel_empty(
                 ("entire-thread-empty", index),
                 "No messages returned for this thread.",
                 skin,
