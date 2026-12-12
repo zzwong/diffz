@@ -55,16 +55,80 @@ impl FileRead {
 
 /// The raw bytes of one file on one side of a review, for content that is not text. Nothing
 /// here interprets them; the caller checks the format and size before it uses them.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum BlobRead {
     Bytes(Vec<u8>),
-    /// Over the cap the caller gave. The size is reported and nothing was read.
+    /// Over the cap the caller gave, with a known file size.
     TooLarge {
         bytes: u64,
     },
     /// The file does not exist on this side: an added file has no base, a deleted file no head.
     Missing,
     Unavailable(String),
+    Cancelled,
+}
+
+impl std::fmt::Debug for BlobRead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Bytes(bytes) => write!(f, "Bytes({} bytes)", bytes.len()),
+            Self::TooLarge { bytes } => f.debug_struct("TooLarge").field("bytes", bytes).finish(),
+            Self::Missing => f.write_str("Missing"),
+            Self::Unavailable(reason) => f.debug_tuple("Unavailable").field(reason).finish(),
+            Self::Cancelled => f.write_str("Cancelled"),
+        }
+    }
+}
+
+/// Only a PR freezes both the base used for its diff and the head under a PR identity.
+/// Keep this cheap: the reader checks it on each frame. The adapter verifies the snapshot.
+pub fn github_image<'a>(
+    snapshot: &Snapshot,
+    file: &'a FileChange,
+) -> Option<&'a crate::patch::ImageProof> {
+    let target = snapshot.remote.as_ref()?;
+    let proof = file.image_proof.as_ref()?;
+    let commit = |id: &str| {
+        matches!(id.len(), 40 | 64)
+            && id.bytes().all(|b| b.is_ascii_hexdigit())
+            && id.bytes().any(|b| b != b'0')
+    };
+    (snapshot.local.is_none()
+        && target.provider.is_github()
+        && target.pr != 0
+        && target.repository.id != 0
+        && !target.account.is_empty()
+        && target.compare.is_none()
+        && target.entire.is_none()
+        && commit(&target.comparison_base)
+        && commit(&target.head)
+        && proof.matches(&snapshot.id, &file.id)
+        // A truncation still has an earlier version. An empty addition or
+        // deletion has nothing to preview on either side.
+        && !(file.kind == ChangeKind::Added && file.is_empty_on(Side::Right))
+        && !(file.kind == ChangeKind::Deleted && file.is_empty_on(Side::Left))
+        && github_image_entry(file))
+    .then_some(proof)
+}
+
+/// Check before attaching listing evidence and again when reopening a snapshot.
+pub fn github_image_entry(file: &FileChange) -> bool {
+    file.content != ContentKind::Submodule
+        && file.hunks.is_empty()
+        && !file
+            .metadata
+            .iter()
+            .any(|l| l.ends_with(crate::patch::OMITTED_TEXT))
+        && [file.old_mode.as_deref(), file.new_mode.as_deref()]
+            .into_iter()
+            .flatten()
+            .all(|m| matches!(m, "100644" | "100755"))
+        && file
+            .path()
+            .utf8()
+            .ok()
+            .and_then(crate::media::format_from_path)
+            .is_some()
 }
 
 /// Whether `file` has no content on `side`: an added file has no base and a deleted file has
@@ -101,6 +165,15 @@ pub fn from_patch(file: &FileChange, side: Side) -> Option<FileRead> {
         (ChangeKind::Added, Side::Right) | (ChangeKind::Deleted, Side::Left) => true,
         _ => false,
     };
+    if file.image_proof.is_some()
+        && file.content == ContentKind::Text
+        && !(whole && file.is_empty_on(side))
+    {
+        // A header-only candidate is neither a complete empty file nor a proven text path.
+        return Some(FileRead::Unavailable(
+            "The patch has no text for this image candidate.".into(),
+        ));
+    }
     match file.content {
         ContentKind::Binary => return Some(FileRead::Unavailable("The file is binary.".into())),
         ContentKind::Submodule => {

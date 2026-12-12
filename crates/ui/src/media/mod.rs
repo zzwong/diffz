@@ -1,4 +1,4 @@
-//! Changed images in local reviews: which files are drawn, the store that reads
+//! Changed images in local and GitHub PR reviews: which files are drawn, the store that reads
 //! and decodes them, the 2-up compare shown in place of the diff rows, and the viewer.
 mod compare;
 mod store;
@@ -9,10 +9,10 @@ pub(crate) use store::*;
 use crate::design::{AnchorSlot, MediaSide};
 use diffz_core::{
     domain::{FileId, Side, Snapshot},
-    media::{self, Budget, ImageFacts, ImageFormat, MediaError},
+    media::{self, Budget, ImageFacts, ImageFormat, MediaError, format_from_path},
     patch::{ContentKind, FileChange},
     provider::WorkbenchServices,
-    revisions::BlobRead,
+    revisions::{self, BlobRead},
 };
 use gpui_kit::{App, FocusHandle, RenderImage, ScrollHandle};
 use std::sync::Arc;
@@ -33,31 +33,41 @@ enum PathKind {
 fn path_kind(path: &str) -> Option<PathKind> {
     let ext = path.rsplit_once('.')?.1.to_ascii_lowercase();
     Some(match ext.as_str() {
-        "png" => PathKind::Drawable(ImageFormat::Png),
-        "jpg" | "jpeg" => PathKind::Drawable(ImageFormat::Jpeg),
-        "gif" => PathKind::Drawable(ImageFormat::Gif),
-        "webp" => PathKind::Drawable(ImageFormat::WebP),
         "avif" => PathKind::NotYet("AVIF"),
         "bmp" => PathKind::NotYet("BMP"),
         "tif" | "tiff" => PathKind::NotYet("TIFF"),
         "heic" => PathKind::NotYet("HEIC"),
-        _ => return None,
+        _ => PathKind::Drawable(format_from_path(path)?),
     })
 }
 
-/// Whether `file` is shown as a compare of images: the review is local, Git found the file
-/// binary, and the extension names a supported format. A file Git diffs as text, such as
+/// Whether `file` is shown as a compare of images. A file Git diffs as text, such as
 /// a Git LFS pointer or a symlink, keeps its lines. The format the card names is the one the
 /// bytes declare.
 pub(crate) fn candidate(snapshot: &Snapshot, file: &FileChange) -> bool {
+    if snapshot.remote.is_some() {
+        return revisions::github_image(snapshot, file).is_some() && !empty_move(file);
+    }
     is_local(snapshot)
         && file.content == ContentKind::Binary
         && file.hunks.is_empty()
         && format_from_path(&file.display_path()).is_some()
 }
 
+fn unknown_path(file: &FileChange, side: Side) -> bool {
+    side == Side::Left && file.image_path(side).is_none() && !revisions::lacks_side(file, side)
+}
+
+// Neither side has anything to load, but only the head has a known size.
+fn empty_move(file: &FileChange) -> bool {
+    unknown_path(file, Side::Left) && file.is_empty_on(Side::Right)
+}
+
 /// The path of the version a side shows: a renamed file's Before side is its old path.
 pub(crate) fn side_path(file: &FileChange, side: Side) -> String {
+    if unknown_path(file, side) {
+        return "Unknown previous path".into();
+    }
     let (first, second) = match side {
         Side::Left => (&file.old_path, &file.new_path),
         Side::Right => (&file.new_path, &file.old_path),
@@ -75,6 +85,15 @@ pub(crate) fn unavailable_sentence(snapshot: &Snapshot, file: &FileChange) -> Op
     }
     match path_kind(&file.display_path())? {
         PathKind::NotYet(name) => Some(format!("{name} previews are not available yet.")),
+        PathKind::Drawable(_) if candidate(snapshot, file) => None,
+        PathKind::Drawable(_)
+            if snapshot
+                .remote
+                .as_ref()
+                .is_some_and(|t| t.provider.is_github() && t.pr != 0) =>
+        {
+            Some("Cannot verify this image in the pull request.".into())
+        }
         PathKind::Drawable(_) if snapshot.remote.is_some() => {
             Some("Image previews are available for local reviews.".into())
         }
@@ -86,8 +105,37 @@ pub(crate) fn unavailable_sentence(snapshot: &Snapshot, file: &FileChange) -> Op
     }
 }
 
+pub(crate) fn github_image_path(snapshot: &Snapshot, file: &FileChange) -> bool {
+    snapshot
+        .remote
+        .as_ref()
+        .is_some_and(|t| t.provider.is_github() && t.pr != 0)
+        && format_from_path(&file.display_path()).is_some()
+}
+
 /// The reader's note for a file with no lines.
 pub(crate) fn note_for(snapshot: &Snapshot, file: &FileChange) -> Option<String> {
+    if empty_move(file) && revisions::github_image(snapshot, file).is_some() {
+        return Some(
+            "The new file is empty (0 B). GitHub did not provide the previous path.".into(),
+        );
+    }
+    // Older per-file patches use the same headers for an empty file and an
+    // image. Neither an empty addition nor unchanged contents follow from that.
+    if file.content == ContentKind::Text
+        && file.hunks.is_empty()
+        && file.metadata.is_empty()
+        && file.mode_change().is_none()
+        && file.old_oid.is_none()
+        && file.new_oid.is_none()
+        && file.image_proof.is_none()
+        && github_image_path(snapshot, file)
+    {
+        let key = crate::commands::display_key("primary-r");
+        return Some(format!(
+            "This review cannot verify the image. Refresh with {key} to check GitHub."
+        ));
+    }
     match unavailable_sentence(snapshot, file) {
         Some(reason) => file.empty_note_with_binary(&reason),
         None => file.empty_note(),
@@ -125,14 +173,6 @@ fn dimensions(facts: &ImageFacts) -> String {
     format!("{} × {}", facts.width, facts.height)
 }
 
-/// The format of a file the bytes did not settle, from its path.
-fn format_from_path(path: &str) -> Option<ImageFormat> {
-    match path_kind(path)? {
-        PathKind::Drawable(format) => Some(format),
-        PathKind::NotYet(_) => None,
-    }
-}
-
 /// Why a side shows no image, in one sentence. `None` while it loads or once it is drawn.
 pub(crate) fn sentence(state: &ImageState, side: MediaSide, path: &str) -> Option<String> {
     let budget = Budget::default();
@@ -143,6 +183,7 @@ pub(crate) fn sentence(state: &ImageState, side: MediaSide, path: &str) -> Optio
             MediaSide::After => "No later version".into(),
         },
         ImageState::Failed(reason) => reason.to_string(),
+        ImageState::Refused { bytes: Some(0), .. } => "Empty file.".into(),
         ImageState::Refused { error, format, .. } => match error {
             MediaError::TooLarge { facts }
                 if facts.width > budget.side || facts.height > budget.side =>
@@ -218,14 +259,34 @@ pub(crate) fn kind(state: &ImageState) -> Option<&'static str> {
     }
 }
 
+/// Subtract the exact lengths before rounding. Equal lengths say nothing about the pixels.
+fn byte_change(before: &ImageState, after: &ImageState) -> Option<String> {
+    let bytes = |state: &ImageState| match state {
+        ImageState::Ready(ready) => Some(ready.bytes),
+        ImageState::Refused { bytes, .. } => *bytes,
+        _ => None,
+    };
+    Some(size_change(bytes(before)?, bytes(after)?))
+}
+
+pub(crate) fn size_change(old: u64, new: u64) -> String {
+    let sign = match new.cmp(&old) {
+        std::cmp::Ordering::Greater => "+",
+        std::cmp::Ordering::Less => "−",
+        std::cmp::Ordering::Equal => "",
+    };
+    format!("Size change: {sign}{}", format_bytes(new.abs_diff(old)))
+}
+
 /// The line above a compare when both sides are drawn at different sizes.
-pub(crate) fn dimension_change(before: &ImageState, after: &ImageState) -> Option<String> {
+fn dimension_change(before: &ImageState, after: &ImageState, compact: bool) -> Option<String> {
     match (before, after) {
         (ImageState::Ready(a), ImageState::Ready(b))
             if (a.facts.width, a.facts.height) != (b.facts.width, b.facts.height) =>
         {
+            let label = if compact { "" } else { "Dimensions changed: " };
             Some(format!(
-                "Dimensions changed: {} → {}",
+                "{label}{} → {}",
                 dimensions(&a.facts),
                 dimensions(&b.facts)
             ))
@@ -271,14 +332,32 @@ pub(crate) fn load(services: &dyn WorkbenchServices, snapshot: &Snapshot, job: &
     if job.cancel.cancelled() || job.selection.cancelled() {
         return Outcome::Cancelled;
     }
+    if let Some(file) = snapshot.file(&job.key.file) {
+        if revisions::lacks_side(file, job.key.side) {
+            return Outcome::Missing;
+        }
+        if unknown_path(file, job.key.side) {
+            return Outcome::Failed("GitHub did not provide the previous path.".into());
+        }
+    }
     let budget = Budget::default();
+    // A hosted read may still be waiting for a provider permit when the user moves on.
+    // The store also cancels this selection when the review closes.
+    let cancel = if snapshot.remote.is_some() {
+        &job.selection
+    } else {
+        &job.cancel
+    };
     let read = services.read_blob(
         snapshot,
         &job.key.file,
         job.key.side,
         budget.source_bytes,
-        job.cancel.clone(),
+        cancel.clone(),
     );
+    if cancel.cancelled() {
+        return Outcome::Cancelled;
+    }
     let bytes = match read {
         BlobRead::Bytes(bytes) => bytes,
         BlobRead::TooLarge { bytes } => {
@@ -289,6 +368,7 @@ pub(crate) fn load(services: &dyn WorkbenchServices, snapshot: &Snapshot, job: &
             };
         }
         BlobRead::Missing => return Outcome::Missing,
+        BlobRead::Cancelled => return Outcome::Cancelled,
         BlobRead::Unavailable(reason) => return Outcome::Failed(reason),
     };
     let size = bytes.len() as u64;
@@ -337,6 +417,7 @@ pub(crate) struct MediaView {
     slots: DecodeSlots,
     generation: u64,
     pub viewer: Option<ViewerAt>,
+    pub load_focus: FocusHandle,
     pub compare_scroll: ScrollHandle,
     reset_card_focus: bool,
     cards: [AnchorSlot; 2],
@@ -355,6 +436,7 @@ impl MediaView {
             slots: cx.default_global::<DecodeSlots>().clone(),
             generation: 0,
             viewer: None,
+            load_focus: cx.focus_handle(),
             compare_scroll: ScrollHandle::new(),
             reset_card_focus: false,
             cards: Default::default(),
@@ -379,6 +461,11 @@ impl MediaView {
         }
     }
 
+    /// The window can be gone before the app quits. Wait on the shared slots, not the view.
+    pub fn drain(cx: &mut App) -> impl Future<Output = ()> + use<> {
+        cx.default_global::<DecodeSlots>().clone().drain()
+    }
+
     /// Ends the current review's images: in-flight work is cancelled and its results will
     /// be dropped, and every decoded image waits for `release`.
     pub fn close(&mut self) {
@@ -388,6 +475,26 @@ impl MediaView {
         if let Some(mut store) = self.store.take() {
             self.retired.extend(store.close());
         }
+    }
+
+    /// The source ID fixes file order and paths, but not the supplemental listing.
+    /// Return focus to the reader if the viewer lost its evidence.
+    pub fn refresh(&mut self, old: &Snapshot, new: &Snapshot) -> bool {
+        let Some(store) = &mut self.store else {
+            return false;
+        };
+        let mut closed_viewer = false;
+        for (before, after) in old.patch.files.iter().zip(&new.patch.files) {
+            if before.image_proof == after.image_proof {
+                continue;
+            }
+            store.invalidate(&after.id, candidate(new, after));
+            if self.viewer.as_ref().is_some_and(|at| at.file == after.id) {
+                self.viewer = None;
+                closed_viewer = true;
+            }
+        }
+        closed_viewer
     }
 
     /// The store for `snapshot`, made on first use.

@@ -250,6 +250,7 @@ impl Workbench {
                     a.status = "Let pending changes finish saving before you close.".into();
                     cx.notify();
                 } else {
+                    a.media.close();
                     window.remove_window();
                 }
             }))

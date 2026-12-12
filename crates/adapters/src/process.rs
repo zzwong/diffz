@@ -104,23 +104,34 @@ fn drain(
     });
     rx
 }
+const OUTPUT_LIMIT: &str = "process output limit exceeded; response was not truncated into success";
+
 pub struct Runner;
 impl Runner {
     pub fn run(request: ProcessRequest, cancel: Cancellation) -> Result<ProcessOutput> {
-        Self::execute(request, cancel, false)
+        Self::run_capped(request, cancel)?.ok_or_else(|| OUTPUT_LIMIT.into())
     }
     /// Do not inherit proxy settings, credentials, config paths or a repository cwd.
     pub(crate) fn run_isolated(
         request: ProcessRequest,
         cancel: Cancellation,
     ) -> Result<ProcessOutput> {
-        Self::execute(request, cancel, true)
+        Self::execute(request, cancel, true)?.ok_or_else(|| OUTPUT_LIMIT.into())
     }
+
+    /// `None` means stdout alone exceeded its cap. No truncated output escapes.
+    pub(crate) fn run_capped(
+        request: ProcessRequest,
+        cancel: Cancellation,
+    ) -> Result<Option<ProcessOutput>> {
+        Self::execute(request, cancel, false)
+    }
+
     fn execute(
         request: ProcessRequest,
         cancel: Cancellation,
         isolated: bool,
-    ) -> Result<ProcessOutput> {
+    ) -> Result<Option<ProcessOutput>> {
         if cancel.cancelled() {
             return Err("process cancelled".into());
         }
@@ -159,16 +170,17 @@ impl Runner {
         let mut child = ChildGuard(cmd.spawn().map_err(|e| {
             AdapterError::Message(format!("configured executable could not start: {e}"))
         })?);
-        let overflow = Arc::new(AtomicBool::new(false));
+        let stdout_overflow = Arc::new(AtomicBool::new(false));
+        let stderr_overflow = Arc::new(AtomicBool::new(false));
         let stdout = drain(
             child.0.stdout.take().ok_or("stdout pipe unavailable")?,
             request.stdout_limit,
-            overflow.clone(),
+            stdout_overflow.clone(),
         );
         let stderr = drain(
             child.0.stderr.take().ok_or("stderr pipe unavailable")?,
             request.stderr_limit,
-            overflow.clone(),
+            stderr_overflow.clone(),
         );
         let mut stdin = child.0.stdin.take().ok_or("stdin pipe unavailable")?;
         let (tx, rx) = mpsc::sync_channel(1);
@@ -183,12 +195,6 @@ impl Runner {
             if cancel.cancelled() {
                 child.terminate();
                 return Err("process cancelled".into());
-            }
-            if overflow.load(Ordering::SeqCst) {
-                child.terminate();
-                return Err(
-                    "process output limit exceeded; response was not truncated into success".into(),
-                );
             }
             if start.elapsed() > request.deadline {
                 child.terminate();
@@ -212,6 +218,16 @@ impl Runner {
             if status.is_none() {
                 status = child.0.try_wait()?;
             }
+            // Check after polling the pipes so even a short-lived child reports overflow
+            // rather than a generic pipe error. A noisy stderr says nothing about body size.
+            if stdout_overflow.load(Ordering::SeqCst) {
+                child.terminate();
+                return Ok(None);
+            }
+            if stderr_overflow.load(Ordering::SeqCst) {
+                child.terminate();
+                return Err(OUTPUT_LIMIT.into());
+            }
             if let (Some(s), Some(_), Some(_), Some(_)) = (&status, &out, &err, &input) {
                 let s = *s;
                 let stdout = out.take().ok_or("missing stdout result")??;
@@ -220,11 +236,11 @@ impl Runner {
                 if s.success() {
                     input.take().ok_or("missing stdin result")??;
                 }
-                return Ok(ProcessOutput {
+                return Ok(Some(ProcessOutput {
                     status: s,
                     stdout,
                     stderr,
-                });
+                }));
             }
             thread::sleep(Duration::from_millis(5));
         }

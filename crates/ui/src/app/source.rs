@@ -216,6 +216,11 @@ impl Workbench {
                                         a.checks_list.return_focus(&app.context_selector, window, cx);
                                     });
                                 }
+                                if app.media.refresh(&a.snapshot, &snapshot) {
+                                    cx.with_window(cx.entity_id(), |window, cx| {
+                                        app.diff_focus.focus(window, cx);
+                                    });
+                                }
                                 a.replace_snapshot(snapshot.clone(), blame);
                             }
                             if let Some(v) = &app.viewport {

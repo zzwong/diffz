@@ -26,6 +26,17 @@ pub enum ImageFormat {
     WebP,
 }
 
+/// A hint for choosing files to preview. Only the bytes establish the format.
+pub fn format_from_path(path: &str) -> Option<ImageFormat> {
+    match path.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
+        "png" => Some(ImageFormat::Png),
+        "jpg" | "jpeg" => Some(ImageFormat::Jpeg),
+        "gif" => Some(ImageFormat::Gif),
+        "webp" => Some(ImageFormat::WebP),
+        _ => None,
+    }
+}
+
 const PNG_SIGNATURE: [u8; 8] = *b"\x89PNG\r\n\x1a\n";
 
 /// The format `head` begins with, from its magic bytes. A file name is never consulted: it says

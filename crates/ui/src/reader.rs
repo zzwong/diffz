@@ -249,7 +249,12 @@ impl Workbench {
         cx.notify();
     }
 
-    fn reader(&mut self, placement: Option<LinePlacement>, cx: &mut Context<Self>) -> AnyElement {
+    fn reader(
+        &mut self,
+        placement: Option<LinePlacement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(v) = self.viewport.clone() else {
             if let Some(failure) = &self.open_failure {
                 return self.open_failure_body(
@@ -294,9 +299,12 @@ impl Workbench {
         let skin = self.skin();
         let note = {
             let v = v.borrow();
-            v.snapshot
-                .file(&v.file)
-                .and_then(|f| crate::media::note_for(&v.snapshot, f))
+            v.snapshot.file(&v.file).and_then(|file| {
+                let text = crate::media::note_for(&v.snapshot, file)?;
+                let width = crate::media::github_image_path(&v.snapshot, file)
+                    .then(|| self.diff_pane_width(window));
+                Some((text, width))
+            })
         };
         div()
             .id("source-viewport")
@@ -455,11 +463,12 @@ impl Workbench {
                 )
                 .size_full(),
             )
-            .when_some(note, |d, note| {
+            .when_some(note, |d, (note, width)| {
                 d.child(
                     div()
                         .absolute()
                         .inset_0()
+                        .when_some(width, |d, width| d.max_w(width))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -520,6 +529,8 @@ impl Workbench {
 /// with a sentence of what happened to the file, whatever the file is.
 pub(crate) fn file_note(id: &'static str, note: String, skin: Skin) -> AnyElement {
     div()
+        .debug_selector(|| note.clone())
+        .min_w_0()
         .max_w(PICKER_WIDTH)
         .child(notice(id, NoticeTone::Neutral, note, skin).on(Ground::Base))
         .into_any_element()

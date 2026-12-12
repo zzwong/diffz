@@ -25,12 +25,23 @@ const WEBP: &[u8] = include_bytes!("../../gallery/night.webp");
 #[derive(Default)]
 struct Blobs {
     reads: Mutex<Vec<(String, Side)>>,
+    hosted_reads: Mutex<Vec<Cancellation>>,
+    refresh: Mutex<Option<Snapshot>>,
     /// Cancelled from inside the first read, as closing the review would.
     close_during_read: Mutex<Option<Cancellation>>,
 }
 impl WorkbenchServices for Blobs {
     fn open(&self, _: OpenRequest, _: Cancellation) -> Result<Opened, ServiceError> {
-        panic!("unexpected open")
+        Ok(Opened {
+            snapshot: self
+                .refresh
+                .lock()
+                .unwrap()
+                .take()
+                .expect("unexpected open"),
+            drafts: vec![],
+            view: SavedView::default(),
+        })
     }
     fn read_blob(
         &self,
@@ -38,16 +49,30 @@ impl WorkbenchServices for Blobs {
         file: &FileId,
         side: Side,
         cap: u64,
-        _: Cancellation,
+        cancel: Cancellation,
     ) -> BlobRead {
         assert_eq!(cap, 16 * 1024 * 1024);
         let path = s.file(file).unwrap().display_path();
-        self.reads.lock().unwrap().push((path, side));
+        self.reads.lock().unwrap().push((path.clone(), side));
+        if s.remote.is_some() {
+            self.hosted_reads.lock().unwrap().push(cancel);
+            if s.file(file).unwrap().is_empty_on(side) {
+                return BlobRead::Bytes(vec![]);
+            }
+        }
+        if path == "portrait.png" && side == Side::Left {
+            use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
+            let mut bytes = Vec::new();
+            PngEncoder::new(&mut bytes)
+                .write_image(&vec![128; 360 * 1050], 360, 1050, ExtendedColorType::L8)
+                .unwrap();
+            return BlobRead::Bytes(bytes);
+        }
         if let Some(cancel) = self.close_during_read.lock().unwrap().take() {
             cancel.cancel();
         }
         let bytes = match (s.title.as_str(), side) {
-            ("first", _) => PNG,
+            ("first", _) | ("mode", Side::Left) => PNG,
             ("refused before", Side::Left) | ("refused after", Side::Right) => {
                 &TALL[..TALL.len() - 1]
             }
@@ -59,6 +84,15 @@ impl WorkbenchServices for Blobs {
             }
             ("damaged", Side::Left) => &TALL[..24],
             ("damaged", Side::Right) => &TALL[..TALL.len() - 1],
+            ("denied", _) => {
+                return BlobRead::Unavailable(match side {
+                    Side::Left => "GitHub denied access to this image.".into(),
+                    Side::Right => "GitHub could not find this image at this revision.".into(),
+                });
+            }
+            ("metadata", Side::Left) => {
+                return BlobRead::Unavailable("GitHub could not return the image.".into());
+            }
             ("stills", Side::Left) => GIF,
             ("stills", Side::Right) => WEBP,
             _ => JPEG,
@@ -760,6 +794,75 @@ fn stacked_notices_reveal_and_activate_copy_path_on_either_side(cx: &mut TestApp
     }
 }
 
+#[gpui_kit::test]
+fn a_narrow_pr_keeps_the_mode_and_gives_the_size_change_its_own_line(cx: &mut TestAppContext) {
+    use gpui_kit::{px, size};
+    let (window, workbench) = workbench(cx, Arc::new(Blobs::default()));
+    let mut visual = VisualTestContext::from_window(window, cx);
+    visual.simulate_resize(size(px(1100.), px(620.)));
+    for title in ["mode", "metadata"] {
+        let mut snapshot = crate::media::tests::hosted(&["dusk.png"]);
+        snapshot.patch.files[0].new_mode = Some("100755".into());
+        let mut snapshot = Snapshot::new(title.into(), snapshot.patch, snapshot.remote, vec![]);
+        let file = &mut snapshot.patch.files[0];
+        file.image_proof = Some(diffz_core::patch::ImageProof::new(
+            &snapshot.id,
+            &file.id,
+            false,
+            None,
+        ));
+        visual.update(|window, cx| {
+            workbench.update(cx, |app, cx| {
+                app.install(
+                    Opened {
+                        snapshot,
+                        drafts: vec![],
+                        view: SavedView::default(),
+                    },
+                    vec![],
+                    cx,
+                );
+                app.files_visible = true;
+                app.files_width = 368.;
+                app.inspector_visible = true;
+                app.overview_width = 400.;
+            });
+            window.render_frame(cx);
+        });
+        visual.run_until_parked();
+        click_load(&mut visual);
+        visual.update(|window, cx| window.render_frame(cx));
+        let mode = visual
+            .debug_bounds("The file mode changed (100644 → 100755).")
+            .expect("mode is visible even if a side fails");
+        assert_eq!(mode.size.width, px(332. - 32.));
+        let bytes = visual.debug_bounds("Size change: +2.3 KB");
+        if title == "mode" {
+            let dims = visual
+                .debug_bounds("Dimensions changed: 320 × 200 → 384 × 240")
+                .unwrap();
+            let bytes = bytes.expect("the byte count has a separate caption");
+            let mat = visual.debug_bounds("media-mat-before").unwrap();
+            assert!(mode.bottom() <= dims.top() && dims.bottom() <= bytes.top());
+            assert!(bytes.bottom() <= mat.top() && bytes.size.width == mode.size.width);
+        } else {
+            assert!(bytes.is_none());
+            visual.update(|_, cx| {
+                let app = workbench.read(cx);
+                let before = app
+                    .media
+                    .store
+                    .as_ref()
+                    .unwrap()
+                    .state(&key(app, Side::Left))
+                    .unwrap();
+                assert!(matches!(before, ImageState::Failed(_)));
+                assert!(crate::media::facts_line(before).is_none());
+            });
+        }
+    }
+}
+
 fn assert_after_action_visible(cx: &mut VisualTestContext, workbench: &Entity<Workbench>) {
     use gpui_kit::px;
     let scroll = cx.update(|window, cx| {
@@ -974,11 +1077,691 @@ fn damaged_screenshots_show_only_validated_dimensions(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_hosted_review_reads_no_image(cx: &mut TestAppContext) {
+fn only_the_reselected_pr_image_reads_after_a_review_switch(cx: &mut TestAppContext) {
     let blobs = Arc::new(Blobs::default());
     let (window, workbench) = workbench(cx, blobs.clone());
+    let permits = cx.update(crate::media::hold_decode_slots);
+    let install = |cx: &mut TestAppContext, paths: &[&str]| {
+        let snapshot = crate::media::tests::hosted(paths);
+        let id = snapshot.patch.files[0].id.clone();
+        cx.update_window(window, |_, window, cx| {
+            workbench.update(cx, |app, cx| {
+                app.install(
+                    Opened {
+                        snapshot,
+                        drafts: vec![],
+                        view: SavedView::default(),
+                    },
+                    vec![],
+                    cx,
+                )
+            });
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        id
+    };
+    install(cx, &["previous.png"]);
+    click_load(&mut VisualTestContext::from_window(window, cx));
+    let previous = workbench.read_with(cx, |app, _| {
+        app.media.store.as_ref().unwrap().cancellation().clone()
+    });
+    let current = install(cx, &["current.png", "other.png"]);
+    assert!(previous.cancelled());
+    click_load(&mut VisualTestContext::from_window(window, cx));
+    let other = workbench.read_with(cx, |app, _| {
+        app.active.as_ref().unwrap().snapshot.patch.files[1]
+            .id
+            .clone()
+    });
+    for file in [other.clone(), current] {
+        cx.update_window(window, |_, window, cx| {
+            workbench.update(cx, |app, cx| app.select_file(file.clone(), cx));
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        if file == other {
+            click_load(&mut VisualTestContext::from_window(window, cx));
+        }
+    }
+    assert!(blobs.reads.lock().unwrap().is_empty());
+    drop(permits);
+    cx.run_until_parked();
+    let mut reads = blobs.reads.lock().unwrap().clone();
+    reads.sort_by_key(|(_, side)| *side == Side::Right);
+    assert_eq!(
+        reads,
+        [
+            ("current.png".into(), Side::Left),
+            ("current.png".into(), Side::Right)
+        ]
+    );
+    workbench.read_with(cx, |app, _| assert_eq!(app.media.live(), 2));
+    // The same file ID in a new snapshot must not inherit consent.
+    install(cx, &["current.png", "replacement.png"]);
+    assert_eq!(blobs.reads.lock().unwrap().len(), 2);
+    workbench.read_with(cx, |app, _| assert_eq!(app.media.live(), 0));
+}
+
+fn click_load(visual: &mut VisualTestContext) {
+    let button = visual.debug_bounds("load-images").expect("Load Images");
+    visual.simulate_click(button.center(), Default::default());
+    visual.run_until_parked();
+}
+
+fn install_pr(visual: &mut VisualTestContext, workbench: &Entity<Workbench>) {
+    show_pr(
+        visual,
+        workbench,
+        crate::media::tests::hosted(&["portrait.png", "other.png"]),
+    );
+}
+
+#[gpui_kit::test]
+fn github_waits_for_a_visible_load_action_per_file_and_open_review(cx: &mut TestAppContext) {
+    use gpui_kit::{px, size};
+    let blobs = Arc::new(Blobs::default());
+    let (window, workbench) = workbench(cx, blobs.clone());
+    cx.update(crate::commands::bind);
+    let mut visual = VisualTestContext::from_window(window, cx);
+    visual.simulate_resize(size(px(1100.), px(620.)));
+    install_pr(&mut visual, &workbench);
+    visual.update(|window, cx| {
+        workbench.update(cx, |app, _| {
+            app.files_visible = true;
+            app.files_width = 368.;
+            app.inspector_visible = true;
+            app.overview_width = 400.;
+        });
+        window.render_frame(cx);
+    });
+    visual.simulate_keystrokes("tab");
+    visual.run_until_parked();
+    assert!(blobs.reads.lock().unwrap().is_empty());
+    let button = visual.debug_bounds("load-images").unwrap();
+    assert!(button.left() > px(368.) && button.right() < px(700.));
+    assert!(button.top() > px(0.) && button.bottom() < px(620.));
+    visual.update(|window, cx| {
+        assert!(workbench.read(cx).media.load_focus.is_focused(window));
+    });
+    visual.simulate_keystrokes("enter");
+    visual.simulate_event(gpui_kit::KeyUpEvent {
+        keystroke: gpui_kit::Keystroke::parse("enter").unwrap(),
+    });
+    visual.run_until_parked();
+    assert_eq!(blobs.reads.lock().unwrap().len(), 2);
+    visual.update(|window, cx| window.render_frame(cx));
+    assert!(visual.debug_bounds("media-mat-before").unwrap().size.height > px(620.));
+    for index in [1, 0] {
+        visual.update(|window, cx| {
+            workbench.update(cx, |app, cx| {
+                let file = app.active.as_ref().unwrap().snapshot.patch.files[index]
+                    .id
+                    .clone();
+                app.select_file(file, cx);
+            });
+            window.render_frame(cx);
+        });
+        visual.run_until_parked();
+        assert_eq!(visual.debug_bounds("load-images").is_some(), index == 1);
+        assert_eq!(blobs.reads.lock().unwrap().len(), 2);
+    }
+    install_pr(&mut visual, &workbench);
+    assert_eq!(blobs.reads.lock().unwrap().len(), 2);
+    click_load(&mut visual);
+    assert_eq!(blobs.reads.lock().unwrap().len(), 4);
+}
+
+fn refresh_pr(
+    visual: &mut VisualTestContext,
+    view: &Entity<Workbench>,
+    blobs: &Blobs,
+    snapshot: Snapshot,
+) {
+    visual
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(300));
+    visual.run_until_parked();
+    let id = snapshot.id.clone();
+    assert!(snapshot.verify_identity());
+    *blobs.refresh.lock().unwrap() = Some(snapshot);
+    visual.update(|_, cx| {
+        view.update(cx, |app, cx| {
+            app.open(OpenRequest::Resume(id.clone()), true, cx)
+        });
+    });
+    visual.run_until_parked();
+    visual.update(|window, cx| {
+        window.render_frame(cx);
+        let app = view.read(cx);
+        assert_eq!(app.active.as_ref().unwrap().snapshot.id, id);
+        assert!(app.offered.is_none());
+        assert!(blobs.refresh.lock().unwrap().is_none(), "{}", app.status);
+    });
+    visual.run_until_parked();
+}
+
+fn pr_with_previous_path(known: bool) -> Snapshot {
+    let mut snapshot = crate::media::tests::hosted(&["dusk.png", "other.png"]);
+    snapshot.title = "mode".into();
+    let file = &mut snapshot.patch.files[0];
+    file.image_proof = Some(diffz_core::patch::ImageProof::new(
+        &snapshot.id,
+        &file.id,
+        !known,
+        None,
+    ));
+    snapshot
+}
+
+fn show_pr(visual: &mut VisualTestContext, view: &Entity<Workbench>, snapshot: Snapshot) {
+    visual.update(|window, cx| {
+        view.update(cx, |app, cx| {
+            app.install(
+                Opened {
+                    snapshot,
+                    drafts: vec![],
+                    view: SavedView::default(),
+                },
+                vec![],
+                cx,
+            );
+            app.diff_focus.focus(window, cx);
+        });
+        window.render_frame(cx);
+    });
+    visual.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn refresh_retires_the_changed_pair_and_viewer_but_keeps_other_images(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let (window, view) = workbench(cx, blobs.clone());
+    let mut visual = VisualTestContext::from_window(window, cx);
+    let snapshot = pr_with_previous_path(true);
+    let first = snapshot.patch.files[0].id.clone();
+    let other = snapshot.patch.files[1].id.clone();
+    show_pr(&mut visual, &view, snapshot);
+    for id in [&other, &first] {
+        visual.update(|window, cx| {
+            view.update(cx, |app, cx| app.select_file(id.clone(), cx));
+            window.render_frame(cx);
+        });
+        click_load(&mut visual);
+    }
+    for known in [false, true] {
+        let old = visual.update(|window, cx| {
+            window.render_frame(cx);
+            view.update(cx, |app, cx| {
+                let side = if known { Side::Right } else { Side::Left };
+                app.open_viewer(first.clone(), side, window, cx);
+                let store = app.media.store.as_ref().unwrap();
+                [Side::Left, Side::Right]
+                    .into_iter()
+                    .filter_map(|side| {
+                        let image = store.ready(&key(app, side))?.image.clone();
+                        assert!(window.has_image_atlas_entry(&image));
+                        Some(image)
+                    })
+                    .collect::<Vec<_>>()
+            })
+        });
+        blobs.reads.lock().unwrap().clear();
+        refresh_pr(&mut visual, &view, &blobs, pr_with_previous_path(known));
+        visual.update(|window, cx| {
+            window.render_frame(cx);
+            let app = view.read(cx);
+            assert!(app.media.viewer.is_none());
+            assert!(app.diff_focus.is_focused(window));
+            assert_eq!(old.len(), if known { 1 } else { 2 });
+            assert!(old.iter().all(|image| !window.has_image_atlas_entry(image)));
+            let store = app.media.store.as_ref().unwrap();
+            assert_eq!(key(app, Side::Left).file, first);
+            assert!(store.allowed(&other));
+            assert_eq!(store.live(), if known { 4 } else { 3 });
+            assert_eq!(store.ready(&key(app, Side::Left)).is_some(), known);
+            assert!(store.ready(&key(app, Side::Right)).is_some());
+        });
+        let reads = blobs.reads.lock().unwrap();
+        assert_eq!(reads.len(), if known { 2 } else { 1 });
+        assert!(
+            reads
+                .iter()
+                .all(|(path, side)| path == "dusk.png" && (known || *side == Side::Right))
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn refresh_replaces_empty_side_facts_and_revokes_a_lost_proof(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let (window, view) = workbench(cx, blobs.clone());
+    let mut visual = VisualTestContext::from_window(window, cx);
+    let mut snapshot = pr_with_previous_path(true);
+    show_pr(&mut visual, &view, snapshot.clone());
+    click_load(&mut visual);
+    for empty in [Some(Side::Right), None] {
+        let file = &mut snapshot.patch.files[0];
+        file.image_proof = Some(diffz_core::patch::ImageProof::new(
+            &snapshot.id,
+            &file.id,
+            false,
+            empty,
+        ));
+        refresh_pr(&mut visual, &view, &blobs, snapshot.clone());
+        visual.update(|_, cx| {
+            let app = view.read(cx);
+            let state = app
+                .media
+                .store
+                .as_ref()
+                .unwrap()
+                .state(&key(app, Side::Right))
+                .unwrap();
+            if empty.is_some() {
+                assert_eq!(crate::media::facts_line(state).as_deref(), Some("0 B"));
+            } else {
+                assert!(
+                    matches!(state, ImageState::Ready(image) if image.bytes == JPEG.len() as u64)
+                );
+            }
+        });
+    }
+    snapshot.patch.files[0].image_proof = None;
+    refresh_pr(&mut visual, &view, &blobs, snapshot);
+    visual.update(|_, cx| assert_eq!(view.read(cx).media.live(), 0));
+    refresh_pr(&mut visual, &view, &blobs, pr_with_previous_path(true));
+    assert!(visual.debug_bounds("load-images").is_some());
+    assert_eq!(blobs.reads.lock().unwrap().len(), 6);
+}
+
+#[gpui_kit::test]
+fn refresh_rechecks_both_directions_while_reads_wait_for_slots(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let (window, view) = workbench(cx, blobs.clone());
+    let mut visual = VisualTestContext::from_window(window, cx);
+    for known in [false, true] {
+        let permits = visual.update(|_, cx| crate::media::hold_decode_slots(cx));
+        show_pr(&mut visual, &view, pr_with_previous_path(!known));
+        click_load(&mut visual);
+        refresh_pr(&mut visual, &view, &blobs, pr_with_previous_path(known));
+        assert!(blobs.reads.lock().unwrap().is_empty());
+        drop(permits);
+        visual.run_until_parked();
+        let reads = std::mem::take(&mut *blobs.reads.lock().unwrap());
+        assert_eq!(reads.len(), if known { 2 } else { 1 });
+        assert!(reads.iter().all(|(_, side)| known || *side == Side::Right));
+        visual.update(|_, cx| assert_eq!(view.read(cx).media.live(), reads.len()));
+    }
+}
+
+#[gpui_kit::test]
+fn incomplete_move_shows_the_empty_head_without_consent_reads_or_a_delta(cx: &mut TestAppContext) {
+    use gpui_kit::{px, size};
+    let blobs = Arc::new(Blobs::default());
+    let (window, view) = workbench(cx, blobs.clone());
+    let mut visual = VisualTestContext::from_window(window, cx);
+    visual.simulate_resize(size(px(865.), px(620.)));
+    let notice = "The new file is empty (0 B). GitHub did not provide the previous path.";
+    for (step, empty) in [true, true, false, true].into_iter().enumerate() {
+        let snapshot = crate::media::tests::incomplete_move(empty);
+        if step == 0 {
+            show_pr(&mut visual, &view, snapshot);
+            visual.update(|window, cx| {
+                view.update(cx, |app, _| {
+                    app.files_visible = true;
+                    app.inspector_visible = true;
+                });
+                window.render_frame(cx);
+            });
+        } else {
+            refresh_pr(&mut visual, &view, &blobs, snapshot);
+        }
+        assert_eq!(visual.debug_bounds("load-images").is_some(), !empty);
+        assert!(visual.debug_bounds("Size change: 0 B").is_none());
+        assert!(visual.debug_bounds("media-card-after").is_none());
+        let bounds = visual.debug_bounds(notice);
+        assert_eq!(bounds.is_some(), empty);
+        if let Some(bounds) = bounds {
+            let panel = visual.debug_bounds("inspector-overlay").unwrap();
+            assert!(bounds.left() >= px(282.) && bounds.right() < panel.left());
+            assert!(bounds.top() > panel.top() && bounds.bottom() < panel.bottom());
+        }
+        assert!(blobs.reads.lock().unwrap().is_empty());
+    }
+}
+
+#[gpui_kit::test]
+fn legacy_pr_headers_offer_refresh_before_any_image_read(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let (window, view) = workbench(cx, blobs.clone());
+    let mut visual = VisualTestContext::from_window(window, cx);
+    let report = parse_patch(
+        b"diff --git a/dusk.png b/dusk.png\n\
+          diff --git a/hills.png b/hills.png\nnew file mode 100644\n",
+        Default::default(),
+    )
+    .unwrap();
+    let mut snapshot = Snapshot::new(
+        "saved".into(),
+        report,
+        pr_with_previous_path(true).remote,
+        vec![],
+    );
+    show_pr(&mut visual, &view, snapshot.clone());
+    let hint = if cfg!(target_os = "macos") {
+        "This review cannot verify the image. Refresh with ⌘R to check GitHub."
+    } else {
+        "This review cannot verify the image. Refresh with Ctrl+R to check GitHub."
+    };
+    visual.simulate_resize(gpui_kit::size(gpui_kit::px(900.), gpui_kit::px(620.)));
+    for file in &mut snapshot.patch.files {
+        visual.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                app.files_visible = true;
+                app.inspector_visible = true;
+                app.select_file(file.id.clone(), cx);
+            });
+            window.render_frame(cx);
+        });
+        let bounds = visual.debug_bounds(hint).expect("refresh shortcut");
+        let panel = visual.debug_bounds("inspector-overlay").unwrap();
+        assert!(
+            bounds.left() >= gpui_kit::px(282.) && bounds.right() < panel.left(),
+            "{bounds:?}"
+        );
+        assert!(bounds.top() > panel.top() && bounds.bottom() < panel.bottom());
+        assert!(visual.debug_bounds("Empty file.").is_none());
+        assert!(visual.debug_bounds("load-images").is_none());
+        file.image_proof = Some(diffz_core::patch::ImageProof::new(
+            &snapshot.id,
+            &file.id,
+            false,
+            None,
+        ));
+    }
+    let selected = snapshot.patch.files[1].id.clone();
+    refresh_pr(&mut visual, &view, &blobs, snapshot);
+    assert!(visual.debug_bounds("load-images").is_some());
+    visual.update(|_, cx| assert_eq!(key(view.read(cx), Side::Right).file, selected));
+    assert!(blobs.reads.lock().unwrap().is_empty());
+}
+
+#[gpui_kit::test]
+fn floating_context_leaves_the_disclosure_action_caption_and_both_images_visible(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::{px, size};
+    let blobs = Arc::new(Blobs::default());
+    let (window, view) = workbench(cx, blobs.clone());
+    cx.update(crate::commands::bind);
+    let mut visual = VisualTestContext::from_window(window, cx);
+    visual.simulate_resize(size(px(900.), px(620.)));
+    for width in [400., 280.] {
+        show_pr(&mut visual, &view, pr_with_previous_path(true));
+        visual.update(|window, cx| {
+            view.update(cx, |app, _| {
+                app.files_visible = true;
+                app.inspector_visible = true;
+                app.overview_width = width;
+            });
+            window.render_frame(cx);
+        });
+        let panel = visual.debug_bounds("inspector-overlay").unwrap();
+        let note = visual.debug_bounds("image-redirects").unwrap();
+        let button = visual.debug_bounds("load-images").unwrap();
+        assert!(note.left() >= px(282.) && note.right() < panel.left());
+        assert!(note.bottom() < button.top() && button.right() < panel.left());
+        assert!(blobs.reads.lock().unwrap().is_empty());
+        if width == 400. {
+            assert!(note.size.height >= px(32.));
+            visual.simulate_keystrokes("tab");
+            visual.update(|window, cx| assert!(view.read(cx).media.load_focus.is_focused(window)));
+            visual.simulate_keystrokes("enter");
+            visual.simulate_event(gpui_kit::KeyUpEvent {
+                keystroke: gpui_kit::Keystroke::parse("enter").unwrap(),
+            });
+            visual.run_until_parked();
+        } else {
+            click_load(&mut visual);
+        }
+        assert_eq!(std::mem::take(&mut *blobs.reads.lock().unwrap()).len(), 2);
+        visual.update(|window, cx| window.render_frame(cx));
+        let bytes = visual.debug_bounds("Size change: +2.3 KB").unwrap();
+        let before = visual.debug_bounds("media-mat-before").unwrap();
+        let after = visual.debug_bounds("media-mat-after").unwrap();
+        assert!(bytes.bottom() <= before.top() && before.bottom() < after.top());
+        assert!(
+            after.bottom() + px(40.) <= panel.bottom(),
+            "room for After facts: {after:?}"
+        );
+        for bounds in [bytes, before, after] {
+            assert!(
+                bounds.left() >= px(282.) && bounds.right() < panel.left(),
+                "{bounds:?}"
+            );
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn compact_reduced_image_facts_wrap_with_the_format_chip(cx: &mut TestAppContext) {
+    use gpui_kit::{px, size};
+    let (window, view) = workbench(cx, Arc::new(Blobs::default()));
+    let mut visual = VisualTestContext::from_window(window, cx);
+    visual.simulate_resize(size(px(865.), px(620.)));
+    let mut snapshot = crate::media::tests::hosted(&["dusk.png"]);
+    snapshot.title = "tall".into();
+    show_pr(&mut visual, &view, snapshot);
+    visual.update(|window, cx| {
+        view.update(cx, |app, _| {
+            app.files_visible = true;
+            app.inspector_visible = true;
+        });
+        window.render_frame(cx);
+    });
+    click_load(&mut visual);
+    visual.update(|window, cx| window.render_frame(cx));
+    let facts = visual.debug_bounds("media-facts-before").unwrap();
+    let card = visual.debug_bounds("media-card-before").unwrap();
+    assert!(facts.size.height >= px(32.), "{facts:?}");
+    assert_eq!(facts.intersect(&card), facts);
+}
+
+#[gpui_kit::test]
+fn narrow_failures_leave_room_for_both_explanations_and_keyboard_copy(cx: &mut TestAppContext) {
+    use gpui_kit::{px, size};
+    let blobs = Arc::new(Blobs::default());
+    let (window, view) = workbench(cx, blobs.clone());
+    cx.update(crate::commands::bind);
+    let mut visual = VisualTestContext::from_window(window, cx);
+    for width in [900., 865.] {
+        visual.simulate_resize(size(px(width), px(620.)));
+        let mut snapshot = pr_with_previous_path(true);
+        snapshot.title = "denied".into();
+        snapshot.warnings = vec!["GitHub used the per-file fallback. ".repeat(5)];
+        show_pr(&mut visual, &view, snapshot);
+        visual.update(|window, cx| {
+            view.update(cx, |app, _| {
+                app.files_visible = true;
+                app.inspector_visible = true;
+            });
+            window.render_frame(cx);
+        });
+        let panel = visual.debug_bounds("inspector-overlay").unwrap();
+        let disclosure = visual.debug_bounds("image-redirects").unwrap();
+        let load = visual.debug_bounds("load-images").unwrap();
+        assert!(disclosure.right() < panel.left() && disclosure.bottom() < load.top());
+        assert!(load.right() < panel.left() && load.bottom() < panel.bottom());
+        let permits = visual.update(|_, cx| crate::media::hold_decode_slots(cx));
+        click_load(&mut visual);
+        for selector in ["media-mat-before", "media-mat-after"] {
+            let mat = visual.debug_bounds(selector).expect("loading");
+            assert!(mat.left() > px(282.) && mat.right() < panel.left());
+            assert!(mat.top() > panel.top() && mat.bottom() < panel.bottom());
+        }
+        drop(permits);
+        visual.run_until_parked();
+        for (side, reason, action) in [
+            (Side::Left, "media-notice-before", "media-copy-before"),
+            (Side::Right, "media-notice-after", "media-copy-after"),
+        ] {
+            let text = visual.debug_bounds(reason).expect("compact notice");
+            let button = visual.debug_bounds(action).expect("Copy Path");
+            assert!(
+                (px(58.)..=px(120.)).contains(&text.size.height) && text.bottom() < button.top(),
+                "{text:?}"
+            );
+            for bounds in [text, button] {
+                assert!(
+                    bounds.left() > px(282.) && bounds.right() < panel.left(),
+                    "{bounds:?}"
+                );
+                assert!(
+                    bounds.top() > panel.top() && bounds.bottom() < panel.bottom(),
+                    "{bounds:?}"
+                );
+            }
+            visual.simulate_keystrokes("tab");
+            visual.update(|window, cx| {
+                assert!(view.read(cx).media.card_focus(side).is_focused(window))
+            });
+        }
+        visual.simulate_keystrokes("enter");
+        visual.simulate_event(gpui_kit::KeyUpEvent {
+            keystroke: gpui_kit::Keystroke::parse("enter").unwrap(),
+        });
+        visual.update(|_, cx| {
+            assert_eq!(
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref(),
+                Some("dusk.png")
+            );
+        });
+    }
+    assert_eq!(blobs.reads.lock().unwrap().len(), 4);
+}
+
+#[gpui_kit::test]
+fn a_load_action_cannot_be_pressed_under_a_panel(cx: &mut TestAppContext) {
+    use gpui_kit::{px, size};
+    let blobs = Arc::new(Blobs::default());
+    let (window, view) = workbench(cx, blobs.clone());
+    cx.update(crate::commands::bind);
+    let mut visual = VisualTestContext::from_window(window, cx);
+    visual.simulate_resize(size(px(900.), px(620.)));
+    show_pr(&mut visual, &view, pr_with_previous_path(true));
+    visual.simulate_keystrokes("tab");
+    let button = visual.debug_bounds("load-images").unwrap();
+    visual.update(|window, cx| {
+        assert!(view.read(cx).media.load_focus.is_focused(window));
+        view.update(cx, |app, _| {
+            app.files_visible = true;
+            app.files_width = 405.;
+            app.inspector_visible = true;
+            app.overview_width = 405.;
+        });
+        window.render_frame(cx);
+    });
+    assert!(visual.debug_bounds("load-images").is_none());
+    visual.simulate_keystrokes("enter");
+    visual.simulate_event(gpui_kit::KeyUpEvent {
+        keystroke: gpui_kit::Keystroke::parse("enter").unwrap(),
+    });
+    visual.simulate_click(
+        gpui_kit::point(px(450.), button.center().y),
+        Default::default(),
+    );
+    visual.run_until_parked();
+    assert!(blobs.reads.lock().unwrap().is_empty());
+    visual.update(|_, cx| {
+        let app = view.read(cx);
+        assert!(
+            !app.media
+                .store
+                .as_ref()
+                .unwrap()
+                .allowed(&key(app, Side::Left).file)
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn enter_does_not_authorize_images_below_the_visible_reader(cx: &mut TestAppContext) {
+    use gpui_kit::{px, size};
+    let blobs = Arc::new(Blobs::default());
+    let (window, view) = workbench(cx, blobs.clone());
+    cx.update(crate::commands::bind);
+    let mut visual = VisualTestContext::from_window(window, cx);
+    visual.simulate_resize(size(px(900.), px(520.)));
+    let mut snapshot = pr_with_previous_path(true);
+    snapshot.warnings = vec!["Long warning. ".repeat(60); 4];
+    show_pr(&mut visual, &view, snapshot);
+    visual.simulate_keystrokes("tab");
+    visual.update(|window, cx| assert!(view.read(cx).media.load_focus.is_focused(window)));
+    assert!(visual.debug_bounds("load-images").unwrap().bottom() > px(520.));
+    visual.simulate_keystrokes("enter");
+    visual.simulate_event(gpui_kit::KeyUpEvent {
+        keystroke: gpui_kit::Keystroke::parse("enter").unwrap(),
+    });
+    visual.run_until_parked();
+    assert!(blobs.reads.lock().unwrap().is_empty());
+}
+
+fn shutdown_with_pending_reads(cx: &mut TestAppContext, quit: bool) {
+    let blobs = Arc::new(Blobs::default());
+    let (window, workbench) = workbench(cx, blobs.clone());
+    let mut visual = VisualTestContext::from_window(window, cx);
+    install_pr(&mut visual, &workbench);
+    click_load(&mut visual);
+    let tokens = blobs.hosted_reads.lock().unwrap().clone();
+    assert_eq!(tokens.len(), 2);
+    assert!(tokens.iter().all(|token| !token.cancelled()));
+    // Hold both slots as a delayed runner would. Shutdown must signal the tokens
+    // before waiting for the runner to return, even after the view is removed.
+    let [first, second] = visual.update(|_, cx| crate::media::hold_decode_slots(cx));
+    let mut drain = Box::pin(visual.update(|_, cx| crate::media::MediaView::drain(cx)));
+    if quit {
+        cx.quit();
+    } else {
+        assert!(!visual.simulate_close(), "the view save is pending");
+        assert!(tokens.iter().all(|token| !token.cancelled()));
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+        visual.run_until_parked();
+        assert!(visual.simulate_close());
+    }
+    assert!(tokens.iter().all(Cancellation::cancelled));
+    use smol::{block_on, future::poll_once};
+    assert!(block_on(poll_once(&mut drain)).is_none());
+    drop(first);
+    assert!(block_on(poll_once(&mut drain)).is_none());
+    drop(second);
+    assert_eq!(block_on(poll_once(&mut drain)), Some(()));
+}
+
+#[gpui_kit::test]
+fn quit_cancels_both_reads_and_waits_for_their_slots(cx: &mut TestAppContext) {
+    shutdown_with_pending_reads(cx, true);
+}
+
+#[gpui_kit::test]
+fn window_close_cancels_both_reads_and_waits_for_their_slots(cx: &mut TestAppContext) {
+    shutdown_with_pending_reads(cx, false);
+}
+
+#[gpui_kit::test]
+fn a_gitlab_review_reads_no_image(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let (window, workbench) = workbench(cx, blobs.clone());
+    let mut snapshot = crate::media::tests::hosted(&["shot.png"]);
+    snapshot.remote.as_mut().unwrap().provider = ProviderId::GITLAB;
     let opened = Opened {
-        snapshot: crate::media::tests::hosted(&["shot.png"]),
+        snapshot,
         drafts: vec![],
         view: SavedView::default(),
     };
