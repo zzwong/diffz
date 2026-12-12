@@ -78,12 +78,44 @@ pub(crate) fn tab_stop(el: Stateful<Div>, handle: Option<&FocusHandle>) -> State
     }
 }
 
+/// Each edge touches a different ground. Offset the ring and gap onto just
+/// that side so even a theme with opposite light and dark grounds works.
+pub(crate) fn splitter_ring(skin: Skin, panel_left: bool) -> Vec<BoxShadow> {
+    let mut shadows = Vec::new();
+    for left in [true, false] {
+        let ground = if left == panel_left {
+            Ground::Surface
+        } else {
+            Ground::Base
+        };
+        for mut shadow in focus_ring(skin, ground) {
+            shadow.offset.x = if left {
+                -shadow.spread_radius
+            } else {
+                shadow.spread_radius
+            };
+            shadow.spread_radius = px(0.);
+            shadows.push(shadow);
+        }
+    }
+    shadows
+}
+
+pub fn splitter_step(key: &str) -> Option<Pixels> {
+    match key {
+        "left" => Some(-SPACE_16),
+        "right" => Some(SPACE_16),
+        _ => None,
+    }
+}
+
 /// The focus ring surrounds the same six-pixel strip that accepts a drag.
 pub fn panel_splitter(
     id: &'static str,
     name: &'static str,
     focus: &FocusHandle,
     skin: Skin,
+    panel_left: bool,
 ) -> Stateful<Div> {
     let strip = div()
         .id(id)
@@ -97,7 +129,7 @@ pub fn panel_splitter(
         .hover(|s| s.bg(skin.accent));
     with_ring(
         tab_stop(strip, Some(focus)),
-        focus_ring(skin, Ground::Base),
+        splitter_ring(skin, panel_left),
         Shown::Live,
     )
 }

@@ -121,8 +121,6 @@ impl Render for Workbench {
         } else {
             self.reader(cx)
         });
-        let overlay_inspector =
-            self.inspector_visible && f32::from(window.viewport_size().width) < 1100.0;
         let mut body = div()
             .h_flex()
             .items_stretch()
@@ -133,6 +131,7 @@ impl Render for Workbench {
         if self.showing_home {
             body = body.child(self.home_view(window, cx));
         } else {
+            let overlay_inspector = self.layout_panels(window);
             if self.files_visible {
                 body = body.child(self.files(window, cx));
             }

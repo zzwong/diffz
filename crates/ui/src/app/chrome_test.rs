@@ -3,8 +3,10 @@ use super::{
     rich_ownership_test::{offline_workbench, opened, rooted_workbench},
 };
 use crate::{chrome::footer_hints, commands::Command};
-use diffz_core::domain::{LocalCapture, LocalRepository};
-use gpui_kit::{AppContext, Focusable, TestAppContext, px, size, test::TestWindowExt};
+use diffz_core::domain::{LocalCapture, LocalRepository, Side, SourcePoint};
+use gpui_kit::{
+    AppContext, Element, Focusable, Role, TestAppContext, accesskit, px, size, test::TestWindowExt,
+};
 
 #[gpui_kit::test]
 fn only_compare_snapshots_reserve_the_revision_pair(cx: &mut TestAppContext) {
@@ -51,16 +53,124 @@ fn only_compare_snapshots_reserve_the_revision_pair(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn both_reader_dividers_name_the_panel_and_explain_the_keys(cx: &mut TestAppContext) {
+    let (view, cx) = rooted_workbench(cx);
+    cx.update(|_, cx| {
+        view.update(cx, |app, cx| {
+            for (left, label) in [(true, "File tree width"), (false, "Context panel width")] {
+                let divider = app.panel_divider(left, cx);
+                assert_eq!(divider.a11y_role(), Some(Role::Splitter));
+                let mut node = accesskit::Node::new(Role::Splitter);
+                divider.write_a11y_info(&mut node);
+                assert_eq!(node.label(), Some(label));
+                assert_eq!(
+                    node.description(),
+                    Some("Use Left and Right to resize the panel.")
+                );
+            }
+        });
+    });
+}
+
+fn selected_review(app: &mut Workbench, cx: &mut gpui_kit::Context<Workbench>) {
+    let mut review = opened("src/demo.rs", "new");
+    review
+        .snapshot
+        .patch
+        .files
+        .extend(opened("src/other.rs", "other").snapshot.patch.files);
+    app.install(review, vec![], cx);
+    app.showing_home = false;
+    app.files_visible = true;
+    app.inspector_visible = true;
+    let mut viewport = app.viewport.as_ref().unwrap().borrow_mut();
+    let point = SourcePoint {
+        snapshot: viewport.snapshot.id.clone(),
+        file: viewport.file.clone(),
+        side: Side::Right,
+        line: 1,
+        byte_column: 0,
+    };
+    viewport.select_source_line(point);
+    let selection = viewport.selection.as_ref().unwrap();
+    assert_ne!(selection.start, selection.end);
+}
+
+#[gpui_kit::test]
+fn focused_dividers_follow_the_window_across_the_docking_boundary(cx: &mut TestAppContext) {
+    let (view, cx) = rooted_workbench(cx);
+    for files in [true, false] {
+        cx.simulate_resize(size(px(1360.), px(900.)));
+        let focus = cx.update(|window, cx| {
+            let focus = view.update(cx, |app, cx| {
+                selected_review(app, cx);
+                app.files_width = 180.;
+                app.overview_width = 280.;
+                let focus = if files {
+                    &app.files_resize_focus
+                } else {
+                    &app.overview_resize_focus
+                };
+                focus.focus(window, cx);
+                focus.clone()
+            });
+            window.render_frame(cx);
+            focus
+        });
+        let grow = if files { "right" } else { "left" };
+        for (width, height, limit) in [(1360., 900., 612.), (900., 620., 405.)] {
+            cx.simulate_resize(size(px(width), px(height)));
+            cx.update(|window, cx| {
+                window.render_frame(cx);
+                let check = |app: &Workbench| {
+                    let expected = if files { (limit, 280.) } else { (180., limit) };
+                    assert_eq!((app.files_width, app.overview_width), expected);
+                };
+                if width == 900. {
+                    check(view.read(cx));
+                } else {
+                    for _ in 0..28 {
+                        window.press(grow, cx);
+                    }
+                }
+                window.press(grow, cx);
+                window.render_frame(cx);
+                check(view.read(cx));
+                assert!(focus.is_focused(window));
+            });
+            assert_eq!(
+                cx.debug_bounds("inspector-overlay").is_some(),
+                width == 900.
+            );
+        }
+    }
+    // Both floating widths fit individually, but docking must leave room for the diff.
+    cx.update(|window, cx| {
+        view.update(cx, |app, cx| app.files_resize_focus.focus(window, cx));
+        for _ in 0..16 {
+            window.press("right", cx);
+        }
+        let app = view.read(cx);
+        assert_eq!((app.files_width, app.overview_width), (405., 405.));
+    });
+    cx.simulate_resize(size(px(1100.), px(620.)));
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let app = view.read(cx);
+        assert_eq!(app.files_width + app.overview_width, 1100. - 332.);
+        assert!(app.files_resize_focus.is_focused(window));
+    });
+    assert!(cx.debug_bounds("inspector-overlay").is_none());
+}
+
+#[gpui_kit::test]
 fn tab_reaches_both_dividers_and_arrows_only_resize_the_focused_panel(cx: &mut TestAppContext) {
     let (view, cx) = rooted_workbench(cx);
     for (width, height) in [(1360., 900.), (900., 620.)] {
         cx.simulate_resize(size(px(width), px(height)));
         cx.update(|window, cx| {
             view.update(cx, |app, cx| {
-                app.install(opened("src/demo.rs", "new"), vec![], cx);
-                app.showing_home = false;
-                app.files_visible = true;
-                app.inspector_visible = true;
+                selected_review(app, cx);
                 app.files_width = 180.;
                 app.overview_width = 280.;
                 app.diff_focus.focus(window, cx);

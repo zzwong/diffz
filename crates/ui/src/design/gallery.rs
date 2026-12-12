@@ -100,6 +100,8 @@ pub struct Gallery {
     edge_button: FocusHandle,
     title_anchor: AnchorSlot,
     title_button: FocusHandle,
+    splitter_focus: FocusHandle,
+    panel_width: Pixels,
     reason: Option<SharedString>,
     pictures: media::Pictures,
     animation_focus: [FocusHandle; 2],
@@ -229,6 +231,8 @@ impl Gallery {
             edge_button: cx.focus_handle(),
             title_anchor: AnchorSlot::new(),
             title_button: cx.focus_handle(),
+            splitter_focus: cx.focus_handle(),
+            panel_width: SAMPLE_ROW_WIDTH / 2.,
             reason: None,
             pictures: media::Pictures::Pending,
             animation_focus,
@@ -1385,6 +1389,45 @@ impl Gallery {
         vec![rows, containers]
     }
 
+    fn splitter_sample(&self, skin: Skin, cx: &mut Context<Self>) -> Div {
+        let move_edge = Self::act(cx, |g, step: Pixels, _, _| {
+            g.panel_width =
+                (g.panel_width + step).clamp(LABEL_WIDTH, SAMPLE_ROW_WIDTH - LABEL_WIDTH);
+        });
+        div()
+            .relative()
+            .w(SAMPLE_ROW_WIDTH)
+            .max_w_full()
+            .h(BAR_HEIGHT)
+            .bg(skin.base)
+            .child(
+                div()
+                    .w(self.panel_width)
+                    .h_full()
+                    .bg(skin.surface)
+                    .border_r_1()
+                    .border_color(skin.border),
+            )
+            .child(
+                panel_splitter(
+                    "bar-splitter",
+                    "Sample panel width",
+                    &self.splitter_focus,
+                    skin,
+                    true,
+                )
+                .absolute()
+                .top_0()
+                .left(self.panel_width - SPACE_6 / 2.)
+                .on_key_down(move |event, window, cx| {
+                    if let Some(step) = splitter_step(&event.keystroke.key) {
+                        move_edge(step, window, cx);
+                        cx.stop_propagation();
+                    }
+                }),
+            )
+    }
+
     fn frames(&mut self, cx: &mut Context<Self>) -> Vec<Div> {
         let skin = self.skin();
         let on = Ground::Raised;
@@ -1512,6 +1555,12 @@ impl Gallery {
                         ink,
                     )
                     .w(LABEL_WIDTH),
+                ),
+                specimen(
+                    "Panel divider",
+                    Some("Resize with Left and Right."),
+                    skin,
+                    self.splitter_sample(skin, cx),
                 ),
             ],
         );
@@ -2200,4 +2249,28 @@ impl Render for Gallery {
             .children(modal)
             .children(viewer)
     }
+}
+
+#[cfg(test)]
+use core::prelude::v1::test;
+
+#[cfg(test)]
+#[gpui_kit::test]
+fn frames_divider_moves_with_the_arrow_keys(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    cx.update(gpui_kit::init);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut gallery = Gallery::new(window, cx);
+        gallery.page = Page::Frames;
+        gallery.splitter_focus.focus(window, cx);
+        gallery
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let start = view.read(cx).panel_width;
+        window.press("right", cx);
+        assert_eq!(view.read(cx).panel_width, start + SPACE_16);
+        window.press("left", cx);
+        assert_eq!(view.read(cx).panel_width, start);
+    });
 }

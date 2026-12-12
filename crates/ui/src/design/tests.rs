@@ -67,7 +67,7 @@ fn review_titles_keep_the_full_name_and_dividers_explain_their_keys(cx: &mut Tes
         });
     }
     cx.update(|cx| {
-        let splitter = panel_splitter("files", "File tree width", &cx.focus_handle(), skin);
+        let splitter = panel_splitter("files", "File tree width", &cx.focus_handle(), skin, true);
         let node = assert_named("divider", &splitter, Role::Splitter);
         assert_eq!(node.label(), Some("File tree width"));
         assert_eq!(
