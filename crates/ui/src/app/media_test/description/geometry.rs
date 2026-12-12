@@ -147,6 +147,20 @@ fn inspector_toggles_once_per_press_even_after_focus_transfer(cx: &mut TestAppCo
     let (app, v) = open(cx, "![Canvas](https://example.org/a)", blobs.clone());
     let reads = blobs.images.lock().unwrap().len();
     v.update(|w, cx| {
+        // Native menus look up the action in the whole keymap. The window
+        // must leave the actual keystroke to the repeat-aware listener.
+        let action = crate::commands::Inspector;
+        let bindings = cx.key_bindings();
+        let map = bindings.borrow();
+        let mut menu = map.bindings_for_action(&action);
+        assert_eq!(
+            menu.next()
+                .unwrap()
+                .match_keystrokes(&[Keystroke::parse(key).unwrap()]),
+            Some(false)
+        );
+        assert!(menu.next().is_none());
+        assert!(w.bindings_for_action(&action).is_empty());
         down(w, cx, key, false);
         assert!(!app.read(cx).inspector_visible);
         up(w, cx, key);
