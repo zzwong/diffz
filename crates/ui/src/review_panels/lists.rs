@@ -13,7 +13,9 @@ use diffz_core::{
     annotation::{Anchor, Severity},
     commits::COMMIT_LIMIT,
     domain::ProviderId,
-    review_details::{AgentSessions, Check, SessionCoverage, short_timestamp, visible_markdown},
+    review_details::{
+        AgentSessions, Check, ReviewNotice, SessionCoverage, short_timestamp, visible_markdown,
+    },
 };
 use gpui_kit::{prelude::*, *};
 use std::collections::BTreeMap;
@@ -269,11 +271,10 @@ impl Workbench {
     pub(super) fn sessions_tab(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let skin = self.skin();
         let on = Ground::Surface;
-        let Some(sessions) = self
-            .active
-            .as_ref()
-            .and_then(|a| a.snapshot.overview.sessions.as_ref())
-        else {
+        let Some(active) = &self.active else {
+            return Vec::new();
+        };
+        let Some(sessions) = &active.snapshot.overview.sessions else {
             return Vec::new();
         };
         let mut out = vec![self.session_coverage(sessions)];
@@ -325,16 +326,21 @@ impl Workbench {
         }
         if self.entire_change_url().is_some() {
             out.push(
-                div()
-                    .flex()
-                    .child(
-                        button("sessions-open-entire", "Open Change in Entire", skin)
-                            .style(ButtonStyle::Quiet)
-                            .on(on)
-                            .tooltip("Full session records live on Entire")
-                            .on_click(
-                                cx.listener(|a, _, w, c| a.command(Command::OpenInEntire, w, c)),
-                            ),
+                active
+                    .sessions_list
+                    .item(
+                        "sessions-footer",
+                        div().flex().child(
+                            button("sessions-open-entire", "Open Change in Entire", skin)
+                                .quiet_at_text_edge()
+                                .on(on)
+                                .tooltip("Full session records live on Entire")
+                                .on_click(
+                                    cx.listener(|a, _, w, c| {
+                                        a.command(Command::OpenInEntire, w, c)
+                                    }),
+                                ),
+                        ),
                     )
                     .into_any_element(),
             );
@@ -439,16 +445,14 @@ impl Workbench {
                 .into_any_element(),
             );
         }
-        for (i, text) in overview.notices.iter().enumerate() {
-            out.push(
-                notice(
-                    ("checks-notice", i),
-                    NoticeTone::Neutral,
-                    text.clone(),
-                    skin,
-                )
-                .into_any_element(),
-            );
+        for (i, item) in overview.notices.iter().enumerate() {
+            let id = ("checks-notice", i);
+            out.push(match item {
+                ReviewNotice::Fact(text) => note(id, text.clone(), skin, on).into_any_element(),
+                ReviewNotice::Error(text) => {
+                    notice(id, NoticeTone::Danger, text.clone(), skin).into_any_element()
+                }
+            });
         }
         out
     }

@@ -124,6 +124,53 @@ fn linked_checks(path: &str, results: &[&str]) -> Opened {
 }
 
 #[gpui_kit::test]
+fn summary_cells_fit_the_narrow_panel_and_return_focus_to_its_title(cx: &mut TestAppContext) {
+    let mut review = opened("src/review.rs", "new");
+    diffz_adapters::fixtures::decorate(&mut review.snapshot, "F18");
+    let (app, visual) = narrow_checks(review, cx);
+    visual.update(|window, cx| {
+        // F18 has two messages in one thread and one conversation comment.
+        for (index, (kind, count, key)) in [
+            (ContextKind::Comments, 2, "enter"),
+            (ContextKind::Checks, 4, "space"),
+            (ContextKind::Annotations, 0, "enter"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            app.update(cx, |app, cx| {
+                app.choose_kind(ContextKind::Description, window, cx)
+            });
+            settle(window, cx);
+            assert_eq!(app.read(cx).kind_count(kind), Some(count));
+            window.press("down", cx);
+            window.press("down", cx);
+            for _ in 0..index {
+                window.press("tab", cx);
+            }
+            // The summary tracks focus for its three implicit tab stops.
+            // The view opened by the key identifies the focused button.
+            assert_eq!(window.find("review-summary").focused(), Some(true));
+            let control = window.find(format!("summary-{}", kind.id()));
+            assert!(control.visible());
+            let ring = control.bounds().dilate(px(3.));
+            let viewport = window.find("overview-scroll-description").bounds();
+            assert_eq!(viewport.intersect(&ring), ring);
+            window.press(key, cx);
+            settle(window, cx);
+            assert_eq!(app.read(cx).shown_kind(), kind);
+            assert!(app.read(cx).context_selector.is_focused(window));
+        }
+        window.press("right", cx);
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("right", cx);
+        assert_eq!(app.read(cx).shown_kind(), ContextKind::Comments);
+        assert!(app.read(cx).context_selector.is_focused(window));
+    });
+}
+
+#[gpui_kit::test]
 fn changing_context_from_close_keeps_close_focused(cx: &mut TestAppContext) {
     let (window, workbench) = offline_workbench(cx);
     cx.update_window(window, |_, window, cx| {

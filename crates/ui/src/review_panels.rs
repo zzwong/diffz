@@ -2,12 +2,16 @@ use crate::{
     app::Workbench,
     commands::Command,
     design::{
-        Role, SPACE_2, SPACE_8, SPACE_12, TypeStyle as _, list_row, markdown, menu, menu_row, note,
-        panel_empty, panel_header, section_heading, title_selector,
+        Role, SPACE_8, SPACE_12, TEXT_EDGE, TypeStyle as _, list_row, markdown, menu, menu_row,
+        panel_empty, panel_header, panel_summary, section_heading, summary_cell, title_selector,
     },
     theme::{Ground, Ink},
 };
-use diffz_core::review_details::visible_markdown;
+use diffz_core::{
+    domain::{ProviderId, Snapshot},
+    plural::count,
+    review_details::{ReviewDecision, visible_markdown},
+};
 use gpui_kit::{prelude::*, *};
 
 mod comments;
@@ -23,6 +27,36 @@ pub(crate) use kind::ContextKind;
 use kind::{kinds_for, resolve, step};
 pub(crate) use lists::CheckGroup;
 pub(crate) use scroll::PanelList;
+
+/// A check result is not a review decision. A closed or draft review keeps
+/// its lifecycle state even if the snapshot also carries an earlier verdict.
+fn review_summary(snapshot: &Snapshot) -> (&'static str, String) {
+    let remote = snapshot.remote.as_ref();
+    let status = match remote {
+        Some(r) if r.compare.is_some() => "Read-only compare",
+        Some(r) if r.merged => "Merged review",
+        Some(r) if !r.open => "Closed review",
+        Some(r) if r.draft => "Draft review",
+        _ => match snapshot.overview.decision {
+            Some(ReviewDecision::ChangesRequested) => "Changes requested",
+            Some(ReviewDecision::Approved) => "Approved",
+            None if remote.is_some() => "Open review",
+            None => "Local review",
+        },
+    };
+    let files = count(snapshot.patch.files.len(), "file", "files");
+    let sentence = if let Some(remote) = remote {
+        let head: String = remote.head.chars().take(10).collect();
+        if remote.provider == ProviderId::ENTIRE {
+            format!("The comment count for {head} excludes findings and discussions.")
+        } else {
+            format!("This review covers {files} at {head}.")
+        }
+    } else {
+        format!("This review covers {files}.")
+    };
+    (status, sentence)
+}
 
 impl Workbench {
     /// The kinds the open review has.
@@ -40,7 +74,7 @@ impl Workbench {
     }
 
     /// A number the panel already holds for `kind`, without reading anything.
-    fn kind_count(&self, kind: ContextKind) -> Option<usize> {
+    pub(crate) fn kind_count(&self, kind: ContextKind) -> Option<usize> {
         let active = self.active.as_ref()?;
         let overview = &active.snapshot.overview;
         match kind {
@@ -148,11 +182,13 @@ impl Workbench {
         let shown = self.shown_kind();
         let (content, list) = if let Some(active) = &self.active {
             match shown {
-                ContextKind::Description => (self.description_tab(cx), None),
+                ContextKind::Description => {
+                    (self.description_tab(cx), Some(&active.description_list))
+                }
                 ContextKind::Comments => (self.comments_tab(cx), None),
                 ContextKind::Checks => (self.checks_tab(cx), Some(&active.checks_list)),
                 ContextKind::Annotations => (self.annotations_tab(cx), None),
-                ContextKind::Sessions => (self.sessions_tab(cx), None),
+                ContextKind::Sessions => (self.sessions_tab(cx), Some(&active.sessions_list)),
             }
         } else {
             (Vec::new(), None)
@@ -228,35 +264,38 @@ impl Workbench {
         let Some(active) = &self.active else {
             return Vec::new();
         };
-        let mut out: Vec<AnyElement> = Vec::new();
-        let mut head = div().flex().flex_col().gap(SPACE_2).child(
+        let (status, sentence) = review_summary(&active.snapshot);
+        let cells = [
+            ContextKind::Comments,
+            ContextKind::Checks,
+            ContextKind::Annotations,
+        ]
+        .into_iter()
+        .filter_map(|kind| {
+            let count = self.kind_count(kind)?;
+            Some(summary_cell(
+                format!("summary-{}", kind.id()),
+                kind.label(),
+                count,
+                skin,
+                on,
+                cx.listener(move |app, _, window, cx| app.choose_kind(kind, window, cx)),
+            ))
+        });
+        let summary = panel_summary(status, sentence, cells, skin, on);
+        let mut out = vec![
+            active
+                .description_list
+                .item("review-summary", summary)
+                .into_any_element(),
             div()
+                .px(TEXT_EDGE)
                 .ty(Role::Title)
                 .text_color(skin.ink(Ink::Text, skin.ground(on)))
                 .whitespace_normal()
-                .child(active.snapshot.title.clone()),
-        );
-        if let Some(remote) = &active.snapshot.remote {
-            head = head.child(note(
-                "review-state",
-                format!(
-                    "{} · head {}",
-                    if remote.compare.is_some() {
-                        "Read-only compare"
-                    } else if remote.merged {
-                        "Merged review"
-                    } else if remote.open {
-                        "Open review"
-                    } else {
-                        "Closed review"
-                    },
-                    &remote.head[..remote.head.len().min(10)]
-                ),
-                skin,
-                on,
-            ));
-        }
-        out.push(head.into_any_element());
+                .child(active.snapshot.title.clone())
+                .into_any_element(),
+        ];
         let mut sections = false;
         for part in [self.release_timeline(cx), self.commit_list(cx)]
             .into_iter()
@@ -313,5 +352,29 @@ impl Workbench {
         });
         out.extend(self.reviewers(cx));
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ReviewDecision, Snapshot, review_summary};
+    use diffz_adapters::fixtures;
+    use diffz_core::patch::parse_patch;
+
+    #[test]
+    fn passing_checks_cannot_supply_a_review_decision() {
+        let patch = parse_patch(fixtures::patch("F18").unwrap(), Default::default()).unwrap();
+        let mut snapshot = Snapshot::new("Sample".into(), patch, None, vec![]);
+        fixtures::decorate(&mut snapshot, "F18");
+        snapshot
+            .overview
+            .checks
+            .retain(|check| check.conclusion.as_deref() == Some("success"));
+        assert_eq!(snapshot.overview.checks.len(), 1);
+        assert_eq!(review_summary(&snapshot).0, "Changes requested");
+        snapshot.overview.decision = None;
+        assert_eq!(review_summary(&snapshot).0, "Local review");
+        snapshot.overview.decision = Some(ReviewDecision::Approved);
+        assert_eq!(review_summary(&snapshot).0, "Approved");
     }
 }

@@ -16,6 +16,81 @@ use std::{cell::Cell, rc::Rc};
 
 pub type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// A panel's status and explanation, followed by shortcuts to its other views.
+pub fn panel_summary(
+    status: &'static str,
+    sentence: impl Into<SharedString>,
+    cells: impl IntoIterator<Item = Stateful<Div>>,
+    skin: Skin,
+    ground: Ground,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(SPACE_2)
+        .flex_shrink_0()
+        .child(
+            div()
+                .id("summary-status")
+                .role(Role::Heading)
+                .aria_level(2)
+                .aria_label(status)
+                .px(TEXT_EDGE)
+                .ty(Ty::Heading)
+                .text_color(skin.ink(Ink::Text, skin.ground(ground)))
+                .child(status),
+        )
+        .child(note("summary-detail", sentence, skin, ground))
+        .child(
+            div()
+                .flex()
+                .mt(SPACE_6)
+                .gap(SPACE_6)
+                .children(cells.into_iter().map(|cell| cell.test_support())),
+        )
+}
+
+/// Stack the count over its label so three buttons fit a narrow panel.
+pub fn summary_cell(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    count: usize,
+    skin: Skin,
+    ground: Ground,
+    click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let hover = skin.control_hover(ground);
+    let cell = div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(format!("{label}: {count}"))
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .min_h(ROW_HEIGHT_TWO_LINE)
+        .rounded(RADIUS_MD)
+        .bg(skin.control(ground))
+        .hover(move |s| s.bg(hover))
+        .cursor_pointer()
+        .on_click(click)
+        .child(
+            div()
+                .ty(Ty::Heading)
+                .text_color(skin.ink(Ink::Text, hover))
+                .child(count.to_string()),
+        )
+        .child(
+            div()
+                .ty(Ty::Caption)
+                .text_color(skin.ink(Ink::Muted, hover))
+                .child(label),
+        );
+    with_ring(tab_stop(cell, None), focus_ring(skin, ground), Shown::Live)
+}
+
 /// The horizontal padding inside a title selector, which gives its hover fill room around
 /// the label.
 const SELECTOR_INSET: Pixels = SPACE_8;

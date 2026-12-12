@@ -242,7 +242,8 @@ state directory and opens no review.
   (`flat` drops its frame for a surface that already is a card, such as a
   popover) and `Row`.
 - `frames.rs`: `PanelHeader`, `TitleSelector` (a panel's title as a control
-  that opens a menu of the panel's kinds), `Overlay` (a centred modal, Picker
+  that opens a menu of the panel's kinds), `panel_summary` with `summary_cell`
+  buttons, `Overlay` (a centred modal, Picker
   560 px or Sheet 680 px wide, a fill overlay that covers the window less 24 px
   for a picture, or a menu anchored to a control, 240 to 360 px wide), `menu`
   and `menu_row`, `path_heading` for a header whose title is a path, `Notice` in
@@ -322,6 +323,16 @@ Five labels as tabs or segments do not fit the panel's 280 px minimum, and the
 title still names the kind at any width. The menu marks the current kind and shows a
 count where the panel already holds one.
 
+A `panel_summary` puts one Heading and a muted sentence above a row of
+shortcuts. A `summary_cell` stacks a count over a Caption and reads both as
+one button. Three fit across a 280 px panel. Each opens the same view as the
+menu and returns focus to the title selector. Zero still opens the view,
+which explains what was saved or what could not be read. The Comments total
+includes saved threads, conversation comments and drafts, not on-demand
+findings or discussions. Check results never stand in for a review decision.
+In Checks, a saved fact uses `note` and a known read error uses a Danger
+`notice`. Older snapshots have only plain strings, so they always use `note`.
+
 A modal keeps Tab inside, closes on Esc or a click on the backdrop, and
 gives focus back to the control that opened it. Tab stays inside through
 gpui-base's focus trap: the window root takes Tab and Shift-Tab as actions
@@ -373,10 +384,12 @@ and a new kind of list copies it.
   sub-label (`panel_label`) and a sentence that stands in for a list
   (`panel_empty`, `panel_loading`). It sits `TEXT_EDGE` inside the frames'
   outer edge, so a heading reads as lined up with its list without sitting
-  against the frame's line. A Quiet button has no fill at rest, so its label
-  starts further in, after the button's own padding.
-- Every action in the panel is Quiet: a row's, a heading's, a pager's and a
-  footer's. Neutral is for the second action of a dialog or a form.
+  against the frame's line. For a standalone footer action, `quiet_at_text_edge`
+  hangs a Quiet button in the panel gutter. Its label starts on `TEXT_EDGE`
+  and the whole padded target keeps its hover fill and focus ring.
+- Actions in rows, headings, pagers and footers are Quiet. Summary cells
+  use the control fill so the shortcuts stand out from the counts beside
+  headings. Neutral is for the second action of a dialog or a form.
 
 ## Where the pieces came from
 

@@ -1517,6 +1517,25 @@ impl Gallery {
                             .child("src/main.rs"),
                     ),
             );
+        let cells = [1, 2, 3].map(|ix| {
+            let (label, count) = PANEL_KINDS[ix];
+            let pick = Self::act(cx, move |g, (), window, cx| {
+                g.panel_kind = ix;
+                g.title_button.focus(window, cx);
+            });
+            summary_cell(
+                ("gallery-summary", ix),
+                label,
+                count.unwrap(),
+                skin,
+                on,
+                move |_, window, cx| pick((), window, cx),
+            )
+        });
+        let reset = Self::act(cx, |g, (), window, cx| {
+            g.panel_kind = 0;
+            g.title_button.focus(window, cx);
+        });
         let headers = block(
             "panel-header",
             "Panel header",
@@ -1557,6 +1576,34 @@ impl Gallery {
                             )
                             .on_close(|_, _| {}),
                     ),
+                ),
+                specimen(
+                    "Panel summary",
+                    Some(
+                        "Choose a count to change the title above. The Quiet action lines up with the text.",
+                    ),
+                    skin,
+                    div()
+                        .w(px(280.))
+                        .p(SPACE_12)
+                        .flex()
+                        .flex_col()
+                        .gap(SPACE_8)
+                        .child(panel_summary(
+                            "Open review",
+                            "This review covers 4 files.",
+                            cells,
+                            skin,
+                            on,
+                        ))
+                        .child(
+                            div().flex().child(
+                                button("gallery-show-description", "Show Description", skin)
+                                    .quiet_at_text_edge()
+                                    .on(on)
+                                    .on_click(move |_, window, cx| reset((), window, cx)),
+                            ),
+                        ),
                 ),
                 specimen(
                     "Path title",

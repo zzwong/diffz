@@ -418,7 +418,9 @@ impl Workbench {
         self.active = Some(Active {
             snapshot: Arc::new(opened.snapshot),
             expanded_checks: Default::default(),
+            description_list: crate::review_panels::PanelList::new(cx),
             checks_list: crate::review_panels::PanelList::new(cx),
+            sessions_list: crate::review_panels::PanelList::new(cx),
             blame,
             drafts: opened.drafts,
             view: opened.view,

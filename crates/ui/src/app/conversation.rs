@@ -653,7 +653,10 @@ mod workbench_tests {
         };
         cx.update_window(window, |_, window, cx| {
             workbench.update(cx, |app, cx| {
+                use crate::review_panels::ContextKind::{Annotations, Comments};
                 app.install(entire_review(), vec![], cx);
+                assert_eq!(app.kind_count(Comments), Some(0));
+                assert_eq!(app.kind_count(Annotations), Some(0));
                 let snapshot = app.active.as_ref().unwrap().snapshot.clone();
                 let ticket = app.conversation.begin(&snapshot.id, &head);
                 assert!(app.conversation.finish(
@@ -662,6 +665,8 @@ mod workbench_tests {
                     Ok(placed(&snapshot))
                 ));
                 app.merge_annotations();
+                assert_eq!(app.kind_count(Comments), Some(0));
+                assert_eq!(app.kind_count(Annotations), Some(1));
                 assert_eq!(entire(app), ["on head"]);
                 assert!(marked(app));
             });

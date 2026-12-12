@@ -593,9 +593,9 @@ impl GithubReader {
                 Ok(rows) => overview
                     .checks
                     .extend(rows.iter().map(|v| check_row(v, kind))),
-                Err(e) => overview
-                    .notices
-                    .push(format!("{kind} metadata unavailable: {e}")),
+                Err(e) => overview.notices.push(ReviewNotice::Error(format!(
+                    "{kind} metadata unavailable: {e}"
+                ))),
             }
         }
         match conversation {
@@ -612,9 +612,9 @@ impl GithubReader {
                     })
                     .collect()
             }
-            Err(e) => overview
-                .notices
-                .push(format!("Conversation unavailable: {e}")),
+            Err(e) => overview.notices.push(ReviewNotice::Error(format!(
+                "Conversation unavailable: {e}"
+            ))),
         }
         (compare, overview)
     }

@@ -206,7 +206,7 @@ impl Workbench {
             ),
         }
         if let Some(text) = trail::approval_note(Some(remote)) {
-            out.push(notice("approval-note", NoticeTone::Neutral, text, skin).into_any_element());
+            out.push(note("approval-note", text, skin, on).into_any_element());
         }
         let view = self
             .approvals

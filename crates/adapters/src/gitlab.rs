@@ -761,9 +761,9 @@ impl GitlabReader {
                     .count()
                     > 10
                 {
-                    overview
-                        .notices
-                        .push("Only the newest 10 pipelines for this revision are shown.".into());
+                    overview.notices.push(ReviewNotice::Fact(
+                        "Only the newest 10 pipelines for this revision are shown.".into(),
+                    ));
                 }
                 for p in pipelines
                     .iter()
@@ -783,12 +783,16 @@ impl GitlabReader {
                             Ok(jobs) => {
                                 overview.checks.extend(jobs.iter().map(|j| check(j, "Job")))
                             }
-                            Err(e) => overview.notices.push(e.to_string()),
+                            Err(e) => overview.notices.push(ReviewNotice::Error(format!(
+                                "Pipeline jobs unavailable: {e}"
+                            ))),
                         }
                     }
                 }
             }
-            Err(e) => overview.notices.push(e.to_string()),
+            Err(e) => overview
+                .notices
+                .push(ReviewNotice::Error(format!("Pipelines unavailable: {e}"))),
         }
         if self.target(a, c)? != t {
             return Err(
