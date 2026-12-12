@@ -479,6 +479,91 @@ mod stable_listing {
     }
 
     #[test]
+    fn explicit_eof_rules_out_a_moved_line_but_not_earlier_context_after_resume() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let reader = review_reader(dir);
+        let addr = PrAddress::parse("o/r#1").unwrap();
+        let head = "b".repeat(40);
+        let notes = json!([
+            {"id":11,"user":{"login":"River"},"body":"Why remove this?","path":"a.rs",
+             "side":"LEFT","line":3,"commit_id":head,"original_commit_id":"a".repeat(40),
+             "original_line":2,"diff_hunk":"@@ -1,2 +1,2 @@\n fn init() {}\n-fn price() {}"},
+            {"id":12,"user":{"login":"Sam"},"body":"Keep","path":"a.rs",
+             "side":"RIGHT","line":1,"commit_id":head}
+        ]);
+        fs::write(dir.join("comments"), notes.to_string()).unwrap();
+        let diff = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,3 +1,2 @@\n fn init() {}\n-fn audit() {}\n-fn tax() {}\n+fn total() { price(); }\n";
+        fs::write(dir.join("diff"), diff).unwrap();
+        for (marker, valid) in [("\\ No newline at end of file\n", false), ("", true)] {
+            let patch = format!(
+                "@@ -1,2 +1,2 @@\n fn init() {{}}\n-fn audit() {{}}\n{marker}+fn total() {{ price(); }}\n"
+            );
+            let files = json!([{"filename":"a.rs","status":"modified","patch":patch,
+                "additions":1,"deletions":1,"changes":2}]);
+            fs::write(dir.join("files"), files.to_string()).unwrap();
+            let review = reader.snapshot(&addr, Default::default()).unwrap();
+            Store::open(dir).unwrap().put_snapshot(&review).unwrap();
+            let saved = Store::open(dir).unwrap().snapshot(&review.id).unwrap();
+            for snapshot in [&review, &saved] {
+                let index = ThreadIndex::new(snapshot);
+                let file = &snapshot.patch.files[0].id;
+                assert_eq!(snapshot.comments[0].body, "Why remove this?");
+                for (id, side, line, placed) in
+                    [(11, Side::Left, 3, valid), (12, Side::Right, 1, true)]
+                {
+                    let point = SourcePoint {
+                        snapshot: snapshot.id.clone(),
+                        file: file.clone(),
+                        side,
+                        line,
+                        byte_column: 0,
+                    };
+                    let expected = if placed {
+                        ThreadLocation::Line(point.clone())
+                    } else {
+                        ThreadLocation::Outdated
+                    };
+                    assert_eq!(index.location(id), expected);
+                    assert_eq!(index.markers(file).contains(&(side, line)), placed);
+                    assert_eq!(index.roots_at(snapshot, &point).contains(&id), placed);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_eof_conflicts_only_with_continuation_on_the_same_side() {
+        let current = raw("a.rs", "", "price");
+        let eof = "\\ No newline at end of file\n";
+        let listed = |patch: &str| json!({"filename":"a.rs","patch":patch});
+        // Both sides continue on a context row. Its left coordinate cannot
+        // support a range when the right coordinate is past the end.
+        let right = format!("@@ -2 +2 @@\n-    price()\n+    final_price()\n{eof}");
+        check_range(&current, &[listed(&right)], true, false, false);
+        let left = format!("@@ -2 +2 @@\n-    price()\n{eof}+    final_price()");
+        check(&current, &[listed(&left)], false, true);
+        let short = format!("diff --git a/a.rs b/a.rs\n{left}\n");
+        check(&short, &[listed(HUNK)], false, true);
+        // A counted raw patch can itself contradict its marker in a later hunk.
+        check(
+            &format!("{short}@@ -9 +9 @@\n-old\n+new\n"),
+            &[],
+            false,
+            true,
+        );
+        // Neither a missing marker nor a different amount of context proves continuation.
+        check(&short, &[listed(&left)], true, true);
+        check(&short, &[listed(&left.replace(eof, ""))], true, true);
+        check(
+            &current,
+            &[listed(&left.replace("+2 @@", "+2,2 @@"))],
+            true,
+            true,
+        );
+    }
+
+    #[test]
     fn current_listing_empty_blob_cannot_supply_a_line() {
         let current = raw("a.rs", "", "price");
         let no_index = current

@@ -1,7 +1,7 @@
 //! A listed hunk can have more or less context than the raw diff. Compare
 //! only counted rows, not hunk boundaries or the amount of omitted text.
 use diffz_core::{
-    domain::Side,
+    domain::{LineEnding, Side},
     patch::{FileChange, ParseLimits, PatchRow, is_empty_blob, parse_patch},
 };
 
@@ -18,11 +18,8 @@ impl RowConflicts {
             |side, oid: Option<&str>| listed_empty == Some(side) || oid.is_some_and(empty_blob);
         let no_old = raw.old_path.is_none() || empty(Side::Left, raw.old_oid.as_deref());
         let no_new = raw.new_path.is_none() || empty(Side::Right, raw.new_oid.as_deref());
-        if listed.is_none() && !no_old && !no_new {
-            return Self::default();
-        }
-        let mut left = compare(listed.as_ref(), Side::Left);
-        let mut right = compare(listed.as_ref(), Side::Right);
+        let mut left = compare(raw, listed.as_ref(), Side::Left);
+        let mut right = compare(raw, listed.as_ref(), Side::Right);
         let mut conflicts = Self::default();
         // A context row asserts a pair. Either coordinate can contradict
         // that pair even when the listing omits the other coordinate.
@@ -64,9 +61,35 @@ fn counted_file(text: &str) -> Option<FileChange> {
     patch.files.pop()
 }
 
+// A later line on the same side proves that the marked line needed a
+// terminator. A missing marker alone does not. Neither that line nor any
+// beyond it can then be verified, even across a gap between hunks.
+fn contradicted_end(raw: &FileChange, listed: Option<&FileChange>, side: Side) -> Option<u32> {
+    let mut last = 0;
+    let mut end = u32::MAX;
+    for row in std::iter::once(raw)
+        .chain(listed)
+        .flat_map(|file| &file.hunks)
+        .flat_map(|h| &h.rows)
+    {
+        if let Some(n) = row.number(side) {
+            last = last.max(n);
+            if row.ending == LineEnding::None {
+                end = end.min(n);
+            }
+        }
+    }
+    (last > end).then_some(end)
+}
+
 // Both files have increasing coordinates on each side. Merge once per file
 // so overlapping threads can query the sorted disagreements without rescans.
-fn compare(listed: Option<&FileChange>, side: Side) -> impl FnMut(u32, &PatchRow) -> bool {
+fn compare(
+    raw: &FileChange,
+    listed: Option<&FileChange>,
+    side: Side,
+) -> impl FnMut(u32, &PatchRow) -> bool {
+    let conflict_from = contradicted_end(raw, listed, side);
     let mut rows = listed
         .into_iter()
         .flat_map(|file| &file.hunks)
@@ -74,6 +97,9 @@ fn compare(listed: Option<&FileChange>, side: Side) -> impl FnMut(u32, &PatchRow
         .filter_map(move |row| Some((row.number(side)?, row)))
         .peekable();
     move |line, raw| {
+        if conflict_from.is_some_and(|end| line >= end) {
+            return true;
+        }
         while rows.next_if(|&(n, _)| n < line).is_some() {}
         rows.next_if(|&(n, _)| n == line).is_some_and(|(_, row)| {
             row.kind != raw.kind

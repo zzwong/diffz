@@ -678,6 +678,55 @@ mod current_listing {
     }
 
     #[test]
+    fn explicit_eof_limits_the_removed_start_of_a_mixed_range_after_resume() {
+        let hash = "0973b0b779533bb9fb584987e16ebcddbfe706f1";
+        let start = json!({"type":"old","old_line":3,"line_code":format!("{hash}_3_2")});
+        let end = json!({"type":"new","new_line":2,"line_code":format!("{hash}_4_2")});
+        let first =
+            json!({"type":null,"old_line":1,"new_line":1,"line_code":format!("{hash}_1_1")});
+        let discussions = json!([
+            note(11, "a.rs", start, end),
+            note(12, "a.rs", first.clone(), first)
+        ]);
+        let raw = "@@ -1,3 +1,2 @@\n fn init() {}\n-fn audit() {}\n-fn tax() {}\n+fn total() { price(); }\n";
+        let short = "@@ -1,2 +1,2 @@\n fn init() {}\n-fn audit() {}\n\\ No newline at end of file\n+fn total() { price(); }\n";
+        let marked = raw.replace("+fn", "\\ No newline at end of file\n+fn");
+        for (diff, listed, valid) in [
+            (raw, short, false),
+            (
+                raw,
+                &short.replace("\\ No newline at end of file\n", ""),
+                true,
+            ),
+            (&marked, &marked, true),
+            (&marked, raw, true),
+            (&marked, "@@ -8 +7 @@\n-old\n+new", false),
+        ] {
+            check(
+                &format!("{HEADER}{diff}"),
+                json!({"old_path":"a.rs","new_path":"a.rs","diff":listed}),
+                discussions.clone(),
+                &[(11, Side::Right, 2, valid), (12, Side::Right, 1, true)],
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_eof_checks_the_mixed_end_and_both_context_coordinates() {
+        let eof = "\\ No newline at end of file";
+        rows(
+            json!(format!("@@ -2 +2 @@\n-    0\n+    audit();\n{eof}")),
+            &[],
+        );
+        rows(json!(format!("@@ -3 +4 @@\n }}\n{eof}")), &[11]);
+        rows(json!(format!("{HUNK}{eof}")), &[11, 12, 13, 14]);
+        rows(
+            json!(format!("@@ -3,2 +4,2 @@\n }}\n{eof}")),
+            &[11, 12, 13, 14],
+        );
+    }
+
+    #[test]
     fn mixed_end_conflict_leaves_independent_context_placed() {
         rows(json!(HUNK.replace("tax()", "price()")), &[12, 13]);
     }
