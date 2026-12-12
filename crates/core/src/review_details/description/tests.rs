@@ -548,6 +548,37 @@ fn ambiguity_uses_root_nodes_on_both_sides_of_the_image_limit() {
 }
 
 #[test]
+fn competing_captions_in_containers_count_like_root_captions_even_at_the_limit() {
+    let image = "![Screen](https://example.org/c)";
+    let pair = "![Before](https://example.org/a)\n\n![After](https://example.org/b)";
+    for count in [0, MAX_IMAGES - 2] {
+        let prefix = format!("{image}\n\n").repeat(count);
+        for side in ["Before", "After"] {
+            for (extra, admitted) in [
+                (format!("**{side}**\n\n{image}"), 1),
+                (format!("- **{side}**\n\n  {image}"), 0),
+                (format!("> {side}:\n>\n> {image}"), 0),
+                (format!("> - ## {side}\n>\n>   {image}"), 0),
+                (format!("| **{side}** |\n| --- |\n| {image} |"), 0),
+            ] {
+                let body = if side == "Before" {
+                    format!("{extra}\n\n{pair}")
+                } else {
+                    format!("{pair}\n\n{extra}")
+                };
+                let pictures = images(&review(&format!("{prefix}{body}")));
+                assert_eq!(pictures.len(), (count + 2 + admitted).min(MAX_IMAGES));
+                assert!(!pictures.iter().any(|p| p.paired_before), "{count}: {body}");
+            }
+        }
+        for extra in ["- After lunch", "> `After`", "## Notes\n\n- **After**"] {
+            let pictures = images(&review(&format!("{prefix}{pair}\n\n{extra}")));
+            assert!(pictures[count].paired_before, "{extra}");
+        }
+    }
+}
+
+#[test]
 fn descendants_and_suppressed_images_compete_without_joining_the_projection() {
     let image = "![Screen](https://example.org/a)";
     let before = "![Before](https://example.org/b)";

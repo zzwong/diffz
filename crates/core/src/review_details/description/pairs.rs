@@ -17,7 +17,7 @@ fn label(text: &str) -> Option<&'static str> {
 fn caption(node: &Node) -> Option<(&'static str, u8)> {
     let depth = match node {
         Node::Heading(h) => h.depth,
-        Node::Paragraph(_) => 0,
+        Node::Paragraph(_) | Node::TableCell(_) => 0,
         _ => return None,
     };
     let text = match node.children()?.as_slice() {
@@ -38,15 +38,15 @@ fn caption(node: &Node) -> Option<(&'static str, u8)> {
 }
 
 // Inspect syntax only. Never turn a neighbour into a Source or a read.
-fn competing_picture(root: &Node, side: Option<&str>) -> bool {
-    let matches = |alt: &str| side.is_none() || label(alt) == side;
+fn competes(root: &Node, side: &str, any_picture: bool) -> bool {
+    let matches = |alt: &str| any_picture || label(alt) == Some(side);
     // A link, list or table can contain several pictures. Code is a leaf.
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
         match node {
             Node::Image(i) if matches(&i.alt) => return true,
             Node::ImageReference(i) if matches(&i.alt) => return true,
-            Node::Text(t) if side.is_none() && t.value.trim() == UNAVAILABLE => return true,
+            Node::Text(t) if any_picture && t.value.trim() == UNAVAILABLE => return true,
             Node::Html(h) if !h.value.starts_with("<!--") => {
                 if html::tags(&h.value, 0, &[]).iter().any(|t| {
                     t.kind == html::Kind::Image
@@ -56,6 +56,9 @@ fn competing_picture(root: &Node, side: Option<&str>) -> bool {
                 }
             }
             _ => {
+                if caption(node).is_some_and(|(name, _)| name == side) {
+                    return true;
+                }
                 if let Some(children) = node.children() {
                     stack.extend(children);
                 }
@@ -70,18 +73,15 @@ fn competing_before(prefix: &[Node]) -> bool {
         return false;
     };
     let labelled = matches!(rest.last().and_then(caption), Some((BEFORE, _)));
-    caption(previous).is_some() || competing_picture(previous, (!labelled).then_some(BEFORE))
+    caption(previous).is_some() || competes(previous, BEFORE, labelled)
 }
 
 fn competing_after(tail: &[Node], depth: Option<u8>) -> bool {
     for node in tail {
-        if matches!(caption(node), Some((AFTER, _))) {
-            return true;
-        }
         if matches!(node, Node::Heading(_)) {
-            break;
+            return matches!(caption(node), Some((AFTER, _)));
         }
-        if competing_picture(node, depth.is_none().then_some(AFTER)) {
+        if competes(node, AFTER, depth.is_some()) {
             return true;
         }
         // Only a heading can describe pictures beyond the next root block.
