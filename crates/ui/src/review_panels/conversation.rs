@@ -331,8 +331,11 @@ impl Workbench {
             .notes
             .push(match (&row.discussion_id, row.message_count) {
                 (None, _) => "no reply thread".to_string(),
-                (Some(_), 1) => "1 message".into(),
-                (Some(_), n) => format!("{n} messages"),
+                (Some(_), n) => diffz_core::plural::count(
+                    usize::try_from(n).unwrap_or(usize::MAX),
+                    "message",
+                    "messages",
+                ),
             });
         entry.selected = self.conversation.selected == Some(index);
         entry.press = Some(press(cx, move |a, _, c| a.select_conversation(index, c)));
@@ -435,11 +438,12 @@ impl Workbench {
                         );
                     }
                     if total > MAX_PATCH_LINES {
-                        code = code.child(
-                            div()
-                                .text_color(skin.ink(Ink::Muted, fill))
-                                .child(format!("{} more lines", total - MAX_PATCH_LINES)),
-                        );
+                        code = code.child(div().text_color(skin.ink(Ink::Muted, fill)).child(
+                            format!(
+                                "{} more",
+                                diffz_core::plural::count(total - MAX_PATCH_LINES, "line", "lines")
+                            ),
+                        ));
                     }
                     detail = detail.child(code);
                 }

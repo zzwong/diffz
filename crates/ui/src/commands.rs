@@ -57,7 +57,7 @@ pub const COMMANDS: &[(Command, &str, &str)] = &[
         "Show or hide word-level marks within rich diff blocks",
         "primary-shift-i",
     ),
-    (Command::GroupByCommit, "Group Files by Commit", ""),
+    (Command::GroupByCommit, "Group files by commit", ""),
     (Command::NextFile, "Next file", "]"),
     (Command::PreviousFile, "Previous file", "["),
     (Command::NextHunk, "Next hunk", "n"),
@@ -207,9 +207,9 @@ pub const SHEET: &[SheetGroup] = &[
     SheetGroup {
         name: "Images",
         rows: &[
-            fixed(&[("", "↵")], "open the image viewer"),
-            fixed(&[("", "← →")], "before / after in the viewer"),
-            fixed(&[("", "Esc")], "close the viewer"),
+            fixed(&[("", "↵")], "Open the image viewer"),
+            fixed(&[("", "← →")], "Before / after in the viewer"),
+            fixed(&[("", "Esc")], "Close the viewer"),
         ],
     },
     SheetGroup {

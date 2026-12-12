@@ -160,7 +160,10 @@ impl Workbench {
         };
         drop(v);
         self.context_busy = true;
-        self.status = format!("Fetching {count} lines of context pinned to the revision…");
+        self.status = format!(
+            "Fetching {} of context pinned to the revision…",
+            diffz_core::plural::count(count as usize, "line", "lines")
+        );
         let services = self.services.clone();
         // A new load, or cancelling one, cancels this token and stops the reads.
         let cancel = self.open_cancel.clone();
@@ -215,7 +218,8 @@ impl Workbench {
                             lines,
                         );
                         this.status = format!(
-                            "Added {count} unchanged lines · the extra context does not accept comments or draft selections"
+                            "Added {} · the extra context does not accept comments or draft selections",
+                            diffz_core::plural::count(count, "unchanged line", "unchanged lines")
                         );
                     }
                     Err(e) => this.status = e.to_string(),
@@ -334,7 +338,7 @@ impl Workbench {
                 let Some(point) = v.line_number_hit(event.position, window) else { return; };
                 let rules = v.snapshot.remote.as_ref().and_then(|t| this.services.provider(&t.provider));
                 match diffz_core::source_link::source_link(&v.snapshot, &point, rules.as_deref()) {
-                    Ok(link) => { cx.write_to_clipboard(ClipboardItem::new_string(link)); this.status = format!("Copied source link · {} {}", point.side.api(), point.line); },
+                    Ok(link) => { cx.write_to_clipboard(ClipboardItem::new_string(link)); this.status = format!("Copied source link · {}", point.side.span(point.line, point.line)); },
                     Err(e) => this.status = e,
                 }
                 v.select_source_line(point);

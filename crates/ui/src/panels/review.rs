@@ -260,12 +260,10 @@ impl Workbench {
                             row(
                                 ("prepared-comment", ix),
                                 format!(
-                                    "{} · {} · {}:{}–{}",
+                                    "{} · {} · {}",
                                     ix + 1,
                                     c.path,
-                                    c.side.api(),
-                                    c.start_line,
-                                    c.line
+                                    c.side.span(c.start_line, c.line)
                                 ),
                                 skin,
                             )
@@ -337,16 +335,29 @@ impl Workbench {
             let ink = skin.ink(Ink::Text, skin.ground(ON));
             body.push(
                 div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_x(design::SPACE_4)
                     .ty(Ty::Body)
                     .text_color(ink)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(design::SPACE_4)
+                            .min_w_0()
+                            .child(design::with_arrows(&c.title, ink))
+                            .child("·"),
+                    )
                     .child(format!(
-                        "{} · {}:{}–{} · {} source bytes · {} notes",
-                        c.title,
-                        c.selection.start.side.api(),
-                        c.selection.start.line,
-                        c.selection.end.line,
-                        c.text.len(),
-                        c.notes.len()
+                        "{} · {} · {}",
+                        c.selection
+                            .start
+                            .side
+                            .span(c.selection.start.line, c.selection.end.line),
+                        diffz_core::plural::count(c.text.len(), "source byte", "source bytes"),
+                        diffz_core::plural::count(c.notes.len(), "note", "notes")
                     ))
                     .into_any_element(),
             );
@@ -452,9 +463,9 @@ impl Workbench {
             .on(ON)
             .leading(status_mark(("outbox-status", ix), status, skin, ON))
             .detail(format!(
-                "Operation {} · {} comments · commit {}",
+                "Operation {} · {} · commit {}",
                 e.prepared.id.0,
-                e.prepared.comments.len(),
+                diffz_core::plural::count(e.prepared.comments.len(), "comment", "comments"),
                 target.head
             ))
             .tail(state);

@@ -1442,7 +1442,56 @@ impl Gallery {
                 ),
             ],
         );
-        vec![headers, overlays, notices]
+        let tooltips = block(
+            "tooltip",
+            "Tooltip",
+            None,
+            skin,
+            vec![
+                specimen(
+                    "Words and key",
+                    Some(
+                        "Caption on the raised ground, with the overlay's border and shadow. The key is muted.",
+                    ),
+                    skin,
+                    tooltip_card("tooltip-key", "Toggle file tree · Ctrl+B", skin),
+                ),
+                specimen(
+                    "Words only",
+                    None,
+                    skin,
+                    tooltip_card("tooltip-words", "Return to active review", skin),
+                ),
+                specimen(
+                    "Arrow",
+                    Some("An arrow in a name is drawn as the icon."),
+                    skin,
+                    tooltip_card("tooltip-arrow", "docs/old.md → docs/new.md", skin),
+                ),
+                specimen(
+                    "On a control",
+                    Some(
+                        "Rest the pointer on a button. The tooltip opens under it, so it never covers the next one.",
+                    ),
+                    skin,
+                    wrap([
+                        button("tooltip-find", "Find", skin)
+                            .style(ButtonStyle::Quiet)
+                            .tooltip("Find in diff · Ctrl+F")
+                            .on(on),
+                        button("tooltip-wrap", "Wrap", skin)
+                            .style(ButtonStyle::Quiet)
+                            .tooltip("Toggle soft wrap · Alt+Z")
+                            .on(on),
+                        button("tooltip-split", "Split", skin)
+                            .style(ButtonStyle::Quiet)
+                            .tooltip("Toggle split view · Ctrl+Alt+S")
+                            .on(on),
+                    ]),
+                ),
+            ],
+        );
+        vec![headers, overlays, notices, tooltips]
     }
 
     fn type_page(&mut self, _cx: &mut Context<Self>) -> Vec<Div> {
@@ -1549,7 +1598,42 @@ impl Gallery {
                 )),
             )],
         );
-        vec![roles, weights, markdown]
+        let arrows = block(
+            "arrows",
+            "Arrow in text",
+            None,
+            skin,
+            vec![
+                specimen(
+                    "Title",
+                    Some(
+                        "Drawn as the icon the keycaps use, since the interface font has no arrow.",
+                    ),
+                    skin,
+                    div()
+                        .ty(Role::Title)
+                        .text_color(skin.ink(Ink::Text, skin.ground(Ground::Raised)))
+                        .child(with_arrows(
+                            "Compare main → feature",
+                            skin.ink(Ink::Text, skin.ground(Ground::Raised)),
+                        )),
+                ),
+                specimen(
+                    "Caption in the code font",
+                    None,
+                    skin,
+                    div()
+                        .ty(Role::Caption)
+                        .mono()
+                        .text_color(skin.ink(Ink::Muted, skin.ground(Ground::Raised)))
+                        .child(with_arrows(
+                            "e64a54f → e720152",
+                            skin.ink(Ink::Muted, skin.ground(Ground::Raised)),
+                        )),
+                ),
+            ],
+        );
+        vec![roles, weights, arrows, markdown]
     }
 }
 

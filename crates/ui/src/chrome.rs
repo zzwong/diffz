@@ -8,7 +8,7 @@ use crate::{
     commands::Command,
     design::{
         BAR_HEIGHT, ButtonStyle, ICON_SIZE, Role as Ty, SPACE_4, SPACE_8, SPACE_12, TypeStyle,
-        button, chip, icon_button, key_hint,
+        arrow, button, chip, icon_button, key_hint, with_arrows,
     },
     theme::{Ground, Ink, Skin, Tone},
 };
@@ -339,7 +339,7 @@ impl Workbench {
                                     .text_ellipsis()
                                     .ty(Ty::Title)
                                     .text_color(ink(Ink::Text))
-                                    .child(title.to_owned()),
+                                    .child(with_arrows(title, ink(Ink::Text))),
                             )
                             .when_some(author, |d, author| {
                                 d.child(
@@ -449,11 +449,16 @@ impl Workbench {
                         .mono()
                         .text_color(ink(Ink::Text))
                         .child(div().flex_shrink_0().child(m.prefix.clone()))
-                        .child(div().flex_shrink_0().text_color(dim).child(format!(
-                            "{}{} → ",
-                            if m.folded() { "{" } else { "" },
-                            m.old
-                        )))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .h_flex()
+                                .gap(SPACE_4)
+                                .mr(SPACE_4)
+                                .text_color(dim)
+                                .child(format!("{}{}", if m.folded() { "{" } else { "" }, m.old))
+                                .child(arrow(dim)),
+                        )
                         .child(div().child(m.new.clone()))
                         .when(m.folded(), |d| d.child(div().text_color(dim).child("}")))
                         .child(div().flex_shrink_0().child(m.suffix.clone()))
@@ -622,7 +627,10 @@ impl Workbench {
             )
             .child(
                 bar_button("notes", "Overview", skin, bar)
-                    .tooltip(tip("Description, comments and checks", Command::Inspector))
+                    .tooltip(tip(
+                        "Toggle context panel: description, comments, checks, annotations, sessions",
+                        Command::Inspector,
+                    ))
                     .on_click(cx.listener(|a, _, w, c| a.command(Command::Inspector, w, c))),
             )
             .into_any_element()

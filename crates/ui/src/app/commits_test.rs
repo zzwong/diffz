@@ -147,7 +147,7 @@ fn commits_group_the_tree_and_each_opens_alone(cx: &mut TestAppContext) {
                 .into_iter()
                 .map(|hit| COMMANDS[hit.index].1)
                 .collect();
-            assert_eq!(listed, ["Group Files by Commit"]);
+            assert_eq!(listed, ["Group files by commit"]);
             assert!(app.group_by_commit);
             app.command(Run::GroupByCommit, window, cx);
             assert!(!app.group_by_commit);

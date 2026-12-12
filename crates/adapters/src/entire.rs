@@ -247,11 +247,11 @@ impl Login {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
         {
-            return Err("Entire returned an invalid login token; run entire login".into());
+            return Err("Entire returned an invalid login token; run entire login.".into());
         }
         let parts: Vec<_> = token.split('.').collect();
         if parts.len() != 3 || parts.iter().any(|p| p.is_empty()) {
-            return Err("Entire requires a login or service-account JWT; run entire login".into());
+            return Err("Entire requires a login or service-account JWT; run entire login.".into());
         }
         let payload = decode_base64url(parts[1])?;
         let claims: Value = serde_json::from_slice(&payload)
@@ -1556,7 +1556,7 @@ impl EntireProvider {
     fn reader(&self) -> Result<&Arc<EntireReader>> {
         self.reader
             .as_ref()
-            .ok_or_else(|| "Install Entire CLI 0.12.2 or newer, then run entire login".into())
+            .ok_or_else(|| "Install Entire CLI 0.12.2 or newer, then run entire login.".into())
     }
 }
 impl ReviewProvider for EntireProvider {

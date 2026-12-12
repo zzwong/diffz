@@ -368,9 +368,9 @@ impl Workbench {
             let mut row = list_row(("release", index), name.clone(), skin)
                 .current(selected)
                 .detail(format!(
-                    "{} commits · {} files · +{additions} −{deletions}",
-                    r.commits,
-                    r.files.len()
+                    "{} · {} · +{additions} −{deletions}",
+                    diffz_core::plural::count(r.commits as usize, "commit", "commits"),
+                    diffz_core::plural::count(r.files.len(), "file", "files")
                 ))
                 .accessory(actions);
             if let Some(at) = r.date.as_deref() {

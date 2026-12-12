@@ -216,15 +216,7 @@ impl Workbench {
                 let detail = if file_comment {
                     "file comment".to_string()
                 } else {
-                    let side = match s.start.side {
-                        Side::Left => "Left",
-                        Side::Right => "Right",
-                    };
-                    if s.start.line == s.end.line {
-                        format!("{side} · line {}", s.start.line)
-                    } else {
-                        format!("{side} · lines {}–{}", s.start.line, s.end.line)
-                    }
+                    s.start.side.span(s.start.line, s.end.line)
                 };
                 (Some(path), detail)
             }

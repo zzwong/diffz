@@ -7,13 +7,13 @@
 //! (status marks, drawn static here).
 use super::a11y::Control;
 use super::tokens::{Role as Ty, *};
+use super::tooltip::with_tooltip;
 use super::type_style::TypeStyle;
 use crate::icons::AppIcon;
 use crate::theme::{Ground, Ink, Skin, Tone};
 use gpui_kit::component::{
     Icon, IconName,
     input::{Input, InputState, Textarea, TextareaState},
-    tooltip::Tooltip,
 };
 use gpui_kit::{Role, prelude::*, *};
 use std::{rc::Rc, time::Duration};
@@ -78,7 +78,7 @@ pub(crate) fn tab_stop(el: Stateful<Div>, handle: Option<&FocusHandle>) -> State
     }
 }
 
-fn icon_el(icon: Icon, size: Pixels, color: Hsla) -> Icon {
+pub(super) fn icon_el(icon: Icon, size: Pixels, color: Hsla) -> Icon {
     icon.size(size).text_color(color)
 }
 
@@ -479,10 +479,7 @@ impl Button {
             el
         };
         let el = match &self.tooltip {
-            Some(text) => {
-                let text = text.clone();
-                el.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
-            }
+            Some(text) => with_tooltip(el, text.clone(), skin),
             None => el,
         };
         Control::new(el, enabled)
@@ -1206,10 +1203,7 @@ impl KeyHint {
             el
         };
         let el = match &self.tooltip {
-            Some(text) => {
-                let text = text.clone();
-                el.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
-            }
+            Some(text) => with_tooltip(el, text.clone(), skin),
             None => el,
         };
         Control::new(el, true)

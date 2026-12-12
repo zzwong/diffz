@@ -51,7 +51,9 @@ Each rule can be checked by reading the code or the screen.
     raw `muted` for comments. Derived inks are for the interface around the
     diff.
 11. Copy: actions are Title Case and end in "…" when they ask for more
-    input. Labels are sentence case. No UPPERCASE labels.
+    input. Labels are sentence case. No UPPERCASE labels. A count agrees with
+    its number ("1 match", "2 matches"; `diffz_core::plural::count`). A sentence
+    ends in a period. An arrow in text goes through `with_arrows`.
 12. A change that moves pixels comes with matched before and after
     screenshots.
 
@@ -234,6 +236,14 @@ state directory and opens no review.
   five tones (Neutral, Accent, Ok, Warning, Danger), `note` (a grey Caption
   sentence that states a fact), `empty`, `loading` (a Caption beside the Kit
   spinner).
+- `tooltip.rs`: the tooltip card (Caption on the raised ground with the overlay's
+  border and shadow, the key after a " · " in the muted ink) and `with_tooltip`.
+  GPUI puts a tooltip at the pointer, where it covers the next control on a bar,
+  so a control's tooltip opens under it, or above it at the bottom of the window.
+  A list row keeps it beside the pointer (`with_pointer_tooltip`).
+- `glyphs.rs`: `with_arrows`, text in which each "→" is drawn as the arrow icon, and
+  `arrow`, the icon alone. Use it for any name or title built as text that can
+  hold an arrow.
 - `media.rs`: `MediaCard`, one version of a changed image on a mat with its
   size and format, or a neutral notice that says why it is not drawn.
   `media_pair` sets Before beside After, or one above the other when the
@@ -263,7 +273,8 @@ The backdrop is black at 45%.
 
 A keycap draws arrows and Enter as icons. Noto Sans has no arrow glyphs,
 and the face fontconfig falls back to draws them too small to read at the
-keycap's 10 px.
+keycap's 10 px. Text outside a keycap has the same problem, so an arrow in a
+title or path is drawn as the same icon (`with_arrows`).
 
 The focus ring is two shadows: a 2 px ring with a 1 px gap in the ground's
 colour. A row paints its fill on its inner element, because the gap shadow

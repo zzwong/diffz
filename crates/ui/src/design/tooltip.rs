@@ -1,0 +1,199 @@
+//! The tooltip: a small card on the raised ground with the overlay frame's border and shadow,
+//! one line of Caption text and, after a " · ", the key or hint in the muted ink.
+//!
+//! GPUI places a tooltip at the pointer and flips it to the pointer's other side at a window
+//! edge, so on a bar of neighbouring buttons it lands on the next button. A tooltip for a
+//! control therefore moves itself to sit under the control, or above it at the bottom of the
+//! window. A tooltip for a row of a list stays beside the pointer, which clears the cursor and
+//! costs the row no element to measure it.
+use super::glyphs::with_arrows;
+use super::tokens::{Role as Ty, *};
+use super::type_style::TypeStyle;
+use crate::theme::{Ground, Ink, Skin};
+use gpui_kit::component::ElementExt;
+use gpui_kit::{Role, prelude::*, *};
+use std::{cell::Cell, rc::Rc};
+
+/// The card's height: one Caption line, the vertical padding and the border.
+pub const TIP_HEIGHT: Pixels = px(26.);
+/// The space between a control and its tooltip.
+const TIP_GAP: Pixels = SPACE_4;
+/// The space between a tooltip and the window's edge, and between a tooltip and the pointer
+/// of a region, where it clears the cursor.
+const TIP_EDGE: Pixels = SPACE_4;
+const TIP_POINTER_GAP: Pixels = SPACE_12;
+
+/// How far the tooltip card moves, vertically, from where GPUI puts it: at the pointer, or
+/// above the pointer when that would run past the bottom of the window.
+pub(super) fn tooltip_shift(
+    trigger: Option<Bounds<Pixels>>,
+    pointer: Point<Pixels>,
+    window_height: Pixels,
+) -> Pixels {
+    let flipped = pointer.y + px(1.) + TIP_HEIGHT > window_height
+        && pointer.y - TIP_HEIGHT - px(1.) >= px(0.);
+    let placed = if flipped {
+        pointer.y - TIP_HEIGHT - px(1.)
+    } else {
+        pointer.y + px(1.)
+    };
+    let wanted = match trigger {
+        None if flipped => pointer.y - TIP_POINTER_GAP - TIP_HEIGHT,
+        None => pointer.y + TIP_POINTER_GAP,
+        Some(trigger) => {
+            let below = trigger.bottom() + TIP_GAP;
+            if below + TIP_HEIGHT + TIP_EDGE <= window_height {
+                below
+            } else {
+                (trigger.top() - TIP_GAP - TIP_HEIGHT).max(px(0.))
+            }
+        }
+    };
+    wanted - placed
+}
+
+/// The words of a tooltip and what follows the last " · ": the shortcut or the hint.
+fn split_hint(text: &str) -> (&str, Option<&str>) {
+    match text.rsplit_once(" · ") {
+        Some((words, hint)) => (words, Some(hint)),
+        None => (text, None),
+    }
+}
+
+/// The tooltip card, as the gallery draws it and as a trigger shows it.
+pub fn tooltip_card(id: impl Into<ElementId>, text: &str, skin: Skin) -> Stateful<Div> {
+    let fill = skin.ground(Ground::Raised);
+    let text_ink = skin.ink(Ink::Text, fill);
+    let muted = skin.ink(Ink::Muted, fill);
+    let (words, hint) = split_hint(text);
+    div()
+        .id(id)
+        .role(Role::Tooltip)
+        .flex()
+        .items_center()
+        .gap(SPACE_8)
+        .h(TIP_HEIGHT)
+        .px(SPACE_8)
+        .bg(fill)
+        .border_1()
+        .border_color(skin.border)
+        .rounded(RADIUS_MD)
+        .shadow(floating_card_shadow())
+        .ty(Ty::Caption)
+        .whitespace_nowrap()
+        .text_color(text_ink)
+        .child(with_arrows(words, text_ink))
+        .when_some(hint, |d, hint| {
+            d.child(div().text_color(muted).child(hint.to_owned()))
+        })
+}
+
+struct Tip {
+    text: SharedString,
+    skin: Skin,
+    shift: Pixels,
+}
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        // The wrapper keeps the size GPUI measures; the card moves inside it.
+        div().child(
+            tooltip_card("tooltip", &self.text, self.skin)
+                .relative()
+                .top(self.shift),
+        )
+    }
+}
+
+/// Gives a control the tooltip `text`, under the control. The control reports its bounds for
+/// the tooltip to sit against, which adds one element to it.
+pub fn with_tooltip<E>(el: E, text: SharedString, skin: Skin) -> E
+where
+    E: StatefulInteractiveElement + ParentElement + Sized,
+{
+    let bounds = Rc::new(Cell::new(None));
+    let seen = bounds.clone();
+    el.on_prepaint(move |b, _, _| seen.set(Some(b)))
+        .tooltip(move |window, cx| tip_view(text.clone(), skin, bounds.get(), window, cx))
+}
+
+/// Gives a row or other region the tooltip `text`, beside the pointer.
+pub fn with_pointer_tooltip<E>(el: E, text: SharedString, skin: Skin) -> E
+where
+    E: StatefulInteractiveElement,
+{
+    el.tooltip(move |window, cx| tip_view(text.clone(), skin, None, window, cx))
+}
+
+fn tip_view(
+    text: SharedString,
+    skin: Skin,
+    trigger: Option<Bounds<Pixels>>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyView {
+    let shift = tooltip_shift(
+        trigger,
+        window.mouse_position(),
+        window.viewport_size().height,
+    );
+    cx.new(|_| Tip { text, skin, shift }).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TIP_HEIGHT, split_hint, tooltip_shift};
+    use gpui_kit::{Bounds, Pixels, Point, point, px, size};
+
+    fn bounds(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
+    }
+
+    /// Where the card's top ends up, given where GPUI put the tooltip.
+    fn card_top(trigger: Bounds<Pixels>, pointer: Point<Pixels>, window_height: f32) -> f32 {
+        let window_height = px(window_height);
+        let flipped = pointer.y + px(1.) + TIP_HEIGHT > window_height;
+        let gpui_top = if flipped {
+            pointer.y - TIP_HEIGHT - px(1.)
+        } else {
+            pointer.y + px(1.)
+        };
+        f32::from(gpui_top + tooltip_shift(Some(trigger), pointer, window_height))
+    }
+
+    #[test]
+    fn a_title_bar_button_gets_its_tooltip_below_the_bar_buttons() {
+        let button = bounds(1200., 5., 80., 26.);
+        for y in [6., 18., 30.] {
+            let top = card_top(button, point(px(1240.), px(y)), 900.);
+            assert_eq!(top, 35., "pointer at {y}");
+        }
+    }
+
+    #[test]
+    fn a_button_at_the_bottom_gets_its_tooltip_above_it() {
+        let button = bounds(10., 866., 80., 26.);
+        let top = card_top(button, point(px(40.), px(878.)), 900.);
+        assert_eq!(top, 866. - 4. - 26.);
+    }
+
+    #[test]
+    fn a_row_keeps_its_tooltip_beside_the_pointer() {
+        let pointer = point(px(40.), px(120.));
+        let shifted = px(121.) + tooltip_shift(None, pointer, px(900.));
+        assert_eq!(f32::from(shifted), 132.);
+        let bottom = point(px(40.), px(890.));
+        let above = px(890. - 26. - 1.) + tooltip_shift(None, bottom, px(900.));
+        assert_eq!(f32::from(above), 890. - 12. - 26.);
+    }
+
+    #[test]
+    fn the_hint_after_the_last_separator_is_split_off() {
+        assert_eq!(
+            split_hint("Toggle file tree · Ctrl+B"),
+            ("Toggle file tree", Some("Ctrl+B"))
+        );
+        assert_eq!(split_hint("Close"), ("Close", None));
+        assert_eq!(split_hint("a · b · c"), ("a · b", Some("c")));
+    }
+}
