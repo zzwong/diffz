@@ -12,7 +12,7 @@ use super::tokens::{Role as Ty, *};
 use super::type_style::TypeStyle;
 use crate::theme::{Ground, Ink, Skin, Tone};
 use gpui_kit::base::FocusTrapElement as _;
-use gpui_kit::component::{Icon, IconName, Sizable, spinner::Spinner};
+use gpui_kit::component::{ElementExt, Icon, IconName, Sizable, spinner::Spinner};
 use gpui_kit::{Role, prelude::*, *};
 use std::{cell::Cell, rc::Rc};
 
@@ -94,31 +94,65 @@ struct SummaryShortcuts {
 pub(crate) struct PanelPress {
     held: Cell<Option<KeyboardButton>>,
     armed: Cell<bool>,
-    layout: Cell<Option<(Bounds<Pixels>, Point<Pixels>)>>,
+    layout: std::cell::RefCell<Option<PressLayout>>,
+}
+
+struct PressLayout {
+    bounds: Bounds<Pixels>,
+    offset: Point<Pixels>,
+    tip: Rc<super::TipBounds>,
+}
+
+impl PressLayout {
+    fn covered(&self) -> bool {
+        self.tip
+            .get()
+            .is_some_and(|tip| tip.intersects(&self.bounds))
+    }
 }
 
 impl PanelPress {
-    pub(crate) fn observe(&self, control: Bounds<Pixels>, scroll: &ScrollHandle) {
+    pub(crate) fn observe(
+        state: &Entity<Self>,
+        control: Bounds<Pixels>,
+        scroll: &ScrollHandle,
+        window: &Window,
+        cx: &mut App,
+    ) {
         let bounds = control.dilate(SPACE_4);
-        self.layout.set(Some((bounds, scroll.offset())));
-        if scroll.bounds().intersect(&bounds) != bounds {
-            self.armed.set(false);
+        let tip = super::watch_tip(window, cx);
+        let press = state.read(cx);
+        let previous = press.layout.replace(Some(PressLayout {
+            bounds,
+            offset: scroll.offset(),
+            tip,
+        }));
+        // The tooltip paints after the controls. Check the previous frame
+        // before replacing it, even if the tip disappears before key-up.
+        if scroll.bounds().intersect(&bounds) != bounds || previous.is_some_and(|p| p.covered()) {
+            press.armed.set(false);
         }
     }
 
     fn visible(&self, scroll: &ScrollHandle, window: &mut Window) -> bool {
-        let Some((bounds, offset)) = self.layout.get() else {
+        let layout = self.layout.borrow();
+        let Some(layout) = layout.as_ref() else {
             return false;
         };
+        let PressLayout { bounds, offset, .. } = *layout;
         if scroll.offset() == offset && scroll.bounds().intersect(&bounds) == bounds {
-            return true;
+            return !layout.covered();
         }
         scroll.set_offset(offset + point(px(0.), scroll.bounds().top() - bounds.top() + SPACE_8));
         window.refresh();
         false
     }
 
-    pub(crate) fn guard(row: Div, scroll: &ScrollHandle, state: &Entity<Self>) -> Div {
+    pub(crate) fn guard<E: InteractiveElement>(
+        row: E,
+        scroll: &ScrollHandle,
+        state: &Entity<Self>,
+    ) -> E {
         let down = state.clone();
         let up = state.clone();
         let down_scroll = scroll.clone();
@@ -158,18 +192,18 @@ impl PanelPress {
 
 impl RenderOnce for SummaryShortcuts {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let state = window.use_state(cx, |_, _| PanelPress::default());
-        let row = div()
-            .flex()
-            .mt(SPACE_6)
-            .gap(SPACE_6)
-            .children(self.cells.into_iter().map(|cell| cell.test_support()));
-        PanelPress::guard(row, &self.scroll, &state).on_children_prepainted(move |cells, _, cx| {
-            // The status can scroll away while the shortcuts still fit.
-            if let Some(cell) = cells.first() {
-                state.read(cx).observe(*cell, &self.scroll);
-            }
-        })
+        // A header tooltip can cover one shortcut without hiding its neighbours.
+        let cells = self.cells.into_iter().enumerate().map(|(index, cell)| {
+            let state =
+                window.use_keyed_state(("summary-press", index), cx, |_, _| PanelPress::default());
+            let scroll = self.scroll.clone();
+            PanelPress::guard(cell, &scroll, &state)
+                .test_support()
+                .on_prepaint(move |bounds, window, cx| {
+                    PanelPress::observe(&state, bounds, &scroll, window, cx);
+                })
+        });
+        div().flex().mt(SPACE_6).gap(SPACE_6).children(cells)
     }
 }
 

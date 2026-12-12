@@ -71,6 +71,113 @@ fn passed_group(cx: &mut TestAppContext) -> (Entity<Workbench>, &mut VisualTestC
     (app, visual)
 }
 
+fn hover_tip(visual: &mut VisualTestContext, x: f32, y: f32) {
+    visual.simulate_mouse_move(point(px(x), px(y)), None, Default::default());
+    visual
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    visual.run_until_parked();
+    visual.update(settle);
+}
+
+#[gpui_kit::test]
+fn checks_tooltip_at_key_down_requires_a_fresh_press(cx: &mut TestAppContext) {
+    covered_group(cx, "space", false);
+}
+
+#[gpui_kit::test]
+fn checks_tooltip_during_a_press_cancels_it_even_after_leaving(cx: &mut TestAppContext) {
+    covered_group(cx, "enter", true);
+}
+
+fn covered_group(cx: &mut TestAppContext, key: &'static str, during: bool) {
+    let (app, v) = passed_group(cx);
+    let tip = v.update(|w, c| {
+        if during {
+            down(w, c, key, false);
+        }
+        crate::design::watch_tip(w, c)
+    });
+    hover_tip(v, 640., 533.);
+    v.update(|w, c| {
+        let label = w.find(GROUP).bounds();
+        assert!(
+            tip.get()
+                .unwrap()
+                .contains(&point(label.left() + px(32.), label.center().y))
+        );
+        if !during {
+            down(w, c, key, false);
+        }
+    });
+    if during {
+        v.simulate_mouse_move(point(px(400.), px(300.)), None, Default::default());
+    }
+    v.update(|w, c| {
+        crate::design::watch_tip(w, c);
+        settle(w, c);
+    });
+    v.update(|w, c| {
+        assert!(tip.get().is_none());
+        up(w, c, key);
+        settle(w, c);
+        assert!(
+            app.read(c)
+                .active
+                .as_ref()
+                .unwrap()
+                .expanded_checks
+                .is_empty()
+        );
+        assert_revealed(w, GROUP);
+        w.press(key, c);
+        settle(w, c);
+        assert_revealed(w, GROUP);
+        let first = w.find(("check", 24usize)).bounds();
+        assert_eq!(w.find(LIST).bounds().intersect(&first), first);
+    });
+}
+
+#[gpui_kit::test]
+fn summary_tooltip_blocks_only_the_covered_shortcut(cx: &mut TestAppContext) {
+    for covered in [true, false] {
+        let (app, v) = description(long_change(), cx);
+        let tip = v.update(|w, c| {
+            w.press("down", c);
+            w.press("down", c);
+            if covered {
+                w.press("tab", c);
+                w.press("tab", c);
+            }
+            w.press("end", c);
+            w.press("space", c);
+            settle(w, c);
+            crate::design::watch_tip(w, c)
+        });
+        hover_tip(v, 880., 87.);
+        v.update(|w, c| {
+            let bounds = tip.get().unwrap();
+            assert!(bounds.intersects(&w.find("summary-annotations").bounds()));
+            assert!(!bounds.intersects(&w.find("summary-comments").bounds()));
+            w.press("enter", c);
+            settle(w, c);
+            if covered {
+                assert_eq!(app.read(c).shown_kind(), ContextKind::Description);
+                assert_description_ring(w, "summary-annotations");
+            } else {
+                assert_eq!(app.read(c).shown_kind(), ContextKind::Comments);
+            }
+        });
+        if covered {
+            v.update(|w, c| {
+                assert!(tip.get().is_none());
+                w.press("enter", c);
+                assert_eq!(app.read(c).shown_kind(), ContextKind::Annotations);
+            });
+        }
+    }
+}
+
 #[gpui_kit::test]
 fn hidden_checks_enter_reveals_before_expanding(cx: &mut TestAppContext) {
     check_press(cx, "enter", "home");

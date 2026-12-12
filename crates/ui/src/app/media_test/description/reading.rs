@@ -230,17 +230,65 @@ enum Pointer {
 }
 
 fn follow_tab(cx: &mut TestAppContext, panel: &'static str, ready: bool, input: Pointer) {
-    let host = if ready {
-        "example.org"
-    } else {
-        "images.example.org"
+    let stop = if ready { Stop::Picture } else { Stop::Load };
+    follow_growth(cx, panel, stop, input, false);
+}
+
+#[gpui_kit::test]
+fn resize_follows_video_through_late_growth(cx: &mut TestAppContext) {
+    follow_growth(cx, DESCRIPTION, Stop::Video, Pointer::Motion, true);
+}
+
+#[gpui_kit::test]
+fn resize_follows_load_through_late_growth(cx: &mut TestAppContext) {
+    follow_growth(cx, DESCRIPTION, Stop::Load, Pointer::Motion, true);
+}
+
+#[gpui_kit::test]
+fn resize_follows_picture_through_late_growth(cx: &mut TestAppContext) {
+    follow_growth(cx, DESCRIPTION, Stop::Picture, Pointer::Motion, true);
+}
+
+#[gpui_kit::test]
+fn evidence_resize_follows_keyboard_focus_until_new_input(cx: &mut TestAppContext) {
+    for stop in [Stop::Load, Stop::Picture] {
+        follow_growth(cx, EVIDENCE, stop, Pointer::Motion, true);
+    }
+    for input in [Pointer::Wheel, Pointer::Press] {
+        follow_growth(cx, EVIDENCE, Stop::Picture, input, true);
+    }
+}
+
+#[derive(PartialEq)]
+enum Stop {
+    Video,
+    Picture,
+    Load,
+}
+
+fn follow_growth(
+    cx: &mut TestAppContext,
+    panel: &'static str,
+    stop: Stop,
+    input: Pointer,
+    resize: bool,
+) {
+    let ready = stop == Stop::Picture;
+    let last = match stop {
+        Stop::Video => "https://github.com/user-attachments/assets/demo.mp4",
+        Stop::Picture => "![Map](https://example.org/map)",
+        Stop::Load => "![Map](https://images.example.org/map)",
     };
     let body = format!(
-        "{}![Map](https://{host}/map)\n\n{}",
+        "{}{last}\n\n{}",
         "![Lake](https://example.org/lake)\n\n".repeat(18),
         "![Later](https://images.example.org/later)\n\n".repeat(6)
     );
-    let target = ("description-item", 18usize);
+    let target = if stop == Stop::Video {
+        ("video-open", body.find(last).unwrap())
+    } else {
+        ("description-item", 18usize)
+    };
     let mut holds = cx.update(crate::media::hold_decode_slots);
     let blobs = Arc::new(Blobs::default());
     let (app, v) = open(cx, &body, blobs.clone());
@@ -270,7 +318,11 @@ fn follow_tab(cx: &mut TestAppContext, panel: &'static str, ready: bool, input: 
         let clip = w.find(panel).bounds();
         let ring = w.find(target).bounds().dilate(px(3.));
         assert_eq!(clip.intersect(&ring), ring);
-        if !ready {
+        if stop == Stop::Video {
+            let card = w.find(("video-card", target.1)).bounds();
+            assert_eq!(clip.intersect(&card), card);
+        }
+        if stop == Stop::Load {
             for id in ["description-host", "description-action"] {
                 let bounds = w.find((id, 18usize)).bounds().dilate(px(3.));
                 assert_eq!(clip.intersect(&bounds), bounds);
@@ -296,12 +348,32 @@ fn follow_tab(cx: &mut TestAppContext, panel: &'static str, ready: bool, input: 
             w.mouse_position() + point(px(2.), px(0.)),
         )
     });
+    if resize {
+        v.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.), px(4000.))),
+            ..Default::default()
+        });
+        settle(v);
+        let above = ("description-image", 17usize);
+        v.update(|w, _| {
+            assert!(!w.find(target).visible());
+            assert!(!w.find(above).visible());
+        });
+        v.simulate_resize(size(px(1360.), px(900.)));
+        settle(v);
+        v.update(|w, _| {
+            check(w);
+            assert!(w.find(above).visible());
+            assert_eq!(w.find(above).bounds().size.height, px(88.));
+        });
+    }
     let center = v.update(|w, _| w.find(target).bounds().center());
     match input {
         Pointer::Motion => v.simulate_mouse_move(position, None, Default::default()),
         Pointer::Press => v.simulate_mouse_down(center, MouseButton::Left, Default::default()),
         Pointer::Wheel => v.simulate_event(ScrollEvent {
-            position,
+            position: center,
             delta: ScrollDelta::Pixels(point(px(0.), px(4.))),
             ..Default::default()
         }),
@@ -321,18 +393,23 @@ fn follow_tab(cx: &mut TestAppContext, panel: &'static str, ready: bool, input: 
             .count();
         assert!(grown >= 2, "{grown} preceding pictures grew");
         assert!(focus.is_focused(w));
-        let map = app
-            .read(c)
-            .media
-            .description
-            .as_ref()
-            .unwrap()
-            .image(18)
-            .unwrap();
-        assert_eq!(
-            blobs.images.lock().unwrap().contains(&map.picture.source),
-            ready
-        );
+        if resize {
+            assert!(w.find(("description-image", 17usize)).bounds().size.height > px(88.));
+        }
+        if stop != Stop::Video {
+            let map = app
+                .read(c)
+                .media
+                .description
+                .as_ref()
+                .unwrap()
+                .image(18)
+                .unwrap();
+            assert_eq!(
+                blobs.images.lock().unwrap().contains(&map.picture.source),
+                ready
+            );
+        }
         if matches!(input, Pointer::Motion) {
             check(w);
         } else {

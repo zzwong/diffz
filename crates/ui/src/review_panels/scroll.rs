@@ -20,6 +20,7 @@ pub(crate) struct PanelList {
     page_changed: Rc<Cell<bool>>,
     pub(super) reveal: Rc<Cell<Option<RevealRequest>>>,
     keyboard: Rc<RefCell<Option<WeakFocusHandle>>>,
+    scroll_override: Rc<Cell<bool>>,
 }
 
 impl PanelList {
@@ -31,6 +32,7 @@ impl PanelList {
             page_changed: Default::default(),
             reveal: Default::default(),
             keyboard: Default::default(),
+            scroll_override: Default::default(),
         }
     }
 
@@ -51,21 +53,26 @@ impl PanelList {
     pub(super) fn track_input<E: InteractiveElement>(&self, pane: E) -> E {
         let wheel = self.clone();
         let pointer = self.clone();
-        let keyboard = self.keyboard.clone();
-        pane.on_scroll(move |_, _, _| wheel.stop_following())
-            .capture_any_mouse_down(move |_, _, _| pointer.stop_following())
+        let keys = self.clone();
+        pane.on_scroll(move |_, _, _| wheel.manual_scroll())
+            .capture_any_mouse_down(move |_, _, _| {
+                pointer.reveal.take();
+                pointer.keyboard.take();
+            })
             .capture_key_down(move |event, window, cx| {
                 // Expanding a disclosure with the keyboard can leave focus on
                 // the same stop that previously received a pointer press.
                 if !event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    keyboard.replace(window.focused(cx).map(|f| f.downgrade()));
+                    keys.scroll_override.set(false);
+                    keys.keyboard
+                        .replace(window.focused(cx).map(|f| f.downgrade()));
                 }
             })
     }
 
-    fn stop_following(&self) {
+    fn manual_scroll(&self) {
         self.reveal.take();
-        self.keyboard.take();
+        self.scroll_override.set(true);
     }
 
     pub(super) fn keyboard_focus(&self, focus: &FocusHandle, window: &Window) -> bool {
@@ -146,7 +153,7 @@ impl PanelList {
             "end" => offset.y = -self.scroll.max_offset().y,
             _ => return false,
         }
-        self.stop_following();
+        self.manual_scroll();
         offset.y = offset.y.clamp(-self.scroll.max_offset().y, px(0.));
         // Page through cards, never through their secondary actions. Header
         // focus and lists without page targets (Checks) keep scroll-only keys.
@@ -343,7 +350,7 @@ impl RenderOnce for PanelItem {
             .on_children_prepainted(move |bounds, window, cx| {
                 let control = bounds[0];
                 if let Some(press) = &press {
-                    press.read(cx).observe(control, &self.list.scroll);
+                    PanelPress::observe(press, control, &self.list.scroll, window, cx);
                 }
                 if let Some((targets, handle)) = &target {
                     targets.borrow_mut().push((handle.clone(), control));
@@ -366,23 +373,27 @@ impl RenderOnce for PanelItem {
                 );
                 let last = previous.replace(Some((focus.clone(), geometry, shown.get())));
                 let paged = self.list.targets.is_some();
-                // GPUI switches to mouse modality on motion alone. Remember how
-                // this stop gained focus until a press or scroll takes over.
-                if last.as_ref().is_none_or(|(old, ..)| old != focus) {
+                let resized = last
+                    .as_ref()
+                    .is_some_and(|(_, (old, ..), _)| *old != viewport);
+                // Scrolling pauses keyboard following without changing how the
+                // stop gained focus. Once resize reveals it, later pictures can
+                // still grow above it, even if the pointer has moved.
+                let new_focus = last.as_ref().is_none_or(|(old, ..)| old != focus);
+                if new_focus || (resized && !paged) {
+                    self.list.scroll_override.set(false);
+                }
+                if new_focus {
                     self.list
                         .keyboard
                         .replace(window.last_input_was_keyboard().then(|| focus.clone()));
                 }
-                // A stationary wheel leaves keyboard modality intact. Reflow
-                // should follow a visible stop, not one the reader left behind.
                 // Paged lists also keep hidden openers inert across a resize.
-                let resized = last
-                    .as_ref()
-                    .is_some_and(|(_, (old, ..), _)| *old != viewport);
                 let unchanged = last.is_some_and(|(old, bounds, visible)| {
                     old == *focus && (bounds == geometry || (!visible && (paged || !resized)))
                 });
-                let keyboard = self.list.keyboard.borrow().as_ref() == Some(focus);
+                let keyboard = !self.list.scroll_override.get()
+                    && self.list.keyboard.borrow().as_ref() == Some(focus);
                 if unchanged || !(requested || paged || keyboard || resized) {
                     return;
                 }
