@@ -491,7 +491,12 @@ fn description_reveals_release_actions_and_notes(cx: &mut TestAppContext) {
         commit: remote.head.clone(),
         date: None,
         commits: 1,
-        files: vec![],
+        files: vec![diffz_core::review_details::ReleaseFile {
+            path: "new.txt".into(),
+            additions: 1,
+            deletions: 0,
+            previous: None,
+        }],
         notes: Some("Shorten the greeting.".into()),
         url: Some("https://example.com/v2".into()),
         shas: vec![],
@@ -502,7 +507,12 @@ fn description_reveals_release_actions_and_notes(cx: &mut TestAppContext) {
         for key in ["down", "down", "tab", "tab"] {
             window.press(key, cx);
         }
-        for id in ["release-actions", "release-actions", "release-disclosure"] {
+        for id in [
+            "release-actions",
+            "release-actions",
+            "release-actions",
+            "release-disclosure",
+        ] {
             window.press("end", cx);
             let item = (id, 0usize);
             assert!(!window.find(item).visible());
@@ -513,6 +523,21 @@ fn description_reveals_release_actions_and_notes(cx: &mut TestAppContext) {
         window.press("enter", cx);
         assert!(app.read(cx).release_notes.contains(&0));
         assert_description_ring(window, ("release-disclosure", 0usize));
+        for _ in 0..3 {
+            window.press("shift-tab", cx);
+        }
+        window.press("enter", cx);
+        assert_eq!(app.read(cx).release_filter, Some(0));
+        window.press("shift-tab", cx);
+        assert_eq!(window.find("release-reset").focused(), Some(true));
+        window.press("enter", cx);
+        settle(window, cx);
+        assert_eq!(app.read(cx).release_filter, None);
+        assert!(window.try_find("release-reset").is_none());
+        assert!(app.read(cx).context_selector.is_focused(window));
+        window.press("right", cx);
+        assert_eq!(app.read(cx).shown_kind(), ContextKind::Comments);
+        assert!(app.read(cx).context_selector.is_focused(window));
     });
 }
 

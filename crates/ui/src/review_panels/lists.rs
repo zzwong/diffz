@@ -565,7 +565,10 @@ impl Workbench {
                         .style(ButtonStyle::Quiet)
                         .on(on)
                         .tooltip("Stop narrowing the file tree to one release")
-                        .on_click(cx.listener(|a, _, _, c| a.filter_release(None, c))),
+                        .on_click(cx.listener(|a, _, window, cx| {
+                            a.context_selector.focus(window, cx);
+                            a.filter_release(None, cx);
+                        })),
                 ),
             );
         }
