@@ -406,9 +406,9 @@ impl Workbench {
                                 .focus_handle(&self.composer.reply_controls[ix + 1])
                                 .on(on)
                                 .tooltip("Remove")
-                                .on_click(
-                                    cx.listener(move |a, _, w, c| a.remove_saved_reply(ix, w, c)),
-                                ),
+                                .on_click(cx.listener(
+                                    move |a, event, w, c| a.remove_saved_reply(ix, event, w, c),
+                                )),
                             ),
                     ));
                 }

@@ -1,6 +1,131 @@
 use super::*;
 use diffz_core::domain::SavedReply;
 
+fn visible_control(cx: &mut VisualTestContext, name: &'static str) {
+    // The footer can wrap differently once focus enters the list.
+    let rows = cx.debug_bounds("comment-menu-rows").unwrap();
+    let menu = cx.debug_bounds("comment-slash-menu").unwrap();
+    inside(cx, menu, &["comment-menu-rows"]);
+    inside(cx, rows, &[name]);
+}
+
+fn wheel(cx: &mut VisualTestContext, delta: f32) -> Bounds<Pixels> {
+    let rows = cx.debug_bounds("comment-menu-rows").unwrap();
+    cx.simulate_event(gpui_kit::ScrollEvent {
+        position: rows.center(),
+        delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(delta))),
+        ..Default::default()
+    });
+    cx.update(|w, c| w.render_frame(c));
+    rows
+}
+
+#[gpui_kit::test]
+fn composer_wheel_then_tab_reveals_the_selected_remove_before_activation(cx: &mut TestAppContext) {
+    let (app, cx) = compose(cx, 280.);
+    cx.update(|_, c| {
+        app.update(c, |a, _| {
+            a.settings.saved_replies = (1..=30)
+                .map(|i| SavedReply {
+                    title: format!("Stop {i:02}"),
+                    body: format!("Check stop {i:02}."),
+                })
+                .collect();
+        })
+    });
+    cx.simulate_keystrokes("/ down down enter");
+    for (key, first) in [("tab", "Stop 01"), ("shift-tab", "Stop 02")] {
+        writing(cx, &app, Some(SlashMenu::Replies));
+        let rows = wheel(cx, -360.);
+        cx.update(|w, c| {
+            w.render_frame(c);
+            assert_eq!(app.read(c).composer.comment_slash_index, 1);
+        });
+        assert!(cx.debug_bounds("remove-reply-0").unwrap().bottom() < rows.top());
+        press(cx, key);
+        cx.update(|w, c| {
+            w.render_frame(c);
+            let a = app.read(c);
+            assert_eq!(a.settings.saved_replies[0].title, first);
+            assert!(a.composer.reply_controls[1].is_focused(w));
+        });
+        visible_control(cx, "remove-reply-0");
+        // Scrolling after Tab must not let Space delete an invisible reply either.
+        wheel(cx, -360.);
+        assert!(cx.debug_bounds("remove-reply-0").unwrap().bottom() < rows.top());
+        press(cx, "space");
+        cx.update(|w, c| {
+            w.render_frame(c);
+            let a = app.read(c);
+            assert_eq!(a.settings.saved_replies[0].title, first);
+            assert!(a.composer.reply_controls[1].is_focused(w));
+        });
+        visible_control(cx, "remove-reply-0");
+        press(cx, "space");
+    }
+    writing(cx, &app, Some(SlashMenu::Replies));
+    cx.update(|_, c| {
+        let replies = &app.read(c).settings.saved_replies;
+        assert_eq!(replies.len(), 28);
+        assert_eq!(replies[0].title, "Stop 03");
+    });
+}
+
+#[gpui_kit::test]
+fn composer_wheel_then_tab_reveals_table_controls_and_language_back(cx: &mut TestAppContext) {
+    let (app, cx) = compose(cx, 280.);
+    // Constrain the picker until even the short steps scroll.
+    cx.simulate_resize(size(px(900.), px(330.)));
+    cx.simulate_keystrokes("/");
+    writing(cx, &app, Some(SlashMenu::Commands));
+    wheel(cx, -200.);
+    let commands = cx.update(|_, c| app.read(c).composer.menu_scroll.clone());
+    assert!(commands.offset().y < px(0.));
+    cx.simulate_keystrokes("up down");
+    writing(cx, &app, Some(SlashMenu::Commands));
+    assert_eq!(commands.offset().y, px(0.));
+    press(cx, "enter");
+    writing(cx, &app, Some(SlashMenu::Table));
+    let rows = wheel(cx, -200.);
+    assert!(cx.debug_bounds("comment-menu-back").unwrap().top() < rows.top());
+    for (key, name) in [
+        ("tab", "columns"),
+        ("shift-tab", "table-fewer-0"),
+        ("shift-tab", "comment-menu-back"),
+        ("shift-tab", "insert-table"),
+        ("shift-tab", "table-more-1"),
+        ("shift-tab", "rows"),
+    ] {
+        press(cx, key);
+        cx.update(|w, c| {
+            w.render_frame(c);
+            let editor = &app.read(c).composer;
+            let control = match name {
+                "columns" => editor.table_columns_input.read(c).focus_handle(c),
+                "table-fewer-0" => editor.table_buttons.fewer[0].clone(),
+                "comment-menu-back" => editor.menu_back.clone(),
+                "insert-table" => editor.table_buttons.insert.clone(),
+                "table-more-1" => editor.table_buttons.more[1].clone(),
+                _ => editor.table_rows_input.read(c).focus_handle(c),
+            };
+            assert!(control.is_focused(w), "{name}");
+        });
+        visible_control(cx, name);
+    }
+    cx.simulate_keystrokes("tab tab tab");
+    press(cx, "enter");
+    cx.simulate_keystrokes("down enter");
+    writing(cx, &app, Some(SlashMenu::Language));
+    let rows = wheel(cx, -200.);
+    assert!(cx.debug_bounds("comment-menu-back").unwrap().top() < rows.top());
+    press(cx, "tab");
+    cx.update(|w, c| {
+        w.render_frame(c);
+        assert!(app.read(c).composer.menu_back.is_focused(w));
+    });
+    visible_control(cx, "comment-menu-back");
+}
+
 fn picker(cx: &mut VisualTestContext, app: &Entity<Workbench>, step: SlashMenu, items: usize) {
     let scroll = cx.update(|w, c| {
         w.render_frame(c);

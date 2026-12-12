@@ -495,7 +495,23 @@ impl Workbench {
             .collect();
     }
 
-    fn remove_saved_reply(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn remove_saved_reply(
+        &mut self,
+        index: usize,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A wheel scroll can hide an already focused button. Reveal it instead
+        // of deleting a reply the reader cannot see.
+        let scroll = &self.composer.menu_scroll;
+        if let ClickEvent::Keyboard(key) = event
+            && scroll.bounds().intersect(&key.bounds) != key.bounds
+        {
+            scroll.scroll_to_item(index + 2);
+            cx.notify();
+            return;
+        }
         self.settings.saved_replies.remove(index);
         self.composer.reply_controls.pop();
         self.save_settings(cx);

@@ -36,6 +36,7 @@ pub(crate) struct ComposerState {
     pub menu_focus: FocusHandle,
     pub menu_back: FocusHandle,
     pub menu_scroll: ScrollHandle,
+    menu_target: Option<(FocusHandle, Size<Pixels>)>,
     /// Back, then one Remove button per saved reply, in tab order.
     pub reply_controls: Vec<FocusHandle>,
     pub reading_thread: bool,
@@ -73,6 +74,7 @@ impl ComposerState {
             menu_focus: cx.focus_handle(),
             menu_back: cx.focus_handle(),
             menu_scroll: ScrollHandle::new(),
+            menu_target: None,
             reply_controls: Vec::new(),
             reading_thread: false,
             comment_preview: false,
@@ -128,27 +130,43 @@ impl ComposerState {
         (!self.menu_back.is_focused(window) && (index != 0 || can_save)).then_some(index)
     }
 
-    pub fn sync_reply_focus(&mut self, window: &Window) {
-        // Read focus before layout: GPUI sends focus notifications after paint,
-        // which would leave a newly focused button offscreen for a frame.
-        if self.comment_slash == Some(SlashMenu::Replies)
-            && let Some(index) = self
-                .reply_controls
-                .iter()
-                .position(|h| h.is_focused(window))
-            && self.comment_slash_index != index
-        {
-            self.comment_slash_index = index;
-            // Back precedes the Save action and the first reply.
-            self.menu_scroll
-                .scroll_to_item(if index == 0 { 0 } else { index + 1 });
+    pub fn sync_menu_focus(&mut self, window: &Window, cx: &App) {
+        // Read focus before layout. The cursor can stay on the same reply while
+        // the wheel moves it out of sight and Tab moves focus into its button.
+        let target = window
+            .focused(cx)
+            .filter(|_| self.menu_focus.contains_focused(window, cx))
+            .map(|focus| (focus, window.viewport_size()));
+        if self.menu_target == target {
+            return;
         }
+        self.menu_target = target;
+        let Some((focus, _)) = &self.menu_target else {
+            return;
+        };
+        let row = match self.comment_slash {
+            Some(SlashMenu::Replies) => {
+                let Some(index) = self.reply_controls.iter().position(|h| h == focus) else {
+                    return;
+                };
+                self.comment_slash_index = index;
+                // Back precedes Save and the first reply.
+                if index == 0 { 0 } else { index + 1 }
+            }
+            Some(SlashMenu::Language) => 0,
+            Some(SlashMenu::Table) if focus == &self.menu_back => 0,
+            Some(SlashMenu::Table) if focus == &self.table_buttons.insert => 2,
+            Some(SlashMenu::Table) => 1,
+            _ => return,
+        };
+        self.menu_scroll.scroll_to_item(row);
     }
 
     pub fn reset(&mut self) {
         self.body_scroll = ScrollHandle::new();
         self.body_target = None;
         self.menu_scroll = ScrollHandle::new();
+        self.menu_target = None;
         self.reply_controls.clear();
         self.reading_thread = false;
         self.comment_preview = false;

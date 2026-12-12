@@ -389,8 +389,11 @@ picker, Tab enters Columns and Shift-Tab enters Rows. Both then cycle through
 Back, the steppers, the fields and Insert, skipping disabled controls.
 Saved replies skips Save This Draft when the draft is empty or already saved.
 If no action is available, Tab reaches Back. Otherwise Tab reaches the
-selected reply’s Remove button when there is one. Its icon
-uses the cursor row’s `on_accent` ink. When Back has focus, Save This Draft
+selected reply’s Remove button when there is one. The picker reveals each
+control as it gains focus, even after a wheel scroll. If you scroll the
+focused Remove button out of view, Enter or Space reveals it instead of
+removing the reply. Its icon uses the cursor row’s `on_accent` ink.
+When Back has focus, Save This Draft
 does not show the cursor. Removing a reply returns focus to the
 textarea and reveals the next reply, or the previous one at the end.
 Esc closes the picker and returns to the textarea before it closes the form.

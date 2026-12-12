@@ -184,7 +184,7 @@ impl Workbench {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.composer.sync_reply_focus(window);
+        self.composer.sync_menu_focus(window, cx);
         let skin = self.skin();
         let on = Ground::Raised;
         let Some(active) = &self.active else {
@@ -547,7 +547,6 @@ impl Workbench {
                         };
                         a.composer.reply_controls[index].focus(w, c);
                     } else if step == SlashMenu::Language {
-                        a.composer.menu_scroll.scroll_to_item(0);
                         a.composer.menu_back.focus(w, c);
                     } else {
                         a.escape_panel(w, c);
