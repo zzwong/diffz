@@ -147,6 +147,11 @@ A row can be current and under the cursor at once. Then the cursor look wins
 and the row keeps Semibold. Hover is the `control_hover` fill. Focus is the
 ring. None of these depends on animation.
 
+Home's inbox follows the same split. The selected row is what the briefing
+shows, so it is current, the tint the sidebar's current row wears. It takes
+the cursor look only while keys move the selection, and a click or opening
+Home puts it back to current.
+
 A list that applies a choice, such as the theme picker, marks the row in use
 with a check at its end, so the cursor and the applied row are told apart even
 when the cursor sits on the applied one.
@@ -227,7 +232,8 @@ state directory and opens no review.
   can be set in the code font), match letters, one or several keycaps, a check
   for the row in use, an optional code prefix (a short SHA), a line of chips, a
   tooltip and an accessory button, `section_label`, `SectionHeading`, `Card`
-  and `Row`.
+  (`flat` drops its frame for a surface that already is a card, such as a
+  popover) and `Row`.
 - `frames.rs`: `PanelHeader`, `TitleSelector` (a panel's title as a control
   that opens a menu of the panel's kinds), `Overlay` (a centred modal, Picker
   560 px or Sheet 680 px wide, a fill overlay that covers the window less 24 px
@@ -269,7 +275,10 @@ keep focus in. An anchored menu opens below its anchor and flips above it,
 and stays 8 px inside the window. Up and Down move between its rows, and a
 second click on its anchor closes it. An anchored overlay that holds a long
 form takes `max_height` for the room the window has, and scrolls past it.
-The backdrop is black at 45%.
+A sheet with a menu hanging from its toolbar takes `min_height` while the menu
+is open (`SHEET_WITH_MENU_HEIGHT`, 360 px), and the menu's `max_height` is
+what is left of the sheet below its anchor (`menu_room_in_sheet`), so the
+menu opens inside the sheet's frame. The backdrop is black at 45%.
 
 A keycap draws arrows and Enter as icons. Noto Sans has no arrow glyphs,
 and the face fontconfig falls back to draws them too small to read at the

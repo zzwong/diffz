@@ -1270,6 +1270,45 @@ impl Gallery {
                             ),
                     ),
                 ),
+                specimen(
+                    "Flat card of rows",
+                    Some("No frame of its own, for a surface that already is a card."),
+                    skin,
+                    div()
+                        .w(px(360.))
+                        .max_w_full()
+                        .p(SPACE_4)
+                        .rounded(RADIUS_LG)
+                        .border_1()
+                        .border_color(skin.border)
+                        .bg(skin.ground(Ground::Raised))
+                        .child(div().px(SPACE_4).child(section_label(
+                            "flat-label",
+                            "Sidebar",
+                            skin,
+                            on,
+                        )))
+                        .child(
+                            card("flat-card", "Sidebar", skin)
+                                .flat()
+                                .row(
+                                    row("flat-saved", "Saved repos", skin)
+                                        .subtitle("Repos you keep on Home")
+                                        .control(chip(
+                                            "flat-saved-chip",
+                                            "On",
+                                            Some(Tone::Ok),
+                                            skin,
+                                            on,
+                                        )),
+                                )
+                                .row(
+                                    row("flat-starred", "Starred repos", skin)
+                                        .subtitle("From gh; hide if you star a lot")
+                                        .control(chip("flat-starred-chip", "Off", None, skin, on)),
+                                ),
+                        ),
+                ),
             ],
         );
         vec![rows, containers]

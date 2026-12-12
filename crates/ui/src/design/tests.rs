@@ -661,3 +661,17 @@ fn the_menu_of_a_selector_in_a_narrow_panel_at_the_window_edge_stays_inside(
     );
     assert!(card.top() >= anchor.bottom(), "it opens below the selector");
 }
+
+#[test]
+fn a_menu_under_a_sheet_toolbar_fits_inside_the_sheet() {
+    // A toolbar's bottom edge 152 px down leaves the sheet's height less its top and the
+    // gaps around the menu.
+    let room = menu_room_in_sheet(px(152.));
+    assert_eq!(f32::from(room), 72. + 360. - 152. - 4. - 8.);
+    assert!(
+        MODAL_TOP + SHEET_WITH_MENU_HEIGHT >= px(152.) + ANCHORED_GAP + room,
+        "the menu ends inside the sheet"
+    );
+    // An anchor near the sheet's bottom edge still gets a menu worth scrolling in.
+    assert_eq!(menu_room_in_sheet(px(430.)), MENU_MIN_ROOM);
+}

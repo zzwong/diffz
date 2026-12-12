@@ -1,7 +1,7 @@
 use super::*;
 use crate::design::{
-    ButtonStyle, NoticeTone, PICKER_WIDTH, Role as Ty, SPACE_8, SPACE_12, TypeStyle, button, field,
-    notice,
+    BAR_HEIGHT, ButtonStyle, NoticeTone, PICKER_WIDTH, Role as Ty, SPACE_8, SPACE_12, TypeStyle,
+    button, field, notice,
 };
 use crate::theme::Ground;
 use gpui_kit::component::IconName;
@@ -149,14 +149,16 @@ impl Render for Workbench {
             if overlay_inspector {
                 body = body.child(
                     div()
+                        .debug_selector(|| "inspector-overlay".into())
                         .absolute()
-                        .top_0()
+                        // Below the toolbar, so the toolbar's buttons, which include the
+                        // one that closes this panel, stay in reach at the narrowest window.
+                        .top(BAR_HEIGHT)
                         .bottom_0()
                         .right_0()
                         .w(px(self.overview_width))
                         .h_flex()
-                        // The panel floats over the toolbar; without this a click on its
-                        // header also reaches the toolbar button underneath.
+                        // Without this a click on the panel also reaches the diff beneath.
                         .occlude()
                         .child(self.inspector(cx))
                         .child(self.panel_divider(false, cx)),

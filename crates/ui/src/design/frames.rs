@@ -363,6 +363,7 @@ pub struct Overlay {
     scroll: Option<ScrollHandle>,
     heading: Option<AnyElement>,
     max_height: Option<Pixels>,
+    min_height: Option<Pixels>,
     children: Vec<AnyElement>,
     footer: Option<AnyElement>,
 }
@@ -421,6 +422,7 @@ impl Overlay {
             scroll: None,
             heading: None,
             max_height: None,
+            min_height: None,
             children: Vec::new(),
             footer: None,
         }
@@ -481,6 +483,12 @@ impl Overlay {
         self
     }
 
+    /// Keeps a modal at least this tall, for a surface whose own menu opens inside it.
+    pub fn min_height(mut self, height: Pixels) -> Self {
+        self.min_height = Some(height);
+        self
+    }
+
     pub fn track_scroll(mut self, scroll: &ScrollHandle) -> Self {
         self.scroll = Some(scroll.clone());
         self
@@ -520,6 +528,7 @@ impl Overlay {
                 .w_full()
                 .max_w(width.width())
                 .max_h_full()
+                .when_some(self.min_height, |d, height| d.min_h(height))
                 .rounded(RADIUS_XL)
                 .shadow(sheet_shadow()),
             Mode::Fill => base.size_full().rounded(RADIUS_XL).shadow(sheet_shadow()),
@@ -688,6 +697,13 @@ impl RenderOnce for Overlay {
             }
         }
     }
+}
+
+/// The height a menu hanging from an anchor may take inside a modal sheet that is at least
+/// [`SHEET_WITH_MENU_HEIGHT`] tall, given where the anchor's bottom edge is in the window.
+pub fn menu_room_in_sheet(anchor_bottom: Pixels) -> Pixels {
+    (MODAL_TOP + SHEET_WITH_MENU_HEIGHT - anchor_bottom - ANCHORED_GAP - ANCHORED_MARGIN)
+        .max(MENU_MIN_ROOM)
 }
 
 /// How wide one monospace character is at Body size, rounded up, and one of the proportional

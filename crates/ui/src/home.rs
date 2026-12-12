@@ -25,6 +25,8 @@ pub(crate) struct HomeState {
     pub add_repo_open: bool,
     pub welcome_dismissed: bool,
     pub selected: usize,
+    /// Whether the selection last moved by key, which is when the row wears the cursor.
+    pub keyboard_cursor: bool,
     pub cache: HomeCache,
     pub health: Vec<ProviderHealth>,
     pub local_summaries: HashMap<PathBuf, LocalRepoSummary>,
@@ -90,6 +92,7 @@ impl HomeState {
             add_repo_open: false,
             welcome_dismissed: false,
             selected: 0,
+            keyboard_cursor: false,
             cache,
             health: Vec::new(),
             local_summaries: HashMap::new(),
@@ -401,6 +404,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         self.home.selected = index;
+        self.home.keyboard_cursor = false;
         if click_opens_directly(self.settings.home.show_briefing, click_count) {
             self.activate_home_row(index, window, cx);
             return;

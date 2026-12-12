@@ -9,7 +9,10 @@ use diffz_core::{
     provider::Opened,
     review_details::{AgentSessions, SessionCoverage},
 };
-use gpui_kit::{AppContext, Element, TestAppContext, Window, accesskit, test::TestWindowExt};
+use gpui_kit::{
+    AppContext, Element, TestAppContext, VisualTestContext, Window, accesskit, px, size,
+    test::TestWindowExt,
+};
 
 fn with_sessions() -> Opened {
     let mut review = opened("a.rs", "new");
@@ -74,6 +77,34 @@ fn the_selector_names_each_kind_whether_or_not_the_pointer_is_on_the_panel(
         })
         .unwrap();
     }
+}
+
+#[gpui_kit::test]
+fn a_panel_over_a_narrow_window_leaves_the_toolbar_uncovered(cx: &mut TestAppContext) {
+    let (window, workbench) = offline_workbench(cx);
+    let mut visual = VisualTestContext::from_window(window, cx);
+    // The window's minimum size, below the width where the panel docks beside the diff.
+    visual.simulate_resize(size(px(900.), px(620.)));
+    visual.update(|window, cx| {
+        workbench.update(cx, |app, cx| {
+            app.install(opened("a.rs", "new"), vec![], cx);
+            app.showing_home = false;
+            app.inspector_visible = true;
+        });
+        settle(window, cx);
+    });
+    let toolbar = visual
+        .debug_bounds("toolbar")
+        .expect("the toolbar is drawn");
+    let panel = visual
+        .debug_bounds("inspector-overlay")
+        .expect("the panel floats over the diff");
+    assert!(
+        panel.top() >= toolbar.bottom(),
+        "the panel starts at {:?}, over the toolbar that ends at {:?}",
+        panel.top(),
+        toolbar.bottom()
+    );
 }
 
 #[gpui_kit::test]

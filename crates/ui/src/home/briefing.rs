@@ -6,7 +6,7 @@ use super::state::{
 use crate::app::Workbench;
 use crate::design::{
     Button, ButtonStyle, NoticeTone, Role as Ty, SPACE_4, SPACE_8, SPACE_12, SPACE_16, TypeStyle,
-    arrow_between, button, card, chip, empty, icon_button, loading, notice, panel_header,
+    arrow_between, button, card, chip, empty, icon_button, loading, note, notice, panel_header,
     section_heading, sheet_shadow,
 };
 use crate::theme::{Ground, Ink, Skin, Tone};
@@ -393,6 +393,13 @@ impl Workbench {
                         body = body.child(div().mt(SPACE_12).child(loading(
                             "brief-loading",
                             "Loading briefing…",
+                            skin,
+                            ground,
+                        )));
+                    } else if self.home.offline {
+                        body = body.child(div().mt(SPACE_12).child(note(
+                            "brief-offline",
+                            "You are offline, so this briefing is not loaded. Use Retry on Home when the connection is back.",
                             skin,
                             ground,
                         )));

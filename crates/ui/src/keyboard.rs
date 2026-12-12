@@ -332,12 +332,14 @@ impl Workbench {
                     }
                     "down" if len > 0 => {
                         self.home.selected = (self.home.selected + 1).min(len - 1);
+                        self.home.keyboard_cursor = true;
                         self.maybe_ensure_home_briefing(cx);
                         cx.stop_propagation();
                         cx.notify();
                     }
                     "up" if len > 0 => {
                         self.home.selected = self.home.selected.saturating_sub(1);
+                        self.home.keyboard_cursor = true;
                         self.maybe_ensure_home_briefing(cx);
                         cx.stop_propagation();
                         cx.notify();
@@ -373,6 +375,7 @@ impl Workbench {
                     }
                     "j" | "down" if len > 0 => {
                         self.home.selected = (self.home.selected + 1).min(len - 1);
+                        self.home.keyboard_cursor = true;
                         self.ensure_home_briefing(cx);
                         cx.stop_propagation();
                         cx.notify();
@@ -380,6 +383,7 @@ impl Workbench {
                     }
                     "k" | "up" if len > 0 => {
                         self.home.selected = self.home.selected.saturating_sub(1);
+                        self.home.keyboard_cursor = true;
                         self.ensure_home_briefing(cx);
                         cx.stop_propagation();
                         cx.notify();
