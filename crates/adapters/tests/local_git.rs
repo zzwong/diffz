@@ -883,6 +883,62 @@ fn merge_keeps_the_surviving_side_files_not_their_predecessors() {
 }
 
 #[test]
+fn merge_keeps_side_history_when_the_base_advances_past_the_fork() {
+    let d = repository();
+    let root = d.path();
+    commit_file(root, "green.txt", "green guide\n", &["fork"]);
+    git(root, &["tag", "fork"]);
+    git(root, &["commit", "--allow-empty", "-m", "advance"]);
+    git(root, &["checkout", "-b", "side", "fork"]);
+    commit_file(root, "green.txt", "green guide\noak\n", &["edit green"]);
+    git(root, &["mv", "green.txt", "red.txt"]);
+    git(root, &["commit", "-m", "new red"]);
+    commit_file(root, "red.txt", "green guide\noak\nash\n", &["edit red"]);
+
+    // The advance leaves the tree unchanged, so each clean merge takes the side tree.
+    let join = || {
+        commit_tree(
+            root,
+            &["side^{tree}", "-p", "main", "-p", "side", "-m", "join"],
+        )
+    };
+    let renamed = join();
+    git(root, &["rm", "red.txt"]);
+    git(root, &["commit", "-m", "remove red"]);
+    let deleted = join();
+    // Git sees R100 at the merge, but the branch proves this is a new file.
+    commit_file(root, "red.txt", "green guide\n", &["replace"]);
+    let replaced = join();
+    for base in ["fork", "main"] {
+        let red = [("red.txt", Renamed)];
+        assert_groups(
+            &compare(root, base, &renamed),
+            &[
+                ("edit green", &red),
+                ("new red", &red),
+                ("edit red", &red),
+                ("join", &red),
+            ],
+        );
+        let green = [("green.txt", Deleted)];
+        assert_groups(
+            &compare(root, base, &deleted),
+            &[
+                ("edit green", &green),
+                ("new red", &green),
+                ("edit red", &green),
+                ("remove red", &green),
+                ("join", &green),
+            ],
+        );
+        assert_groups(
+            &compare(root, base, &replaced),
+            &[("replace", &red), ("join", &red)],
+        );
+    }
+}
+
+#[test]
 fn merge_deletion_keeps_the_branch_edit_and_deletion() {
     let d = repository();
     let root = d.path();

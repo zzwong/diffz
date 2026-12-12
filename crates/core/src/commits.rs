@@ -300,6 +300,17 @@ mod tests {
     }
 
     #[test]
+    fn merge_rename_keeps_edits_on_both_sides_of_an_unlisted_fork() {
+        let main = commit("main", Some("advance"), &[("old", None)]);
+        let side = commit("side", Some("fork"), &[("new", Some("old"))]);
+        let mut join = commit("join", Some("main"), &[("new", Some("old"))]);
+        join.other_parents.push("side".into());
+        let files = [(FileId("n".into()), "new".into(), ChangeKind::Renamed)];
+        let commits = [main, side, join];
+        assert_eq!(commits_by_path(&commits, &files)[&files[0].0], [0, 1, 2]);
+    }
+
+    #[test]
     fn a_merge_or_gap_does_not_undo_a_proven_introduction() {
         let old = commit("old", Some("unlisted"), &[("a", None)]);
         let mut remove = commit("drop", Some("old"), &[("a", None)]);

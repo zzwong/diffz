@@ -9,6 +9,13 @@ struct Origin<'a> {
     name: &'a str,
 }
 
+impl Origin<'_> {
+    // Only inherited names can cross a gap. A listed addition starts a different file.
+    fn inherits_same_name(self, other: Self, bases: &HashSet<&str>) -> bool {
+        self.name == other.name && bases.contains(self.revision) && bases.contains(other.revision)
+    }
+}
+
 /// A linear run owns one map. At a fork, each child shadows just the names it
 /// changes. A removal must shadow the inherited name too.
 #[derive(Default)]
@@ -161,9 +168,9 @@ pub fn commits_by_path(
             shared = ancestors(links.first, &graph);
         }
         for f in &c.files {
-            // The merge can summarize an addition and subsequent edits as a single
-            // A or M. Its D and R still describe the original in the first parent.
-            let incoming = if f.deleted || f.previous.is_some() {
+            // A merge can summarize a branch's changes as A, M or R. Follow the
+            // surviving destination on that branch. Only D has no destination.
+            let incoming = if f.deleted {
                 None
             } else {
                 links
@@ -173,6 +180,18 @@ pub fn commits_by_path(
                     .find(|(last, _)| !shared.contains(last))
                     .map(|(_, origin)| origin)
             };
+            // When the fork predates the range, the rename source can have a
+            // different boundary revision. Keep its first-parent edits too.
+            if let (Some(old), Some(side)) = (&f.previous, incoming)
+                && let Some((_, first)) = paths.lookup(old, &states)
+                && first != side
+                && first.inherits_same_name(side, &bases)
+                && let [Some(source), Some(dest)] = touches.get_disjoint_mut([&first, &side])
+            {
+                dest.extend_from_slice(source);
+                dest.sort_unstable();
+                dest.dedup();
+            }
             let origin = paths.apply(f, i, &c.sha, incoming, &states);
             let indexes = touches.entry(origin).or_default();
             if indexes.last() != Some(&i) {
