@@ -193,7 +193,7 @@ impl Workbench {
             if let Some(id) = resolved {
                 // The existing selection belongs to this immutable list and is
                 // cleared on reload. Key focus by review and discussion, not position.
-                let key = format!("resolved-{}-{id}", active.snapshot.id.0);
+                let key = discussion_key(&active.snapshot.id.0, row, id);
                 let this = cx.entity().downgrade();
                 let header = disclosure(
                     format!("{key}-toggle"),
@@ -416,7 +416,7 @@ impl Workbench {
                 .discussion_id
                 .as_ref()
                 .filter(|id| !id.is_empty())
-                .map(|id| format!("resolved-{}-{id}", active.snapshot.id.0).into());
+                .map(|id| discussion_key(&active.snapshot.id.0, row, id).into());
             entry.press = Some(press(cx, move |a, _, c| a.select_conversation(index, c)));
         }
         item(entry, skin, budget, &active.comments_list)
@@ -615,6 +615,16 @@ impl Workbench {
             }
         }
         list
+    }
+}
+
+// Two findings may both name a discussion outside the returned page.
+// Keep each opener distinct even when the only link is that forward ID.
+fn discussion_key(snapshot: &str, row: &ConversationRow, id: &str) -> String {
+    if let Some(f) = &row.finding {
+        format!("finding-{snapshot}-{}-{}-{id}", f.id.len(), f.id)
+    } else {
+        format!("resolved-{snapshot}-{id}")
     }
 }
 

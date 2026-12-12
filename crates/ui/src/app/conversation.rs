@@ -161,19 +161,23 @@ impl Conversation {
                     return false;
                 }
                 if let Load::Loaded(rows) = &mut self.list {
-                    for row in &mut rows.rows {
-                        if row.discussion_id.as_deref() != Some(&summary.id) {
-                            continue;
-                        }
-                        // Compare instants, not message times, finding status or
-                        // lexicographic timestamps (offsets and precision vary).
+                    let mut linked = rows
+                        .rows
+                        .iter_mut()
+                        .filter(|row| row.discussion_id.as_ref() == Some(&summary.id));
+                    // A detail can supply the first reverse link. Keep messages
+                    // fetched by ID, but never fold a disputed finding.
+                    if let Some(row) = linked.next()
+                        && linked.next().is_none()
+                    {
                         let parse = |s: &str| chrono::DateTime::parse_from_rfc3339(s).ok();
                         let previous = row.discussion_updated_at.as_deref().and_then(parse);
                         if let Some(at) = parse(&summary.updated_at)
                             && previous.is_none_or(|last| at > last)
                         {
                             row.discussion_updated_at = Some(summary.updated_at.clone());
-                            row.resolved = summary.resolved;
+                            row.resolved = summary.resolved
+                                && row.finding.as_ref().is_none_or(|f| summary.agrees_with(f));
                             row.message_count = summary.message_count;
                         }
                     }
@@ -574,6 +578,24 @@ pub(super) mod workbench_tests {
             rows: conversation(&findings, &discussions),
             more: true,
         }
+    }
+
+    #[test]
+    fn conflicting_detail_keeps_messages_without_folding_the_finding() {
+        let mut state = super::Conversation::default();
+        let snapshot = SnapshotId("review".into());
+        state.list = Load::Loaded(loaded());
+        let (ticket, id) = state.select(0, &snapshot, "head").unwrap();
+        let detail: DiscussionDetail = serde_json::from_value(serde_json::json!({
+            "discussion":{"id":id, "trail_id":"change", "title":"Fixed?", "kind":"review_comment",
+                "resolved":true, "message_count":1, "created_at":"", "updated_at":"2026-11-09T00:00:00Z",
+                "review_comment_id":"different", "participants":null, "created_by_identity":null,
+                "resolved_by_identity":null, "review_comment":null},
+            "messages":[{"id":"m","author":"Reader", "identity":null,"created_at":"", "body":"Keep", "replies":null}], "event_cursor":"6"
+        })).unwrap();
+        assert!(state.finish_thread(&ticket, Some((&snapshot, "head")), Ok(detail)));
+        assert!(!state.visible()[0].1.resolved);
+        assert!(matches!(&state.thread, Load::Loaded(d) if d.messages[0].body == "Keep"));
     }
 
     // Each render only checks that the state draws without panicking.
