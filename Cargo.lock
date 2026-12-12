@@ -1763,6 +1763,7 @@ name = "diffz-ui"
 version = "0.4.2"
 dependencies = [
  "anyhow",
+ "chrono",
  "diffz-adapters",
  "diffz-core",
  "gpui-kit",

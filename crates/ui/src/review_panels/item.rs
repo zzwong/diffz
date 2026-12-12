@@ -90,6 +90,7 @@ pub(super) struct Item {
     pub notes: Vec<String>,
     /// The item the panel is showing: the accent tint.
     pub selected: bool,
+    pub focus_key: Option<ElementId>,
     pub press: Option<ClickHandler>,
     pub footer: Vec<(crate::design::Button, ClickHandler)>,
 }
@@ -108,6 +109,7 @@ impl Item {
             body: None,
             notes: Vec::new(),
             selected: false,
+            focus_key: None,
             press: None,
             footer: Vec::new(),
         }
@@ -231,7 +233,7 @@ pub(super) fn item(item: Item, skin: Skin, budget: usize, list: &super::PanelLis
             main = main.rounded_b_none();
         }
         main = with_ring(main, focus_ring(skin, on), Shown::Live);
-        list.page_item(item.id, move |handle| {
+        list.page_item(item.id, item.focus_key, move |handle| {
             let opener = handle.clone();
             tab_stop(main, Some(handle))
                 .on_click(move |event, window, cx| {

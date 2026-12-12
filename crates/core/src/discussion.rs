@@ -206,6 +206,8 @@ pub struct ConversationRow {
     pub finding: Option<Finding>,
     /// The thread that selecting the row loads.
     pub discussion_id: Option<String>,
+    /// Resolution can change without a new message or a change to the finding.
+    pub discussion_updated_at: Option<String>,
     /// Resolution of the discussion itself, never the finding's workflow status.
     pub resolved: bool,
     /// Set by `place_rows` for findings.
@@ -277,6 +279,7 @@ pub fn conversation(findings: &FindingList, discussions: &DiscussionList) -> Vec
             discussion_id: thread
                 .map(|d| d.id.clone())
                 .or_else(|| f.discussion_id.clone()),
+            discussion_updated_at: thread.map(|d| d.updated_at.clone()),
             resolved: thread.is_some_and(|d| d.resolved),
             finding: Some(f.clone()),
             placement: None,
@@ -314,6 +317,7 @@ pub fn conversation(findings: &FindingList, discussions: &DiscussionList) -> Vec
                 .unwrap_or_else(|| d.updated_at.clone()),
             finding: None,
             discussion_id: Some(d.id.clone()),
+            discussion_updated_at: Some(d.updated_at.clone()),
             resolved: d.resolved,
             placement: None,
         });

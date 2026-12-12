@@ -125,11 +125,12 @@ impl PanelList {
     pub(super) fn page_item(
         &self,
         id: impl Into<ElementId>,
+        focus_key: Option<ElementId>,
         build: impl FnOnce(&FocusHandle) -> AnyElement + 'static,
     ) -> PanelItem {
         PanelItem {
             id: id.into(),
-            control: Control::Target(Box::new(build)),
+            control: Control::Target(focus_key, Box::new(build)),
             list: self.clone(),
             expanded: false,
         }
@@ -148,7 +149,10 @@ fn fits(control: Bounds<Pixels>, viewport: Bounds<Pixels>, shift: Pixels) -> boo
 enum Control {
     Plain(AnyElement),
     Action(Box<Button>, ClickHandler),
-    Target(Box<dyn FnOnce(&FocusHandle) -> AnyElement>),
+    Target(
+        Option<ElementId>,
+        Box<dyn FnOnce(&FocusHandle) -> AnyElement>,
+    ),
 }
 
 #[derive(IntoElement)]
@@ -176,9 +180,11 @@ impl PanelItem {
 
 impl RenderOnce for PanelItem {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        // One row can contain several tab stops. Track the actual descendant
-        // so moving between them reveals the row but scrolling alone never does.
-        let state = window.use_keyed_state(self.id.clone(), cx, |_, cx| {
+        let key = match &self.control {
+            Control::Target(Some(key), _) => key,
+            _ => &self.id,
+        };
+        let state = window.use_keyed_state(key.clone(), cx, |_, cx| {
             (
                 cx.focus_handle(),
                 cx.focus_handle(),
@@ -198,7 +204,7 @@ impl RenderOnce for PanelItem {
                 });
                 (button.into_any_element(), None)
             }
-            Control::Target(build) => (
+            Control::Target(_, build) => (
                 build(handle),
                 self.list
                     .targets

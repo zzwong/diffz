@@ -207,7 +207,7 @@ impl Workbench {
                     let _ = this.update(cx, |app, cx| app.select_conversation(index, cx));
                 });
                 pane = pane.child(
-                    list.page_item(key, move |handle| {
+                    list.page_item(key, None, move |handle| {
                         header.focus_handle(handle).into_any_element()
                     })
                     .expanded(selected),
@@ -410,6 +410,13 @@ impl Workbench {
             });
         entry.selected = self.conversation.is_selected(&active.snapshot.id, index);
         if pressable {
+            // A detail read can replace the disclosure with this card (or
+            // vice versa). The discussion remains the same keyboard stop.
+            entry.focus_key = row
+                .discussion_id
+                .as_ref()
+                .filter(|id| !id.is_empty())
+                .map(|id| format!("resolved-{}-{id}", active.snapshot.id.0).into());
             entry.press = Some(press(cx, move |a, _, c| a.select_conversation(index, c)));
         }
         item(entry, skin, budget, &active.comments_list)
