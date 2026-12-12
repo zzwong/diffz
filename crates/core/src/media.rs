@@ -90,6 +90,8 @@ pub enum MediaError {
     TooManyBytes { bytes: u64 },
     #[error("The image is {} by {} pixels, over the limit for images.", .facts.width, .facts.height)]
     TooLarge { facts: ImageFacts },
+    #[error("This WebP exceeds the preview memory budget.")]
+    WebPWorkspace { facts: ImageFacts },
     #[error("Only PNG, JPEG, GIF and WebP images can be shown.")]
     Unsupported,
     #[error("The image file is damaged.")]

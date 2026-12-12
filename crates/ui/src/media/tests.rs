@@ -86,7 +86,15 @@ fn only_supported_binary_images_in_local_reviews_are_drawn() {
     for snapshot in [review(&paths, false), hosted(&paths)] {
         for file in &snapshot.patch.files {
             assert!(!candidate(&snapshot, file));
-            assert!(unavailable_sentence(&snapshot, file).is_some());
+            let expected = if snapshot.remote.is_some() {
+                "Image previews are available for local reviews."
+            } else {
+                "This review has no repository to read images from."
+            };
+            assert_eq!(
+                unavailable_sentence(&snapshot, file).as_deref(),
+                Some(expected)
+            );
         }
     }
 }
@@ -267,6 +275,32 @@ fn each_refusal_has_its_sentence() {
     assert_eq!(
         say(&big).as_deref(),
         Some("This file is 24.1 MB. diffz reads images up to 16 MB.")
+    );
+    let workspace = ImageState::Refused {
+        error: MediaError::WebPWorkspace {
+            facts: ImageFacts {
+                format: ImageFormat::WebP,
+                width: 64,
+                height: 64,
+            },
+        },
+        bytes: Some(4096),
+        format: Some(ImageFormat::WebP),
+    };
+    assert_eq!(
+        say(&workspace).as_deref(),
+        Some("This WebP exceeds the preview memory budget.")
+    );
+    assert_eq!(facts_line(&workspace).as_deref(), Some("64 × 64 · 4 KB"));
+    assert_eq!(kind(&workspace), Some("WebP"));
+    let unsupported = ImageState::Refused {
+        error: MediaError::Unsupported,
+        bytes: None,
+        format: None,
+    };
+    assert_eq!(
+        say(&unsupported).as_deref(),
+        Some("This file is not a PNG, JPEG, GIF or WebP image.")
     );
     let corrupt = |format| ImageState::Refused {
         error: MediaError::Corrupt,

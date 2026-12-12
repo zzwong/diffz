@@ -164,6 +164,9 @@ pub(crate) fn sentence(state: &ImageState, side: MediaSide, path: &str) -> Optio
                 format_bytes(*bytes),
                 format_bytes(budget.source_bytes)
             ),
+            MediaError::WebPWorkspace { .. } => {
+                "This WebP exceeds the preview memory budget.".into()
+            }
             MediaError::Corrupt => match format.or_else(|| format_from_path(path)) {
                 Some(format) => format!("Couldn't decode this {}.", format_name(format)),
                 None => "Couldn't decode this image.".into(),
@@ -179,7 +182,9 @@ pub(crate) fn facts_line(state: &ImageState) -> Option<String> {
     let (facts, bytes) = match state {
         ImageState::Ready(ready) => (Some(ready.facts), Some(ready.bytes)),
         ImageState::Refused { error, bytes, .. } => match error {
-            MediaError::TooLarge { facts } => (Some(*facts), *bytes),
+            MediaError::TooLarge { facts } | MediaError::WebPWorkspace { facts } => {
+                (Some(*facts), *bytes)
+            }
             _ => (None, *bytes),
         },
         _ => (None, None),
@@ -198,7 +203,7 @@ pub(crate) fn kind(state: &ImageState) -> Option<&'static str> {
     match state {
         ImageState::Ready(ready) => Some(format_name(ready.facts.format)),
         ImageState::Refused {
-            error: MediaError::TooLarge { facts },
+            error: MediaError::TooLarge { facts } | MediaError::WebPWorkspace { facts },
             ..
         } => Some(format_name(facts.format)),
         ImageState::Refused { format, .. } => format.map(format_name),

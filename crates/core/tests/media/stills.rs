@@ -130,6 +130,66 @@ fn lossy_webp_can_have_a_separate_alpha_plane() {
 }
 
 #[test]
+fn a_large_single_group_webp_does_not_pay_for_possible_meta_codes() {
+    let pixels: Vec<u8> = (0..64u32 * 64 * 4)
+        .map(|i| i.wrapping_mul(2654435761).rotate_left(i % 32) as u8)
+        .collect();
+    for predictor in [false, true] {
+        let mut bytes = Vec::new();
+        let mut encoder = image_webp::WebPEncoder::new(&mut bytes);
+        let mut params = image_webp::EncoderParams::default();
+        params.use_predictor_transform = predictor;
+        encoder.set_params(params);
+        encoder
+            .encode(&pixels, 64, 64, image_webp::ColorType::Rgba8)
+            .unwrap();
+        assert!(bytes.len() > 2048);
+        if predictor {
+            // The transform has its own encoded image. The meta flag is no
+            // longer in the prefix, so the conservative estimate applies.
+            assert_eq!(
+                decode(&bytes, &Budget::default(), &Cancellation::default()),
+                Err(MediaError::WebPWorkspace {
+                    facts: facts(&bytes).unwrap()
+                })
+            );
+        } else {
+            assert_eq!(ok(&bytes).rgba, pixels);
+        }
+    }
+}
+
+#[test]
+fn webp_workspace_is_checked_before_decoding_pixels() {
+    let refused = |bytes: &[u8]| {
+        let facts = facts(bytes).unwrap();
+        assert_eq!(
+            decode(bytes, &Budget::default(), &Cancellation::default()),
+            Err(MediaError::WebPWorkspace { facts })
+        );
+    };
+    // One pixel does not bound the number of Huffman groups. The same lossless
+    // stream can be used for alpha, without the five-byte VP8L header.
+    let mut lossless = vec![0x2f, 0, 0, 0, 0, 4];
+    lossless.resize(2048, 0);
+    refused(&animation(1, 0, &riff(b"VP8L", &lossless)));
+    let mut alpha = vec![1];
+    alpha.extend(&lossless[5..]);
+    let mut payload = riff(b"ALPH", &alpha);
+    payload.extend(riff(b"VP8 ", &[16, 0, 0, 157, 1, 42, 1, 0, 1, 0]));
+    refused(&animation(1, 0, &payload));
+
+    // An RGB frame within both dimension limits can still exceed the budget
+    // once padded macroblocks, partitions and the RGBA canvas are included.
+    let mut vp8 = vec![16, 0, 0, 157, 1, 42, 160, 15, 160, 15];
+    vp8.resize(1024 * 1024, 0);
+    refused(&riff(
+        b"RIFF",
+        &[b"WEBP".as_slice(), &riff(b"VP8 ", &vp8)].concat(),
+    ));
+}
+
+#[test]
 fn bad_rectangles_and_disagreeing_bitstreams_are_refused() {
     let mut bytes = gif(false);
     let image = bytes.iter().position(|&b| b == b',').unwrap();
