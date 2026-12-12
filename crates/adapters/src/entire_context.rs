@@ -49,11 +49,15 @@ struct Run {
 /// Add only evidence that can be associated with the displayed commit. All data
 /// comes from the detail already fetched by the reader; this performs no I/O.
 pub(crate) fn apply(overview: &mut Overview, mergeability: &Value, expected_head: &str) {
-    if !mergeability.is_object() {
+    if mergeability.is_null() {
         fact(
             overview,
             "Entire did not provide gate and CI results for this revision.",
         );
+        return;
+    }
+    if !mergeability.is_object() {
+        error(overview, "Entire gate and CI results could not be read.");
         return;
     }
     if !same_revision(mergeability["head_sha"].as_str(), expected_head) {
@@ -85,23 +89,28 @@ fn same_revision(actual: Option<&str>, expected: &str) -> bool {
         && actual.is_some_and(|sha| sha.eq_ignore_ascii_case(expected))
 }
 
-// Status, conclusion, and a reason why a claimed result cannot be used.
-type Verdict = (&'static str, Option<&'static str>, Option<&'static str>);
+type Verdict = (&'static str, Option<&'static str>, Option<ReviewNotice>);
 
-fn gate_verdict(gate: &Gate, head: &str) -> Verdict {
+fn gate_verdict(gate: &Gate, head: &str, name: &str) -> Verdict {
+    let message = |reason: &str| format!("Entire gate {name}: {reason}.");
+    let invalid = |reason| Some(ReviewNotice::Error(message(reason)));
     let status = gate.status.as_deref().unwrap_or("");
     if !matches!(
         status,
         "passed" | "failed" | "pending" | "error" | "skipped" | "not_applicable"
     ) {
-        return ("unavailable", None, Some("its status is unknown"));
+        return ("unavailable", None, invalid("its status is unknown"));
     }
     let state = gate.state.as_deref();
     if !matches!(
         state,
         None | Some("evaluated" | "running" | "pending" | "disabled" | "stale" | "not_applicable")
     ) {
-        return ("unavailable", None, Some("its evaluation state is unknown"));
+        return (
+            "unavailable",
+            None,
+            invalid("its evaluation state is unknown"),
+        );
     }
     if state == Some("not_applicable") || status == "not_applicable" {
         return ("completed", Some("not_applicable"), None);
@@ -114,22 +123,32 @@ fn gate_verdict(gate: &Gate, head: &str) -> Verdict {
             .stale_reason
             .as_deref()
             .is_some_and(|s| !s.trim().is_empty())
-        || gate
-            .evaluated_at_sha
-            .as_deref()
-            .is_some_and(|sha| !same_revision(Some(sha), head))
     {
         return (
             "pending",
             None,
-            Some("its result is stale for the displayed revision"),
+            Some(ReviewNotice::Fact(message(
+                "its result is stale for the displayed revision",
+            ))),
+        );
+    }
+    // Without a reported stale state, an inconsistent pin is unverifiable.
+    if gate
+        .evaluated_at_sha
+        .as_deref()
+        .is_some_and(|sha| !same_revision(Some(sha), head))
+    {
+        return (
+            "pending",
+            None,
+            invalid("its evaluation does not match the displayed revision"),
         );
     }
     if !same_revision(gate.head_sha.as_deref(), head) {
         return (
             "pending",
             None,
-            Some("it has no result pinned to the displayed revision"),
+            invalid("it has no result pinned to the displayed revision"),
         );
     }
     if state == Some("running") {
@@ -142,21 +161,21 @@ fn gate_verdict(gate: &Gate, head: &str) -> Verdict {
         return (
             "unavailable",
             None,
-            Some("its evaluation revision is unavailable"),
+            invalid("its evaluation revision is unavailable"),
         );
     }
     if gate.outcome.as_deref().is_some_and(|o| o != status) {
         return (
             "unavailable",
             None,
-            Some("its status and evaluation outcome disagree"),
+            invalid("its status and evaluation outcome disagree"),
         );
     }
     match status {
         "passed" => ("completed", Some("success"), None),
         "failed" => ("completed", Some("failure"), None),
         "error" => ("completed", Some("error"), None),
-        _ => ("unavailable", None, Some("its status is unknown")),
+        _ => ("unavailable", None, invalid("its status is unknown")),
     }
 }
 
@@ -172,9 +191,9 @@ fn add_gate(overview: &mut Overview, gate: Gate, head: &str) {
     if gate.blocking == Some(false) {
         name.push_str(" (non-blocking)");
     }
-    let (status, conclusion, problem) = gate_verdict(&gate, head);
-    if let Some(problem) = problem {
-        error(overview, &format!("Entire gate {name}: {problem}."));
+    let (status, conclusion, explanation) = gate_verdict(&gate, head, &name);
+    if let Some(explanation) = explanation {
+        notice(overview, explanation);
     }
     if conclusion == Some("not_applicable")
         && gate.not_applicable_reason.as_deref() == Some("no_changes")
@@ -531,10 +550,23 @@ mod tests {
             assert!(got.checks.is_empty());
             assert!(!got.notices.is_empty());
         }
-        for data in [Value::Null, json!({}), json!([])] {
+        for data in [
+            Value::Null,
+            json!({}),
+            json!([]),
+            json!("unknown"),
+            json!(false),
+        ] {
             let got = loaded(&data);
             assert!(got.checks.is_empty());
-            assert!(!got.notices.is_empty());
+            if data.is_null() {
+                assert!(matches!(got.notices.as_slice(), [ReviewNotice::Fact(_)]));
+            } else {
+                assert!(
+                    matches!(got.notices.as_slice(), [ReviewNotice::Error(_)]),
+                    "{data}"
+                );
+            }
         }
         let mut got = Overview::default();
         let mut unpinned = good;
@@ -558,6 +590,7 @@ mod tests {
             ("status", Value::Null),
         ];
         for (field, value) in changes {
+            let reported_stale = field == "stale_reason" || value == "stale";
             let mut stale = gate("passed");
             stale[field] = value;
             let got = loaded(&evidence(vec![stale, gate("passed")], "available", vec![]));
@@ -568,12 +601,24 @@ mod tests {
             );
             assert_ne!(got.checks[0].status, "completed", "{field}");
             assert_eq!(got.checks[1].conclusion.as_deref(), Some("success"));
-            assert!(
-                got.notices
-                    .iter()
-                    .any(|n| n.text().starts_with("Entire gate")),
-                "{field}"
+            let notice = got
+                .notices
+                .iter()
+                .find(|n| n.text().starts_with("Entire gate"))
+                .unwrap();
+            assert_eq!(
+                matches!(notice, ReviewNotice::Fact(_)),
+                reported_stale,
+                "{field}: {notice:?}"
             );
+            if reported_stale {
+                assert_eq!(got.checks[0].status, "pending");
+                assert!(
+                    got.notices
+                        .iter()
+                        .all(|n| matches!(n, ReviewNotice::Fact(_)))
+                );
+            }
         }
     }
 
