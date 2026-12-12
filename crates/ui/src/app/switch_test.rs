@@ -139,7 +139,46 @@ fn a_second_click_on_open_revision_does_not_hit_the_diff(cx: &mut TestAppContext
     let recent = services.recent().unwrap();
     assert_eq!(recent.len(), 2);
     assert_eq!(recent[1].id, first);
-    cx.update(|_, c| assert!(!view.read(c).unsaved()));
+    cx.update(|w, c| {
+        w.render_frame(c);
+        assert!(!view.read(c).unsaved());
+        assert!(view.read(c).diff_focus.is_focused(w));
+    });
+    for (key, index) in [("shift-j", 1), ("]", 2)] {
+        cx.simulate_keystrokes(key);
+        cx.update(|_, c| assert_eq!(view.read(c).browser.cursor, index));
+    }
+}
+
+#[gpui_kit::test]
+fn a_field_focused_during_acceptance_keeps_navigation_keys(cx: &mut TestAppContext) {
+    let (_dir, _services, view, cx) = offered(cx);
+    let held = hold_write(&view, cx);
+    let action = cx.debug_bounds("accept-revision").unwrap().center();
+    cx.simulate_click(action, Default::default());
+    cx.update(|w, c| {
+        w.render_frame(c);
+        view.read(c)
+            .filter_input
+            .read(c)
+            .focus_handle(c)
+            .focus(w, c);
+    });
+    drop(held);
+    cx.run_until_parked();
+    cx.update(|w, c| w.render_frame(c));
+    cx.simulate_keystrokes("shift-j ]");
+    cx.update(|w, c| {
+        let app = view.read(c);
+        let field = app.filter_input.read(c);
+        assert!(field.focus_handle(c).is_focused(w));
+        assert_eq!(field.value().as_ref(), "J]");
+        let active = app.active.as_ref().unwrap();
+        assert_eq!(
+            app.viewport.as_ref().unwrap().borrow().file,
+            active.snapshot.patch.files[0].id
+        );
+    });
 }
 
 #[gpui_kit::test]

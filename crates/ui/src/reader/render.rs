@@ -95,16 +95,19 @@ impl Render for Workbench {
         }
         let mut noticed = false;
         if self.accepting {
-            // Keep the diff out from under a second click on Open New Revision.
+            // A repeat click belongs to the disappearing action, not the root or
+            // the code beneath it. A field focused elsewhere keeps its own handle.
             noticed = true;
             notices = notices.child(
-                notice(
-                    "opening-revision",
-                    NoticeTone::Accent,
-                    "Opening the new revision… Editing keeps the current review open.",
-                    skin,
-                )
-                .on(page),
+                div().track_focus(&self.revision_focus).child(
+                    notice(
+                        "opening-revision",
+                        NoticeTone::Accent,
+                        "Opening the new revision… Editing keeps the current review open.",
+                        skin,
+                    )
+                    .on(page),
+                ),
             );
         } else if self.offered.is_some() {
             noticed = true;
