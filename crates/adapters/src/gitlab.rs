@@ -675,7 +675,12 @@ impl GitlabReader {
     }
     fn read_decision(&self, a: &MrAddress, c: Cancellation, overview: &mut Overview) {
         let approved = match self.get(a, &format!("{}/approvals", a.root()), c.clone()) {
-            Ok(v) => confirmed_approval(&v),
+            Ok(v) => confirmed_approval(&v).unwrap_or_else(|| {
+                overview.notices.push(ReviewNotice::Error(
+                    "GitLab approvals could not be read.".into(),
+                ));
+                false
+            }),
             Err(e) => {
                 overview.notices.push(read_failure("Approvals", e));
                 false
@@ -980,17 +985,16 @@ fn target(a: &MrAddress, m: &Value, user: &Value) -> Result<RemoteTarget> {
 }
 // A vote alone does not satisfy the project rules. A project that requires
 // no votes can also report zero approvals left without anyone approving.
-fn confirmed_approval(v: &Value) -> bool {
-    if v["approved"] != true || v["approvals_left"] != 0 {
-        return false;
+fn confirmed_approval(v: &Value) -> Option<bool> {
+    let approved = v["approved"].as_bool()?;
+    let left = v["approvals_left"].as_u64()?;
+    let votes = v["approved_by"].as_array()?;
+    for vote in votes {
+        if vote["user"]["username"].as_str()?.trim().is_empty() {
+            return None;
+        }
     }
-    v["approved_by"].as_array().is_some_and(|votes| {
-        votes.iter().any(|vote| {
-            vote["user"]["username"]
-                .as_str()
-                .is_some_and(|name| !name.trim().is_empty())
-        })
-    })
+    Some(approved && left == 0 && !votes.is_empty())
 }
 
 pub fn check(v: &Value, kind: &str) -> Check {

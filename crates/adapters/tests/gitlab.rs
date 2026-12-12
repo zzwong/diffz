@@ -128,6 +128,38 @@ fn an_individual_vote_or_incomplete_reviewer_data_cannot_confirm_approval() {
 
 #[test]
 #[cfg(unix)]
+fn malformed_approvals_keep_the_checks_and_report_a_bounded_error() {
+    use diffz_core::review_details::ReviewNotice;
+    use serde_json::json;
+
+    for approvals in [
+        json!([]),
+        json!({"approved_by":[]}),
+        json!({"approved":"false","approvals_left":1,"approved_by":[]}),
+        json!({"approved":false,"approvals_left":null,"approved_by":[]}),
+        json!({"approved":true,"approvals_left":0,"approved_by":[{"private":"x".repeat(1024)}]}),
+    ] {
+        let snapshot = snapshot_with(json!({"approvals":[200, approvals]}));
+        assert_eq!(snapshot.overview.decision, None);
+        assert_eq!(snapshot.overview.checks.len(), 2);
+        assert_eq!(
+            snapshot.overview.notices,
+            [ReviewNotice::Error(
+                "GitLab approvals could not be read.".into()
+            )]
+        );
+    }
+    for approved in [false, true] {
+        let snapshot = snapshot_with(json!({"approvals":[200, {
+            "approved":approved,"approvals_left":0,"approved_by":[]
+        }]}));
+        assert_eq!(snapshot.overview.decision, None);
+        assert!(snapshot.overview.notices.is_empty());
+    }
+}
+
+#[test]
+#[cfg(unix)]
 fn gitlab_http_notices_end_in_periods_and_omit_response_bodies() {
     use diffz_core::review_details::ReviewNotice;
     let snapshot = snapshot_with(serde_json::json!({
