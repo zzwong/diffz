@@ -375,11 +375,15 @@ fn each_refusal_has_its_sentence() {
     let say = |state: &ImageState| sentence(state, MediaSide::After, "shot.png");
     assert_eq!(
         say(&side((1200, 20000))).as_deref(),
-        Some("This image is 1200 × 20000 px. diffz draws images up to 8192 px on a side.")
+        Some(
+            "This image is 1200 × 20000 px. Full-resolution previews are limited to 8192 px on a side."
+        )
     );
     assert_eq!(
         say(&side((5000, 5000))).as_deref(),
-        Some("This image is 5000 × 5000 px. diffz draws images up to 16 million pixels.")
+        Some(
+            "This image is 5000 × 5000 px. Full-resolution previews are limited to 16 million pixels."
+        )
     );
     let big = ImageState::Refused {
         error: MediaError::TooManyBytes { bytes: 25_270_000 },

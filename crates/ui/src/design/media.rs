@@ -75,39 +75,50 @@ struct ImageSurface {
     fill: bool,
 }
 
-/// Paint the unpadded image fitted and centred in `bounds`.
-fn paint_fitted(surface: ImageSurface, bounds: Bounds<Pixels>, window: &mut Window) -> bool {
-    let ImageSurface {
-        image,
-        preview: PreviewSize { width, height },
-        ..
-    } = surface;
+/// The visible destination and the matching rectangle for the padded texture.
+fn fitted_bounds(
+    PreviewSize { width, height }: PreviewSize,
+    bounds: Bounds<Pixels>,
+    window: &Window,
+) -> Option<(Bounds<Pixels>, Bounds<Pixels>)> {
     let shown = fit(
         size(width as f32, height as f32),
         size(f32::from(bounds.size.width), f32::from(bounds.size.height)),
     );
     if shown.width <= 0. {
-        return true;
+        return None;
     }
-    let dest = Bounds {
-        origin: point(
-            bounds.origin.x + px((f32::from(bounds.size.width) - shown.width) / 2.),
-            bounds.origin.y + px((f32::from(bounds.size.height) - shown.height) / 2.),
-        ),
-        size: size(px(shown.width), px(shown.height)),
+    // GPUI snaps both edges independently. If they coincide, centre one device pixel
+    // instead. Scale the hidden border on each axis to keep the same source texels.
+    let axis = |center: Pixels, length: f32, texels: u32| {
+        let start = center - px(length / 2.);
+        let (start, length) = if window.pixel_snap(start) == window.pixel_snap(start + px(length)) {
+            let pixel = px(1. / window.scale_factor());
+            (window.pixel_snap(center - pixel / 2.), pixel)
+        } else {
+            (start, px(length))
+        };
+        (
+            start,
+            length,
+            length * (TEXTURE_BORDER as f32 / texels as f32),
+        )
     };
-    // The border texels sit outside `dest`, where the clip to `dest` hides them.
-    let scale = shown.width / width as f32;
-    let border = TEXTURE_BORDER as f32 * scale;
-    let whole = Bounds {
-        origin: point(dest.origin.x - px(border), dest.origin.y - px(border)),
-        size: size(
-            px(shown.width + 2. * border),
-            px(shown.height + 2. * border),
-        ),
+    let center = bounds.center();
+    let (x, w, dx) = axis(center.x, shown.width, width);
+    let (y, h, dy) = axis(center.y, shown.height, height);
+    let dest = Bounds::new(point(x, y), size(w, h));
+    let whole = Bounds::new(point(x - dx, y - dy), size(w + dx * 2., h + dy * 2.));
+    Some((dest, whole))
+}
+
+/// Paint the unpadded image fitted and centred in `bounds`.
+fn paint_fitted(surface: ImageSurface, bounds: Bounds<Pixels>, window: &mut Window) -> bool {
+    let Some((dest, whole)) = fitted_bounds(surface.preview, bounds, window) else {
+        return true;
     };
     window
-        .paint_image(dest, whole, Corners::default(), image, 0, false)
+        .paint_image(dest, whole, Corners::default(), surface.image, 0, false)
         .is_ok()
 }
 
@@ -438,6 +449,9 @@ impl RenderOnce for MediaCard {
                             skin,
                         )
                         .on(on)
+                        .when_some(self.focus.as_ref(), |button, handle| {
+                            button.focus_handle(handle)
+                        })
                         .copies(path),
                     )
                 })
@@ -587,6 +601,43 @@ mod tests {
         assert_eq!(fit(size(800., 600.), size(2000., 300.)), size(400., 300.));
         assert_eq!(fit(size(100., 50.), size(2000., 2000.)), size(100., 50.));
         assert_eq!(fit(size(100., 50.), size(0., 2000.)), size(0., 0.));
+    }
+
+    #[gpui_kit::test]
+    fn thin_previews_keep_a_device_pixel_and_clip_the_border(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        cx.simulate_scale_factor_change(1.);
+        cx.update(|window, _| {
+            assert_eq!(window.scale_factor(), 1.);
+            for (width, height) in [(1, 4096), (4096, 1)] {
+                for extent in [294., 295.] {
+                    let area = Bounds::new(point(px(20.), px(40.)), size(px(extent), px(extent)));
+                    let (dest, whole) =
+                        fitted_bounds(PreviewSize { width, height }, area, window).unwrap();
+                    let snapped = Bounds::from_corners(
+                        window.pixel_snap_point(dest.origin),
+                        window.pixel_snap_point(dest.bottom_right()),
+                    );
+                    let expected = if width == 1 {
+                        size(px(1.), px(extent))
+                    } else {
+                        size(px(extent), px(1.))
+                    };
+                    assert_eq!(snapped.size, expected);
+                    assert_eq!(snapped.intersect(&area), snapped);
+                    assert!((snapped.center().x - area.center().x).abs() <= px(0.5));
+                    assert!((snapped.center().y - area.center().y).abs() <= px(0.5));
+                    assert_eq!(
+                        whole.size.width,
+                        dest.size.width * ((width + 2) as f32 / width as f32)
+                    );
+                    assert_eq!(
+                        whole.size.height,
+                        dest.size.height * ((height + 2) as f32 / height as f32)
+                    );
+                }
+            }
+        });
     }
 
     #[test]

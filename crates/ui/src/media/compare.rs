@@ -10,7 +10,7 @@ use diffz_core::domain::Snapshot;
 use gpui_kit::{prelude::*, *};
 
 impl Workbench {
-    /// Tab and viewer dismissal both focus a card. Leave space for its ring inside the clip.
+    /// Each side has one tab stop: the image or Copy Path. Leave room for the focus ring.
     pub(crate) fn track_media_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         for side in [Side::Left, Side::Right] {
             cx.on_focus(
@@ -34,9 +34,17 @@ impl Workbench {
     /// `None` for every other file. Showing it asks the store for that file's two sides.
     pub(crate) fn image_compare(
         &mut self,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        // A reused tab stop can regain focus when a pending side finishes loading.
+        // Keep that old focus from scrolling a different file to its After card.
+        if std::mem::take(&mut self.media.reset_card_focus)
+            && (self.media.before_focus.is_focused(window)
+                || self.media.after_focus.is_focused(window))
+        {
+            self.diff_focus.focus(window, cx);
+        }
         let (snapshot, file_id) = {
             let v = self.viewport.as_ref()?.borrow();
             (v.snapshot.clone(), v.file.clone())

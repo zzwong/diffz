@@ -108,7 +108,7 @@ pub(crate) enum Outcome {
         format: Option<ImageFormat>,
     },
     Failed(String),
-    /// The review closed, or the reader left the file before its read started.
+    /// The review closed, or a file switch cancelled queued work or an ongoing decode.
     Cancelled,
 }
 
@@ -183,9 +183,10 @@ impl MediaStore {
     }
 
     /// Invalidate both queues at selection time, even when the next file has no image.
-    pub fn select(&mut self, file: &FileId) {
+    /// Returns whether the file changed.
+    pub fn select(&mut self, file: &FileId) -> bool {
         if self.on_screen.as_ref() == Some(file) {
-            return;
+            return false;
         }
         self.selection.cancel();
         self.selection = Cancellation::default();
@@ -193,6 +194,7 @@ impl MediaStore {
             self.entries.remove(&key);
         }
         self.on_screen = Some(file.clone());
+        true
     }
 
     /// Ask for both sides on first display and return the work that may start now.

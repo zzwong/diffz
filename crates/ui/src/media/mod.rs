@@ -148,13 +148,13 @@ pub(crate) fn sentence(state: &ImageState, side: MediaSide, path: &str) -> Optio
                 if facts.width > budget.side || facts.height > budget.side =>
             {
                 format!(
-                    "This image is {} px. diffz draws images up to {} px on a side.",
+                    "This image is {} px. Full-resolution previews are limited to {} px on a side.",
                     dimensions(facts),
                     budget.side
                 )
             }
             MediaError::TooLarge { facts } => format!(
-                "This image is {} px. diffz draws images up to {} million pixels.",
+                "This image is {} px. Full-resolution previews are limited to {} million pixels.",
                 dimensions(facts),
                 budget.pixels / 1_000_000
             ),
@@ -338,6 +338,7 @@ pub(crate) struct MediaView {
     generation: u64,
     pub viewer: Option<ViewerAt>,
     pub compare_scroll: ScrollHandle,
+    reset_card_focus: bool,
     cards: [AnchorSlot; 2],
     pub before_focus: FocusHandle,
     pub after_focus: FocusHandle,
@@ -355,6 +356,7 @@ impl MediaView {
             generation: 0,
             viewer: None,
             compare_scroll: ScrollHandle::new(),
+            reset_card_focus: false,
             cards: Default::default(),
             before_focus: cx.focus_handle(),
             after_focus: cx.focus_handle(),
@@ -364,11 +366,25 @@ impl MediaView {
         }
     }
 
+    fn reset_comparison(&mut self) {
+        self.compare_scroll.set_offset(Default::default());
+        self.reset_card_focus = true;
+    }
+
+    pub fn select(&mut self, file: &FileId) {
+        if let Some(store) = &mut self.store
+            && store.select(file)
+        {
+            self.reset_comparison();
+        }
+    }
+
     /// Ends the current review's images: in-flight work is cancelled and its results will
     /// be dropped, and every decoded image waits for `release`.
     pub fn close(&mut self) {
         self.generation += 1;
         self.viewer = None;
+        self.reset_comparison();
         if let Some(mut store) = self.store.take() {
             self.retired.extend(store.close());
         }
