@@ -8,26 +8,30 @@ use crate::design::{
 use crate::theme::Ground;
 use diffz_core::domain::Snapshot;
 use gpui_kit::{prelude::*, *};
+use std::cell::Cell;
 
 impl Workbench {
-    /// Each side has one tab stop: the image or Copy Path. Leave room for the focus ring.
-    pub(crate) fn track_media_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        for side in [Side::Left, Side::Right] {
-            cx.on_focus(
-                self.media.card_focus(side),
-                window,
-                move |app, window, _| {
-                    if let Some(card) = app.media.cards[side as usize].bounds() {
-                        reveal_media_bounds(
-                            &app.media.compare_scroll,
-                            card.dilate(SPACE_8),
-                            window,
-                        );
-                    }
-                },
-            )
-            .detach();
-        }
+    /// Both stacking and a late decode can move a card without changing focus.
+    fn reveal_focused_card(&self, pair: Div, window: &mut Window, cx: &mut App) -> Div {
+        let previous = window.use_keyed_state("image-compare-focus", cx, |_, _| Cell::new(None));
+        let Some(side) = [Side::Left, Side::Right]
+            .into_iter()
+            .find(|side| self.media.card_focus(*side).is_focused(window))
+        else {
+            previous.read(cx).set(None);
+            return pair;
+        };
+        let slot = self.media.cards[side as usize].clone();
+        let scroll = self.media.compare_scroll.clone();
+        pair.on_children_prepainted(move |slots, window, cx| {
+            let Some(card) = slot.bounds() else { return };
+            // Measure from Before. A wheel scroll moves both slots by the same amount.
+            let top = window.pixel_snap(card.top() - slots[0].top());
+            let layout = Some((side, top, card.size.height, scroll.bounds().size.height));
+            if previous.read(cx).replace(layout) != layout {
+                reveal_media_bounds(&scroll, card.dilate(SPACE_8), window);
+            }
+        })
     }
 
     /// The compare for the file on screen when it is a supported image in a local review, and
@@ -105,8 +109,11 @@ impl Workbench {
         };
         let stacked = self.diff_pane_width(window) < f32::from(MEDIA_STACK_BELOW);
         let change = dimension_change(&before, &after);
-        let before_card = card(Side::Left, &before, cx);
-        let after_card = card(Side::Right, &after, cx);
+        let pair = media_pair(
+            card(Side::Left, &before, cx),
+            card(Side::Right, &after, cx),
+            stacked,
+        );
         Some(
             div()
                 .id("image-compare")
@@ -127,7 +134,7 @@ impl Workbench {
                         // The note holds its line for an added or deleted file too, so the mats sit
                         // at the same height whatever the change is.
                         .child(media_note(change, skin, Ground::Base))
-                        .child(media_pair(before_card, after_card, stacked)),
+                        .child(self.reveal_focused_card(pair, window, cx)),
                 )
                 .into_any_element(),
         )

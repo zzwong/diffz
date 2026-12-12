@@ -284,8 +284,10 @@ state directory and opens no review.
   review for previews. A patch alone has no repository to read from.
   `media_pair` sets Before beside After, or one above the other when the
   pane is narrower than 520 px. Tab reveals the focused image or the card
-  containing Copy Path. Esc returns to the opener. If the card is taller
-  than the pane, its heading comes into view. A different file or snapshot
+  containing Copy Path. Esc returns to the opener. If the cards stack or
+  Before grows as it loads, the focused card stays in view. Scrolling with
+  the wheel still lets you move away. If the card is taller than the pane,
+  its heading comes into view. A different file or snapshot
   starts at the top, even when both images are cached.
   If the device cannot draw the padded texture, the card
   and viewer show a notice instead of a blank mat.

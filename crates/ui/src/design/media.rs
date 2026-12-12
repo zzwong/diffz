@@ -540,7 +540,7 @@ pub(crate) fn reveal_media_bounds(scroll: &ScrollHandle, card: Bounds<Pixels>, w
         return;
     };
     scroll.set_offset(scroll.offset() + point(px(0.), dy));
-    // GPUI delivers focus after paint. The new offset needs a frame of its own.
+    // The measured bounds still use the old offset until the next frame.
     window.on_next_frame(|window, _| window.refresh());
 }
 
