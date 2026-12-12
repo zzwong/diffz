@@ -1,5 +1,7 @@
+pub mod description;
 use crate::domain::{Side, ThreadComment};
 use serde::{Deserialize, Serialize};
+use std::ops::Range;
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Overview {
     pub description: Option<String>,
@@ -401,9 +403,21 @@ pub fn reviewed_progress(
 }
 /// Use this field solely for display; retain the unmodified provider body separately for export and identity.
 pub fn visible_markdown(body: &str) -> String {
-    let Some(code) = markdown_code_ranges(body) else {
+    let Some(code) = markdown::to_mdast(body, &markdown::ParseOptions::gfm())
+        .ok()
+        .and_then(|root| code_ranges(&root))
+    else {
         return "Markdown preview unavailable".into();
     };
+    visible_with(body, &code, |_, _, _| None)
+}
+
+// An optional replacement sees only original, visible positions outside literal code.
+fn visible_with(
+    body: &str,
+    code: &[Range<usize>],
+    mut replace: impl FnMut(usize, &mut String, &mut Vec<Range<usize>>) -> Option<usize>,
+) -> String {
     let mut visible = String::with_capacity(body.len());
     let mut kept_code = Vec::new();
     let (mut at, mut line_end, mut next_code) = (0, 0, 0);
@@ -440,6 +454,9 @@ pub fn visible_markdown(body: &str) -> String {
             hidden = true;
             comment_gap = true;
             at += 4;
+        } else if let Some(end) = replace(at, &mut visible, &mut kept_code) {
+            comment_gap = false;
+            at = end;
         } else if rest
             .get(..4)
             .is_some_and(|s| s.eq_ignore_ascii_case("<img"))
@@ -460,17 +477,22 @@ pub fn visible_markdown(body: &str) -> String {
         }
     }
 
+    finish_text(&mut visible, &mut kept_code)
+}
+
+fn finish_text(visible: &mut String, kept_code: &mut Vec<Range<usize>>) -> String {
     // Comment removal can join `!` and `[` into an image opener. Keep the
     // existing final replacement, but use original code's output ranges so
     // preprocessing cannot reinterpret and then rewrite a literal example.
     let mut out = String::with_capacity(visible.len());
     let mut at = 0;
-    for range in kept_code {
+    for range in kept_code.drain(..) {
         out.push_str(&visible[at..range.start].replace("![", "[image: "));
         out.push_str(&visible[range.clone()]);
         at = range.end;
     }
     out.push_str(&visible[at..].replace("![", "[image: "));
+    visible.clear();
     // Leading indentation and trailing spaces may belong to literal code.
     out
 }
@@ -485,10 +507,9 @@ fn separate_code_delimiters(out: &mut String, next: &str, comment_gap: bool) {
 
 /// Byte ranges from the same Markdown parser the desktop renderer uses. Walking
 /// the tree, rather than scanning fences, also covers code nested in lists/quotes.
-fn markdown_code_ranges(body: &str) -> Option<Vec<std::ops::Range<usize>>> {
+fn code_ranges(root: &markdown::mdast::Node) -> Option<Vec<Range<usize>>> {
     use markdown::mdast::Node;
-    let root = markdown::to_mdast(body, &markdown::ParseOptions::gfm()).ok()?;
-    let mut pending = vec![&root];
+    let mut pending = vec![root];
     let mut ranges = Vec::new();
     while let Some(node) = pending.pop() {
         if matches!(node, Node::Code(_) | Node::InlineCode(_)) {

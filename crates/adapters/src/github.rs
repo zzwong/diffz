@@ -1,4 +1,6 @@
 //! gh CLI transport: fixed host and account, capped pagination, immutable PR snapshots that stay coherent.
+pub(crate) mod attachments;
+pub(crate) mod description;
 use crate::{
     AdapterError, Result,
     process::{ProcessOutput, ProcessRequest, Runner, stderr_excerpt},
@@ -367,7 +369,19 @@ impl GithubReader {
             r.stdin = serde_json::to_vec(body)?;
         }
         let output = Runner::run(r, cancel)?;
-        decode_http(&output.stdout).map_err(|_| incomplete_http("gh", &output))
+        decode_http(&output.stdout).map_err(|_| {
+            // A failed metadata request can echo the unfiltered description on stderr.
+            if endpoint.contains("/pulls/")
+                && endpoint
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|id| id.parse::<u64>().is_ok())
+            {
+                AdapterError::Message("GitHub pull request metadata unavailable.".into())
+            } else {
+                incomplete_http("gh", &output)
+            }
+        })
     }
     pub fn source(
         &self,
@@ -717,7 +731,7 @@ impl GithubReader {
                     "GitHub serves no unified diff past 300 files. This review then comes via the per-file endpoint, and GitHub had already omitted the text for {omitted} of those files."
                 ));
             }
-            overview.description = after["body"].as_str().map(str::to_owned);
+            overview.description = after["body"].as_str().map(description::for_storage);
             overview.author = after["user"]["login"].as_str().map(str::to_owned);
             s.overview = overview;
             s.overview.decision = diffz_core::review_details::review_decision(

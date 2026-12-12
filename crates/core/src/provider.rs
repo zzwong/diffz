@@ -1,4 +1,5 @@
 //! The GUI receives typed services instead of subprocesses or SQL handles.
+use crate::review_details::description::{Access, Failure, Source};
 use crate::{anchor::ViewportAnchor, domain::*, patch::FileChange, review::*};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -175,6 +176,21 @@ impl From<&str> for ServiceError {
 }
 /// Call synchronous implementations from a bounded worker, never during GPUI update or render.
 pub trait WorkbenchServices: Send + Sync {
+    /// Classify without DNS. Show the exact host in `Access::Load` before requesting consent.
+    fn description_access(&self, _: &Arc<Snapshot>, _: &Source) -> Access {
+        Access::Blocked
+    }
+    /// Pass the Load prompt only on explicit activation, never when opening a review.
+    fn read_description_image(
+        &self,
+        _: &Arc<Snapshot>,
+        _: &Source,
+        _: Option<Access>,
+        _: Cancellation,
+    ) -> Result<Vec<u8>, Failure> {
+        Err(Failure::Blocked)
+    }
+
     /// Lazy read only; caller must bind results to its current session generation.
     /// Unsupported/error is not an empty successful history. Never persists data.
     fn discussions(

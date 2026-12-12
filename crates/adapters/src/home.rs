@@ -383,7 +383,12 @@ pub fn parse_github_pr_briefing(
     let body_excerpt = pr_json
         .get("body")
         .and_then(Value::as_str)
-        .map_or_else(String::new, |b| truncate_excerpt(b, BRIEFING_EXCERPT_CHARS));
+        .map_or_else(String::new, |b| {
+            truncate_excerpt(
+                &crate::github::description::for_storage(b),
+                BRIEFING_EXCERPT_CHARS,
+            )
+        });
     Ok(RemotePrBriefing {
         summary,
         body_excerpt,
