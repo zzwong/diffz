@@ -11,7 +11,7 @@ Cargo uses the exact Git revisions and vendored sources listed below.
 | gpui-pre-wgpu | 0.3.14 | Vulkan-first initialization, Linux variable font weights, and a 1 MiB initial instance buffer | Published crate plus `patches/gpui-pre-wgpu-0.3.14-vulkan-first.patch`, `patches/gpui-pre-wgpu-0.3.14-variable-font-weight.patch`, and `patches/gpui-pre-wgpu-0.3.14-instance-buffer.patch` |
 | gpui-base | 0.11.0 | Stop cursor blinking in inactive windows | `87468a82a8df7794561b8f82e13e8b24c8711bfe` |
 | gpui-pre-macos | 0.3.14 | Demand-driven display link and idle timeout | `0231762c142fc0a89c07aed627afb82f1e95d5ef` |
-| gpui-pre-linux | 0.3.14 | X11 frame-demand scheduling and direct Wayland activation handoff | Published crate plus `patches/gpui-pre-linux-0.3.14-x11-demand.patch` and `patches/gpui-pre-linux-0.3.14-activation.patch` |
+| gpui-pre-linux | 0.3.14 | X11 frame-demand scheduling, direct Wayland activation handoff and detectable X11 key repeat | Published crate plus `patches/gpui-pre-linux-0.3.14-x11-demand.patch`, `patches/gpui-pre-linux-0.3.14-activation.patch` and `patches/gpui-pre-linux-0.3.14-x11-repeat.patch` |
 
 GPUI 0.3.14 uses path tiles in place of eager path intermediate textures.
 Diffz sets a five-second caret blink idle timeout through Kit's theme, which

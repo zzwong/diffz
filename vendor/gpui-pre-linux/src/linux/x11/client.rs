@@ -207,6 +207,8 @@ pub struct X11ClientState {
     xkb_context: xkbc::Context,
     pub(crate) xcb_connection: Rc<XCBConnection>,
     xkb_device_id: i32,
+    detectable_repeat: bool,
+    keys_down: [u8; 32],
     client_side_decorations_supported: bool,
     pub(crate) x_root_index: usize,
     pub(crate) resource_database: Database,
@@ -462,6 +464,22 @@ impl X11Connection {
         )?;
         anyhow::ensure!(xkb.supported, "X server does not support XKB");
 
+        // Legacy repeat sends a release/press pair that can straddle two polls.
+        // Ask for repeated presses and a single real release on this connection.
+        let repeat = xkb::PerClientFlag::DETECTABLE_AUTO_REPEAT;
+        let flags = get_reply(
+            || "Failed to configure XKB repeat",
+            xcb_connection.xkb_per_client_flags(
+                xkb::ID::USE_CORE_KBD.into(),
+                repeat,
+                repeat,
+                Default::default(),
+                Default::default(),
+                Default::default(),
+            ),
+        )?;
+        let detectable_repeat = flags.value.contains(repeat);
+
         let events = xkb::EventType::STATE_NOTIFY
             | xkb::EventType::MAP_NOTIFY
             | xkb::EventType::NEW_KEYBOARD_NOTIFY;
@@ -553,6 +571,8 @@ impl X11Connection {
                 xkb_context,
                 xcb_connection,
                 xkb_device_id,
+                detectable_repeat,
+                keys_down: [0; 32],
                 client_side_decorations_supported,
                 x_root_index,
                 resource_database,
@@ -682,6 +702,7 @@ impl X11Client {
         &self,
         xcb_connection: &XCBConnection,
     ) -> Result<(), EventHandlerError> {
+        let detectable_repeat = self.0.borrow().detectable_repeat;
         loop {
             let mut events = Vec::new();
             let mut windows_to_refresh = HashSet::new();
@@ -699,7 +720,7 @@ impl X11Client {
                             Event::Expose(expose_event) => {
                                 windows_to_refresh.insert(expose_event.window);
                             }
-                            Event::KeyRelease(_) => {
+                            Event::KeyRelease(_) if !detectable_repeat => {
                                 if let Some(last_keymap_change_event) =
                                     last_keymap_change_event.take()
                                 {
@@ -1086,6 +1107,11 @@ impl X11Client {
                     .context("X11: Failed to handle property notify")
                     .log_err();
             }
+            Event::KeymapNotify(event) => {
+                // Focus may have changed while a key was down. The server sends
+                // keycodes 8..255 in event order, before the next key event.
+                self.0.borrow_mut().keys_down[1..].copy_from_slice(&event.keys);
+            }
             Event::FocusIn(event) => {
                 let window = self.get_window(event.event)?;
                 window.set_active(true);
@@ -1178,6 +1204,10 @@ impl X11Client {
                 let modifiers = modifiers_from_state(event.state);
                 state.modifiers = modifiers;
                 state.pre_key_char_down.take();
+                let byte = &mut state.keys_down[usize::from(event.detail / 8)];
+                let mask = 1 << (event.detail % 8);
+                let is_held = *byte & mask != 0;
+                *byte |= mask;
                 let key_event_state = xkb_state_for_key_event(&state.xkb, event.state);
 
                 let keystroke = {
@@ -1231,13 +1261,14 @@ impl X11Client {
                 drop(state);
                 window.handle_input(PlatformInput::KeyDown(gpui::KeyDownEvent {
                     keystroke,
-                    is_held: false,
+                    is_held,
                     prefer_character_input: false,
                 }));
             }
             Event::KeyRelease(event) => {
                 let window = self.get_window(event.event)?;
                 let mut state = self.0.borrow_mut();
+                state.keys_down[usize::from(event.detail / 8)] &= !(1 << (event.detail % 8));
 
                 let modifiers = modifiers_from_state(event.state);
                 state.modifiers = modifiers;

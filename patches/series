@@ -1,5 +1,6 @@
 gpui-pre-linux-0.3.14-x11-demand.patch
 gpui-pre-linux-0.3.14-activation.patch
+gpui-pre-linux-0.3.14-x11-repeat.patch
 gpui-pre-wgpu-0.3.14-vulkan-first.patch
 gpui-pre-wgpu-0.3.14-variable-font-weight.patch
 gpui-pre-wgpu-0.3.14-instance-buffer.patch
