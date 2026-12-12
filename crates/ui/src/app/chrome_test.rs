@@ -85,6 +85,67 @@ fn only_compare_snapshots_reserve_the_revision_pair(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_reader_keeps_the_path_progress_and_overview_inside_the_toolbar(cx: &mut TestAppContext) {
+    let (view, cx) = rooted_workbench(cx);
+    for (width, tree, panel) in [
+        (900., 405., 280.),
+        (1099., 282., 400.),
+        (1100., 282., 400.),
+        (1100., 405., 405.),
+        (1160., 282., 400.),
+        (1200., 282., 400.),
+        (1360., 612., 400.),
+    ] {
+        cx.simulate_resize(size(px(width), px(620.)));
+        for path in [
+            "limits.rs",
+            "src/long/directory/name/with/an/exceptionally_long_document_name.md",
+        ] {
+            cx.update(|window, cx| {
+                view.update(cx, |app, cx| {
+                    app.install(opened(path, "text"), vec![], cx);
+                    app.files_visible = true;
+                    app.inspector_visible = true;
+                    app.files_width = tree;
+                    app.overview_width = panel;
+                    app.settings.rich = true;
+                });
+                window.render_frame(cx);
+            });
+            let toolbar = cx.debug_bounds("toolbar").unwrap();
+            let name = cx.debug_bounds("toolbar-path").unwrap();
+            let progress = cx.debug_bounds("review-progress").unwrap();
+            let overview = cx.debug_bounds("toolbar-overview").unwrap();
+            let filename = cx.debug_bounds("toolbar-name").unwrap();
+            assert!(
+                filename.size.width >= px(50.) && filename.right() <= name.right(),
+                "{width} {path}: {filename:?}"
+            );
+            assert!(
+                name.size.width >= px(76.) && name.left() >= toolbar.left(),
+                "{width} {path}: {name:?}"
+            );
+            assert!(name.right() < progress.left() && progress.size.width > px(40.));
+            assert!(progress.right() <= toolbar.right());
+            assert!(
+                overview.size.width > px(50.)
+                    && overview.right() <= toolbar.right()
+                    && overview.bottom() <= toolbar.bottom(),
+                "{width} {path}: {toolbar:?} {overview:?}"
+            );
+            if width < 1100. {
+                let overlay = cx.debug_bounds("inspector-overlay").unwrap();
+                assert!(overlay.top() >= toolbar.bottom());
+                assert_eq!(overlay.size.width, px(panel));
+            } else {
+                assert!(cx.debug_bounds("inspector-overlay").is_none());
+                assert!(toolbar.right() <= px(width - 280.));
+            }
+        }
+    }
+}
+
+#[gpui_kit::test]
 fn both_reader_dividers_name_the_panel_and_explain_the_keys(cx: &mut TestAppContext) {
     let (view, cx) = rooted_workbench(cx);
     cx.update(|_, cx| {

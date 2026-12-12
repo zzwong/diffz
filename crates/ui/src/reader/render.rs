@@ -1,7 +1,7 @@
 use super::*;
 use crate::design::{
-    BAR_HEIGHT, ButtonStyle, FLOATING_MIN_WIDTH, NoticeTone, PICKER_WIDTH, Role as Ty, SPACE_8,
-    SPACE_12, TypeStyle, button, field, floating_span, floating_width, notice,
+    ButtonStyle, FLOATING_MIN_WIDTH, NoticeTone, PICKER_WIDTH, Role as Ty, SPACE_8, SPACE_12,
+    TypeStyle, button, field, floating_span, floating_width, notice,
 };
 use crate::theme::Ground;
 use gpui_kit::component::IconName;
@@ -35,7 +35,13 @@ impl Render for Workbench {
         }
         let skin = self.skin();
         let titlebar = self.topbar(window, cx);
-        let toolbar = self.toolbar(cx);
+        let inspector_floats = !self.showing_home && self.layout_panels(window);
+        // A floating inspector covers the image cards but starts below the toolbar.
+        let mut toolbar_width = f32::from(self.diff_pane_width(window));
+        if inspector_floats {
+            toolbar_width += self.overview_width;
+        }
+        let (toolbar, toolbar_height) = self.toolbar(toolbar_width, cx);
         let mut source = div().v_flex().flex_1().min_w_0().min_h_0().child(toolbar);
         let page = Ground::Base;
         if self.find_visible {
@@ -121,8 +127,6 @@ impl Render for Workbench {
         if noticed {
             source = source.child(notices);
         }
-        // Clamp both panels before sizing the image cards or the comment form.
-        let inspector_floats = !self.showing_home && self.layout_panels(window);
         let width = window.viewport_size().width;
         let beside = width - px(self.overview_width);
         let show_inspector = self.inspector_visible
@@ -199,7 +203,7 @@ impl Render for Workbench {
                         .absolute()
                         // Below the toolbar, so the toolbar's buttons, which include the
                         // one that closes this panel, stay in reach at the narrowest window.
-                        .top(BAR_HEIGHT)
+                        .top(toolbar_height)
                         .bottom_0()
                         .right_0()
                         .w(px(self.overview_width))
