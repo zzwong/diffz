@@ -9,12 +9,12 @@ use diffz_core::{
     registry::Registry,
     syntax::{self, Span},
 };
-use gpui_kit::{Role as A11yRole, prelude::*, *};
+use gpui_kit::{Role as A11yRole, base::ElementExt as _, prelude::*, *};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet, VecDeque},
     ops::Range,
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -64,7 +64,7 @@ impl Excerpt {
         let change = &self.snapshot.patch.files[file];
         let hunk = change.range_hunk(self.side, self.start, self.end)?;
         let key = (file, hunk, self.side);
-        let mut cache = self.cache.0.borrow_mut();
+        let mut cache = self.cache.sides.borrow_mut();
         let entry = if let Some(i) = cache
             .iter()
             .position(|e| e.snapshot == self.snapshot.id && e.key == key)
@@ -80,6 +80,7 @@ impl Excerpt {
                 key,
                 rows,
                 highlights: None,
+                cost: None,
             }
         };
         // A long range gives up context before it gives up its anchor.
@@ -89,7 +90,11 @@ impl Excerpt {
             .filter_map(|n| entry.rows.offset(n))
             .collect();
         cache.push_back(entry);
-        Some(Located { key, offsets })
+        Some(Located {
+            key,
+            offsets,
+            demand: RefCell::default(),
+        })
     }
 }
 
@@ -97,6 +102,17 @@ type Key = (usize, usize, Side);
 struct Located {
     key: Key,
     offsets: Vec<usize>,
+    demand: RefCell<Option<Rc<Demand>>>,
+}
+
+/// The worker has the flag, not a vote in whether its result is still needed.
+#[derive(Default)]
+struct Demand(Arc<AtomicUsize>);
+
+impl Drop for Demand {
+    fn drop(&mut self) {
+        self.0.store(1, Ordering::Relaxed);
+    }
 }
 
 impl Located {
@@ -113,12 +129,20 @@ const MAX_SIDES: usize = 24;
 const MAX_LINES: usize = 96;
 const MAX_JOBS: usize = 2;
 #[derive(Clone, Default)]
-pub struct ExcerptCache(Rc<RefCell<VecDeque<CachedSide>>>);
+pub struct ExcerptCache {
+    sides: Rc<RefCell<VecDeque<CachedSide>>>,
+    spent: Rc<Cell<usize>>,
+}
+
+// One parser input allowance across the lifetime of the review. Charge
+// both sides for word pairing and a minimum per row for line allocations.
+const WORK_BUDGET: usize = 256 * 1024;
 struct CachedSide {
     snapshot: diffz_core::domain::SnapshotId,
     key: Key,
     rows: SideRows,
     highlights: Option<Entity<Highlights>>,
+    cost: Option<usize>,
 }
 
 impl ExcerptCache {
@@ -128,7 +152,7 @@ impl ExcerptCache {
         located: &Located,
         cx: &mut App,
     ) -> Option<Entity<Highlights>> {
-        let mut cache = self.0.borrow_mut();
+        let mut cache = self.sides.borrow_mut();
         let busy = cache
             .iter()
             .filter_map(|e| e.highlights.as_ref())
@@ -144,6 +168,12 @@ impl ExcerptCache {
             .rows(&source.snapshot)
             .filter_map(|r| r.number(source.side));
         state.update(cx, |state, cx| {
+            let demand = state.demand.upgrade().unwrap_or_else(|| {
+                state.pending.clear();
+                Rc::default()
+            });
+            state.demand = Rc::downgrade(&demand);
+            located.demand.replace(Some(demand.clone()));
             for n in numbers {
                 if state.lines.len() + state.pending.len() < MAX_LINES
                     && !state.lines.contains_key(&n)
@@ -152,7 +182,18 @@ impl ExcerptCache {
                 }
             }
             if !state.running && !state.pending.is_empty() && busy < MAX_JOBS {
-                state.load(source, located.key, cx);
+                let cost = *side.cost.get_or_insert_with(|| {
+                    let (file, hunk, _) = located.key;
+                    source.snapshot.patch.files[file].hunks[hunk]
+                        .rows
+                        .iter()
+                        .map(|row| row.text.len() + 4)
+                        .sum()
+                });
+                if cost <= WORK_BUDGET - self.spent.get() {
+                    self.spent.set(self.spent.get() + cost);
+                    state.load(source, located.key, demand.0.clone(), cx);
+                }
             }
         });
         Some(state.clone())
@@ -170,19 +211,26 @@ struct Highlights {
     lines: HashMap<u32, Decoration>,
     pending: HashSet<u32>,
     running: bool,
-    cancel: Arc<AtomicUsize>,
+    demand: Weak<Demand>,
 }
 
 impl Drop for Highlights {
     fn drop(&mut self) {
-        self.cancel.store(1, Ordering::Relaxed);
+        if let Some(demand) = self.demand.upgrade() {
+            demand.0.store(1, Ordering::Relaxed);
+        }
     }
 }
 
 impl Highlights {
-    fn load(&mut self, source: &Excerpt, (file, index, side): Key, cx: &mut Context<Self>) {
+    fn load(
+        &mut self,
+        source: &Excerpt,
+        (file, index, side): Key,
+        cancel: Arc<AtomicUsize>,
+        cx: &mut Context<Self>,
+    ) {
         self.running = true;
-        let cancel = self.cancel.clone();
         let snapshot = source.snapshot.clone();
         let registry = source.registry.clone();
         cx.spawn(async move |this, cx| {
@@ -196,6 +244,7 @@ impl Highlights {
             }) else {
                 return;
             };
+            let job = cancel.clone();
             let lines = cx
                 .background_spawn(async move {
                     let mut out: HashMap<_, _> = numbers
@@ -233,7 +282,13 @@ impl Highlights {
                 .await;
             let _ = this.update(cx, |state, cx| {
                 state.running = false;
-                state.lines.extend(lines);
+                if job.load(Ordering::Relaxed) == 0 {
+                    state.lines.extend(lines);
+                } else {
+                    for n in lines.keys() {
+                        state.lines.remove(n);
+                    }
+                }
                 cx.notify();
             });
         })
@@ -334,11 +389,11 @@ impl RenderOnce for CodeExcerpt {
             );
             let key = ElementId::NamedChild(Arc::new(self.id), key.into());
             let state = window.use_keyed_state(key, cx, |_, _| {
-                (Rc::downgrade(&src.cache.0), src.locate().map(Rc::new))
+                (Rc::downgrade(&src.cache.sides), src.locate().map(Rc::new))
             });
             if state.read(cx).0.upgrade().is_none() {
                 state.update(cx, |v, _| {
-                    *v = (Rc::downgrade(&src.cache.0), src.locate().map(Rc::new))
+                    *v = (Rc::downgrade(&src.cache.sides), src.locate().map(Rc::new))
                 });
             }
             state
@@ -365,7 +420,13 @@ impl RenderOnce for CodeExcerpt {
             .unwrap()
             .to_string()
             .len();
-        let state = src.cache.request(src, &located, cx);
+        let state = src
+            .cache
+            .sides
+            .borrow()
+            .iter()
+            .find(|e| e.snapshot == src.snapshot.id && e.key == located.key)
+            .and_then(|e| e.highlights.clone());
         let mut block = frame
             .role(A11yRole::Group)
             .aria_label(format!("Code excerpt, {}", side.span(src.start, src.end)));
@@ -421,7 +482,17 @@ impl RenderOnce for CodeExcerpt {
                     ),
             );
         }
-        block
+        let src = src.clone();
+        block.on_prepaint(move |bounds, window, cx| {
+            let visible = window.content_mask().bounds;
+            if !bounds.intersect(&visible).is_empty() {
+                if src.cache.request(&src, &located, cx).is_some() && state.is_none() {
+                    window.request_animation_frame();
+                }
+            } else {
+                located.demand.take();
+            }
+        })
     }
 }
 
@@ -429,6 +500,7 @@ impl RenderOnce for CodeExcerpt {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+    use gpui_kit::test::TestWindowExt;
 
     #[gpui_kit::test]
     fn shared_hunk_is_indexed_and_decorated_once_across_cards_and_reopens(cx: &mut TestAppContext) {
@@ -462,28 +534,130 @@ mod tests {
             12_499,
             12_499,
         );
+        let locations: Vec<_> = (0..20).map(|_| src.locate().unwrap()).collect();
         for _ in 0..2 {
             cx.update(|cx| {
-                for _ in 0..20 {
-                    let location = src.locate().unwrap();
+                for location in &locations {
                     assert_eq!(location.offsets, [12_497, 12_498, 12_499]);
-                    cache.request(&src, &location, cx).unwrap();
+                    cache.request(&src, location, cx).unwrap();
                 }
             });
             cx.run_until_parked();
-            assert_eq!(cache.0.borrow().len(), 1);
+            assert_eq!(cache.sides.borrow().len(), 1);
             assert_eq!(calls.load(Ordering::Relaxed), 1);
         }
         let cancel = cx.update(|cx| {
-            let cache = cache.0.borrow();
+            let cache = cache.sides.borrow();
             let h = cache[0].highlights.as_ref().unwrap().read(cx);
             assert_eq!(h.lines.len(), 3);
-            h.cancel.clone()
+            h.demand.upgrade().unwrap().0.clone()
         });
         drop(src);
         drop(cache);
         cx.update(|_| {});
         assert_ne!(cancel.load(Ordering::Relaxed), 0);
+    }
+
+    #[gpui_kit::test]
+    fn only_visible_cards_request_work_and_distinct_hunks_share_one_budget(
+        cx: &mut TestAppContext,
+    ) {
+        struct Cards(Vec<Excerpt>, ScrollHandle);
+        impl Render for Cards {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .id("list")
+                    .w(px(280.))
+                    .h(px(80.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.1)
+                    .children(self.0.iter().enumerate().map(|(i, src)| {
+                        div().h(px(100.)).child(excerpt(
+                            ("example", i),
+                            Some(src.clone()),
+                            Skin::new(true),
+                        ))
+                    }))
+            }
+        }
+        let mut patch = String::from("diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n");
+        let mut lines = Vec::new();
+        for i in 0..20 {
+            let n = 1 + i * 12501;
+            lines.push(n);
+            patch.push_str(&format!(
+                "@@ -0,0 +{n},12500 @@\n{}",
+                "+let x = 12345;\n".repeat(12500)
+            ));
+        }
+        let patch = diffz_core::patch::parse_patch(patch.as_bytes(), Default::default()).unwrap();
+        let snapshot = Arc::new(Snapshot::new("test".into(), patch, None, vec![]));
+        let registry = Arc::new(Registry::default());
+        let cache = ExcerptCache::default();
+        let sources = lines
+            .into_iter()
+            .map(|n| {
+                Excerpt::new(
+                    &cache,
+                    &snapshot,
+                    &registry,
+                    &snapshot.patch.files[0].id,
+                    Side::Right,
+                    n,
+                    n,
+                )
+            })
+            .collect();
+        let scroll = ScrollHandle::new();
+        let (_, visual) = cx.add_window_view(|_, _| Cards(sources, scroll.clone()));
+        visual.update(|w, cx| {
+            w.render_frame(cx);
+            let sides = cache.sides.borrow();
+            assert_eq!(sides.len(), 20);
+            assert!(sides[0].highlights.is_some());
+            assert!(sides.iter().skip(1).all(|s| s.highlights.is_none()));
+        });
+        visual.run_until_parked();
+        let cost = cache.spent.get();
+        assert!(cost > WORK_BUDGET / 2 && cost <= WORK_BUDGET);
+        visual.update(|w, cx| {
+            scroll.set_offset(point(px(0.), px(-1900.)));
+            w.render_frame(cx);
+            let sides = cache.sides.borrow();
+            let last = sides.back().unwrap().highlights.as_ref().unwrap().read(cx);
+            assert!(last.lines.is_empty() && !last.running);
+            assert_eq!(cache.spent.get(), cost);
+        });
+    }
+
+    #[test]
+    fn last_visible_reader_cancels_an_in_flight_parser() {
+        use std::sync::Barrier;
+        struct Waiting(Arc<Barrier>);
+        impl diffz_core::registry::LanguageProvider for Waiting {
+            fn claim(&self, _: &str) -> Option<(&str, u8)> {
+                Some(("test", 1))
+            }
+            fn highlight(&self, _: &str, _: &str, cancel: &AtomicUsize) -> Option<Vec<Vec<Span>>> {
+                assert_eq!(cancel.load(Ordering::Relaxed), 0);
+                self.0.wait();
+                self.0.wait();
+                assert_ne!(cancel.load(Ordering::Relaxed), 0);
+                None
+            }
+        }
+        let gate = Arc::new(Barrier::new(2));
+        let mut registry = Registry::default();
+        registry.add_language(Arc::new(Waiting(gate.clone())));
+        let reader = Rc::new(Demand::default());
+        let other = reader.clone();
+        let flag = reader.0.clone();
+        drop(reader);
+        let worker = std::thread::spawn(move || registry.highlight("a.rs", "fn x() {}", &flag));
+        gate.wait();
+        drop(other);
+        gate.wait();
+        worker.join().unwrap();
     }
 
     #[test]
@@ -512,8 +686,8 @@ mod tests {
         for n in 1..=MAX_SIDES + 1 {
             assert!(locate(&cache, patch.clone(), n as u32).is_some());
         }
-        assert_eq!(cache.0.borrow().len(), MAX_SIDES);
-        assert_eq!(cache.0.borrow()[0].key.1, 1);
+        assert_eq!(cache.sides.borrow().len(), MAX_SIDES);
+        assert_eq!(cache.sides.borrow()[0].key.1, 1);
         patch.files[0].hunks[0].rows[0].new_line = Some(2);
         assert!(locate(&ExcerptCache::default(), patch.clone(), 1).is_none());
         patch.files[0].hunks[0].new_start = 2;

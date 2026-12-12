@@ -88,11 +88,13 @@ pub fn highlight_hunk(
     let spans = if bytes > 256 * 1024 {
         Vec::new()
     } else {
-        let source = rows
-            .clone()
-            .map(|(_, text)| text)
-            .collect::<Vec<_>>()
-            .join("\n");
+        let mut source = String::with_capacity(bytes);
+        for (i, (_, text)) in rows.clone().enumerate() {
+            if i != 0 {
+                source.push('\n');
+            }
+            source.push_str(text);
+        }
         registry.highlight(path, &source, cancel)
     };
     rows.map(|(n, _)| n).zip(spans)
@@ -432,7 +434,13 @@ mod enabled {
 
     pub fn run(path: &str, source: &str, cancel: &AtomicUsize) -> Option<Vec<Vec<Span>>> {
         let config = language_for_path(path)?.config();
-        spans(&mut Highlighter::new(), config, source, cancel)
+        // Keep one idle native parser, not one per executor thread. Never
+        // hold the lock while parsing or resume a cancelled parse on new input.
+        static IDLE: std::sync::Mutex<Option<Highlighter>> = std::sync::Mutex::new(None);
+        let mut highlighter = IDLE.lock().ok()?.take().unwrap_or_default();
+        let lines = spans(&mut highlighter, config, source, cancel)?;
+        *IDLE.lock().ok()? = Some(highlighter);
+        Some(lines)
     }
 
     fn spans(
