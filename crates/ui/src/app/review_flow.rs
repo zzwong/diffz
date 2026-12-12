@@ -124,6 +124,11 @@ impl Workbench {
                 )
             })
             .cloned();
+        // Resolve shared markers first. Skipping the pending row in the search
+        // would open a blank editor or a different draft under the same marker.
+        if existing.as_ref().is_some_and(|d| self.discarding(d)) {
+            return;
+        }
         if from_marker && let Some(d) = &existing {
             selection.start.side = d.side;
             selection.start.line = d.start_line;
@@ -173,6 +178,9 @@ impl Workbench {
         else {
             return;
         };
+        if self.discarding(&d) {
+            return;
+        }
         self.select_file(d.file.clone(), cx);
         let start = SourcePoint {
             snapshot: d.snapshot.clone(),
@@ -358,29 +366,36 @@ impl Workbench {
             &self.status
         }
     }
-    pub fn discard_selected(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.selected_draft.clone() else {
-            return;
-        };
-        let Some(d) = self
-            .active
+    pub(crate) fn discarding(&self, draft: &Draft) -> bool {
+        self.pending_discard
             .as_ref()
-            .and_then(|a| a.drafts.iter().find(|d| d.id == id))
-            .cloned()
-        else {
-            return;
-        };
+            .is_some_and(|(snapshot, id)| snapshot == &draft.snapshot && id == &draft.id)
+    }
+
+    pub(super) fn begin_discard(&mut self, cx: &mut Context<Self>) -> Option<Draft> {
+        let id = self.selected_draft.as_ref()?;
+        let d = self.active.as_ref()?.drafts.iter().find(|d| &d.id == id)?;
         if self.busy || d.published || !d.is_saved() {
-            return;
+            return None;
         }
-        if self.discard_candidate.as_ref() != Some(&id) {
-            self.discard_candidate = Some(id);
+        if self.discard_candidate.as_ref() != Some(id) {
+            self.discard_candidate = Some(id.clone());
             cx.notify();
-            return;
+            return None;
         }
-        let services = self.services.clone();
+        // Closing the form clears confirmation, but the write still owns this draft.
+        self.pending_discard = Some((d.snapshot.clone(), id.clone()));
         self.busy = true;
-        let job = id.clone();
+        Some(d.clone())
+    }
+
+    /// Close the editor only when this press actually started a discard.
+    pub fn discard_selected(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(d) = self.begin_discard(cx) else {
+            return false;
+        };
+        let services = self.services.clone();
+        let job = d.id.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move { services.discard_draft(job, d.version) })
@@ -391,9 +406,11 @@ impl Workbench {
             });
         })
         .detach();
+        true
     }
 
     pub(super) fn finish_discard(&mut self, discarded: &Draft, result: Result<(), ServiceError>) {
+        self.pending_discard = None;
         self.busy = false;
         // The form closes before the write finishes. A different draft can already be open.
         let Some(active) = self

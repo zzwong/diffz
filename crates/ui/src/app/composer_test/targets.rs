@@ -77,6 +77,22 @@ fn source(a: &Workbench, side: Side, line: u32) -> SourcePoint {
     }
 }
 
+fn marker_at(a: &Workbench, line: u32) -> gpui_kit::Point<Pixels> {
+    let v = a.viewport.as_ref().unwrap().borrow();
+    let frame = v.last.as_ref().unwrap();
+    let target = frame
+        .rows
+        .iter()
+        .find(|r| {
+            r.row
+                .cells
+                .iter()
+                .any(|cell| cell.side == Side::Right && cell.cell.number == line)
+        })
+        .unwrap();
+    frame.bounds.origin + point(px(target.row.cells[0].gutter - 12.), px(target.y + 5.))
+}
+
 fn row(a: &Workbench, line: u32) -> Bounds<Pixels> {
     let v = a.viewport.as_ref().unwrap().borrow();
     v.source_row_bounds(v.last.as_ref().unwrap(), &source(a, Side::Right, line))
@@ -136,19 +152,7 @@ fn composer_marker_resumes_the_stored_side_and_range_without_a_second_draft(
                 c.notify();
             });
             w.render_frame(c);
-            let v = app.read(c).viewport.as_ref().unwrap().borrow();
-            let frame = v.last.as_ref().unwrap();
-            let target = frame
-                .rows
-                .iter()
-                .find(|r| {
-                    r.row
-                        .cells
-                        .iter()
-                        .any(|cell| cell.side == Side::Right && cell.cell.number == visible)
-                })
-                .unwrap();
-            frame.bounds.origin + point(px(target.row.cells[0].gutter - 12.), px(target.y + 5.))
+            marker_at(app.read(c), visible)
         });
         cx.simulate_click(marker, Default::default());
         cx.update(|w, c| {
@@ -169,6 +173,104 @@ fn composer_marker_resumes_the_stored_side_and_range_without_a_second_draft(
             assert_eq!(drafts.last().unwrap().version, 6);
         });
     }
+}
+
+#[gpui_kit::test]
+fn composer_pending_discard_blocks_marker_list_thread_and_keyboard_until_completion(
+    cx: &mut TestAppContext,
+) {
+    let (app, cx) = context_lines(cx);
+    let marker = cx.update(|w, c| {
+        app.update(c, |a, c| {
+            let p = source(a, Side::Right, 5);
+            let active = a.active.as_mut().unwrap();
+            std::sync::Arc::make_mut(&mut active.snapshot)
+                .comments
+                .push(ThreadComment {
+                    id: 1,
+                    root_id: 1,
+                    path: "a.rs".into(),
+                    side: Some(p.side),
+                    line: Some(p.line),
+                    start_line: None,
+                    file_level: None,
+                    body: "Check this.".into(),
+                    author: "Demo".into(),
+                    commit_id: String::new(),
+                    created_at: None,
+                });
+            active.drafts.push(Draft {
+                id: DraftId("discard".into()),
+                snapshot: p.snapshot,
+                file: p.file,
+                side: p.side,
+                start_line: 5,
+                line: 5,
+                file_level: false,
+                body: "Discard me.".into(),
+                version: 11,
+                saved_version: 11,
+                published: false,
+            });
+            c.notify();
+        });
+        w.render_frame(c);
+        marker_at(app.read(c), 5)
+    });
+    cx.simulate_click(marker, Default::default());
+    for success in [false, true] {
+        let target = cx.update(|w, c| {
+            app.update(c, |a, c| {
+                assert_eq!(a.selected_draft.as_ref(), Some(&draft(a).id));
+                assert_eq!(
+                    a.composer.draft_input.read(c).value().as_ref(),
+                    "Discard me."
+                );
+                assert!(a.begin_discard(c).is_none());
+                let target = a.begin_discard(c).unwrap();
+                a.command(commands::Command::Cancel, w, c);
+                assert!(a.discard_candidate.is_none());
+                target
+            })
+        });
+        cx.update(|w, c| w.render_frame(c));
+        cx.simulate_click(marker, Default::default());
+        cx.update(|_, c| assert!(app.read(c).panel == Panel::None));
+        cx.simulate_keystrokes("c");
+        cx.update(|w, c| {
+            app.update(c, |a, c| {
+                assert!(a.panel == Panel::None);
+                a.select_draft(target.id.clone(), w, c);
+                assert!(a.panel == Panel::None);
+                a.show_thread(1, w, c);
+                assert!(a.panel == Panel::None && a.line_context.is_none());
+                assert!(a.selected_draft.is_none() && a.busy);
+                a.finish_discard(
+                    &target,
+                    if success {
+                        Ok(())
+                    } else {
+                        Err("Delete failed.".into())
+                    },
+                );
+                assert!(!a.busy && !a.discarding(&target));
+                if !success {
+                    assert_eq!(a.status, "Delete failed.");
+                    assert_eq!(draft(a).version, 11);
+                }
+                c.notify();
+            })
+        });
+        cx.simulate_keystrokes("c");
+    }
+    cx.update(|_, c| {
+        let a = app.read(c);
+        assert!(a.panel == Panel::Line && a.selected_draft.is_none());
+        assert!(a.composer.draft_input.read(c).value().is_empty());
+        assert!(a.active.as_ref().unwrap().drafts.is_empty());
+    });
+    cx.simulate_keystrokes("h i");
+    cx.update(|_, c| assert_eq!(draft(app.read(c)).body, "hi"));
 }
 
 #[gpui_kit::test]
@@ -202,7 +304,7 @@ fn composer_delayed_discard_only_changes_its_own_review_and_draft(cx: &mut TestA
             a.select_draft(second.id.clone(), w, c);
             a.discard_selected(c);
             assert_eq!(a.discard_candidate.as_ref(), Some(&second.id));
-            a.busy = true;
+            assert_eq!(a.begin_discard(c).unwrap().id, second.id);
             a.command(crate::commands::Command::Cancel, w, c);
             a.select_draft(keep.clone(), w, c);
             second

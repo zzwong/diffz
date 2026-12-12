@@ -138,8 +138,18 @@ impl Workbench {
         let Some((_, location)) = self.thread_target(root) else {
             return;
         };
-        self.line_context = None;
         if let ThreadLocation::Line(point) | ThreadLocation::File(point) = location {
+            // Open thread addresses a location rather than a draft ID.
+            if self.active.as_ref().is_some_and(|a| {
+                a.drafts.iter().any(|d| {
+                    self.discarding(d)
+                        && d.file == point.file
+                        && d.side == point.side
+                        && d.line == point.line
+                })
+            }) {
+                return;
+            }
             self.select_file(point.file.clone(), cx);
             if point.line > 0
                 && let Some(v) = &self.viewport
@@ -150,6 +160,8 @@ impl Workbench {
                 start: point.clone(),
                 end: point,
             });
+        } else {
+            self.line_context = None;
         }
         self.selected_draft = None;
         self.thread_root = Some(root);
@@ -455,8 +467,7 @@ impl Workbench {
                     })
                     .on(on)
                     .on_click(cx.listener(|a, _, w, c| {
-                        a.discard_selected(c);
-                        if a.busy {
+                        if a.discard_selected(c) {
                             a.command(Command::Cancel, w, c);
                         }
                     }));
