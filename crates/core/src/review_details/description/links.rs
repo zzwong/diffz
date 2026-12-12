@@ -58,6 +58,9 @@ impl Links {
                 Node::Definition(d) if doc.embedded_definition(d) => {
                     links.replace(range, String::new())
                 }
+                Node::LinkReference(_) if &body[range.clone()] == UNAVAILABLE => {
+                    links.replace(range, super::markup::ESCAPED_UNAVAILABLE.into());
+                }
                 Node::LinkReference(l) => {
                     let Some(d) = doc.definitions.get(l.identifier.as_str()) else {
                         continue;
@@ -196,6 +199,7 @@ pub(super) fn checked(mut text: String, continued: bool) -> String {
         root = markdown::to_mdast(&text, &options);
     }
     if let Ok(root) = root
+        && let Some(root) = super::markup::literal_placeholders(&mut text, root)
         && Document::new(&root).nodes.iter().all(|node| match node {
             Node::Image(_) | Node::ImageReference(_) => false,
             Node::Html(h) => {

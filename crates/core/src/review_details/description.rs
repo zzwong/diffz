@@ -15,7 +15,7 @@ mod pairs;
 mod tests;
 mod video;
 
-pub(super) use markup::UNAVAILABLE;
+pub(super) use markup::{UNAVAILABLE, has_placeholder, literal_placeholders};
 pub use markup::{filter_media, filter_media_excerpt};
 
 const MAX_BODY: usize = 128 * 1024;

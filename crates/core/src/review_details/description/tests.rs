@@ -234,6 +234,116 @@ fn withheld_upload_labels_stay_inert_in_new_and_saved_descriptions() {
 }
 
 #[test]
+fn withheld_upload_labels_stay_literal_when_projection_exposes_a_definition() {
+    let address = "https://private-user-images.githubusercontent.com/1/shot.PNG?jwt=DEMO";
+    for (prose, expected, links) in [
+        ("", "", vec![]),
+        (
+            "See [Guide][Image unavailable].",
+            "See Guide.",
+            vec!["Guide"],
+        ),
+        (
+            "See [`[Image unavailable]`](#example).",
+            "See [Image unavailable].",
+            vec!["[Image unavailable]"],
+        ),
+        (
+            "See [Guide](#guide) and [Image unavailable](#example).",
+            "See Guide and Image unavailable.",
+            vec!["Guide", "Image unavailable"],
+        ),
+    ] {
+        let raw = format!("{address}\n\n{prose}\n\n<!-- note -->[Image unavailable]: #guide");
+        let signed = |url: &str| url.contains("?jwt=");
+        let plain = raw.replace(address, UNAVAILABLE);
+        assert_eq!(filter_media_excerpt(&raw, signed), plain);
+        let stored = filter_media(&raw, signed);
+        assert!(!stored.contains("DEMO"));
+        for body in [&stored, &plain] {
+            let parts = blocks(&review(body));
+            let [Block::Text(text)] = parts.as_slice() else {
+                panic!("expected prose only")
+            };
+            for preview in [text.clone(), super::super::visible_markdown(body)] {
+                let tree = markdown::to_mdast(&preview, &markdown::ParseOptions::gfm()).unwrap();
+                let labels: Vec<_> = markup::Document::new(&tree)
+                    .nodes
+                    .into_iter()
+                    .filter(|n| matches!(n, Node::Link(_) | Node::LinkReference(_)))
+                    .map(Node::to_string)
+                    .collect();
+                assert_eq!(labels, links, "{preview}");
+                assert_eq!(tree.to_string(), format!("{UNAVAILABLE}{expected}"));
+            }
+            let pair =
+                "Before\n\n![A](https://example.org/a)\n\nAfter\n\n![B](https://example.org/b)";
+            let pictures = images(&review(&format!("{pair}\n\n{body}")));
+            assert_eq!(pictures.len(), 2);
+            assert!(!pictures[0].paired_before);
+        }
+    }
+}
+
+#[test]
+fn withheld_upload_labels_remain_prose_inside_an_author_link() {
+    let address = "https://private-user-images.githubusercontent.com/1/shot.PNG?jwt=DEMO";
+    for (label, expected) in [
+        (
+            format!("See\n{address}\nhere"),
+            "See\n[Image unavailable]\nhere",
+        ),
+        (format!("![Grid]({address})"), "[Image unavailable]"),
+    ] {
+        for target in ["(#preview)", "[preview]\n\n[preview]: #preview"] {
+            let raw = format!("[Guide](#guide) and [{label}]{target}");
+            let stored = filter_media(&raw, |url| url.contains("?jwt="));
+            assert!(!stored.contains("DEMO"));
+            assert_eq!(parsed_links(&stored), ["#guide"]);
+            let parts = blocks(&review(&stored));
+            let [Block::Text(text)] = parts.as_slice() else {
+                panic!()
+            };
+            let root = markdown::to_mdast(text, &markdown::ParseOptions::gfm()).unwrap();
+            assert_eq!(root.to_string(), format!("Guide and {expected}"));
+        }
+    }
+}
+
+#[test]
+fn withheld_upload_labels_do_not_activate_an_outer_link_when_unwrapped() {
+    for raw in [
+        "A [[[Image unavailable]](#first)](#second) and [Guide](#guide).",
+        "A [Image unavailable] and [Guide][Image unavailable].\n\n[Image unavailable]: #guide",
+    ] {
+        assert_eq!(parsed_links(raw), ["#guide"]);
+        let parts = blocks(&review(raw));
+        let [Block::Text(text)] = parts.as_slice() else {
+            panic!()
+        };
+        let tree = markdown::to_mdast(text, &markdown::ParseOptions::gfm()).unwrap();
+        assert_eq!(tree.to_string(), "A [Image unavailable] and Guide.");
+    }
+}
+
+#[test]
+fn withheld_upload_labels_do_not_capture_adjacent_links_or_the_withheld_label() {
+    let raw = "[Note]<!-- a -->![Grid](data:image/png,DEMO)<!-- b -->[Guide](#guide).\n\n[Image unavailable](data:image/png,DEMO) (example).\n\n<!-- note -->[Image unavailable]: #other";
+    let stored = filter_media(raw, |_| false);
+    assert!(!stored.contains("DEMO"));
+    assert_eq!(parsed_links(&stored), ["#guide"]);
+    let parts = blocks(&review(&stored));
+    let [Block::Text(text)] = parts.as_slice() else {
+        panic!()
+    };
+    let root = markdown::to_mdast(text, &markdown::ParseOptions::gfm()).unwrap();
+    assert_eq!(
+        root.to_string(),
+        "[Note] [Image unavailable] Guide.Image unavailable [Image unavailable] (example)."
+    );
+}
+
+#[test]
 fn withheld_upload_labels_count_competing_images_but_not_videos_in_evidence() {
     let pair = "Before\n\n![A](https://example.org/a)\n\nAfter\n\n![B](https://example.org/b)";
     for (name, paired) in [

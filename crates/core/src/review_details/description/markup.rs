@@ -13,6 +13,7 @@ pub(super) const ESCAPED_UNAVAILABLE: &str = r"\[Image unavailable\]";
 
 // The pinned parser folds case and removes internal whitespace in identifiers.
 const UNAVAILABLE_ID: &str = "imageunavailable";
+const MAX_PASSES: usize = 8;
 
 pub(super) fn span(node: &Node) -> Option<Range<usize>> {
     let p = node.position()?;
@@ -65,6 +66,90 @@ impl<'a> Document<'a> {
     pub fn embedded_definition(&self, d: &Definition) -> bool {
         embedded(&d.url, self.image_labels.contains(d.identifier.as_str()))
     }
+}
+
+pub(in crate::review_details) fn has_placeholder(text: &str) -> bool {
+    text.contains(UNAVAILABLE) || text.contains(ESCAPED_UNAVAILABLE)
+}
+
+// Removing comments or splitting paragraphs can expose new definitions.
+// Unwrapping one link can in turn activate an outer one. Bound the reparses
+// as for nested images, and only pass the checked tree to the renderer.
+pub(in crate::review_details) fn literal_placeholders(
+    text: &mut String,
+    mut root: Node,
+) -> Option<Node> {
+    if !has_placeholder(text) {
+        return Some(root);
+    }
+    for pass in 0..=MAX_PASSES {
+        let Some(literal) = unlink_placeholders(text, &root) else {
+            return Some(root);
+        };
+        if pass == MAX_PASSES {
+            break;
+        }
+        *text = literal;
+        root = markdown::to_mdast(text, &markdown::ParseOptions::gfm()).ok()?;
+    }
+    None
+}
+
+// Only the projected tree distinguishes a shortcut from [Guide][Image unavailable]
+// or an explicit inline link. Keep the prose of links around withheld pictures.
+fn unlink_placeholders(text: &str, root: &Node) -> Option<String> {
+    let mut out = String::new();
+    let mut kept = 0;
+    for node in Document::new(root).nodes {
+        if !matches!(node, Node::LinkReference(_) | Node::Link(_)) {
+            continue;
+        }
+        let range = span(node)?;
+        let raw = &text[range.clone()];
+        if range.start < kept || !raw.starts_with('[') {
+            continue;
+        }
+        let label = if raw == UNAVAILABLE {
+            ESCAPED_UNAVAILABLE.into()
+        } else if has_placeholder(raw)
+            && let Some(label) = unlinked_label(text, node, range.start + 1)
+        {
+            label
+        } else {
+            continue;
+        };
+        out.push_str(&text[kept..range.start]);
+        out.push_str(&label);
+        kept = range.end;
+    }
+    if kept == 0 {
+        return None;
+    }
+    out.push_str(&text[kept..]);
+    Some(out)
+}
+
+// Only prose inside the label can be a placeholder. Leave code examples,
+// destinations and the identifier of a full reference alone.
+fn unlinked_label(text: &str, link: &Node, start: usize) -> Option<String> {
+    let end = span(link.children()?.last()?)?.end;
+    let mut label = String::new();
+    let mut kept = start;
+    for node in Document::new(link).nodes {
+        if let Node::Text(t) = node
+            && t.value.contains(UNAVAILABLE)
+        {
+            let range = span(node)?;
+            label.push_str(&text[kept..range.start]);
+            label.push_str(&text[range.clone()].replace(UNAVAILABLE, ESCAPED_UNAVAILABLE));
+            kept = range.end;
+        }
+    }
+    if kept == start {
+        return None;
+    }
+    label.push_str(&text[kept..end]);
+    Some(label)
 }
 
 pub(super) fn embedded(url: &str, image: bool) -> bool {
@@ -290,7 +375,6 @@ fn nested_images(
     offset: usize,
     edits: &mut Edits,
 ) -> Vec<Node> {
-    const MAX_PASSES: usize = 8;
     let parents_in = |doc: &Document<'_>| {
         doc.nodes
             .iter()

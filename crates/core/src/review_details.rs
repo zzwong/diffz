@@ -430,7 +430,16 @@ pub fn visible_markdown(body: &str) -> String {
         return "Markdown preview unavailable".into();
     };
     let (visible, kept) = visible_with(body, &code, &comment_ranges(body, &code), None);
-    finish_text(visible, kept)
+    let mut text = finish_text(visible, kept);
+    if description::has_placeholder(&text)
+        && markdown::to_mdast(&text, &markdown::ParseOptions::gfm())
+            .ok()
+            .and_then(|tree| description::literal_placeholders(&mut text, tree))
+            .is_none()
+    {
+        return "Markdown preview unavailable".into();
+    }
+    text
 }
 
 // An incomplete comment can hide later blocks, even code and link definitions.
