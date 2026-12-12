@@ -169,7 +169,11 @@ fn composer_table_tab_and_space_cannot_discard_the_saved_draft(cx: &mut TestAppC
         });
         w.render_frame(c);
     });
-    assert!(cx.debug_bounds("inspector-overlay").is_none());
+    let overlay = cx.debug_bounds("inspector-overlay").unwrap();
+    assert_eq!(overlay.size.width, px(351.));
+    let form = cx.debug_bounds("line-comment").unwrap();
+    assert!(form.right() <= overlay.left());
+    inside(cx, form, &["comment-slash-menu"]);
     let rows = cx.debug_bounds("comment-menu-rows").unwrap();
     inside(cx, rows, &["columns", "rows", "insert-table"]);
     cx.simulate_keystrokes("escape");
@@ -187,7 +191,7 @@ fn composer_table_tab_and_space_cannot_discard_the_saved_draft(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
-fn composer_table_fits_across_the_inspector_breakpoint_before_panel_clamping(
+fn composer_table_fits_across_the_inspector_breakpoint_after_panel_clamping(
     cx: &mut TestAppContext,
 ) {
     let (app, cx) = compose(cx, 800.);
@@ -195,28 +199,34 @@ fn composer_table_fits_across_the_inspector_breakpoint_before_panel_clamping(
     cx.simulate_keystrokes("/ enter shift-tab");
     cx.update(|w, c| w.render_frame(c));
     let path_width = cx.debug_bounds("heading-path").unwrap().size.width;
-    for (width, files, inspector, card_width) in [
-        (1136., 282., true, 320.),
-        (1101., 282., true, 680.),
-        (1100., 282., true, 680.),
-        (1099., 282., true, 680.),
-        (900., 282., true, 602.),
-        (900., 282., false, 602.),
-        (900., 0., false, 680.),
-        (780., 810., true, 680.),
-        (1360., 282., true, 544.),
+    // Each case starts with the same wide inspector. Its docked limit also
+    // reserves space for the file panel, unlike its floating limit.
+    for (width, files, inspector, panel_width, card_width) in [
+        (1136., 282., true, 511.2, 326.8),
+        (1101., 282., true, 487., 598.),
+        (1100., 282., true, 486., 598.),
+        (1099., 282., true, 494.55, 588.45),
+        (900., 282., true, 405., 479.),
+        (900., 282., false, 800., 602.),
+        (900., 0., false, 800., 680.),
+        (780., 810., true, 351., 413.),
+        (1360., 282., true, 612., 450.),
     ] {
         cx.simulate_resize(size(px(width), px(620.)));
         cx.update(|w, c| {
             app.update(c, |a, c| {
                 a.files_visible = files > 0.;
                 a.files_width = files;
+                a.overview_width = 800.;
                 a.inspector_visible = inspector;
                 c.notify();
             });
             w.render_frame(c);
             let a = app.read(c);
-            assert_eq!(a.overview_width, 800.);
+            assert!(
+                (a.overview_width - panel_width).abs() < 0.01,
+                "window {width}"
+            );
             assert!(
                 a.composer
                     .table_rows_input
@@ -226,7 +236,11 @@ fn composer_table_fits_across_the_inspector_breakpoint_before_panel_clamping(
             );
         });
         let form = cx.debug_bounds("line-comment").unwrap();
-        assert_eq!(form.size.width, px(card_width), "window {width}");
+        let snapped = cx.update(|w, _| w.pixel_snap(px(card_width)));
+        assert_eq!(form.size.width, snapped, "window {width}");
+        if inspector {
+            assert!(form.right() <= px(width - panel_width));
+        }
         assert!(form.left() >= px(8.) && form.right() <= px(width - 8.));
         assert_eq!(
             cx.debug_bounds("heading-path").unwrap().size.width,
