@@ -3,7 +3,7 @@
 //! Contents are read once per open review on a background task and kept in memory only. A
 //! lens's file half reads them through [`RevisionFiles`] and does no I/O of its own.
 use crate::{
-    domain::{FileId, RepoPath, Side, Snapshot},
+    domain::{FileId, RemoteTarget, RepoPath, Side, Snapshot},
     patch::{ChangeKind, ContentKind, FileChange, RowKind},
     provider::Cancellation,
 };
@@ -55,16 +55,63 @@ impl FileRead {
 
 /// The raw bytes of one file on one side of a review, for content that is not text. Nothing
 /// here interprets them; the caller checks the format and size before it uses them.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum BlobRead {
     Bytes(Vec<u8>),
-    /// Over the cap the caller gave. The size is reported and nothing was read.
+    /// Over the cap the caller gave, with a known file size.
     TooLarge {
         bytes: u64,
     },
     /// The file does not exist on this side: an added file has no base, a deleted file no head.
     Missing,
     Unavailable(String),
+    Cancelled,
+}
+
+impl std::fmt::Debug for BlobRead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Bytes(bytes) => write!(f, "Bytes({} bytes)", bytes.len()),
+            Self::TooLarge { bytes } => f.debug_struct("TooLarge").field("bytes", bytes).finish(),
+            Self::Missing => f.write_str("Missing"),
+            Self::Unavailable(reason) => f.debug_tuple("Unavailable").field(reason).finish(),
+            Self::Cancelled => f.write_str("Cancelled"),
+        }
+    }
+}
+
+/// Only a PR freezes both the base used for its diff and the head under a PR identity.
+/// Keep this cheap: the reader checks it on each frame. The adapter verifies the snapshot.
+pub fn github_image(target: &RemoteTarget, file: &FileChange) -> bool {
+    let commit = |id: &str| {
+        matches!(id.len(), 40 | 64)
+            && id.bytes().all(|b| b.is_ascii_hexdigit())
+            && id.bytes().any(|b| b != b'0')
+    };
+    target.provider.is_github()
+        && target.pr != 0
+        && target.repository.id != 0
+        && !target.account.is_empty()
+        && target.compare.is_none()
+        && target.entire.is_none()
+        && commit(&target.comparison_base)
+        && commit(&target.head)
+        && file.content == ContentKind::Binary
+        && file.hunks.is_empty()
+        && !file
+            .metadata
+            .iter()
+            .any(|l| l.ends_with(crate::patch::OMITTED_TEXT))
+        && [file.old_mode.as_deref(), file.new_mode.as_deref()]
+            .into_iter()
+            .flatten()
+            .all(|m| matches!(m, "100644" | "100755"))
+        && file
+            .path()
+            .utf8()
+            .ok()
+            .and_then(crate::media::format_from_path)
+            .is_some()
 }
 
 /// Whether `file` has no content on `side`: an added file has no base and a deleted file has

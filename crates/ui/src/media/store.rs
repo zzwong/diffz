@@ -118,7 +118,7 @@ pub(crate) struct Job {
     pub key: ImageKey,
     pub generation: u64,
     pub cancel: Cancellation,
-    /// A file switch invalidates queued work and stops decoding between rows.
+    /// A file switch cancels queued work, hosted reads and decoding between rows.
     pub selection: Cancellation,
 }
 

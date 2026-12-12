@@ -269,7 +269,11 @@ state directory and opens no review.
   them. The heading keeps its full accessible name.
 - `media.rs`: `MediaCard`, one version of a changed image on a mat with its
   size and format, or a neutral notice that says why it is not drawn.
-  Local reviews draw PNG, JPEG, GIF and WebP. Only an animated GIF or WebP
+  Local reviews and GitHub pull requests draw PNG, JPEG, GIF and WebP.
+  The Caption above the cards gives the file size change when both byte
+  counts are known, including a zero change. Subtract before rounding.
+  A missing side has no size. Equal sizes do not imply equal images.
+  Only an animated GIF or WebP
   gets the neutral “Animation · first frame only” chip beside the side name.
   The viewer shortens the path from the left to keep the side and the
   first-frame limit visible. Both views show the first canvas before
@@ -282,7 +286,10 @@ state directory and opens no review.
   planes. The notice says diffz cannot safely preview the image. It does not
   claim the image actually needs that much memory.
   For a recognized image, the reader explains why the preview is unavailable
-  instead of showing the generic binary notice. Hosted reviews require a local
+  instead of showing the generic binary notice. GitHub pull requests use
+  the old path at the comparison base and the new path at the head. A denied
+  read or a file GitHub could not find gets a notice on its own side, not an
+  added or deleted file label. Other hosted reviews still require a local
   review for previews. A patch alone has no repository to read from.
   `media_pair` sets Before beside After, or one above the other when the
   pane is narrower than 520 px. Tab reveals the focused image or the card

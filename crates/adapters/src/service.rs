@@ -503,8 +503,27 @@ impl WorkbenchServices for Services {
         if revisions::lacks_side(file, side) {
             return BlobRead::Missing;
         }
-        if snapshot.remote.is_some() {
-            return BlobRead::Unavailable("Hosted reviews do not provide file bytes.".into());
+        if let Some(target) = &snapshot.remote {
+            if !target.provider.is_github() {
+                return BlobRead::Unavailable("Hosted reviews do not provide file bytes.".into());
+            }
+            if snapshot.local.is_some()
+                || !revisions::github_image(target, file)
+                || !snapshot.verify_identity()
+            {
+                return BlobRead::Unavailable(
+                    "Cannot verify this image in the pull request.".into(),
+                );
+            }
+            let _permit = match self.permit(&cancel) {
+                Ok(permit) => permit,
+                Err(_) if cancel.cancelled() => return BlobRead::Cancelled,
+                Err(e) => return BlobRead::Unavailable(e.to_string()),
+            };
+            return match self.provider_for(&target.provider) {
+                Ok(provider) => provider.image_blob(target, file, side, cap, cancel),
+                Err(e) => BlobRead::Unavailable(e.to_string()),
+            };
         }
         if let Some(repo) = &snapshot.local {
             let Some(git) = &self.git else {

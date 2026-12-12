@@ -1,6 +1,8 @@
 //! gh CLI transport: fixed host and account, capped pagination, immutable PR snapshots that stay coherent.
 pub(crate) mod attachments;
+mod blob;
 pub(crate) mod description;
+
 use crate::{
     AdapterError, Result,
     check_collection::{nonempty, read_rows},
@@ -10,9 +12,10 @@ use crate::{
 };
 use diffz_core::{
     domain::*,
-    patch::{OMITTED_TEXT, ParseLimits, parse_patch},
+    patch::{FileChange, OMITTED_TEXT, ParseLimits, parse_patch},
     provider::{Cancellation, ReviewRules},
     review::PreparedReview,
+    revisions::BlobRead,
     source_link::encode,
 };
 use serde::Serialize;
@@ -252,13 +255,13 @@ pub struct HttpResponse {
     pub body: Vec<u8>,
 }
 pub fn decode_http(bytes: &[u8]) -> Result<HttpResponse> {
-    let (at, skip) = if let Some(i) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
-        (i, 4)
-    } else if let Some(i) = bytes.windows(2).position(|w| w == b"\n\n") {
-        (i, 2)
-    } else {
-        return Err("no HTTP headers in the gh output could be parsed".into());
-    };
+    // Stop at the first separator. With LF headers, a CRLF pair can be part of the blob.
+    let at = bytes
+        .windows(2)
+        .enumerate()
+        .find_map(|(i, w)| (w == b"\n\n" || bytes[i..].starts_with(b"\r\n\r\n")).then_some(i))
+        .ok_or("no HTTP headers in the gh output could be parsed")?;
+    let skip = if bytes[at] == b'\r' { 4 } else { 2 };
     let headers = std::str::from_utf8(&bytes[..at])
         .map_err(|_| AdapterError::Message("invalid HTTP header encoding".into()))?;
     let mut first = headers
@@ -354,24 +357,7 @@ impl GithubReader {
         accept: &str,
         cancel: Cancellation,
     ) -> Result<HttpResponse> {
-        // Every endpoint is built from a validated identity plus numeric IDs; no call site passes a remote link.
-        if endpoint.starts_with('-') || endpoint.starts_with('/') || endpoint.contains("://") {
-            return Err("invalid relative GitHub API endpoint".into());
-        }
-        let mut r = ProcessRequest::new(self.program.clone()).args([
-            "api",
-            "--hostname",
-            host,
-            "--include",
-            "--method",
-            method,
-            "-H",
-            accept,
-            "-H",
-            "X-GitHub-Api-Version: 2026-03-10",
-            endpoint,
-        ]);
-        r.deadline = Duration::from_secs(60);
+        let mut r = self.api_command(host, endpoint, method, accept)?;
         if let Some(body) = body {
             r.args.extend(["--input".into(), "-".into()]);
             r.stdin = serde_json::to_vec(body)?;
@@ -395,6 +381,33 @@ impl GithubReader {
                 incomplete_http("gh", &output)
             }
         })
+    }
+    fn api_command(
+        &self,
+        host: &str,
+        endpoint: &str,
+        method: &str,
+        accept: &str,
+    ) -> Result<ProcessRequest> {
+        // Every endpoint is built from a validated identity plus numeric IDs; no call site passes a remote link.
+        if endpoint.starts_with('-') || endpoint.starts_with('/') || endpoint.contains("://") {
+            return Err("invalid relative GitHub API endpoint".into());
+        }
+        let mut r = ProcessRequest::new(self.program.clone()).args([
+            "api",
+            "--hostname",
+            host,
+            "--include",
+            "--method",
+            method,
+            "-H",
+            accept,
+            "-H",
+            "X-GitHub-Api-Version: 2026-03-10",
+            endpoint,
+        ]);
+        r.deadline = Duration::from_secs(60);
+        Ok(r)
     }
     pub fn source(
         &self,
@@ -842,7 +855,7 @@ impl GithubReader {
         let from_files = raw.status == 406;
         let body = match raw.status {
             200 => raw.body,
-            406 => patch_from_files(&files),
+            406 => files_patch(&files, false),
             status => {
                 return Err(format!("GitHub compare diff failed (HTTP {status})").into());
             }
@@ -1444,6 +1457,19 @@ impl ReviewProvider for GithubProvider {
     ) -> Result<Vec<u8>> {
         self.reader()?.source(t, path, revision, cancel)
     }
+    fn image_blob(
+        &self,
+        target: &RemoteTarget,
+        file: &FileChange,
+        side: Side,
+        cap: u64,
+        cancel: Cancellation,
+    ) -> BlobRead {
+        match self.reader() {
+            Ok(reader) => reader.image_blob(target, file, side, cap, cancel),
+            Err(_) => BlobRead::Unavailable("Install gh to preview pull request images.".into()),
+        }
+    }
     fn remote(&self) -> Result<Arc<dyn ReviewRemote>> {
         Ok(Arc::new(GithubWriter::new(self.reader()?.clone())))
     }
@@ -1521,6 +1547,10 @@ impl ReviewRemote for GithubWriter {
 /// Rebuild an equal patch using the per-file API, that keeps hunk text for every
 /// file aside from the ones GitHub marks too large; those stay header-only.
 pub fn patch_from_files(files: &[Value]) -> Vec<u8> {
+    files_patch(files, true)
+}
+
+fn files_patch(files: &[Value], pull_request: bool) -> Vec<u8> {
     let mut out = Vec::new();
     for f in files {
         let Some(name) = f["filename"].as_str() else {
@@ -1553,6 +1583,18 @@ pub fn patch_from_files(files: &[Value]) -> Vec<u8> {
                 );
             }
             _ => {}
+        }
+        // GitHub reports no changed lines for a binary image. A missing patch alone
+        // is ambiguous: it also drops large text diffs, including files named .png.
+        if pull_request
+            && f["patch"].is_null()
+            && f["changes"].as_u64() == Some(0)
+            && ["additions", "deletions"]
+                .iter()
+                .all(|k| f[k].is_null() || f[k].as_u64() == Some(0))
+            && diffz_core::media::format_from_path(name).is_some()
+        {
+            out.extend_from_slice(b"Binary files differ\n");
         }
         if patch.is_none() && changes > 0 {
             out.extend_from_slice(

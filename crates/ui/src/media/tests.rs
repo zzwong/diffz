@@ -25,8 +25,8 @@ fn review(paths: &[&str], local: bool) -> Snapshot {
 }
 
 pub(crate) fn hosted(paths: &[&str]) -> Snapshot {
-    let mut snapshot = review(paths, false);
-    snapshot.remote = Some(RemoteTarget {
+    let snapshot = review(paths, false);
+    let target = RemoteTarget {
         provider: ProviderId::GITHUB,
         repository: RepositoryKey {
             host: "github.com".into(),
@@ -45,8 +45,8 @@ pub(crate) fn hosted(paths: &[&str]) -> Snapshot {
         pending_review: false,
         compare: None,
         entire: None,
-    });
-    snapshot
+    };
+    Snapshot::new(snapshot.title, snapshot.patch, Some(target), vec![])
 }
 
 fn ready(width: u32, height: u32, bytes: u64) -> ImageState {
@@ -186,7 +186,13 @@ fn only_supported_binary_images_in_local_reviews_are_drawn() {
         .collect();
     assert_eq!(drawn, [true, true, true, true, false, false, true, true]);
     let paths = ["a.png", "b.gif", "c.webp"];
-    for snapshot in [review(&paths, false), hosted(&paths)] {
+    let mut hosted = hosted(&paths);
+    assert!(hosted.patch.files.iter().all(|f| candidate(&hosted, f)));
+    for provider in [ProviderId::GITLAB, ProviderId::ENTIRE] {
+        hosted.remote.as_mut().unwrap().provider = provider;
+        assert!(hosted.patch.files.iter().all(|f| !candidate(&hosted, f)));
+    }
+    for snapshot in [review(&paths, false), hosted] {
         for file in &snapshot.patch.files {
             assert!(!candidate(&snapshot, file));
             let expected = if snapshot.remote.is_some() {
@@ -316,7 +322,9 @@ fn files_that_are_not_drawn_say_why() {
             Some("BMP previews are not available yet.".into()),
         ]
     );
-    let remote = hosted(&["a.png", "d.gif"]);
+    let mut remote = hosted(&["a.png", "d.gif"]);
+    assert_eq!(unavailable_sentence(&remote, &remote.patch.files[0]), None);
+    remote.remote.as_mut().unwrap().provider = ProviderId::GITLAB;
     assert_eq!(
         unavailable_sentence(&remote, &remote.patch.files[0]).as_deref(),
         Some("Image previews are available for local reviews.")
@@ -348,6 +356,45 @@ fn files_that_are_not_drawn_say_why() {
             "Image previews are available for local reviews. The file mode changed (100644 → 100755)."
         )
     );
+}
+
+#[test]
+fn byte_changes_use_known_counts_even_when_a_file_is_empty_or_refused() {
+    let empty = ImageState::Refused {
+        error: MediaError::Unsupported,
+        bytes: Some(0),
+        format: None,
+    };
+    let image = ready(1, 1, 2048);
+    assert_eq!(
+        byte_change(&empty, &image).as_deref(),
+        Some("Size change: +2 KB")
+    );
+    assert_eq!(
+        byte_change(&image, &empty).as_deref(),
+        Some("Size change: −2 KB")
+    );
+    assert_eq!(
+        byte_change(&image, &ready(2, 2, 2048)).as_deref(),
+        Some("Size change: 0 B")
+    );
+    assert_eq!(
+        byte_change(&image, &ready(1, 1, 2049)).as_deref(),
+        Some("Size change: +1 B")
+    );
+    for unknown in [
+        ImageState::Pending,
+        ImageState::Missing,
+        ImageState::Failed("Denied".into()),
+        ImageState::Refused {
+            error: MediaError::Corrupt,
+            bytes: None,
+            format: None,
+        },
+    ] {
+        assert_eq!(byte_change(&image, &unknown), None);
+        assert_eq!(byte_change(&unknown, &image), None);
+    }
 }
 
 #[test]

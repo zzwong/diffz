@@ -1,4 +1,4 @@
-//! Changed images in local reviews: which files are drawn, the store that reads
+//! Changed images in local and GitHub PR reviews: which files are drawn, the store that reads
 //! and decodes them, the 2-up compare shown in place of the diff rows, and the viewer.
 mod compare;
 mod store;
@@ -9,10 +9,10 @@ pub(crate) use store::*;
 use crate::design::{AnchorSlot, MediaSide};
 use diffz_core::{
     domain::{FileId, Side, Snapshot},
-    media::{self, Budget, ImageFacts, ImageFormat, MediaError},
+    media::{self, Budget, ImageFacts, ImageFormat, MediaError, format_from_path},
     patch::{ContentKind, FileChange},
     provider::WorkbenchServices,
-    revisions::BlobRead,
+    revisions::{self, BlobRead},
 };
 use gpui_kit::{App, FocusHandle, RenderImage, ScrollHandle};
 use std::sync::Arc;
@@ -33,23 +33,21 @@ enum PathKind {
 fn path_kind(path: &str) -> Option<PathKind> {
     let ext = path.rsplit_once('.')?.1.to_ascii_lowercase();
     Some(match ext.as_str() {
-        "png" => PathKind::Drawable(ImageFormat::Png),
-        "jpg" | "jpeg" => PathKind::Drawable(ImageFormat::Jpeg),
-        "gif" => PathKind::Drawable(ImageFormat::Gif),
-        "webp" => PathKind::Drawable(ImageFormat::WebP),
         "avif" => PathKind::NotYet("AVIF"),
         "bmp" => PathKind::NotYet("BMP"),
         "tif" | "tiff" => PathKind::NotYet("TIFF"),
         "heic" => PathKind::NotYet("HEIC"),
-        _ => return None,
+        _ => PathKind::Drawable(format_from_path(path)?),
     })
 }
 
-/// Whether `file` is shown as a compare of images: the review is local, Git found the file
-/// binary, and the extension names a supported format. A file Git diffs as text, such as
+/// Whether `file` is shown as a compare of images. A file Git diffs as text, such as
 /// a Git LFS pointer or a symlink, keeps its lines. The format the card names is the one the
 /// bytes declare.
 pub(crate) fn candidate(snapshot: &Snapshot, file: &FileChange) -> bool {
+    if let Some(target) = &snapshot.remote {
+        return snapshot.local.is_none() && revisions::github_image(target, file);
+    }
     is_local(snapshot)
         && file.content == ContentKind::Binary
         && file.hunks.is_empty()
@@ -75,6 +73,15 @@ pub(crate) fn unavailable_sentence(snapshot: &Snapshot, file: &FileChange) -> Op
     }
     match path_kind(&file.display_path())? {
         PathKind::NotYet(name) => Some(format!("{name} previews are not available yet.")),
+        PathKind::Drawable(_) if candidate(snapshot, file) => None,
+        PathKind::Drawable(_)
+            if snapshot
+                .remote
+                .as_ref()
+                .is_some_and(|t| t.provider.is_github() && t.pr != 0) =>
+        {
+            Some("Cannot verify this image in the pull request.".into())
+        }
         PathKind::Drawable(_) if snapshot.remote.is_some() => {
             Some("Image previews are available for local reviews.".into())
         }
@@ -123,14 +130,6 @@ pub(crate) fn format_name(format: ImageFormat) -> &'static str {
 
 fn dimensions(facts: &ImageFacts) -> String {
     format!("{} × {}", facts.width, facts.height)
-}
-
-/// The format of a file the bytes did not settle, from its path.
-fn format_from_path(path: &str) -> Option<ImageFormat> {
-    match path_kind(path)? {
-        PathKind::Drawable(format) => Some(format),
-        PathKind::NotYet(_) => None,
-    }
 }
 
 /// Why a side shows no image, in one sentence. `None` while it loads or once it is drawn.
@@ -218,6 +217,25 @@ pub(crate) fn kind(state: &ImageState) -> Option<&'static str> {
     }
 }
 
+/// Subtract the exact lengths before rounding. Equal lengths say nothing about the pixels.
+fn byte_change(before: &ImageState, after: &ImageState) -> Option<String> {
+    let bytes = |state: &ImageState| match state {
+        ImageState::Ready(ready) => Some(ready.bytes),
+        ImageState::Refused { bytes, .. } => *bytes,
+        _ => None,
+    };
+    let (old, new) = (bytes(before)?, bytes(after)?);
+    let sign = match new.cmp(&old) {
+        std::cmp::Ordering::Greater => "+",
+        std::cmp::Ordering::Less => "−",
+        std::cmp::Ordering::Equal => "",
+    };
+    Some(format!(
+        "Size change: {sign}{}",
+        format_bytes(new.abs_diff(old))
+    ))
+}
+
 /// The line above a compare when both sides are drawn at different sizes.
 pub(crate) fn dimension_change(before: &ImageState, after: &ImageState) -> Option<String> {
     match (before, after) {
@@ -271,14 +289,30 @@ pub(crate) fn load(services: &dyn WorkbenchServices, snapshot: &Snapshot, job: &
     if job.cancel.cancelled() || job.selection.cancelled() {
         return Outcome::Cancelled;
     }
+    if snapshot
+        .file(&job.key.file)
+        .is_some_and(|file| revisions::lacks_side(file, job.key.side))
+    {
+        return Outcome::Missing;
+    }
     let budget = Budget::default();
+    // A hosted read may still be waiting for a provider permit when the user moves on.
+    // The store also cancels this selection when the review closes.
+    let cancel = if snapshot.remote.is_some() {
+        &job.selection
+    } else {
+        &job.cancel
+    };
     let read = services.read_blob(
         snapshot,
         &job.key.file,
         job.key.side,
         budget.source_bytes,
-        job.cancel.clone(),
+        cancel.clone(),
     );
+    if cancel.cancelled() {
+        return Outcome::Cancelled;
+    }
     let bytes = match read {
         BlobRead::Bytes(bytes) => bytes,
         BlobRead::TooLarge { bytes } => {
@@ -289,6 +323,7 @@ pub(crate) fn load(services: &dyn WorkbenchServices, snapshot: &Snapshot, job: &
             };
         }
         BlobRead::Missing => return Outcome::Missing,
+        BlobRead::Cancelled => return Outcome::Cancelled,
         BlobRead::Unavailable(reason) => return Outcome::Failed(reason),
     };
     let size = bytes.len() as u64;

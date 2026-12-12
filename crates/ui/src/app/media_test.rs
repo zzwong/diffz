@@ -974,11 +974,73 @@ fn damaged_screenshots_show_only_validated_dimensions(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_hosted_review_reads_no_image(cx: &mut TestAppContext) {
+fn only_the_reselected_pr_image_reads_after_a_review_switch(cx: &mut TestAppContext) {
     let blobs = Arc::new(Blobs::default());
     let (window, workbench) = workbench(cx, blobs.clone());
+    let permits = cx.update(crate::media::hold_decode_slots);
+    let install = |cx: &mut TestAppContext, paths: &[&str]| {
+        let snapshot = crate::media::tests::hosted(paths);
+        let id = snapshot.patch.files[0].id.clone();
+        cx.update_window(window, |_, window, cx| {
+            workbench.update(cx, |app, cx| {
+                app.install(
+                    Opened {
+                        snapshot,
+                        drafts: vec![],
+                        view: SavedView::default(),
+                    },
+                    vec![],
+                    cx,
+                )
+            });
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        id
+    };
+    install(cx, &["previous.png"]);
+    let previous = workbench.read_with(cx, |app, _| {
+        app.media.store.as_ref().unwrap().cancellation().clone()
+    });
+    let current = install(cx, &["current.png", "other.png"]);
+    assert!(previous.cancelled());
+    let other = workbench.read_with(cx, |app, _| {
+        app.active.as_ref().unwrap().snapshot.patch.files[1]
+            .id
+            .clone()
+    });
+    for file in [other, current] {
+        cx.update_window(window, |_, window, cx| {
+            workbench.update(cx, |app, cx| app.select_file(file, cx));
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+    assert!(blobs.reads.lock().unwrap().is_empty());
+    drop(permits);
+    cx.run_until_parked();
+    let mut reads = blobs.reads.lock().unwrap().clone();
+    reads.sort_by_key(|(_, side)| *side == Side::Right);
+    assert_eq!(
+        reads,
+        [
+            ("current.png".into(), Side::Left),
+            ("current.png".into(), Side::Right)
+        ]
+    );
+    workbench.read_with(cx, |app, _| assert_eq!(app.media.live(), 2));
+}
+
+#[gpui_kit::test]
+fn a_gitlab_review_reads_no_image(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let (window, workbench) = workbench(cx, blobs.clone());
+    let mut snapshot = crate::media::tests::hosted(&["shot.png"]);
+    snapshot.remote.as_mut().unwrap().provider = ProviderId::GITLAB;
     let opened = Opened {
-        snapshot: crate::media::tests::hosted(&["shot.png"]),
+        snapshot,
         drafts: vec![],
         view: SavedView::default(),
     };

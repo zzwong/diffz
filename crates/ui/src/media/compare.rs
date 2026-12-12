@@ -34,7 +34,7 @@ impl Workbench {
         })
     }
 
-    /// The compare for the file on screen when it is a supported image in a local review, and
+    /// The compare for the file on screen when it is a supported image, and
     /// `None` for every other file. Showing it asks the store for that file's two sides.
     pub(crate) fn image_compare(
         &mut self,
@@ -108,7 +108,13 @@ impl Workbench {
                 })
         };
         let stacked = self.diff_pane_width(window) < f32::from(MEDIA_STACK_BELOW);
-        let change = dimension_change(&before, &after);
+        let change = match (
+            dimension_change(&before, &after),
+            byte_change(&before, &after),
+        ) {
+            (Some(dimensions), Some(bytes)) => Some(format!("{dimensions} · {bytes}")),
+            (dimensions, bytes) => dimensions.or(bytes),
+        };
         let pair = media_pair(
             card(Side::Left, &before, cx),
             card(Side::Right, &after, cx),
@@ -133,7 +139,13 @@ impl Workbench {
                         .gap(SPACE_12)
                         // The note holds its line for an added or deleted file too, so the mats sit
                         // at the same height whatever the change is.
-                        .child(media_note(change, skin, Ground::Base))
+                        .child(
+                            media_note(change.clone(), skin, Ground::Base)
+                                .id("image-change")
+                                .when_some(change, |note, text| {
+                                    note.role(Role::Status).aria_label(text)
+                                }),
+                        )
                         .child(self.reveal_focused_card(pair, window, cx)),
                 )
                 .into_any_element(),

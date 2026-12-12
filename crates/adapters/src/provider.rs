@@ -1,9 +1,11 @@
 use crate::Result;
 use diffz_core::{
-    domain::{RemoteTarget, Snapshot},
+    domain::{RemoteTarget, Side, Snapshot},
+    patch::FileChange,
     provider::{Cancellation, ReviewRules, SourceChoice},
     review::PreparedReview,
     review_details::Release,
+    revisions::BlobRead,
 };
 use serde_json::Value;
 use std::sync::Arc;
@@ -64,6 +66,16 @@ pub trait ReviewProvider: Send + Sync {
         revision: &str,
         cancel: Cancellation,
     ) -> Result<Vec<u8>>;
+    fn image_blob(
+        &self,
+        _target: &RemoteTarget,
+        _file: &FileChange,
+        _side: Side,
+        _cap: u64,
+        _cancel: Cancellation,
+    ) -> BlobRead {
+        BlobRead::Unavailable("Hosted reviews do not provide file bytes.".into())
+    }
     fn remote(&self) -> Result<Arc<dyn ReviewRemote>>;
     /// A compare's releases and the warnings reading them raised; nothing for other targets.
     fn releases(
