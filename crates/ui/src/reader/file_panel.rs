@@ -19,12 +19,10 @@ impl Workbench {
         let width = f32::from(window.viewport_size().width);
         // Only the image comparison needs its controls to clear a floating panel.
         let reserve_both = width >= DOCK_WIDTH
-            || self.viewport.as_ref().is_some_and(|v| {
-                let v = v.borrow();
-                v.snapshot
-                    .file(&v.file)
-                    .is_some_and(|file| crate::media::candidate(&v.snapshot, file))
-            });
+            || self
+                .viewport
+                .as_ref()
+                .is_some_and(|v| self.media.has_modes(&v.borrow().file));
         let other = if left && self.inspector_visible && reserve_both {
             self.overview_width + 6.
         } else if !left && self.files_visible && reserve_both {

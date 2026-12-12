@@ -43,17 +43,16 @@ struct Mat {
 
 pub(crate) fn comparison_mat(
     image: Arc<RenderImage>,
+    preview: PreviewSize,
     label: String,
     swipe: Option<Swipe>,
     skin: Skin,
     presentation: Presentation,
 ) -> impl IntoElement {
-    let dims = image.size(0);
     let surface = ImageSurface {
         presentation: Some(presentation),
         image,
-        width: dims.width.0 as u32 - 2 * TEXTURE_BORDER,
-        height: dims.height.0 as u32 - 2 * TEXTURE_BORDER,
+        preview,
         skin,
         fill: true,
         checker: true,
@@ -77,6 +76,14 @@ fn show_divider(divider: u8, width: Pixels, scale: f32) -> bool {
     (1..100).contains(&divider) && width >= SPACE_2 * 2. + px(1. / scale)
 }
 
+// Clip and drag on the visible device pixels. Keep the unsnapped fit for atlas sampling.
+fn visible_pixels(dest: Bounds<Pixels>, window: &Window) -> Bounds<Pixels> {
+    Bounds::from_corners(
+        window.pixel_snap_point(dest.origin),
+        window.pixel_snap_point(dest.bottom_right()),
+    )
+}
+
 impl RenderOnce for Mat {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Some(Swipe {
@@ -91,26 +98,24 @@ impl RenderOnce for Mat {
                 .render_with(window, cx, paint_fitted)
                 .into_any_element();
         };
-        let (w, h, scale) = (
-            self.surface.width,
-            self.surface.height,
-            window.scale_factor(),
-        );
+        let preview = self.surface.preview;
+        let scale = window.scale_factor();
         let picture = self
             .surface
             .render_with(window, cx, move |surface, bounds, window| {
-                let Some(dest) = fitted_bounds(w, h, bounds, window) else {
+                let Some((fit, whole)) = fitted_bounds(preview, bounds, window) else {
                     return true;
                 };
-                checker(dest, surface.skin, window);
+                checker(fit, surface.skin, window);
+                let dest = visible_pixels(fit, window);
                 let x = window.pixel_snap(dest.left() + dest.size.width * (divider as f32 / 100.));
-                let left = window.pixel_snap(dest.left());
-                let right = window.pixel_snap(dest.right());
+                let left = dest.left();
+                let right = dest.right();
                 let mut half = |image, left, right| {
                     let bounds =
                         Bounds::from_corners(point(left, dest.top()), point(right, dest.bottom()));
                     window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                        paint_texture(image, dest, window)
+                        paint_texture(image, fit, whole, window)
                     })
                 };
                 if x > left && !half(surface.image, left, x) || x < right && !half(after, x, right)
@@ -138,7 +143,10 @@ impl RenderOnce for Mat {
                 .child(picture),
             &focus,
             set,
-            move |b, window| fitted_bounds(w, h, b, window).unwrap_or(b),
+            move |b, window| {
+                fitted_bounds(preview, b, window)
+                    .map_or(b, |(dest, _)| visible_pixels(dest, window))
+            },
         )
         .into_any_element()
     }
@@ -156,7 +164,16 @@ mod tests {
             cx.update(|w, _| {
                 for width in [341., 342.] {
                     let mat = Bounds::new(point(px(249.), px(181.)), size(px(width), px(374.)));
-                    let dest = fitted_bounds(1, 8190, mat, w).unwrap();
+                    let (fit, _) = fitted_bounds(
+                        PreviewSize {
+                            width: 1,
+                            height: 8190,
+                        },
+                        mat,
+                        w,
+                    )
+                    .unwrap();
+                    let dest = visible_pixels(fit, w);
                     let edge = |t| w.pixel_snap(dest.left() + dest.size.width * t);
                     assert_eq!(edge(0.01), w.pixel_snap(dest.left()));
                     assert_eq!(edge(0.99), w.pixel_snap(dest.right()));
@@ -167,18 +184,45 @@ mod tests {
         }
     }
 
-    #[test]
-    fn thin_fits_keep_a_device_pixel() {
-        let bounds = Bounds::new(Point::default(), size(px(300.), px(240.)));
+    #[gpui_kit::test]
+    fn thin_fits_keep_a_device_pixel(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
         for scale in [1., 1.25, 2.] {
-            for (w, h) in [(1, 8192), (8192, 1)] {
-                let dest = fitted(w, h, bounds, scale).unwrap();
-                assert!(dest.size.width.min(dest.size.height) * scale >= px(1.));
-                assert_eq!(dest.center(), bounds.center());
-                for value in [1, 50, 99] {
-                    assert_eq!(show_divider(value, dest.size.width, scale), w > 1);
+            cx.simulate_scale_factor_change(scale);
+            cx.update(|window, _| {
+                // An odd device span puts the centre exactly on a pixel centre.
+                let bounds =
+                    Bounds::new(Point::default(), size(px(301. / scale), px(241. / scale)));
+                for (width, height) in [(1, 8192), (8192, 1)] {
+                    let preview = PreviewSize { width, height };
+                    let (fit, whole) = fitted_bounds(preview, bounds, window).unwrap();
+                    // Snapping already separates the edges. Keep the original sampling ratio.
+                    assert!(fit.size.width.min(fit.size.height) * scale < px(1.));
+                    assert_eq!(
+                        whole.size.width,
+                        fit.size.width + 2. * (fit.size.width / width as f32)
+                    );
+                    assert_eq!(
+                        whole.size.height,
+                        fit.size.height + 2. * (fit.size.height / height as f32)
+                    );
+                    let dest = visible_pixels(fit, window);
+                    assert_eq!(
+                        (dest.size.width.min(dest.size.height) * scale).round(),
+                        px(1.)
+                    );
+                    assert_eq!(dest.center(), bounds.center());
+                    let area = Bounds::new(Point::default(), size(px(300.), px(240.)));
+                    let (fit, _) = fitted_bounds(preview, area, window).unwrap();
+                    let dest = visible_pixels(fit, window);
+                    assert!((dest.size.width.min(dest.size.height) * scale).round() >= px(1.));
+                    assert!((dest.center().x - area.center().x).abs() * scale <= px(0.501));
+                    assert!((dest.center().y - area.center().y).abs() * scale <= px(0.501));
+                    for value in [1, 50, 99] {
+                        assert_eq!(show_divider(value, dest.size.width, scale), width > 1);
+                    }
                 }
-            }
+            });
         }
     }
 }

@@ -433,7 +433,12 @@ impl Gallery {
                     .bg(skin.ground(Ground::Base))
                     .border_1()
                     .border_color(skin.border)
-                    .child(image_fill(picture.image.clone(), picture.preview, skin, None)),
+                    .child(image_fill(
+                        picture.image.clone(),
+                        picture.preview,
+                        skin,
+                        None,
+                    )),
             )
             .footer(key_hints_without_enter(
                 "gallery-viewer-keys",
@@ -499,7 +504,11 @@ mod tests {
                 w.render_frame(c);
                 gallery.read(c).scroll.bounds()
             });
-            let card = cx.debug_bounds("focused-image-card").unwrap();
+            let card = cx.update(|w, c| {
+                let g = gallery.read(c);
+                let focused = g.still_focus.iter().position(|f| f.is_focused(w)).unwrap();
+                g.still_anchors[focused].bounds().unwrap()
+            });
             assert!(
                 card.top() >= viewport.top() + px(3.)
                     && card.bottom() <= viewport.bottom() - px(3.),

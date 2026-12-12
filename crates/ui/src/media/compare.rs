@@ -3,8 +3,9 @@ use super::comparison::{Mode, PairId, eligible};
 use super::*;
 use crate::app::{Panel, Workbench};
 use crate::design::{
-    MEDIA_STACK_BELOW, MediaBody, SEGMENT_TRACK_HEIGHT, SPACE_4, SPACE_8, SPACE_16, Segment,
-    SetPercent, Swipe, comparison_mat, loading, media_card, media_pair, note, segmented, slider,
+    MEDIA_STACK_BELOW, MediaBody, SEGMENT_TRACK_HEIGHT, SPACE_8, SPACE_12, SPACE_16, Segment,
+    SetPercent, Swipe, button, comparison_mat, loading, media_card, media_note, media_pair, note,
+    segmented, slider,
 };
 use crate::theme::Ground;
 use diffz_core::domain::Snapshot;
@@ -19,6 +20,59 @@ fn load_images_button(path: &str, skin: crate::theme::Skin) -> crate::design::Bu
         .a11y_label(format!("Load Images for {path}. {REDIRECT_NOTE}"))
 }
 
+struct PairLayout {
+    stacked: bool,
+    floating: bool,
+    compact: bool,
+    inset: Pixels,
+}
+
+impl PairLayout {
+    fn compact_cards(&self) -> bool {
+        self.compact || (self.stacked && self.floating)
+    }
+
+    fn caption(
+        &self,
+        mode_change: Option<String>,
+        [before, after]: [&ImageState; 2],
+        composite: bool,
+        skin: crate::theme::Skin,
+    ) -> Stateful<Div> {
+        let mut lines = Vec::from_iter(mode_change);
+        // The arrow row elides its trailing text. Keep the delta on a separate line when stacked.
+        match (
+            dimension_change(before, after, self.compact),
+            byte_change(before, after),
+        ) {
+            (Some(d), Some(b)) if !self.stacked => lines.push(format!("{d} · {b}")),
+            (d, b) => lines.extend(d.into_iter().chain(b)),
+        }
+        if composite {
+            for (side, state) in [(MediaSide::Before, before), (MediaSide::After, after)] {
+                if let (Some(facts), Some(kind)) = (facts_line(state), kind(state)) {
+                    lines.push(format!("{}: {facts} · {kind}", side.label()));
+                }
+            }
+        }
+        div()
+            .id("image-change")
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .when(!lines.is_empty(), |d| {
+                d.role(Role::Status).aria_label(lines.join(" · "))
+            })
+            // Keep the After mat in place when only one side exists.
+            .when(lines.is_empty(), |d| {
+                d.child(media_note(None::<String>, skin, Ground::Base))
+            })
+            .children(lines.into_iter().map(|line| {
+                media_note(Some(line.clone()), skin, Ground::Base).debug_selector(|| line)
+            }))
+    }
+}
+
 impl Workbench {
     /// Both stacking and a late decode can move a card without changing focus.
     fn reveal_focused_card(&self, pair: Div, window: &mut Window, cx: &mut App) -> Div {
@@ -30,8 +84,8 @@ impl Workbench {
             previous.read(cx).set(None);
             return pair;
         };
-        let slot = self.media.compare.anchors[side as usize].clone();
-        let scroll = self.media.compare.scroll.clone();
+        let slot = self.media.cards[side as usize].clone();
+        let scroll = self.media.compare_scroll.clone();
         pair.on_children_prepainted(move |slots, window, cx| {
             let Some(card) = slot.bounds() else { return };
             // Measure from Before. A wheel scroll moves both slots by the same amount.
@@ -47,17 +101,10 @@ impl Workbench {
     /// `None` for every other file. Only local comparisons start without an action.
     pub(crate) fn image_compare(
         &mut self,
+        floating: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        // A reused tab stop can regain focus when a pending side finishes loading.
-        // Keep that old focus from scrolling a different file to its After card.
-        if std::mem::take(&mut self.media.reset_card_focus)
-            && (self.media.before_focus.is_focused(window)
-                || self.media.after_focus.is_focused(window))
-        {
-            self.diff_focus.focus(window, cx);
-        }
         let (snapshot, file_id) = {
             let v = self.viewport.as_ref()?.borrow();
             (v.snapshot.clone(), v.file.clone())
@@ -150,7 +197,6 @@ impl Workbench {
                     .into_any_element(),
             );
         }
-        let paths = [side_path(file, Side::Left), side_path(file, Side::Right)];
         let jobs = store.show(&file_id);
         self.run_media_jobs(&snapshot, jobs, cx);
         let state = |side: Side| {
@@ -167,15 +213,17 @@ impl Workbench {
                 .unwrap_or(ImageState::Pending)
         };
         let (before, after) = (state(Side::Left), state(Side::Right));
-        let stacked = width < MEDIA_STACK_BELOW;
-        let floating = self.inspector_visible && f32::from(window.viewport_size().width) < 1100.;
-        // A floating panel also caps the pair at single-card width below.
-        let compact_cards = snapshot.remote.is_some() && (compact || (stacked && floating));
-        let tight = compact_cards
-            && compact
-            && [&before, &after]
+        let sides = [&before, &after];
+        let tight = compact
+            && sides
                 .iter()
                 .any(|state| matches!(state, ImageState::Failed(_) | ImageState::Refused { .. }));
+        let layout = PairLayout {
+            stacked: width < MEDIA_STACK_BELOW,
+            floating,
+            compact,
+            inset: if tight { SPACE_8 } else { SPACE_16 },
+        };
         let skin = self.skin();
         let availability = eligible(&before, &after);
         let store = self.media.store.as_mut()?;
@@ -187,30 +235,51 @@ impl Workbench {
         if compare.pair != pair {
             compare.reset(store, pair);
         }
-        let width = self.diff_pane_width(window);
-        let stacked = width < f32::from(MEDIA_STACK_BELOW);
         let compare = &self.media.compare;
+        // The dimension line explains unequal sizes when a floating panel leaves little room.
+        // Missing and refused sides already have specific notices.
+        let reason = match (sides, availability) {
+            ([ImageState::Ready(a), ImageState::Ready(b)], Err(why))
+                if !layout.compact_cards() || a.facts.full_size() == b.facts.full_size() =>
+            {
+                Some(why)
+            }
+            _ => None,
+        };
+        let reserve_picker = is_local(&snapshot)
+            && sides
+                .iter()
+                .any(|s| matches!(s, ImageState::Pending | ImageState::Missing));
         let header = div()
             .flex()
             .flex_col()
-            .items_start()
-            .px(SPACE_16)
+            .px(layout.inset)
+            .pt(layout.inset)
+            .gap(SPACE_8)
             .flex_shrink_0()
-            .min_h(SEGMENT_TRACK_HEIGHT)
-            .mb(SPACE_4);
-        let header = match availability {
-            Ok(()) => header.child(self.mode_picker(cx)),
-            Err(why) => header.child(note("compare-why", why, skin, Ground::Base)),
-        };
-        let body = if let (ImageState::Ready(a), ImageState::Ready(b)) = (&before, &after)
+            .when(availability.is_ok() || reserve_picker, |d| {
+                // Reserve the picker row while decoding and for one-sided local files.
+                d.child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .min_h(SEGMENT_TRACK_HEIGHT)
+                        .when(availability.is_ok(), |d| d.child(self.mode_picker(cx))),
+                )
+            })
+            .when_some(reason, |d, why| {
+                d.child(note("compare-why", why, skin, Ground::Base).debug_selector(|| why.into()))
+            })
+            .child(layout.caption(mode, sides, compare.mode != Mode::Pair, skin));
+        let body = if let [ImageState::Ready(a), ImageState::Ready(b)] = sides
             && compare.mode != Mode::Pair
         {
             // Scope both pressed surfaces to this visit to the mode and pair.
-            self.composite(a, b, &paths[1], cx)
+            self.composite(a, b, file, cx)
                 .id(("comparison-control", compare.epoch))
                 .into_any_element()
         } else {
-            self.side_by_side(&file_id, &paths, [&before, &after], stacked, window, cx)
+            self.side_by_side(file, sides, layout, window, cx)
                 .into_any_element()
         };
         let pane = div()
@@ -220,39 +289,27 @@ impl Workbench {
             .size_full()
             .min_w_0()
             .min_h_0()
+            .max_w(width)
             .bg(skin.base)
-            .when(
-                self.inspector_visible && f32::from(window.viewport_size().width) < 1100.,
-                |d| d.pr(px(self.overview_width)),
-            )
-            .child(
-                div()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .pt(SPACE_16)
-                    .child(header)
-                    .child(body),
-            );
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(body);
         Some(pane.into_any_element())
     }
 
     fn side_by_side(
         &self,
-        file_id: &diffz_core::domain::FileId,
-        paths: &[String; 2],
+        file: &FileChange,
         [before, after]: [&ImageState; 2],
-        stacked: bool,
+        layout: PairLayout,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let skin = self.skin();
         let card = |side: Side, state: &ImageState, cx: &mut Context<Self>| {
             let shown = media_side(side);
-            let path = match side {
-                Side::Left => &paths[0],
-                Side::Right => &paths[1],
-            };
+            let path = side_path(file, side);
             let body = match state {
                 ImageState::Ready(ready) => MediaBody::Image {
                     image: ready.image.clone(),
@@ -261,17 +318,17 @@ impl Workbench {
                 },
                 ImageState::Pending => MediaBody::Loading,
                 other => MediaBody::Notice {
-                    text: sentence(other, shown, path).unwrap_or_default().into(),
+                    text: sentence(other, shown, &path).unwrap_or_default().into(),
                     copy_path: (!matches!(other, ImageState::Missing) && !unknown_path(file, side))
                         .then(|| SharedString::from(path.clone())),
                 },
             };
-            let file = file_id.clone();
+            let file = file.id.clone();
             media_card(("image-side", side as usize), shown, body, skin)
-                .when(compact_cards, |card| card.compact())
-                .a11y_label(a11y_label(shown, path, state))
+                .when(layout.compact_cards(), |card| card.compact())
+                .a11y_label(a11y_label(shown, &path, state))
                 .focus_handle(self.media.card_focus(side))
-                .measured_by(&self.media.compare.anchors[side as usize])
+                .measured_by(&self.media.cards[side as usize])
                 .when_some(facts_line(state), |c, facts| c.facts(facts))
                 .when_some(kind(state), |c, kind| c.kind(kind))
                 .when(matches!(state, ImageState::Ready(_)), |c| {
@@ -288,8 +345,12 @@ impl Workbench {
         let pair = media_pair(
             card(Side::Left, before, cx),
             card(Side::Right, after, cx),
-            stacked,
-        );
+            layout.stacked,
+        )
+        .when(layout.stacked && layout.floating, |pair| {
+            pair.max_w(MEDIA_STACK_BELOW / 2. - SPACE_16 * 2.)
+                .self_center()
+        });
         div()
             .id("comparison-cards")
             .debug_selector(|| "comparison-cards".into())
@@ -297,10 +358,14 @@ impl Workbench {
             .min_h_0()
             .w_full()
             .overflow_y_scroll()
-            .track_scroll(&self.media.compare.scroll)
+            .track_scroll(&self.media.compare_scroll)
             .child(
                 div()
-                    .p(SPACE_16)
+                    .flex()
+                    .flex_col()
+                    .px(layout.inset)
+                    .pt(SPACE_12)
+                    .pb(layout.inset)
                     .child(self.reveal_focused_card(pair, window, cx)),
             )
     }
@@ -322,7 +387,7 @@ impl Workbench {
             .on_pick(move |ix, w, c| pick(&ix, w, c))
     }
 
-    fn composite(&self, a: &Ready, b: &Ready, path: &str, cx: &mut Context<Self>) -> Div {
+    fn composite(&self, a: &Ready, b: &Ready, file: &FileChange, cx: &mut Context<Self>) -> Div {
         let skin = self.skin();
         let state = &self.media.compare;
         let mode = state.mode;
@@ -368,7 +433,12 @@ impl Workbench {
         if state.presentation.failed() {
             return body.child(crate::design::paint_notice(skin));
         }
-        let mut label = format!("{}: {path}", mode.label());
+        let mut label = format!(
+            "{}: Before: {}, After: {}",
+            mode.label(),
+            side_path(file, Side::Left),
+            side_path(file, Side::Right)
+        );
         let image = match (mode, t) {
             (Mode::Swipe, _) | (Mode::Onion, 0) => a.image.clone(),
             (Mode::Onion, 100) => b.image.clone(),
@@ -405,6 +475,7 @@ impl Workbench {
         };
         body.child(comparison_mat(
             image,
+            a.preview,
             label,
             swipe,
             skin,

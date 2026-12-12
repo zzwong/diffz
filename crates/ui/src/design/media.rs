@@ -115,16 +115,21 @@ pub(crate) struct ImageSurface {
 
 /// Paint the unpadded image fitted and centred in `bounds`.
 fn paint_fitted(surface: ImageSurface, bounds: Bounds<Pixels>, window: &mut Window) -> bool {
-    let Some(dest) = fitted_bounds(surface.width, surface.height, bounds, window) else {
+    let Some((dest, whole)) = fitted_bounds(surface.preview, bounds, window) else {
         return true;
     };
     if surface.checker {
         mat::checker(dest, surface.skin, window);
     }
-    paint_texture(surface.image, dest, window)
+    paint_texture(surface.image, dest, whole, window)
 }
 
-fn fitted(width: u32, height: u32, bounds: Bounds<Pixels>, scale: f32) -> Option<Bounds<Pixels>> {
+/// The visible destination and the matching rectangle for the padded texture.
+fn fitted_bounds(
+    PreviewSize { width, height }: PreviewSize,
+    bounds: Bounds<Pixels>,
+    window: &Window,
+) -> Option<(Bounds<Pixels>, Bounds<Pixels>)> {
     let shown = fit(
         size(width as f32, height as f32),
         size(f32::from(bounds.size.width), f32::from(bounds.size.height)),
@@ -132,55 +137,38 @@ fn fitted(width: u32, height: u32, bounds: Bounds<Pixels>, scale: f32) -> Option
     if shown.width <= 0. {
         return None;
     }
-    // A very thin fitted picture must survive snapping to device pixels.
-    let shown = size(shown.width.max(1. / scale), shown.height.max(1. / scale));
-    Some(Bounds {
-        origin: point(
-            bounds.origin.x + px((f32::from(bounds.size.width) - shown.width) / 2.),
-            bounds.origin.y + px((f32::from(bounds.size.height) - shown.height) / 2.),
-        ),
-        size: size(px(shown.width), px(shown.height)),
-    })
-}
-
-/// GPUI snaps the two edges independently. Centre a single device pixel on
-/// the grid so that paint, clipping and pointer input agree about its edges.
-fn fitted_bounds(
-    width: u32,
-    height: u32,
-    bounds: Bounds<Pixels>,
-    window: &Window,
-) -> Option<Bounds<Pixels>> {
-    let dest = fitted(width, height, bounds, window.scale_factor())?;
-    let axis = |center: Pixels, span: Pixels| {
-        let start = center - span / 2.;
-        let pixel = px(1. / window.scale_factor());
-        if span <= pixel || window.pixel_snap(start) == window.pixel_snap(start + span) {
+    // GPUI snaps both edges independently. If they coincide, centre one device pixel
+    // instead. Scale the hidden border on each axis to keep the same source texels.
+    let axis = |center: Pixels, length: f32, texels: u32| {
+        let start = center - px(length / 2.);
+        let (start, length) = if window.pixel_snap(start) == window.pixel_snap(start + px(length)) {
+            let pixel = px(1. / window.scale_factor());
             (window.pixel_snap(center - pixel / 2.), pixel)
         } else {
-            (start, span)
-        }
+            (start, px(length))
+        };
+        (
+            start,
+            length,
+            length * (TEXTURE_BORDER as f32 / texels as f32),
+        )
     };
     let center = bounds.center();
-    let (x, w) = axis(center.x, dest.size.width);
-    let (y, h) = axis(center.y, dest.size.height);
-    Some(Bounds::new(point(x, y), size(w, h)))
+    let (x, w, dx) = axis(center.x, shown.width, width);
+    let (y, h, dy) = axis(center.y, shown.height, height);
+    let dest = Bounds::new(point(x, y), size(w, h));
+    let whole = Bounds::new(point(x - dx, y - dy), size(w + dx * 2., h + dy * 2.));
+    Some((dest, whole))
 }
 
-fn paint_texture(image: Arc<RenderImage>, dest: Bounds<Pixels>, window: &mut Window) -> bool {
-    // The replicated border is outside the clip. Each axis may have its own minimum scale.
-    let texels = image.size(0);
-    let border = |span: Pixels, n: i32| {
-        span * TEXTURE_BORDER as f32 / (n as u32 - 2 * TEXTURE_BORDER) as f32
-    };
-    let dx = border(dest.size.width, texels.width.0);
-    let dy = border(dest.size.height, texels.height.0);
-    let whole = Bounds {
-        origin: point(dest.origin.x - dx, dest.origin.y - dy),
-        size: size(dest.size.width + dx * 2., dest.size.height + dy * 2.),
-    };
+fn paint_texture(
+    image: Arc<RenderImage>,
+    dest: Bounds<Pixels>,
+    whole: Bounds<Pixels>,
+    window: &mut Window,
+) -> bool {
     window
-        .paint_image(dest, whole, Corners::default(), surface.image, 0, false)
+        .paint_image(dest, whole, Corners::default(), image, 0, false)
         .is_ok()
 }
 
@@ -423,7 +411,6 @@ pub struct MediaCard {
     measure: Option<AnchorSlot>,
     compact: bool,
     shown: Shown,
-    anchor: Option<super::AnchorSlot>,
     presentation: Option<Presentation>,
 }
 
@@ -446,7 +433,6 @@ pub fn media_card(
         measure: None,
         compact: false,
         shown: Shown::Live,
-        anchor: None,
         presentation: None,
     }
 }
@@ -454,11 +440,6 @@ pub fn media_card(
 impl MediaCard {
     pub(crate) fn presentation(mut self, presentation: Presentation) -> Self {
         self.presentation = Some(presentation);
-        self
-    }
-
-    pub(crate) fn measured_by(mut self, anchor: &super::AnchorSlot) -> Self {
-        self.anchor = Some(anchor.clone());
         self
     }
 
@@ -509,7 +490,7 @@ impl MediaCard {
 }
 
 impl RenderOnce for MediaCard {
-    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, _: &mut App) -> impl IntoElement {
         let skin = self.skin;
         let on = Ground::Raised;
         let fill = skin.ground(on);
@@ -538,22 +519,22 @@ impl RenderOnce for MediaCard {
             MediaBody::Image {
                 image,
                 preview,
-                note: PreviewNote::Reduced(_),
-            } => mat()
-                .h(REDUCED_MAT_HEIGHT)
-                .child(image_fill(image, preview, skin))
-                .into_any_element(),
-            MediaBody::Image { image, preview, .. } => mat()
-                .child(ImageSurface {
-                    presentation: self.presentation,
-                    image,
-                    preview,
-                    skin,
-                    fill: false,
-                    on_paint: None,
-                    checker: !animated,
-                })
-                .into_any_element(),
+                note,
+            } => {
+                let reduced = matches!(note, PreviewNote::Reduced(_));
+                mat()
+                    .when(reduced, |m| m.h(REDUCED_MAT_HEIGHT))
+                    .child(ImageSurface {
+                        presentation: self.presentation,
+                        image,
+                        preview,
+                        skin,
+                        fill: reduced,
+                        on_paint: None,
+                        checker: !matches!(note, PreviewNote::FirstFrame | PreviewNote::Animation),
+                    })
+                    .into_any_element()
+            }
             MediaBody::Loading => mat()
                 .h(if self.compact {
                     MEDIA_PLACEHOLDER_HEIGHT / 2.
@@ -657,7 +638,6 @@ impl RenderOnce for MediaCard {
             .debug_selector(|| format!("media-card-{}", side.label().to_lowercase()))
             .role(if opens { Role::Image } else { Role::Group })
             .aria_label(self.label.clone())
-            .when_some(self.anchor, |d, anchor| d.relative().child(anchor.probe()))
             .w_full()
             .min_w_0()
             .p(if self.compact && !opens {
@@ -688,11 +668,7 @@ impl RenderOnce for MediaCard {
             });
         if let (true, Some(open)) = (opens, self.on_open.clone()) {
             let ring = focus_ring(skin, Ground::Base);
-            let focused = self.focus.as_ref().is_some_and(|f| f.is_focused(window));
             frame = tab_stop(frame, self.focus.as_ref())
-                .when(focused, |d| {
-                    d.debug_selector(|| "focused-image-card".into())
-                })
                 .cursor_pointer()
                 .on_click(move |event, window, cx| open(event, window, cx));
             frame = if self.shown == Shown::Focus {
@@ -702,7 +678,7 @@ impl RenderOnce for MediaCard {
             };
         }
         #[cfg(test)]
-        if opens && self.focus.as_ref().is_some_and(|f| f.is_focused(window)) {
+        if opens && self.focus.as_ref().is_some_and(|f| f.is_focused(_window)) {
             // The test platform builds no accessibility tree. Inspect the actual
             // mounted focus target, not a separate model of its description.
             let mut node = accesskit::Node::new(frame.a11y_role().unwrap());
@@ -866,9 +842,12 @@ mod tests {
                 let surface = ImageSurface {
                     presentation: None,
                     image: self.0.clone(),
-                    width: 8190,
-                    height: 1,
+                    preview: PreviewSize {
+                        width: 8190,
+                        height: 1,
+                    },
                     skin: Skin::new(true),
+                    on_paint: None,
                     checker: true,
                     fill: false,
                 };
@@ -886,6 +865,10 @@ mod tests {
         let image = texture(&Decoded {
             facts: ImageFacts {
                 format: ImageFormat::Png,
+                width: 8190,
+                height: 1,
+            },
+            preview: PreviewSize {
                 width: 8190,
                 height: 1,
             },

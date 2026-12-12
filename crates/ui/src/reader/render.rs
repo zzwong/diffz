@@ -144,7 +144,7 @@ impl Render for Workbench {
         let alternate = if self.rich_active() {
             Some(self.rich_view(cx))
         } else {
-            self.image_compare(window, cx)
+            self.image_compare(overlay_inspector, window, cx)
         };
         source = source.child(match (alternate, placement.as_ref()) {
             // Rendered content has a pane but no measured source rows.

@@ -293,7 +293,7 @@ state directory and opens no review.
   when it floats. If two panels leave too little room for the action,
   close one to see Load Images. Keyboard and pointer activation both
   require a visible disclosure. The refresh shortcut uses the same
-  unobscured width. Narrow GitHub cards stack Copy Path below the notice
+  unobscured width. Narrow cards stack Copy Path below the notice
   and give the icon’s column to the explanation. The format chip wraps
   below the dimensions and file size when they cannot share a line.
   Both loading indicators share the height of one full-sized placeholder.
@@ -414,7 +414,11 @@ state directory and opens no review.
   Image comparisons reserve room for the controls even when the context panel
   floats. Tab and Shift-Tab reveal the focused card, including on return from
   the viewer. Layout changes reveal it again, but wheel scrolling stays put.
-  Switching files from a comparison control returns focus to the diff.
+  Switching files from a comparison control or Copy Path returns focus to
+  the diff so the next file shortcut still works. Changes to the file mode
+  and size stay visible. Swipe, Onion Skin and Difference also show
+  each side’s dimensions, byte size and format there. A reduced preview
+  keeps its original dimensions but never enables these modes.
   A checker of Base and its control hover fill marks transparent pixels inside
   each fitted still, even for an added file or unequal sizes. A thin fit keeps
   at least one device pixel on each axis inside the mat. Swipe clips both
@@ -426,10 +430,13 @@ state directory and opens no review.
   straight colour or alpha byte differs and black otherwise. Its count and
   percentage exclude the replicated border. Blend and difference run off the
   interface thread and charge a single padded result to the review's image
-  budget. Refreshing an unchanged review replaces the comparison result,
-  not the decoded originals. If the device rejects a texture, matching sides, the viewer and
-  derived modes share the failure while the pair is retained. The notice
-  replaces the image, the result is retired and adjustments do not retry.
+  budget. Switching modes uses the two decoded images without reading the
+  files again. Refreshing an unchanged review replaces the comparison
+  result, not the decoded originals. If the listing changes the evidence for
+  this file, the reader discards the result and resets to Side by Side.
+  If the device rejects a texture, matching sides, the viewer and derived
+  modes share the failure while the pair is retained. The notice replaces
+  the image, the result is retired and adjustments do not retry.
 - `markdown.rs`: the rendered-Markdown style for descriptions and comments, and
   `markdown`, which applies it at the body size.
 - `a11y.rs`: the disabled state that assistive technology reads, and the

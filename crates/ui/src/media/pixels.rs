@@ -106,6 +106,10 @@ mod tests {
                 width: 2,
                 height: 2,
             },
+            preview: media::PreviewSize {
+                width: 2,
+                height: 2,
+            },
             animated: false,
             rgba: data.to_vec(),
         })

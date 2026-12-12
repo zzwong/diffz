@@ -5,10 +5,10 @@ use super::{
 };
 use crate::{
     app::Workbench,
-    design::{AnchorSlot, TEXTURE_BORDER, texture_bytes},
+    design::{TEXTURE_BORDER, texture_bytes},
 };
 use diffz_core::provider::Cancellation;
-use gpui_kit::{AppContext, Context, ScrollHandle, Task, Window};
+use gpui_kit::{AppContext, Context, Task, Window};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -38,28 +38,22 @@ impl Mode {
     }
 }
 
-pub(super) fn eligible(before: &ImageState, after: &ImageState) -> Result<(), String> {
+pub(super) fn eligible(before: &ImageState, after: &ImageState) -> Result<(), &'static str> {
     let (ImageState::Ready(a), ImageState::Ready(b)) = (before, after) else {
-        if matches!(before, ImageState::Pending) || matches!(after, ImageState::Pending) {
-            return Err(String::new());
-        }
-        return Err("Comparison needs both images.".into());
+        return Err("Comparison needs both images.");
     };
-    if dimension_change(before, after).is_some() {
-        return Err(format!(
-            "Dimensions changed from {} to {}. Comparison needs equal sizes.",
-            dimensions(&a.facts),
-            dimensions(&b.facts)
-        ));
+    if a.facts.full_size() != b.facts.full_size() {
+        return Err("Comparison needs equal sizes.");
     }
     if a.animated || b.animated {
-        return Err("Comparison needs two still images.".into());
+        return Err("Comparison needs two still images.");
     }
     for ready in [a, b] {
         let size = ready.image.size(0);
         let facts = ready.facts;
         let limit = Budget::default();
-        if facts.width == 0
+        if ready.preview != facts.full_size()
+            || facts.width == 0
             || facts.height == 0
             || facts.width > limit.side
             || facts.height > limit.side
@@ -67,7 +61,7 @@ pub(super) fn eligible(before: &ImageState, after: &ImageState) -> Result<(), St
             || size.width.0 as u32 != facts.width + 2 * TEXTURE_BORDER
             || size.height.0 as u32 != facts.height + 2 * TEXTURE_BORDER
         {
-            return Err("Comparison needs full resolution, not reduced previews.".into());
+            return Err("Comparison needs full resolution, not reduced previews.");
         }
     }
     Ok(())
@@ -115,9 +109,6 @@ pub(super) struct Comparison {
     derived: Option<Derived>,
     pub mode_focus: FocusHandle,
     pub range_focus: FocusHandle,
-    pub scroll: ScrollHandle,
-    pub anchors: [AnchorSlot; 2],
-    reset_focus: bool,
 }
 
 impl Comparison {
@@ -131,9 +122,6 @@ impl Comparison {
             derived: None,
             mode_focus: cx.focus_handle(),
             range_focus: cx.focus_handle(),
-            scroll: ScrollHandle::new(),
-            anchors: Default::default(),
-            reset_focus: false,
         }
     }
 
@@ -149,7 +137,7 @@ impl Comparison {
         if let Some(active) = self.derived.take() {
             active.cancel.cancel();
             drop(active.task);
-            store.retire(active.charge, active.output.map(|o| o.image));
+            store.retire_derived(active.charge, active.output.map(|o| o.image));
         }
     }
 
@@ -174,28 +162,30 @@ impl Comparison {
         self.pair = pair;
         self.mode = Mode::Pair;
         self.percent = 50;
-        if self.pair.is_none() {
-            self.reset_focus = true;
-            self.scroll.set_offset(Default::default());
-        }
     }
 }
 
 impl MediaView {
+    /// Panel layout runs before the picker mounts, including on the first decoded frame.
+    pub(crate) fn has_modes(&self, file: &FileId) -> bool {
+        let Some(store) = &self.store else {
+            return false;
+        };
+        let state = |side| {
+            store.state(&ImageKey {
+                file: file.clone(),
+                side,
+            })
+        };
+        matches!((state(Side::Left), state(Side::Right)), (Some(a), Some(b)) if eligible(a, b).is_ok())
+    }
+
     #[cfg(test)]
     pub(crate) fn comparison_job(&self) -> (usize, Cancellation) {
         (
             self.compare.epoch,
             self.compare.derived.as_ref().unwrap().cancel.clone(),
         )
-    }
-
-    pub(crate) fn select(&mut self, file: &FileId) {
-        if let Some(store) = self.store.as_mut()
-            && store.select(file)
-        {
-            self.compare.reset(store, None);
-        }
     }
 
     /// Keep key dispatch mounted even if the next file has no comparison controls.
@@ -205,8 +195,9 @@ impl MediaView {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if std::mem::take(&mut self.compare.reset_focus)
+        if std::mem::take(&mut self.reset_card_focus)
             && [
+                &self.load_focus,
                 &self.before_focus,
                 &self.after_focus,
                 &self.compare.mode_focus,
@@ -231,7 +222,7 @@ impl Workbench {
         }
         compare.mode = mode;
         compare.percent = percent;
-        compare.scroll.set_offset(Default::default());
+        self.media.compare_scroll.set_offset(Default::default());
         self.restart_derivation(cx);
         cx.notify();
     }

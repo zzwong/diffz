@@ -202,11 +202,13 @@ impl MediaStore {
     }
 
     /// Listing evidence can change without changing the patch or the user's choice.
-    pub(super) fn invalidate(&mut self, file: &FileId, eligible: bool) {
+    /// Return whether the visible comparison also needs to be reset.
+    pub(super) fn invalidate(&mut self, file: &FileId, eligible: bool) -> bool {
         if !eligible {
             self.allowed.remove(file);
         }
-        if self.on_screen.as_ref() == Some(file) {
+        let current = self.on_screen.as_ref() == Some(file);
+        if current {
             self.selection.cancel();
             self.selection = Cancellation::default();
             self.waiting.clear();
@@ -217,6 +219,7 @@ impl MediaStore {
                 side,
             });
         }
+        current
     }
 
     /// Invalidate both queues at selection time, even when the next file has no image.
@@ -416,7 +419,11 @@ impl MediaStore {
         Some(Reservation(bytes))
     }
 
-    pub(super) fn retire(&mut self, reservation: Reservation, image: Option<Arc<RenderImage>>) {
+    pub(super) fn retire_derived(
+        &mut self,
+        reservation: Reservation,
+        image: Option<Arc<RenderImage>>,
+    ) {
         self.retained -= reservation.0;
         if let Some(image) = image {
             debug_assert_eq!(held(&image), reservation.0);

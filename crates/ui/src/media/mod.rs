@@ -474,6 +474,9 @@ impl MediaView {
     }
 
     fn reset_comparison(&mut self) {
+        if let Some(store) = &mut self.store {
+            self.compare.reset(store, None);
+        }
         self.compare_scroll.set_offset(Default::default());
         self.reset_card_focus = true;
     }
@@ -503,7 +506,6 @@ impl MediaView {
         self.viewer = None;
         self.reset_comparison();
         if let Some(mut store) = self.store.take() {
-            self.compare.reset(&mut store, None);
             self.retired.extend(store.close());
         }
     }
@@ -515,11 +517,12 @@ impl MediaView {
             return false;
         };
         let mut closed_viewer = false;
+        let mut reset_pair = false;
         for (before, after) in old.patch.files.iter().zip(&new.patch.files) {
             if before.image_proof == after.image_proof {
                 continue;
             }
-            store.invalidate(&after.id, candidate(new, after));
+            reset_pair |= store.invalidate(&after.id, candidate(new, after));
             if self.viewer.as_ref().is_some_and(|at| at.file == after.id) {
                 self.viewer = None;
                 closed_viewer = true;
@@ -527,6 +530,9 @@ impl MediaView {
         }
         if closed_viewer {
             self.stop_playback();
+        }
+        if reset_pair {
+            self.reset_comparison();
         }
         closed_viewer
     }
