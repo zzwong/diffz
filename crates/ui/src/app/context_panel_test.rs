@@ -6,12 +6,12 @@ use super::{
 use crate::commands::Command;
 use crate::review_panels::{CheckGroup, ContextKind};
 use diffz_core::{
-    provider::Opened,
+    provider::{Cancellation, OpenRequest, Opened},
     review_details::{AgentSessions, Check, SessionCoverage},
 };
 use gpui_kit::{
-    AppContext, Element, ElementId, ScrollDelta, TestAppContext, VisualTestContext, Window,
-    accesskit, point, px, size, test::TestWindowExt,
+    AppContext, Element, ElementId, Entity, ScrollDelta, Task, TestAppContext, VisualTestContext,
+    Window, accesskit, point, px, size, test::TestWindowExt,
 };
 
 fn with_sessions() -> Opened {
@@ -155,22 +155,185 @@ fn assert_revealed(window: &Window, id: impl Into<ElementId>) {
     );
 }
 
-#[gpui_kit::test]
-fn narrow_checks_reveal_details_and_disclosures_in_both_directions(cx: &mut TestAppContext) {
+fn narrow_checks(
+    review: Opened,
+    cx: &mut TestAppContext,
+) -> (Entity<Workbench>, &mut VisualTestContext) {
     let (workbench, visual) = rooted_workbench(cx);
     visual.simulate_resize(size(px(900.), px(620.)));
     visual.update(|window, cx| {
-        let mut results = ["failure"; 25];
-        results[12..24].fill("success");
-        results[24] = "skipped";
         workbench.update(cx, |app, cx| {
-            app.install(linked_checks("a.rs", &results), vec![], cx);
+            app.install(review, vec![], cx);
             app.overview_width = 280.;
             app.inspector_visible = true;
             app.choose_kind(ContextKind::Checks, window, cx);
         });
         settle(window, cx);
         assert_eq!(window.find("review-overview").bounds().size.width, px(280.));
+    });
+    (workbench, visual)
+}
+
+fn refresh(workbench: &Entity<Workbench>, mut review: Opened, visual: &mut VisualTestContext) {
+    review.snapshot.title = "Refreshed".into();
+    visual.update(|_, cx| {
+        workbench.update(cx, |app, cx| {
+            // The test clock has not reached the debounced view save.
+            let active = app.active.as_mut().unwrap();
+            active.view_ack = active.view.revision;
+            app.open_pending(
+                OpenRequest::Fixture("checks".into()),
+                true,
+                Some((Cancellation::default(), Task::ready(Ok(review)))),
+                cx,
+            );
+            assert!(app.loading, "{}", app.status);
+        });
+    });
+    visual.run_until_parked();
+    visual.update(|window, cx| {
+        settle(window, cx);
+        let app = workbench.read(cx);
+        assert!(!app.loading && app.offered.is_none());
+        assert_eq!(app.active.as_ref().unwrap().snapshot.title, "Refreshed");
+    });
+}
+
+#[gpui_kit::test]
+fn refresh_folding_a_running_check_keeps_navigation_in_the_panel(cx: &mut TestAppContext) {
+    let (app, visual) = narrow_checks(linked_checks("a.rs", &["running"]), cx);
+    visual.update(|window, cx| {
+        window.press("down", cx);
+        window.press("down", cx);
+        assert_revealed(window, ("check-details", 0usize));
+    });
+    refresh(&app, linked_checks("a.rs", &["success"]), visual);
+    visual.update(|window, cx| {
+        assert!(window.try_find(("check-details", 0usize)).is_none());
+        assert!(app.read(cx).context_selector.is_focused(window));
+        window.press("right", cx);
+        assert_eq!(app.read(cx).shown_kind(), ContextKind::Annotations);
+    });
+}
+
+#[gpui_kit::test]
+fn refresh_resorting_checks_returns_to_the_selector_before_reentry(cx: &mut TestAppContext) {
+    let mut results = ["failure"; 16];
+    results[0] = "running";
+    let (app, visual) = narrow_checks(linked_checks("a.rs", &results), cx);
+    visual.update(|window, cx| {
+        for _ in 0..=results.len() {
+            window.press("down", cx);
+        }
+        assert_revealed(window, ("check-details", 0usize));
+    });
+    results[0] = "failure";
+    refresh(&app, linked_checks("a.rs", &results), visual);
+    visual.update(|window, cx| {
+        assert!(app.read(cx).context_selector.is_focused(window));
+        window.press("down", cx);
+        window.press("down", cx);
+        assert_revealed(window, ("check-details", 0usize));
+    });
+}
+
+#[gpui_kit::test]
+fn refresh_keeps_unchanged_details_but_not_a_replacement_at_the_same_index(
+    cx: &mut TestAppContext,
+) {
+    let review = || linked_checks("a.rs", &["failure"; 20]);
+    let (app, visual) = narrow_checks(review(), cx);
+    let first = ("check-details", 0usize);
+    let scrolled = visual.update(|window, cx| {
+        window.press("down", cx);
+        window.press("down", cx);
+        assert_revealed(window, first);
+        window.scroll(
+            "overview-scroll-checks",
+            ScrollDelta::Pixels(point(px(0.), px(-300.))),
+            cx,
+        );
+        assert!(!window.find(first).visible());
+        window.find(first).bounds()
+    });
+    refresh(&app, review(), visual);
+    visual.update(|window, _| {
+        assert_eq!(window.find(first).focused(), Some(true));
+        assert_eq!(window.find(first).bounds(), scrolled);
+    });
+    let mut replacement = review();
+    replacement.snapshot.overview.checks[0].url = Some("https://ci.example/jobs/42".into());
+    refresh(&app, replacement, visual);
+    visual.update(|window, cx| {
+        assert!(app.read(cx).context_selector.is_focused(window));
+        assert_eq!(window.find(first).bounds(), scrolled);
+    });
+}
+
+#[gpui_kit::test]
+fn refresh_preserves_close_and_returns_only_list_focus(cx: &mut TestAppContext) {
+    let (app, visual) = narrow_checks(linked_checks("a.rs", &["running"]), cx);
+    let close = visual.update(|window, cx| {
+        window.press("down", cx);
+        window.focused(cx).unwrap()
+    });
+    refresh(&app, linked_checks("a.rs", &["success"]), visual);
+    visual.update(|window, cx| {
+        assert!(close.is_focused(window));
+        window.press("down", cx);
+        assert_revealed(window, "check-group-passed");
+    });
+    refresh(&app, linked_checks("a.rs", &["success", "success"]), visual);
+    visual.update(|window, cx| assert!(app.read(cx).context_selector.is_focused(window)));
+}
+
+#[gpui_kit::test]
+fn checks_page_through_rows_with_or_without_details(cx: &mut TestAppContext) {
+    for links in [0, 1, 31] {
+        let mut results = ["success"; 32];
+        results[31] = "skipped";
+        let mut review = linked_checks("a.rs", &results);
+        for check in &mut review.snapshot.overview.checks[links..] {
+            check.url = None;
+        }
+        let (_, visual) = narrow_checks(review, cx);
+        visual.update(|window, cx| {
+            window.press("down", cx);
+            window.press("down", cx);
+            window.press("enter", cx);
+            if links > 0 {
+                window.press("tab", cx);
+                assert_revealed(window, ("check-details", 0usize));
+            } else {
+                // Lists without tab stops must also scroll from the selector.
+                window.press("up", cx);
+                window.press("up", cx);
+            }
+            let focus = window.focused(cx).unwrap();
+            let top = |w: &Window| w.find("check-group-passed").bounds().top();
+            let start = top(window);
+            window.press("pagedown", cx);
+            let page = top(window);
+            assert!(page < start);
+            window.press("end", cx);
+            let end = top(window);
+            assert!(end < page && window.find("check-group-skipped").visible());
+            window.press("pageup", cx);
+            assert!(end < top(window) && top(window) < start);
+            window.press("home", cx);
+            assert_eq!(top(window), start);
+            assert!(focus.is_focused(window));
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn narrow_checks_reveal_details_and_disclosures_in_both_directions(cx: &mut TestAppContext) {
+    let mut results = ["failure"; 25];
+    results[12..24].fill("success");
+    results[24] = "skipped";
+    let (workbench, visual) = narrow_checks(linked_checks("a.rs", &results), cx);
+    visual.update(|window, cx| {
         window.press("down", cx);
         for index in 0..12usize {
             window.press("down", cx);

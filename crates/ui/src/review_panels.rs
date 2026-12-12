@@ -157,7 +157,7 @@ impl Workbench {
         } else {
             (Vec::new(), None)
         };
-        let content_focus = list.map(|list| list.focus.clone());
+        let key_list = list.cloned();
         div()
             .id("review-overview")
             .test_support()
@@ -174,16 +174,21 @@ impl Workbench {
                     }
                     key @ ("left" | "right") => {
                         let shown = a.shown_kind();
-                        // Only the outgoing list disappears. Close stays in the header.
-                        if content_focus
-                            .as_ref()
-                            .is_some_and(|scope| scope.contains_focused(w, c))
-                        {
-                            a.context_selector.focus(w, c);
+                        if let Some(list) = &key_list {
+                            list.return_focus(&a.context_selector, w, c);
                         }
                         a.context_kind = step(shown, a.available_kinds(), key == "right");
                     }
-                    _ => return,
+                    // An unlinked list may have no tab stops below the header.
+                    key => {
+                        let Some(list) = &key_list else { return };
+                        if a.context_menu
+                            || e.keystroke.modifiers.modified()
+                            || !list.scroll_key(key)
+                        {
+                            return;
+                        }
+                    }
                 }
                 c.stop_propagation();
                 c.notify();

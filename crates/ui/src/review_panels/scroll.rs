@@ -4,6 +4,7 @@ use std::cell::Cell;
 
 /// A context list owns its scroll position separately from the persistent header
 /// and the other views that use the same panel.
+#[derive(Clone)]
 pub(crate) struct PanelList {
     pub(super) focus: FocusHandle,
     pub(super) scroll: ScrollHandle,
@@ -15,6 +16,27 @@ impl PanelList {
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
         }
+    }
+
+    /// Only list content goes away. Close and the selector stay in the header.
+    pub(crate) fn return_focus(&self, selector: &FocusHandle, window: &mut Window, cx: &mut App) {
+        if self.focus.contains_focused(window, cx) {
+            selector.focus(window, cx);
+        }
+    }
+
+    pub(super) fn scroll_key(&self, key: &str) -> bool {
+        let mut offset = self.scroll.offset();
+        let page = self.scroll.bounds().size.height * 0.8;
+        match key {
+            "pagedown" => offset.y -= page,
+            "pageup" => offset.y += page,
+            "home" => offset.y = px(0.),
+            "end" => offset.y = -self.scroll.max_offset().y,
+            _ => return false,
+        }
+        self.scroll.set_offset(offset);
+        true
     }
 
     pub(super) fn item(&self, id: impl Into<ElementId>, control: impl IntoElement) -> PanelItem {

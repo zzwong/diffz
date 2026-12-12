@@ -186,6 +186,13 @@ impl Workbench {
                             let blame = std::mem::take(&mut refreshed.overview.blame);
                             let snapshot = Arc::new(refreshed);
                             if let Some(a) = &mut app.active {
+                                // A provider index can now name a different Details button.
+                                // Check focus while the old list still owns its controls.
+                                if a.snapshot.overview.checks != snapshot.overview.checks {
+                                    cx.with_window(cx.entity_id(), |window, cx| {
+                                        a.checks_list.return_focus(&app.context_selector, window, cx);
+                                    });
+                                }
                                 a.snapshot = snapshot.clone();
                                 a.blame = blame;
                             }
