@@ -111,6 +111,65 @@ fn video_reveal_does_not_arm_repeats_or_a_release_after_scroll(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
+fn only_the_last_video_key_can_activate_on_the_first_release(cx: &mut TestAppContext) {
+    let body = format!("{STILL}\n\n{VIDEO}");
+    let at = body.find(VIDEO).unwrap();
+    let (_, v) = open(cx, &body, Arc::new(Blobs::default()));
+    v.update(|w, cx| {
+        first_picture(w, cx);
+        w.press("tab", cx);
+        for (first, last) in [("enter", "space"), ("space", "enter")] {
+            for (a, b) in [(first, last), (last, first)] {
+                cx.set_global(OpenedReviews::default());
+                down(w, cx, first, false);
+                down(w, cx, last, false);
+                assert!(cx.global::<OpenedReviews>().0.borrow().is_empty());
+                up(w, cx, a);
+                up(w, cx, b);
+                video_visible(w, at);
+                assert_eq!(
+                    *cx.global::<OpenedReviews>().0.borrow(),
+                    vec![PAGE; usize::from(a == last)]
+                );
+            }
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn excess_videos_do_not_allocate_controls_or_intercept_tab(cx: &mut TestAppContext) {
+    use crate::media::{Part, Section};
+    let blobs = Arc::new(Blobs::default());
+    let body = format!(
+        "{STILL}\n\n{}{STILL}",
+        format!("{VIDEO}\nA **note**.\n\n").repeat(1000)
+    );
+    let (app, v) = open(cx, &body, blobs.clone());
+    v.update(|w, cx| {
+        let d = app.read(cx).media.description.as_ref().unwrap();
+        let [Part::Image(_), Part::Prose(p), Part::Image(_)] = &d.parts[..] else {
+            panic!()
+        };
+        assert_eq!(p.len(), 64);
+        assert_eq!(
+            p.iter()
+                .filter(|s| matches!(s, Section::Video { .. }))
+                .count(),
+            32
+        );
+        first_picture(w, cx);
+        for _ in 0..33 {
+            w.press("tab", cx);
+        }
+        assert_eq!(w.find(("description-item", 2usize)).focused(), Some(true));
+        w.press("shift-tab", cx);
+        video_visible(w, body.match_indices(VIDEO).nth(31).unwrap().0);
+    });
+    assert!(blobs.images.lock().unwrap().is_empty());
+    assert!(blobs.reads.lock().unwrap().is_empty());
+}
+
+#[gpui_kit::test]
 fn covered_video_name_only_reveals_the_action(cx: &mut TestAppContext) {
     let body = format!("{STILL}\n\n{VIDEO}\n\n{}", "Details.\n\n".repeat(40));
     let at = body.find(VIDEO).unwrap();

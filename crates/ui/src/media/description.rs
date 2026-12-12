@@ -186,6 +186,8 @@ impl Description {
     }
 
     pub fn key_up(&mut self, key: &str, window: &mut Window) {
+        // With overlapping keys, only the newest press can own the click.
+        // The first release either completes that press or cancels it.
         let armed = self.keys.armed.take();
         if let Some(button) = PictureKeys::button(key) {
             *self.keys.held(button) = false;

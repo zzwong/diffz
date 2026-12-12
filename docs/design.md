@@ -485,7 +485,9 @@ state directory and opens no review.
   the file. As with Load, the name and action must be visible together at
   press and release. A clipped action comes back into view without opening
   the browser. A window, panel, file or review change interrupts the press.
-  The Media gallery acknowledges the action without opening a browser.
+  If Enter and Space overlap, only the most recent press can open the review,
+  and only if that key is released first. The Media gallery acknowledges the
+  action without opening a browser.
 
   Only a bare HTTPS upload on its own line in a top-level paragraph qualifies.
   The paths are `github.com/user-attachments/assets/NAME` and `ID/NAME` on
@@ -494,9 +496,13 @@ state directory and opens no review.
   with an explicit MP4, MOV or WebM extension. Opaque attachments and links
   inside sentences stay links. A recognized standalone upload with credentials,
   a query, a fragment or ambiguous punctuation says “Video unavailable” instead,
-  including in a newly saved review. A card contains no download address or player
-  and starts no read. It stays in the original prose slot, so surrounding
-  pictures keep their occurrence indices and independent Load choices.
+  including in a newly saved review. The check covers the whole line, including
+  addresses split by Markdown or surrounded by Unicode whitespace. Code and
+  ordinary HTML examples do not become cards. A card contains no download
+  address or player and starts no read. Each description shows at most 32
+  video cards. Later uploads say “Video unavailable” in the surrounding prose
+  without adding controls. The video limit is separate from the picture limit.
+  Pictures keep their occurrence indices and independent Load choices.
 - `markdown.rs`: the rendered-Markdown style for descriptions and comments, and
   `markdown`, which applies it at the body size. `description_text` disables
   image resolution during both measurement and painting.
