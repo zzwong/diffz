@@ -409,32 +409,64 @@ pub fn visible_markdown(body: &str) -> String {
     else {
         return "Markdown preview unavailable".into();
     };
-    visible_with(body, &code, |_, _, _| None)
+    let (visible, kept) = visible_with(body, &code, &comment_ranges(body, &code), None);
+    finish_text(visible, kept)
 }
 
-// An optional replacement sees only original, visible positions outside literal code.
+// An incomplete comment can hide later blocks, even code and link definitions.
+fn comment_ranges(body: &str, code: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut comments = vec![];
+    let mut end = 0;
+    for (at, _) in body.match_indices("<!--") {
+        if at < end {
+            continue;
+        }
+        let i = code.partition_point(|r| r.end <= at);
+        if code.get(i).is_some_and(|r| r.contains(&at)) {
+            continue;
+        }
+        end = body[at + 4..]
+            .find("-->")
+            .map_or(body.len(), |i| at + 4 + i + 3);
+        comments.push(at..end);
+    }
+    comments
+}
+
+// A structured projection handles images at original, visible positions only.
+type Project<'a> = dyn FnMut(usize, &mut String) -> Option<usize> + 'a;
 fn visible_with(
     body: &str,
     code: &[Range<usize>],
-    mut replace: impl FnMut(usize, &mut String, &mut Vec<Range<usize>>) -> Option<usize>,
-) -> String {
+    comments: &[Range<usize>],
+    mut project: Option<&mut Project<'_>>,
+) -> (String, Vec<Range<usize>>) {
     let mut visible = String::with_capacity(body.len());
     let mut kept_code = Vec::new();
     let (mut at, mut line_end, mut next_code) = (0, 0, 0);
-    let (mut hidden, mut comment_gap) = (false, false);
+    let mut comments = comments.iter().peekable();
+    let mut comment_gap = false;
     while at < body.len() {
         while next_code < code.len() && code[next_code].end <= at {
             next_code += 1;
         }
-        // Preserve the legacy hidden-comment policy even for an incomplete
-        // inline comment: its hidden state continues across later code ranges.
-        if !hidden && code.get(next_code).is_some_and(|range| range.start == at) {
+        while comments.peek().is_some_and(|r| r.end <= at) {
+            comments.next();
+        }
+        if let Some(comment) = comments.next_if(|r| r.contains(&at)) {
+            at = comment.end;
+            comment_gap = true;
+            continue;
+        }
+        if code.get(next_code).is_some_and(|range| range.start == at) {
             let range = &code[next_code];
             let text = &body[range.clone()];
             separate_code_delimiters(&mut visible, text, comment_gap);
             let start = visible.len();
             visible.push_str(text);
-            kept_code.push(start..visible.len());
+            if project.is_none() {
+                kept_code.push(start..visible.len());
+            }
             comment_gap = false;
             at = range.end;
             continue;
@@ -443,23 +475,16 @@ fn visible_with(
             line_end = body[at..].find('\n').map_or(body.len(), |i| at + i + 1);
         }
         let rest = &body[at..line_end];
-        if hidden {
-            if let Some(i) = rest.find("-->") {
-                at += i + 3;
-                hidden = false;
-            } else {
-                at = line_end;
-            }
-        } else if rest.starts_with("<!--") {
-            hidden = true;
-            comment_gap = true;
-            at += 4;
-        } else if let Some(end) = replace(at, &mut visible, &mut kept_code) {
+        if let Some(end) = project
+            .as_mut()
+            .and_then(|replace| replace(at, &mut visible))
+        {
             comment_gap = false;
             at = end;
-        } else if rest
-            .get(..4)
-            .is_some_and(|s| s.eq_ignore_ascii_case("<img"))
+        } else if project.is_none()
+            && rest
+                .get(..4)
+                .is_some_and(|s| s.eq_ignore_ascii_case("<img"))
         {
             if let Some(i) = rest.find('>') {
                 visible.push_str("[image]");
@@ -470,6 +495,20 @@ fn visible_with(
             }
         } else {
             separate_code_delimiters(&mut visible, rest, comment_gap);
+            if comment_gap && project.is_some() {
+                // A removed comment must not join the two halves of an image opener.
+                if visible.ends_with('!') && rest.starts_with('[') {
+                    visible.push_str("<!---->");
+                } else if let Some((i, _)) = visible
+                    .char_indices()
+                    .rev()
+                    .take(3)
+                    .find(|&(_, c)| c == '<')
+                    && "<img".starts_with(&visible[i..].to_ascii_lowercase())
+                {
+                    visible.replace_range(i..i + 1, "&lt;");
+                }
+            }
             let c = rest.chars().next().unwrap();
             visible.push(c);
             comment_gap = false;
@@ -477,22 +516,21 @@ fn visible_with(
         }
     }
 
-    finish_text(&mut visible, &mut kept_code)
+    (visible, kept_code)
 }
 
-fn finish_text(visible: &mut String, kept_code: &mut Vec<Range<usize>>) -> String {
+fn finish_text(visible: String, kept_code: Vec<Range<usize>>) -> String {
     // Comment removal can join `!` and `[` into an image opener. Keep the
     // existing final replacement, but use original code's output ranges so
     // preprocessing cannot reinterpret and then rewrite a literal example.
     let mut out = String::with_capacity(visible.len());
     let mut at = 0;
-    for range in kept_code.drain(..) {
+    for range in kept_code {
         out.push_str(&visible[at..range.start].replace("![", "[image: "));
         out.push_str(&visible[range.clone()]);
         at = range.end;
     }
     out.push_str(&visible[at..].replace("![", "[image: "));
-    visible.clear();
     // Leading indentation and trailing spaces may belong to literal code.
     out
 }

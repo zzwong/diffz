@@ -18,31 +18,38 @@ const IMAGE: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x02
     \0\0\0\0IEND\xaeB`\x82";
 
 // The tools get no scenario settings from the environment. They record labels only.
-const RESOLVER: &str = r#"#!/usr/bin/python3 -I
+const TOOL: &str = r#"#!/usr/bin/python3 -I
 import sys, os, pathlib, time
 root = pathlib.Path(__file__).parent
+# An unexpected call must be visible even when the service expects a failed read.
+def unexpected(kind, value, trace):
+    if kind != BrokenPipeError:  # The aggregate cap can close the pipe mid-response.
+        with (root/'calls').open('a') as log: print('unexpected',file=log)
+sys.excepthook = unexpected
 assert not set(os.environ) - {'LC_CTYPE'}
+"#;
+const RESOLVER: &str = r#"
 assert sys.argv[1:-1] in (['ahosts'], ['-q','host','-a','name'])
-assert sys.argv[-1].endswith('.')
+i = (root/'calls').read_text().count('dns') + 1 if (root/'calls').exists() else 1
+expected, _ = (root/f'expect{i}').read_text().splitlines()
+assert sys.argv[-1] == expected.split('/')[2] + '.'
 with (root/'calls').open('a') as log: print('dns',file=log)
 if (root/'stall-dns').exists(): time.sleep(15)
 for ip in (root/'answers').read_text().split():
     print('ip_address: '+ip if sys.platform=='darwin' else ip+' STREAM')
 "#;
-const CURL: &str = r#"#!/usr/bin/python3 -I
-import sys, os, pathlib, time
-root = pathlib.Path(__file__).parent
-assert not set(os.environ) - {'LC_CTYPE'}
+const CURL: &str = r#"
 args = sys.argv[1:]
 url = sys.stdin.read()
-assert url.startswith('url = "https://') and url.endswith('"\n') and url.count('\n') == 1
-name = url.split('/')[2]
+i = (root/'calls').read_text().count('curl') + 1
+expected, allowance = (root/f'expect{i}').read_text().splitlines()
+assert url == f'url = "{expected}"\n'
+name = expected.split('/')[2]
 assert args == ['--disable','--silent','--globoff','--http1.1','--proto','=https','--proxy','','--noproxy','*',
     '--max-redirs','0','--raw','--header','Accept-Encoding: identity','--connect-timeout','5',
-    '--speed-limit','1','--speed-time','5','--max-time','20','--max-filesize',args[args.index('--max-filesize')+1],
+    '--speed-limit','1','--speed-time','5','--max-time','20','--max-filesize',allowance,
     '--resolve',name+':443:93.184.216.34','--dump-header','/dev/stderr','--config','-']
 with (root/'calls').open('a') as log: print('curl',file=log)
-i = (root/'calls').read_text().count('curl')
 if (root/'stall').exists():
     sys.stdout.buffer.write(b'partial'); sys.stdout.flush(); (root/'partial').touch(); time.sleep(15)
 if (root/'error').exists():
@@ -59,9 +66,10 @@ base = 'a'*40
 raw = None
 if endpoint == 'user': data = {'login':'demo'}
 elif endpoint.endswith('/pulls/7'):
-    if (root/'metadata-failure').exists():
+    diff = 'Accept: application/vnd.github.diff' in sys.argv
+    if (root/('diff-failure' if diff else 'metadata-failure')).exists():
         print((root/'description').read_text(),file=sys.stderr); sys.exit(1)
-    if 'Accept: application/vnd.github.diff' in sys.argv:
+    if diff:
         raw = 'diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-old\n+new\n'
     else:
         data = {'title':'Preview','base':{'sha':base,'repo':{'id':1,'name':'demo','owner':{'login':'acme'}}},
@@ -83,8 +91,8 @@ impl Fixture {
         let root = dir.path();
         let mut services = Services::new(&root.join("state"), false).unwrap();
         write_executable(&root.join("gh"), GH);
-        write_executable(&root.join("dns"), RESOLVER);
-        write_executable(&root.join("curl"), CURL);
+        write_executable(&root.join("dns"), &format!("{TOOL}{RESOLVER}"));
+        write_executable(&root.join("curl"), &format!("{TOOL}{CURL}"));
         services.register(
             Arc::new(GithubProvider::new(Some(Arc::new(GithubReader::new(
                 root.join("gh"),
@@ -115,6 +123,14 @@ impl Fixture {
                 .unwrap()
                 .snapshot,
         )
+    }
+    fn expect(&self, hops: &[(&str, usize)]) {
+        for (i, (url, mib)) in hops.iter().enumerate() {
+            self.write(
+                &format!("expect{}", i + 1),
+                format!("{url}\n{}", mib * 1024 * 1024),
+            );
+        }
     }
     fn reply(&self, i: usize, head: &str, body: &[u8]) {
         self.write(&format!("head{i}"), format!("HTTP/1.1 {head}\r\n\r\n"));
@@ -195,6 +211,7 @@ fn only_explicit_load_for_this_review_occurrence_and_displayed_host_starts_dns()
         Access::Attachment
     );
     assert!(f.calls().is_empty());
+    f.expect(&[(OUTSIDE, 16), (OUTSIDE, 16)]);
     f.image(1);
     assert!(f.read(&s, &src[0], Some(load())).is_ok());
     f.redirect(2, FIRST);
@@ -203,10 +220,37 @@ fn only_explicit_load_for_this_review_occurrence_and_displayed_host_starts_dns()
 }
 
 #[test]
+fn fake_hops_reject_a_different_host_path_or_allowance_without_logging_arguments() {
+    let other = ENTRY.replace("9011", "9012");
+    for (url, mib, calls) in [
+        (OUTSIDE, 16, "unexpected\n"),
+        (other.as_str(), 16, "dns\nunexpected\n"),
+        (ENTRY, 15, "dns\nunexpected\n"),
+    ] {
+        let f = Fixture::new();
+        let s = f.open(&format!("![a]({ENTRY})"));
+        f.expect(&[(url, mib)]);
+        f.image(1);
+        assert_eq!(f.read(&s, &sources(&s)[0], None), Err(Failure::Unavailable));
+        assert_eq!(f.calls(), calls);
+    }
+}
+
+#[test]
 fn validates_every_hop_and_rejects_mixed_resolution_before_connect() {
     let f = Fixture::new();
     let s = f.open(&format!("![a]({ENTRY})"));
     let read = || f.read(&s, &sources(&s)[0], None);
+    f.expect(&[
+        (ENTRY, 16),
+        (ENTRY, 16),
+        (FIRST, 16),
+        (ENTRY, 16),
+        (FIRST, 16),
+        (SECOND, 16),
+        ("https://user-images.githubusercontent.com/b/c", 16),
+        (ENTRY, 16),
+    ]);
     f.redirect(1, OUTSIDE);
     assert_eq!(read(), Err(Failure::Redirect));
     assert_eq!(f.calls(), "dns\ncurl\n");
@@ -228,15 +272,36 @@ fn validates_every_hop_and_rejects_mixed_resolution_before_connect() {
 #[test]
 fn storage_only_contains_stable_markdown_and_legacy_resume_does_not_rewrite() {
     let f = Fixture::new();
-    let stable = format!("Before é\n\n![a]({ENTRY})\n\n<img width='1' height='2' src='{OUTSIDE}'>");
+    let stable = format!(
+        "Before é\n\n![a]({ENTRY})\n\n<img width='1' height='2' src='{OUTSIDE}'>\n\n`metadata:,value` [notes](data:text/plain,hello) [help](https://docs.example.org/?policy=retention) ![policy]({OUTSIDE}?policy=public)"
+    );
     let raw = format!(
-        "{stable}\n\n![secret]({FIRST})\n\n![photo](data:image/png;base64,DEMO_INLINE)\n\nAfter"
+        "{stable}\n\n![secret]({FIRST})\n\n![photo](data:image/png;base64,DEMO_INLINE)\n\n\
+         First ![Poster](https://example.org/author's-chart.png?signature=DEMO_TITLE \"Caption\") and \
+         ![text](data:image/svg+xml,%3Csvg%3E(x)DEMO_SVG%3C/svg%3E) Last\n\n\
+         Inline <img alt='a > b' src=\"{OUTSIDE}?width=2&amp;sig=DEMO_HTML\"> and ![Grid][] or ![chart][grid].\n\n\
+         [Grid]: <{OUTSIDE}?signature=DEMO_REF> \"chart\"\n\nAfter"
     );
     let s = f.open(&raw);
-    let safe = format!("{stable}\n\n[Image unavailable]\n\n[Image unavailable]\n\nAfter");
+    let safe = format!(
+        "{stable}\n\n[Image unavailable]\n\n[Image unavailable]\n\n\
+        First [Image unavailable] and [Image unavailable] Last\n\n\
+        Inline [Image unavailable] and [Image unavailable] or [Image unavailable].\n\n\n\nAfter"
+    );
+    let pr = serde_json::json!({"number":7,"title":"Preview","body": raw});
+    let home = crate::home::parse_github_pr_briefing(&pr, None, "acme/demo").unwrap();
+    assert_eq!(home.body_excerpt, safe);
     assert_eq!(s.overview.description.as_deref(), Some(safe.as_str()));
     assert!(s.verify_identity());
     assert!(f.calls().is_empty());
+    f.expect(&[
+        (ENTRY, 16),
+        (FIRST, 16),
+        (SECOND, 16),
+        (ENTRY, 16),
+        (FIRST, 16),
+        (ENTRY, 16),
+    ]);
     f.redirect(1, FIRST);
     f.redirect(2, SECOND);
     f.image(3);
@@ -252,6 +317,7 @@ fn storage_only_contains_stable_markdown_and_legacy_resume_does_not_rewrite() {
     f.write("error", "");
     let failure = read().unwrap_err();
     assert_eq!(failure, Failure::Unavailable);
+    assert_eq!(f.calls(), "dns\ncurl\n".repeat(6));
     let db = rusqlite::Connection::open(f.dir.path().join("state/review.sqlite3")).unwrap();
     let packed = || {
         db.query_row("SELECT data FROM snapshots", [], |r| r.get::<_, Vec<u8>>(0))
@@ -261,6 +327,24 @@ fn storage_only_contains_stable_markdown_and_legacy_resume_does_not_rewrite() {
     flate2::read::ZlibDecoder::new(&packed()[..])
         .read_to_string(&mut json)
         .unwrap();
+    let stored: Snapshot = serde_json::from_str(&json).unwrap();
+    assert_eq!(stored.overview.description.as_deref(), Some(safe.as_str()));
+    let visible = |s: &Arc<Snapshot>| {
+        description::blocks(s)
+            .into_iter()
+            .filter_map(|part| match part {
+                Block::Text(t) => Some(t),
+                Block::Image(_) => None,
+            })
+            .collect::<String>()
+    };
+    assert_eq!(visible(&s).matches("[Image unavailable]").count(), 7);
+    assert_eq!(
+        diffz_core::review_details::visible_markdown(&safe)
+            .matches("[Image unavailable]")
+            .count(),
+        7
+    );
     f.write("metadata-failure", "");
     let metadata = f
         .services
@@ -272,6 +356,10 @@ fn storage_only_contains_stable_markdown_and_legacy_resume_does_not_rewrite() {
             Cancellation::default(),
         )
         .unwrap_err();
+    assert_eq!(
+        metadata.to_string(),
+        "GitHub pull request metadata unavailable."
+    );
     let diagnostics = format!(
         "{} {err:?} {err} {failure:?} {failure} {metadata}",
         f.calls()
@@ -297,6 +385,25 @@ fn storage_only_contains_stable_markdown_and_legacy_resume_does_not_rewrite() {
     let before = packed();
     assert_eq!(resume().overview.description, Some(raw));
     assert_eq!(packed(), before);
+}
+
+#[test]
+fn diff_failure_identifies_the_representation_without_echoing_stderr() {
+    let f = Fixture::new();
+    f.write("description", "DEMO_ERROR");
+    f.write("diff-failure", "");
+    let error = f
+        .services
+        .open(
+            OpenRequest::Remote {
+                provider: ProviderId::GITHUB,
+                address: "acme/demo#7".into(),
+            },
+            Cancellation::default(),
+        )
+        .unwrap_err();
+    assert_eq!(error.to_string(), "GitHub pull request diff unavailable.");
+    assert!(f.calls().is_empty());
 }
 
 #[test]
@@ -328,6 +435,8 @@ fn only_the_literal_asset_route_on_a_github_dot_com_pr_is_automatic() {
     blocked(other);
     for raw in [
         format!("{ENTRY}?a"),
+        format!("{OUTSIDE}?policy=public"),
+        format!("{OUTSIDE}?x-amz-meta-name=example"),
         format!("{ENTRY}/"),
         ENTRY.replace("assets/", "assets/x"),
         ENTRY.replace("1234-", "ABCD-"),
@@ -346,6 +455,7 @@ fn pipe_limits_apply_across_hops() {
     let f = Fixture::new();
     let s = f.open(&format!("![a]({ENTRY})"));
     let read = || f.read(&s, &sources(&s)[0], None);
+    f.expect(&[(ENTRY, 16), (FIRST, 16), (ENTRY, 16), (FIRST, 7)]);
     let large = "x".repeat(17 * 1024);
     f.reply(
         1,
@@ -370,6 +480,7 @@ fn pipe_limits_apply_across_hops() {
 fn cancellation_stops_blocked_dns_and_partial_body_reads() {
     for (flag, count) in [("stall-dns", 1), ("stall", 2)] {
         let f = Fixture::new();
+        f.expect(&[(ENTRY, 16)]);
         f.write(flag, "");
         let s = f.open(&format!("![a]({ENTRY})"));
         let cancel = Cancellation::default();

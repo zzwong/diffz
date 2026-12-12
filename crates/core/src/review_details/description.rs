@@ -7,8 +7,13 @@ use std::{
     sync::{Arc, Weak},
 };
 
+mod html;
+mod links;
+mod markup;
 #[cfg(test)]
 mod tests;
+
+pub use markup::filter_media;
 
 const MAX_BODY: usize = 128 * 1024;
 const MAX_IMAGES: usize = 32;
@@ -190,36 +195,6 @@ fn picture(review: &Arc<Snapshot>, body: &str, node: &Node) -> Option<Picture> {
     })
 }
 
-// A saved description can predate the ingest filter. Do not turn an embedded
-// payload into a clickable fallback link. Code remains literal.
-fn embedded(root: &Node) -> std::collections::BTreeMap<usize, usize> {
-    let mut ranges = std::collections::BTreeMap::new();
-    let mut pending = vec![root];
-    while let Some(node) = pending.pop() {
-        let url = match node {
-            Node::Image(image) => &image.url,
-            Node::Link(link) => &link.url,
-            Node::Definition(definition) => &definition.url,
-            _ => {
-                if let Some(children) = node.children() {
-                    pending.extend(children);
-                }
-                continue;
-            }
-        };
-        if url
-            .get(..5)
-            .is_some_and(|s| s.eq_ignore_ascii_case("data:"))
-            && let Some(pos) = node.position()
-        {
-            ranges.insert(pos.start.offset, pos.end.offset);
-        } else if let Some(children) = node.children() {
-            pending.extend(children);
-        }
-    }
-    ranges
-}
-
 /// Parse off the UI thread. Only root blocks in the *original* tree can be pictures.
 pub fn blocks(review: &Arc<Snapshot>) -> Vec<Block> {
     let Some(body) = review.overview.description.as_deref() else {
@@ -235,7 +210,10 @@ pub fn blocks(review: &Arc<Snapshot>) -> Vec<Block> {
     let Some(code) = super::code_ranges(&root) else {
         return unavailable();
     };
-    let payloads = embedded(&root);
+    let comments = super::comment_ranges(body, &code);
+    let Some(links) = links::Links::new(body, &root, &comments) else {
+        return unavailable();
+    };
     let mut candidates = root
         .children()
         .into_iter()
@@ -245,38 +223,29 @@ pub fn blocks(review: &Arc<Snapshot>) -> Vec<Block> {
     let mut blocks = Vec::new();
     let text = |blocks: &mut Vec<Block>, s: String| {
         if !s.trim().is_empty() {
-            blocks.push(Block::Text(s));
+            blocks.push(Block::Text(links::checked(s)));
         }
     };
     let mut count = 0;
-    let tail = super::visible_with(body, &code, |at, visible, kept| {
-        while candidates.peek().is_some_and(|p| p.span.start < at) {
-            candidates.next();
-        }
-        if count < MAX_IMAGES && candidates.peek().is_some_and(|p| p.span.start == at) {
-            let p = candidates.next()?;
-            let end = p.span.end;
-            text(&mut blocks, super::finish_text(visible, kept));
-            blocks.push(Block::Image(p));
-            count += 1;
-            return Some(end);
-        }
-        if let Some(&end) = payloads.get(&at) {
-            visible.push_str("[Image unavailable]");
-            return Some(end);
-        }
-        // Preserve a link for an inline or table img, never another image opener.
-        let rest = body[at..].strip_prefix("<img ")?;
-        let end = at + 5 + rest.bytes().take(MAX_MARKUP).position(|b| b == b'>')? + 1;
-        let src = tag(&body[at..end])?.src;
-        if !supported(src) {
-            return None;
-        }
-        visible.push_str("[image](");
-        visible.push_str(src);
-        visible.push(')');
-        Some(end)
-    });
+    let (tail, _) = super::visible_with(
+        body,
+        &code,
+        &comments,
+        Some(&mut |at, visible| {
+            while candidates.peek().is_some_and(|p| p.span.start < at) {
+                candidates.next();
+            }
+            if count < MAX_IMAGES && candidates.peek().is_some_and(|p| p.span.start == at) {
+                let p = candidates.next()?;
+                let end = p.span.end;
+                text(&mut blocks, std::mem::take(visible));
+                blocks.push(Block::Image(p));
+                count += 1;
+                return Some(end);
+            }
+            links.write(at, visible)
+        }),
+    );
     text(&mut blocks, tail);
     blocks
 }

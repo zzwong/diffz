@@ -123,6 +123,118 @@ fn legacy_embedded_images_do_not_become_clickable_links() {
     );
 }
 
+fn parsed_links(raw: &str) -> Vec<String> {
+    let mut links = Vec::new();
+    for block in blocks(&review(raw)) {
+        let Block::Text(text) = block else { continue };
+        let tree = markdown::to_mdast(&text, &markdown::ParseOptions::gfm()).unwrap();
+        let mut stack = vec![&tree];
+        while let Some(node) = stack.pop() {
+            match node {
+                Node::Link(link) => links.push(link.url.clone()),
+                Node::LinkReference(_) => panic!("unresolved fallback: {text}"),
+                Node::Image(_) | Node::ImageReference(_) => panic!("image resource: {text}"),
+                Node::Html(h) => assert!(!h.value.to_ascii_lowercase().contains("<img"), "{text}"),
+                _ => (),
+            }
+            if let Some(children) = node.children() {
+                stack.extend(children.iter().rev());
+            }
+        }
+    }
+    links
+}
+
+#[test]
+fn resolve_references_before_splitting_and_parse_the_actual_links() {
+    let raw = "[**Guide**][docs]\n\n| Name |\n| --- |\n| ![Grid][grid] |\n\n![a](https://example.org/a.png)\n\n[docs]: https://example.org/help\n[grid]: https://example.org/grid.png";
+    assert_eq!(images(&review(raw)).len(), 1);
+    assert_eq!(
+        parsed_links(raw),
+        ["https://example.org/help", "https://example.org/grid.png"]
+    );
+    let raw = "[Grid]: https://example.org/grid.png 'One'\n[Grid]: https://example.org/wrong\n\n![a](https://example.org/a.png)\n\nInline ![Grid][] or ![Grid], [Grid][] and [Grid].";
+    assert_eq!(parsed_links(raw), ["https://example.org/grid.png"; 4]);
+}
+
+#[test]
+fn table_html_queries_and_fallback_labels_cannot_create_resources() {
+    let raw = "| Name |\n| --- |\n| <img alt='Grid' src='https://example.org/grid.png?size=2&amp;raw=true'> |\n\nInline <IMG alt='a > b' SRC = 'https://example.org/other.png'> and ![alt](https://example.org/a(b).png \"Title\").";
+    assert_eq!(
+        parsed_links(raw),
+        [
+            "https://example.org/grid.png?size=2&raw=true",
+            "https://example.org/other.png",
+            "https://example.org/a(b).png"
+        ]
+    );
+    let raw = "Inline ![Grid][g] and <img src='data:image/png;base64,DEMO'>.\n\n[g]: data:image/png;base64,DEMO";
+    assert!(parsed_links(raw).is_empty());
+    let parts = blocks(&review(raw));
+    let [Block::Text(t)] = parts.as_slice() else {
+        panic!()
+    };
+    assert_eq!(
+        t.trim(),
+        "Inline [Image unavailable] and [Image unavailable]."
+    );
+    assert_eq!(
+        parsed_links("`metadata:,value` [notes](data:text/plain,hello)"),
+        ["data:text/plain,hello"]
+    );
+    let joined = "<i<!-- -->mg src='https://example.org/a'>\n\n!<!-- -->[x](https://example.org/a)\n\n`![code](demo)`";
+    // GFM recognizes the first URL (including the trailing quote and angle)
+    // as a bare link in the original prose, not as an HTML attribute.
+    assert_eq!(
+        parsed_links(joined),
+        ["https://example.org/a'>", "https://example.org/a"]
+    );
+    assert!(images(&review(joined)).is_empty());
+    assert_eq!(
+        parsed_links("[![alt](https://example.org/image)](https://example.org/guide)"),
+        ["https://example.org/guide"]
+    );
+}
+
+#[test]
+fn hidden_definitions_and_alt_comments_stay_hidden() {
+    let raw = "Start <!-- hidden\n\n[docs]: https://example.org/secret\n\n-->\n\n[Guide][docs] ![Grid][docs] and ![a <!-- secret -->b](https://example.org/a)";
+    assert_eq!(parsed_links(raw), ["https://example.org/a"]);
+    let parts = blocks(&review(raw));
+    let [Block::Text(text)] = parts.as_slice() else {
+        panic!()
+    };
+    assert!(!text.contains("secret"));
+}
+
+#[test]
+fn unavailable_occurrences_are_inert_after_ingest_and_projection() {
+    let raw = "First ![Poster](https://example.org/author's.png?sig=demo \"title\") and <img src='data:image/png;base64,DEMO'> and ![Grid].\n\n[Grid]: data:image/svg+xml,(x)DEMO\n\n[Image unavailable]: https://example.org/not-an-image";
+    let stored = filter_media(raw, |url| url.ends_with("?sig=demo"));
+    assert!(parsed_links(&stored).is_empty());
+    assert!(images(&review(&stored)).is_empty());
+    let parts = blocks(&review(&stored));
+    let [Block::Text(text)] = parts.as_slice() else {
+        panic!()
+    };
+    let root = markdown::to_mdast(text, &markdown::ParseOptions::gfm()).unwrap();
+    assert_eq!(
+        root.to_string().trim(),
+        "First [Image unavailable] and [Image unavailable] and [Image unavailable]."
+    );
+}
+
+#[test]
+fn repeated_references_cannot_expand_beyond_the_projection_budget() {
+    let raw = format!(
+        "{}\n\n[g]: https://example.org/{}",
+        "![g] ".repeat(1000),
+        "a".repeat(3000)
+    );
+    let parts = blocks(&review(&raw));
+    assert!(matches!(parts.as_slice(), [Block::Text(s)] if s == "Markdown preview unavailable"));
+}
+
 #[test]
 fn bounded_body_markup_and_occurrences() {
     let many = "![a](https://example.org/a)\n\n".repeat(MAX_IMAGES + 1);

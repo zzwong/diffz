@@ -1,115 +1,59 @@
 //! Filter new GitHub descriptions before they enter the snapshot or Home excerpt.
-//! Scan the original text, including pasted links, reference definitions, examples
-//! and hidden comments: rendering rules don't protect persisted bytes.
+use diffz_core::review_details::description::filter_media;
 
+// Refuse ambiguous queries at the network boundary without erasing unsigned markup.
 pub(super) fn sensitive_url(raw: &str) -> bool {
-    let Some((base, query)) = raw.split_once('?') else {
+    query_matches(raw, true)
+}
+
+fn signed(raw: &str) -> bool {
+    query_matches(raw, false)
+}
+
+fn query_matches(raw: &str, for_access: bool) -> bool {
+    let address = raw.split('#').next().unwrap_or_default();
+    let Some((base, query)) = address.split_once('?') else {
         return false;
     };
     let lower = base.to_ascii_lowercase();
-    if lower.contains("//private-user-images.githubusercontent.com/") {
-        return true;
+    let Some((scheme, _)) = lower.split_once("//") else {
+        return false;
+    };
+    if !matches!(scheme, "" | "http:" | "https:") {
+        return false;
     }
-    url::form_urlencoded::parse(query.as_bytes()).any(|(name, _)| {
-        let key = name
-            .trim_start_matches("amp;")
-            .trim_matches('\\')
-            .to_ascii_lowercase();
-        matches!(
-            key.as_str(),
-            "sig"
-                | "signature"
-                | "jwt"
-                | "token"
-                | "access_token"
-                | "auth"
-                | "auth_key"
-                | "auth_token"
-                | "access-token"
-                | "signed"
-                | "signaturev4"
-                | "policy"
-                | "key-pair-id"
-                | "awsaccesskeyid"
-                | "googleaccessid"
-                | "x-signature"
-        ) || key.starts_with("x-amz-")
-            || key.starts_with("x-goog-")
+    url::form_urlencoded::parse(query.as_bytes()).any(|(name, value)| {
+        let key = name.to_ascii_lowercase();
+        if for_access
+            && (matches!(
+                key.as_str(),
+                "policy" | "key-pair-id" | "awsaccesskeyid" | "googleaccessid" | "auth" | "signed"
+            ) || key.starts_with("x-amz-")
+                || key.starts_with("x-goog-"))
+        {
+            return true;
+        }
+        (for_access || !value.is_empty())
+            && matches!(
+                key.as_str(),
+                "sig"
+                    | "signature"
+                    | "jwt"
+                    | "token"
+                    | "access_token"
+                    | "auth_key"
+                    | "auth_token"
+                    | "access-token"
+                    | "signaturev4"
+                    | "x-amz-signature"
+                    | "x-goog-signature"
+                    | "x-signature"
+            )
     })
 }
 
-fn end_of_address(raw: &str) -> usize {
-    let mut depth = 0;
-    for (i, c) in raw.char_indices() {
-        match c {
-            '(' => depth += 1,
-            ')' if depth > 0 => depth -= 1,
-            ')' | '<' | '>' | '"' | '\'' | '`' | ']' | '|' => return i,
-            _ if c.is_whitespace() => return i,
-            _ => (),
-        }
-    }
-    raw.len()
-}
-
-// Inline data can contain spaces, literal markup and line breaks. In a delimited
-// destination consume the payload, not just its first whitespace-separated word.
-fn data_end(prefix: &str, raw: &str) -> usize {
-    let close = match prefix.chars().next_back() {
-        Some(q @ ('\'' | '"')) => q,
-        Some('<') => '>',
-        Some('(') => ')',
-        _ => return end_of_address(raw),
-    };
-    raw.find(close).unwrap_or_else(|| end_of_address(raw))
-}
-
 pub(crate) fn for_storage(body: &str) -> String {
-    let mut out = String::with_capacity(body.len());
-    let lower = body.to_ascii_lowercase();
-    let mut kept = 0;
-    let mut at = 0;
-    while at < body.len() {
-        let rest = &lower[at..];
-        let data = rest.strip_prefix("data:").is_some_and(|s| {
-            s.starts_with("image/")
-                || body[..at].ends_with("](")
-                || s.starts_with("application/octet-stream")
-                || s.starts_with(";base64,")
-                || s.starts_with(',')
-        });
-        let url =
-            rest.starts_with("https://") || rest.starts_with("http://") || rest.starts_with("//");
-        if !data && !url {
-            at += rest.chars().next().unwrap().len_utf8();
-            continue;
-        }
-        let mut end = at
-            + if data {
-                data_end(&body[..at], rest)
-            } else {
-                end_of_address(rest)
-            };
-        let token = &rest[..end - at];
-        if data || sensitive_url(token) || token.contains("data:image/") {
-            let prefix = &body[kept..at];
-            if let Some(before) = prefix.strip_suffix("](")
-                && let Some((before, alt)) = before.rsplit_once("![")
-                && !alt.contains(['[', ']', '\n'])
-                && body[end..].starts_with(')')
-            {
-                out.push_str(before);
-                end += 1;
-            } else {
-                out.push_str(prefix);
-            }
-            out.push_str("[Image unavailable]");
-            kept = end;
-        }
-        at = end;
-    }
-    out.push_str(&body[kept..]);
-    out
+    filter_media(body, signed)
 }
 
 #[cfg(test)]
@@ -121,6 +65,49 @@ mod tests {
         assert_eq!(for_storage(raw), raw);
         let prose = "The metadata:key,value pair follows the data:field,value pair.";
         assert_eq!(for_storage(prose), prose);
+        for body in [
+            "[retention](https://docs.example.org/settings?policy=retention)",
+            "![policy](https://example.org/chart.png?policy=public)",
+            "![preview](https://private-user-images.githubusercontent.com/a?size=2)",
+            "[notes](https://docs.example.org/fields?signature=&token#names)",
+            "A literal `data:image/png;base64,example` and metadata:,value.",
+            "[notes](https://docs.example.org/#example?signature=example)",
+            "![alt](https://example.org/photo.png?unsigned=true&policy=public)",
+            "![attrs](https://example.org/chart.png?x-amz-meta-note=demo&key-pair-id=2)",
+            "Replace `metadata:,value` with metadata:image/png or DATA:,value.",
+            "[notes](data:text/plain,hello) and `data:;base64,hello`",
+            "```md\r\n![example](data:image/png;base64,example)\r\n```",
+            "`![example](https://example.org/author's-chart.png?signature=example)`",
+            "<img title='data:image/png;base64,example' src='https://example.org/a'>",
+            "Read [notes][id].\n\n[id]: data:text/plain,hello",
+            "An escaped \\![note](data:text/plain,hello) is not an image.",
+        ] {
+            assert_eq!(for_storage(body), body);
+        }
+    }
+
+    #[test]
+    fn replace_only_complete_image_occurrences_in_original_bytes() {
+        for image in [
+            "![a](https://example.org/author's-chart.png?signature=DEMO)",
+            "![a](data:image/svg+xml,%3Csvg%3E(x)DEMO%3C/svg%3E)",
+            "![a [nested]](<data:image/svg+xml,(x) DEMO> 'title')",
+            "![a](https://example.org/a?x=1&amp;sig=DEMO \"Caption\")",
+            "<IMG SRC = 'https://example.org/a?x=1&#38;sig=DEMO' alt='a > b'>",
+            "<img src=\"data:image/svg+xml,<svg>(x)DEMO</svg>\" alt='Poster'>",
+            "<img src='https://example.org/a' srcset='https://example.org/b?sig=DEMO 2x'>",
+        ] {
+            let body = format!("é\r\nBefore {image} after.\r\n");
+            assert_eq!(
+                for_storage(&body),
+                "é\r\nBefore [Image unavailable] after.\r\n"
+            );
+        }
+        let body = "![Grid][] and ![Grid] and ![alt][GRID].\r\n\r\n[Grid]: data:image/png;base64,DEMO\r\n\r\nDone.";
+        assert_eq!(
+            for_storage(body),
+            "[Image unavailable] and [Image unavailable] and [Image unavailable].\r\n\r\n\r\n\r\nDone."
+        );
     }
     #[test]
     fn briefing_filters_the_full_destination_before_truncating() {

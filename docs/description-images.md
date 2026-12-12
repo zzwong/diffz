@@ -2,11 +2,15 @@
 
 Opening a review does not request an image. The description still shows links and text. In a new GitHub description, `[Image unavailable]` replaces inline image data and recognized signed destinations before the review is saved. Home filters the same body before taking a text excerpt. Resuming a saved review does not filter or rewrite it. A fresh provider read still updates the snapshot under its existing identity.
 
+The filter uses the original Markdown spans and the first matching reference definition. It replaces a whole sensitive image, including its title or HTML attributes, and removes sensitive definitions. It keeps the bytes around each change, including line endings. A policy parameter alone does not mark an address as signed. Non-image data links and literal Markdown examples stay intact. A signed address pasted alone in backticks still counts as a destination.
+
 ## Calling the reader
 
 Use `diffz_core::review_details::description::blocks` on a worker with the current `Arc<Snapshot>`. `Block::Text` is display Markdown, never a request. `Block::Image` gives the original UTF-8 byte range, alt text, optional declared dimensions and a `Source`. Keep the reference only for this open review. Two occurrences of the same URL have distinct references. A new snapshot allocation invalidates the reference even if the snapshot ID stays the same.
 
 Only an entire root paragraph containing one literal Markdown image or a whole quoted `<img>` with `src`, `width`, `height` and optional `alt` can become an image. The parser uses original GFM positions and the same code and hidden-comment handling as the description preview. It does not promote links, bare URLs, code examples, table cells or nested markup. It limits the body to 128 KiB, each candidate to 4096 bytes, alt text to 512 bytes and the result to 32 pictures. Larger bodies get an unavailable preview. Extra occurrences stay in the text.
+
+The projection resolves reference links before splitting the text. Inline and table images can become text links, including HTML sources with escaped query separators. An enclosing link keeps its own destination. Generated markup can add at most 128 KiB of link expansion. The projection checks the resulting Markdown for image resources before returning it. If a block still contains an image, it shows an unavailable preview instead. These checks do not grant access.
 
 `WorkbenchServices::description_access` does not resolve names or start a process. It returns:
 
@@ -26,4 +30,4 @@ The read has 20 seconds across all hops, including DNS. Each lookup has 5 second
 
 ## Limits of verification
 
-The tests use invented descriptions and fake command-line tools. They do not verify a live redirect chain, private access, TLS, system DNS behavior or the installed curl version. Authenticated downloads, chunked responses and addresses outside the narrow grammar can fail. The ingest filter recognizes literal data images and common signing parameters, including JWT, AWS, Google and signature or token keys. It is not a general secret scanner. It does not change comments, other providers or old sessions.
+The tests use invented descriptions and fake command-line tools. They do not verify a live redirect chain, private access, TLS, system DNS behavior or the installed curl version. Authenticated downloads, chunked responses and addresses outside the narrow grammar can fail. The ingest filter recognizes embedded image destinations and common signing parameters, including JWT, AWS and Google signatures and explicit signature or token values. It is not a general secret scanner. It does not change comments, other providers or old sessions.
