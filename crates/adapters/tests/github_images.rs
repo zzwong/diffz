@@ -50,7 +50,14 @@ fn fork_pr_uses_the_frozen_merge_base_and_head_in_the_pr_repository() {
     let (services, snapshot) = open(dir.path());
     assert!(snapshot.verify_identity());
     let files = &snapshot.patch.files;
-    assert_eq!(files[0].content, ContentKind::Binary);
+    for file in &files[..4] {
+        assert_eq!(
+            file.content,
+            ContentKind::Text,
+            "no binary marker in the fallback"
+        );
+        assert!(file.image_candidate);
+    }
     assert!(files[4].empty_note().unwrap().contains("left out"));
     for (i, file) in files.iter().enumerate().skip(4) {
         assert_eq!(file.content, ContentKind::Text);
@@ -131,6 +138,17 @@ fn no_requests_for_unproven_revisions_paths_or_other_providers() {
         }
     };
     reject(&changed);
+    let unverified = parse_patch(
+        b"diff --git a/scene.png b/scene.png\nBinary files differ\n",
+        Default::default(),
+    )
+    .unwrap();
+    reject(&Snapshot::new(
+        "old session".into(),
+        unverified,
+        snapshot.remote.clone(),
+        vec![],
+    ));
     for change in [
         |t: &mut RemoteTarget| t.provider = ProviderId::GITLAB,
         |t: &mut RemoteTarget| t.provider = ProviderId::ENTIRE,
@@ -164,7 +182,8 @@ fn no_requests_for_unproven_revisions_paths_or_other_providers() {
         "diff --git a/file.bin b/file.bin\nBinary files differ\n",
         "diff --git \"a/\\377.png\" \"b/\\377.png\"\nBinary files differ\n",
     ] {
-        let patch = parse_patch(patch.as_bytes(), Default::default()).unwrap();
+        let mut patch = parse_patch(patch.as_bytes(), Default::default()).unwrap();
+        patch.files[0].image_candidate = true;
         reject(&Snapshot::new(
             "review".into(),
             patch,
@@ -173,6 +192,130 @@ fn no_requests_for_unproven_revisions_paths_or_other_providers() {
         ));
     }
     assert!(!dir.path().join("calls").exists());
+}
+
+fn scenario(dir: &Path, case: &str) -> (Services, Snapshot) {
+    fs::write(dir.join("case"), case).unwrap();
+    open(dir)
+}
+
+#[test]
+fn incomplete_moves_only_read_the_proven_head_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let (services, snapshot) = scenario(dir.path(), "incomplete");
+    let mut expected = Vec::new();
+    for (index, status) in ["renamed", "copied"].into_iter().enumerate() {
+        assert!(snapshot.patch.files[index].old_path.is_none());
+        assert!(matches!(
+            read(&services, &snapshot, index, Side::Left),
+            BlobRead::Unavailable(_)
+        ));
+        assert!(matches!(
+            read(&services, &snapshot, index, Side::Right),
+            BlobRead::Bytes(_)
+        ));
+        expected.push(format!(
+            "repos/demo/art/contents/{status}.png?ref={}",
+            "c".repeat(40)
+        ));
+    }
+    let calls = fs::read_to_string(dir.path().join("calls")).unwrap();
+    let endpoints: Vec<_> = calls
+        .lines()
+        .map(|l| {
+            serde_json::from_str::<Vec<String>>(l)
+                .unwrap()
+                .pop()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(endpoints, expected);
+}
+
+#[test]
+fn only_unique_matching_patch_and_listing_identities_allow_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let (services, snapshot) = scenario(dir.path(), "unified");
+    assert_eq!(snapshot.patch.files[0].content, ContentKind::Binary);
+    assert!(snapshot.verify_identity());
+    let resumed = services
+        .open(OpenRequest::Resume(snapshot.id), Cancellation::default())
+        .unwrap()
+        .snapshot;
+    assert_eq!(resumed.patch.files.len(), 6);
+    for index in 1..resumed.patch.files.len() {
+        for side in [Side::Left, Side::Right] {
+            assert!(
+                matches!(
+                    read(&services, &resumed, index, side),
+                    BlobRead::Unavailable(_)
+                ),
+                "{index} {side:?}"
+            );
+        }
+    }
+    assert!(!dir.path().join("calls").exists());
+    assert!(matches!(
+        read(&services, &resumed, 0, Side::Left),
+        BlobRead::Bytes(_)
+    ));
+}
+
+#[test]
+fn known_empty_images_keep_the_empty_note_without_a_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let (services, snapshot) = scenario(dir.path(), "empty");
+    let file = &snapshot.patch.files[0];
+    assert_eq!(file.empty_note().as_deref(), Some("Empty file."));
+    assert_eq!(file.content, ContentKind::Text);
+    assert!(matches!(
+        read(&services, &snapshot, 0, Side::Right),
+        BlobRead::Unavailable(_)
+    ));
+    assert!(!dir.path().join("calls").exists());
+}
+
+#[test]
+fn metadata_has_no_raw_bytes_or_known_size_even_above_the_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let (services, snapshot) = open(dir.path());
+    for mime in [
+        "application/vnd.github+json; charset=utf-8",
+        "Application/Problem+JSON",
+        "application/json",
+        "text/json",
+        "application/octet-stream; metadata",
+        "application/vnd.github.raw+json; charset=utf-8",
+    ] {
+        fs::write(dir.path().join("mode"), format!("mime:{mime}")).unwrap();
+        for cap in [8, 128] {
+            let result = services.read_blob(
+                &snapshot,
+                &snapshot.patch.files[0].id,
+                Side::Left,
+                cap,
+                Cancellation::default(),
+            );
+            assert!(
+                matches!(result, BlobRead::Unavailable(_)),
+                "{mime}: {result:?}"
+            );
+        }
+    }
+    for mime in [
+        "image/png",
+        "application/octet-stream",
+        "application/vnd.github.raw+json",
+    ] {
+        fs::write(dir.path().join("mode"), format!("mime:{mime}")).unwrap();
+        assert!(
+            matches!(
+                read(&services, &snapshot, 0, Side::Right),
+                BlobRead::Bytes(_)
+            ),
+            "{mime}"
+        );
+    }
 }
 
 #[test]

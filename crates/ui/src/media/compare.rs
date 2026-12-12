@@ -90,7 +90,7 @@ impl Workbench {
                 ImageState::Pending => MediaBody::Loading,
                 other => MediaBody::Notice {
                     text: sentence(other, shown, path).unwrap_or_default().into(),
-                    copy_path: (!matches!(other, ImageState::Missing))
+                    copy_path: (!matches!(other, ImageState::Missing) && !unknown_path(file, side))
                         .then(|| SharedString::from(path.clone())),
                 },
             };
@@ -108,13 +108,31 @@ impl Workbench {
                 })
         };
         let stacked = self.diff_pane_width(window) < f32::from(MEDIA_STACK_BELOW);
-        let change = match (
-            dimension_change(&before, &after),
-            byte_change(&before, &after),
-        ) {
-            (Some(dimensions), Some(bytes)) => Some(format!("{dimensions} · {bytes}")),
-            (dimensions, bytes) => dimensions.or(bytes),
-        };
+        let mut lines = Vec::new();
+        lines.extend(file.mode_change_note());
+        let dimensions = dimension_change(&before, &after);
+        let bytes = byte_change(&before, &after);
+        // The arrow row elides its trailing text. Keep the byte count out of
+        // that row when the pane is too narrow to place the cards side by side.
+        match (dimensions, bytes) {
+            (Some(d), Some(b)) if !stacked => lines.push(format!("{d} · {b}")),
+            (d, b) => lines.extend(d.into_iter().chain(b)),
+        }
+        let label = lines.join(" · ");
+        let caption = div()
+            .id("image-change")
+            .flex()
+            .flex_col()
+            .when(!lines.is_empty(), |d| {
+                d.role(Role::Status).aria_label(label)
+            })
+            // Reserve the caption even when only one side exists.
+            .when(lines.is_empty(), |d| {
+                d.child(media_note(None::<String>, skin, Ground::Base))
+            })
+            .children(lines.into_iter().map(|line| {
+                media_note(Some(line.clone()), skin, Ground::Base).debug_selector(|| line)
+            }));
         let pair = media_pair(
             card(Side::Left, &before, cx),
             card(Side::Right, &after, cx),
@@ -137,15 +155,7 @@ impl Workbench {
                         .flex()
                         .flex_col()
                         .gap(SPACE_12)
-                        // The note holds its line for an added or deleted file too, so the mats sit
-                        // at the same height whatever the change is.
-                        .child(
-                            media_note(change.clone(), skin, Ground::Base)
-                                .id("image-change")
-                                .when_some(change, |note, text| {
-                                    note.role(Role::Status).aria_label(text)
-                                }),
-                        )
+                        .child(caption)
                         .child(self.reveal_focused_card(pair, window, cx)),
                 )
                 .into_any_element(),

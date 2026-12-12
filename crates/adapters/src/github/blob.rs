@@ -3,11 +3,96 @@ use super::{GithubReader, PrAddress, decode_http, encode_path};
 use crate::process::Runner;
 use diffz_core::{
     domain::{RemoteTarget, Side},
-    media::Budget,
-    patch::FileChange,
+    media::{Budget, format_from_path},
+    patch::{ChangeKind, ContentKind, FileChange, is_empty_blob},
     provider::Cancellation,
     revisions::{self, BlobRead},
 };
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+
+/// Record positive evidence before hashing the snapshot. A saved patch by itself
+/// cannot establish that GitHub listed the same change at the same paths.
+pub(super) fn match_images(patch: &mut [FileChange], listing: &[Value], fallback: bool) {
+    let mut entries = HashMap::new();
+    for entry in listing {
+        if let Some(name) = entry["filename"].as_str() {
+            entries
+                .entry(name)
+                .and_modify(|e| *e = None)
+                .or_insert(Some(entry));
+        }
+    }
+    let mut seen = HashSet::new();
+    for file in patch.iter() {
+        if let Ok(name) = file.path().utf8()
+            && !seen.insert(name)
+        {
+            entries.remove(name);
+        }
+    }
+    for file in patch {
+        let Ok(name) = file.path().utf8() else {
+            continue;
+        };
+        let Some(Some(entry)) = entries.get(name) else {
+            continue;
+        };
+        if format_from_path(name).is_none()
+            || !matches_listing(file, entry, fallback)
+            || !file.hunks.is_empty()
+        {
+            continue;
+        }
+        // Zero changed lines can also mean a pure move or mode change. Only
+        // the raw bytes can establish the format of a header-only candidate.
+        file.image_candidate = if fallback {
+            entry["patch"].is_null()
+                && entry["changes"].as_u64() == Some(0)
+                && ["additions", "deletions"]
+                    .iter()
+                    .all(|k| entry[k].is_null() || entry[k].as_u64() == Some(0))
+                && !entry["sha"].as_str().is_some_and(is_empty_blob)
+        } else {
+            file.content == ContentKind::Binary
+        };
+    }
+}
+
+fn matches_listing(file: &FileChange, entry: &Value, fallback: bool) -> bool {
+    // The listing names the surviving blob, or the old one for a deletion.
+    let oid = if file.kind == ChangeKind::Deleted {
+        &file.old_oid
+    } else {
+        &file.new_oid
+    };
+    if let (Some(oid), Some(sha)) = (oid, entry["sha"].as_str())
+        && !sha
+            .get(..oid.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(oid))
+    {
+        return false;
+    }
+    let previous = &entry["previous_filename"];
+    match (file.kind, entry["status"].as_str()) {
+        (ChangeKind::Renamed, Some("renamed")) | (ChangeKind::Copied, Some("copied")) => {
+            match &file.old_path {
+                Some(old) => old != file.path() && old.utf8().is_ok_and(|p| previous == p),
+                None => {
+                    fallback
+                        && (previous.is_null() || previous == "" || *previous == entry["filename"])
+                }
+            }
+        }
+        (ChangeKind::Modified, Some("modified")) => {
+            previous.is_null() && file.old_path == file.new_path
+        }
+        (ChangeKind::Added, Some("added")) | (ChangeKind::Deleted, Some("removed")) => {
+            previous.is_null()
+        }
+        _ => false,
+    }
+}
 
 fn endpoint(target: &RemoteTarget, file: &FileChange, side: Side) -> Option<String> {
     if !revisions::github_image(target, file) {
@@ -36,7 +121,16 @@ fn endpoint(target: &RemoteTarget, file: &FileChange, side: Side) -> Option<Stri
 }
 
 // A login page or API error is not a file, even behind a successful HTTP status.
-fn error_document(headers: &str) -> bool {
+fn error_document(headers: &str, body: &[u8]) -> bool {
+    // A proxy may strip the media type or label a metadata object as raw.
+    let body = body.strip_prefix(b"\xef\xbb\xbf").unwrap_or(body);
+    let first = body.iter().find(|b| !b.is_ascii_whitespace());
+    if matches!(first, Some(b'{' | b'[' | b'<'))
+        || (matches!(first, Some(b'"' | b'-' | b'0'..=b'9' | b't' | b'f' | b'n'))
+            && serde_json::from_slice::<&serde_json::value::RawValue>(body).is_ok())
+    {
+        return true;
+    }
     headers
         .lines()
         .filter_map(|line| line.split_once(':'))
@@ -44,8 +138,19 @@ fn error_document(headers: &str) -> bool {
             if !name.eq_ignore_ascii_case("content-type") {
                 return false;
             }
-            let mime = value.split(';').next().unwrap_or_default().trim();
-            mime.eq_ignore_ascii_case("text/html") || mime.eq_ignore_ascii_case("application/json")
+            let mime = value
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            mime == "text/html"
+                || mime.ends_with("/json")
+                || (mime.ends_with("+json")
+                    && !matches!(
+                        mime.as_str(),
+                        "application/vnd.github.raw+json" | "application/vnd.github.v3.raw+json"
+                    ))
         })
 }
 
@@ -94,7 +199,9 @@ impl GithubReader {
                 BlobRead::Unavailable("GitHub could not find this image at this revision.".into())
             }
             413 => BlobRead::Unavailable("GitHub reports that this file is too large.".into()),
-            200 if output.status.success() && !error_document(&response.headers) => {
+            200 if output.status.success()
+                && !error_document(&response.headers, &response.body) =>
+            {
                 let bytes = response.body.len() as u64;
                 if bytes > cap {
                     BlobRead::TooLarge { bytes }

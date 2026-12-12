@@ -96,7 +96,8 @@ pub fn github_image(target: &RemoteTarget, file: &FileChange) -> bool {
         && target.entire.is_none()
         && commit(&target.comparison_base)
         && commit(&target.head)
-        && file.content == ContentKind::Binary
+        && file.image_candidate
+        && file.content != ContentKind::Submodule
         && file.hunks.is_empty()
         && !file
             .metadata
@@ -148,6 +149,12 @@ pub fn from_patch(file: &FileChange, side: Side) -> Option<FileRead> {
         (ChangeKind::Added, Side::Right) | (ChangeKind::Deleted, Side::Left) => true,
         _ => false,
     };
+    if file.image_candidate && file.content == ContentKind::Text {
+        // A header-only candidate is neither a complete empty file nor a proven text path.
+        return Some(FileRead::Unavailable(
+            "The patch has no text for this image candidate.".into(),
+        ));
+    }
     match file.content {
         ContentKind::Binary => return Some(FileRead::Unavailable("The file is binary.".into())),
         ContentKind::Submodule => {

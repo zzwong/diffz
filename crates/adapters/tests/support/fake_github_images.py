@@ -22,6 +22,28 @@ files = [
 ]
 
 
+case = (root / 'case').read_text() if (root / 'case').exists() else ''
+diff = None
+if case == 'incomplete':
+    files = [dict(filename=f'{status}.png', status=status, changes=0)
+             for status in ('renamed', 'copied')]
+elif case == 'empty':
+    files = [dict(filename='empty.png', status='added', changes=0, additions=0, deletions=0,
+                  sha='e69de29bb2d1d6434b8b29ae775ad8c2e48c5391')]
+elif case == 'unified':
+    files = [dict(filename='scene.png', status='modified', changes=0),
+             dict(filename='other.png', status='modified', changes=0),
+             dict(filename='new.png', previous_filename='wrong.png', status='renamed', changes=0),
+             dict(filename='added.png', status='added', changes=0),
+             dict(filename='twice.png', status='modified', changes=0),
+             dict(filename='twice.png', status='modified', changes=0),
+             dict(filename='stale.png', status='modified', changes=0, sha='d' * 40)]
+    diff = b''.join(f'diff --git a/{n}.png b/{n}.png\nBinary files differ\n'.encode()
+                    for n in ('scene', 'unlisted', 'added', 'twice'))
+    diff += b'diff --git a/old.png b/new.png\nrename from old.png\nrename to new.png\nBinary files differ\n'
+    diff += b'diff --git a/stale.png b/stale.png\nindex 1234567..2345678 100644\nBinary files differ\n'
+
+
 def reply(value, code=200):
     body = value if isinstance(value, bytes) else json.dumps(value).encode()
     sys.stdout.buffer.write(f'HTTP/2 {code}\r\n\r\n'.encode() + body)
@@ -36,6 +58,14 @@ if '/contents/' in route:
         time.sleep(20)
     if mode == 'overflow':
         reply(b'x' * 100000)
+    if mode.startswith('mime:'):
+        mime = mode[5:]
+        body = b'{"name":"scene.png","size":5908,"type":"file"}'
+        if mime in ('image/png', 'application/octet-stream', 'application/vnd.github.raw+json',
+                    'Application/Problem+JSON'):
+            body = b'\x89PNG\r\n\x1a\n'
+        sys.stdout.buffer.write(f'HTTP/2 200\r\nContent-Type: {mime}\r\n\r\n'.encode() + body)
+        sys.exit(0)
     if mode == 'html':
         print('HTTP/2 200\nContent-type: text/html; charset=utf-8\n\nimage-payload-marker')
         sys.exit(0)
@@ -53,6 +83,8 @@ if route == 'user':
     reply(dict(login='demo'))
 if route == pr:
     if 'Accept: application/vnd.github.diff' in args:
+        if diff is not None:
+            reply(diff)
         reply({}, 406)
     reply(dict(title='Landscapes', state='open', changed_files=len(files),
                base=dict(sha='a' * 40, repo=dict(id=1, name='art', owner=dict(login='demo'))),

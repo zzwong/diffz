@@ -47,7 +47,7 @@ impl WorkbenchServices for Blobs {
             cancel.cancel();
         }
         let bytes = match (s.title.as_str(), side) {
-            ("first", _) => PNG,
+            ("first", _) | ("mode", Side::Left) => PNG,
             ("refused before", Side::Left) | ("refused after", Side::Right) => {
                 &TALL[..TALL.len() - 1]
             }
@@ -59,6 +59,9 @@ impl WorkbenchServices for Blobs {
             }
             ("damaged", Side::Left) => &TALL[..24],
             ("damaged", Side::Right) => &TALL[..TALL.len() - 1],
+            ("metadata", Side::Left) => {
+                return BlobRead::Unavailable("GitHub could not return the image.".into());
+            }
             ("stills", Side::Left) => GIF,
             ("stills", Side::Right) => WEBP,
             _ => JPEG,
@@ -755,6 +758,67 @@ fn stacked_notices_reveal_and_activate_copy_path_on_either_side(cx: &mut TestApp
                     Some(path)
                 );
                 assert!(workbench.read(cx).media.viewer.is_none());
+            });
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn a_narrow_pr_keeps_the_mode_and_gives_the_size_change_its_own_line(cx: &mut TestAppContext) {
+    use gpui_kit::{px, size};
+    let (window, workbench) = workbench(cx, Arc::new(Blobs::default()));
+    let mut visual = VisualTestContext::from_window(window, cx);
+    visual.simulate_resize(size(px(1100.), px(620.)));
+    for title in ["mode", "metadata"] {
+        let mut snapshot = crate::media::tests::hosted(&["dusk.png"]);
+        snapshot.patch.files[0].new_mode = Some("100755".into());
+        let snapshot = Snapshot::new(title.into(), snapshot.patch, snapshot.remote, vec![]);
+        visual.update(|window, cx| {
+            workbench.update(cx, |app, cx| {
+                app.install(
+                    Opened {
+                        snapshot,
+                        drafts: vec![],
+                        view: SavedView::default(),
+                    },
+                    vec![],
+                    cx,
+                );
+                app.files_visible = true;
+                app.files_width = 368.;
+                app.inspector_visible = true;
+                app.overview_width = 400.;
+            });
+            window.render_frame(cx);
+        });
+        visual.run_until_parked();
+        visual.update(|window, cx| window.render_frame(cx));
+        let mode = visual
+            .debug_bounds("The file mode changed (100644 → 100755).")
+            .expect("mode is visible even if a side fails");
+        assert_eq!(mode.size.width, px(332. - 32.));
+        let bytes = visual.debug_bounds("Size change: +2.3 KB");
+        if title == "mode" {
+            let dims = visual
+                .debug_bounds("Dimensions changed: 320 × 200 → 384 × 240")
+                .unwrap();
+            let bytes = bytes.expect("the byte count has a separate caption");
+            let mat = visual.debug_bounds("media-mat-before").unwrap();
+            assert!(mode.bottom() <= dims.top() && dims.bottom() <= bytes.top());
+            assert!(bytes.bottom() <= mat.top() && bytes.size.width == mode.size.width);
+        } else {
+            assert!(bytes.is_none());
+            visual.update(|_, cx| {
+                let app = workbench.read(cx);
+                let before = app
+                    .media
+                    .store
+                    .as_ref()
+                    .unwrap()
+                    .state(&key(app, Side::Left))
+                    .unwrap();
+                assert!(matches!(before, ImageState::Failed(_)));
+                assert!(crate::media::facts_line(before).is_none());
             });
         }
     }

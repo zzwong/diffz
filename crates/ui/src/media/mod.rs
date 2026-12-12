@@ -54,8 +54,15 @@ pub(crate) fn candidate(snapshot: &Snapshot, file: &FileChange) -> bool {
         && format_from_path(&file.display_path()).is_some()
 }
 
+fn unknown_path(file: &FileChange, side: Side) -> bool {
+    side == Side::Left && file.old_path.is_none() && !revisions::lacks_side(file, side)
+}
+
 /// The path of the version a side shows: a renamed file's Before side is its old path.
 pub(crate) fn side_path(file: &FileChange, side: Side) -> String {
+    if unknown_path(file, side) {
+        return "Unknown previous path".into();
+    }
     let (first, second) = match side {
         Side::Left => (&file.old_path, &file.new_path),
         Side::Right => (&file.new_path, &file.old_path),
@@ -289,11 +296,13 @@ pub(crate) fn load(services: &dyn WorkbenchServices, snapshot: &Snapshot, job: &
     if job.cancel.cancelled() || job.selection.cancelled() {
         return Outcome::Cancelled;
     }
-    if snapshot
-        .file(&job.key.file)
-        .is_some_and(|file| revisions::lacks_side(file, job.key.side))
-    {
-        return Outcome::Missing;
+    if let Some(file) = snapshot.file(&job.key.file) {
+        if revisions::lacks_side(file, job.key.side) {
+            return Outcome::Missing;
+        }
+        if unknown_path(file, job.key.side) {
+            return Outcome::Failed("GitHub did not provide the previous path.".into());
+        }
     }
     let budget = Budget::default();
     // A hosted read may still be waiting for a provider permit when the user moves on.

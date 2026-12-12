@@ -272,7 +272,10 @@ state directory and opens no review.
   Local reviews and GitHub pull requests draw PNG, JPEG, GIF and WebP.
   The Caption above the cards gives the file size change when both byte
   counts are known, including a zero change. Subtract before rounding.
-  A missing side has no size. Equal sizes do not imply equal images.
+  In a stacked comparison, dimensions and the byte change get separate
+  lines. A concurrent file mode change keeps its own line even when a
+  preview fails. A missing side has no size. Equal sizes do not imply equal
+  images.
   Only an animated GIF or WebP
   gets the neutral “Animation · first frame only” chip beside the side name.
   The viewer shortens the path from the left to keep the side and the
@@ -287,8 +290,12 @@ state directory and opens no review.
   claim the image actually needs that much memory.
   For a recognized image, the reader explains why the preview is unavailable
   instead of showing the generic binary notice. GitHub pull requests use
-  the old path at the comparison base and the new path at the head. A denied
-  read or a file GitHub could not find gets a notice on its own side, not an
+  the old path at the comparison base and the new path at the head. The
+  file listing must confirm the patch paths. A move without a previous path
+  in the per-file fallback can show only the new version. A zero-line entry
+  can suggest an image, but only the bytes establish its format. Known empty
+  files keep their empty-file note. API metadata has no image byte count.
+  A denied read or a file GitHub could not find gets a notice on its own side, not an
   added or deleted file label. Other hosted reviews still require a local
   review for previews. A patch alone has no repository to read from.
   `media_pair` sets Before beside After, or one above the other when the

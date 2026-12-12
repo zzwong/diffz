@@ -25,7 +25,10 @@ fn review(paths: &[&str], local: bool) -> Snapshot {
 }
 
 pub(crate) fn hosted(paths: &[&str]) -> Snapshot {
-    let snapshot = review(paths, false);
+    let mut snapshot = review(paths, false);
+    for file in &mut snapshot.patch.files {
+        file.image_candidate = true;
+    }
     let target = RemoteTarget {
         provider: ProviderId::GITHUB,
         repository: RepositoryKey {
@@ -395,6 +398,13 @@ fn byte_changes_use_known_counts_even_when_a_file_is_empty_or_refused() {
         assert_eq!(byte_change(&image, &unknown), None);
         assert_eq!(byte_change(&unknown, &image), None);
     }
+}
+
+#[test]
+fn a_metadata_response_has_no_size_or_delta() {
+    let state = ImageState::Failed("GitHub could not return the image.".into());
+    assert_eq!(facts_line(&state), None);
+    assert_eq!(byte_change(&state, &ready(420, 234, 7654)), None);
 }
 
 #[test]

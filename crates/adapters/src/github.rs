@@ -699,8 +699,9 @@ impl GithubReader {
                     .into());
                 }
             };
-            let patch = parse_patch(&body, ParseLimits::default())?;
+            let mut patch = parse_patch(&body, ParseLimits::default())?;
             drop(body);
+            blob::match_images(&mut patch.files, &files, from_files);
             let comments = comments?;
             let reviews = reviews?;
             remote.pending_review = reviews
@@ -1556,8 +1557,13 @@ fn files_patch(files: &[Value], pull_request: bool) -> Vec<u8> {
         let Some(name) = f["filename"].as_str() else {
             continue;
         };
-        let prev = f["previous_filename"].as_str().unwrap_or(name);
         let status = f["status"].as_str().unwrap_or("modified");
+        let previous = f["previous_filename"].as_str().filter(|p| !p.is_empty());
+        let prev = previous.unwrap_or(name);
+        let unknown_source = pull_request
+            && matches!(status, "renamed" | "copied")
+            && prev == name
+            && diffz_core::media::format_from_path(name).is_some();
         let changes = f["changes"].as_u64().unwrap_or(0);
         let patch = f["patch"].as_str();
         out.extend_from_slice(
@@ -1571,38 +1577,25 @@ fn files_patch(files: &[Value], pull_request: bool) -> Vec<u8> {
         match status {
             "added" => out.extend_from_slice(b"new file mode 100644\n"),
             "removed" => out.extend_from_slice(b"deleted file mode 100644\n"),
-            "renamed" | "copied" if prev != name => {
+            "renamed" | "copied" if prev != name || unknown_source => {
+                // Keep the move kind, but clear an unproven a/ path with the old marker.
                 let verb = if status == "copied" { "copy" } else { "rename" };
-                out.extend_from_slice(
-                    format!(
-                        "{verb} from {}\n{verb} to {}\n",
-                        quote_path("", prev),
-                        quote_path("", name)
-                    )
-                    .as_bytes(),
-                );
+                if !unknown_source {
+                    out.extend_from_slice(
+                        format!("{verb} from {}\n", quote_path("", prev)).as_bytes(),
+                    );
+                }
+                out.extend_from_slice(format!("{verb} to {}\n", quote_path("", name)).as_bytes());
             }
             _ => {}
-        }
-        // GitHub reports no changed lines for a binary image. A missing patch alone
-        // is ambiguous: it also drops large text diffs, including files named .png.
-        if pull_request
-            && f["patch"].is_null()
-            && f["changes"].as_u64() == Some(0)
-            && ["additions", "deletions"]
-                .iter()
-                .all(|k| f[k].is_null() || f[k].as_u64() == Some(0))
-            && diffz_core::media::format_from_path(name).is_some()
-        {
-            out.extend_from_slice(b"Binary files differ\n");
         }
         if patch.is_none() && changes > 0 {
             out.extend_from_slice(
                 format!("{changes}-line change; GitHub {OMITTED_TEXT}\n").as_bytes(),
             );
         }
-        if patch.is_some() || changes > 0 {
-            let old = if status == "added" {
+        if patch.is_some() || changes > 0 || unknown_source {
+            let old = if status == "added" || unknown_source {
                 "/dev/null".to_string()
             } else {
                 quote_path("a/", prev)
