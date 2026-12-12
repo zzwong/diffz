@@ -110,6 +110,92 @@ fn panel_reading_source_reveals_once_and_wheel_hidden_pictures_are_inert(cx: &mu
 }
 
 #[gpui_kit::test]
+fn panel_reading_follows_a_picture_link_through_reflow(cx: &mut TestAppContext) {
+    follow_link(cx, "example.org");
+}
+
+#[gpui_kit::test]
+fn panel_reading_follows_a_load_link_through_reflow_without_consent(cx: &mut TestAppContext) {
+    follow_link(cx, "images.example.org");
+}
+
+fn follow_link(cx: &mut TestAppContext, host: &str) {
+    let body = format!(
+        "{}![Map](https://{host}/map)",
+        "![Lake](https://example.org/lake)\n\n".repeat(18)
+    );
+    let target = ("description-item", 18usize);
+    let holds = cx.update(crate::media::hold_decode_slots);
+    let blobs = Arc::new(Blobs::default());
+    let (app, v) = open(cx, &body, blobs.clone());
+    v.update(|w, c| w.press("left", c));
+    settle(v);
+    v.update(|w, c| {
+        w.press("end", c);
+        w.click(("evidence-source", 18usize), c);
+    });
+    settle(v);
+    let check = |w: &Window| {
+        let item = w.find(target);
+        assert_eq!(item.focused(), Some(true));
+        let ring = item.bounds().dilate(px(3.));
+        assert_eq!(w.find(DESCRIPTION).bounds().intersect(&ring), ring);
+    };
+    v.update(|w, _| {
+        check(w);
+        assert!(!w.last_input_was_keyboard());
+        assert_eq!(
+            w.find(("description-image", 17usize)).bounds().size.height,
+            px(88.)
+        );
+    });
+    drop(holds);
+    settle(v);
+    v.update(|w, c| {
+        let grown = (12..18usize)
+            .filter(|&i| w.find(("description-image", i)).bounds().size.height > px(88.))
+            .count();
+        assert!(grown >= 2, "{grown} preceding pictures grew");
+        check(w);
+        let a = app.read(c);
+        if host == "example.org" {
+            assert!(matches!(
+                a.media.image_state(18),
+                Some(ImageState::Ready(_))
+            ));
+        } else {
+            let map = a.media.description.as_ref().unwrap().image(18).unwrap();
+            assert!(w.find(("description-action", 18usize)).visible());
+            assert!(!blobs.images.lock().unwrap().contains(&map.picture.source));
+        }
+    });
+    let holds = v.update(|w, c| {
+        let holds = crate::media::hold_decode_slots(c);
+        let delta = w.find(DESCRIPTION).bounds().center().y
+            - w.find(("description-image", 7usize)).bounds().center().y;
+        w.scroll(DESCRIPTION, ScrollDelta::Pixels(point(px(0.), delta)), c);
+        holds
+    });
+    settle(v);
+    let top = |w: &Window| w.find(("description-image", 0usize)).bounds().top();
+    let away = v.update(|w, _| {
+        assert!(!w.find(target).visible());
+        assert_eq!(
+            w.find(("description-image", 7usize)).bounds().size.height,
+            px(88.)
+        );
+        top(w)
+    });
+    drop(holds);
+    settle(v);
+    v.update(|w, _| {
+        assert!(w.find(("description-image", 7usize)).bounds().size.height > px(88.));
+        assert_eq!(top(w), away);
+        assert!(!w.find(target).visible());
+    });
+}
+
+#[gpui_kit::test]
 fn panel_reading_unsized_pictures_grow_above_wheel_hidden_focus(cx: &mut TestAppContext) {
     for stop in ["video", "load", "picture"] {
         let video = "https://github.com/user-attachments/assets/demo.mp4";

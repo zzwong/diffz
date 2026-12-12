@@ -283,7 +283,15 @@ impl Workbench {
                     .overflow_y_scroll()
                     .test_support()
                     .when_some(list, |d, list| {
-                        d.track_scroll(&list.scroll).track_focus(&list.focus)
+                        d.track_scroll(&list.scroll).track_focus(&list.focus).when(
+                            shown == ContextKind::Description,
+                            |d| {
+                                let wheel = list.reveal.clone();
+                                let pointer = list.reveal.clone();
+                                d.on_scroll(move |_, _, _| wheel.set(None))
+                                    .capture_any_mouse_down(move |_, _, _| pointer.set(None))
+                            },
+                        )
                     })
                     .children(content),
             )
@@ -317,7 +325,14 @@ impl Workbench {
                 cx.listener(move |app, _, window, cx| app.choose_kind(kind, window, cx)),
             ))
         });
-        let summary = panel_summary(status, sentence, cells, skin, on);
+        let summary = panel_summary(
+            status,
+            sentence,
+            cells,
+            &active.description_list.scroll,
+            skin,
+            on,
+        );
         let (title, revisions) = title_parts(&active.snapshot);
         let mut out = vec![
             active

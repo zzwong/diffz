@@ -1707,6 +1707,7 @@ impl Gallery {
                             "Local review",
                             "This review covers 4 files.",
                             cells,
+                            &self.scroll,
                             skin,
                             on,
                         ))

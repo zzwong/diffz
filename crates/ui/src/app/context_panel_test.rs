@@ -251,6 +251,133 @@ fn summary_reveals_each_new_focus_without_undoing_manual_scroll(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
+fn summary_release_elsewhere_leaves_the_next_press_available(cx: &mut TestAppContext) {
+    use gpui_kit::{InputEvent, KeyDownEvent, KeyUpEvent, Keystroke};
+    let (app, visual) = description(long_change(), cx);
+    visual.update(|w, c| {
+        for key in ["down", "down", "tab", "tab", "end"] {
+            w.press(key, c);
+        }
+        let keystroke = Keystroke::parse("enter").unwrap();
+        w.dispatch_event(
+            KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            }
+            .to_platform_input(),
+            c,
+        );
+        settle(w, c);
+        assert_description_ring(w, "summary-annotations");
+        w.press("tab", c);
+        assert_eq!(w.find("trail-action").focused(), Some(true));
+        w.dispatch_event(KeyUpEvent { keystroke }.to_platform_input(), c);
+        w.press("shift-tab", c);
+        w.press("enter", c);
+        assert_eq!(app.read(c).shown_kind(), ContextKind::Annotations);
+    });
+}
+
+#[gpui_kit::test]
+fn summary_enter_requires_a_fresh_press_after_clipping(cx: &mut TestAppContext) {
+    clipped_summary(cx, "enter");
+}
+
+#[gpui_kit::test]
+fn summary_space_requires_a_fresh_press_after_clipping(cx: &mut TestAppContext) {
+    clipped_summary(cx, "space");
+}
+
+fn clipped_summary(cx: &mut TestAppContext, key: &'static str) {
+    use gpui_kit::{InputEvent, KeyDownEvent, KeyUpEvent, Keystroke};
+    const LIST: &str = "overview-scroll-description";
+    let (app, visual) = description(long_change(), cx);
+    for kind in [
+        ContextKind::Comments,
+        ContextKind::Checks,
+        ContextKind::Annotations,
+    ] {
+        let id = format!("summary-{}", kind.id());
+        for when in ["end", "wheel", "during", "away and back"] {
+            visual.update(|w, c| {
+                app.update(c, |a, c| a.choose_kind(ContextKind::Description, w, c));
+                settle(w, c);
+                w.press("down", c);
+                w.press("down", c);
+                if kind != ContextKind::Comments {
+                    w.press("tab", c);
+                }
+                if kind == ContextKind::Annotations {
+                    w.press("tab", c);
+                }
+                assert_description_ring(w, id.clone());
+                let focus = w.focused(c).unwrap();
+                let keystroke = Keystroke::parse(key).unwrap();
+                let down = |is_held| {
+                    KeyDownEvent {
+                        keystroke: keystroke.clone(),
+                        is_held,
+                        prefer_character_input: false,
+                    }
+                    .to_platform_input()
+                };
+                let pressed = matches!(when, "during" | "away and back");
+                if pressed {
+                    w.dispatch_event(down(false), c);
+                }
+                if when == "end" {
+                    w.press("end", c);
+                } else {
+                    let delta =
+                        w.find(LIST).bounds().top() - w.find(id.clone()).bounds().top() - px(5.);
+                    w.scroll(LIST, ScrollDelta::Pixels(point(px(0.), delta)), c);
+                }
+                settle(w, c);
+                assert!(w.find(id.clone()).bounds().top() < w.find(LIST).bounds().top());
+                if when == "away and back" {
+                    w.scroll(LIST, ScrollDelta::Pixels(point(px(0.), px(500.))), c);
+                    settle(w, c);
+                }
+                if !pressed {
+                    w.dispatch_event(down(false), c);
+                }
+                settle(w, c);
+                let up = || {
+                    KeyUpEvent {
+                        keystroke: keystroke.clone(),
+                    }
+                    .to_platform_input()
+                };
+                // A duplicate down can arrive without the repeat flag. X11 can
+                // also deliver marked repeat pairs after a synthetic release.
+                for held in [false, true, true] {
+                    w.dispatch_event(down(held), c);
+                    settle(w, c);
+                }
+                w.dispatch_event(up(), c);
+                w.dispatch_event(down(true), c);
+                w.dispatch_event(up(), c);
+                settle(w, c);
+                assert_eq!(
+                    app.read(c).shown_kind(),
+                    ContextKind::Description,
+                    "{id} {when}"
+                );
+                assert!(focus.is_focused(w));
+                assert_description_ring(w, id.clone());
+                w.dispatch_event(down(false), c);
+                w.dispatch_event(down(true), c);
+                w.dispatch_event(up(), c);
+                settle(w, c);
+                assert_eq!(app.read(c).shown_kind(), kind);
+                assert!(app.read(c).context_selector.is_focused(w));
+            });
+        }
+    }
+}
+
+#[gpui_kit::test]
 fn approval_history_reveals_focus_then_the_first_result(cx: &mut TestAppContext) {
     let (app, visual) = description(long_change(), cx);
     visual.update(|window, cx| {

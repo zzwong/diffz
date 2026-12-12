@@ -129,12 +129,13 @@ impl Workbench {
         // A dismissal can run earlier in the same event. Check what was
         // painted as well as what is in front when the event arrives.
         let frame = self.description_frame(window);
-        // A source link grants one reveal, not a different focus policy for
-        // the picture. Discard it even if focus or the route already changed.
-        let reveal = list
-            .reveal
-            .take()
-            .filter(|(_, exposure)| frame.is_some() && *exposure == description.exposure);
+        // Earlier pictures can finish after the jump. Follow only this visit
+        // to the linked occurrence, until the reader takes over scrolling.
+        let reveal = list.reveal.take().filter(|(focus, exposure)| {
+            frame.is_some()
+                && *exposure == description.exposure
+                && window.focused(cx).is_some_and(|current| *focus == current)
+        });
         let current = move |app: &Self, window: &Window| {
             frame.is_some() && app.description_frame(window) == frame
         };
@@ -282,6 +283,7 @@ impl Workbench {
                 }
             }
         }
+        list.reveal.set(reveal);
         if frame.is_none() {
             return column.into_any_element();
         }

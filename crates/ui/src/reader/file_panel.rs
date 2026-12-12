@@ -14,7 +14,7 @@ impl PanelResizeState {
 impl Workbench {
     /// Resolve both panels before placing the diff, even on the first frame
     /// with comparison controls. A peek fits around the inspector, not vice versa.
-    pub(super) fn layout_panels(&mut self, window: &Window) -> bool {
+    pub(crate) fn layout_panels(&mut self, window: &Window) -> bool {
         let drag = self
             .resizing_panel
             .as_ref()

@@ -118,6 +118,7 @@ impl PanelList {
             "end" => offset.y = -self.scroll.max_offset().y,
             _ => return false,
         }
+        self.reveal.take();
         offset.y = offset.y.clamp(-self.scroll.max_offset().y, px(0.));
         // Page through cards, never through their secondary actions. Header
         // focus and lists without page targets (Checks) keep scroll-only keys.
@@ -317,8 +318,7 @@ impl RenderOnce for PanelItem {
                 let unchanged = last.is_some_and(|(old, bounds, visible)| {
                     old == *focus && (bounds == geometry || (!visible && (paged || !resized)))
                 });
-                if !requested
-                    && (unchanged || !(paged || window.last_input_was_keyboard() || resized))
+                if unchanged || !(requested || paged || window.last_input_was_keyboard() || resized)
                 {
                     return;
                 }

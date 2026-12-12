@@ -221,8 +221,10 @@ impl Workbench {
         self.browser.reveal(&id);
         self.select_file(id, cx);
         self.media.compare_scroll.set_offset(Default::default());
+        // Leaving a comparison can restore both preferred widths before the
+        // next paint. Test the space left by the destination, not the old file.
+        self.layout_panels(window);
         if !self.has_disclosure_room(window) {
-            // The floating panel must not obscure the destination's Load action.
             self.command(crate::commands::Command::Inspector, window, cx);
         }
         self.diff_focus.focus(window, cx);
