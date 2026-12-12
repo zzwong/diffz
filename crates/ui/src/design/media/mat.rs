@@ -56,6 +56,7 @@ pub(crate) fn comparison_mat(
         preview,
         skin,
         fill: true,
+        pair: None,
         checker: true,
     };
     div()

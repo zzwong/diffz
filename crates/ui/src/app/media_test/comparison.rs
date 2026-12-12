@@ -109,6 +109,40 @@ fn resizing_reveals_after_without_another_key_but_wheel_scroll_wins(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+fn mixed_resolution_cards_share_the_fitted_mat_in_both_orders(cx: &mut TestAppContext) {
+    for title in ["growing", "shrinking"] {
+        let (view, mut cx) = narrow_with(cx, title, 1);
+        for width in [900., 1360.] {
+            cx.simulate_resize(size(px(width), px(620.)));
+            cx.update(|w, c| w.render_frame(c));
+            let before = cx.debug_bounds("media-mat-before").unwrap();
+            let after = cx.debug_bounds("media-mat-after").unwrap();
+            assert_eq!(before.size.height, after.size.height);
+            assert_eq!(before.size.height, px(320.));
+            assert!(cx.debug_bounds("wrapped-segment-0").is_none());
+        }
+        cx.simulate_keystrokes("tab enter");
+        cx.simulate_event(KeyUpEvent {
+            keystroke: Keystroke::parse("enter").unwrap(),
+        });
+        cx.update(|_, c| assert_eq!(viewer_sides(view.read(c)), (Side::Right, Side::Right)));
+        cx.simulate_keystrokes("escape");
+        cx.update(|w, c| {
+            let a = view.read(c);
+            assert!(a.media.after_focus.is_focused(w));
+            let store = a.media.store.as_ref().unwrap();
+            for side in [Side::Left, Side::Right] {
+                let ready = store.ready(&key(a, side)).unwrap();
+                let full = (title == "growing") == (side == Side::Left);
+                assert_eq!(ready.facts.width, 1200);
+                assert_eq!(ready.facts.height, if full { 8000 } else { 8400 });
+                assert_eq!(ready.preview.width, if full { 1200 } else { 585 });
+            }
+        });
+    }
+}
+
+#[gpui_kit::test]
 fn unequal_stills_keep_the_checker_without_extra_modes(cx: &mut TestAppContext) {
     let (_, mut cx) = narrow_with(cx, "unequal", 1);
     assert!(cx.debug_bounds("wrapped-segment-0").is_none());

@@ -374,7 +374,10 @@ state directory and opens no review.
   centres the unpadded preview inside a 320 px mat or the viewer without
   stretching or enlarging it. If both edges round to the same device pixel,
   Fit uses one pixel on that axis. Only a full-size preview has original pixels
-  for a 1:1 view. The Media gallery shows a narrow example. The decoder
+  for a 1:1 view. When either of two loaded sides is reduced, both cards
+  use the same scale for original pixels. The larger width and height must
+  fit the mat and neither side can exceed its texture resolution. Stacking
+  keeps that scale. See Shared scale in the Media gallery. The decoder
   samples pixel centres by row, up to 4096 px on a side and 4 million output
   pixels. The 16 MiB file limit still applies. Reduction stops at 64 million
   source pixels, 131072 rows or 256 KiB per row at eight bytes per pixel.

@@ -112,13 +112,18 @@ pub(crate) struct ImageSurface {
     preview: PreviewSize,
     skin: Skin,
     fill: bool,
+    pair: Option<PairFit>,
     on_paint: Option<PaintResult>,
     checker: bool,
 }
 
 /// Paint the unpadded image fitted and centred in `bounds`.
 fn paint_fitted(surface: ImageSurface, bounds: Bounds<Pixels>, window: &mut Window) -> bool {
-    let Some((dest, whole)) = fitted_bounds(surface.preview, bounds, window) else {
+    let placement = match surface.pair {
+        Some(pair) => placed_bounds(surface.preview, pair.fit(bounds.size), bounds, window),
+        None => fitted_bounds(surface.preview, bounds, window),
+    };
+    let Some((dest, whole)) = placement else {
         return true;
     };
     if surface.checker {
@@ -137,7 +142,16 @@ fn fitted_bounds(
         size(width as f32, height as f32),
         size(f32::from(bounds.size.width), f32::from(bounds.size.height)),
     );
-    if shown.width <= 0. {
+    placed_bounds(PreviewSize { width, height }, shown, bounds, window)
+}
+
+fn placed_bounds(
+    PreviewSize { width, height }: PreviewSize,
+    shown: Size<f32>,
+    bounds: Bounds<Pixels>,
+    window: &Window,
+) -> Option<(Bounds<Pixels>, Bounds<Pixels>)> {
+    if shown.width <= 0. || shown.height <= 0. {
         return None;
     }
     // GPUI snaps both edges independently. If they coincide, centre one device pixel
@@ -282,6 +296,7 @@ pub(crate) fn image_fill(
         preview,
         skin,
         fill: true,
+        pair: None,
         on_paint: None,
         checker: false,
     }
@@ -421,6 +436,7 @@ pub struct MediaCard {
     focus: Option<FocusHandle>,
     measure: Option<AnchorSlot>,
     compact: bool,
+    pair: Option<PairFit>,
     shown: Shown,
     presentation: Option<Presentation>,
 }
@@ -443,6 +459,7 @@ pub fn media_card(
         focus: None,
         measure: None,
         compact: false,
+        pair: None,
         shown: Shown::Live,
         presentation: None,
     }
@@ -532,15 +549,16 @@ impl RenderOnce for MediaCard {
                 preview,
                 note,
             } => {
-                let reduced = matches!(note, PreviewNote::Reduced { .. });
+                let fitted = self.pair.is_some() || matches!(note, PreviewNote::Reduced { .. });
                 mat()
-                    .when(reduced, |m| m.h(REDUCED_MAT_HEIGHT))
+                    .when(fitted, |m| m.h(REDUCED_MAT_HEIGHT))
                     .child(ImageSurface {
                         presentation: self.presentation,
                         image,
                         preview,
                         skin,
-                        fill: reduced,
+                        fill: fitted,
+                        pair: self.pair,
                         on_paint: None,
                         checker: !matches!(note, PreviewNote::FirstFrame | PreviewNote::Animation),
                     })
@@ -743,8 +761,54 @@ pub(crate) fn reveal_media_bounds(scroll: &ScrollHandle, card: Bounds<Pixels>, w
     window.on_next_frame(|window, _| window.refresh());
 }
 
+/// Both slots have the same inner area, even when stacked. Scale original
+/// pixels together; rounding the sampled PNG to whole texels must not change
+/// its proportions. Neither texture can supply more than its unpadded size.
+#[derive(Clone, Copy)]
+struct PairFit {
+    source: Size<f32>,
+    extent: Size<f32>,
+    ceiling: f32,
+}
+
+impl PairFit {
+    fn image(body: &MediaBody) -> Option<(Size<f32>, f32)> {
+        let MediaBody::Image { preview, note, .. } = body else {
+            return None;
+        };
+        let source = match note {
+            PreviewNote::Reduced { facts, .. } => facts.full_size(),
+            _ => *preview,
+        };
+        let source = size(source.width as f32, source.height as f32);
+        let ceiling =
+            (preview.width as f32 / source.width).min(preview.height as f32 / source.height);
+        Some((source, ceiling))
+    }
+
+    fn fit(self, area: Size<Pixels>) -> Size<f32> {
+        let scale = self
+            .ceiling
+            .min(f32::from(area.width) / self.extent.width)
+            .min(f32::from(area.height) / self.extent.height);
+        size(self.source.width * scale, self.source.height * scale)
+    }
+}
+
 /// The two cards of a changed image, side by side, or one above the other when `stacked`.
-pub fn media_pair(before: impl IntoElement, after: impl IntoElement, stacked: bool) -> Div {
+pub fn media_pair(mut before: MediaCard, mut after: MediaCard, stacked: bool) -> Div {
+    if let (Some((a, ca)), Some((b, cb))) =
+        (PairFit::image(&before.body), PairFit::image(&after.body))
+        && ca.min(cb) < 1.
+    {
+        let pair = |source| PairFit {
+            source,
+            extent: size(a.width.max(b.width), a.height.max(b.height)),
+            ceiling: ca.min(cb),
+        };
+        before.pair = Some(pair(a));
+        after.pair = Some(pair(b));
+    }
     // Each card sits in a slot that takes half the row, or the whole width when stacked, so
     // the card itself never grows along the column.
     let slot = |card| {
@@ -820,6 +884,26 @@ mod tests {
         assert_eq!(fit(size(800., 600.), size(2000., 300.)), size(400., 300.));
         assert_eq!(fit(size(100., 50.), size(2000., 2000.)), size(100., 50.));
         assert_eq!(fit(size(100., 50.), size(0., 2000.)), size(0., 0.));
+    }
+
+    #[test]
+    fn mixed_fits_use_original_pixels_and_the_lower_texture_ceiling() {
+        let pair = PairFit {
+            source: size(1200., 8000.),
+            extent: size(1200., 8400.),
+            ceiling: 585. / 1200.,
+        };
+        let other = PairFit {
+            source: pair.extent,
+            ..pair
+        };
+        let mat = size(px(254.), px(294.));
+        assert_eq!(pair.fit(mat), size(42., 280.));
+        assert_eq!(other.fit(mat), size(42., 294.));
+        let wide = size(px(5000.), px(5000.));
+        assert_eq!(pair.fit(wide), size(585., 3900.));
+        assert_eq!(other.fit(wide), size(585., 4095.));
+        assert_eq!(pair.fit(size(px(30.), px(294.))), size(30., 200.));
     }
 
     #[gpui_kit::test]
@@ -901,6 +985,7 @@ mod tests {
                     skin: Skin::new(true),
                     on_paint: None,
                     checker: true,
+                    pair: None,
                     fill: false,
                 };
                 div().w(px(316.)).child(surface.render_with(
@@ -952,6 +1037,7 @@ mod tests {
                     },
                     skin: Skin::new(true),
                     fill: false,
+                    pair: None,
                     on_paint: None,
                     checker: false,
                 }

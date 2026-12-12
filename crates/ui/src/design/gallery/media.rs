@@ -383,6 +383,22 @@ impl Gallery {
                 .debug_selector(|| "reduced-pane".into()),
             ),
             specimen(
+                "Shared scale",
+                Some(
+                    "The same length represents the same number of original pixels, even with a reduced preview.",
+                ),
+                skin,
+                pane(
+                    skin,
+                    PANE_WIDTH,
+                    media_pair(
+                        image("media-full-side", MediaSide::Before, &before, "PNG"),
+                        image("media-reduced-side", MediaSide::After, &tall, "PNG"),
+                        false,
+                    ),
+                ),
+            ),
+            specimen(
                 "Narrow notice",
                 Some("Copy Path sits below the explanation when a panel leaves little room."),
                 skin,

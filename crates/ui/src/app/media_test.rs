@@ -167,6 +167,21 @@ impl WorkbenchServices for Blobs {
             ("metadata", Side::Left) => {
                 return BlobRead::Unavailable("GitHub could not return the image.".into());
             }
+            ("growing" | "shrinking", _) => {
+                use image::ImageEncoder;
+                let full = (s.title == "growing") == (side == Side::Left);
+                let height = if full { 8000 } else { 8400 };
+                let mut bytes = Vec::new();
+                image::codecs::png::PngEncoder::new(&mut bytes)
+                    .write_image(
+                        &vec![128; 1200 * height as usize],
+                        1200,
+                        height,
+                        image::ExtendedColorType::L8,
+                    )
+                    .unwrap();
+                return BlobRead::Bytes(bytes);
+            }
             ("tall full size", _) => {
                 use image::ImageEncoder;
                 let mut out = Vec::new();
