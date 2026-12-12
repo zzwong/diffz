@@ -1,11 +1,25 @@
 use super::*;
 
+const DOCK_WIDTH: f32 = 1100.;
+
 impl Workbench {
+    /// Reconcile before placing the dividers. A resize or a newly docked panel
+    /// can change the available space without a drag or a key press.
+    pub(super) fn layout_panels(&mut self, window: &Window) -> bool {
+        if self.inspector_visible {
+            self.resize_panel(false, self.overview_width, window);
+        }
+        if self.files_visible || self.files_peek.shown() {
+            self.resize_panel(true, self.files_width, window);
+        }
+        self.inspector_visible && f32::from(window.viewport_size().width) < DOCK_WIDTH
+    }
+
     pub(super) fn resize_panel(&mut self, left: bool, desired: f32, window: &Window) {
         let width = f32::from(window.viewport_size().width);
-        let other = if left && self.inspector_visible && width >= 1100. {
+        let other = if left && self.inspector_visible && width >= DOCK_WIDTH {
             self.overview_width + 6.
-        } else if !left && self.files_visible && width >= 1100. {
+        } else if !left && self.files_visible && width >= DOCK_WIDTH {
             self.files_width + 6.
         } else {
             0.
@@ -127,44 +141,32 @@ impl Workbench {
         self.files_peek_dwell = None;
         self.files_peek_frame = None;
     }
-    pub(super) fn panel_divider(&self, left: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn panel_divider(&self, left: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let skin = self.skin();
         let active = self
             .resizing_panel
             .as_ref()
             .is_some_and(|state| state.left == left);
-        div()
-            .id(if left {
-                "resize-files"
-            } else {
-                "resize-overview"
-            })
+        let (id, name, focus) = if left {
+            ("resize-files", "File tree width", &self.files_resize_focus)
+        } else {
+            (
+                "resize-overview",
+                "Context panel width",
+                &self.overview_resize_focus,
+            )
+        };
+        crate::design::panel_splitter(id, name, focus, skin, left)
             .absolute()
             .top_0()
             .bottom_0()
             .when(left, |s| s.left(px(self.files_width - 3.)))
             .when(!left, |s| s.right(px(self.overview_width - 3.)))
-            .w(px(6.))
-            .h_full()
-            .flex_shrink_0()
-            .cursor_col_resize()
-            .track_focus(if left {
-                &self.files_resize_focus
-            } else {
-                &self.overview_resize_focus
-            })
-            .tab_stop(true)
-            .aria_label(if left {
-                "Change the file panel width using horizontal arrow keys."
-            } else {
-                "Change the overview panel width using horizontal arrow keys."
-            })
             .on_key_down(cx.listener(move |a, e: &KeyDownEvent, w, cx| {
-                let delta = match e.keystroke.key.as_str() {
-                    "left" => -16.,
-                    "right" => 16.,
-                    _ => return,
+                let Some(step) = crate::design::splitter_step(&e.keystroke.key) else {
+                    return;
                 };
+                let delta = f32::from(step);
                 let width = if left {
                     a.files_width + delta
                 } else {
@@ -175,7 +177,6 @@ impl Workbench {
                 cx.notify();
             }))
             .when(active, |s| s.bg(skin.accent))
-            .hover(|s| s.bg(skin.accent))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |a, e: &MouseDownEvent, w, cx| {
@@ -202,6 +203,5 @@ impl Workbench {
                     cx.notify();
                 }),
             )
-            .into_any_element()
     }
 }

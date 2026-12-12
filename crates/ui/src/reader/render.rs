@@ -114,6 +114,8 @@ impl Render for Workbench {
         if noticed {
             source = source.child(notices);
         }
+        // Image cards choose their arrangement from the space beside the panels.
+        let overlay_inspector = !self.showing_home && self.layout_panels(window);
         source = source.child(if self.rich_active() {
             self.rich_view(cx)
         } else if let Some(compare) = self.image_compare(window, cx) {
@@ -121,8 +123,6 @@ impl Render for Workbench {
         } else {
             self.reader(cx)
         });
-        let overlay_inspector =
-            self.inspector_visible && f32::from(window.viewport_size().width) < 1100.0;
         let mut body = div()
             .h_flex()
             .items_stretch()

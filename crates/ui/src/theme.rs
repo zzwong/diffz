@@ -631,6 +631,35 @@ mod tests {
     }
 
     #[test]
+    fn splitter_edges_contrast_with_the_panel_and_the_page() {
+        let mut spec = SkinSpec::builtin(Mode::Dark);
+        spec.base = Rgb(16, 16, 16);
+        spec.surface = Rgb(48, 48, 48);
+        spec.accent = Rgb(96, 96, 96);
+        let custom = Skin::build(&spec, true, |t| spec.token(t));
+        assert!(spec.accent.contrast_ratio(spec.base) >= 3.);
+        assert!(spec.accent.contrast_ratio(spec.surface) < 3.);
+        for skin in [Skin::new(true), Skin::new(false), custom] {
+            for panel_left in [true, false] {
+                let ring = crate::design::splitter_ring(skin, panel_left);
+                for left in [true, false] {
+                    let edge = ring
+                        .iter()
+                        .filter(|s| (s.offset.x < gpui_kit::px(0.)) == left)
+                        .max_by_key(|s| s.offset.x.abs())
+                        .unwrap();
+                    let fill = if left == panel_left {
+                        skin.surface
+                    } else {
+                        skin.base
+                    };
+                    assert!(to_rgb(edge.color).contrast_ratio(to_rgb(fill)) >= 3.);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_focus_ring_is_seen_on_every_ground_and_tint() {
         for dark in BUILTIN {
             let skin = Skin::new(dark);

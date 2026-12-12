@@ -7,7 +7,7 @@
 //! (status marks, drawn static here).
 use super::a11y::Control;
 use super::tokens::{Role as Ty, *};
-use super::tooltip::with_tooltip;
+use super::tooltip::{next_bar_clearance, with_tooltip, with_tooltip_clearance};
 use super::type_style::TypeStyle;
 use crate::icons::AppIcon;
 use crate::theme::{Ground, Ink, Skin, Tone};
@@ -76,6 +76,62 @@ pub(crate) fn tab_stop(el: Stateful<Div>, handle: Option<&FocusHandle>) -> State
         Some(handle) => el.track_focus(&handle.clone().tab_stop(true)),
         None => el.focusable().tab_stop(true),
     }
+}
+
+/// Each edge touches a different ground. Offset the ring and gap onto just
+/// that side so even a theme with opposite light and dark grounds works.
+pub(crate) fn splitter_ring(skin: Skin, panel_left: bool) -> Vec<BoxShadow> {
+    let mut shadows = Vec::new();
+    for left in [true, false] {
+        let ground = if left == panel_left {
+            Ground::Surface
+        } else {
+            Ground::Base
+        };
+        for mut shadow in focus_ring(skin, ground) {
+            shadow.offset.x = if left {
+                -shadow.spread_radius
+            } else {
+                shadow.spread_radius
+            };
+            shadow.spread_radius = px(0.);
+            shadows.push(shadow);
+        }
+    }
+    shadows
+}
+
+pub fn splitter_step(key: &str) -> Option<Pixels> {
+    match key {
+        "left" => Some(-SPACE_16),
+        "right" => Some(SPACE_16),
+        _ => None,
+    }
+}
+
+/// The focus ring surrounds the same six-pixel strip that accepts a drag.
+pub fn panel_splitter(
+    id: &'static str,
+    name: &'static str,
+    focus: &FocusHandle,
+    skin: Skin,
+    panel_left: bool,
+) -> Stateful<Div> {
+    let strip = div()
+        .id(id)
+        .role(Role::Splitter)
+        .aria_label(name)
+        .aria_description("Use Left and Right to resize the panel.")
+        .w(SPACE_6)
+        .h_full()
+        .flex_shrink_0()
+        .cursor_col_resize()
+        .hover(|s| s.bg(skin.accent));
+    with_ring(
+        tab_stop(strip, Some(focus)),
+        splitter_ring(skin, panel_left),
+        Shown::Live,
+    )
 }
 
 pub(super) fn icon_el(icon: Icon, size: Pixels, color: Hsla) -> Icon {
@@ -231,6 +287,7 @@ pub struct Button {
     icon: Option<Icon>,
     a11y_label: Option<SharedString>,
     tooltip: Option<SharedString>,
+    tooltip_clearance: Pixels,
     key: Option<SharedString>,
     selected: Option<bool>,
     disabled: Option<SharedString>,
@@ -271,6 +328,7 @@ impl Button {
             icon: None,
             a11y_label: None,
             tooltip: None,
+            tooltip_clearance: px(0.),
             key: None,
             selected: None,
             disabled: None,
@@ -313,6 +371,12 @@ impl Button {
 
     pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
         self.tooltip = Some(text.into());
+        self
+    }
+
+    /// Keep the next bar of controls visible when this button is hovered.
+    pub fn tooltip_below_next_bar(mut self) -> Self {
+        self.tooltip_clearance = next_bar_clearance();
         self
     }
 
@@ -479,7 +543,7 @@ impl Button {
             el
         };
         let el = match &self.tooltip {
-            Some(text) => with_tooltip(el, text.clone(), skin),
+            Some(text) => with_tooltip_clearance(el, text.clone(), skin, self.tooltip_clearance),
             None => el,
         };
         Control::new(el, enabled)
