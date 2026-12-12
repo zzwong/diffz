@@ -20,6 +20,7 @@ mod trail;
 
 pub(crate) use kind::ContextKind;
 use kind::{kinds_for, resolve, step};
+pub(crate) use lists::CheckGroup;
 
 impl Workbench {
     /// The kinds the open review has.
@@ -147,7 +148,7 @@ impl Workbench {
             match shown {
                 ContextKind::Description => self.description_tab(cx),
                 ContextKind::Comments => self.comments_tab(cx),
-                ContextKind::Checks => self.checks_tab(),
+                ContextKind::Checks => self.checks_tab(cx),
                 ContextKind::Annotations => self.annotations_tab(cx),
                 ContextKind::Sessions => self.sessions_tab(cx),
             }
@@ -168,7 +169,12 @@ impl Workbench {
                         w.focus_prev(c);
                     }
                     key @ ("left" | "right") => {
-                        a.context_kind = step(a.shown_kind(), a.available_kinds(), key == "right");
+                        let shown = a.shown_kind();
+                        // The focused disclosure or Details button is about to disappear.
+                        if shown == ContextKind::Checks && !a.overview_focus.is_focused(w) {
+                            a.context_selector.focus(w, c);
+                        }
+                        a.context_kind = step(shown, a.available_kinds(), key == "right");
                     }
                     _ => return,
                 }

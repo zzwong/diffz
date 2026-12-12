@@ -410,6 +410,7 @@ impl Workbench {
         self.verdict = opened.view.review_verdict.unwrap_or(Verdict::Comment);
         self.active = Some(Active {
             snapshot: Arc::new(opened.snapshot),
+            expanded_checks: Default::default(),
             blame,
             drafts: opened.drafts,
             view: opened.view,

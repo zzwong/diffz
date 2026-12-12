@@ -4,10 +4,10 @@ use super::{
     rich_ownership_test::{offline_workbench, opened},
 };
 use crate::commands::Command;
-use crate::review_panels::ContextKind;
+use crate::review_panels::{CheckGroup, ContextKind};
 use diffz_core::{
     provider::Opened,
-    review_details::{AgentSessions, SessionCoverage},
+    review_details::{AgentSessions, Check, SessionCoverage},
 };
 use gpui_kit::{
     AppContext, Element, TestAppContext, VisualTestContext, Window, accesskit, px, size,
@@ -105,6 +105,65 @@ fn a_panel_over_a_narrow_window_leaves_the_toolbar_uncovered(cx: &mut TestAppCon
         panel.top(),
         toolbar.bottom()
     );
+}
+
+#[gpui_kit::test]
+fn check_disclosures_keep_panel_navigation_and_reset_with_the_review(cx: &mut TestAppContext) {
+    let (window, workbench) = offline_workbench(cx);
+    let review = |path| {
+        let mut review = opened(path, "new");
+        review.snapshot.overview.checks = ["success", "neutral"]
+            .map(|result| Check {
+                kind: "Check".into(),
+                name: result.into(),
+                status: "completed".into(),
+                conclusion: Some(result.into()),
+                url: None,
+            })
+            .into();
+        review
+    };
+    cx.update_window(window, |_, window, cx| {
+        workbench.update(cx, |app, cx| {
+            app.install(review("a.rs"), vec![], cx);
+            app.inspector_visible = true;
+            app.choose_kind(ContextKind::Checks, window, cx);
+        });
+        settle(window, cx);
+        let expanded = |cx: &gpui_kit::App| {
+            workbench
+                .read(cx)
+                .active
+                .as_ref()
+                .unwrap()
+                .expanded_checks
+                .clone()
+        };
+        assert!(expanded(cx).is_empty());
+        // From the selector, pass Close to reach the first disclosure.
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+        assert_eq!(expanded(cx), [CheckGroup::Passed].into());
+        window.press("space", cx);
+        assert!(expanded(cx).is_empty());
+        window.press("right", cx);
+        assert_eq!(workbench.read(cx).shown_kind(), ContextKind::Annotations);
+        assert!(workbench.read(cx).context_selector.is_focused(window));
+        window.press("left", cx);
+        assert_eq!(workbench.read(cx).shown_kind(), ContextKind::Checks);
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("space", cx);
+        assert_eq!(expanded(cx), [CheckGroup::Neutral].into());
+        window.press("left", cx);
+        assert_eq!(workbench.read(cx).shown_kind(), ContextKind::Comments);
+        assert_eq!(expanded(cx), [CheckGroup::Neutral].into());
+        workbench.update(cx, |app, cx| app.install(review("b.rs"), vec![], cx));
+        assert!(expanded(cx).is_empty());
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

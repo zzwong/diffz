@@ -3,29 +3,121 @@ use crate::{
     app::Workbench,
     commands::Command,
     design::{
-        ButtonStyle, NoticeTone, Role, SPACE_4, SPACE_8, SPACE_12, Status, TypeStyle as _, button,
-        card, chip, disclosure, list_row, markdown, note, notice, panel_empty, panel_loading,
-        section_heading, status_mark,
+        ButtonStyle, ListRow, NoticeTone, Role, SPACE_4, SPACE_8, SPACE_12, Status, TypeStyle as _,
+        button, card, chip, disclosure, list_row, markdown, note, notice, panel_empty,
+        panel_loading, section_heading, status_mark,
     },
-    theme::{Ground, Ink, Tone},
+    theme::{Ground, Ink, Skin, Tone},
 };
 use diffz_core::{
     annotation::{Anchor, Severity},
     commits::COMMIT_LIMIT,
     domain::ProviderId,
-    review_details::{AgentSessions, SessionCoverage, short_timestamp, visible_markdown},
+    review_details::{AgentSessions, Check, SessionCoverage, short_timestamp, visible_markdown},
 };
 use gpui_kit::{prelude::*, *};
+use std::collections::BTreeMap;
 
-/// The mark for a check's status or conclusion. A state the reader has no word for yet reads
-/// as skipped rather than as a pass or a failure.
-pub(super) fn check_status(status: &str) -> Status {
-    match status {
-        "success" => Status::Done,
-        "failure" | "timed_out" | "error" => Status::Failed,
-        "in_progress" | "running" => Status::Working,
-        "created" | "manual" | "queued" | "pending" | "waiting" => Status::Waiting,
-        _ => Status::Skipped,
+/// Display order across all providers. Only explicit finished results can be folded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum CheckGroup {
+    Failed,
+    Active,
+    Other,
+    Passed,
+    Skipped,
+    Neutral,
+}
+
+impl CheckGroup {
+    fn fold_label(self) -> Option<&'static str> {
+        match self {
+            Self::Passed => Some("passed"),
+            Self::Skipped => Some("skipped"),
+            Self::Neutral => Some("neutral"),
+            Self::Failed | Self::Active | Self::Other => None,
+        }
+    }
+}
+
+struct CheckRow<'a> {
+    index: usize,
+    check: &'a Check,
+    result: &'a str,
+    mark: Status,
+}
+
+fn grouped_checks(checks: &[Check]) -> BTreeMap<CheckGroup, Vec<CheckRow<'_>>> {
+    use CheckGroup::*;
+    let mut groups = BTreeMap::new();
+    for (index, check) in checks.iter().enumerate() {
+        // A lifecycle status like "completed" says nothing about the outcome.
+        let result = [check.conclusion.as_deref(), Some(&check.status)]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .find(|s| !s.is_empty())
+            .unwrap_or("unknown");
+        let (group, mark) = match result.to_ascii_lowercase().as_str() {
+            "failure" | "failed" | "timed_out" | "startup_failure" | "error" => {
+                (Failed, Status::Failed)
+            }
+            "in_progress" | "running" => (Active, Status::Working),
+            "created"
+            | "manual"
+            | "queued"
+            | "pending"
+            | "waiting"
+            | "requested"
+            | "scheduled"
+            | "preparing"
+            | "waiting_for_resource" => (Active, Status::Waiting),
+            "success" | "passed" => (Passed, Status::Done),
+            "skipped" => (Skipped, Status::Skipped),
+            "neutral" => (Neutral, Status::Skipped),
+            "stale" => (Other, Status::Stale),
+            _ => (Other, Status::Skipped),
+        };
+        groups.entry(group).or_insert_with(Vec::new).push(CheckRow {
+            index,
+            check,
+            result,
+            mark,
+        });
+    }
+    groups
+}
+
+impl CheckRow<'_> {
+    fn into_row(self, skin: Skin) -> ListRow {
+        let Self {
+            index,
+            check,
+            result,
+            mark,
+        } = self;
+        let word = result.replace('_', " ");
+        let detail = if check.kind.is_empty() {
+            word.clone()
+        } else {
+            format!("{word} · {}", check.kind)
+        };
+        let mut row = list_row(("check", index), check.name.clone(), skin)
+            .on(FRAMED)
+            .leading(status_mark(("check-mark", index), mark, skin, FRAMED).aria_label(word))
+            .tooltip(format!("{} · {detail}", check.name))
+            .detail(detail);
+        if let Some(url) = check.url.clone() {
+            row = row.accessory(
+                button(("check-open", index), "Details", skin)
+                    .style(ButtonStyle::Quiet)
+                    .on(FRAMED)
+                    .a11y_label(format!("Open details of {}", check.name))
+                    .tooltip(url.clone())
+                    .on_click(move |_, _, cx| cx.open_url(&url)),
+            );
+        }
+        row
     }
 }
 
@@ -262,7 +354,7 @@ impl Workbench {
         }
     }
 
-    pub(super) fn checks_tab(&self) -> Vec<AnyElement> {
+    pub(super) fn checks_tab(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let skin = self.skin();
         let on = Ground::Surface;
         let Some(active) = &self.active else {
@@ -293,49 +385,48 @@ impl Workbench {
             ),
             ChecksLead::Nothing => {}
         }
-        for (group, kind) in ["Gate", "Workflow", "Check", "Status", "Pipeline", "Job"]
-            .into_iter()
-            .enumerate()
-        {
-            let checks: Vec<_> = overview.checks.iter().filter(|c| c.kind == kind).collect();
-            if checks.is_empty() {
-                continue;
-            }
-            let done = checks.iter().filter(|c| c.status == "completed").count();
-            out.push(
-                section_heading(("checks-group", group), kind, skin)
-                    .count(format!("{done}/{} completed", checks.len()))
-                    .into_any_element(),
-            );
-            let rows = checks.iter().enumerate().map(|(i, check)| {
-                let id = group * 10_000 + i;
-                let status = check.conclusion.as_deref().unwrap_or(&check.status);
-                let mut row = list_row(("check", id), check.name.clone(), skin)
-                    .on(FRAMED)
-                    .leading(status_mark(
-                        ("check-mark", id),
-                        check_status(status),
+        if !overview.checks.is_empty() {
+            let mut list = card("checks-card", "Checks", skin);
+            for (group, rows) in grouped_checks(&overview.checks) {
+                if let Some(label) = group.fold_label() {
+                    let expanded = active.expanded_checks.contains(&group);
+                    let this = cx.entity().downgrade();
+                    let header = disclosure(
+                        format!("checks-{label}"),
+                        format!("{} {label}", rows.len()),
+                        expanded,
                         skin,
-                        FRAMED,
-                    ))
-                    .detail(status.replace('_', " "));
-                if let Some(url) = &check.url {
-                    let url = url.clone();
-                    row = row.accessory(
-                        button(("check-open", id), "Details", skin)
-                            .style(ButtonStyle::Quiet)
-                            .on(FRAMED)
-                            .a11y_label(format!("Open details of {}", check.name))
-                            .tooltip(url.clone())
-                            .on_click(move |_, _, cx| cx.open_url(&url)),
-                    );
+                    )
+                    .on(FRAMED)
+                    .panel_item()
+                    .on_toggle(move |open, _, cx| {
+                        let _ = this.update(cx, |a, cx| {
+                            let Some(active) = &mut a.active else { return };
+                            if open {
+                                active.expanded_checks.insert(group);
+                            } else {
+                                active.expanded_checks.remove(&group);
+                            }
+                            cx.notify();
+                        });
+                    });
+                    // Leave room for the focus ring between adjacent headers.
+                    list = list.row(div().p(SPACE_4).child(header));
+                    if !expanded {
+                        continue;
+                    }
                 }
-                row
-            });
+                list = list.rows(rows.into_iter().map(|row| row.into_row(skin)));
+            }
+            out.push(list.into_any_element());
             out.push(
-                card(("checks-card", group), kind, skin)
-                    .rows(rows)
-                    .into_any_element(),
+                note(
+                    "checks-required",
+                    "Whether a check is required is not known here.",
+                    skin,
+                    on,
+                )
+                .into_any_element(),
             );
         }
         for (i, text) in overview.notices.iter().enumerate() {
@@ -521,10 +612,104 @@ mod tests {
     use super::*;
     use core::prelude::v1::test;
 
+    fn check(kind: &str, status: &str, conclusion: Option<&str>) -> Check {
+        Check {
+            name: "Test".into(),
+            kind: kind.into(),
+            status: status.into(),
+            conclusion: conclusion.map(str::to_owned),
+            url: None,
+        }
+    }
+
+    #[test]
+    fn checks_keep_provider_order_within_each_result_and_keep_unknown_rows_visible() {
+        use CheckGroup::*;
+        use diffz_adapters::{github, gitlab};
+        use serde_json::json;
+
+        let checks = [
+            github::check_row(
+                &json!({"status":"completed", "conclusion":"success"}),
+                "Workflow",
+            ),
+            gitlab::check(&json!({"status":"running"}), "Pipeline"),
+            check("Gate", "completed", Some("skipped")),
+            gitlab::check(
+                &json!({"status":"failed", "web_url":"https://ci.example/test"}),
+                "Job",
+            ),
+            github::check_row(&json!({"state":"pending"}), "Status"),
+            check("Future", "success", Some("unrecognized")),
+            check("Check", "completed", Some("neutral")),
+            check("Gate", "completed", Some("error")),
+            gitlab::check(&json!({"status":"canceled"}), "Job"),
+            check("Check", "completed", Some("timed_out")),
+        ];
+        let groups = grouped_checks(&checks);
+        let order: Vec<_> = groups
+            .iter()
+            .flat_map(|(&group, rows)| rows.iter().map(move |row| (group, row.index)))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                (Failed, 3),
+                (Failed, 7),
+                (Failed, 9),
+                (Active, 1),
+                (Active, 4),
+                (Other, 5),
+                (Other, 8),
+                (Passed, 0),
+                (Skipped, 2),
+                (Neutral, 6),
+            ]
+        );
+        assert_eq!(
+            groups[&Failed][0].check.url.as_deref(),
+            Some("https://ci.example/test")
+        );
+        assert_eq!(groups[&Active][1].result, "pending");
+        assert_eq!(groups[&Other][0].check.kind, "Future");
+        assert_eq!(groups[&Other][1].result, "cancelled");
+        assert_eq!(Other.fold_label(), None);
+    }
+
+    #[test]
+    fn only_explicit_passes_fold_as_passed() {
+        use CheckGroup::*;
+        let checks = [
+            check("Gate", "completed", Some("success")),
+            check("Check", "pending", Some(" SUCCESS ")),
+            check("Job", "passed", Some(" ")),
+        ];
+        let groups = grouped_checks(&checks);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[&Passed].len(), 3);
+        assert_eq!(Passed.fold_label(), Some("passed"));
+        assert_eq!(Skipped.fold_label(), Some("skipped"));
+        assert_eq!(Neutral.fold_label(), Some("neutral"));
+        for status in [
+            "completed",
+            "canceled",
+            "unavailable",
+            "not_applicable",
+            "stale",
+            "action_required",
+            "",
+        ] {
+            let checks = [check("Gate", status, None)];
+            assert_ne!(grouped_checks(&checks)[&Other][0].mark, Status::Done);
+        }
+        assert!(grouped_checks(&[]).is_empty());
+    }
+
     #[test]
     fn checks_without_a_capture_say_so_in_the_empty_block() {
         assert_eq!(checks_lead(false, 0, 0), ChecksLead::Missing);
         assert_eq!(checks_lead(false, 0, 2), ChecksLead::Missing);
+        assert_eq!(checks_lead(false, 1, 0), ChecksLead::Nothing);
     }
 
     #[test]

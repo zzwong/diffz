@@ -86,6 +86,7 @@ pub(crate) enum ApprovalRead {
 }
 pub(crate) struct Active {
     pub snapshot: Arc<Snapshot>,
+    pub expanded_checks: std::collections::BTreeSet<crate::review_panels::CheckGroup>,
     pub blame: diffz_core::review_details::BlameRead,
     pub drafts: Vec<Draft>,
     pub view: SavedView,
