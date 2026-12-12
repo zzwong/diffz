@@ -12,7 +12,11 @@ pub struct Overview {
     #[serde(default)]
     pub decision: Option<ReviewDecision>,
     pub checks: Vec<Check>,
-    pub notices: Vec<String>,
+    /// GitHub and GitLab read checks separately from other review metadata.
+    /// Older snapshots and sources without that read leave this unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_collection: Option<CheckCollection>,
+    pub notices: Vec<ReviewNotice>,
     pub captured_at: Option<u64>,
     pub conversation: Vec<ConversationComment>,
     /// A compare's release tags in range order, each with what changed since the one before.
@@ -43,6 +47,33 @@ pub struct Overview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewers: Option<Vec<crate::trail::Reviewer>>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckCollection {
+    Complete,
+    /// At least one check read failed. Keep any rows from successful reads.
+    Incomplete,
+}
+
+/// Only the reader knows whether a notice reports a failure. Keep facts in
+/// the original string format so every older notice stays neutral.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewNotice {
+    Error(String),
+    #[serde(untagged)]
+    Fact(String),
+}
+
+impl ReviewNotice {
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Error(text) | Self::Fact(text) => text,
+        }
+    }
+}
+
 /// Session metadata for the reviewed commit range. Saved reviews are plain text, so this
 /// never holds a prompt, a display name (which can fall back to the prompt) or a transcript.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

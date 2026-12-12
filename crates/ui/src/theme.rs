@@ -246,7 +246,7 @@ impl Skin {
     }
 }
 
-fn to_rgb(color: Hsla) -> Rgb {
+pub(crate) fn to_rgb(color: Hsla) -> Rgb {
     let rgba = gpui_kit::Rgba::from(color);
     let channel = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
     Rgb(channel(rgba.r), channel(rgba.g), channel(rgba.b))

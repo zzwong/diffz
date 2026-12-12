@@ -507,7 +507,7 @@ fn explicit_change_reads_need_only_repository_access_and_a_verified_parent() {
             .overview
             .notices
             .iter()
-            .any(|n| n.contains("denied") || n.contains("parent Trail")),
+            .any(|n| n.text().contains("denied") || n.text().contains("parent Trail")),
         "{:?}",
         child.overview.notices
     );
@@ -790,7 +790,7 @@ fn session_context_is_bounded_optional_and_never_persists_prompt_content() {
             .overview
             .notices
             .iter()
-            .any(|n| n.to_lowercase().contains("session")),
+            .any(|n| n.text().to_lowercase().contains("session")),
         "{:?}",
         snapshot.overview.notices
     );
@@ -1878,7 +1878,7 @@ fn an_unreadable_parent_trail_shows_no_intent_and_no_error() {
                 .overview
                 .notices
                 .iter()
-                .any(|n| n.contains("parent Trail") || n.contains("denied")),
+                .any(|n| n.text().contains("parent Trail") || n.text().contains("denied")),
             "{scenario}: {:?}",
             snapshot.overview.notices
         );

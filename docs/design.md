@@ -53,7 +53,7 @@ Each rule can be checked by reading the code or the screen.
 11. Copy: actions are Title Case and end in "…" when they ask for more
     input. Labels are sentence case. No UPPERCASE labels. A count agrees with
     its number ("1 match", "2 matches"; `diffz_core::plural::count`). A sentence
-    ends in a period. An arrow in text goes through `with_arrows`.
+    ends in a period. An arrow in text uses the shared icon in `glyphs.rs`.
 12. A change that moves pixels comes with matched before and after
     screenshots.
 
@@ -242,7 +242,8 @@ state directory and opens no review.
   (`flat` drops its frame for a surface that already is a card, such as a
   popover) and `Row`.
 - `frames.rs`: `PanelHeader`, `TitleSelector` (a panel's title as a control
-  that opens a menu of the panel's kinds), `Overlay` (a centred modal, Picker
+  that opens a menu of the panel's kinds), `panel_summary` with `summary_cell`
+  buttons, `Overlay` (a centred modal, Picker
   560 px or Sheet 680 px wide, a fill overlay that covers the window less 24 px
   for a picture, or a menu anchored to a control, 240 to 360 px wide), `menu`
   and `menu_row`, `path_heading` for a header whose title is a path, `Notice` in
@@ -322,6 +323,31 @@ Five labels as tabs or segments do not fit the panel's 280 px minimum, and the
 title still names the kind at any width. The menu marks the current kind and shows a
 count where the panel already holds one.
 
+A `panel_summary` puts one Heading and a muted sentence above a row of
+shortcuts. A `summary_cell` stacks a count over a Caption and reads both as
+one button. Three fit across a 280 px panel. Each opens the same view as the
+menu and returns focus to the title selector. Zero still opens the view,
+which explains what was saved or what could not be read. The Comments total
+includes saved threads, conversation comments and drafts, not on-demand
+findings or discussions. Check results never stand in for a review decision.
+An individual vote says “Approval recorded”, not that the review is approved.
+A read-only compare says checks were not captured, not that none were reported.
+The count and caption use inks solved for the current fill. Keyboard focus
+adds a ring without changing that fill. Below the shortcuts, `description_title`
+uses `wrapping_arrows` to keep the full title, repository and review number
+visible. Only a local comparison gives its short revisions a separate line
+with `with_arrows`. When Show All Files disappears on activation or refresh,
+focus returns to the selector if the action had focus.
+
+In Checks, a saved fact, including a gate that Entire reports as stale, uses
+`note`. A failed read or malformed result uses a Danger `notice`. Older
+snapshots have only plain strings, so they always use `note`. GitHub and
+GitLab save the outcome of check collection separately. An empty result
+gets an explanation even beside a reviewer or conversation error. A failed
+read shows its diagnostic without claiming that the revision had no checks.
+Malformed rows leave valid results visible. Their notice names the resource
+without quoting the response.
+
 A modal keeps Tab inside, closes on Esc or a click on the backdrop, and
 gives focus back to the control that opened it. Tab stays inside through
 gpui-base's focus trap: the window root takes Tab and Shift-Tab as actions
@@ -352,6 +378,10 @@ The context panel holds one list per kind: commits, releases, checks,
 annotations, reviewers, sessions and approval history. They share one look,
 and a new kind of list copies it.
 
+- Wrap a focusable control or a short row of controls in `PanelList::item`.
+  A keyboard move reveals the new focus, even within one row. Scrolling
+  without moving focus leaves the reader in place. An expanded disclosure
+  leaves room for the start of its content.
 - One container. A list is a `card` of `list_row`s on `Ground::Raised`, under
   a `section_heading` when it has a name. A row inside it builds its chips,
   marks and buttons on the same ground.
@@ -373,10 +403,12 @@ and a new kind of list copies it.
   sub-label (`panel_label`) and a sentence that stands in for a list
   (`panel_empty`, `panel_loading`). It sits `TEXT_EDGE` inside the frames'
   outer edge, so a heading reads as lined up with its list without sitting
-  against the frame's line. A Quiet button has no fill at rest, so its label
-  starts further in, after the button's own padding.
-- Every action in the panel is Quiet: a row's, a heading's, a pager's and a
-  footer's. Neutral is for the second action of a dialog or a form.
+  against the frame's line. For a standalone footer action, `quiet_at_text_edge`
+  hangs a Quiet button in the panel gutter. Its label starts on `TEXT_EDGE`
+  and the whole padded target keeps its hover fill and focus ring.
+- Actions in rows, headings, pagers and footers are Quiet. Summary cells
+  use the control fill so the shortcuts stand out from the counts beside
+  headings. Neutral is for the second action of a dialog or a form.
 
 ## Where the pieces came from
 

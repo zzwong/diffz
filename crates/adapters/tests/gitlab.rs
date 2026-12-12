@@ -53,14 +53,299 @@ fn failed_glab_run_reports_its_stderr() {
         .err()
         .unwrap()
         .to_string();
-    assert!(
-        err.contains("glab exited before a full HTTP response arrived (exit Some(1))"),
-        "{err}"
+    assert_eq!(
+        err,
+        "glab exited before a full HTTP response arrived (exit 1). glab reported: glab: 401 Unauthorized. Verify that glab auth status covers this host."
     );
-    assert!(
-        err.contains("glab reported: glab: 401 Unauthorized;"),
-        "{err}"
+}
+
+#[cfg(unix)]
+fn snapshot_with(responses: serde_json::Value) -> Snapshot {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("responses.json"), responses.to_string()).unwrap();
+    let snapshot = reader(temp.path())
+        .snapshot(
+            &MrAddress::parse("team/sub/repo!7").unwrap(),
+            Cancellation::default(),
+        )
+        .unwrap();
+    assert!(snapshot.verify_identity());
+    snapshot
+}
+
+#[test]
+#[cfg(unix)]
+fn an_individual_vote_or_incomplete_reviewer_data_cannot_confirm_approval() {
+    use diffz_core::review_details::{ReviewDecision, ReviewNotice};
+    use serde_json::json;
+
+    let vote = json!([{"user":{"username":"sam"}}]);
+    let partial = json!({"approved":false,"approvals_left":1,"approved_by":vote});
+    let confirmed = json!({"approved":true,"approvals_left":0,"approved_by":vote});
+    for approvals in [&partial, &confirmed] {
+        let snapshot = snapshot_with(json!({"approvals":[200, approvals], "reviewers":[503, {}]}));
+        assert_eq!(snapshot.overview.decision, None);
+        assert_eq!(
+            snapshot.overview.notices,
+            [ReviewNotice::Error(
+                "Reviewer states unavailable: GitLab list returned HTTP 503.".into()
+            )]
+        );
+    }
+    for approvals in [
+        partial,
+        json!({"approved_by":vote}),
+        json!({"approved":true,"approvals_left":1,"approved_by":vote}),
+        json!({"approved":true,"approvals_left":0,"approved_by":[]}),
+        json!({"approved":true,"approvals_left":0,"approved_by":[{}]}),
+    ] {
+        let snapshot = snapshot_with(json!({"approvals":[200, approvals]}));
+        assert_eq!(snapshot.overview.decision, None);
+    }
+    let snapshot = snapshot_with(json!({"approvals":[200, confirmed]}));
+    assert_eq!(snapshot.overview.decision, Some(ReviewDecision::Approved));
+    assert!(snapshot.overview.notices.is_empty());
+
+    for reviewers in [json!([{}]), json!([{"state":"unknown"}])] {
+        let snapshot =
+            snapshot_with(json!({"approvals":[200, confirmed], "reviewers":[200, reviewers]}));
+        assert_eq!(snapshot.overview.decision, None);
+        assert!(matches!(
+            snapshot.overview.notices.as_slice(),
+            [ReviewNotice::Error(_)]
+        ));
+    }
+    for approvals in [json!([200, confirmed]), json!([503, {}])] {
+        let snapshot = snapshot_with(
+            json!({"approvals": approvals, "reviewers":[200, [{"state":"requested_changes"}]]}),
+        );
+        assert_eq!(
+            snapshot.overview.decision,
+            Some(ReviewDecision::ChangesRequested)
+        );
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn malformed_approvals_keep_the_checks_and_report_a_bounded_error() {
+    use diffz_core::review_details::ReviewNotice;
+    use serde_json::json;
+
+    for approvals in [
+        json!([]),
+        json!({"approved_by":[]}),
+        json!({"approved":"false","approvals_left":1,"approved_by":[]}),
+        json!({"approved":false,"approvals_left":null,"approved_by":[]}),
+        json!({"approved":true,"approvals_left":0,"approved_by":[{"private":"x".repeat(1024)}]}),
+    ] {
+        let snapshot = snapshot_with(json!({"approvals":[200, approvals]}));
+        assert_eq!(snapshot.overview.decision, None);
+        assert_eq!(snapshot.overview.checks.len(), 2);
+        assert_eq!(
+            snapshot.overview.notices,
+            [ReviewNotice::Error(
+                "GitLab approvals could not be read.".into()
+            )]
+        );
+    }
+    for approved in [false, true] {
+        let snapshot = snapshot_with(json!({"approvals":[200, {
+            "approved":approved,"approvals_left":0,"approved_by":[]
+        }]}));
+        assert_eq!(snapshot.overview.decision, None);
+        assert!(snapshot.overview.notices.is_empty());
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn malformed_lists_never_copy_the_response_into_saved_notices() {
+    use diffz_core::review_details::{CheckCollection, ReviewNotice};
+    use serde_json::json;
+
+    for (resource, label, checks) in [
+        ("reviewers", "Reviewer states", 2),
+        ("pipelines", "Pipelines", 0),
+        ("jobs", "Pipeline jobs", 1),
+    ] {
+        let snapshot = snapshot_with(json!({resource:[200, "private".repeat(1024)]}));
+        let overview = snapshot.overview;
+        assert_eq!(overview.checks.len(), checks);
+        assert_eq!(
+            overview.check_collection,
+            Some(if resource == "reviewers" {
+                CheckCollection::Complete
+            } else {
+                CheckCollection::Incomplete
+            })
+        );
+        let saved = serde_json::to_string(&overview.notices).unwrap();
+        assert!(!saved.contains("private") && saved.len() < 100);
+        assert_eq!(
+            overview.notices,
+            [ReviewNotice::Error(format!("{label} could not be read."))]
+        );
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn pipeline_matching_ignores_hex_case_without_changing_the_saved_head() {
+    use diffz_core::review_details::CheckCollection;
+    use serde_json::json;
+
+    let head = "B".repeat(40);
+    let snapshot = snapshot_with(json!({
+        "7": [200, {"project_id":9, "iid":7, "state":"opened", "title":"Build",
+            "diff_refs":{"start_sha":"a".repeat(40), "base_sha":"a".repeat(40), "head_sha":head}}],
+        "pipelines": [200, [
+            {"id":4,"sha":"C".repeat(40),"status":"running"},
+            {"id":5,"sha":head,"status":"running"}
+        ]]
+    }));
+    assert_eq!(snapshot.remote.unwrap().head, head);
+    let overview = snapshot.overview;
+    assert_eq!(overview.check_collection, Some(CheckCollection::Complete));
+    assert!(overview.notices.is_empty());
+    assert_eq!(
+        overview
+            .checks
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Pipeline #5", "Test"]
     );
+}
+
+#[test]
+#[cfg(unix)]
+fn malformed_pipelines_are_not_an_empty_read_or_another_revision() {
+    use diffz_core::review_details::{CheckCollection, ReviewNotice};
+    use serde_json::json;
+
+    let other = json!({"id":4,"sha":"a".repeat(40),"status":"running"});
+    let valid = snapshot_with(json!({"pipelines":[200,[other]]})).overview;
+    assert_eq!(valid.check_collection, Some(CheckCollection::Complete));
+    assert!(valid.checks.is_empty() && valid.notices.is_empty());
+
+    let head = "b".repeat(40);
+    for rows in [
+        json!([{"id":5,"status":"success"}]),
+        json!([other, null, {"id":6,"sha":"private","status":"success"},
+            {"id":0,"sha":head,"status":"success"}, {"sha":head,"status":"success"},
+            {"id":7,"sha":head,"status":" "}, {"id":8,"sha":head}]),
+    ] {
+        let bad = snapshot_with(json!({"pipelines":[200,rows]})).overview;
+        assert_eq!(bad.check_collection, Some(CheckCollection::Incomplete));
+        assert!(bad.checks.is_empty());
+        assert_eq!(
+            bad.notices,
+            [ReviewNotice::Error(
+                "Some pipelines could not be read.".into()
+            )]
+        );
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn malformed_check_rows_keep_valid_siblings_and_report_each_resource_once() {
+    use diffz_core::review_details::{CheckCollection, ReviewNotice};
+    use serde_json::json;
+
+    let head = "b".repeat(40);
+    let overview = snapshot_with(json!({
+        "pipelines":[200,[null, {"id":5,"sha":head,"status":"running"},
+            {"id":7,"sha":head,"status":"pending"}]],
+        "jobs":[200,[null, {"id":0,"name":"Test","status":"running"},
+            {"id":6,"name":"Test","status":"success"}, {"id":8,"status":"success"},
+            {"id":9,"name":" " ,"status":"running"}, {"id":10,"name":"Build"},
+            {"id":"private","name":"Build","status":"running"}]]
+    }))
+    .overview;
+    assert_eq!(overview.check_collection, Some(CheckCollection::Incomplete));
+    assert_eq!(
+        overview
+            .checks
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Pipeline #5", "Test", "Pipeline #7", "Test"]
+    );
+    assert_eq!(
+        overview.notices,
+        [
+            ReviewNotice::Error("Some pipelines could not be read.".into()),
+            ReviewNotice::Error("Some pipeline jobs could not be read.".into()),
+        ]
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn gitlab_http_notices_end_in_periods_and_omit_response_bodies() {
+    use diffz_core::review_details::ReviewNotice;
+    let snapshot = snapshot_with(serde_json::json!({
+        "approvals":[503, {"message":"private"}], "jobs":[503, {"message":"private"}]
+    }));
+    assert_eq!(snapshot.overview.decision, None);
+    assert_eq!(snapshot.overview.checks.len(), 1);
+    assert_eq!(
+        snapshot.overview.notices,
+        [
+            ReviewNotice::Error("Approvals unavailable: GitLab read returned HTTP 503.".into()),
+            ReviewNotice::Error("Pipeline jobs unavailable: GitLab list returned HTTP 503.".into()),
+        ]
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn an_empty_pipeline_list_is_distinct_from_a_failed_read() {
+    use diffz_core::review_details::{CheckCollection, ReviewNotice};
+    use serde_json::json;
+
+    let empty = snapshot_with(json!({"pipelines":[200, []], "reviewers":[503, {}]}));
+    let failed = snapshot_with(json!({"pipelines":[503, {}]}));
+    assert_eq!(empty.id, failed.id);
+    for (snapshot, collection, resource) in [
+        (empty, CheckCollection::Complete, "Reviewer states"),
+        (failed, CheckCollection::Incomplete, "Pipelines"),
+    ] {
+        assert!(snapshot.overview.checks.is_empty());
+        assert_eq!(snapshot.overview.check_collection, Some(collection));
+        assert_eq!(
+            snapshot.overview.notices,
+            [ReviewNotice::Error(format!(
+                "{resource} unavailable: GitLab list returned HTTP 503."
+            ))]
+        );
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn failed_pipeline_reads_preserve_the_review_and_identify_the_missing_checks() {
+    use diffz_core::review_details::ReviewNotice;
+    for (resource, label, checks) in [("pipelines", "Pipelines", 0), ("jobs", "Pipeline jobs", 1)] {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join(format!("fail-{resource}")), "").unwrap();
+        let snapshot = reader(temp.path())
+            .snapshot(
+                &MrAddress::parse("team/sub/repo!7").unwrap(),
+                Cancellation::default(),
+            )
+            .unwrap();
+        assert!(snapshot.verify_identity());
+        assert_eq!(snapshot.overview.checks.len(), checks);
+        assert_eq!(
+            snapshot.overview.notices,
+            [ReviewNotice::Error(format!(
+                "{label} unavailable: glab exited before a full HTTP response arrived (exit 1). glab reported: Could not read {resource}. Verify that glab auth status covers this host."
+            ))]
+        );
+    }
 }
 #[test]
 #[cfg(unix)]

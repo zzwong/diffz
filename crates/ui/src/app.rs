@@ -86,8 +86,11 @@ pub(crate) enum ApprovalRead {
 }
 pub(crate) struct Active {
     pub snapshot: Arc<Snapshot>,
+    pub thread_roots: Vec<usize>,
     pub expanded_checks: std::collections::BTreeSet<crate::review_panels::CheckGroup>,
+    pub description_list: crate::review_panels::PanelList,
     pub checks_list: crate::review_panels::PanelList,
+    pub sessions_list: crate::review_panels::PanelList,
     pub blame: diffz_core::review_details::BlameRead,
     pub drafts: Vec<Draft>,
     pub view: SavedView,
@@ -187,6 +190,7 @@ pub(crate) struct Workbench {
     pub conversation: conversation::Conversation,
     /// The compare release whose files the tree is narrowed to; `None` shows every file.
     pub release_filter: Option<usize>,
+    pub release_reset_focus: FocusHandle,
     /// Lists the tree's files under the local compare commits that touched them.
     pub group_by_commit: bool,
     /// Releases whose notes are expanded in the overview.
@@ -509,6 +513,7 @@ impl Workbench {
             comment_page: 0,
             conversation: Default::default(),
             release_filter: None,
+            release_reset_focus: cx.focus_handle(),
             group_by_commit: false,
             release_notes: Default::default(),
             releases_pending: None,

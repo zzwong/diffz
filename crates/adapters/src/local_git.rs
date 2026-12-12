@@ -11,6 +11,7 @@ use diffz_core::{
     domain::*,
     patch::*,
     provider::Cancellation,
+    review_details::ReviewNotice,
     revisions::{BlobRead, DISK_CHANGED, FileRead, MAX_FILE_BYTES, lacks_side, side_path},
 };
 use std::{
@@ -230,9 +231,9 @@ impl LocalGit {
                 match self.commits(&root, &common, &head_oid, cancel.clone()) {
                     Ok(list) => s.overview.commits = Some(list),
                     Err(e) if cancel.cancelled() => return Err(e),
-                    Err(_) => s.overview.notices.push(
+                    Err(_) => s.overview.notices.push(ReviewNotice::Error(
                         "Git could not list this range's commits, so the review shows none.".into(),
-                    ),
+                    )),
                 }
                 Ok((s, Some(common)))
             }

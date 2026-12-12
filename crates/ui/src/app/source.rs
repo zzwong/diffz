@@ -1,7 +1,21 @@
 use super::*;
+use crate::review_panels::thread_roots;
 use diffz_core::{
     commits::group_by_commit, file_tree::RowGroup, lens::Report, review_details::Release,
 };
+
+impl Active {
+    fn replace_snapshot(
+        &mut self,
+        snapshot: Arc<Snapshot>,
+        blame: diffz_core::review_details::BlameRead,
+    ) {
+        // The same patch can return with different comments on refresh.
+        self.thread_roots = thread_roots(&snapshot);
+        self.snapshot = snapshot;
+        self.blame = blame;
+    }
+}
 
 impl Workbench {
     pub fn open(&mut self, request: OpenRequest, refresh: bool, cx: &mut Context<Self>) {
@@ -193,8 +207,7 @@ impl Workbench {
                                         a.checks_list.return_focus(&app.context_selector, window, cx);
                                     });
                                 }
-                                a.snapshot = snapshot.clone();
-                                a.blame = blame;
+                                a.replace_snapshot(snapshot.clone(), blame);
                             }
                             if let Some(v) = &app.viewport {
                                 v.borrow_mut().snapshot = snapshot;
@@ -204,6 +217,13 @@ impl Workbench {
                                 app.trim_allocator_after_switch(cx);
                             }
                             // The release list is read again, so indexes into the old one no longer hold.
+                            if app.release_filter.is_some() {
+                                cx.with_window(cx.entity_id(), |window, cx| {
+                                    if app.release_reset_focus.is_focused(window) {
+                                        app.context_selector.focus(window, cx);
+                                    }
+                                });
+                            }
                             app.release_filter = None;
                             app.release_notes.clear();
                             app.filter_files(cx);
@@ -416,9 +436,12 @@ impl Workbench {
             .or_else(|| opened.snapshot.patch.files.first().map(|f| f.id.clone()));
         self.verdict = opened.view.review_verdict.unwrap_or(Verdict::Comment);
         self.active = Some(Active {
+            thread_roots: thread_roots(&opened.snapshot),
             snapshot: Arc::new(opened.snapshot),
             expanded_checks: Default::default(),
+            description_list: crate::review_panels::PanelList::new(cx),
             checks_list: crate::review_panels::PanelList::new(cx),
+            sessions_list: crate::review_panels::PanelList::new(cx),
             blame,
             drafts: opened.drafts,
             view: opened.view,
@@ -763,8 +786,7 @@ impl Workbench {
                         let blame = std::mem::take(&mut snapshot.overview.blame);
                         let snapshot = Arc::new(snapshot);
                         if let Some(a) = &mut app.active {
-                            a.snapshot = snapshot.clone();
-                            a.blame = blame;
+                            a.replace_snapshot(snapshot.clone(), blame);
                         }
                         if let Some(v) = &app.viewport {
                             v.borrow_mut().snapshot = snapshot;

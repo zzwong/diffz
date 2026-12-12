@@ -283,6 +283,7 @@ pub struct Button {
     skin: Skin,
     ground: Ground,
     style: ButtonStyle,
+    at_text_edge: bool,
     label: Option<SharedString>,
     icon: Option<Icon>,
     a11y_label: Option<SharedString>,
@@ -324,6 +325,7 @@ impl Button {
             skin,
             ground: Ground::Surface,
             style: ButtonStyle::Neutral,
+            at_text_edge: false,
             label,
             icon: None,
             a11y_label: None,
@@ -349,6 +351,14 @@ impl Button {
 
     pub fn style(mut self, style: ButtonStyle) -> Self {
         self.style = style;
+        self
+    }
+
+    /// A standalone panel action. Hang the Quiet button in the gutter so its
+    /// label lines up with the notes, without taking padding out of the target.
+    pub fn quiet_at_text_edge(mut self) -> Self {
+        self.style = ButtonStyle::Quiet;
+        self.at_text_edge = true;
         self
     }
 
@@ -501,6 +511,10 @@ impl Button {
                 } else {
                     SPACE_12
                 })
+            })
+            .when(self.at_text_edge, |d| {
+                // Account for both the padding and the transparent border.
+                d.ml(TEXT_EDGE - SPACE_8 - px(1.))
             })
             .when_some(self.max_width, |d, w| d.max_w(w).min_w_0())
             .rounded(RADIUS_MD)
