@@ -13,6 +13,8 @@ pub(crate) struct ComposerState {
     pub table_hover_dimensions: Option<(usize, usize)>,
     /// Where the toolbar's slash button was drawn, which the slash menu opens under.
     pub slash_anchor: AnchorSlot,
+    /// Where the comment sheet was last drawn, so the slash menu knows how far down it reaches.
+    pub sheet_bounds: AnchorSlot,
     pub comment_preview: bool,
     pub comment_slash: Option<SlashMenu>,
     pub comment_slash_range: Option<Range<usize>>,
@@ -34,6 +36,7 @@ impl ComposerState {
             table_rows: 2,
             table_hover_dimensions: None,
             slash_anchor: AnchorSlot::new(),
+            sheet_bounds: AnchorSlot::new(),
             comment_preview: false,
             comment_slash: None,
             comment_slash_range: None,

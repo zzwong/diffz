@@ -3,12 +3,12 @@ use crate::{
     design::{
         self, ButtonStyle, NoticeTone, Role as Ty, Segment, Status, TypeStyle, button, card, empty,
         field, key_hints, key_hints_without_enter, list_row, notice, row, section_label, segmented,
-        status_mark,
+        status_mark, text_area,
     },
     theme::{Ground, Ink, Skin},
 };
 use diffz_core::review::{OutboxState, Verdict};
-use gpui_kit::component::input::{IndentInline, OutdentInline, Textarea};
+use gpui_kit::component::input::{IndentInline, OutdentInline};
 use gpui_kit::{prelude::*, *};
 
 const ON: Ground = Ground::Raised;
@@ -175,9 +175,14 @@ impl Workbench {
                     cx.stop_propagation();
                 })
                 .child(
-                    Textarea::new(&self.summary_input)
-                        .readonly(self.busy)
-                        .aria_label("Review summary"),
+                    text_area(
+                        "review-summary",
+                        "Review summary",
+                        &self.summary_input,
+                        skin,
+                    )
+                    .on(ON)
+                    .readonly(self.busy),
                 )
                 .into_any_element(),
         );
@@ -332,33 +337,47 @@ impl Workbench {
             .into_any_element(),
         );
         if let Some(c) = &self.export_context {
-            let ink = skin.ink(Ink::Text, skin.ground(ON));
+            let ink = skin.ink(Ink::Muted, skin.ground(ON));
+            // Each fact is one unit, so a narrow panel breaks the line between facts and
+            // never inside one. The title is a path or a long name and gives way to an ellipsis.
+            let fact = |text: String| div().whitespace_nowrap().child(text);
             body.push(
                 div()
                     .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_x(design::SPACE_4)
-                    .ty(Ty::Body)
+                    .flex_col()
+                    .gap(design::SPACE_2)
+                    .ty(Ty::Caption)
                     .text_color(ink)
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(design::SPACE_4)
                             .min_w_0()
-                            .child(design::with_arrows(&c.title, ink))
-                            .child("·"),
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .child(design::with_arrows(&c.title, ink)),
                     )
-                    .child(format!(
-                        "{} · {} · {}",
-                        c.selection
-                            .start
-                            .side
-                            .span(c.selection.start.line, c.selection.end.line),
-                        diffz_core::plural::count(c.text.len(), "source byte", "source bytes"),
-                        diffz_core::plural::count(c.notes.len(), "note", "notes")
-                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_x(design::SPACE_8)
+                            .child(fact(
+                                c.selection
+                                    .start
+                                    .side
+                                    .span(c.selection.start.line, c.selection.end.line),
+                            ))
+                            .child(fact(diffz_core::plural::count(
+                                c.text.len(),
+                                "source byte",
+                                "source bytes",
+                            )))
+                            .child(fact(diffz_core::plural::count(
+                                c.notes.len(),
+                                "note",
+                                "notes",
+                            ))),
+                    )
                     .into_any_element(),
             );
             let code = skin.control(ON);

@@ -5,7 +5,7 @@ use crate::design::{
     MEDIA_STACK_BELOW, MediaBody, SPACE_12, SPACE_16, media_card, media_note, media_pair,
 };
 use crate::theme::Ground;
-use diffz_core::{domain::Snapshot, patch::ChangeKind};
+use diffz_core::domain::Snapshot;
 use gpui_kit::{prelude::*, *};
 
 impl Workbench {
@@ -24,9 +24,6 @@ impl Workbench {
         if !candidate(&snapshot, file) {
             return None;
         }
-        // Git reports a version on each side unless the file was added or deleted, so the
-        // line that names a size change keeps its place while the sides load.
-        let both_sides = !matches!(file.kind, ChangeKind::Added | ChangeKind::Deleted);
         let paths = [side_path(file, Side::Left), side_path(file, Side::Right)];
         let jobs = self.media.store_for(&snapshot).show(&file_id);
         self.run_media_jobs(&snapshot, jobs, cx);
@@ -96,9 +93,9 @@ impl Workbench {
                         .flex()
                         .flex_col()
                         .gap(SPACE_12)
-                        .when(both_sides, |d| {
-                            d.child(media_note(change, skin, Ground::Base))
-                        })
+                        // The note holds its line for an added or deleted file too, so the mats sit
+                        // at the same height whatever the change is.
+                        .child(media_note(change, skin, Ground::Base))
                         .child(media_pair(before_card, after_card, stacked)),
                 )
                 .into_any_element(),
