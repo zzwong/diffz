@@ -1,8 +1,10 @@
 # Silent video decoder
 
 `diffz --doctor` reports `ffmpeg (optional): found` on Linux when an absolute
-`PATH` directory contains an executable named `ffmpeg`. It does not run it or
-check its version. Other platforms report `unavailable`. Review cards still
+`PATH` directory contains a regular file named `ffmpeg` that the current user
+has permission to execute. It skips inaccessible entries. It does not run the
+file or check its format, version or codecs. Other platforms report
+`unavailable`. Review cards still
 open the pull request. They do not fetch video or call the decoder.
 
 ## Input and timing
@@ -62,7 +64,9 @@ The worker owns the child and reaps it. Never wait for it on the UI thread.
 The child runs in its own process group with an empty environment and `/` as
 its working directory. Both protocol lists permit only `pipe`. The command
 forces the MOV demuxer and H.264 decoder, turns off external references, maps
-only video and strips metadata and chapters. No shell, `ffprobe`, tool download
+only video and strips metadata and chapters. The worker calls `execve` directly.
+An unrecognized executable returns `Unavailable` without a shell fallback.
+A missing H.264 decoder fails the decode. There is no `ffprobe`, tool download
 or retry with weaker options. The installed executable must be trusted. These
 limits are not a sandbox.
 

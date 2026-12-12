@@ -3,6 +3,7 @@
 use super::{Result, stream::Output};
 use diffz_core::media::video::{FRAME_BYTES, Failure::*, HEIGHT, WIDTH};
 use std::{
+    ffi::CString,
     io::{self, Read, Write},
     os::{
         fd::{AsRawFd, RawFd},
@@ -16,7 +17,7 @@ use std::{
 const STDERR_LIMIT: usize = 32 * 1024;
 const STALL: Duration = Duration::from_millis(2500);
 
-fn command(program: &Path, start: Option<usize>) -> Command {
+fn spawn(program: &Path, start: Option<usize>) -> io::Result<Child> {
     let filter = format!(
         "trim=start_frame={},scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease,pad={WIDTH}:{HEIGHT}:(ow-iw)/2:(oh-ih)/2,setsar=1",
         start.unwrap_or(0)
@@ -111,10 +112,20 @@ fn command(program: &Path, start: Option<usize>) -> Command {
         cmd.args(["-frames:v", "1"]);
     }
     cmd.args(["-f", "rawvideo", "-protocol_whitelist", "pipe", "pipe:1"]);
-    // SAFETY: the post-fork child touches only stack values and calls setrlimit,
-    // returning errno directly. Failure aborts spawn rather than losing a bound.
+    // Command's execvp can retry an unrecognized executable with /bin/sh,
+    // even for an absolute path. Prepare everything for execve before forking.
+    let args = std::iter::once(cmd.get_program())
+        .chain(cmd.get_args())
+        .map(|arg| CString::new(arg.as_encoded_bytes()))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    const ARGV_SLOTS: usize = 128;
+    if args.len() >= ARGV_SLOTS {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    // SAFETY: the child allocates nothing. The captured strings outlive execve,
+    // both arrays end in null, and every failure returns errno to spawn for reap.
     unsafe {
-        cmd.pre_exec(|| {
+        cmd.pre_exec(move || {
             for (resource, max) in [
                 (libc::RLIMIT_AS, 768 << 20),
                 (libc::RLIMIT_CPU, 6),
@@ -129,10 +140,15 @@ fn command(program: &Path, start: Option<usize>) -> Command {
                     return Err(io::Error::last_os_error());
                 }
             }
-            Ok(())
+            let mut argv = [std::ptr::null(); ARGV_SLOTS];
+            for (slot, arg) in argv.iter_mut().zip(&args) {
+                *slot = arg.as_ptr();
+            }
+            libc::execve(argv[0], argv.as_ptr(), [std::ptr::null()].as_ptr());
+            Err(io::Error::last_os_error())
         });
     }
-    cmd
+    cmd.spawn()
 }
 
 struct Owner {
@@ -209,7 +225,7 @@ pub(super) fn decode(program: &Path, bytes: &[u8], output: Output) -> Result<Box
     let end = start + duration + Duration::from_secs(3);
     let mut deadline = start + STALL;
     let mut owner = Owner {
-        child: command(program, first).spawn().map_err(|_| Unavailable)?,
+        child: spawn(program, first).map_err(|_| Unavailable)?,
         reaped: false,
     };
     #[cfg(test)]

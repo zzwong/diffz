@@ -93,6 +93,25 @@ fn rejects_before_spawn_and_handles_disappearing_tool() {
 }
 
 #[test]
+fn unrecognized_executable_never_falls_back_to_a_shell() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ffmpeg");
+    write_executable(&path, ": > \"$0.ran\"\nexit 44\n");
+    let result = Ffmpeg(path).poster(clip(), &Cancellation::default());
+    reaped();
+    assert!(!dir.path().join("ffmpeg.ran").exists());
+    assert_eq!(result.err(), Some(Unavailable));
+}
+
+#[test]
+fn missing_h264_decoder_fails_without_a_poster() {
+    let tool = Fake::new("sys.stderr.write('Unknown decoder: h264\\n')\nsys.exit(234)");
+    let result = Ffmpeg(tool.path).poster(clip(), &Cancellation::default());
+    assert_eq!(result.err(), Some(Failure::Decoder));
+    reaped();
+}
+
+#[test]
 fn only_a_clean_poster_may_close_input_early() {
     let tool = Fake::new("os.close(0)\nos.write(1,frame)");
     let pixels = crate::video::process::decode(

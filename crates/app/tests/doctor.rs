@@ -39,11 +39,24 @@ fn optional_decoder_is_discovered_without_running_any_tool() {
     fs::copy(dir.path().join("ffmpeg"), &decoder).unwrap();
     fs::set_permissions(&decoder, fs::Permissions::from_mode(0o600)).unwrap();
     assert!(doctor().contains("ffmpeg (optional): unavailable\n"));
-    fs::set_permissions(decoder, fs::Permissions::from_mode(0o700)).unwrap();
     let expected = if cfg!(target_os = "linux") {
         "found"
     } else {
         "unavailable"
     };
+    // Privileged callers can execute mode 0601 even when the owner cannot.
+    fs::set_permissions(&decoder, fs::Permissions::from_mode(0o601)).unwrap();
+    let executable = Command::new("test")
+        .arg("-x")
+        .arg(&decoder)
+        .status()
+        .unwrap();
+    let other_only = if executable.success() {
+        expected
+    } else {
+        "unavailable"
+    };
+    assert!(doctor().contains(&format!("ffmpeg (optional): {other_only}\n")));
+    fs::set_permissions(decoder, fs::Permissions::from_mode(0o700)).unwrap();
     assert!(doctor().contains(&format!("ffmpeg (optional): {expected}\n")));
 }

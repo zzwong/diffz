@@ -1,6 +1,39 @@
 use super::mp4::inspect;
 use diffz_core::media::video::{Failure::*, INPUT_LIMIT};
 
+#[test]
+fn discovery_skips_denied_files_in_either_path_order() {
+    use std::{env::join_paths, fs, os::unix::fs::PermissionsExt};
+
+    let dir = tempfile::tempdir().unwrap();
+    let good = dir.path().join("good");
+    let denied = dir.path().join("denied");
+    for (bin, mode) in [(&good, 0o700), (&denied, 0o601)] {
+        fs::create_dir(bin).unwrap();
+        let tool = bin.join("ffmpeg");
+        fs::write(&tool, "exit 44\n").unwrap();
+        fs::set_permissions(tool, fs::Permissions::from_mode(mode)).unwrap();
+    }
+    // Root can execute mode 0601. Still exercise the search with a denied file.
+    let tool = denied.join("ffmpeg");
+    if std::process::Command::new("test")
+        .arg("-x")
+        .arg(&tool)
+        .status()
+        .unwrap()
+        .success()
+    {
+        fs::set_permissions(tool, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    assert_eq!(super::ffmpeg_in(denied.as_os_str()), None);
+    for dirs in [[&denied, &good], [&good, &denied]] {
+        assert_eq!(
+            super::ffmpeg_in(&join_paths(dirs).unwrap()),
+            Some(good.canonicalize().unwrap().join("ffmpeg"))
+        );
+    }
+}
+
 fn words(data: &[u32]) -> Vec<u8> {
     data.iter().flat_map(|n| n.to_be_bytes()).collect()
 }

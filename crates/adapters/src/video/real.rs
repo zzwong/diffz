@@ -20,7 +20,7 @@ fn synthetic(profile: &str, varying: bool) -> Vec<u8> {
     assert!(fd >= 0);
     // SAFETY: fd is fresh and exclusively owned by this File.
     let file = unsafe { File::from_raw_fd(fd) };
-    let mut command = Command::new(crate::process::resolve_program("ffmpeg").unwrap());
+    let mut command = Command::new(super::ffmpeg_in(&std::env::var_os("PATH").unwrap()).unwrap());
     command.env_clear().args([
         "-v",
         "error",
