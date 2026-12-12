@@ -1,6 +1,6 @@
 use super::{
     MAX_BODY, MAX_MARKUP, html,
-    markup::{Document, UNAVAILABLE, embedded, span},
+    markup::{self, Document, UNAVAILABLE, embedded, span},
 };
 use markdown::mdast::Node;
 use std::{collections::BTreeMap, ops::Range};
@@ -58,9 +58,6 @@ impl Links {
                 Node::Definition(d) if doc.embedded_definition(d) => {
                     links.replace(range, String::new())
                 }
-                Node::LinkReference(_) if &body[range.clone()] == UNAVAILABLE => {
-                    links.replace(range, super::markup::ESCAPED_UNAVAILABLE.into());
-                }
                 Node::LinkReference(l) => {
                     let Some(d) = doc.definitions.get(l.identifier.as_str()) else {
                         continue;
@@ -84,9 +81,14 @@ impl Links {
                 return None;
             }
         }
+        let mut projected = None;
         for (end, text) in links.edits.values_mut() {
             if text == UNAVAILABLE {
-                let placeholder = doc.placeholder(&body[*end..]);
+                let placeholder = if body[*end..].starts_with(['(', '[', ':']) {
+                    markup::ESCAPED_UNAVAILABLE
+                } else {
+                    *projected.get_or_insert_with(|| doc.projected_placeholder(body, comments))
+                };
                 links.bytes += placeholder.len() - text.len();
                 *text = placeholder.into();
             }
@@ -139,10 +141,13 @@ impl Links {
         self.edits.insert(range.start, (range.end, text));
     }
 
-    pub fn write(&self, at: usize, out: &mut String) -> Option<usize> {
+    pub fn write(&self, at: usize, out: &mut String, withheld: &mut Vec<usize>) -> Option<usize> {
         let (end, text) = self.edits.get(&at)?;
         if out.ends_with('!') && text.starts_with('[') {
             out.push_str("<!---->");
+        }
+        if matches!(text.as_str(), UNAVAILABLE | markup::ESCAPED_UNAVAILABLE) {
+            withheld.push(out.len());
         }
         out.push_str(text);
         Some(*end)
@@ -182,7 +187,10 @@ fn destination(url: &str) -> Option<String> {
 
 // Removing a hidden comment or splitting a paragraph can change the next parse.
 // Never promote that parse to a picture or leave a resource for the renderer.
-pub(super) fn checked(mut text: String, continued: bool) -> String {
+pub(super) fn checked(text: String, continued: bool, withheld: Vec<usize>) -> String {
+    let Some(mut text) = markup::unlink_withheld(text, withheld) else {
+        return "Markdown preview unavailable".into();
+    };
     let options = markdown::ParseOptions::gfm();
     let mut root = markdown::to_mdast(&text, &options);
     // A continuation was inline content, not the start of a definition,
@@ -199,7 +207,6 @@ pub(super) fn checked(mut text: String, continued: bool) -> String {
         root = markdown::to_mdast(&text, &options);
     }
     if let Ok(root) = root
-        && let Some(root) = super::markup::literal_placeholders(&mut text, root)
         && Document::new(&root).nodes.iter().all(|node| match node {
             Node::Image(_) | Node::ImageReference(_) => false,
             Node::Html(h) => {

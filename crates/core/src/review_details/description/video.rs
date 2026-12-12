@@ -190,6 +190,7 @@ pub(super) fn candidates<'a>(
 #[derive(Default)]
 pub(super) struct Prose {
     parts: Vec<Passage>,
+    pub(super) withheld: Vec<usize>,
     continued: bool,
     cards: usize,
 }
@@ -197,8 +198,11 @@ pub(super) struct Prose {
 impl Prose {
     fn text(&mut self, text: String) {
         if !text.trim().is_empty() {
-            self.parts
-                .push(Passage::Text(links::checked(text, self.continued)));
+            self.parts.push(Passage::Text(links::checked(
+                text,
+                self.continued,
+                std::mem::take(&mut self.withheld),
+            )));
         }
         self.continued = false;
     }
@@ -220,6 +224,7 @@ impl Prose {
             } if self.cards < MAX_VIDEOS => (name, paragraph_end),
             // In older descriptions a reference definition could turn the label into a link.
             Content::Unavailable(Media::Image) => {
+                self.withheld.push(text.len());
                 text.push_str(markup::ESCAPED_UNAVAILABLE);
                 return video.end;
             }
@@ -243,7 +248,11 @@ impl Prose {
     pub fn finish(&mut self, text: String, blocks: &mut Vec<Block>) {
         if self.parts.is_empty() {
             if !text.trim().is_empty() {
-                blocks.push(Block::Text(links::checked(text, false)));
+                blocks.push(Block::Text(links::checked(
+                    text,
+                    false,
+                    std::mem::take(&mut self.withheld),
+                )));
             }
         } else {
             self.text(text);

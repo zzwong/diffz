@@ -213,6 +213,75 @@ fn decorated_uploads_are_inert_even_without_a_complete_autolink() {
     }
 }
 
+const AUTHOR_LINKS: &str = r"[Fix \[Image unavailable\]](https://example.org/help)
+
+[Image unavailable]
+
+[Image unavailable]: https://example.org/guide
+
+[Guide](https://example.org/guide)";
+
+#[test]
+fn author_links_in_comments_survive_the_shared_markdown_preview() {
+    let preview = super::super::visible_markdown(AUTHOR_LINKS);
+    let tree = markdown::to_mdast(&preview, &markdown::ParseOptions::gfm()).unwrap();
+    let doc = markup::Document::new(&tree);
+    let targets: Vec<_> = doc
+        .nodes
+        .iter()
+        .filter_map(|node| match node {
+            Node::Link(l) => Some(&l.url),
+            Node::LinkReference(l) => Some(&doc.definitions[l.identifier.as_str()].url),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        targets,
+        [
+            "https://example.org/help",
+            "https://example.org/guide",
+            "https://example.org/guide"
+        ]
+    );
+    assert_eq!(preview, AUTHOR_LINKS);
+}
+
+#[test]
+fn author_links_survive_beside_a_withheld_description_image() {
+    let url = "https://private-user-images.githubusercontent.com/1/shot.PNG?jwt=DEMO";
+    for prefix in ["", url] {
+        let raw = format!(
+            "{prefix}\n\n{AUTHOR_LINKS}\n\n[See \\[Image unavailable\\] here](#nested)\n\n[Image unavailable][]"
+        );
+        let stored = filter_media(&raw, |url| url.contains("?jwt="));
+        assert_eq!(
+            parsed_links(&stored),
+            [
+                "https://example.org/help",
+                "https://example.org/guide",
+                "https://example.org/guide",
+                "#nested",
+                "https://example.org/guide"
+            ]
+        );
+        assert!(super::super::visible_markdown(&stored).contains(AUTHOR_LINKS));
+    }
+    assert_eq!(
+        parsed_links("[See [Image unavailable] here](#nested)"),
+        ["#nested"]
+    );
+    assert_eq!(
+        parsed_links("A [[[Image unavailable]](#first)](#second) and [Guide](#guide)."),
+        ["#first", "#guide"]
+    );
+    assert_eq!(
+        parsed_links(
+            "A [Image unavailable] and [Guide][Image unavailable].\n\n[Image unavailable]: #guide"
+        ),
+        ["#guide", "#guide"]
+    );
+}
+
 #[test]
 fn withheld_upload_labels_stay_inert_in_new_and_saved_descriptions() {
     let address = "https://demo_name:DEMO@github.com/user-attachments/assets/shot.PnG";
@@ -260,7 +329,9 @@ fn withheld_upload_labels_stay_literal_when_projection_exposes_a_definition() {
         assert_eq!(filter_media_excerpt(&raw, signed), plain);
         let stored = filter_media(&raw, signed);
         assert!(!stored.contains("DEMO"));
-        for body in [&stored, &plain] {
+        // Plain excerpts are never Markdown input. Both Markdown previews read
+        // the stored body, including after a second pass through the filter.
+        for body in [&stored, &filter_media(&stored, signed)] {
             let parts = blocks(&review(body));
             let [Block::Text(text)] = parts.as_slice() else {
                 panic!("expected prose only")
@@ -295,10 +366,25 @@ fn withheld_upload_labels_remain_prose_inside_an_author_link() {
         ),
         (format!("![Grid]({address})"), "[Image unavailable]"),
     ] {
-        for target in ["(#preview)", "[preview]\n\n[preview]: #preview"] {
+        for target in [
+            "(#preview)",
+            "[preview]\n\n[preview]: #preview",
+            "[preview]\n\n<!-- note -->[preview]: #preview",
+        ] {
             let raw = format!("[Guide](#guide) and [{label}]{target}");
             let stored = filter_media(&raw, |url| url.contains("?jwt="));
             assert!(!stored.contains("DEMO"));
+            let preview = super::super::visible_markdown(&stored);
+            let tree = markdown::to_mdast(&preview, &markdown::ParseOptions::gfm()).unwrap();
+            assert_eq!(
+                markup::Document::new(&tree)
+                    .nodes
+                    .into_iter()
+                    .filter(|n| matches!(n, Node::Link(_) | Node::LinkReference(_)))
+                    .count(),
+                1,
+                "{preview}"
+            );
             assert_eq!(parsed_links(&stored), ["#guide"]);
             let parts = blocks(&review(&stored));
             let [Block::Text(text)] = parts.as_slice() else {
@@ -311,13 +397,39 @@ fn withheld_upload_labels_remain_prose_inside_an_author_link() {
 }
 
 #[test]
+fn withheld_upload_labels_in_legacy_prose_preserve_other_links() {
+    let raw = "[See\nhttps://demo:DEMO@github.com/user-attachments/assets/shot.png\nhere](#preview) and [Fix \\[Image unavailable\\]](#help)";
+    assert_eq!(parsed_links(raw), ["#help"]);
+    let embedded = "[![Grid](data:image/png,DEMO)](#preview) and [Guide][Image unavailable]\n\n<!-- note -->[Image unavailable]: #help";
+    let parts = blocks(&review(embedded));
+    let [Block::Text(text)] = parts.as_slice() else {
+        panic!()
+    };
+    let root = markdown::to_mdast(text, &markdown::ParseOptions::gfm()).unwrap();
+    assert_eq!(root.to_string(), "[Image unavailable] and Guide");
+}
+
+#[test]
+fn withheld_upload_labels_in_deep_wrappers_keep_unrelated_prose() {
+    let raw = format!(
+        "[Guide](#guide)\n\n{}![Grid](data:image/png,DEMO){}\n\nEnd.",
+        "[".repeat(12),
+        "](#wrapper)".repeat(12)
+    );
+    let stored = filter_media(&raw, |_| false);
+    assert!(stored.ends_with("End."));
+    assert_eq!(parsed_links(&stored), ["#guide"]);
+}
+
+#[test]
 fn withheld_upload_labels_do_not_activate_an_outer_link_when_unwrapped() {
     for raw in [
-        "A [[[Image unavailable]](#first)](#second) and [Guide](#guide).",
-        "A [Image unavailable] and [Guide][Image unavailable].\n\n[Image unavailable]: #guide",
+        "A [[![Grid](data:image/png,DEMO)](#first)](#second) and [Guide](#guide).",
+        "A ![Grid](data:image/png,DEMO) and [Guide][Image unavailable].\n\n[Image unavailable]: #guide",
     ] {
-        assert_eq!(parsed_links(raw), ["#guide"]);
-        let parts = blocks(&review(raw));
+        let stored = filter_media(raw, |_| false);
+        assert_eq!(parsed_links(&stored), ["#guide"]);
+        let parts = blocks(&review(&stored));
         let [Block::Text(text)] = parts.as_slice() else {
             panic!()
         };
