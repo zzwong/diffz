@@ -1,4 +1,4 @@
-use super::*;
+use super::{shutdown::SaveState, *};
 use crate::review_panels::thread_roots;
 use diffz_core::{
     commits::group_by_commit, file_tree::RowGroup, lens::Report, review_details::Release,
@@ -40,12 +40,16 @@ impl Workbench {
     /// Why opening another review now would lose work, if it would. Drafts are saved as they are
     /// typed, but a reply or a comment on a line that takes none lives only in the composer.
     pub(crate) fn handoff_blocker(&self, cx: &App) -> Option<&'static str> {
+        self.blocker_for(self.save_state(), cx)
+    }
+
+    fn blocker_for(&self, saves: SaveState, cx: &App) -> Option<&'static str> {
         let draft = self.selected_draft.as_ref().and_then(|id| {
             let drafts = &self.active.as_ref()?.drafts;
             drafts.iter().find(|d| &d.id == id)
         });
         handoff_blocker(
-            self.unsaved() || self.busy,
+            saves != SaveState::Ready,
             self.panel == Panel::Line
                 && composing(
                     &self.composer.draft_input.read(cx).value(),
@@ -130,14 +134,30 @@ impl Workbench {
         if !refresh && self.is_opening(&request) {
             return;
         }
-        if self.unsaved() || self.busy {
-            self.status = "Save your outstanding changes before the source switches.".into();
-            cx.notify();
-            return;
-        }
         if self.showing_home {
             self.home.briefing_cancel.cancel();
             self.home.briefing_loading = None;
+        }
+        // Continuing the installed review needs neither a read nor a new refresh target.
+        if !refresh
+            && let OpenRequest::Resume(id) = &request
+            && self.active.as_ref().is_some_and(|a| a.snapshot.id == *id)
+        {
+            if self.showing_home || matches!(self.panel, Panel::Recent | Panel::Open) {
+                self.return_to_reader(cx);
+            } else if self.loading {
+                self.cancel_source_selection();
+            }
+            // Continuing is safe, but a recency-only write cannot replace an
+            // unfinished install: it still owns the new metadata and staged view.
+            if self.save_state() == SaveState::Ready {
+                self.promote_active(Installation::Resume, cx);
+            }
+            cx.notify();
+            return;
+        }
+        if !self.can_queue_review(cx) {
+            return;
         }
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
         self.cancel_allocator_trim();
@@ -156,25 +176,57 @@ impl Workbench {
         let registry = self.registry.clone();
         let lens_cancel = cancel.clone();
         let job = request.clone();
+        let previous = self
+            .active
+            .as_ref()
+            .filter(|_| refresh)
+            .map(|a| a.snapshot.clone());
+        let same_request = self.last_request.as_ref() == Some(&request);
+        // A local Resume only rereads the saved snapshot. It has no fresh metadata to write.
+        let installation = match request {
+            OpenRequest::Resume(_) => Installation::Resume,
+            _ => Installation::Fresh,
+        };
+        let store = (installation == Installation::Fresh).then(|| services.clone());
         self.loading = true;
         self.open_failure = None;
         self.status = Self::opening_status(&request);
         self.loading_request = Some(request.clone());
+        let writes = self.wait_for_installation();
         cx.spawn(async move |this, cx| {
-            let result = match pending {
-                Some(task) => task.await,
-                None => cx.background_spawn(async move { services.open(job, cancel) }).await,
+            let saved = writes.await;
+            if cancel.cancelled() {
+                return;
+            }
+            let result = match (saved, pending) {
+                (Err(error), _) => Err(error),
+                (Ok(()), Some(task)) => task.await,
+                (Ok(()), None) => cx.background_spawn(async move {
+                    services.preview(job, cancel)
+                }).await,
             };
             diffz_core::timing::mark("snapshot opened");
             // Lenses read the patch before the review is installed, so their marks are there at
-            // first paint. Every way a snapshot reaches `install` passes through here.
+            // first paint. Every way a snapshot reaches `install_review` passes through here.
             let result = match result {
-                Ok(opened) => Ok(cx
+                Ok(mut opened) => cx
                     .background_spawn(async move {
                         let reports = registry.project(&opened.snapshot, &lens_cancel);
-                        (opened, reports)
+                        // Finish cancellable projection before committing. A failed save leaves
+                        // the reader on the same metadata it would restore after a restart.
+                        if let Some(store) = store && !lens_cancel.cancelled() {
+                            if !refresh {
+                                store.stage_source(&mut opened, &lens_cancel)?;
+                            } else if let Some(old) = &previous && old.id == opened.snapshot.id {
+                                store.save_refresh(&old.id, &opened.snapshot, &lens_cancel)?;
+                            }
+                        }
+                        let progress = previous.and_then(|old| {
+                            diffz_core::progress::RevisionProgress::compare(&old, &opened.snapshot, same_request)
+                        });
+                        Ok(RevisionOffer { opened, reports, progress })
                     })
-                    .await),
+                    .await,
                 Err(e) => Err(e),
             };
             diffz_core::timing::mark("lenses");
@@ -194,9 +246,9 @@ impl Workbench {
                     return;
                 }
                 match result {
-                    Ok((opened, reports)) if refresh => {
-                        if app.active.as_ref().is_some_and(|a| a.snapshot.id != opened.snapshot.id) {
-                            app.offered = Some((opened, reports));
+                    Ok(offer) if refresh => {
+                        if app.active.as_ref().is_some_and(|a| a.snapshot.id != offer.opened.snapshot.id) {
+                            app.offered = Some(offer);
                             app.status = "New revision available. The snapshot on screen has not changed.".into();
                             #[cfg(all(target_os = "linux", target_env = "gnu"))]
                             if app.active.is_some() {
@@ -205,7 +257,8 @@ impl Workbench {
                         } else {
                             // Snapshot identity hashes the patch, so the lens reports on screen
                             // still describe it.
-                            let mut refreshed = opened.snapshot;
+                            app.offered = None;
+                            let mut refreshed = offer.opened.snapshot;
                             let blame = std::mem::take(&mut refreshed.overview.blame);
                             let snapshot = Arc::new(refreshed);
                             if let Some(a) = &mut app.active {
@@ -248,9 +301,14 @@ impl Workbench {
                             app.status = "Source unchanged; comment list and review state refreshed without moving the view.".into();
                         }
                     }
-                    Ok((opened, reports)) => {
+                    Ok(mut offer) => {
+                        // An edit can finish saving while a normal reopen projects the same patch.
+                        if let Some(active) = &mut app.active && active.snapshot.id == offer.opened.snapshot.id {
+                            offer.opened.view = std::mem::take(&mut active.view);
+                            offer.opened.drafts = std::mem::take(&mut active.drafts);
+                        }
                         app.last_request = Some(request);
-                        app.install(opened, reports, cx);
+                        app.install_review(offer.opened, offer.reports, installation, cx);
                     }
                     Err(e) => {
                         // With a review open the body still shows it, and the status bar
@@ -280,6 +338,14 @@ impl Workbench {
         .detach();
         cx.notify();
     }
+    pub(crate) fn return_to_reader(&mut self, cx: &mut Context<Self>) {
+        self.set_panel(Panel::None);
+        self.showing_home = false;
+        self.return_focus = None;
+        self.focus_diff_after_install = true;
+        cx.notify();
+    }
+
     /// Every user-facing panel transition invalidates an outstanding source
     /// request. Successful install and the request's own choice response bypass
     /// this helper because they are the completion being applied.
@@ -287,6 +353,7 @@ impl Workbench {
         if self.loading || self.source_choices.is_some() {
             self.cancel_source_selection();
         }
+        self.interrupt_acceptance();
         self.panel = panel;
     }
     pub(crate) fn reveal_source_choice(&self) {
@@ -314,12 +381,7 @@ impl Workbench {
         self.source_choice_index = 0;
     }
     pub(crate) fn choose_source(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.loading {
-            return;
-        }
-        if self.unsaved() || self.busy {
-            self.status = "Save your outstanding changes before the source switches.".into();
-            cx.notify();
+        if self.loading || !self.can_queue_review(cx) {
             return;
         }
         let Some(choices) = self.source_choices.clone() else {
@@ -332,7 +394,11 @@ impl Workbench {
         let cancel = Cancellation::default();
         let job_cancel = cancel.clone();
         let job_choices = choices.clone();
-        let task = cx.background_spawn(async move { job_choices.open(index, job_cancel) });
+        let writes = self.wait_for_installation();
+        let task = cx.background_spawn(async move {
+            writes.await?;
+            job_choices.preview(index, job_cancel)
+        });
         self.open_pending(request, false, Some((cancel, task)), cx);
         // Keep the choices visible but disabled during capture. Back/Esc can
         // cancel without destroying the review that remains underneath.
@@ -343,6 +409,9 @@ impl Workbench {
     /// Lists the Changes of the active Change's Trail in the Open panel's picker.
     /// Choosing one opens it as its own review, so drafts stay where they were written.
     pub(crate) fn open_trail_changes(&mut self, cx: &mut Context<Self>) {
+        if !self.can_queue_review(cx) {
+            return;
+        }
         let target = self
             .active
             .as_ref()
@@ -428,9 +497,16 @@ impl Workbench {
         .detach();
         cx.notify();
     }
-    /// Check before consuming an offer or changing the source used by Refresh.
-    pub(crate) fn can_switch_review(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.handoff_blocker(cx).is_some() {
+    pub(crate) fn can_queue_review(&mut self, cx: &mut Context<Self>) -> bool {
+        self.can_handoff(self.review_saves(), cx)
+    }
+
+    fn can_switch_review(&mut self, cx: &mut Context<Self>) -> bool {
+        self.can_handoff(self.save_state(), cx)
+    }
+
+    fn can_handoff(&mut self, saves: SaveState, cx: &mut Context<Self>) -> bool {
+        if self.blocker_for(saves, cx).is_some() {
             self.status = "Kept the current review. Finish saving before switching reviews.".into();
             cx.notify();
             return false;
@@ -438,9 +514,19 @@ impl Workbench {
         true
     }
 
+    #[cfg(test)]
+    pub(super) fn install(&mut self, opened: Opened, reports: Vec<Report>, cx: &mut Context<Self>) {
+        self.install_review(opened, reports, Installation::Fresh, cx);
+    }
+
     /// Shows `opened` with `reports`, the lens reports run on its patch.
-    pub fn install(&mut self, opened: Opened, reports: Vec<Report>, cx: &mut Context<Self>) {
-        let mut opened = opened;
+    pub(crate) fn install_review(
+        &mut self,
+        mut opened: Opened,
+        reports: Vec<Report>,
+        installation: Installation,
+        cx: &mut Context<Self>,
+    ) {
         self.open_failure = None;
         let blame = std::mem::take(&mut opened.snapshot.overview.blame);
         let replacing = self.active.is_some();
@@ -461,8 +547,10 @@ impl Workbench {
             .or_else(|| opened.snapshot.patch.files.first().map(|f| f.id.clone()));
         self.verdict = opened.view.review_verdict.unwrap_or(Verdict::Comment);
         self.draft_saves.clear();
+        self.browser.hide_reviewed = false;
         self.active = Some(Active {
             thread_roots: thread_roots(&opened.snapshot),
+            progress: Active::count_progress(&opened.snapshot, &opened.view),
             snapshot: Arc::new(opened.snapshot),
             expanded_checks: Default::default(),
             description_list: crate::review_panels::PanelList::new(cx),
@@ -491,8 +579,8 @@ impl Workbench {
         }
         self.prepared = None;
         self.offered = None;
-        // A handoff can remove the focused editor without going through Cancel.
-        self.focus_diff_after_install = self.panel == Panel::Line;
+        // The Home and panel controls disappear with the old surface.
+        self.focus_diff_after_install = self.showing_home || self.panel != Panel::None;
         self.return_focus = None;
         self.reset_comment_editor();
         self.panel = Panel::None;
@@ -512,26 +600,100 @@ impl Workbench {
         self.drag_start = None;
         self.annotator_results = vec![];
         self.merge_annotations();
+        self.sync_recent_progress();
         self.filter_files(cx);
         if let Some(id) = selected {
-            self.select_file(id, cx)
+            // Restoring a selection must not increment or rewrite the saved view.
+            self.show_file(id.clone(), cx);
+            self.browser.reveal(&id);
         }
         self.annotate(cx);
         if reread {
             self.load_conversation(cx);
         }
         self.read_revisions(cx);
-        self.load_releases(cx);
+        // Release and attribution saves must follow the install that replaces their metadata.
+        self.promote_active(installation, cx);
+        // Resume reads the saved compare. Fetching attribution would write back to that session.
+        if installation == Installation::Resume {
+            if let Some(stale) = self.releases_pending.take() {
+                stale.cancel();
+            }
+        } else {
+            self.load_releases(cx);
+            self.fetch_blame(cx);
+        }
         self.start_profile_steps(cx);
         self.status =
             "Snapshot loaded. The source holds still until another revision is accepted on purpose."
                 .into();
-        self.refresh_recent(cx);
         self.refresh_outbox(cx);
         if replacing {
             #[cfg(all(target_os = "linux", target_env = "gnu"))]
             self.trim_allocator_after_switch(cx);
         }
+    }
+    pub(super) fn install_failed(&self) -> bool {
+        self.promotion_failed
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+    // Check the result before staging, not only at handoff. Restaging the same
+    // snapshot would replace an unpromoted review's inherited view.
+    pub(crate) fn wait_for_installation(
+        &self,
+    ) -> impl Future<Output = Result<(), ServiceError>> + use<> {
+        let writes = self.wait_for_recent_writes();
+        let failed = self.promotion_failed.clone();
+        async move {
+            writes.await;
+            if failed.load(std::sync::atomic::Ordering::Acquire) {
+                return Err("Retry saving the current review before switching reviews.".into());
+            }
+            Ok(())
+        }
+    }
+
+    pub(super) fn promote_active(&mut self, installation: Installation, cx: &mut Context<Self>) {
+        let Some(active) = &self.active else { return };
+        self.failed_close = false;
+        self.last_promotion = installation;
+        self.promotion_failed = Default::default();
+        let failed = self.promotion_failed.clone();
+        let snapshot = active.snapshot.clone();
+        let remote = snapshot.remote.as_ref();
+        // Home can reopen before the ordered write reaches SQLite, even on a first open.
+        let mut recent = self.recent.clone();
+        recent.retain(|r| r.id != snapshot.id);
+        recent.insert(
+            0,
+            RecentSession {
+                id: snapshot.id.clone(),
+                title: snapshot.title.clone(),
+                updated_at: crate::home_state::now_unix_secs(),
+                draft_count: active.drafts.iter().filter(|d| !d.published).count(),
+                reviewed_files: active.progress.0,
+                total_files: active.progress.1,
+                provider: remote.map(|r| r.provider.clone()),
+                repo_slug: remote.map(|r| format!("{}/{}", r.repository.owner, r.repository.name)),
+                pr_number: remote.filter(|r| r.pr > 0).map(|r| r.pr),
+                head_oid: remote.map(|r| r.head.clone()),
+                local_path: snapshot.local.as_ref().map(|l| l.root.clone()),
+            },
+        );
+        self.replace_recent(recent, cx);
+        self.write_recent(
+            move |services| {
+                let result = match installation {
+                    Installation::Resume => services.record_resume(&snapshot.id),
+                    Installation::Fresh => services.record_install(&snapshot),
+                };
+                // Publish failure before releasing readers waiting on the write queue.
+                failed.store(result.is_err(), std::sync::atomic::Ordering::Release);
+                result
+            },
+            None,
+            cx,
+        );
     }
     pub fn filter_files(&mut self, cx: &mut Context<Self>) {
         let query = self.filter_input.read(cx).value().to_lowercase();
@@ -550,6 +712,7 @@ impl Workbench {
                 .patch
                 .files
                 .iter()
+                .filter(|f| !self.browser.hide_reviewed || !a.view.preferences.reviewed(&f.id))
                 .map(|f| (f.id.clone(), f.display_path(), f.kind))
                 .filter(|(_, path, _)| {
                     self.release_filter
@@ -622,7 +785,7 @@ impl Workbench {
         };
         self.open(request, false, cx);
     }
-    /// Narrows the tree to the files release `index` touched, or shows every file again.
+    /// Change only the release filter. The query and reviewed filter still apply.
     pub fn filter_release(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
         self.release_filter = index;
         self.filter_files(cx);
@@ -637,11 +800,15 @@ impl Workbench {
         let Some(a) = &self.active else { return };
         self.status = match index.and_then(|i| a.snapshot.overview.releases.get(i)) {
             Some(r) => format!(
-                "Showing the {} changed files {} touched.",
-                self.browser.visible_files.len(),
+                "Showing the {} {} touched.",
+                diffz_core::plural::count(
+                    self.browser.visible_files.len(),
+                    "changed file",
+                    "changed files"
+                ),
                 r.name("the head")
             ),
-            None => "Showing every changed file.".into(),
+            None => "Release filter cleared.".into(),
         };
         cx.notify();
     }
@@ -675,6 +842,11 @@ impl Workbench {
         }
     }
     pub fn select_file(&mut self, id: FileId, cx: &mut Context<Self>) {
+        self.show_file(id, cx);
+        self.fetch_blame(cx);
+        self.schedule_view_save(cx);
+    }
+    fn show_file(&mut self, id: FileId, cx: &mut Context<Self>) {
         self.gesture.reset_boundary();
         self.cancel_scroll_gesture();
         self.remember_anchor();
@@ -710,8 +882,6 @@ impl Workbench {
         self.drag_start = None;
         self.mark_annotations();
         self.mark_releases();
-        self.fetch_blame(cx);
-        self.schedule_view_save(cx);
         self.highlight(id, cx);
         cx.notify();
     }
@@ -801,7 +971,12 @@ impl Workbench {
         self.releases_pending = Some(cancel.clone());
         let snapshot = a.snapshot.clone();
         let services = self.services.clone();
+        let writes = self.wait_for_recent_writes();
         cx.spawn(async move |this, cx| {
+            writes.await;
+            if cancel.cancelled() {
+                return;
+            }
             let id = snapshot.id.clone();
             let job_cancel = cancel.clone();
             let result = cx
@@ -863,7 +1038,9 @@ impl Workbench {
         let from = a.snapshot.clone();
         let services = self.services.clone();
         let cancel = self.open_cancel.clone();
+        let writes = self.wait_for_recent_writes();
         cx.spawn(async move |this, cx| {
+            writes.await;
             let read = from.clone();
             let cancelled = cancel.clone();
             let result = cx

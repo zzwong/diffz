@@ -5,6 +5,20 @@ CREATE TABLE IF NOT EXISTS snapshots (
  data TEXT NOT NULL,
  updated_at INTEGER NOT NULL DEFAULT (unixepoch())
 );
+-- Unlike hidden reviews, a staged snapshot has never owned a reader or saved marks.
+CREATE TABLE IF NOT EXISTS staged_snapshots (
+ snapshot_id TEXT PRIMARY KEY NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE
+);
+-- Resuming changes recency, not the frozen snapshot. Sequence breaks ties within a second.
+CREATE TABLE IF NOT EXISTS snapshot_opens (
+ sequence INTEGER PRIMARY KEY,
+ snapshot_id TEXT UNIQUE NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE,
+ opened_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE VIEW IF NOT EXISTS snapshot_recency AS
+ SELECT s.id, s.title, max(s.updated_at, coalesce(o.opened_at, 0)) AS updated_at,
+        o.sequence, s.rowid AS saved_order
+ FROM snapshots s LEFT JOIN snapshot_opens o ON o.snapshot_id = s.id;
 -- Additive metadata for Home's recent/continue list without decompressing snapshot JSON.
 CREATE TABLE IF NOT EXISTS snapshot_meta (
  snapshot_id TEXT PRIMARY KEY NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE,
@@ -14,6 +28,11 @@ CREATE TABLE IF NOT EXISTS snapshot_meta (
  pr_number INTEGER,
  head_oid TEXT,
  local_path TEXT
+);
+-- Check saved marks against the full patch without decoding it on Home.
+CREATE TABLE IF NOT EXISTS snapshot_file_ids (
+ snapshot_id TEXT PRIMARY KEY NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE,
+ ids TEXT NOT NULL
 );
 -- Additive schema: older binaries ignore these rows and still read snapshots.
 CREATE TABLE IF NOT EXISTS snapshot_blame (

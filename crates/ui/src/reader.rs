@@ -95,17 +95,22 @@ impl Workbench {
     /// Select the next or previous visible file at its first hunk, as `]` and `[` do.
     /// Returns false when there is no current file or no file in that direction.
     pub(crate) fn step_file(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
-        let current = self.viewport.as_ref().map(|v| v.borrow().file.clone());
-        let Some(next) = self
-            .browser
-            .visible_files
-            .iter()
-            .position(|f| Some(f) == current.as_ref())
-            .and_then(|at| adjacent_file_index(at, self.browser.visible_files.len(), forward))
-        else {
+        let Some(viewport) = &self.viewport else {
             return false;
         };
-        self.select_file(self.browser.visible_files[next].clone(), cx);
+        let files = &self.browser.visible_files;
+        let current = viewport.borrow().file.clone();
+        // Filtering can leave the reader outside the list. Re-enter only on a navigation key.
+        let next = match files.iter().position(|id| id == &current) {
+            Some(at) => adjacent_file_index(at, files.len(), forward).map(|i| &files[i]),
+            None if forward => files.first(),
+            None => files.last(),
+        };
+        let Some(next) = next.cloned() else {
+            return false;
+        };
+        self.select_file(next.clone(), cx);
+        self.browser.reveal(&next);
         if let Some(v) = &self.viewport {
             v.borrow_mut().jump_first_hunk();
         }

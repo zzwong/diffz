@@ -696,6 +696,8 @@ impl Draft {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Preferences {
     pub viewed: BTreeMap<String, bool>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub changed_since_review: BTreeSet<FileId>,
 }
 /// Review-wide options for wrapping, text size, layout, and appearance.
 /// The state directory stores these settings once rather than with each snapshot.

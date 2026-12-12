@@ -196,7 +196,14 @@ pub fn progress_line(
         text.push_str(words);
     };
     if total > 0 {
-        part(Some(format!("{reviewed}/{total}")), " files reviewed");
+        part(
+            Some(format!("{reviewed}/{total}")),
+            if total == 1 {
+                " file reviewed"
+            } else {
+                " files reviewed"
+            },
+        );
     }
     if drafts > 0 {
         let noun = if drafts == 1 { "draft" } else { "drafts" };

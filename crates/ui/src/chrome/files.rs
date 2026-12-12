@@ -79,6 +79,7 @@ pub(super) struct FileRow {
     /// Where the keyboard acts, set only while the tree has focus.
     pub cursor: bool,
     pub reviewed: bool,
+    pub changed_since_review: bool,
     pub commit: Option<CommitHead>,
     pub release: Option<String>,
     pub comments: usize,
@@ -91,10 +92,16 @@ pub(super) struct FileRow {
 /// the badges it has: the list is virtual, but a large review still draws a screenful.
 pub(super) fn file_row(
     row: &FileRow,
+    width: f32,
     skin: Skin,
     on_activate: impl Fn(&mut Window, &mut App) + 'static,
     on_open_commit: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    // Deep folders and badges must leave room for the filename even in a 180 px tree.
+    let indent = (row.depth as f32 * 12.).min((width - 168.).max(0.));
+    let room = width - indent;
+    let compact = room < 220.;
+    let badges = row.comments > 0 || row.findings.is_some() || row.release.is_some();
     let ground = Ground::Surface;
     let colors = row_colors(row.cursor, row.current, true, Ty::Body, skin, ground);
     // Inks are solved on the row's hover fill, the weaker of its two, so they read on both.
@@ -124,7 +131,13 @@ pub(super) fn file_row(
     let main = div()
         .id(("tree", index))
         .role(Role::TreeItem)
-        .aria_label(row.full_path.clone())
+        .aria_label(if row.changed_since_review {
+            format!("{} · Changed since reviewed", row.full_path)
+        } else if row.reviewed {
+            format!("{} · Reviewed", row.full_path)
+        } else {
+            row.full_path.clone()
+        })
         .aria_selected(row.current)
         .flex_1()
         .min_w_0()
@@ -132,7 +145,7 @@ pub(super) fn file_row(
         .px(SPACE_8)
         .h_flex()
         .items_center()
-        .gap(SPACE_8)
+        .gap(if compact { SPACE_4 } else { SPACE_8 })
         .rounded(RADIUS_MD)
         .cursor_pointer()
         .when_some(colors.fill, |d, fill| d.bg(fill))
@@ -175,6 +188,7 @@ pub(super) fn file_row(
                 .flex()
                 .flex_row()
                 .flex_nowrap()
+                .debug_selector(move || format!("tree-name-{index}"))
                 .items_center()
                 .flex_1()
                 .min_w_0()
@@ -242,7 +256,7 @@ pub(super) fn file_row(
                 )
             }))
         })
-        .when_some(row.release.clone(), |d, badge| {
+        .when_some(row.release.clone().filter(|_| !compact), |d, badge| {
             d.child(
                 chip(
                     ("tree-release", index),
@@ -281,6 +295,19 @@ pub(super) fn file_row(
         })
         .when_some(row.kind, |d, kind| {
             let (letter, word, tone) = status(kind);
+            let (label, word, tone) = if row.changed_since_review {
+                let full = "Changed since reviewed";
+                let label = if compact && badges {
+                    "!"
+                } else if room < 264. || badges {
+                    "Changed"
+                } else {
+                    full
+                };
+                (label, full, Tone::Warn)
+            } else {
+                (letter, word, tone)
+            };
             let (plus, minus) = if row.reviewed || row.cursor {
                 (muted, muted)
             } else {
@@ -291,16 +318,19 @@ pub(super) fn file_row(
                     .h_flex()
                     .gap(SPACE_4)
                     .ty(Ty::Caption)
-                    .when_some(row.counts, |d, (adds, dels)| {
-                        d.child(div().text_color(plus).child(format!("+{adds}")))
-                            .child(div().text_color(minus).child(format!("−{dels}")))
-                    })
+                    .when_some(
+                        row.counts.filter(|_| !row.changed_since_review && !compact),
+                        |d, (adds, dels)| {
+                            d.child(div().text_color(plus).child(format!("+{adds}")))
+                                .child(div().text_color(minus).child(format!("−{dels}")))
+                        },
+                    )
                     .child(with_pointer_tooltip(
                         div()
                             .id(("tree-status", index))
                             .aria_label(word)
                             .text_color(tone_ink(tone))
-                            .child(letter),
+                            .child(label),
                         word.into(),
                         skin,
                     )),
@@ -319,7 +349,7 @@ pub(super) fn file_row(
         .items_center()
         .h(ROW_HEIGHT)
         .w_full()
-        .pl(SPACE_4 + px(row.depth as f32 * 12.))
+        .pl(SPACE_4 + px(indent))
         .pr(SPACE_4)
         .child(main)
         .children(open)
@@ -366,10 +396,10 @@ impl Workbench {
             .is_focused(window)
             .then_some(self.browser.cursor);
         let snapshot = self.active.as_ref().map(|a| a.snapshot.clone());
-        let viewed = self
+        let preferences = self
             .active
             .as_ref()
-            .map(|a| a.view.preferences.viewed.clone())
+            .map(|a| a.view.preferences.clone())
             .unwrap_or_default();
         let counts = snapshot
             .as_ref()
@@ -415,13 +445,16 @@ impl Workbench {
             let head = s.remote.as_ref()?.compare.as_ref()?.head.as_str();
             Some(r.name(head).to_owned())
         });
-        let visible_ids: Vec<String> = self
-            .browser
-            .visible_files
-            .iter()
-            .map(|id| id.0.clone())
-            .collect();
-        let (done, total) = diffz_core::review_details::reviewed_progress(&viewed, &visible_ids);
+        let (done, total) = self.active.as_ref().map_or((0, 0), |a| a.progress);
+        let hidden = self.browser.hide_reviewed;
+        let width = self.files_width;
+        let narrow = width < 232.;
+        let shown = diffz_core::plural::count(self.browser.visible_files.len(), "file", "files");
+        let summary = if hidden {
+            "Reviewed files hidden".to_string()
+        } else {
+            format!("{shown} shown")
+        };
         let has_commits = snapshot
             .as_ref()
             .and_then(|s| s.overview.commits.as_ref())
@@ -451,15 +484,20 @@ impl Workbench {
                     .ty(Ty::Caption)
                     .text_color(muted)
                     .child(
-                        button("switch-review", "Recent reviews", skin)
-                            .style(ButtonStyle::Quiet)
-                            .on(ground)
-                            .icon(IconName::RotateCw)
-                            .tooltip(tip(
-                                "Go from one saved PR or merge request to another",
-                                Command::Recent,
-                            ))
-                            .on_click(cx.listener(|a, _, w, c| a.show_recents(w, c))),
+                        button(
+                            "switch-review",
+                            if narrow { "Recent" } else { "Recent reviews" },
+                            skin,
+                        )
+                        .a11y_label("Recent reviews")
+                        .style(ButtonStyle::Quiet)
+                        .on(ground)
+                        .icon(IconName::RotateCw)
+                        .tooltip(tip(
+                            "Go from one saved PR or merge request to another",
+                            Command::Recent,
+                        ))
+                        .on_click(cx.listener(|a, _, w, c| a.show_recents(w, c))),
                     )
                     .child(div().flex_1())
                     .child(progress_label(done, total)),
@@ -486,15 +524,69 @@ impl Workbench {
                     .on(ground),
                 ),
             )
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .px(SPACE_12)
+                    .pb(SPACE_8)
+                    .gap(SPACE_4)
+                    .ty(Ty::Caption)
+                    .text_color(muted)
+                    .child(
+                        div()
+                            .id("filter-summary")
+                            .role(Role::Label)
+                            .aria_label(summary.clone())
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(if !narrow {
+                                summary
+                            } else if hidden {
+                                "Unreviewed".into()
+                            } else {
+                                shown
+                            }),
+                    )
+                    .child(
+                        button(
+                            // The tooltip belongs to the action, keyboard focus to the control.
+                            if hidden {
+                                "show-all-files"
+                            } else {
+                                "filter-reviewed"
+                            },
+                            if hidden { "Show All" } else { "Hide Reviewed" },
+                            skin,
+                        )
+                        .focus_handle(&self.browser.reviewed_filter_focus)
+                        .style(ButtonStyle::Quiet)
+                        .on(ground)
+                        .tooltip(if hidden {
+                            "Include reviewed files in this list"
+                        } else {
+                            "Hide reviewed files from this list"
+                        })
+                        .on_click(cx.listener(|a, _, _, c| a.toggle_hide_reviewed(c))),
+                    ),
+            )
             .when(has_commits, |d| {
                 let e = entity.clone();
                 d.child(
                     div().h_flex().px(SPACE_12).pb(SPACE_8).child(
-                        toggle("group-by-commit", "Group files by commit", grouped, skin)
-                            .on(ground)
-                            .on_toggle(move |_, _, cx| {
-                                e.update(cx, |a, c| a.toggle_commit_groups(c))
-                            }),
+                        toggle(
+                            "group-by-commit",
+                            if narrow {
+                                "Group by commit"
+                            } else {
+                                "Group files by commit"
+                            },
+                            grouped,
+                            skin,
+                        )
+                        .on(ground)
+                        .on_toggle(move |_, _, cx| e.update(cx, |a, c| a.toggle_commit_groups(c))),
                     ),
                 )
             })
@@ -516,13 +608,28 @@ impl Workbench {
                                 .child(format!("Only files {name} touched")),
                         )
                         .child(
-                            button("release-filter-clear", "Show all", skin)
+                            button("release-filter-clear", "Clear", skin)
+                                .a11y_label("Clear release filter")
                                 .style(ButtonStyle::Quiet)
                                 .on(ground)
-                                .tooltip("Show every changed file again")
+                                .tooltip("Clear the release filter")
                                 .on_click(cx.listener(|a, _, _, c| a.filter_release(None, c))),
                         ),
                 )
+            })
+            .when(rows.is_empty(), |d| {
+                d.child(crate::design::empty(
+                    "no-files",
+                    if total > 0 && hidden && done == total {
+                        "All files reviewed."
+                    } else if total == 0 {
+                        "No changed files."
+                    } else {
+                        "No files match these filters."
+                    },
+                    skin,
+                    ground,
+                ))
             })
             .child(
                 list(self.browser.list.clone(), move |index, _, _| {
@@ -534,10 +641,11 @@ impl Workbench {
                         .file
                         .as_ref()
                         .is_some_and(|id| Some(id) == selected.as_ref());
-                    let reviewed = row
+                    let reviewed = row.file.as_ref().is_some_and(|id| preferences.reviewed(id));
+                    let changed_since_review = row
                         .file
                         .as_ref()
-                        .is_some_and(|id| viewed.get(&id.0) == Some(&true));
+                        .is_some_and(|id| preferences.changed_since_review.contains(id));
                     // Old and new full paths, for a file that moved; the tooltip and label show both.
                     let moved = row.old_path.clone().filter(|old| *old != row.path);
                     let old_name = moved
@@ -561,7 +669,7 @@ impl Workbench {
                         let c = list.commits.get(i)?;
                         Some((i, c.clone(), list.open_request(i).is_some()))
                     });
-                    let tooltip = match (&commit, &release) {
+                    let mut tooltip = match (&commit, &release) {
                         (Some((_, c, _)), _) => {
                             let mut text = format!("{}\n{}", c.sha, c.subject);
                             for t in &c.trailers {
@@ -572,6 +680,9 @@ impl Workbench {
                         (None, Some((_, names))) => format!("{full_path}\nReleases: {names}"),
                         (None, None) => full_path.clone(),
                     };
+                    if changed_since_review {
+                        tooltip.push_str("\nChanged since reviewed");
+                    }
                     let spec = FileRow {
                         index,
                         depth: row.depth,
@@ -585,6 +696,7 @@ impl Workbench {
                         current,
                         cursor: cursor == Some(index),
                         reviewed,
+                        changed_since_review,
                         commit: commit.as_ref().map(|(_, c, opens)| CommitHead {
                             short_sha: c.short_sha().to_owned(),
                             chips: c.chips().into_iter().map(|chip| chip.to_string()).collect(),
@@ -603,6 +715,7 @@ impl Workbench {
                     let commit_index = commit.map(|(i, _, _)| i);
                     file_row(
                         &spec,
+                        width,
                         skin,
                         move |w, c| {
                             activate.update(c, |a, c| a.activate_tree(index, w, c, true));
@@ -619,17 +732,58 @@ impl Workbench {
             )
             .into_any_element()
     }
-    pub(crate) fn toggle_reviewed(&mut self, cx: &mut Context<Self>) {
-        if let (Some(a), Some(v)) = (&mut self.active, &self.viewport) {
-            let value = a
-                .view
-                .preferences
-                .viewed
-                .entry(v.borrow().file.0.clone())
-                .or_default();
-            *value = !*value;
+    pub(crate) fn toggle_hide_reviewed(&mut self, cx: &mut Context<Self>) {
+        self.browser.hide_reviewed = !self.browser.hide_reviewed;
+        self.filter_files(cx);
+        if let Some(v) = &self.viewport {
+            let mut id = v.borrow().file.clone();
+            if self.browser.hide_reviewed
+                && !self.browser.visible_files.contains(&id)
+                && let Some(first) = self.browser.visible_files.first().cloned()
+            {
+                if self
+                    .active
+                    .as_ref()
+                    .and_then(|a| a.snapshot.file(&first))
+                    .is_some_and(|f| self.browser.expand_for(f))
+                {
+                    self.filter_files(cx);
+                }
+                self.select_file(first.clone(), cx);
+                id = first;
+            }
+            self.browser.reveal(&id);
         }
-        self.schedule_view_save(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_reviewed(&mut self, cx: &mut Context<Self>) {
+        let (Some(a), Some(v)) = (&mut self.active, &self.viewport) else {
+            return;
+        };
+        let id = v.borrow().file.clone();
+        let marked = a.view.preferences.toggle_reviewed(&id);
+        a.progress = crate::app::Active::count_progress(&a.snapshot, &a.view);
+        let next = if marked {
+            self.browser.next_unreviewed(&id, &a.view.preferences)
+        } else {
+            None
+        };
+        let expanded = next
+            .as_ref()
+            .and_then(|id| a.snapshot.file(id))
+            .is_some_and(|f| self.browser.expand_for(f));
+        self.sync_recent_progress();
+        if expanded || self.browser.hide_reviewed {
+            self.filter_files(cx);
+        }
+        if let Some(next) = next {
+            self.select_file(next.clone(), cx);
+            self.browser.reveal(&next);
+        } else {
+            self.browser.reveal(&id);
+            self.schedule_view_save(cx);
+        }
         cx.notify();
     }
 }
@@ -655,6 +809,7 @@ mod tests {
             current: false,
             cursor: false,
             reviewed: false,
+            changed_since_review: false,
             commit: None,
             release: None,
             comments: 0,
@@ -668,7 +823,13 @@ mod tests {
 
     impl Render for Probe {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            counted(file_row(&self.0, Skin::new(true), |_, _| {}, |_, _| {}))
+            counted(file_row(
+                &self.0,
+                282.,
+                Skin::new(true),
+                |_, _| {},
+                |_, _| {},
+            ))
         }
     }
 
@@ -686,6 +847,44 @@ mod tests {
     #[gpui_kit::test]
     fn a_plain_file_row_keeps_its_element_count(cx: &mut TestAppContext) {
         assert_eq!(nodes(cx, plain_row()), PLAIN_ROW_NODES);
+        assert!(
+            nodes(
+                cx,
+                FileRow {
+                    changed_since_review: true,
+                    ..plain_row()
+                }
+            ) <= PLAIN_ROW_NODES
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_changed_file_keeps_its_name_slot_at_minimum_tree_width(cx: &mut TestAppContext) {
+        struct Narrow;
+        impl Render for Narrow {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let row = FileRow {
+                    index: 0,
+                    depth: 1,
+                    changed_since_review: true,
+                    label: "download_limits_for_delayed_background_requests.rs".into(),
+                    prefix: "src/config/long/directories/".into(),
+                    ..plain_row()
+                };
+                div().w(px(180.)).child(counted(file_row(
+                    &row,
+                    180.,
+                    Skin::new(true),
+                    |_, _| {},
+                    |_, _| {},
+                )))
+            }
+        }
+        cx.update(gpui_kit::init);
+        let (_, cx) = cx.add_window_view(|_, _| Narrow);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("tree-name-0").unwrap().size.width >= px(72.));
+        assert!(take()[0] <= PLAIN_ROW_NODES);
     }
 
     #[gpui_kit::test]
@@ -717,7 +916,7 @@ mod tests {
     }
 
     #[test]
-    fn progress_agrees_with_the_visible_file_total() {
+    fn progress_agrees_with_the_full_review_total() {
         assert_eq!(progress_label(0, 0), "0/0 files");
         assert_eq!(progress_label(0, 1), "0/1 file");
         assert_eq!(progress_label(1, 1), "1/1 file");

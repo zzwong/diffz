@@ -12,7 +12,7 @@ use crate::design::AnchorSlot;
 use diffz_core::{
     domain::{ProviderId, SnapshotId},
     home::{HomeCache, LocalRepoSummary, ProviderHealth, RemotePrBriefing, UpstreamFreshness},
-    provider::{Cancellation, OpenRequest, WorkbenchServices},
+    provider::{Cancellation, OpenRequest, RecentSession, WorkbenchServices},
 };
 use gpui_kit::component::{StyledExt, input::InputState};
 use gpui_kit::{prelude::*, *};
@@ -124,6 +124,10 @@ impl HomeState {
 
 impl Workbench {
     pub(crate) fn enter_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.loading_request, Some(OpenRequest::Resume(_))) {
+            self.cancel_source_selection();
+        }
+        self.interrupt_acceptance();
         self.showing_home = true;
         self.panel = Panel::None;
         self.home.keyboard_cursor = false;
@@ -319,6 +323,30 @@ impl Workbench {
             });
         })
         .detach();
+    }
+
+    pub(crate) fn replace_recent(&mut self, recent: Vec<RecentSession>, cx: &App) {
+        // The briefing follows the filtered row, not its old position in the unfiltered list.
+        let saved_rows = matches!(self.home.nav, HomeNav::Continue | HomeNav::Repo { .. });
+        let selected = if saved_rows {
+            self.home_rows(cx)
+                .get(self.home.selected)
+                .and_then(|(_, row)| match row {
+                    HomeRow::Continue(s) => Some(s.id.clone()),
+                    _ => None,
+                })
+        } else {
+            None
+        };
+        self.recent = recent;
+        self.sync_recent_progress();
+        if let Some(id) = selected {
+            let rows = self.home_rows(cx);
+            self.home.selected = rows
+                .iter()
+                .position(|(_, row)| matches!(row, HomeRow::Continue(s) if s.id == id))
+                .unwrap_or_else(|| clamp_selection(self.home.selected, rows.len()));
+        }
     }
 
     pub(crate) fn home_rows(&self, cx: &App) -> Vec<(Option<&'static str>, HomeRow)> {

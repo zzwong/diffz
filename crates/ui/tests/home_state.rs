@@ -809,7 +809,7 @@ fn a_progress_line_marks_where_its_numbers_are() {
     assert_eq!(marked, ["3/12", "2"]);
 
     let (text, figures) = progress_line(0, 1, 1, "");
-    assert_eq!(text, "0/1 files reviewed · 1 unsent draft");
+    assert_eq!(text, "0/1 file reviewed · 1 unsent draft");
     let marked: Vec<&str> = figures.iter().map(|r| &text[r.clone()]).collect();
     assert_eq!(marked, ["0/1", "1"]);
 }

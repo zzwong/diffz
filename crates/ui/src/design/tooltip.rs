@@ -69,6 +69,7 @@ pub fn tooltip_card(id: impl Into<ElementId>, text: &str, skin: Skin) -> Statefu
     div()
         .id(id)
         .role(Role::Tooltip)
+        .debug_selector(|| format!("tooltip-{words}"))
         .flex()
         .items_center()
         .gap(SPACE_8)

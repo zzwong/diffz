@@ -184,6 +184,116 @@ fn a_failed_open_with_no_review_keeps_its_cause_for_the_body_until_the_next_open
 }
 
 #[gpui_kit::test]
+fn same_id_refresh_survives_reopening_without_saving_the_view(cx: &mut TestAppContext) {
+    use diffz_adapters::{service::Services, store::Store};
+    use diffz_core::provider::{SavedView, WorkbenchServices};
+    use std::sync::Arc;
+
+    let state = tempfile::tempdir().unwrap();
+    let request = OpenRequest::Fixture("F18".into());
+    let fresh = Services::new(state.path(), false)
+        .unwrap()
+        .preview(request.clone(), Default::default())
+        .unwrap()
+        .snapshot;
+    let id = fresh.id.clone();
+    let selected = fresh.patch.files[1].id.clone();
+    let mut saved = SavedView {
+        revision: 7,
+        selected_file: Some(selected.clone()),
+        ..Default::default()
+    };
+    saved.preferences.toggle_reviewed(&fresh.patch.files[0].id);
+    {
+        let store = Store::open(state.path()).unwrap();
+        let mut stale = fresh.clone();
+        stale.comments.clear();
+        stale.overview = Default::default();
+        store.put_snapshot(&stale).unwrap();
+        store.save_view(&id, &saved).unwrap();
+    }
+    let (window, workbench) = offline_workbench(cx);
+    let services = Arc::new(Services::new(state.path(), false).unwrap());
+    let original = cx
+        .update_window(window, |_, _, cx| {
+            workbench.update(cx, |app, cx| {
+                let offline = std::mem::replace(&mut app.services, services);
+                app.open(OpenRequest::Resume(id.clone()), false, cx);
+                offline
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, _, cx| {
+        workbench.update(cx, |app, cx| {
+            assert!(app.active.as_ref().unwrap().snapshot.comments.is_empty());
+            // The store rejects a mismatched patch even if the source claims the current ID.
+            let mut invalid = fresh.clone();
+            invalid.origin = "not the saved source".into();
+            app.open_pending(
+                request.clone(),
+                true,
+                Some((
+                    Default::default(),
+                    Task::ready(Ok(diffz_core::provider::Opened {
+                        snapshot: invalid,
+                        view: saved.clone(),
+                        drafts: vec![],
+                    })),
+                )),
+                cx,
+            );
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, _, cx| {
+        workbench.update(cx, |app, cx| {
+            assert!(
+                app.status.contains("Could not save the refreshed snapshot"),
+                "{}",
+                app.status
+            );
+            assert!(app.active.as_ref().unwrap().snapshot.comments.is_empty());
+            assert!(!app.loading && app.offered.is_none());
+            app.open(request, true, cx);
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, _, cx| {
+        workbench.update(cx, |app, _| {
+            assert!(app.offered.is_none() && !app.loading, "{}", app.status);
+            let active = app.active.as_ref().unwrap();
+            assert_eq!(active.snapshot.comments.len(), 2);
+            assert_eq!(active.progress, (1, 2));
+            assert_eq!(app.viewport.as_ref().unwrap().borrow().file, selected);
+            assert!(app.view_task.is_none());
+            app.services = original;
+        })
+    })
+    .unwrap();
+    let reopened = Services::new(state.path(), false)
+        .unwrap()
+        .open(OpenRequest::Resume(id), Default::default())
+        .unwrap();
+    assert_eq!(
+        reopened.snapshot.overview.description,
+        fresh.overview.description
+    );
+    assert_eq!(reopened.snapshot.overview.decision, fresh.overview.decision);
+    assert_eq!(reopened.snapshot.overview.checks, fresh.overview.checks);
+    assert_eq!(
+        serde_json::to_value(reopened.snapshot.comments).unwrap(),
+        serde_json::to_value(fresh.comments).unwrap()
+    );
+    assert_eq!(
+        serde_json::to_value(reopened.view).unwrap(),
+        serde_json::to_value(saved).unwrap()
+    );
+}
+
+#[gpui_kit::test]
 fn a_failed_open_over_a_review_leaves_the_review_alone(cx: &mut TestAppContext) {
     let (window, workbench) = offline_workbench(cx);
     let request = OpenRequest::Remote {

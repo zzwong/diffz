@@ -3,6 +3,7 @@ mod appearance;
 pub(crate) mod conversation;
 mod profile;
 mod review_flow;
+mod shutdown;
 mod source;
 
 pub(crate) use self::appearance::apply_appearance;
@@ -84,6 +85,18 @@ pub(crate) enum ApprovalRead {
     Read(Vec<diffz_core::trail::ApprovalEvent>),
     Unavailable(String),
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Installation {
+    Resume,
+    Fresh,
+}
+
+pub(crate) struct RevisionOffer {
+    pub opened: Opened,
+    pub reports: Vec<diffz_core::lens::Report>,
+    pub progress: Option<diffz_core::progress::RevisionProgress>,
+}
+
 pub(crate) struct Active {
     pub snapshot: Arc<Snapshot>,
     pub thread_roots: Vec<usize>,
@@ -95,6 +108,16 @@ pub(crate) struct Active {
     pub drafts: Vec<Draft>,
     pub view: SavedView,
     pub view_ack: u64,
+    pub progress: (usize, usize),
+}
+
+impl Active {
+    pub fn count_progress(snapshot: &Snapshot, view: &SavedView) -> (usize, usize) {
+        diffz_core::review_details::reviewed_progress(
+            &view.preferences.viewed,
+            snapshot.patch.files.iter().map(|file| &file.id.0),
+        )
+    }
 }
 /// An open that failed before any review was on screen: what was asked for, and the
 /// message the source gave back.
@@ -169,6 +192,12 @@ pub(crate) struct Workbench {
     /// Why the last open failed while no review was on screen, so the body can say so.
     pub(crate) open_failure: Option<OpenFailure>,
     pub busy: bool,
+    pub(crate) accepting: bool,
+    pub(crate) revision_focus: FocusHandle,
+    pub(crate) failed_close: bool,
+    discarding_on_exit: bool,
+    last_promotion: Installation,
+    promotion_failed: Arc<std::sync::atomic::AtomicBool>,
     pub prepared: Option<PreparedReview>,
     pub verdict: Verdict,
     pub selected_draft: Option<DraftId>,
@@ -180,6 +209,7 @@ pub(crate) struct Workbench {
     pub blame_busy: bool,
     pub overview_hovered: bool,
     pub overview_focus: FocusHandle,
+    pub reviewed_focus: FocusHandle,
     /// What the context panel shows. A review that lacks it shows Description instead.
     pub context_kind: crate::review_panels::ContextKind,
     pub context_menu: bool,
@@ -202,8 +232,10 @@ pub(crate) struct Workbench {
     pub export_context: Option<ContextExport>,
     pub outbox: Vec<OutboxEntry>,
     pub recent: Vec<RecentSession>,
+    recent_write: Option<smol::channel::Sender<()>>,
+    recent_read: Option<Task<()>>,
     /// A newer revision found by a refresh, with its lens reports, until it is accepted.
-    pub offered: Option<(Opened, Vec<diffz_core::lens::Report>)>,
+    pub offered: Option<RevisionOffer>,
     pub last_request: Option<OpenRequest>,
     pub search_hits: Vec<presentation::SearchHit>,
     pub search_index: usize,
@@ -231,6 +263,7 @@ pub(crate) struct Workbench {
     revisions_cancel: Cancellation,
     draft_saves: HashMap<DraftId, review_flow::DraftSave>,
     pub view_task: Option<Task<()>>,
+    view_error: Option<String>,
     pub browser: FileBrowserState,
     pub panel_focus: FocusHandle,
     pub(crate) focus_diff_after_install: bool,
@@ -417,24 +450,14 @@ impl Workbench {
             },
         ));
         subscriptions.push(cx.observe_window_bounds(window, |_, _, cx| cx.notify()));
-        subscriptions.push(cx.on_app_quit(|app: &mut Self, _| {
+        subscriptions.push(cx.on_app_quit(|app: &mut Self, cx| {
             app.media.close();
-            std::future::ready(())
+            app.flush_on_shutdown(cx)
         }));
         subscriptions.push(cx.on_release(|app: &mut Self, _| app.media.close()));
         let weak = cx.entity().downgrade();
         window.on_window_should_close(cx, move |_, cx| {
-            weak.update(cx, |app, cx| {
-                if app.unsaved() || app.busy {
-                    app.status = "Close blocked: saves/publication still running. Failed drafts are kept in memory; export before closing.".into();
-                    cx.notify();
-                    false
-                } else {
-                    app.open_cancel.cancel();
-                    app.media.close();
-                    true
-                }
-            }).unwrap_or(true)
+            weak.update(cx, Self::can_close).unwrap_or(true)
         });
         let home = crate::home::HomeState::new(&services, window, cx);
         subscriptions.push(cx.subscribe(
@@ -524,6 +547,12 @@ impl Workbench {
             loading_request: None,
             open_failure: None,
             busy: false,
+            accepting: false,
+            revision_focus: cx.focus_handle(),
+            failed_close: false,
+            discarding_on_exit: false,
+            last_promotion: Installation::Fresh,
+            promotion_failed: Default::default(),
             prepared: None,
             verdict: Verdict::Comment,
             selected_draft: None,
@@ -534,6 +563,7 @@ impl Workbench {
             blame_busy: false,
             overview_hovered: false,
             overview_focus: cx.focus_handle(),
+            reviewed_focus: cx.focus_handle(),
             context_kind: Default::default(),
             context_menu: false,
             context_anchor: crate::design::AnchorSlot::new(),
@@ -551,6 +581,8 @@ impl Workbench {
             export_context: None,
             outbox: vec![],
             recent: vec![],
+            recent_write: None,
+            recent_read: None,
             offered: None,
             last_request: None,
             search_hits: vec![],
@@ -576,7 +608,11 @@ impl Workbench {
             revisions_cancel: Cancellation::default(),
             draft_saves: HashMap::new(),
             view_task: None,
-            browser: FileBrowserState::new(cx.focus_handle().tab_stop(true)),
+            view_error: None,
+            browser: FileBrowserState::new(
+                cx.focus_handle().tab_stop(true),
+                cx.focus_handle().tab_stop(true),
+            ),
             panel_focus: cx.focus_handle().tab_stop(false),
             focus_diff_after_install: false,
             return_focus: None,
@@ -605,24 +641,37 @@ impl Workbench {
             .map(Skin::from_theme)
             .unwrap_or_else(|| Skin::new(self.dark))
     }
+    pub(crate) fn interrupt_acceptance(&mut self) {
+        if self.accepting {
+            self.open_generation += 1;
+        }
+    }
     pub fn unsaved(&self) -> bool {
         self.active
             .as_ref()
             .is_some_and(|a| a.drafts.iter().any(|d| !d.is_saved()) || a.view.revision > a.view_ack)
     }
     pub fn save_settings(&mut self, cx: &mut Context<Self>) {
-        if let Err(e) = self.services.save_settings(self.settings.clone()) {
-            self.status = format!("Could not save settings: {e}");
-        }
+        // Settings share the SQLite connection with background review saves.
+        let settings = self.settings.clone();
+        self.queue_write(
+            move |s| s.save_settings(settings),
+            None,
+            "Could not save settings",
+            cx,
+        );
         cx.notify();
     }
     pub fn schedule_view_save(&mut self, cx: &mut Context<Self>) {
+        self.interrupt_acceptance();
+        self.failed_close = false;
         // Read the canvas anchor at execution time; its newest value appears only after the next paint.
         let Some(a) = &mut self.active else { return };
         a.view.revision = a.view.revision.saturating_add(1);
         let revision = a.view.revision;
         let id = a.snapshot.id.clone();
         let services = self.services.clone();
+        self.view_error = None;
         self.view_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(250))
@@ -644,9 +693,10 @@ impl Workbench {
                 .await;
             let _ = this.update(cx, |app, cx| {
                 if let Some(a) = app.active.as_mut().filter(|a| a.snapshot.id == id) {
+                    app.view_task = None;
                     match result {
                         Ok(()) => a.view_ack = a.view_ack.max(revision),
-                        Err(e) => app.status = format!("View not saved: {}", e.message),
+                        Err(e) => app.view_error = Some(format!("View not saved: {}", e.message)),
                     }
                 }
                 cx.notify();
@@ -661,37 +711,92 @@ impl Workbench {
         cx.notify();
     }
     pub(crate) fn hide_recent(&mut self, id: Option<SnapshotId>, cx: &mut Context<Self>) {
-        let services = self.services.clone();
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { services.hide_recent(id) })
-                .await;
-            let _ = this.update(cx, |a, c| {
-                match result {
-                    Ok(()) => {
-                        a.status =
-                            "Gone from the recent list. Drafts and saved reviews are kept.".into();
-                        a.refresh_recent(c);
-                    }
-                    Err(e) => a.status = e.message,
-                }
-                c.notify();
-            });
-        })
-        .detach();
+        self.write_recent(
+            move |services| services.hide_recent(id),
+            Some("Gone from the recent list. Drafts and saved reviews are kept."),
+            cx,
+        );
     }
-    pub fn refresh_recent(&mut self, cx: &mut Context<Self>) {
-        let s = self.services.clone();
+    // Closing the channel releases every waiter, including a newer open that supersedes
+    // an earlier waiter. Cancelling a read must never cancel an installed review's write.
+    pub(crate) fn wait_for_recent_writes(&self) -> impl Future<Output = ()> + use<> {
+        let pending = self.recent_write.clone();
+        async move {
+            if let Some(pending) = pending {
+                pending.closed().await;
+            }
+        }
+    }
+    fn write_recent(
+        &mut self,
+        write: impl FnOnce(&dyn WorkbenchServices) -> Result<(), ServiceError> + Send + 'static,
+        success: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) {
+        self.queue_write(write, success, "Could not update recent reviews", cx);
+        self.refresh_recent(cx);
+    }
+    fn queue_write(
+        &mut self,
+        write: impl FnOnce(&dyn WorkbenchServices) -> Result<(), ServiceError> + Send + 'static,
+        success: Option<&'static str>,
+        failure: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        let prior = self.wait_for_recent_writes();
+        let (pending, done) = smol::channel::bounded(1);
+        self.recent_write = Some(pending);
+        let services = self.services.clone();
+        let task = cx.background_spawn(async move {
+            prior.await;
+            let result = write(services.as_ref());
+            drop(done);
+            result
+        });
         cx.spawn(async move |this, cx| {
-            let r = cx.background_spawn(async move { s.recent() }).await;
+            let result = task.await;
             let _ = this.update(cx, |app, cx| {
-                if let Ok(v) = r {
-                    app.recent = v;
-                }
+                app.status = match (result, success) {
+                    // Finishing an unrelated settings write can make Retry Saving
+                    // available again for a failed review write.
+                    (Ok(()), None) => {
+                        if app.can_retry_saves() {
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    (Ok(()), Some(message)) => message.into(),
+                    (Err(e), _) => format!("{failure}: {}", e.message),
+                };
                 cx.notify();
             });
         })
         .detach();
+    }
+    // Home can open before the debounced view write reaches the store.
+    pub(crate) fn sync_recent_progress(&mut self) {
+        if let Some(active) = &self.active
+            && let Some(session) = self.recent.iter_mut().find(|s| s.id == active.snapshot.id)
+        {
+            (session.reviewed_files, session.total_files) = active.progress;
+        }
+    }
+    pub fn refresh_recent(&mut self, cx: &mut Context<Self>) {
+        let s = self.services.clone();
+        let writes = self.wait_for_recent_writes();
+        // An older Home read may finish after a more recent installation.
+        self.recent_read = Some(cx.spawn(async move |this, cx| {
+            writes.await;
+            let r = cx.background_spawn(async move { s.recent() }).await;
+            let _ = this.update(cx, |app, cx| {
+                if let Ok(v) = r
+                    && !app.install_failed()
+                {
+                    app.replace_recent(v, cx);
+                }
+                cx.notify();
+            });
+        }));
     }
     pub fn refresh_outbox(&mut self, cx: &mut Context<Self>) {
         let s = self.services.clone();
@@ -870,12 +975,11 @@ pub fn launch(services: Arc<dyn WorkbenchServices>, mut options: LaunchOptions) 
             let initial_services = services.clone();
             let initial_task = options.initial.clone().map(|request| {
                 cx.background_executor()
-                    .spawn(async move { initial_services.open(request, cancel) })
+                    .spawn(async move { initial_services.preview(request, cancel) })
             });
             gpui_kit::init(cx);
             commands::bind(cx);
             cx.on_app_quit(crate::media::MediaView::drain).detach();
-            cx.on_action(|_: &commands::Quit, cx| cx.quit());
             cx.set_menus(commands::menus());
             cx.activate(true);
             crate::theme::configure_typography(cx, options.font_family.as_deref());
@@ -912,6 +1016,7 @@ pub fn launch(services: Arc<dyn WorkbenchServices>, mut options: LaunchOptions) 
                                 cx,
                             )
                         });
+                        Workbench::bind_quit(&view, cx);
                         match options.initial.zip(initial_task) {
                             Some((request, task)) => {
                                 view.update(cx, |app, cx| {
@@ -1081,8 +1186,12 @@ mod lens_test;
 #[cfg(test)]
 mod media_test;
 #[cfg(test)]
+mod progress_test;
+#[cfg(test)]
 mod revisions_test;
 #[cfg(test)]
 mod rich_ownership_test;
 #[cfg(test)]
 mod source_test;
+#[cfg(test)]
+mod switch_test;
