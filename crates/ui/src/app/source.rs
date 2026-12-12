@@ -334,7 +334,9 @@ impl Workbench {
                         app.source_choices = e.choices;
                         app.source_choice_index = 0;
                         if app.source_choices.is_some() {
+                            app.media.suspend_panel();
                             app.panel = Panel::Open;
+                            cx.with_window(cx.entity_id(), |window, cx| app.panel_focus.focus(window, cx));
                             app.reveal_source_choice();
                         }
                         #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -365,6 +367,9 @@ impl Workbench {
             self.cancel_source_selection();
         }
         self.interrupt_acceptance();
+        if panel != Panel::None {
+            self.media.suspend_panel();
+        }
         self.panel = panel;
     }
     pub(crate) fn reveal_source_choice(&self) {

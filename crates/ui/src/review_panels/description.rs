@@ -10,17 +10,30 @@ use gpui_kit::{prelude::*, *};
 use std::sync::Arc;
 
 impl Workbench {
-    fn description_visible(&self) -> bool {
-        !self.showing_home
+    fn showing_description(&self) -> bool {
+        self.active.is_some()
+            && !self.showing_home
             && self.inspector_visible
-            && self.media.viewer.is_none()
             && self.shown_kind() == ContextKind::Description
     }
 
-    pub(crate) fn prepare_description(&mut self, cx: &mut Context<Self>) {
-        if !self.description_visible() {
+    fn description_foreground(&self, window: &Window) -> bool {
+        self.showing_description()
+            && self.panel == crate::app::Panel::None
+            && !self.context_menu
+            && self.media.viewer.is_none()
+            && window.is_window_active()
+            && window.is_visible()
+            && !self.files_cover_overview(window)
+    }
+
+    pub(crate) fn prepare_description(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.description_foreground(window) {
             self.media.suspend_panel();
-            return;
+            // A covered panel still draws guarded prose; projection does no I/O.
+            if !self.showing_description() {
+                return;
+            }
         }
         let Some(active) = &self.active else { return };
         let snapshot = active.snapshot.clone();
@@ -64,18 +77,31 @@ impl Workbench {
         .detach();
     }
 
+    /// The store identifies the review. Exposure distinguishes visits to the
+    /// same panel, including a modal opened and closed between two frames.
+    fn description_frame(&self, window: &Window) -> Option<(u64, u64)> {
+        if !self.description_foreground(window) {
+            return None;
+        }
+        Some((
+            self.media.store.as_ref()?.generation(),
+            self.media.description.as_ref()?.exposure,
+        ))
+    }
+
     pub(super) fn description_blocks(
         &self,
         description: &Description,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let skin = self.skin();
-        let generation = self
-            .media
-            .store
-            .as_ref()
-            .expect("description store")
-            .generation();
+        // A dismissal can run earlier in the same event. Check what was
+        // painted as well as what is in front when the event arrives.
+        let frame = self.description_frame(window);
+        let current = move |app: &Self, window: &Window| {
+            frame.is_some() && app.description_frame(window) == frame
+        };
         let mut column = div()
             .w_full()
             .flex_shrink_0()
@@ -106,19 +132,39 @@ impl Workbench {
                         focus: Some(&p.focus),
                         on: Ground::Surface,
                     };
-                    let block = image.draw(
-                        skin,
-                        cx.listener(move |app, _, window, cx| {
-                            if app.current_panel(generation) {
-                                app.activate_picture(i, load, window, cx);
-                            }
-                        }),
-                    );
+                    let press = cx.listener(move |app, _, window, _| {
+                        if current(app, window)
+                            && let Some(d) = &mut app.media.description
+                        {
+                            d.pointer_down = Some(i);
+                        }
+                    });
+                    let click = cx.listener(move |app, event: &ClickEvent, window, cx| {
+                        if !current(app, window) {
+                            return;
+                        }
+                        // GPUI preserves a pending mouse click by element ID,
+                        // even if a new review reuses that occurrence index.
+                        if !matches!(event, ClickEvent::Keyboard(_))
+                            && app
+                                .media
+                                .description
+                                .as_mut()
+                                .and_then(|d| d.pointer_down.take())
+                                != Some(i)
+                        {
+                            return;
+                        }
+                        app.activate_picture(i, load, window, cx);
+                    });
+                    let block = image
+                        .draw(skin, click)
+                        .on_mouse_down(MouseButton::Left, press);
                     column = column.child(description.list.item(("description-item", i), block));
                 }
             }
         }
-        if !self.description_visible() {
+        if frame.is_none() {
             return column.into_any_element();
         }
         // The scroll clip, not the preferred panel width or an estimated row
@@ -126,8 +172,10 @@ impl Workbench {
         let previous = description.visible.clone();
         let this = cx.weak_entity();
         column
-            .on_key_down(cx.listener(|app, event, window, _| {
-                if let Some(d) = &mut app.media.description {
+            .on_key_down(cx.listener(move |app, event, window, _| {
+                if current(app, window)
+                    && let Some(d) = &mut app.media.description
+                {
                     d.keys.arm(event, window);
                 }
             }))
@@ -140,10 +188,9 @@ impl Workbench {
                     .collect();
                 if previous != visible {
                     let this = this.clone();
-                    window.defer(cx, move |_, cx| {
+                    window.defer(cx, move |window, cx| {
                         let _ = this.update(cx, |app, cx| {
-                            // A fitted viewer can open after prepaint but before delivery.
-                            if app.current_panel(generation) {
+                            if current(app, window) {
                                 let jobs = app.media.panel_jobs(visible);
                                 let snapshot = app.active.as_ref().unwrap().snapshot.clone();
                                 app.run_media_jobs(&snapshot, jobs, cx);
@@ -154,15 +201,6 @@ impl Workbench {
                 }
             })
             .into_any_element()
-    }
-
-    fn current_panel(&self, generation: u64) -> bool {
-        self.description_visible()
-            && self
-                .media
-                .store
-                .as_ref()
-                .is_some_and(|s| s.generation() == generation)
     }
 
     fn image_mat(&self, i: usize, image: &Occurrence, scroll: &ScrollHandle) -> ImageMat {

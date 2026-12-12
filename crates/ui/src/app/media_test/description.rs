@@ -1,3 +1,4 @@
+mod foreground;
 mod geometry;
 use super::*;
 use crate::review_panels::ContextKind;
@@ -26,7 +27,10 @@ fn open<'a>(
     blobs: Arc<Blobs>,
 ) -> (Entity<Workbench>, &'a mut VisualTestContext) {
     let (app, v) = crate::app::rich_ownership_test::rooted_workbench(cx);
-    v.update(|_, cx| crate::commands::bind(cx));
+    v.update(|w, cx| {
+        w.activate_window();
+        crate::commands::bind(cx);
+    });
     v.simulate_resize(size(px(900.), px(620.)));
     v.update(|w, cx| {
         app.update(cx, |app, cx| {

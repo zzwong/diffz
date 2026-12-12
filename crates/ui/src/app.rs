@@ -51,7 +51,7 @@ pub struct Handoff {
     pub accepted_at: Instant,
     pub reply: Box<dyn FnOnce(Result<(), String>) + Send>,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Panel {
     None,
     Open,
@@ -460,11 +460,24 @@ impl Workbench {
             app.flush_on_shutdown(cx)
         }));
         subscriptions.push(cx.on_release(|app: &mut Self, _| app.media.close()));
-        subscriptions.push(cx.observe_window_activation(window, |app, _, _| {
+        subscriptions.push(cx.observe_window_activation(window, |app, window, cx| {
+            if !window.is_window_active() {
+                app.media.suspend_panel();
+            }
             // A key may have been released in another window.
             if let Some(d) = &mut app.media.description {
                 d.keys = Default::default();
             }
+            cx.notify();
+        }));
+        let weak = cx.weak_entity();
+        subscriptions.push(window.observe_window_visibility(move |visibility, _, cx| {
+            let _ = weak.update(cx, |app, cx| {
+                if !visibility.is_visible() {
+                    app.media.suspend_panel();
+                }
+                cx.notify();
+            });
         }));
         let weak = cx.entity().downgrade();
         window.on_window_should_close(cx, move |_, cx| {

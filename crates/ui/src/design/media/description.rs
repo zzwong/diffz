@@ -34,8 +34,8 @@ fn wrap_host(host: &str) -> String {
     label
 }
 
-#[derive(Clone, Copy)]
 struct PromptLayout {
+    tip: Rc<crate::design::tooltip::TipBounds>,
     bounds: Bounds<Pixels>,
     clip: Bounds<Pixels>,
     offset: Point<Pixels>,
@@ -43,8 +43,12 @@ struct PromptLayout {
 }
 
 impl PromptLayout {
-    fn visible(self, scroll: &ScrollHandle, window: &Window) -> bool {
-        self.offset == scroll.offset()
+    fn visible(&self, scroll: &ScrollHandle, window: &Window) -> bool {
+        !self
+            .tip
+            .get()
+            .is_some_and(|tip| tip.intersects(&self.bounds))
+            && self.offset == scroll.offset()
             && self.window_size == window.viewport_size()
             && self.bounds.size.width > px(0.)
             && self.bounds.size.height > px(0.)
@@ -131,12 +135,13 @@ impl DescriptionImage<'_> {
                     + px(Ty::Caption.line_height() * label.lines().count() as f32);
                 // Bind the hit target to this frame's actual disclosure, not
                 // the intersection used to schedule already permitted reads.
-                let prompt = Rc::new(std::cell::Cell::<Option<PromptLayout>>::default());
+                let prompt = Rc::new(std::cell::RefCell::<Option<PromptLayout>>::default());
                 let measured = prompt.clone();
                 let viewport = scroll.clone();
                 let focus = self.focus.cloned();
                 let disclosed = move |window: &mut Window, cx: &mut App| {
-                    let Some(layout) = prompt.get() else {
+                    let prompt = prompt.borrow();
+                    let Some(layout) = prompt.as_ref() else {
                         return false;
                     };
                     if layout.visible(&scroll, window) {
@@ -201,9 +206,10 @@ impl DescriptionImage<'_> {
                                     .test_support()
                                     .child(load),
                             )
-                            .on_children_prepainted(move |children, window, _| {
+                            .on_children_prepainted(move |children, window, cx| {
                                 let bounds = children[0].union(&children[1].dilate(SPACE_4));
-                                measured.set(Some(PromptLayout {
+                                measured.replace(Some(PromptLayout {
+                                    tip: crate::design::tooltip::watch_tip(window, cx),
                                     bounds,
                                     clip: window
                                         .content_mask()

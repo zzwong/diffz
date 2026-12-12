@@ -32,7 +32,9 @@ impl Render for Workbench {
             self.diff_focus.focus(window, cx);
         }
         self.media.restore_diff_focus(&self.diff_focus, window, cx);
-        self.prepare_description(cx);
+        // The description prompt must use the same panel geometry as this frame.
+        let inspector_floats = !self.showing_home && self.layout_panels(window);
+        self.prepare_description(window, cx);
         for image in self.media.take_retired() {
             cx.drop_image(image, Some(window));
         }
@@ -207,7 +209,7 @@ impl Render for Workbench {
             }
             body = body.child(source);
             if show_inspector && !overlay_inspector {
-                body = body.child(self.inspector(cx));
+                body = body.child(self.inspector(window, cx));
             }
             if self.files_visible {
                 body = body.child(self.panel_divider(true, cx));
@@ -229,7 +231,7 @@ impl Render for Workbench {
                         .h_flex()
                         // Without this a click on the panel also reaches the diff beneath.
                         .occlude()
-                        .child(self.inspector(cx))
+                        .child(self.inspector(window, cx))
                         .child(self.panel_divider(false, cx)),
                 );
             }

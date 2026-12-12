@@ -10,6 +10,9 @@ pub(crate) struct Description {
     pub parts: Vec<Part>,
     pub visible: Vec<usize>,
     pub keys: PictureKeys,
+    pub pointer_down: Option<usize>,
+    /// A measurement or press must not survive even a brief interruption.
+    pub exposure: u64,
 }
 
 /// Keep key lifetimes independent of focus and of which mat is currently drawn.
@@ -114,14 +117,20 @@ impl Description {
             parts: Vec::new(),
             visible: Vec::new(),
             keys: PictureKeys::default(),
+            pointer_down: None,
+            exposure: 0,
         }
     }
 
     /// Even an unmarked second down must not arm GPUI's click on release.
     /// Track the whole window, but only suppress clicks on our own controls.
     pub fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window) {
-        self.keys.armed = None;
-        if let Some(button) = PictureKeys::button(&event.keystroke.key)
+        let button = PictureKeys::button(&event.keystroke.key);
+        // A matching repeat may continue a disclosed press, never start one.
+        if !event.is_held || self.keys.armed != button || event.keystroke.modifiers.modified() {
+            self.keys.armed = None;
+        }
+        if let Some(button) = button
             && !event.is_held
             && std::mem::replace(self.keys.held(button), true)
             && self.picture_focused(window)
@@ -174,11 +183,17 @@ impl MediaView {
     /// Withdraw demand immediately, before a slot or a completed read can
     /// advance the queue. Keep the projection and any pinned viewer intact.
     pub fn suspend_panel(&mut self) {
-        if let (Some(description), Some(store)) = (&mut self.description, &mut self.store)
-            && !description.visible.is_empty()
-        {
+        let Some(description) = &mut self.description else {
+            return;
+        };
+        description.keys.armed = None;
+        description.pointer_down = None;
+        description.exposure += 1;
+        if !description.visible.is_empty() {
             description.visible.clear();
-            store.suspend_panel();
+            if let Some(store) = &mut self.store {
+                store.suspend_panel();
+            }
         }
     }
 
