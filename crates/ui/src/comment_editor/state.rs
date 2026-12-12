@@ -26,6 +26,7 @@ pub(crate) struct ComposerState {
     pub retry_focus: FocusHandle,
     pub body_scroll: ScrollHandle,
     body_target: Option<BodyTarget>,
+    pub(super) inserted_caret: Option<usize>,
     pub draft_input: Entity<TextareaState>,
     pub table_columns_input: Entity<InputState>,
     pub table_rows_input: Entity<InputState>,
@@ -60,6 +61,7 @@ impl ComposerState {
             retry_focus: cx.focus_handle(),
             body_scroll: ScrollHandle::new(),
             body_target: None,
+            inserted_caret: None,
             table_buttons: TableButtons {
                 fewer: std::array::from_fn(|_| cx.focus_handle()),
                 more: std::array::from_fn(|_| cx.focus_handle()),
@@ -92,8 +94,22 @@ impl ComposerState {
         width: Pixels,
         warning: bool,
         window: &Window,
-        cx: &App,
+        cx: &mut App,
     ) {
+        if let Some(caret) = self.inserted_caret.take() {
+            // Kit clamps selection scrolling to the last layout. Ask again once
+            // the inserted lines and the field without the picker have been measured.
+            let input = self.draft_input.clone();
+            window.defer(cx, move |window, cx| {
+                input.update(cx, |input, cx| {
+                    if input.focus_handle(cx).is_focused(window)
+                        && input.selected_range() == (caret..caret)
+                    {
+                        input.set_selected_range(caret..caret, cx);
+                    }
+                });
+            });
+        }
         let input = self.draft_input.read(cx);
         // The toolbar, field and optional warning are consecutive body children.
         let index = if self.toolbar_focus.contains_focused(window, cx) {
@@ -139,9 +155,15 @@ impl ComposerState {
     pub fn sync_menu_focus(&mut self, window: &Window, cx: &App) {
         // Read focus before layout. The cursor can stay on the same reply while
         // the wheel moves it out of sight and Tab moves focus into its button.
+        let arrows = self.comment_slash == Some(SlashMenu::Replies)
+            && self
+                .draft_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window);
         let target = window
             .focused(cx)
-            .filter(|_| self.menu_focus.contains_focused(window, cx))
+            .filter(|_| arrows || self.menu_focus.contains_focused(window, cx))
             .map(|focus| (focus, window.viewport_size()));
         if self.menu_target == target {
             return;
@@ -151,6 +173,8 @@ impl ComposerState {
             return;
         };
         let row = match self.comment_slash {
+            // The textarea keeps focus while the arrows move past the Back header.
+            Some(SlashMenu::Replies) if arrows => self.comment_slash_index + 1,
             Some(SlashMenu::Replies) => {
                 let Some(index) = self.reply_controls.iter().position(|h| h == focus) else {
                     return;
@@ -171,6 +195,7 @@ impl ComposerState {
     pub fn reset(&mut self) {
         self.body_scroll = ScrollHandle::new();
         self.body_target = None;
+        self.inserted_caret = None;
         self.menu_scroll = ScrollHandle::new();
         self.menu_target = None;
         self.reply_controls.clear();

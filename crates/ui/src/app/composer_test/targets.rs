@@ -1,7 +1,7 @@
 use super::*;
 use diffz_core::{
     annotation::{Anchor, Annotation, Severity},
-    domain::{DraftId, Snapshot, SourceSelection},
+    domain::{DraftId, SavedReply, Snapshot, SourceSelection},
 };
 
 #[gpui_kit::test]
@@ -367,6 +367,128 @@ fn annotated_range(
         w.render_frame(c);
     });
     (app, cx)
+}
+
+fn open_seventh_reply(app: &Entity<Workbench>, cx: &mut VisualTestContext) {
+    cx.update(|_, c| {
+        app.update(c, |a, _| {
+            a.settings.saved_replies = (1..=30)
+                .map(|i| SavedReply {
+                    title: format!("Stop {i:02}"),
+                    body: format!("Stop {i:02}\nCheck the platform."),
+                })
+                .collect();
+        })
+    });
+    cx.simulate_keystrokes("down down enter");
+    for _ in 0..7 {
+        cx.simulate_keystrokes("down");
+    }
+}
+
+#[gpui_kit::test]
+fn composer_resize_keeps_the_arrow_selected_reply_visible(cx: &mut TestAppContext) {
+    let (app, cx) = annotated_range(cx, true);
+    cx.simulate_keystrokes("c n o t e space /");
+    open_seventh_reply(&app, cx);
+    for height in [620., 520.] {
+        cx.simulate_resize(size(px(900.), px(height)));
+        cx.update(|w, c| {
+            w.render_frame(c);
+            let editor = &app.read(c).composer;
+            assert!(editor.draft_input.read(c).focus_handle(c).is_focused(w));
+            assert_eq!(editor.reply_cursor(w, true), Some(7));
+            let scroll = &editor.menu_scroll;
+            // Back and Save precede the replies. Child bounds exclude the scroll offset.
+            let mut row = scroll.bounds_for_item(8).unwrap();
+            row.origin += scroll.offset();
+            assert_eq!(scroll.bounds().intersect(&row), row, "height {height}");
+        });
+    }
+    cx.simulate_keystrokes("enter");
+    cx.update(|_, c| {
+        assert_eq!(
+            draft(app.read(c)).body,
+            "note \n\nStop 07\nCheck the platform."
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn composer_table_reveals_the_inserted_caret(cx: &mut TestAppContext) {
+    inserted_caret(cx, SlashMenu::Table, 4, "| x  |   |   |");
+}
+
+#[gpui_kit::test]
+fn composer_language_reveals_the_inserted_caret(cx: &mut TestAppContext) {
+    inserted_caret(cx, SlashMenu::Language, 3, "x");
+}
+
+#[gpui_kit::test]
+fn composer_reply_reveals_the_inserted_caret(cx: &mut TestAppContext) {
+    inserted_caret(cx, SlashMenu::Replies, 3, "Check the platform.x");
+}
+
+fn inserted_caret(cx: &mut TestAppContext, menu: SlashMenu, line: usize, typed: &str) {
+    let (app, cx) = annotated_range(cx, false);
+    cx.simulate_keystrokes("c n o t e space /");
+    match menu {
+        SlashMenu::Table => cx.simulate_keystrokes("enter tab"),
+        SlashMenu::Language => cx.simulate_keystrokes("down enter"),
+        SlashMenu::Replies => open_seventh_reply(&app, cx),
+        SlashMenu::Commands => unreachable!(),
+    }
+    let before = cx.update(|w, c| {
+        let editor = &app.read(c).composer;
+        assert_eq!(editor.comment_slash, Some(menu));
+        if menu == SlashMenu::Table {
+            let columns = editor.table_columns_input.read(c);
+            assert!(columns.focus_handle(c).is_focused(w));
+        }
+        draft(app.read(c)).clone()
+    });
+    cx.simulate_keystrokes("enter");
+    cx.update(|w, c| w.render_frame(c));
+    let field = cx.update(|w, c| {
+        w.render_frame(c);
+        let a = app.read(c);
+        let input = a.composer.draft_input.read(c);
+        assert_eq!(a.composer.comment_slash, None);
+        assert!(input.focus_handle(c).is_focused(w));
+        assert_eq!(input.cursor_position().line as usize, line);
+        assert_eq!(draft(a).id, before.id);
+        assert_eq!(draft(a).version, before.version + 1);
+        assert_eq!(input.value().as_ref(), draft(a).body);
+        let geometry = input.prepaint_caret_geometry().expect("inserted caret");
+        let caret = geometry.cursor_bounds();
+        let field = geometry.input_bounds();
+        assert_eq!(field.intersect(&caret), caret, "caret outside {field:?}");
+        assert_eq!(a.composer.body_scroll.bounds().intersect(&field), field);
+        assert!(input.scroll_offset().y < px(0.));
+        field
+    });
+    if menu == SlashMenu::Table {
+        // A later redraw must not pull the reader back to the inserted cell.
+        cx.simulate_event(gpui_kit::ScrollEvent {
+            position: field.center(),
+            delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(360.))),
+            ..Default::default()
+        });
+        cx.update(|w, c| w.render_frame(c));
+        cx.update(|w, c| {
+            w.render_frame(c);
+            let input = app.read(c).composer.draft_input.read(c);
+            assert_eq!(input.scroll_offset().y, px(0.));
+            assert_eq!(draft(app.read(c)).version, before.version + 1);
+        });
+    }
+    cx.simulate_keystrokes("x");
+    cx.update(|_, c| {
+        let edited = draft(app.read(c));
+        assert_eq!(edited.id, before.id);
+        assert_eq!(edited.version, before.version + 2);
+        assert_eq!(edited.body.lines().nth(line), Some(typed));
+    });
 }
 
 #[gpui_kit::test]

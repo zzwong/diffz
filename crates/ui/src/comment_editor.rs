@@ -207,6 +207,7 @@ impl Workbench {
             block_context(edit, &text[..replace.start], &text[replace.end..])
         };
         self.edit_comment(edit, range, window, cx);
+        self.composer.inserted_caret = Some(self.composer.draft_input.read(cx).cursor());
     }
 
     fn matching_comment_commands(&self) -> Vec<SlashCommand> {
