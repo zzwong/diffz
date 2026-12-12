@@ -1,5 +1,5 @@
-//! Changed images in local and GitHub PR reviews: which files are drawn, the store that reads
-//! and decodes them, the 2-up compare shown in place of the diff rows, and the viewer.
+//! Changed files and description pictures share a read and decode store and
+//! a fitted viewer. Only changed files have a two-sided comparison.
 mod compare;
 mod comparison;
 mod pixels;
@@ -424,7 +424,7 @@ fn decode(bytes: Vec<u8>, job: &Job, budget: Budget, local: bool) -> Outcome {
     }
 }
 
-/// The viewer's place: which file and side it shows, and the card it was opened from.
+/// The viewer's place and opener: a file side or a description occurrence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ViewerAt {
     File {
@@ -435,8 +435,8 @@ pub(crate) enum ViewerAt {
     Description(usize),
 }
 
-/// The workbench's images: the open review's store, the viewer and the focus handles of the
-/// two cards, which the viewer gives focus back to.
+/// The open review's images and viewer. File sides have fixed return handles;
+/// each description occurrence owns its own handle for the life of the review.
 pub(crate) struct MediaView {
     pub store: Option<MediaStore>,
     compare: comparison::Comparison,

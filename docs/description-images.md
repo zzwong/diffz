@@ -1,6 +1,6 @@
 # GitHub description images
 
-In a GitHub.com pull request, Description shows standalone PNG and JPEG screenshots between paragraphs. A visible GitHub attachment loads automatically. For other supported hosts the card names the host and waits for Load. Click a picture or press Enter to see it fitted to the window. Esc returns to the picture. Inline and table images stay text or links.
+In a GitHub.com pull request, Description shows standalone PNG and JPEG screenshots between paragraphs. A visible GitHub attachment loads automatically. For other supported hosts the card names the host and waits for Load. If scrolling cuts off the host or the button, the first press only brings them into view. Press Load again with both fully visible to request that picture. Click a picture or press Enter to see it fitted to the window. Esc returns to the picture. Inline and table images stay text or links.
 
 The panel requests only pictures that intersect its scroll clip. Closing it cancels pending requests. A viewer keeps its picture while the panel scrolls. Switching or refreshing the review clears consent and invalidates outstanding work, even at the same head. The file pair and description share two read and decode slots and a 192 MiB texture budget including borders. If retiring offscreen pictures is not enough, a notice replaces a preview rather than requesting it repeatedly.
 

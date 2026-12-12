@@ -7,7 +7,7 @@ impl Gallery {
         let external = if self.description_loaded {
             ready()
         } else {
-            ImageMat::Load("images.example.org".into())
+            ImageMat::Load("images.example.org".into(), self.scroll.clone())
         };
         let samples = [
             ImageMat::Pending,
@@ -30,7 +30,7 @@ impl Gallery {
                 4 => Some(&self.description_focus[1]),
                 _ => None,
             };
-            let load = matches!(mat, ImageMat::Load(_));
+            let load = matches!(mat, ImageMat::Load(..));
             let dimensions =
                 (index < 3 || matches!(mat, ImageMat::Ready(..))).then_some((320, 200));
             let block = DescriptionImage {

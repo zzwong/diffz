@@ -89,7 +89,6 @@ impl Workbench {
             .flex_col()
             .gap(SPACE_8);
         let mut eligible = Vec::new();
-        let mut measured = 0;
         for (i, part) in description.parts.iter().enumerate() {
             match part {
                 Part::Text(text) => {
@@ -103,8 +102,8 @@ impl Workbench {
                     if p.allowed() {
                         eligible.push(i);
                     }
-                    let mat = self.image_mat(i, p);
-                    let load = matches!(mat, ImageMat::Load(_));
+                    let mat = self.image_mat(i, p, &description.list.scroll);
+                    let load = matches!(mat, ImageMat::Load(..));
                     let image = DescriptionImage {
                         index: i,
                         name: p.name(),
@@ -121,15 +120,7 @@ impl Workbench {
                             }
                         }),
                     );
-                    if p.picture.dimensions.is_none() && p.natural.is_some() {
-                        measured += 1;
-                    }
-                    column = column.child(
-                        description
-                            .list
-                            .item(("description-item", i), block)
-                            .layout_revision(measured),
-                    );
+                    column = column.child(description.list.item(("description-item", i), block));
                 }
             }
         }
@@ -171,10 +162,12 @@ impl Workbench {
                 .is_some_and(|s| s.generation() == generation)
     }
 
-    fn image_mat(&self, i: usize, image: &Occurrence) -> ImageMat {
+    fn image_mat(&self, i: usize, image: &Occurrence, scroll: &ScrollHandle) -> ImageMat {
         match &image.access {
             Access::Blocked => ImageMat::Failed(Failure::Blocked.to_string()),
-            Access::Load { host, .. } if !image.consent => ImageMat::Load(host.clone()),
+            Access::Load { host, .. } if !image.consent => {
+                ImageMat::Load(host.clone(), scroll.clone())
+            }
             _ => match self.media.image_state(i) {
                 None | Some(ImageState::Pending) => ImageMat::Pending,
                 Some(ImageState::Ready(r)) => {

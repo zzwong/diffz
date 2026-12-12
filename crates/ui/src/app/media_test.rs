@@ -56,9 +56,15 @@ impl WorkbenchServices for Blobs {
     }
     fn description_access(&self, snapshot: &Arc<Snapshot>, source: &Source) -> Access {
         let address = source.address(snapshot).unwrap();
-        if address.starts_with("https://images.example.org/") {
+        let host = address
+            .strip_prefix("https://")
+            .unwrap()
+            .split('/')
+            .next()
+            .unwrap();
+        if host != "example.org" {
             Access::Load {
-                host: "images.example.org".into(),
+                host: host.into(),
                 source: source.clone(),
             }
         } else {
@@ -79,7 +85,16 @@ impl WorkbenchServices for Blobs {
         );
         assert!(!cancel.cancelled());
         self.images.lock().unwrap().push(source.clone());
-        Ok(PNG.to_vec())
+        let dimensions = match source.address(snapshot).unwrap().rsplit('/').next() {
+            Some("wide") => (8192, 32),
+            Some("tall") => (32, 8192),
+            _ => return Ok(PNG.to_vec()),
+        };
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(dimensions.0, dimensions.1)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        Ok(png.into_inner())
     }
     fn read_blob(
         &self,

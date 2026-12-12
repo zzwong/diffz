@@ -2,7 +2,7 @@ use super::*;
 
 pub(crate) enum ImageMat {
     Pending,
-    Load(String),
+    Load(String, ScrollHandle),
     Failed(String),
     Ready(Arc<RenderImage>, u32, u32),
 }
@@ -21,6 +21,37 @@ pub(crate) struct DescriptionImage<'a> {
 const MIN_WIDTH: Pixels = px(216.);
 const MAX_HEIGHT: Pixels = px(440.);
 
+// The adapter supplies an ASCII host of at most 253 characters. Even a
+// single DNS label can exceed the mat width, so break without elision.
+fn wrap_host(host: &str) -> String {
+    let mut label = String::new();
+    for (i, ch) in host.chars().enumerate() {
+        if i > 0 && i % 18 == 0 {
+            label.push('\n');
+        }
+        label.push(ch);
+    }
+    label
+}
+
+#[derive(Clone, Copy)]
+struct PromptLayout {
+    bounds: Bounds<Pixels>,
+    clip: Bounds<Pixels>,
+    offset: Point<Pixels>,
+    window_size: Size<Pixels>,
+}
+
+impl PromptLayout {
+    fn visible(self, scroll: &ScrollHandle, window: &Window) -> bool {
+        self.offset == scroll.offset()
+            && self.window_size == window.viewport_size()
+            && self.bounds.size.width > px(0.)
+            && self.bounds.size.height > px(0.)
+            && self.clip.intersect(&self.bounds) == self.bounds
+    }
+}
+
 impl DescriptionImage<'_> {
     pub fn draw(
         self,
@@ -34,7 +65,7 @@ impl DescriptionImage<'_> {
         let opens = matches!(self.mat, ImageMat::Ready(..));
         let focus = self
             .focus
-            .filter(|_| !matches!(self.mat, ImageMat::Load(_)));
+            .filter(|_| !matches!(self.mat, ImageMat::Load(..)));
         slot.child(
             self.frame(skin, activate)
                 .test_support()
@@ -61,7 +92,11 @@ impl DescriptionImage<'_> {
         };
         let mut frame = card(("description-image", i), name.to_owned(), skin)
             .frame()
+            // A ratio transfers the height limits back to width unless both
+            // width limits are definite. Pin it to the already constrained slot.
             .w_full()
+            .min_w_full()
+            .max_w_full()
             .bg(base)
             .items_center()
             .justify_center()
@@ -80,34 +115,71 @@ impl DescriptionImage<'_> {
                 .aria_label(format!("{name}: {why}"))
                 .focus_visible(move |s| s.shadow(ring))
                 .child(caption(why)),
-            ImageMat::Load(host) => {
-                // DNS labels can be longer than a line. Never elide the domain
-                // the reader is being asked to contact, even at minimum width.
-                let label = host
-                    .chars()
-                    .enumerate()
-                    .fold(String::new(), |mut s, (n, ch)| {
-                        if n > 0 && n % 18 == 0 {
-                            s.push('\n');
+            ImageMat::Load(host, scroll) => {
+                let label = wrap_host(&host);
+                let height = ROW_HEIGHT_TWO_LINE
+                    + px(Ty::Caption.line_height() * label.lines().count() as f32);
+                // Bind the hit target to this frame's actual disclosure, not
+                // the intersection used to schedule already permitted reads.
+                let prompt = Rc::new(std::cell::Cell::<Option<PromptLayout>>::default());
+                let measured = prompt.clone();
+                let viewport = scroll.clone();
+                let focus = self.focus.cloned();
+                let load = button(("description-load", i), "Load", skin)
+                    .style(crate::design::ButtonStyle::Quiet)
+                    .on(Ground::Base)
+                    .a11y_label(format!("Load {name} from {host}"))
+                    .when_some(self.focus, |b, f| b.focus_handle(f))
+                    .on_click(move |event, window, cx| {
+                        let Some(layout) = prompt.get() else { return };
+                        if layout.visible(&scroll, window) {
+                            activate(event, window, cx);
+                            return;
                         }
-                        s.push(ch);
-                        s
+                        // A clipped activation only reveals the question. Never
+                        // queue consent to run when scrolling finishes.
+                        if let Some(handle) = &focus {
+                            handle.focus(window, cx);
+                        }
+                        let mut target = layout.offset;
+                        target.y += layout.clip.center().y - layout.bounds.center().y;
+                        scroll.set_offset(target);
+                        window.refresh();
                     });
                 frame
                     .aria_label(format!("{name} from {host}"))
-                    .min_h(
-                        (ROW_HEIGHT_TWO_LINE
-                            + px(Ty::Caption.line_height() * label.lines().count() as f32))
-                        .max(ROW_HEIGHT_TWO_LINE * 2.),
-                    )
-                    .child(caption(label))
+                    .min_h(height.max(ROW_HEIGHT_TWO_LINE * 2.))
                     .child(
-                        button(("description-load", i), "Load", skin)
-                            .style(crate::design::ButtonStyle::Quiet)
-                            .on(Ground::Base)
-                            .a11y_label(format!("Load {name} from {host}"))
-                            .when_some(self.focus, |b, f| b.focus_handle(f))
-                            .on_click(activate),
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .flex_shrink_0()
+                            .gap(SPACE_4)
+                            .child(
+                                caption(label)
+                                    .whitespace_nowrap()
+                                    .id(("description-host", i))
+                                    .test_support(),
+                            )
+                            .child(
+                                div()
+                                    .id(("description-action", i))
+                                    .test_support()
+                                    .child(load),
+                            )
+                            .on_children_prepainted(move |children, window, _| {
+                                let bounds = children[0].union(&children[1].dilate(SPACE_4));
+                                measured.set(Some(PromptLayout {
+                                    bounds,
+                                    clip: window
+                                        .content_mask()
+                                        .bounds
+                                        .intersect(&viewport.bounds()),
+                                    offset: viewport.offset(),
+                                    window_size: window.viewport_size(),
+                                }));
+                            }),
                     )
             }
             ImageMat::Ready(image, w, h) => frame
@@ -164,6 +236,15 @@ pub(crate) fn picture_overlay(
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+    #[test]
+    fn disclose_every_character_of_a_maximum_length_host() {
+        let host = format!("{}{}", ("w".repeat(63) + ".").repeat(3), "z".repeat(61));
+        let label = wrap_host(&host);
+        assert_eq!(label.lines().collect::<String>(), host);
+        assert!(label.lines().all(|line| line.len() <= 18));
+        assert_eq!(label.lines().count(), 15);
+    }
+
     #[gpui_kit::test]
     fn description_opener_is_named_for_assistive_technology(cx: &mut TestAppContext) {
         cx.update(|cx| {

@@ -1,3 +1,4 @@
+mod geometry;
 use super::*;
 use crate::review_panels::ContextKind;
 use gpui_kit::{ScrollDelta, Task, Window, point, px, size};
@@ -56,8 +57,10 @@ fn description_tab_reveals_each_occurrence_and_escape_restores_the_visible_opene
     cx: &mut TestAppContext,
 ) {
     let blobs = Arc::new(Blobs::default());
-    let body =
-        "<img width='320' height='200' src='https://example.org/demo' alt='Canvas'>\n\n".repeat(9);
+    let body = format!(
+        "{}![Last canvas](https://example.org/last)",
+        "<img width='320' height='200' src='https://example.org/demo' alt='Canvas'>\n\n".repeat(8)
+    );
     let (app, v) = open(cx, &body, blobs.clone());
     let reads = || blobs.images.lock().unwrap().len();
     assert!((1..=3).contains(&reads()), "{} initial requests", reads());
@@ -110,6 +113,21 @@ fn description_tab_reveals_each_occurrence_and_escape_restores_the_visible_opene
         );
         w.press("shift-tab", cx);
         revealed(w, 0);
+    });
+    for _ in 0..8 {
+        v.update(|w, cx| w.press("tab", cx));
+        settle(v);
+    }
+    v.update(|w, cx| {
+        revealed(w, 8);
+        w.press("enter", cx);
+        assert!(app.read(cx).media.viewer_focus.is_focused(w));
+        w.press("escape", cx);
+        w.render_frame(cx);
+        revealed(w, 8);
+        let opener = w.find(("description-image", 8usize));
+        assert_eq!(opener.role(), Some(gpui_kit::Role::Button));
+        assert_eq!(opener.label(), Some("Open Last canvas"));
     });
 }
 

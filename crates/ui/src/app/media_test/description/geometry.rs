@@ -1,0 +1,256 @@
+use super::*;
+use gpui_kit::{Bounds, Pixels};
+
+const PANEL: &str = "overview-scroll-description";
+
+fn prompt(w: &Window, index: usize, host: &str) -> Bounds<Pixels> {
+    let viewport = w.find(PANEL).bounds();
+    let mat = w.find(("description-image", index));
+    assert_eq!(mat.label(), Some(format!("Canvas from {host}").as_str()));
+    let label = w.find(("description-host", index)).bounds();
+    let ring = w
+        .find(("description-action", index))
+        .bounds()
+        .dilate(px(3.));
+    assert!(label.bottom() <= ring.top());
+    for bounds in [label, ring] {
+        assert_eq!(mat.bounds().intersect(&bounds), bounds);
+        assert_eq!(viewport.intersect(&bounds), bounds);
+    }
+    mat.bounds()
+}
+
+#[gpui_kit::test]
+fn extreme_declared_and_decoded_ratios_fit_the_panel(cx: &mut TestAppContext) {
+    for (name, width, height, expected) in [
+        ("wide", 8192, 32, size(px(255.), px(88.))),
+        ("tall", 32, 8192, size(px(216.), px(440.))),
+    ] {
+        for declared in [true, false] {
+            let blobs = Arc::new(Blobs::default());
+            let src = format!("https://images.example.org/{name}");
+            let body = if declared {
+                format!("<img width='{width}' height='{height}' src='{src}' alt='Canvas'>")
+            } else {
+                format!("![Canvas]({src})")
+            };
+            let holds = cx.update(crate::media::hold_decode_slots);
+            let (_, v) = open(cx, &body, blobs.clone());
+            v.update(|w, cx| {
+                w.press("tab", cx);
+                w.press("tab", cx);
+                let frame = prompt(w, 0, "images.example.org");
+                if declared {
+                    assert_eq!(frame.size, expected);
+                }
+                assert!(blobs.images.lock().unwrap().is_empty());
+                w.press("enter", cx);
+                let pending = w.find(("description-image", 0usize));
+                assert_eq!(pending.label(), Some("Loading Canvas"));
+                assert_eq!(pending.bounds().size, frame.size);
+            });
+            drop(holds);
+            settle(v);
+            assert_eq!(blobs.images.lock().unwrap().len(), 1);
+            v.update(|w, _| {
+                revealed(w, 0);
+                assert_eq!(
+                    w.find(("description-image", 0usize)).bounds().size,
+                    expected
+                );
+            });
+        }
+    }
+}
+
+const FIRST: &str = "images.example.org";
+fn mixed() -> String {
+    format!(
+        "![Canvas](https://{FIRST}/a)\n\n{}",
+        "![Canvas](https://other.example.org/b)\n\n".repeat(9)
+    )
+}
+
+#[gpui_kit::test]
+fn end_then_enter_only_reveals_the_original_host(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let (app, v) = open(cx, &mixed(), blobs.clone());
+    v.update(|w, cx| {
+        w.press("tab", cx);
+        w.press("tab", cx);
+        w.press("pagedown", cx);
+        w.render_frame(cx);
+        assert!(!w.find(("description-host", 0usize)).visible());
+        w.press("end", cx);
+        assert!(!w.find(("description-host", 0usize)).visible());
+        prompt(w, 9, "other.example.org");
+        w.press("enter", cx);
+    });
+    settle(v);
+    v.update(|w, cx| {
+        prompt(w, 0, FIRST);
+        w.press("home", cx);
+    });
+    settle(v);
+    assert!(blobs.images.lock().unwrap().is_empty());
+    v.update(|w, cx| w.press("enter", cx));
+    settle(v);
+    v.update(|_, cx| {
+        let first = app
+            .read(cx)
+            .media
+            .description
+            .as_ref()
+            .unwrap()
+            .image(0)
+            .unwrap();
+        assert_eq!(
+            blobs.images.lock().unwrap().as_slice(),
+            std::slice::from_ref(&first.picture.source)
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn clicking_below_a_clipped_host_only_focuses_and_reveals_it(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let (app, v) = open(cx, &mixed(), blobs.clone());
+    v.simulate_resize(size(px(1360.), px(900.)));
+    v.simulate_resize(size(px(900.), px(620.)));
+    settle(v);
+    v.update(|w, cx| {
+        let top = w.find(PANEL).bounds().top();
+        let bottom = w.find(("description-host", 0usize)).bounds().bottom();
+        w.scroll(PANEL, ScrollDelta::Pixels(point(px(0.), top - bottom)), cx);
+    });
+    settle(v);
+    v.update(|w, cx| {
+        assert!(
+            w.find(("description-host", 0usize)).bounds().bottom() <= w.find(PANEL).bounds().top()
+        );
+        w.click(("description-action", 0usize), cx);
+    });
+    settle(v);
+    assert!(blobs.images.lock().unwrap().is_empty());
+    v.update(|w, cx| {
+        prompt(w, 0, FIRST);
+        let first = app
+            .read(cx)
+            .media
+            .description
+            .as_ref()
+            .unwrap()
+            .image(0)
+            .unwrap();
+        assert!(first.focus.is_focused(w));
+        assert!(!first.consent);
+        w.click(("description-action", 0usize), cx);
+    });
+    settle(v);
+    assert_eq!(blobs.images.lock().unwrap().len(), 1);
+}
+
+#[gpui_kit::test]
+fn long_disclosure_cannot_authorize_until_the_prompt_fits(cx: &mut TestAppContext) {
+    let host = format!("{}{}", ("w".repeat(63) + ".").repeat(3), "w".repeat(61));
+    let blobs = Arc::new(Blobs::default());
+    let (_, v) = open(cx, &format!("![Canvas](https://{host}/a)"), blobs.clone());
+    v.simulate_resize(size(px(900.), px(330.)));
+    v.update(|w, cx| {
+        w.press("tab", cx);
+        w.press("tab", cx);
+        for _ in 0..2 {
+            w.press("enter", cx);
+        }
+    });
+    settle(v);
+    v.update(|w, cx| {
+        let button = w.find(("description-action", 0usize)).bounds();
+        let delta = w.find(PANEL).bounds().bottom() - button.bottom() - px(10.);
+        w.scroll(PANEL, ScrollDelta::Pixels(point(px(0.), delta)), cx);
+        assert!(w.find(("description-host", 0usize)).bounds().top() < w.find(PANEL).bounds().top());
+        w.click(("description-action", 0usize), cx);
+    });
+    settle(v);
+    assert!(blobs.images.lock().unwrap().is_empty());
+    v.simulate_resize(size(px(900.), px(620.)));
+    settle(v);
+    assert!(blobs.images.lock().unwrap().is_empty());
+    v.update(|w, cx| {
+        prompt(w, 0, &host);
+        assert!(w.find(("description-host", 0usize)).bounds().size.height >= px(240.));
+        w.press("enter", cx);
+    });
+    settle(v);
+    assert_eq!(blobs.images.lock().unwrap().len(), 1);
+}
+
+#[gpui_kit::test]
+fn resize_reveals_keyboard_focus_without_undoing_manual_scroll(cx: &mut TestAppContext) {
+    for load in [false, true] {
+        let host = if load { FIRST } else { "example.org" };
+        let body =
+            format!("<img width='320' height='200' src='https://{host}/a' alt='Canvas'>\n\n")
+                .repeat(7);
+        let blobs = Arc::new(Blobs::default());
+        let (app, v) = open(cx, &body, blobs.clone());
+        v.simulate_resize(size(px(1360.), px(900.)));
+        v.update(|_, cx| app.update(cx, |app, _| app.overview_width = 400.));
+        settle(v);
+        v.update(|w, cx| {
+            for _ in 0..4 {
+                w.press("tab", cx);
+            }
+            if load {
+                prompt(w, 2, host);
+                w.hover(PANEL, cx);
+            } else {
+                revealed(w, 2);
+            }
+        });
+        v.simulate_resize(size(px(900.), px(620.)));
+        settle(v);
+        v.update(|w, cx| {
+            if load {
+                prompt(w, 2, host);
+                assert!(
+                    app.read(cx)
+                        .media
+                        .description
+                        .as_ref()
+                        .unwrap()
+                        .image(2)
+                        .unwrap()
+                        .focus
+                        .is_focused(w)
+                );
+                assert!(blobs.images.lock().unwrap().is_empty());
+            } else {
+                revealed(w, 2);
+            }
+            w.press("enter", cx);
+        });
+        settle(v);
+        v.update(|w, cx| {
+            if load {
+                assert_eq!(blobs.images.lock().unwrap().len(), 1);
+            } else {
+                assert!(app.read(cx).media.viewer_focus.is_focused(w));
+                w.press("escape", cx);
+            }
+            revealed(w, 2);
+            w.scroll(PANEL, ScrollDelta::Pixels(point(px(0.), px(-1600.))), cx);
+        });
+        settle(v);
+        v.update(|w, cx| {
+            assert!(!w.find(("description-image", 2usize)).visible());
+            assert!(w.find(("description-image", 6usize)).visible());
+            w.press("shift-tab", cx);
+            if load {
+                prompt(w, 1, host);
+            } else {
+                revealed(w, 1);
+            }
+        });
+    }
+}
