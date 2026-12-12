@@ -20,11 +20,14 @@ def setup(fmt):
     git('config', 'user.email', 'demo@example.com')
     ids = {}
 
-    def commit(label, parents, **files):
+    def commit(label, parents, link=None, executable=None, **files):
         tree = []
         for name, body in sorted({'seed': b'first\n', **files}.items()):
             blob = git('hash-object', '-w', '--stdin', data=body)
-            tree.append(f'100644 blob {blob}\t{name}\n')
+            mode = '100755' if name == executable else '100644'
+            tree.append(f'{mode} blob {blob}\t{name}\n')
+        if link:
+            tree.append(f'160000 commit {ids[link]}\tsub\n')
         tree = git('mktree', data=''.join(tree).encode())
         edges = [arg for parent in parents for arg in ('-p', ids[parent])]
         ids[label] = git('commit-tree', tree, '-m', label, *edges)
@@ -42,6 +45,10 @@ def setup(fmt):
     commit('M', 'DX', **d, side=b'side\n')
     commit('E', 'D', **d)
     commit('F', 'E', moved=d['last'], picture=b'\0abc', empty=b'', **b)
+    commit('G', 'A', changed=b'old', removed=b'gone\r\n')
+    commit('H', 'G', changed=b'new\r\nnext\n', added=b'first\r\nlast', executable='seed')
+    commit('J', 'A', link='B', **b)
+    commit('K', 'J', link='C', **c)
     git('symbolic-ref', 'HEAD', 'refs/heads/D')
     (root / 'ids').write_text(json.dumps(ids))
     (root / 'reviews').write_text('[]')
@@ -79,6 +86,16 @@ def node(oid):
 def comparison(left, right):
     base = git('merge-base', left, right)
     raw = git('diff', '--full-index', '-M', base, right, '--')
+    if left == ids['B'] and right == ids['C']:
+        if fault == 'false empty' and diff: send('')
+        if fault == 'wrong mode':
+            raw = raw.replace('new file mode 100644', 'new file mode 100755').replace('\n--- /dev/null', ' 100644\n--- /dev/null')
+        if fault == 'wrong addition': raw = raw.replace('+two', '+other')
+        if fault == 'early eof':
+            raw = raw.replace('+two', '+two\n\\ No newline at end of file\n+three').replace('+1 @@', '+1,2 @@')
+    if left == ids['G'] and right == ids['H']:
+        if fault == 'wrong deletion': raw = raw.replace('-gone', '-other')
+        if fault == 'early new eof': raw = raw.replace('+new\r\n', '+new\r\n\\ No newline at end of file\n')
     if diff:
         if fault == '406':
             send({}, 406)
@@ -114,6 +131,21 @@ def comparison(left, right):
     if left == ids['E'] and right == ids['F'] and fault == 'rename':
         del next(row for row in files if row['status'] == 'renamed')['previous_filename']
     if left == ids['B'] and right == ids['C']:
+        if fault == 'false empty':
+            nodes[-1]['commit']['tree'] = node(left)['commit']['tree']
+            files.clear()
+        if fault == 'head tree':
+            meta['head_commit'] = node(right)
+            meta['head_commit']['commit']['tree'] = node(left)['commit']['tree']
+        if fault == 'head parents':
+            meta['head_commit'] = node(right)
+            meta['head_commit']['parents'] = [dict(sha=ids['X'])]
+        if fault == 'base parents':
+            for key in ('base_commit', 'merge_base_commit'):
+                meta[key]['parents'] = [dict(sha=ids['X'])]
+        if fault == 'base tree':
+            for key in ('base_commit', 'merge_base_commit'):
+                meta[key]['commit']['tree'] = node(ids['X'])['commit']['tree']
         if fault == 'identity moved': (root / 'fault').write_text('id')
         if fault == 'missing parent': nodes[-1]['parents'] = []
         if fault == 'duplicate': nodes += nodes
@@ -146,6 +178,7 @@ pr = 'repos/demo/delta/pulls/7'
 if endpoint == 'user':
     send(dict(login='other' if fault == 'account' else 'demo'))
 if endpoint == pr and not diff:
+    if fault == 'reassigned': (root / 'fault').write_text('id')
     send(dict(number=8 if fault == 'number' else 7, title='Change', changed_files=len(git('diff', '--name-only', ids['A'], head).splitlines()),
               state='closed' if fault == 'closed' else 'open', head=dict(sha=head),
               base=dict(sha=ids['A'], repo=dict(owner=dict(login='demo'), name='other' if fault == 'route' else 'delta', id=88 if fault == 'id' else 77))))
@@ -160,10 +193,16 @@ if endpoint == pr + '/reviews':
         r = dict(id=101 + len(reviews), user=dict(login='demo'), state={'APPROVE': 'APPROVED', 'COMMENT': 'COMMENTED', 'REQUEST_CHANGES': 'CHANGES_REQUESTED'}[p['event']], body=p.get('body', ''), commit_id=p['commit_id'])
         reviews.append(r)
         (root / 'reviews').write_text(json.dumps(reviews))
+        (root / 'comments').write_text(json.dumps(p['comments']))
         if fault == 'lost': send({}, 502)
+        if fault == 'moved after post': (root / 'fault').write_text('id')
         if fault == 'unverified': r['commit_id'] = ids['X']
         send(r, 201)
+    if fault == 'id':
+        send([dict(id=444, user=dict(login='demo'), state='APPROVED', body='review', commit_id=ids['B'])])
     send(reviews)
+if endpoint.endswith('/comments') and '/reviews/' in endpoint and (root / 'comments').exists():
+    send(json.loads((root / 'comments').read_text()))
 if endpoint.endswith('check-runs'): send(dict(check_runs=[]))
 if endpoint.endswith('/runs'): send(dict(workflow_runs=[]))
 if endpoint.endswith('/status'): send(dict(statuses=[]))

@@ -124,6 +124,7 @@ impl LocalGit {
         &self,
         root: &Path,
         extra: Vec<OsString>,
+        attr_source: Option<&str>,
         cancel: Cancellation,
     ) -> Result<PatchReport> {
         let mut args: Vec<OsString> = [
@@ -144,6 +145,11 @@ impl LocalGit {
         .into_iter()
         .map(Into::into)
         .collect();
+        if let Some(oid) = attr_source {
+            // A worktree .gitmodules can override diff.ignoreSubmodules, but not this flag.
+            args.insert(0, format!("--attr-source={oid}").into());
+            args.push("--ignore-submodules=none".into());
+        }
         args.extend(extra);
         Ok(parse_patch(
             &self.run(root, args, cancel)?,
@@ -227,6 +233,7 @@ impl LocalGit {
                 let patch = self.patch(
                     &root,
                     vec![common.clone().into(), head_oid.clone().into(), "--".into()],
+                    None,
                     cancel.clone(),
                 )?;
                 let mut s = Snapshot::with_origin(
@@ -268,6 +275,7 @@ impl LocalGit {
                         } else {
                             vec!["--".into()]
                         },
+                        None,
                         cancel.clone(),
                     )?;
                     if !staged {
@@ -280,6 +288,7 @@ impl LocalGit {
                         } else {
                             vec!["--".into()]
                         },
+                        None,
                         cancel.clone(),
                     )?;
                     if !staged {
@@ -828,7 +837,7 @@ fn os_path(path: &RepoPath) -> Result<OsString> {
     Ok(path.utf8()?.into())
 }
 /// Git's object ID for a blob holding `bytes`, in the hash its `len`-digit IDs use.
-fn blob_id(bytes: &[u8], len: usize) -> String {
+pub(crate) fn blob_id(bytes: &[u8], len: usize) -> String {
     let header = format!("blob {}\0", bytes.len());
     let hash: Vec<u8> = if len == 64 {
         use sha2::Digest as _;

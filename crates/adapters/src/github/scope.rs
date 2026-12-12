@@ -123,21 +123,16 @@ impl GithubScope<'_> {
             right.as_str()
         )
     }
-    pub fn commits(&self) -> ScopeResult<Vec<ScopeCommit>> {
+    pub fn commits(&self) -> ScopeResult<Graph> {
         let tip = Oid::parse(&self.target.target_tip)?;
         let head = Oid::parse(&self.target.head)?;
         let base = Oid::parse(&self.target.comparison_base)?;
         let meta = self.json(&self.endpoint(&tip, &head))?;
         self.checked_graph(&meta, &tip, &base, &head)
     }
-    fn checked_graph(
-        &self,
-        meta: &Value,
-        tip: &Oid,
-        base: &Oid,
-        head: &Oid,
-    ) -> ScopeResult<Vec<ScopeCommit>> {
-        let commits = graph(meta, tip, base, head)?;
+    fn checked_graph(&self, meta: &Value, tip: &Oid, base: &Oid, head: &Oid) -> ScopeResult<Graph> {
+        let mut facts = Facts::default();
+        let commits = graph(meta, tip, base, head, &mut facts)?;
         // A side branch can fork before the selected base. Distinguish a real
         // excluded ancestor from a missing node, without walking arbitrary history.
         let included: HashSet<_> = commits.iter().map(|c| &c.oid).collect();
@@ -151,36 +146,34 @@ impl GithubScope<'_> {
         }
         for parent in excluded {
             let proof = self.json(&self.endpoint(parent, base))?;
-            graph(&proof, parent, parent, base).map_err(|_| Incomplete)?;
+            graph(&proof, parent, parent, base, &mut facts).map_err(|_| Incomplete)?;
         }
-        Ok(commits)
+        Ok(Graph { commits, facts })
     }
-    pub fn prove(&self, from: &Oid, to: &Oid, full: Option<&[ScopeCommit]>) -> ScopeResult<Value> {
+    pub fn prove(&self, from: &Oid, to: &Oid) -> ScopeResult<(Value, Graph)> {
         if from.as_str().len() != to.as_str().len() || to.as_str().len() != self.target.head.len() {
             return Err(Changed);
         }
         let meta = self.json(&self.endpoint(from, to))?;
         let pair = self.checked_graph(&meta, from, from, to)?;
-        // The selected graph cannot contradict the graph that supplied the choices.
-        if let Some(rows) = full {
-            let parents: HashMap<_, _> = rows.iter().map(|c| (&c.oid, &c.parents)).collect();
-            if pair
-                .iter()
-                .any(|c| parents.get(&c.oid).copied() != Some(&c.parents))
-            {
+        files::listing(&meta, from, to)?;
+        Ok((meta, pair))
+    }
+    pub fn patch(&self, from: &Oid, to: &Oid, full: Option<&Graph>) -> ScopeResult<PatchReport> {
+        let (meta, pair) = self.prove(from, to)?;
+        if let Some(full) = full {
+            let choices: HashSet<_> = full.commits.iter().map(|c| &c.oid).collect();
+            if pair.commits.iter().any(|c| !choices.contains(&c.oid)) {
                 return Err(Changed);
             }
+            pair.check_overlap(full)?;
+        } else if from != to
+            && let Ok(history) = self.commits()
+        {
+            // Since has its own ancestry proof. The completed head need not be
+            // selectable, but a verified history cannot disagree about it.
+            pair.check_overlap(&history)?;
         }
-        files::listing(&meta, from, to)?;
-        Ok(meta)
-    }
-    pub fn patch(
-        &self,
-        from: &Oid,
-        to: &Oid,
-        full: Option<&[ScopeCommit]>,
-    ) -> ScopeResult<PatchReport> {
-        let meta = self.prove(from, to, full)?;
         self.verify()?;
         let bytes = self.get(&self.endpoint(from, to), ACCEPT_DIFF)?;
         let patch = files::check(&meta, &bytes)?;
@@ -197,20 +190,73 @@ fn pin(row: &Value, width: usize) -> ScopeResult<Oid> {
     Oid::parse(value).map_err(|_| Incomplete)
 }
 
-fn graph(meta: &Value, tip: &Oid, base: &Oid, head: &Oid) -> ScopeResult<Vec<ScopeCommit>> {
-    let width = head.as_str().len();
-    if pin(&meta["base_commit"], width)? != *tip
-        || meta
-            .get("head_commit")
-            .is_some_and(|v| pin(v, width).as_ref() != Ok(head))
-    {
+// The picker omits the base and the excluded ancestors. Keep their object
+// evidence too: a selected From can be a commit row in one response and the
+// base in another, or the head of an extra ancestry proof.
+pub(crate) struct Graph {
+    pub commits: Vec<ScopeCommit>,
+    facts: Facts,
+}
+impl Graph {
+    pub fn check_overlap(&self, other: &Self) -> ScopeResult<()> {
+        if self
+            .facts
+            .iter()
+            .any(|(oid, node)| other.facts.get(oid).is_some_and(|known| known != node))
+        {
+            return Err(Changed);
+        }
+        Ok(())
+    }
+}
+type Facts = HashMap<Oid, Node>;
+#[derive(PartialEq, Eq)]
+struct Node {
+    tree: Oid,
+    parents: Vec<Oid>,
+}
+
+fn record(facts: &mut Facts, row: &Value, width: usize) -> ScopeResult<Oid> {
+    let oid = pin(row, width)?;
+    let parents = row["parents"]
+        .as_array()
+        .filter(|p| p.len() <= 32)
+        .ok_or(Incomplete)?
+        .iter()
+        .map(|p| pin(p, width))
+        .collect::<ScopeResult<Vec<_>>>()?;
+    if parents.contains(&oid) || parents.iter().collect::<HashSet<_>>().len() != parents.len() {
+        return Err(Incomplete);
+    }
+    let node = Node {
+        tree: pin(&row["commit"]["tree"], width)?,
+        parents,
+    };
+    if facts.get(&oid).is_some_and(|known| *known != node) {
         return Err(Changed);
     }
-    if pin(&meta["merge_base_commit"], width)? != *base {
+    facts.insert(oid.clone(), node);
+    Ok(oid)
+}
+
+fn graph(
+    meta: &Value,
+    tip: &Oid,
+    base: &Oid,
+    head: &Oid,
+    facts: &mut Facts,
+) -> ScopeResult<Vec<ScopeCommit>> {
+    let width = head.as_str().len();
+    if record(facts, &meta["base_commit"], width)? != *tip {
+        return Err(Changed);
+    }
+    if record(facts, &meta["merge_base_commit"], width)? != *base {
         return Err(NotAncestor);
     }
-    if tip == base && meta["base_commit"]["parents"] != meta["merge_base_commit"]["parents"] {
-        return Err(Incomplete);
+    if let Some(row) = meta.get("head_commit")
+        && record(facts, row, width)? != *head
+    {
+        return Err(Changed);
     }
     let rows = meta["commits"].as_array().ok_or(Incomplete)?;
     let ahead = rows.len() as u64;
@@ -235,18 +281,12 @@ fn graph(meta: &Value, tip: &Oid, base: &Oid, head: &Oid) -> ScopeResult<Vec<Sco
     let mut commits = Vec::new();
     let mut indices = HashMap::new();
     for row in rows {
-        let oid = pin(row, width)?;
-        let parents = row["parents"]
-            .as_array()
-            .filter(|p| !p.is_empty() && p.len() <= 32)
-            .ok_or(Incomplete)?
-            .iter()
-            .map(|p| pin(p, width))
-            .collect::<ScopeResult<Vec<_>>>()?;
+        let oid = record(facts, row, width)?;
+        let parents = facts[&oid].parents.clone();
         if oid == *base
             || oid == *tip
+            || parents.is_empty()
             || indices.insert(oid.clone(), commits.len()).is_some()
-            || parents.iter().collect::<HashSet<_>>().len() != parents.len()
         {
             return Err(Incomplete);
         }
@@ -277,15 +317,7 @@ fn graph(meta: &Value, tip: &Oid, base: &Oid, head: &Oid) -> ScopeResult<Vec<Sco
             reachable.insert(parent);
         }
     }
-    if let Some(parents) = meta["merge_base_commit"]["parents"].as_array() {
-        for parent in parents {
-            let oid = pin(parent, width)?;
-            if oid == *base || indices.contains_key(&oid) {
-                return Err(Incomplete);
-            }
-        }
-    }
-    if !reachable.contains(base) {
+    if facts[base].parents.iter().any(|p| indices.contains_key(p)) || !reachable.contains(base) {
         return Err(Incomplete);
     }
     Ok(commits)

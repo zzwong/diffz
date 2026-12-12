@@ -113,10 +113,12 @@ fn matches_block(file: &FileChange, entry: &Value, block: &str) -> bool {
         &b
     };
     let (headers, hunks) = block.split_at(block.find("\n@@ -").map_or(block.len(), |n| n + 1));
+    let mut index_mode = false;
     let mut seen = HashSet::new();
     let mut header = |key: &str| seen.insert(key.to_owned());
     for line in headers.lines() {
         let valid = if let Some(index) = line.strip_prefix("index ") {
+            index_mode = index.contains(' ');
             header("index") && valid_index(index, file.kind, entry["sha"].as_str().unwrap().len())
         } else if let Some((kind, mode)) = line.rsplit_once(" mode ") {
             header(kind)
@@ -155,6 +157,10 @@ fn matches_block(file: &FileChange, entry: &Value, block: &str) -> bool {
     let moved = matches!(file.kind, Renamed | Copied);
     if seen.contains("from") != moved
         || seen.contains("to") != moved
+        || seen.contains("new file") != (file.kind == Added)
+        || seen.contains("deleted file") != (file.kind == Deleted)
+        // A mode on the index line means both sides exist with that same mode.
+        || (index_mode && (matches!(file.kind, Added | Deleted) || seen.contains("old")))
         || seen.contains("old") != seen.contains("new")
         || (seen.contains("old") && file.mode_change().is_none())
         || seen.contains("left") == hunks.is_empty()
@@ -194,22 +200,47 @@ fn consistent_ranges(file: &FileChange, entry: &Value) -> bool {
         || (file.kind == ChangeKind::Deleted && empty);
     let no_new = file.new_path.is_none() || (file.kind != ChangeKind::Deleted && empty);
     let (mut old, mut new) = (0, 0);
+    let (mut old_end, mut new_end) = (false, false);
     for h in &file.hunks {
         let a = h.old_start.saturating_sub(u32::from(h.old_count != 0));
         let b = h.new_start.saturating_sub(u32::from(h.new_count != 0));
         if a < old
             || b < new
             || a - old != b - new
+            || ((old_end || new_end) && a != old)
             || (no_old && (a != 0 || h.old_count != 0))
             || (no_new && (b != 0 || h.new_count != 0))
             || (h.old_count == 0 && h.new_count == 0)
         {
             return false;
         }
+        for row in &h.rows {
+            if (old_end && row.old_line.is_some()) || (new_end && row.new_line.is_some()) {
+                return false;
+            }
+            if row.ending == LineEnding::None {
+                old_end |= row.old_line.is_some();
+                new_end |= row.new_line.is_some();
+            }
+        }
         old = a + h.old_count;
         new = b + h.new_count;
     }
-    true
+    // With one side absent the gap check proves we have the entire other
+    // side. A modified file can have unseen content outside the hunks.
+    if !matches!(file.kind, ChangeKind::Added | ChangeKind::Deleted) {
+        return true;
+    }
+    let sha = entry["sha"].as_str().unwrap();
+    let mut bytes = Vec::new();
+    for row in file.hunks.iter().flat_map(|h| &h.rows) {
+        bytes.extend_from_slice(row.text.as_bytes());
+        bytes.extend_from_slice(row.ending.bytes());
+    }
+    if file.content == ContentKind::Submodule {
+        return bytes == format!("Subproject commit {sha}\n").as_bytes();
+    }
+    crate::local_git::blob_id(&bytes, sha.len()).eq_ignore_ascii_case(sha)
 }
 
 fn valid_index(line: &str, kind: ChangeKind, width: usize) -> bool {
@@ -222,7 +253,8 @@ fn valid_index(line: &str, kind: ChangeKind, width: usize) -> bool {
             && s.bytes().all(|b| b.is_ascii_hexdigit())
             && s.bytes().all(|b| b == b'0') == missing
     };
-    matches!(mode, "" | "100644" | "100755" | "120000" | "160000")
+    !line.ends_with(' ')
+        && matches!(mode, "" | "100644" | "100755" | "120000" | "160000")
         && old != new
         && valid(old, kind == ChangeKind::Added)
         && valid(new, kind == ChangeKind::Deleted)

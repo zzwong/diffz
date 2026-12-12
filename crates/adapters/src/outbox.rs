@@ -118,7 +118,9 @@ impl Outbox {
                         }),
                     None => false,
                 };
-                if verified {
+                if verified
+                    && (!p.target.provider.is_github() || self.check_identity(&p.target).is_ok())
+                {
                     entry.state = OutboxState::Confirmed;
                     entry.diagnostic = None;
                 } else {
@@ -140,18 +142,7 @@ impl Outbox {
         if target.provider.is_github() && GithubKey::new(target).is_err() {
             return Err("reconciliation requires a verified pull request identity".into());
         }
-        let current = self.remote.current(target)?;
-        if current.account != target.account {
-            return Err(
-                "reconciliation requires the account that originally sent this review".into(),
-            );
-        }
-        // A later revision or closure is fine. A reassigned slug is not the same PR.
-        if target.provider.is_github()
-            && (!same_pr(target, &current) || current.compare.is_some() || current.entire.is_some())
-        {
-            return Err("reconciliation requires the original repository and pull request".into());
-        }
+        self.check_identity(target)?;
         let reviews = self.remote.reviews(&e.prepared.target)?;
         let mut matches = vec![];
         for r in reviews {
@@ -176,6 +167,9 @@ impl Outbox {
             }
         }
         if matches.len() == 1 {
+            if target.provider.is_github() {
+                self.check_identity(target)?;
+            }
             e.state = OutboxState::Confirmed;
             e.remote_id = Some(matches[0]);
             e.diagnostic = None;
@@ -183,6 +177,23 @@ impl Outbox {
         }
         // With zero or several matches, keep UnknownOutcome and provide no resend route.
         Ok(e)
+    }
+
+    // Bracket GitHub evidence reads: a slug can change hands between requests.
+    // Neither a later revision nor closure invalidates evidence for the sent head.
+    fn check_identity(&self, target: &RemoteTarget) -> Result<()> {
+        let current = self.remote.current(target)?;
+        if current.account != target.account {
+            return Err(
+                "reconciliation requires the account that originally sent this review".into(),
+            );
+        }
+        if target.provider.is_github()
+            && (!same_pr(target, &current) || current.compare.is_some() || current.entire.is_some())
+        {
+            return Err("reconciliation requires the original repository and pull request".into());
+        }
+        Ok(())
     }
 }
 fn same_pr(a: &RemoteTarget, b: &RemoteTarget) -> bool {

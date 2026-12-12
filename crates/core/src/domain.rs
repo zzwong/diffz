@@ -689,7 +689,10 @@ impl Snapshot {
         }
     }
     pub fn verify_identity(&self) -> bool {
-        self.id == Self::identity(&self.patch, self.remote.as_ref(), &self.origin)
+        self.matches_patch(&self.patch)
+    }
+    pub fn matches_patch(&self, patch: &PatchReport) -> bool {
+        self.id == Self::identity(patch, self.remote.as_ref(), &self.origin)
     }
     pub fn file(&self, id: &FileId) -> Option<&crate::patch::FileChange> {
         self.patch.files.iter().find(|f| &f.id == id)

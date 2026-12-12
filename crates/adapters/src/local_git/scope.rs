@@ -228,6 +228,7 @@ impl LocalGit {
             .patch(
                 pins.root,
                 vec![from.as_str().into(), to.as_str().into(), "--".into()],
+                Some(to.as_str()),
                 cancel.clone(),
             )
             .map_err(|_| Unverified)?;

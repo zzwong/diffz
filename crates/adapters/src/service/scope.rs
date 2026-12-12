@@ -26,10 +26,17 @@ impl Source<'_> {
                     .map_err(|_| Storage)?
                     .ok_or(NoCompletion)
                     .and_then(|c| {
-                        gh.prove(&c.head, &head, None)?;
-                        Ok(c)
+                        let (_, pair) = gh.prove(&c.head, &head)?;
+                        Ok((c, pair))
                     });
-                let commits = gh.commits();
+                let history = gh.commits();
+                let since = since.and_then(|(c, pair)| {
+                    if let Ok(graph) = &history {
+                        pair.check_overlap(graph)?;
+                    }
+                    Ok(c)
+                });
+                let commits = history.map(|graph| graph.commits);
                 gh.verify()?;
                 Ok(ScopeOptions {
                     head,
@@ -82,22 +89,26 @@ impl Source<'_> {
                 (c.head.clone(), to, Some(c), None)
             }
             ReviewScope::Range { from, to } => {
-                let (base, rows) = match self {
-                    Self::Github(gh, _) => (Oid::parse(&gh.target.comparison_base)?, gh.commits()?),
-                    Self::Local(git, pins) => (
-                        pins.base.clone(),
-                        git.scope_commits(pins, snapshot, cancel)?,
-                    ),
+                let check = |base: &Oid, rows: &[ScopeCommit]| {
+                    let member = |oid: &Oid| oid == base || rows.iter().any(|c| c.oid == *oid);
+                    (member(&from) && member(&to)).then_some(()).ok_or(Changed)
                 };
-                let member = |oid: &Oid| *oid == base || rows.iter().any(|c| c.oid == *oid);
-                if !member(&from) || !member(&to) {
-                    return Err(Changed);
-                }
-                (from, to, None, Some(rows))
+                let graph = match self {
+                    Self::Github(gh, _) => {
+                        let graph = gh.commits()?;
+                        check(&Oid::parse(&gh.target.comparison_base)?, &graph.commits)?;
+                        Some(graph)
+                    }
+                    Self::Local(git, pins) => {
+                        check(&pins.base, &git.scope_commits(pins, snapshot, cancel)?)?;
+                        None
+                    }
+                };
+                (from, to, None, graph)
             }
         };
         let patch = match self {
-            Self::Github(gh, _) => gh.patch(&from, &to, graph.as_deref())?,
+            Self::Github(gh, _) => gh.patch(&from, &to, graph.as_ref())?,
             Self::Local(git, pins) => git.scope_patch(pins, &from, &to, cancel)?,
         };
         if let Some(c) = &completion
@@ -217,6 +228,11 @@ impl Services {
                     }
                 }
                 _ => return Err(Stale),
+            }
+            // Ordinary captures can follow replacement refs. Even after those refs
+            // disappear, only the patch for the raw pins may start or join a chain.
+            if !snapshot.matches_patch(&git.scope_patch(&pins, &pins.base, &pins.head, cancel)?) {
+                return Err(Unverified);
             }
             if self
                 .store
