@@ -16,6 +16,22 @@ mod render;
 
 pub use files_peek::FilesPeek;
 
+/// Shared only by the source and overlay built in one render. The overlay inspector
+/// covers part of the canvas but does not change the width used for shaping text.
+#[derive(Clone, Default)]
+struct LinePlacement {
+    pane: crate::design::AnchorSlot,
+    row: crate::design::AnchorSlot,
+    covered: Pixels,
+}
+
+impl LinePlacement {
+    fn report_pane(&self, mut bounds: Bounds<Pixels>) {
+        bounds.size.width -= self.covered;
+        self.pane.report(bounds);
+    }
+}
+
 const FILES_EDGE_X: f32 = 24.;
 const FILES_COLLAPSE_WIDTH: f32 = 150.;
 const FILES_COLLAPSE_VELOCITY: f32 = -900.;
@@ -231,7 +247,7 @@ impl Workbench {
         cx.notify();
     }
 
-    fn reader(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn reader(&mut self, placement: Option<LinePlacement>, cx: &mut Context<Self>) -> AnyElement {
         let Some(v) = self.viewport.clone() else {
             if let Some(failure) = &self.open_failure {
                 return self.open_failure_body(
@@ -270,6 +286,7 @@ impl Workbench {
                 .collect();
         }
         v.borrow_mut().pull = self.gesture.pull();
+        let source = self.line_context.as_ref().map(|s| s.end.clone());
         let measure = v.clone();
         let paint = v.clone();
         let skin = self.skin();
@@ -328,7 +345,7 @@ impl Workbench {
                             this.drag_start = v.select_at(event.position);
                         }
                     }
-                    if comment { this.new_draft(window,cx); }
+                    if comment { this.open_marker(window, cx); }
                     cx.notify();
                 }),
             )
@@ -412,7 +429,19 @@ impl Workbench {
             )
             .child(
                 canvas(
-                    move |bounds, window, _| measure.borrow_mut().frame(bounds, window),
+                    move |bounds, window, _| {
+                        let mut view = measure.borrow_mut();
+                        let frame = view.frame(bounds, window);
+                        if let Some(target) = placement {
+                            target.report_pane(frame.bounds);
+                            if let Some(source) = &source
+                                && let Some(bounds) = view.source_row_bounds(&frame, source)
+                            {
+                                target.row.report(bounds);
+                            }
+                        }
+                        frame
+                    },
                     move |_, frame, window, cx| {
                         window.with_content_mask(
                             Some(ContentMask {

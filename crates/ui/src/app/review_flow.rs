@@ -2,6 +2,19 @@ use super::*;
 
 impl Workbench {
     pub fn new_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_line_comment(false, window, cx);
+    }
+
+    pub(crate) fn open_marker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_line_comment(true, window, cx);
+    }
+
+    fn open_line_comment(
+        &mut self,
+        from_marker: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(v) = self.viewport.clone() else {
             self.status = "Open a file before adding a comment.".into();
             return;
@@ -32,7 +45,7 @@ impl Workbench {
                 "The selection reaches into unloaded context or across a hunk boundary.".into();
             return;
         }
-        self.open_draft_panel(s, window, cx);
+        self.open_draft_panel(s, from_marker, window, cx);
     }
     /// Attach the comment to the entire open file, not to one line.
     pub fn new_draft_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -62,11 +75,12 @@ impl Workbench {
             start: zero.clone(),
             end: zero,
         };
-        self.open_draft_panel(selection, window, cx);
+        self.open_draft_panel(selection, false, window, cx);
     }
     fn open_draft_panel(
         &mut self,
         selection: SourceSelection,
+        from_marker: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -86,6 +100,11 @@ impl Workbench {
                     && !d.published
             })
             .cloned();
+        // A thread marker opens the reader unless there is a local draft to resume.
+        // C always opens the form, with any thread above it.
+        let reading = from_marker
+            && existing.is_none()
+            && !diffz_core::review_details::thread_roots_at(&a.snapshot, &selection.end).is_empty();
         self.selected_draft = existing.as_ref().map(|d| d.id.clone());
         self.line_context = Some(selection);
         self.thread_root = None;
@@ -95,7 +114,13 @@ impl Workbench {
         self.composer.draft_input.update(cx, |input, cx| {
             input.set_value(existing.map_or_else(String::new, |d| d.body), window, cx)
         });
-        let focus = self.composer.draft_input.read(cx).focus_handle(cx);
+        self.composer.reading_thread = reading;
+        let focus = if reading {
+            self.thread_scroll.set_offset(point(px(0.), px(0.)));
+            self.panel_focus.clone()
+        } else {
+            self.composer.draft_input.read(cx).focus_handle(cx)
+        };
         focus.focus(window, cx);
         window.defer(cx, move |window, cx| focus.focus(window, cx));
         cx.notify();
@@ -223,7 +248,17 @@ impl Workbench {
                     .and_then(|a| a.drafts.iter_mut().find(|d| d.id == id))
                 {
                     match result {
-                        Ok(version) => diffz_core::session::acknowledge_save(d, version),
+                        Ok(version) => {
+                            diffz_core::session::acknowledge_save(d, version);
+                            if app.status.starts_with("Draft NOT saved:")
+                                && app
+                                    .active
+                                    .as_ref()
+                                    .is_some_and(|a| a.drafts.iter().all(Draft::is_saved))
+                            {
+                                app.status = "All drafts saved locally.".into();
+                            }
+                        }
                         Err(e) => {
                             app.status = format!(
                                 "Draft NOT saved: {}. The text is still in memory.",

@@ -1619,6 +1619,7 @@ pub struct TextArea {
     skin: Skin,
     ground: Ground,
     readonly: bool,
+    flexible: bool,
     shown: Shown,
 }
 
@@ -1635,11 +1636,18 @@ pub fn text_area(
         skin,
         ground: Ground::Surface,
         readonly: false,
+        flexible: false,
         shown: Shown::Live,
     }
 }
 
 impl TextArea {
+    /// A floating form can trade up to one wrapped row for space beside its target.
+    pub fn flexible(mut self) -> Self {
+        self.flexible = true;
+        self
+    }
+
     pub fn on(mut self, ground: Ground) -> Self {
         self.ground = ground;
         self
@@ -1664,6 +1672,9 @@ impl TextArea {
             .role(Role::Group)
             .aria_label(self.label.clone())
             .h(TEXT_AREA_HEIGHT)
+            .when(self.flexible, |d| {
+                d.min_h(TEXT_AREA_HEIGHT - ROW_HEIGHT_TWO_LINE)
+            })
             .px(SPACE_8)
             .py(SPACE_4)
             .rounded(RADIUS_MD)

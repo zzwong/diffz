@@ -2,9 +2,9 @@ use crate::{
     app::{Panel, Workbench},
     commands::Command,
     design::{
-        ButtonStyle, Modal, NoticeTone, RADIUS_SM, Role as Ty, SHEET_WITH_MENU_HEIGHT, SPACE_4,
-        SPACE_8, SPACE_12, TEXT_PANE_MAX_HEIGHT, TypeStyle as _, button, empty, heading_path_chars,
-        markdown, modal, notice, path_heading,
+        AnchorSlot, ButtonStyle, Modal, NoticeTone, RADIUS_SM, Role as Ty, SPACE_4, SPACE_8,
+        SPACE_12, TEXT_PANE_MAX_HEIGHT, TypeStyle as _, button, empty, floating,
+        heading_path_chars, markdown, modal, notice, path_heading,
     },
     theme::{Ground, Ink},
 };
@@ -163,7 +163,13 @@ impl Workbench {
         self.panel_focus.focus(window, cx);
         cx.notify();
     }
-    pub(crate) fn line_panel(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn line_panel(
+        &self,
+        pane: &AnchorSlot,
+        row: &AnchorSlot,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let skin = self.skin();
         let on = Ground::Raised;
         let Some(active) = &self.active else {
@@ -236,7 +242,7 @@ impl Workbench {
             .selected_draft
             .as_ref()
             .and_then(|id| active.drafts.iter().find(|d| &d.id == id));
-        let reading = !comments.is_empty() && selected.is_none();
+        let reading = self.thread_root.is_some() || self.composer.reading_thread;
         let menu = self.composer.comment_slash.filter(|_| {
             source.is_some()
                 && !reading
@@ -245,25 +251,34 @@ impl Workbench {
                 && !self.composer.comment_preview
         });
         let reader_height = (f32::from(window.viewport_size().height) - 96.).max(240.);
-        let window_width = f32::from(window.viewport_size().width);
+        let mut width = f32::from(window.viewport_size().width);
         let this = cx.entity().downgrade();
-        let mut frame = modal("line-comment", title, Modal::Sheet, skin)
-            .focus(&self.panel_focus)
-            .measured_by(&self.composer.sheet_bounds)
-            // The slash menu hangs from the toolbar and opens inside the sheet.
-            .when(menu.is_some(), |frame| {
-                frame.min_height(SHEET_WITH_MENU_HEIGHT)
-            })
-            // The workbench turns Esc into Cancel, which also puts focus back.
-            .esc_handled_elsewhere()
-            .on_dismiss(move |window, cx| {
-                let _ = this.update(cx, |a, cx| a.command(Command::Cancel, window, cx));
-            });
+        // A thread opened from the overview can refer to a different revision.
+        let mut frame = if self.thread_root.is_some() {
+            modal("line-comment", title, Modal::Sheet, skin)
+        } else {
+            if self.files_visible {
+                width -= self.files_width;
+            }
+            if self.inspector_visible {
+                width -= self.overview_width;
+            }
+            floating("line-comment", title, pane, row, skin)
+        }
+        .focus(&self.panel_focus)
+        .when_some(menu, |frame, menu| {
+            frame.toolbar_menu(self.comment_slash_menu(menu, cx))
+        })
+        // The workbench turns Esc into Cancel, which also puts focus back.
+        .esc_handled_elsewhere()
+        .on_dismiss(move |window, cx| {
+            let _ = this.update(cx, |a, cx| a.command(Command::Cancel, window, cx));
+        });
         if let Some(path) = &path_label {
             frame = frame.heading(path_heading(
                 path,
                 detail.clone(),
-                heading_path_chars(window_width, Modal::Sheet, &detail),
+                heading_path_chars(width, Modal::Sheet, &detail),
                 skin,
                 on,
             ));
@@ -374,7 +389,9 @@ impl Workbench {
             frame = frame.child(
                 self.comment_composer(self.busy || selected.is_some_and(|d| d.published), cx),
             );
-            if selected.is_some_and(|d| !d.is_saved()) && self.status.contains("NOT saved") {
+            let failed = selected.is_some_and(|d| !d.is_saved())
+                && self.status.starts_with("Draft NOT saved:");
+            if failed {
                 frame = frame.child(
                     notice(
                         "line-save-failed",
@@ -387,6 +404,8 @@ impl Workbench {
             }
             let status = if selected.is_some_and(|d| d.published) {
                 "Published comment"
+            } else if failed {
+                "Not saved"
             } else if selected.is_some_and(|d| !d.is_saved()) {
                 "Saving draft…"
             } else if selected.is_some() {
@@ -481,7 +500,6 @@ impl Workbench {
                 }))
             })
             .child(frame)
-            .children(menu.map(|menu| self.comment_slash_menu(menu, cx)))
             .into_any_element()
     }
 }

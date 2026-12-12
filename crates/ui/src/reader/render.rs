@@ -114,14 +114,43 @@ impl Render for Workbench {
         if noticed {
             source = source.child(notices);
         }
-        // Image cards choose their arrangement from the space beside the panels.
+        // Image cards and the comment form use the space beside the panels.
         let overlay_inspector = !self.showing_home && self.layout_panels(window);
-        source = source.child(if self.rich_active() {
-            self.rich_view(cx)
-        } else if let Some(compare) = self.image_compare(window, cx) {
-            compare
+        let placement = (self.panel == Panel::Line).then(|| LinePlacement {
+            covered: if overlay_inspector {
+                px(self.overview_width)
+            } else {
+                px(0.)
+            },
+            ..Default::default()
+        });
+        let alternate = if self.rich_active() {
+            Some(self.rich_view(cx))
         } else {
-            self.reader(cx)
+            self.image_compare(window, cx)
+        };
+        source = source.child(match (alternate, placement.as_ref()) {
+            // Rendered content has a pane but no measured source rows.
+            (Some(content), Some(target)) => {
+                let target = target.clone();
+                div()
+                    .relative()
+                    .v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(content)
+                    .child(
+                        canvas(
+                            move |bounds, _, _| target.report_pane(bounds),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                    .into_any_element()
+            }
+            (Some(content), None) => content,
+            (None, _) => self.reader(placement.clone(), cx),
         });
         let mut body = div()
             .h_flex()
@@ -319,10 +348,8 @@ impl Render for Workbench {
             )
             .capture_action(
                 cx.listener(|a, _: &gpui_kit::component::input::Escape, w, c| {
-                    if a.panel == Panel::Line && a.dismiss_comment_menu(c) {
-                        c.stop_propagation();
-                    } else if a.panel != Panel::None {
-                        a.command(Command::Cancel, w, c);
+                    if a.panel != Panel::None {
+                        a.escape_panel(w, c);
                         c.stop_propagation();
                     } else {
                         c.propagate();
@@ -408,9 +435,14 @@ impl Render for Workbench {
             .on_action(cx.listener(|a, _: &commands::PreviousFile, w, c| {
                 a.command(Command::PreviousFile, w, c)
             }))
-            .on_action(
-                cx.listener(|a, _: &commands::Preview, w, c| a.command(Command::Preview, w, c)),
-            )
+            .on_action(cx.listener(|a, _: &commands::Preview, w, c| {
+                let command = if a.panel == Panel::Line {
+                    Command::Cancel
+                } else {
+                    Command::Preview
+                };
+                a.command(command, w, c);
+            }))
             .on_action(
                 cx.listener(|a, _: &commands::Refresh, w, c| a.command(Command::Refresh, w, c)),
             )
@@ -421,14 +453,12 @@ impl Render for Workbench {
                 cx.listener(|a, _: &commands::ZoomOut, w, c| a.command(Command::ZoomOut, w, c)),
             )
             .on_action(cx.listener(|a, _: &commands::Keys, w, c| a.command(Command::Keys, w, c)))
-            .on_action(
-                cx.listener(|a, _: &commands::Cancel, w, c| a.command(Command::Cancel, w, c)),
-            )
+            .on_action(cx.listener(|a, _: &commands::Cancel, w, c| a.escape_panel(w, c)))
             .child(titlebar)
             .child(body)
             .child(footer);
-        if self.panel == Panel::Line {
-            root = root.child(self.line_panel(window, cx));
+        if let Some(target) = placement {
+            root = root.child(self.line_panel(&target.pane, &target.row, window, cx));
         } else if self.panel != Panel::None {
             root = root.child(self.panel_view(window, cx));
         }

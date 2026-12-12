@@ -1041,6 +1041,8 @@ mod chrome_test;
 #[cfg(test)]
 mod commits_test;
 #[cfg(test)]
+mod composer_test;
+#[cfg(test)]
 mod context_panel_test;
 #[cfg(test)]
 mod lens_test;

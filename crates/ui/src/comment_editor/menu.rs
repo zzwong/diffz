@@ -1,8 +1,8 @@
 use super::*;
 use crate::design::{
-    ButtonStyle, FIELD_HEIGHT, ICON_SIZE, Role as Ty, SPACE_2, SPACE_4, SPACE_8, SPACE_12,
+    ButtonStyle, FIELD_HEIGHT, ICON_SIZE, Overlay, Role as Ty, SPACE_2, SPACE_4, SPACE_8, SPACE_12,
     TypeStyle as _, anchored_overlay, button, chip, empty, field, icon_button, key_hints, list_row,
-    menu, menu_room_in_sheet, menu_row, size_grid,
+    menu, menu_row, size_grid,
 };
 use crate::theme::{Ground, Ink};
 use gpui_kit::component::IconName;
@@ -99,7 +99,9 @@ impl Workbench {
                     .style(ButtonStyle::Quiet)
                     .icon(AppIcon::ArrowLeft)
                     .on(on)
-                    .on_click(cx.listener(|a, _, _, c| {
+                    .on_click(cx.listener(|a, _, w, c| {
+                        a.composer.draft_input.read(c).focus_handle(c).focus(w, c);
+                        a.composer.menu_scroll.scroll_to_item(0);
                         a.composer.comment_slash = Some(SlashMenu::Commands);
                         a.composer.comment_slash_index = 0;
                         c.notify();
@@ -116,7 +118,7 @@ impl Workbench {
         &self,
         menu_step: SlashMenu,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Overlay {
         let skin = self.skin();
         let on = Ground::Raised;
         let index = self.composer.comment_slash_index;
@@ -129,8 +131,13 @@ impl Workbench {
         let this = cx.entity().downgrade();
         // A click outside lands here in the capture phase, so the click must go on to
         // whatever was under the pointer; only the Esc path stops propagation.
-        let dismiss = move |_: &mut Window, cx: &mut App| {
+        let dismiss = move |window: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |a, cx| {
+                a.composer
+                    .draft_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .focus(window, cx);
                 a.composer.comment_slash = None;
                 cx.notify();
             });
@@ -152,16 +159,13 @@ impl Workbench {
         }
         .esc_handled_elsewhere()
         .on_dismiss(dismiss);
-        // The sheet is at least tall enough for the menu while it is open, and taller with notes
-        // above the composer; a menu longer than the room scrolls inside it.
-        let overlay = match self.composer.slash_anchor.bounds() {
-            Some(anchor) => overlay.max_height(menu_room_in_sheet(
-                anchor.bottom(),
-                self.composer.sheet_bounds.bounds(),
-            )),
-            None => overlay,
-        };
-        let mut rows = div().flex().flex_col().gap(SPACE_2);
+        let mut rows = div()
+            .id("comment-menu-rows")
+            .flex()
+            .flex_col()
+            .gap(SPACE_2)
+            .track_scroll(&self.composer.menu_scroll)
+            .overflow_y_scroll();
         let mut enter = "Insert";
         let mut hints: &[(&str, &str)] = &[("↑↓", "Move"), ("Esc", "Close")];
         if menu_step != SlashMenu::Commands {
@@ -377,7 +381,6 @@ impl Workbench {
         overlay
             .child(rows)
             .footer(key_hints("comment-menu-keys", hints, enter, skin, on))
-            .into_any_element()
     }
 }
 

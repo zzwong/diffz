@@ -1,6 +1,8 @@
 //! Frames around content: the panel header, the overlay in its modal and anchored forms,
 //! the menu, the notice and the empty line. The floating card follows rex-ox's
 //! `popover.rs` at 049eea12 without its reveal animation.
+mod floating;
+
 use super::a11y::cycle_focus;
 use super::controls::{
     ButtonStyle, ClickHandler, Shown, focus_ring, icon_button, tab_stop, with_ring,
@@ -442,20 +444,24 @@ impl AnchorSlot {
         self.0.bounds.get()
     }
 
+    /// Report a measured canvas region in window coordinates during prepaint.
+    pub fn report(&self, bounds: Bounds<Pixels>) {
+        self.0.bounds.set(Some(bounds));
+        self.0.seen.set(true);
+    }
+
     /// Put this inside the anchor, which must be `relative`, to report where it is.
     pub fn probe(&self) -> impl IntoElement {
-        let state = self.0.clone();
-        canvas(
-            move |bounds, _, _| {
-                state.bounds.set(Some(bounds));
-                state.seen.set(true);
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
+        let slot = self.clone();
+        canvas(move |bounds, _, _| slot.report(bounds), |_, _, _, _| {})
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+    }
+
+    fn take_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.take_seen().then(|| self.bounds()).flatten()
     }
 
     /// Whether the anchor reported since the last call.
@@ -469,6 +475,10 @@ enum Mode {
     /// The whole window less [`FILL_MARGIN`] on every side.
     Fill,
     Anchored(AnchorSlot),
+    Floating {
+        pane: AnchorSlot,
+        row: AnchorSlot,
+    },
 }
 
 /// One frame for floating content. A modal overlay dims the window and closes on Esc or a
@@ -495,6 +505,8 @@ pub struct Overlay {
     max_height: Option<Pixels>,
     min_height: Option<Pixels>,
     measure: Option<AnchorSlot>,
+    toolbar_menu: Option<AnyElement>,
+    contained: bool,
     children: Vec<AnyElement>,
     footer: Option<AnyElement>,
 }
@@ -507,6 +519,26 @@ pub fn modal(
     skin: Skin,
 ) -> Overlay {
     Overlay::new(id.into(), title.into(), Mode::Modal(width), skin)
+}
+
+/// A form beside a measured row, or docked inside the pane when the row is absent.
+/// Both slots report during prepaint, before the overlay, in window coordinates.
+pub fn floating(
+    id: impl Into<ElementId>,
+    title: impl Into<SharedString>,
+    pane: &AnchorSlot,
+    row: &AnchorSlot,
+    skin: Skin,
+) -> Overlay {
+    Overlay::new(
+        id.into(),
+        title.into(),
+        Mode::Floating {
+            pane: pane.clone(),
+            row: row.clone(),
+        },
+        skin,
+    )
 }
 
 /// A modal overlay that fills the window less a margin, for content that wants all the
@@ -555,6 +587,8 @@ impl Overlay {
             max_height: None,
             min_height: None,
             measure: None,
+            toolbar_menu: None,
+            contained: false,
             children: Vec::new(),
             footer: None,
         }
@@ -628,6 +662,15 @@ impl Overlay {
         self
     }
 
+    /// Lay the anchored menu out after its toolbar, outside the scrolling body but
+    /// inside the form's focus trap.
+    pub fn toolbar_menu(mut self, mut menu: Overlay) -> Self {
+        menu.contained = true;
+        self.toolbar_menu = Some(menu.into_any_element());
+        self.min_height = Some(SHEET_WITH_MENU_HEIGHT);
+        self
+    }
+
     pub fn track_scroll(mut self, scroll: &ScrollHandle) -> Self {
         self.scroll = Some(scroll.clone());
         self
@@ -670,6 +713,7 @@ impl Overlay {
                 .when_some(self.min_height, |d, height| d.min_h(height))
                 .rounded(RADIUS_XL)
                 .shadow(sheet_shadow()),
+            Mode::Floating { .. } => base.rounded(RADIUS_LG).shadow(floating_card_shadow()),
             Mode::Fill => base.size_full().rounded(RADIUS_XL).shadow(sheet_shadow()),
             Mode::Anchored(_) => base
                 .min_w(ANCHORED_MIN_WIDTH)
@@ -698,6 +742,29 @@ impl RenderOnce for Overlay {
         let esc = self.esc;
         let scope = self.focus.clone();
         let modal = matches!(self.mode, Mode::Modal(_) | Mode::Fill);
+        let floating = matches!(self.mode, Mode::Floating { .. });
+        if floating && let Some(focus) = self.focus.clone() {
+            // A multiline field binds Tab more specifically than the window root.
+            let back = focus.clone();
+            card = card
+                .capture_action(move |_: &gpui_kit::component::input::IndentInline, w, c| {
+                    cycle_focus(&focus, false, w, c);
+                    c.stop_propagation();
+                })
+                .capture_action(move |_: &gpui_kit::component::input::OutdentInline, w, c| {
+                    cycle_focus(&back, true, w, c);
+                    c.stop_propagation();
+                });
+        }
+        if floating
+            && esc
+            && let Some(close) = dismiss.clone()
+        {
+            card = card.capture_action(move |_: &gpui_kit::component::input::Escape, w, c| {
+                close(w, c);
+                c.stop_propagation();
+            });
+        }
         let fill = matches!(self.mode, Mode::Fill);
         let menu = self.role == Role::Menu;
         let keys = dismiss.clone();
@@ -736,8 +803,9 @@ impl RenderOnce for Overlay {
             .flex()
             .flex_col()
             .when(modal, |d| d.p(SPACE_16).gap(SPACE_8))
+            .when(floating, |d| d.px(SPACE_12).py(SPACE_6).gap(SPACE_8))
             .children(children);
-        if self.header && modal {
+        if self.header && (modal || floating) {
             let mut header = super::panel_header("overlay-header", self.title.clone(), self.skin)
                 .on(Ground::Raised);
             if let Some(heading) = heading {
@@ -756,12 +824,15 @@ impl RenderOnce for Overlay {
             card = card.child(
                 div()
                     .flex_shrink_0()
-                    .px(SPACE_16)
-                    .py(SPACE_8)
+                    .px(if floating { SPACE_12 } else { SPACE_16 })
+                    .py(if floating { SPACE_4 } else { SPACE_8 })
                     .border_t_1()
                     .border_color(self.skin.border)
                     .child(footer),
             );
+        }
+        if let Some(menu) = self.toolbar_menu {
+            card = card.relative().child(menu);
         }
         let trap = self.focus.clone();
         let card_id = self.id.clone();
@@ -798,6 +869,10 @@ impl RenderOnce for Overlay {
                     card.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
                 ))
                 .into_any_element(),
+            Mode::Floating { pane, row } => {
+                floating::form(pane, row, card, self.min_height, dismiss, trapped)
+            }
+            Mode::Anchored(anchor) if self.contained => floating::menu(anchor, card, dismiss),
             Mode::Anchored(anchor) => {
                 let Some(target) = anchor.bounds() else {
                     return div().into_any_element();
@@ -841,13 +916,12 @@ impl RenderOnce for Overlay {
     }
 }
 
-/// The height a menu hanging from an anchor may take inside a modal sheet, given where the
-/// anchor's bottom edge is in the window and where the sheet was last drawn. A sheet with a
-/// menu open is at least [`SHEET_WITH_MENU_HEIGHT`] tall, and a sheet with notes or a thread
-/// above its composer is taller; the menu may use whichever reaches lower.
+/// Preferred room below a toolbar. A floating sheet supplies its own origin;
+/// only a modal without a measurement starts at the window's modal inset.
 pub fn menu_room_in_sheet(anchor_bottom: Pixels, sheet: Option<Bounds<Pixels>>) -> Pixels {
-    let least = MODAL_TOP + SHEET_WITH_MENU_HEIGHT;
-    let bottom = sheet.map_or(least, |sheet| sheet.bottom().max(least));
+    let bottom = sheet.map_or(MODAL_TOP + SHEET_WITH_MENU_HEIGHT, |sheet| {
+        sheet.top() + sheet.size.height.max(SHEET_WITH_MENU_HEIGHT)
+    });
     (bottom - anchor_bottom - ANCHORED_GAP - ANCHORED_MARGIN).max(MENU_MIN_ROOM)
 }
 

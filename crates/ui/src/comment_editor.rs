@@ -281,7 +281,6 @@ impl Workbench {
             return false;
         }
         match event.keystroke.key.as_str() {
-            "escape" => self.dismiss_comment_menu(cx),
             "down" => self.move_comment_menu_vertical(1, window, cx),
             "up" => self.move_comment_menu_vertical(-1, window, cx),
             "right" => self.move_comment_menu_horizontal(1, window, cx),
@@ -289,16 +288,6 @@ impl Workbench {
             "enter" => self.activate_comment_menu(window, cx),
             _ => false,
         }
-    }
-
-    pub(crate) fn dismiss_comment_menu(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.composer.comment_slash.is_none() {
-            return false;
-        }
-        self.composer.comment_slash = None;
-        cx.stop_propagation();
-        cx.notify();
-        true
     }
 
     fn comment_menu_count(&self, menu: SlashMenu) -> usize {
@@ -362,6 +351,10 @@ impl Workbench {
         }
         self.composer.comment_slash_index = (self.composer.comment_slash_index as isize + delta)
             .rem_euclid(count as isize) as usize;
+        let header = usize::from(menu != SlashMenu::Commands);
+        self.composer
+            .menu_scroll
+            .scroll_to_item(header + self.composer.comment_slash_index);
         cx.stop_propagation();
         cx.notify();
         true
@@ -510,7 +503,10 @@ impl Workbench {
         }
         self.composer.comment_preview = preview;
         self.composer.comment_slash = None;
-        if !preview {
+        if preview {
+            // The textarea leaves the focus tree in Preview.
+            self.panel_focus.focus(window, cx);
+        } else {
             self.composer
                 .draft_input
                 .read(cx)
@@ -537,7 +533,12 @@ impl Workbench {
         ];
         // The reason is for assistive technology; the status line already says why.
         let read_only = "The comment is read-only.";
-        let mut toolbar = div().flex().flex_wrap().items_center().gap(SPACE_2);
+        let mut toolbar = div()
+            .flex()
+            .flex_wrap()
+            .flex_shrink_0()
+            .items_center()
+            .gap(SPACE_2);
         for (ix, (action, icon, label)) in actions.into_iter().enumerate() {
             let format_button = icon_button(
                 ("comment-format", ix),
@@ -563,7 +564,8 @@ impl Workbench {
             .tooltip("Insert table, code, source quote or saved reply")
             .selected(self.composer.comment_slash.is_some())
             .on(on)
-            .on_click(cx.listener(|a, _, _, c| {
+            .on_click(cx.listener(|a, _, w, c| {
+                a.set_comment_preview(false, w, c);
                 a.composer.comment_slash = if a.composer.comment_slash.is_some() {
                     None
                 } else {
@@ -599,6 +601,7 @@ impl Workbench {
         );
         div()
             .id("comment-editor")
+            .min_h_0()
             .flex()
             .flex_col()
             .gap(SPACE_8)
@@ -642,6 +645,7 @@ impl Workbench {
                     skin,
                 )
                 .readonly(readonly)
+                .flexible()
                 .on(on)
                 .into_any_element()
             })
