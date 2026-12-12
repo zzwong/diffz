@@ -1019,6 +1019,20 @@ pub fn check(v: &Value, kind: &str) -> Option<Check> {
             .map(str::to_owned),
     })
 }
+
+fn range_side(endpoint: &Value, context: Side) -> Option<Side> {
+    match endpoint.get("type")? {
+        Value::String(kind) if kind == "new" => Some(Side::Right),
+        Value::String(kind) if kind == "old" => Some(Side::Left),
+        // Only explicit null identifies context. Both numbers must refer
+        // to the same loaded row, even for a single-line web selection.
+        Value::Null if !endpoint["old_line"].is_null() && !endpoint["new_line"].is_null() => {
+            Some(context)
+        }
+        _ => None,
+    }
+}
+
 pub fn discussion_comments(ds: &[Value], overview: &mut Overview) -> Vec<ThreadComment> {
     let mut out = vec![];
     for d in ds {
@@ -1038,19 +1052,20 @@ pub fn discussion_comments(ds: &[Value], overview: &mut Overview) -> Vec<ThreadC
             if pos["position_type"] == "text" || pos["position_type"] == "file" {
                 let file_level = pos["position_type"] == "file";
                 let range = &pos["line_range"];
-                let side = |p: &Value| match p["type"].as_str() {
-                    Some("new") => Some(Side::Right),
-                    Some("old") => Some(Side::Left),
-                    _ => None,
-                };
-                // Context rows can carry both coordinates. For a range the
-                // explicit endpoint types determine which ones to use.
-                let mut end = if !range.is_null() {
-                    side(&range["end"])
-                } else if file_level || !pos["new_line"].is_null() {
-                    Some(Side::Right)
+                // Prefer the new side for context, but keep a range starting
+                // on a removal on the old side when its end supports both.
+                let context = if !file_level
+                    && !pos["old_line"].is_null()
+                    && (pos["new_line"].is_null() || range["start"]["type"] == "old")
+                {
+                    Side::Left
                 } else {
-                    Some(Side::Left)
+                    Side::Right
+                };
+                let mut end = if range.is_null() {
+                    Some(context)
+                } else {
+                    range_side(&range["end"], context)
                 };
                 let (path, key, other_path, other) = if end == Some(Side::Left) {
                     ("old_path", "old_line", "new_path", "new_line")
@@ -1081,10 +1096,21 @@ pub fn discussion_comments(ds: &[Value], overview: &mut Overview) -> Vec<ThreadC
                 let other_line = opposite(pos);
                 let range_end = opposite(&range["end"]);
                 let line = number(pos);
-                let start_side = side(&range["start"]);
-                let start_line = number(&range["start"]);
+                let start = &range["start"];
+                let start_side = end.and_then(|side| range_side(start, side));
+                let mixed = start_side == Some(Side::Left) && end == Some(Side::Right);
+                // The old coordinate is proof, not the beginning of a span of new lines.
+                let (start_line, other_start_line, removed_start_line) = if mixed {
+                    (None, number(start), opposite(start))
+                } else {
+                    (number(start), opposite(start), None)
+                };
                 if !range.is_null()
-                    && (start_line.is_none()
+                    && (file_level
+                        || start_side.is_none()
+                        || start_line.or(removed_start_line).is_none()
+                        || (mixed && !start["new_line"].is_null())
+                        || line.is_none()
                         || number(&range["end"]) != line
                         || other_line.zip(range_end).is_some_and(|(a, b)| a != b))
                 {
@@ -1097,14 +1123,15 @@ pub fn discussion_comments(ds: &[Value], overview: &mut Overview) -> Vec<ThreadC
                     side: end,
                     line,
                     start_line,
-                    start_side,
+                    start_side: start_side.filter(|_| !mixed),
                     gitlab_refs: Some(GitlabRefs {
                         base_sha: pos["base_sha"].as_str().unwrap_or_default().into(),
                         start_sha: pos["start_sha"].as_str().unwrap_or_default().into(),
                         other_path: (!pos[other_path].is_null())
                             .then(|| pos[other_path].as_str().unwrap_or_default().into()),
                         other_line: other_line.or(range_end),
-                        other_start_line: opposite(&range["start"]),
+                        other_start_line,
+                        removed_start_line,
                         start_line_code: code(&range["start"]),
                         line_code: code(&range["end"]),
                     }),

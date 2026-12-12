@@ -449,6 +449,175 @@ fn gitlab_read_publish_and_history_are_local_mocked() {
 
 #[test]
 #[cfg(unix)]
+fn web_threads_check_both_gitlab_endpoints_and_open_only_the_mixed_end() {
+    use diffz_core::review_details::{ThreadIndex, ThreadLocation};
+    use serde_json::{Value, json};
+    let hash = "0973b0b779533bb9fb584987e16ebcddbfe706f1"; // a.rs
+    let context = json!({"type":null,"old_line":3,"new_line":5,"line_code":format!("{hash}_3_5")});
+    let old = json!({"type":"old","old_line":2,"new_line":null,"line_code":format!("{hash}_2_2")});
+    let new = json!({"type":"new","old_line":null,"new_line":4,"line_code":format!("{hash}_3_4")});
+    let position = |start: &Value, end: &Value| {
+        json!({
+            "position_type":"text","old_path":"a.rs","new_path":"a.rs",
+            "base_sha":"a".repeat(40),"start_sha":"a".repeat(40),"head_sha":"b".repeat(40),
+            "old_line":end["old_line"],"new_line":end["new_line"],"line_range":{"start":start,"end":end}
+        })
+    };
+    let mixed = position(&old, &new);
+    let single = position(&context, &context);
+    let mut cases = vec![
+        single.clone(),
+        position(&old, &old),
+        position(&new, &new),
+        mixed.clone(),
+    ];
+    let mut missing = single.clone();
+    missing["line_range"]["end"]
+        .as_object_mut()
+        .unwrap()
+        .remove("type");
+    cases.push(missing);
+    for (base, key, value) in [
+        (&single, "/line_range/start/type", json!("unknown")),
+        (&single, "/line_range/end/type", json!("unknown")),
+        (&single, "/line_range/start/old_line", json!(null)),
+        (&single, "/line_range/end/old_line", json!(null)),
+        (
+            &single,
+            "/line_range/end/line_code",
+            json!(format!("{hash}_4_5")),
+        ),
+        (
+            &single,
+            "/line_range/start/line_code",
+            json!(format!("{hash}_3_4")),
+        ),
+        (&single, "/old_line", json!(2)),
+        (&mixed, "/line_range/start", json!(null)),
+        (&mixed, "/line_range/start/old_line", json!(null)),
+        (&mixed, "/line_range/start/old_line", json!(99)),
+        (
+            &mixed,
+            "/line_range/start/line_code",
+            json!(format!("{hash}_1_2")),
+        ),
+        (
+            &mixed,
+            "/line_range/end/line_code",
+            json!(format!("{hash}_3_3")),
+        ),
+        (
+            &mixed,
+            "/line_range/end/line_code",
+            json!(format!("{hash}_x_4")),
+        ),
+        (
+            &mixed,
+            "/line_range/start/line_code",
+            json!(format!("{}_2_2", "f".repeat(40))),
+        ),
+        (&mixed, "/line_range/start/new_line", json!(2)),
+        (&mixed, "/line_range/end/old_line", json!(2)),
+        (&mixed, "/old_path", json!("other.rs")),
+        (&mixed, "/old_path", json!(null)),
+        (&mixed, "/base_sha", json!("d".repeat(40))),
+        (&mixed, "/start_sha", json!("d".repeat(40))),
+        (&mixed, "/head_sha", json!("d".repeat(40))),
+    ] {
+        let mut bad = base.clone();
+        *bad.pointer_mut(key).unwrap() = value;
+        cases.push(bad);
+    }
+    let discussions: Vec<_> = cases
+        .iter()
+        .enumerate()
+        .map(|(i, pos)| json!({"notes":[{"id":i+1,"body":"Keep","position":pos}]}))
+        .collect();
+    let diff = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,3 +1,5 @@\n first\n-old\n+one\n+two\n+new\n last\n";
+    let snapshot = snapshot_with(json!({"raw_diffs":[200,diff],"discussions":[200,discussions]}));
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(temp.path()).unwrap();
+    store.put_snapshot(&snapshot).unwrap();
+    for review in [&snapshot, &store.snapshot(&snapshot.id).unwrap()] {
+        let index = ThreadIndex::new(review);
+        let file = review.patch.files[0].id.clone();
+        assert_eq!(
+            index.markers(&file),
+            [(Side::Right, 5), (Side::Left, 2), (Side::Right, 4)].into()
+        );
+        for (id, side, line) in [
+            (1, Side::Right, 5),
+            (2, Side::Left, 2),
+            (3, Side::Right, 4),
+            (4, Side::Right, 4),
+        ] {
+            let point = SourcePoint {
+                snapshot: review.id.clone(),
+                file: file.clone(),
+                side,
+                line,
+                byte_column: 0,
+            };
+            assert_eq!(index.location(id), ThreadLocation::Line(point.clone()));
+            assert!(index.roots_at(review, &point).contains(&id));
+            if id == 4 {
+                assert_eq!(index.roots_at(review, &point), [3, 4]);
+                for n in [2, 3] {
+                    assert!(
+                        index
+                            .roots_at(
+                                review,
+                                &SourcePoint {
+                                    line: n,
+                                    ..point.clone()
+                                }
+                            )
+                            .is_empty()
+                    );
+                }
+            }
+        }
+        for id in 5..=cases.len() as u64 {
+            assert_eq!(index.location(id), ThreadLocation::Outdated, "case {id}");
+        }
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn mixed_gitlab_ranges_require_a_preceding_removal_in_the_same_hunk() {
+    use diffz_core::review_details::{ThreadIndex, ThreadLocation};
+    use serde_json::json;
+
+    let discussions: Vec<_> = [1, 10, 11, 12, 13]
+        .into_iter()
+        .map(|start| {
+            json!({"notes":[{
+                "id":start,"body":"Keep","position":{
+                    "position_type":"text","old_path":"a.rs","new_path":"a.rs",
+                    "base_sha":"a".repeat(40),"start_sha":"a".repeat(40),"head_sha":"b".repeat(40),
+                    "new_line":9,"line_range":{
+                        "start":{"type":"old","old_line":start},"end":{"type":"new","new_line":9}
+                    }
+                }
+            }]})
+        })
+        .collect();
+    let diff = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +0,0 @@\n-deleted\n@@ -10,3 +9,2 @@\n-before\n+added\n context\n-after\n";
+    let review = snapshot_with(json!({"raw_diffs":[200,diff],"discussions":[200,discussions]}));
+    let index = ThreadIndex::new(&review);
+    let ThreadLocation::Line(point) = index.location(10) else {
+        panic!("physical order, not line numbers, determines a mixed range")
+    };
+    assert_eq!((point.side, point.line), (Side::Right, 9));
+    assert_eq!(index.roots_at(&review, &point), [10]);
+    for id in [1, 11, 12, 13] {
+        assert_eq!(index.location(id), ThreadLocation::Outdated);
+    }
+}
+
+#[test]
+#[cfg(unix)]
 fn gitlab_range_codes_match_the_listed_path_and_both_loaded_coordinates_after_resume() {
     use diffz_core::review_details::{ThreadIndex, ThreadLocation};
     use serde_json::json;

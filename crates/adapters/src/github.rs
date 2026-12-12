@@ -1302,9 +1302,13 @@ fn checked_thread(
     listing: &blob::Listing<'_>,
 ) -> Result<ThreadComment> {
     let mut comment = thread(v)?;
-    // A missing (or deprecated null) position is not evidence against the
-    // current line. A supplied diff, however, must agree with this patch.
+    // GitHub updates the anchor after a push but keeps the original hunk.
+    // Even when the line stays put, the hunk boundaries can change.
     if let (Some(side), Some(line)) = (comment.side, comment.line)
+        && v["original_line"].as_u64() == Some(u64::from(line))
+        && v["original_commit_id"]
+            .as_str()
+            .is_some_and(|id| same_object_id(id, &comment.commit_id))
         && !v["diff_hunk"].is_null()
         && !v["diff_hunk"].as_str().is_some_and(|text| {
             patch.files.iter().any(|file| {
@@ -1717,9 +1721,44 @@ mod tests {
         assert_eq!(unplaced.body, "Keep this");
     }
     #[test]
+    fn only_a_hunk_from_the_same_commit_and_line_can_contradict_an_anchor() {
+        use serde_json::json;
+        let patch = parse_patch(b"diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,3 +1,4 @@\n first\n-old\n+price\n+tax\n last\n\\ No newline at end of file\n", Default::default()).unwrap();
+        let head = "b".repeat(40);
+        let original = "a".repeat(40);
+        let mut note = json!({"id":1,"user":{"login":"Bo"},"body":"Keep","path":"f",
+            "side":"RIGHT","line":2,"commit_id":head,"original_line":2,"original_commit_id":original});
+        let side = |note: &Value| {
+            checked_thread(note, &patch, &Default::default())
+                .unwrap()
+                .side
+        };
+        for stale in [
+            "@@ -1,3 +1,3 @@\n first\n-old\n+price",
+            "@@ -1,3 +1,5 @@\n first\n-old\n+price",
+        ] {
+            assert!(!patch.files[0].matches_excerpt(stale, Side::Right, 2));
+            note["diff_hunk"] = json!(stale);
+            assert_eq!(side(&note), Some(Side::Right));
+        }
+        note["original_line"] = json!(3);
+        note["diff_hunk"] = json!("@@ -1,3 +1,5 @@\n first\n-old\n+audit\n+price");
+        assert_eq!(side(&note), Some(Side::Right));
+        note["original_commit_id"] = json!(head.to_uppercase());
+        assert_eq!(side(&note), Some(Side::Right));
+        note["original_line"] = json!(2);
+        assert_eq!(side(&note), None);
+        for key in ["original_line", "original_commit_id"] {
+            let mut missing = note.clone();
+            missing.as_object_mut().unwrap().remove(key);
+            assert_eq!(side(&missing), Some(Side::Right));
+        }
+    }
+    #[test]
     fn supplied_hunks_must_match_the_loaded_rows_through_the_anchor() {
         let patch = parse_patch(b"diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -10,2 +10,2 @@\n context\n-old\n+new\n", Default::default()).unwrap();
-        let mut note = serde_json::json!({"id":1, "user":{"login":"Bo"}, "body":"Keep", "path":"a.rs", "side":"LEFT", "line":11});
+        let mut note = serde_json::json!({"id":1, "user":{"login":"Bo"}, "body":"Keep", "path":"a.rs", "side":"LEFT", "line":11,
+            "commit_id":"b".repeat(40),"original_commit_id":"b".repeat(40),"original_line":11});
         for (text, valid) in [
             ("@@ -10,2 +10,2 @@\n context\n-old", true),
             ("@@ -10,2 +10,2 @@\n context\n-else", false),
@@ -1766,7 +1805,8 @@ mod tests {
             ("RIGHT", 31, "@@ -30,0 +31 @@\n+insert", true),
             ("LEFT", 41, "@@ -41 +41,0 @@\n-remove", true),
         ] {
-            let note = serde_json::json!({"id":1,"user":{"login":"Bo"},"body":"Keep","path":"a.rs","side":side,"line":line,"diff_hunk":hunk});
+            let note = serde_json::json!({"id":1,"user":{"login":"Bo"},"body":"Keep","path":"a.rs","side":side,"line":line,"diff_hunk":hunk,
+                "commit_id":"b".repeat(40),"original_commit_id":"b".repeat(40),"original_line":line});
             let comment = checked_thread(&note, &patch, &Default::default()).unwrap();
             let saved: ThreadComment =
                 serde_json::from_value(serde_json::to_value(comment).unwrap()).unwrap();
@@ -1985,7 +2025,8 @@ index 4766ea6703e100dc2ff083dd262b8f87fbe684cc05f4b21b04169b0fcbe25f39..473a0f4c
         conflict["sha"] = json!("a".repeat(64));
         let listing = blob::unique_entries(&patch.files, std::slice::from_ref(&conflict));
         let note = json!({"id":1,"user":{"login":"Bo"},"body":"Keep","path":"f",
-            "side":"LEFT","line":1,"diff_hunk":"@@ -1 +1 @@\n-value"});
+            "side":"LEFT","line":1,"diff_hunk":"@@ -1 +1 @@\n-value",
+            "commit_id":"b".repeat(40),"original_commit_id":"b".repeat(40),"original_line":1});
         assert_eq!(checked_thread(&note, &patch, &listing).unwrap().side, None);
         for (key, value) in [
             ("filename", json!("other")),
@@ -2066,7 +2107,8 @@ index 4766ea6703e100dc2ff083dd262b8f87fbe684cc05f4b21b04169b0fcbe25f39..473a0f4c
         )
         .unwrap();
         let mut note = json!({"id":1,"user":{"login":"Bo"},"body":"Keep","path":"f",
-            "side":"RIGHT","line":line,"commit_id":head,"diff_hunk":invalid});
+            "side":"RIGHT","line":line,"commit_id":head,"diff_hunk":invalid,
+            "original_commit_id":head,"original_line":line});
         let root = checked_thread(&note, &patch, &Default::default()).unwrap();
         assert_eq!(root.side, None);
         note["id"] = 2.into();

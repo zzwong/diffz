@@ -94,19 +94,8 @@ fn a_truncated_cli_diagnostic_ends_with_only_an_ellipsis() {
     );
 }
 
-#[test]
 #[cfg(unix)]
-fn empty_head_bounds_survive_github_snapshot_and_sqlite_resume() {
-    use diffz_adapters::{github::GithubReader, store::Store};
-    use diffz_core::{
-        domain::{Side, Snapshot, SourcePoint},
-        patch::parse_patch,
-        review_details::{ThreadIndex, ThreadLocation},
-    };
-    use std::fs;
-
-    let temp = tempfile::tempdir().unwrap();
-    let dir = temp.path();
+fn review_reader(dir: &std::path::Path) -> diffz_adapters::github::GithubReader {
     let gh = dir.join("gh");
     fake_cli::write_executable(
         &gh,
@@ -121,6 +110,10 @@ case "$*" in
 esac
 printf 'HTTP/2 200\r\n\r\n'
 case "$endpoint" in
+    */pulls/1) if [ -s metadata ]; then cat metadata; exit; fi ;;
+    */files\?*) if [ -s files ]; then cat files; exit; fi ;;
+esac
+case "$endpoint" in
     user) echo '{"login":"demo"}' ;;
     */pulls/1) echo '{"title":"Demo","changed_files":1,"state":"open","base":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","repo":{"name":"r","id":1,"owner":{"login":"o"}}},"head":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}' ;;
     */compare/*) echo '{"merge_base_commit":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}' ;;
@@ -130,7 +123,96 @@ case "$endpoint" in
 esac
 "#,
     );
-    let reader = GithubReader::new(gh);
+    diffz_adapters::github::GithubReader::new(gh)
+}
+
+#[test]
+#[cfg(unix)]
+fn web_threads_follow_the_current_github_line_after_a_push_and_resume() {
+    use diffz_adapters::store::Store;
+    use diffz_core::{
+        domain::Side,
+        review_details::{ThreadIndex, ThreadLocation},
+    };
+    use serde_json::json;
+    use std::fs;
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let reader = review_reader(dir);
+    let addr = PrAddress::parse("o/r#1").unwrap();
+    let store = Store::open(dir).unwrap();
+    let before = "@@ -1,2 +1,2 @@\n context\n-old\n+price";
+    let after = "@@ -1,2 +1,3 @@\n context\n-old\n+audit\n+price";
+    for (head, hunk, line) in [("b", before, 2), ("c", after, 3)] {
+        let head = head.repeat(40);
+        fs::write(
+            dir.join("metadata"),
+            json!({"title":"Demo", "changed_files":1,"state":"open",
+            "base":{"sha":"a".repeat(40),"repo":{"name":"r","id":1,"owner":{"login":"o"}}},
+            "head":{"sha":head}})
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("diff"),
+            format!("diff --git a/f b/f\n--- a/f\n+++ b/f\n{hunk}\n"),
+        )
+        .unwrap();
+        let files = json!([{"filename":"f","status":"modified","patch":hunk,
+            "changes":line,"deletions":1,"additions":line-1}]);
+        fs::write(dir.join("files"), files.to_string()).unwrap();
+        let note = json!({"id":1,"user":{"login":"Bo"},"body":"Keep","path":"f","side":"RIGHT",
+            "line":line,"commit_id":head,"original_commit_id":"b".repeat(40),"original_line":2,"diff_hunk":before});
+        let mut notes = vec![note.clone()];
+        for (id, key, value) in [
+            (2, "commit_id", json!("d".repeat(40))),
+            (3, "line", json!(null)),
+            (4, "line", json!(99)),
+            (5, "path", json!("elsewhere")),
+            (6, "commit_id", json!(null)),
+            (7, "side", json!(null)),
+            (8, "start_line", json!(1)),
+            (9, "start_side", json!("RIGHT")),
+        ] {
+            let mut invalid = note.clone();
+            invalid["id"] = json!(id);
+            invalid[key] = value;
+            notes.push(invalid);
+        }
+        fs::write(dir.join("comments"), json!(notes).to_string()).unwrap();
+        let snapshot = reader.snapshot(&addr, Default::default()).unwrap();
+        store.put_snapshot(&snapshot).unwrap();
+        for review in [&snapshot, &store.snapshot(&snapshot.id).unwrap()] {
+            let index = ThreadIndex::new(review);
+            let ThreadLocation::Line(point) = index.location(1) else {
+                panic!("missing line {line}")
+            };
+            assert_eq!((point.side, point.line), (Side::Right, line));
+            assert_eq!(&*review.validate_point(&point).unwrap().text, "price");
+            assert_eq!(index.roots_at(review, &point), [1]);
+            assert_eq!(index.markers(&point.file), [(Side::Right, line)].into());
+            for id in 2..=9 {
+                assert_eq!(index.location(id), ThreadLocation::Outdated);
+            }
+        }
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn empty_head_bounds_survive_github_snapshot_and_sqlite_resume() {
+    use diffz_adapters::store::Store;
+    use diffz_core::{
+        domain::{Side, Snapshot, SourcePoint},
+        patch::parse_patch,
+        review_details::{ThreadIndex, ThreadLocation},
+    };
+    use std::fs;
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let reader = review_reader(dir);
     let addr = PrAddress::parse("o/r#1").unwrap();
     let store = Store::open(dir).unwrap();
     for index in [
@@ -144,7 +226,8 @@ esac
         fs::write(dir.join("diff"), if index.is_empty() { "" } else { &diff }).unwrap();
         for (prefix, valid) in [("@@ -1 +1 @@\n-value", false), (hunk, true)] {
             let comments = serde_json::json!([{"id":1,"user":{"login":"Bo"},"body":"Keep",
-                "path":"f","side":"LEFT","line":1,"commit_id":"b".repeat(40),"diff_hunk":prefix}]);
+                "path":"f","side":"LEFT","line":1,"commit_id":"b".repeat(40),
+                "original_commit_id":"b".repeat(40),"original_line":1,"diff_hunk":prefix}]);
             fs::write(dir.join("comments"), comments.to_string()).unwrap();
             let snapshot = reader.snapshot(&addr, Default::default()).unwrap();
             let patch = parse_patch(diff.as_bytes(), Default::default()).unwrap();
