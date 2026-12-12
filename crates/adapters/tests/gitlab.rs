@@ -410,6 +410,79 @@ fn gitlab_read_publish_and_history_are_local_mocked() {
 
 #[test]
 #[cfg(unix)]
+fn gitlab_range_codes_match_the_listed_path_and_both_loaded_coordinates_after_resume() {
+    use diffz_core::review_details::{ThreadIndex, ThreadLocation};
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("glab");
+    fake_cli::write_executable(
+        &path,
+        &include_str!("support/fake_glab.py")
+            .replace(
+                "a/a.rs b/a.rs",
+                "a/old.rs b/a.rs\\nrename from old.rs\\nrename to a.rs",
+            )
+            .replace("--- a/a.rs", "--- a/old.rs")
+            .replace("'old_path':'a.rs'", "'old_path':'old.rs'"),
+    );
+    let hash = "0973b0b779533bb9fb584987e16ebcddbfe706f1"; // a.rs
+    let wrong = "d357bcc6035ae549abaf4b099b25613d90fc2c53"; // old.rs
+    let cases = [
+        (
+            "new",
+            Some(format!("{hash}_1_1")),
+            Some(format!("{hash}_0_2")),
+            true,
+        ),
+        ("new", None, Some(format!("{hash}_2_0")), false),
+        ("old", None, Some(format!("{hash}_2_0")), true),
+        ("old", None, Some(format!("{wrong}_2_0")), false),
+        ("new", Some(format!("{wrong}_1_1")), None, false),
+        ("old", Some(format!("{hash}_1_0")), None, false),
+        ("new", None, None, true),
+        ("new", None, Some("unknown".into()), false),
+    ];
+    let discussions: Vec<_> = cases.iter().enumerate().map(|(i, (side, start, end, _))| {
+        let key = format!("{side}_line");
+        json!({"id":i.to_string(), "notes":[{"id":10+i, "body":"Keep", "position":{
+            "position_type":"text", "base_sha":"a".repeat(40), "start_sha":"a".repeat(40), "head_sha":"b".repeat(40),
+            "old_path":"old.rs", "new_path":"a.rs", (key.clone()):2,
+            "line_range":{"start":{"type":side, (key.clone()):1, "line_code":start},
+                          "end":{"type":side, (key):2, "line_code":end}}
+        }}]})
+    }).collect();
+    std::fs::write(
+        temp.path().join("fake-state.json"),
+        json!({"discussions":discussions,"approved":false,"requested_changes":false}).to_string(),
+    )
+    .unwrap();
+    let snapshot = GitlabReader::new(path)
+        .snapshot(
+            &MrAddress::parse("team/sub/repo!7").unwrap(),
+            Cancellation::default(),
+        )
+        .unwrap();
+    let store = Store::open(&temp.path().join("db")).unwrap();
+    store.put_snapshot(&snapshot).unwrap();
+    let mut saved = store.snapshot(&snapshot.id).unwrap();
+    assert!(saved.verify_identity());
+    let comments = std::mem::take(&mut saved.comments);
+    for (i, (_, _, _, valid)) in cases.iter().enumerate() {
+        let id = 10 + i as u64;
+        saved.comments = comments.iter().filter(|c| c.id == id).cloned().collect();
+        assert_eq!(saved.comments[0].body, "Keep");
+        let index = ThreadIndex::new(&saved);
+        assert_eq!(
+            matches!(index.location(id), ThreadLocation::Line(_)),
+            *valid,
+            "case {i}"
+        );
+        assert_eq!(!index.markers(&saved.patch.files[0].id).is_empty(), *valid);
+    }
+}
+
+#[test]
+#[cfg(unix)]
 fn gitlab_multiline_draft_posts_a_frozen_line_range() {
     use sha1::{Digest, Sha1};
     let temp = tempfile::tempdir().unwrap();

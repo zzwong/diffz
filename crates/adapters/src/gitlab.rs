@@ -1067,6 +1067,17 @@ pub fn discussion_comments(ds: &[Value], overview: &mut Overview) -> Vec<ThreadC
                             .unwrap_or(0)
                     })
                 };
+                // Two u32s and a hex SHA-1. Keep malformed evidence as a
+                // mismatch, without copying unbounded strings to replies.
+                let code = |p: &Value| {
+                    (!p["line_code"].is_null()).then(|| {
+                        p["line_code"]
+                            .as_str()
+                            .filter(|s| s.len() <= 62)
+                            .unwrap_or_default()
+                            .to_owned()
+                    })
+                };
                 let other_line = opposite(pos);
                 let range_end = opposite(&range["end"]);
                 let line = number(pos);
@@ -1094,6 +1105,8 @@ pub fn discussion_comments(ds: &[Value], overview: &mut Overview) -> Vec<ThreadC
                             .then(|| pos[other_path].as_str().unwrap_or_default().into()),
                         other_line: other_line.or(range_end),
                         other_start_line: opposite(&range["start"]),
+                        start_line_code: code(&range["start"]),
+                        line_code: code(&range["end"]),
                     }),
                     file_level: Some(file_level),
                     body,
@@ -1151,13 +1164,9 @@ pub struct GitlabRangeLine {
 }
 
 impl GitlabRangeLine {
-    fn new(path_hash: &str, side: Side, row: &diffz_core::patch::PatchRow) -> Self {
+    fn new(path: &str, side: Side, row: &diffz_core::patch::PatchRow) -> Self {
         Self {
-            line_code: format!(
-                "{path_hash}_{}_{}",
-                row.old_line.unwrap_or(0),
-                row.new_line.unwrap_or(0)
-            ),
+            line_code: GitlabRefs::code(path.as_bytes(), row),
             side: if side == Side::Right { "new" } else { "old" }.into(),
             old_line: row.old_line,
             new_line: row.new_line,
@@ -1283,17 +1292,12 @@ impl ReviewRules for GitlabRules {
             position.old_line = row.old_line;
             position.new_line = row.new_line;
             if d.start_line != d.line {
-                use sha1::{Digest, Sha1};
                 let start = f
                     .line(d.side, d.start_line)
                     .ok_or_else(|| fail("the draft starts outside the GitLab diff"))?;
-                let path_hash = Sha1::digest(new.as_bytes())
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect::<String>();
                 position.line_range = Some(GitlabLineRange {
-                    start: GitlabRangeLine::new(&path_hash, d.side, start),
-                    end: GitlabRangeLine::new(&path_hash, d.side, row),
+                    start: GitlabRangeLine::new(new, d.side, start),
+                    end: GitlabRangeLine::new(new, d.side, row),
                 });
             }
         }

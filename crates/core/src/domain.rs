@@ -478,6 +478,28 @@ pub struct GitlabRefs {
     pub other_line: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub other_start_line: Option<u32>,
+    /// Optional range evidence. A zero in a line code asserts that the
+    /// source row is absent on that side; an omitted coordinate does not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_line_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_code: Option<String>,
+}
+
+impl GitlabRefs {
+    /// GitLab uses the listed path even on an old-side range of a rename.
+    pub fn code(path: &[u8], row: &crate::patch::PatchRow) -> String {
+        use sha1::{Digest, Sha1};
+        let hash = Sha1::digest(path)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        format!(
+            "{hash}_{}_{}",
+            row.old_line.unwrap_or(0),
+            row.new_line.unwrap_or(0)
+        )
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -626,7 +626,7 @@ pub fn thread_location(snapshot: &Snapshot, comment: &ThreadComment) -> ThreadLo
 fn resolve(
     snapshot: &Snapshot,
     comment: &ThreadComment,
-    validated: &mut HashMap<(usize, usize, Side), bool>,
+    validated: &mut HashMap<(usize, usize, Side), Option<SideRows>>,
 ) -> ThreadLocation {
     let Some(side) = comment.side else {
         return ThreadLocation::Outdated;
@@ -686,30 +686,41 @@ fn resolve(
         let Some(hunk) = file.range_hunk(side, comment.start_line.unwrap_or(line), line) else {
             return ThreadLocation::Outdated;
         };
-        if !*validated
-            .entry((index, hunk, side))
-            .or_insert_with(|| SideRows::index(&file.hunks[hunk], side).is_some())
-        {
+        let mut offset = |side, line| {
+            validated
+                .entry((index, hunk, side))
+                .or_insert_with(|| SideRows::index(&file.hunks[hunk], side))
+                .as_ref()?
+                .offset(line)
+        };
+        if offset(side, line).is_none() {
             return ThreadLocation::Outdated;
         }
         if let Some(refs) = &comment.gitlab_refs {
             // Two coordinates assert a single context row, not two independent
             // in-range lines (even adjacent removal/addition rows can share a number).
-            for (here, there) in [
-                (comment.line, refs.other_line),
-                (comment.start_line, refs.other_start_line),
+            for (here, there, code) in [
+                (comment.line, refs.other_line, &refs.line_code),
+                (
+                    comment.start_line,
+                    refs.other_start_line,
+                    &refs.start_line_code,
+                ),
             ] {
-                let Some(there) = there else { continue };
-                if file.range_hunk(other, there, there) != Some(hunk)
-                    || !*validated
-                        .entry((index, hunk, other))
-                        .or_insert_with(|| SideRows::index(&file.hunks[hunk], other).is_some())
-                    || !file.hunks[hunk].rows.iter().any(|r| {
-                        r.kind == crate::patch::RowKind::Context
-                            && r.number(side) == here
-                            && r.number(other) == Some(there)
-                    })
-                {
+                if there.is_none() && code.is_none() {
+                    continue;
+                }
+                let Some(i) = here.and_then(|n| offset(side, n)) else {
+                    return ThreadLocation::Outdated;
+                };
+                let row = &file.hunks[hunk].rows[i];
+                if code.as_ref().is_some_and(|code| {
+                    *code != crate::domain::GitlabRefs::code(file.path().bytes(), row)
+                }) || there.is_some_and(|n| {
+                    file.range_hunk(other, n, n) != Some(hunk)
+                        || offset(other, n) != Some(i)
+                        || row.kind != crate::patch::RowKind::Context
+                }) {
                     return ThreadLocation::Outdated;
                 }
             }
@@ -724,10 +735,12 @@ fn resolve(
     }
     if side != Side::Right
         || !comment.file_level.unwrap_or(comment.line.is_none())
-        || comment
-            .gitlab_refs
-            .as_ref()
-            .is_some_and(|r| r.other_line.is_some() || r.other_start_line.is_some())
+        || comment.gitlab_refs.as_ref().is_some_and(|r| {
+            r.other_line.is_some()
+                || r.other_start_line.is_some()
+                || r.line_code.is_some()
+                || r.start_line_code.is_some()
+        })
         || comment.start_line.is_some()
     {
         return ThreadLocation::Outdated;

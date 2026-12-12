@@ -502,6 +502,7 @@ fn gitlab_coordinates_and_paths_must_describe_one_change_after_resume() {
         other_path: Some("old.rs".into()),
         other_line: Some(3),
         other_start_line: Some(1),
+        ..Default::default()
     });
     let mut s = Snapshot::new("test".into(), patch, Some(target), vec![root.clone()]);
     let check = |s: &Snapshot, valid: bool| {
@@ -512,6 +513,10 @@ fn gitlab_coordinates_and_paths_must_describe_one_change_after_resume() {
         assert_eq!(!index.markers(&saved.patch.files[0].id).is_empty(), valid);
     };
     check(&s, true);
+    let hash = "0973b0b779533bb9fb584987e16ebcddbfe706f1"; // a.rs, not new.rs
+    s.comments[0].gitlab_refs.as_mut().unwrap().line_code = Some(format!("{hash}_3_4"));
+    check(&s, false);
+    s.comments[0] = root.clone();
     s.comments[0].gitlab_refs.as_mut().unwrap().other_start_line = Some(2);
     check(&s, false);
     root.start_side = None;
