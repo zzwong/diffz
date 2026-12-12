@@ -1708,6 +1708,8 @@ fn floating_context_leaves_the_disclosure_action_caption_and_both_images_visible
         }
         assert_eq!(std::mem::take(&mut *blobs.reads.lock().unwrap()).len(), 2);
         visual.update(|window, cx| window.render_frame(cx));
+        // The cards reserve more room than the disclosure.
+        let panel = visual.debug_bounds("inspector-overlay").unwrap();
         let bytes = visual.debug_bounds("Size change: +3.3 KB").unwrap();
         let before = visual.debug_bounds("media-mat-before").unwrap();
         let after = visual.debug_bounds("media-mat-after").unwrap();
@@ -1743,10 +1745,18 @@ fn compact_reduced_image_facts_wrap_with_the_format_chip(cx: &mut TestAppContext
     });
     click_load(&mut visual);
     visual.update(|window, cx| window.render_frame(cx));
-    let facts = visual.debug_bounds("media-facts-before").unwrap();
-    let card = visual.debug_bounds("media-card-before").unwrap();
-    assert!(facts.size.height >= px(32.), "{facts:?}");
-    assert_eq!(facts.intersect(&card), facts);
+    // At the comparison minimum the chip fits. Exercise wrapping below
+    // the window minimum too, with just 194 px between the panels.
+    for width in [865., 654.] {
+        visual.simulate_resize(size(px(width), px(620.)));
+        visual.update(|window, cx| window.render_frame(cx));
+        let facts = visual.debug_bounds("media-facts-before").unwrap();
+        let card = visual.debug_bounds("media-card-before").unwrap();
+        if width == 654. {
+            assert!(facts.size.height >= px(32.), "{facts:?}");
+        }
+        assert_eq!(facts.intersect(&card), facts);
+    }
 }
 
 #[gpui_kit::test]
@@ -1776,9 +1786,11 @@ fn narrow_failures_leave_room_for_both_explanations_and_keyboard_copy(cx: &mut T
         assert!(load.right() < panel.left() && load.bottom() < panel.bottom());
         let permits = visual.update(|_, cx| crate::media::hold_decode_slots(cx));
         click_load(&mut visual);
+        let panel = visual.debug_bounds("inspector-overlay").unwrap();
+        let tree = visual.update(|_, cx| px(view.read(cx).files_width));
         for selector in ["media-mat-before", "media-mat-after"] {
             let mat = visual.debug_bounds(selector).expect("loading");
-            assert!(mat.left() > px(282.) && mat.right() < panel.left());
+            assert!(mat.left() > tree && mat.right() < panel.left());
             assert!(mat.top() > panel.top() && mat.bottom() < panel.bottom());
         }
         drop(permits);
@@ -1795,7 +1807,7 @@ fn narrow_failures_leave_room_for_both_explanations_and_keyboard_copy(cx: &mut T
             );
             for bounds in [text, button] {
                 assert!(
-                    bounds.left() > px(282.) && bounds.right() < panel.left(),
+                    bounds.left() > tree && bounds.right() < panel.left(),
                     "{bounds:?}"
                 );
                 assert!(

@@ -191,20 +191,6 @@ impl Comparison {
 }
 
 impl MediaView {
-    /// Panel layout runs before the picker mounts, including on the first decoded frame.
-    pub(crate) fn has_modes(&self, file: &FileId) -> bool {
-        let Some(store) = &self.store else {
-            return false;
-        };
-        let state = |side| {
-            store.state(&ImageKey::File {
-                file: file.clone(),
-                side,
-            })
-        };
-        matches!((state(Side::Left), state(Side::Right)), (Some(a), Some(b)) if eligible(a, b).is_ok())
-    }
-
     #[cfg(test)]
     pub(crate) fn comparison_serial(&self) -> usize {
         self.compare.serial

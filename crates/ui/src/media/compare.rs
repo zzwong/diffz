@@ -75,6 +75,23 @@ impl PairLayout {
 }
 
 impl Workbench {
+    /// Reserve the comparison width before layout, independent of decode results.
+    /// The separate Load Images prompt has its own disclosure minimum.
+    pub(crate) fn shows_image_cards(&self) -> bool {
+        let (Some(active), Some(viewport)) = (&self.active, &self.viewport) else {
+            return false;
+        };
+        let file = &viewport.borrow().file;
+        // Evidence already indexes the snapshot's image candidates by file ID.
+        active.evidence_files.contains_key(file)
+            && (is_local(&active.snapshot)
+                || self
+                    .media
+                    .store
+                    .as_ref()
+                    .is_some_and(|store| store.allowed(file)))
+    }
+
     fn comparison_foreground(&self) -> bool {
         self.panel == Panel::None
             && self.media.viewer.is_none()

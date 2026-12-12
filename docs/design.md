@@ -383,7 +383,8 @@ state directory and opens no review.
   clips a notice with Copy Path, Enter or Space reveals the card. Release
   the key and press again to open the picture or copy the path. A click
   on a clipped Copy Path also reveals the notice without copying. The
-  whole notice must stay visible through release.
+  whole notice, including the button and room for its focus ring, must
+  stay visible through release.
   A different file or snapshot
   starts at the top, even when both images are cached.
   If the device cannot draw the padded texture, the card
@@ -462,9 +463,11 @@ state directory and opens no review.
 - `media/mat.rs`: changed still images start side by side. Only equal original
   dimensions and two full-resolution textures enable the other modes. The
   segmented choice stays above the scrolling cards and wraps in a narrow pane.
-  Image comparisons reserve room for the controls even when the context panel
-  floats. Tab and Shift-Tab reveal the focused card, including on return from
-  the viewer. Layout changes reveal it again, but wheel scrolling stays put.
+  Image cards reserve room between both panels even when the context panel
+  floats, from loading through a preview or a notice with Copy Path. This
+  space does not depend on which comparison modes are available. Tab and
+  Shift-Tab reveal the focused card, including on return from the viewer.
+  Layout changes reveal it again, but wheel scrolling stays put.
   Switching files from a comparison control or Copy Path returns focus to
   the diff so the next file shortcut still works. Changes to the file mode
   and size stay visible. Swipe, Onion Skin and Difference also show

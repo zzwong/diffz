@@ -651,7 +651,9 @@ impl RenderOnce for MediaCard {
                                 cx.write_to_clipboard(ClipboardItem::new_string(path.to_string()));
                                 state.update(cx, |feedback, cx| feedback.copied(cx));
                             }));
-                    copy_prompt = Some(prompt);
+                    let target = AnchorSlot::new();
+                    let action = action.relative().child(target.probe());
+                    copy_prompt = Some((prompt, target));
                     action.test_support().into_any_element()
                 });
                 match copy {
@@ -765,8 +767,15 @@ impl RenderOnce for MediaCard {
             )
             .child(body)
             .children(facts)
-            .when_some(copy_prompt, |frame, prompt| {
-                frame.on_prepaint(move |bounds, window, cx| prompt.measure(bounds, window, cx))
+            .when_some(copy_prompt, |frame, (prompt, target)| {
+                frame.on_prepaint(move |bounds, window, cx| {
+                    // A fixed-width button can overflow its card. Include the
+                    // border and focus ring outside the probe's padding box.
+                    let visible = target
+                        .bounds()
+                        .map(|button| bounds.union(&button.dilate(SPACE_4)));
+                    prompt.measure(visible.unwrap_or_default(), window, cx);
+                })
             })
             .when_some(self.measure.as_ref(), |frame, slot| {
                 frame.relative().child(slot.probe())
