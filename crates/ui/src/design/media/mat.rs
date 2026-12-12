@@ -99,11 +99,13 @@ impl RenderOnce for Mat {
         let picture = self
             .surface
             .render_with(window, cx, move |surface, bounds, window| {
-                let Some(dest) = fitted(w, h, bounds, scale) else {
+                let Some(dest) = fitted_bounds(w, h, bounds, window) else {
                     return true;
                 };
                 checker(dest, surface.skin, window);
                 let x = window.pixel_snap(dest.left() + dest.size.width * (divider as f32 / 100.));
+                let left = window.pixel_snap(dest.left());
+                let right = window.pixel_snap(dest.right());
                 let mut half = |image, left, right| {
                     let bounds =
                         Bounds::from_corners(point(left, dest.top()), point(right, dest.bottom()));
@@ -111,8 +113,7 @@ impl RenderOnce for Mat {
                         paint_texture(image, dest, window)
                     })
                 };
-                if divider > 0 && !half(surface.image, dest.left(), x)
-                    || divider < 100 && !half(after, x, dest.right())
+                if x > left && !half(surface.image, left, x) || x < right && !half(after, x, right)
                 {
                     return false;
                 }
@@ -137,7 +138,7 @@ impl RenderOnce for Mat {
                 .child(picture),
             &focus,
             set,
-            move |b| fitted(w, h, b, scale).unwrap_or(b),
+            move |b, window| fitted_bounds(w, h, b, window).unwrap_or(b),
         )
         .into_any_element()
     }
@@ -147,6 +148,25 @@ impl RenderOnce for Mat {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+    #[gpui_kit::test]
+    fn one_column_swipes_split_the_visible_pixel_not_the_unsnapped_margin(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        for scale in [1., 1.25, 2.] {
+            cx.simulate_scale_factor_change(scale);
+            cx.update(|w, _| {
+                for width in [341., 342.] {
+                    let mat = Bounds::new(point(px(249.), px(181.)), size(px(width), px(374.)));
+                    let dest = fitted_bounds(1, 8190, mat, w).unwrap();
+                    let edge = |t| w.pixel_snap(dest.left() + dest.size.width * t);
+                    assert_eq!(edge(0.01), w.pixel_snap(dest.left()));
+                    assert_eq!(edge(0.99), w.pixel_snap(dest.right()));
+                    assert!(edge(0.01) < edge(0.99));
+                    assert!((dest.center().x - mat.center().x).abs() * scale <= px(0.501));
+                }
+            });
+        }
+    }
+
     #[test]
     fn thin_fits_keep_a_device_pixel() {
         let bounds = Bounds::new(Point::default(), size(px(300.), px(240.)));

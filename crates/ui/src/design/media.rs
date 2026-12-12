@@ -115,7 +115,7 @@ pub(crate) struct ImageSurface {
 
 /// Paint the unpadded image fitted and centred in `bounds`.
 fn paint_fitted(surface: ImageSurface, bounds: Bounds<Pixels>, window: &mut Window) -> bool {
-    let Some(dest) = fitted(surface.width, surface.height, bounds, window.scale_factor()) else {
+    let Some(dest) = fitted_bounds(surface.width, surface.height, bounds, window) else {
         return true;
     };
     if surface.checker {
@@ -141,6 +141,30 @@ fn fitted(width: u32, height: u32, bounds: Bounds<Pixels>, scale: f32) -> Option
         ),
         size: size(px(shown.width), px(shown.height)),
     })
+}
+
+/// GPUI snaps the two edges independently. Centre a single device pixel on
+/// the grid so that paint, clipping and pointer input agree about its edges.
+fn fitted_bounds(
+    width: u32,
+    height: u32,
+    bounds: Bounds<Pixels>,
+    window: &Window,
+) -> Option<Bounds<Pixels>> {
+    let dest = fitted(width, height, bounds, window.scale_factor())?;
+    let axis = |center: Pixels, span: Pixels| {
+        let start = center - span / 2.;
+        let pixel = px(1. / window.scale_factor());
+        if span <= pixel || window.pixel_snap(start) == window.pixel_snap(start + span) {
+            (window.pixel_snap(center - pixel / 2.), pixel)
+        } else {
+            (start, span)
+        }
+    };
+    let center = bounds.center();
+    let (x, w) = axis(center.x, dest.size.width);
+    let (y, h) = axis(center.y, dest.size.height);
+    Some(Bounds::new(point(x, y), size(w, h)))
 }
 
 fn paint_texture(image: Arc<RenderImage>, dest: Bounds<Pixels>, window: &mut Window) -> bool {

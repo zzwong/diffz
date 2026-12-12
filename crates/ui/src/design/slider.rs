@@ -15,7 +15,7 @@ pub(crate) fn scrub(
     element: Stateful<Div>,
     focus: &FocusHandle,
     set: SetPercent,
-    track: impl Fn(Bounds<Pixels>) -> Bounds<Pixels> + 'static,
+    track: impl Fn(Bounds<Pixels>, &Window) -> Bounds<Pixels> + 'static,
 ) -> Stateful<Div> {
     let focus = focus.clone();
     let capture = canvas(
@@ -27,7 +27,7 @@ pub(crate) fn scrub(
             )
         },
         move |bounds, (hit, pressed), window, _| {
-            let bounds = track(bounds);
+            let bounds = track(bounds, window);
             if bounds.size.width <= px(0.) {
                 return;
             }
@@ -134,7 +134,7 @@ pub(crate) fn slider(
             ),
         focus,
         set.clone(),
-        rail,
+        |bounds, _| rail(bounds),
     );
     let inc = set.clone();
     let dec = set.clone();
