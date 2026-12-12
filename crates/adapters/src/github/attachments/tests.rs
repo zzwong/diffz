@@ -115,6 +115,31 @@ fn local_special_and_transition_addresses_are_never_pinned() {
 }
 
 #[test]
+fn rejects_gif_and_webp_even_when_labeled_as_png_or_jpeg() {
+    use diffz_core::media::{self, ImageFormat};
+
+    let gif: &[u8] = b"GIF89a\x01\0\x01\0";
+    let webp: &[u8] = b"RIFF\x12\0\0\0WEBPVP8L\x05\0\0\0\x2f\0\0\0\0\0";
+    for (body, format, mime) in [
+        (gif, ImageFormat::Gif, "image/gif"),
+        (webp, ImageFormat::WebP, "image/webp"),
+    ] {
+        assert_eq!(media::facts(body).unwrap().format, format);
+        for declared in [mime, "image/png", "image/jpeg"] {
+            let headers = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: {declared}\r\n\r\n",
+                body.len()
+            );
+            assert_eq!(
+                parse(headers.as_bytes(), body.to_vec()).err(),
+                Some(Failure::Invalid),
+                "{format:?} declared as {declared}"
+            );
+        }
+    }
+}
+
+#[test]
 fn framing_status_type_magic_and_size_must_agree() {
     let jpeg = b"\xff\xd8\xff\xc0\0\x07\x08\0\x02\0\x03";
     let valid = "Content-Length: 11\r\nContent-Type: image/jpeg";

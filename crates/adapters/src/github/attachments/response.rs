@@ -60,6 +60,7 @@ pub(super) fn parse(headers: &[u8], body: Vec<u8>) -> Result<Reply, Failure> {
             let expected = match facts.format {
                 ImageFormat::Png => "image/png",
                 ImageFormat::Jpeg => "image/jpeg",
+                ImageFormat::Gif | ImageFormat::WebP => return Err(Invalid),
             };
             let budget = Budget::default();
             if !mime.is_some_and(|v| v.eq_ignore_ascii_case(expected))
