@@ -1,3 +1,4 @@
+use crate::design::{ROW_HEIGHT, SPACE_2};
 use diffz_core::{
     domain::FileId,
     file_tree::{FileTree, RowGroup, TreeRow, grouped_rows},
@@ -24,7 +25,7 @@ pub(crate) struct FileBrowserState {
     pub cursor: usize,
     painted_focus: Rc<Cell<Option<usize>>>,
     pub commit_stops: Rc<BTreeMap<usize, FocusHandle>>,
-    last_commit_focus: Cell<Option<usize>>,
+    last_focus: Cell<Option<usize>>,
     pub focus: FocusHandle,
     pub reviewed_filter_focus: FocusHandle,
     pub list: ListState,
@@ -41,7 +42,7 @@ impl FileBrowserState {
             cursor: 0,
             painted_focus: Default::default(),
             commit_stops: Default::default(),
-            last_commit_focus: Default::default(),
+            last_focus: Default::default(),
             focus,
             reviewed_filter_focus,
             list: ListState::new(0, ListAlignment::Top, px(200.)),
@@ -116,8 +117,7 @@ impl FileBrowserState {
             (None, false) => stops.first_key_value(),
             (None, true) => None,
         };
-        if let Some((&index, focus)) = next {
-            reveal_row(&self.list, index, true);
+        if let Some((_, focus)) = next {
             focus.focus(window, cx);
         } else if backwards {
             // GPUI paints an offscreen focused item after the visible ones.
@@ -133,20 +133,27 @@ impl FileBrowserState {
         }
     }
 
-    /// Follow the focused row through layout, including while the palette
-    /// borrows focus. A wheel scroll alone must never trigger a reveal.
+    /// Follow the exact occurrence on keyboard entry. While a panel borrows
+    /// focus its opener remains the target, so dismissal preserves wheel scroll.
     pub(crate) fn track_focus(
         &self,
         opener: Option<&FocusHandle>,
+        window: &Window,
     ) -> impl Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static {
         let open = self.focused_commit(opener);
-        let entered = self.last_commit_focus.replace(open) != open && open.is_some();
         let target = open.or_else(|| (opener == Some(&self.focus)).then_some(self.cursor));
         let list = self.list.clone();
+        // A pointer press can focus the tree before the click sets its cursor.
+        // Moving the old cursor into view then would move the pressed row away.
+        let entered = self.last_focus.replace(target) != target && window.last_input_was_keyboard();
+        if entered && let Some(i) = target {
+            reveal_row(&list, i, open.is_some());
+        }
         let old = list.viewport_bounds();
         // During a live resize the next layout can arrive before the reveal
         // has painted. Use the current scroll position in the old viewport.
-        let follow = old.size.height < crate::design::ROW_HEIGHT
+        let follow = entered
+            || old.size.height < ROW_HEIGHT
             || target.is_some_and(|i| row_fits(&list, i, old));
         let painted = self.painted_focus.clone();
         let opener = opener.cloned();
@@ -155,7 +162,8 @@ impl FileBrowserState {
             painted.set(visible.filter(|_| opener.as_ref().is_some_and(|f| f.is_focused(window))));
             if let Some(i) = target
                 && visible.is_none()
-                && (entered || (follow && old.size.height != list.viewport_bounds().size.height))
+                && follow
+                && old.size.height != list.viewport_bounds().size.height
                 && i < list.item_count()
             {
                 reveal_row(&list, i, open.is_some());
@@ -248,7 +256,7 @@ impl FileBrowserState {
         self.rows = Arc::new(rows);
         self.cursor = self.cursor.min(self.rows.len().saturating_sub(1));
         self.painted_focus = Default::default();
-        self.last_commit_focus.set(None);
+        self.last_focus.set(None);
         let mut stops = BTreeMap::new();
         self.list = ListState::new(0, ListAlignment::Top, px(180.));
         if let Some(tree) = &self.grouped {
@@ -283,24 +291,19 @@ fn reveal_row(list: &ListState, index: usize, button: bool) {
     if index >= list.item_count() {
         return;
     }
-    if list.bounds_for_item(index).is_some() {
-        list.scroll_to_reveal_item(index);
-    } else {
-        // The list cannot sum the heights of unmeasured rows on a long jump.
-        let mut top = list.logical_scroll_top();
-        top.item_ix = index;
-        top.offset_in_item = px(0.);
+    // Even a measured destination can have unmeasured rows before it. Anchor
+    // by index using the fixed height of both file rows and commit headers.
+    let mut top = list.logical_scroll_top();
+    let y = ROW_HEIGHT * (index as f32 - top.item_ix as f32) - top.offset_in_item;
+    // The Open ring extends outside the row.
+    let margin = if button { SPACE_2 } else { px(0.) };
+    let bottom = (list.viewport_bounds().size.height - ROW_HEIGHT - margin).max(px(0.));
+    let goal = y.clamp(margin.min(bottom), bottom);
+    if goal != y {
+        let preceding = (goal / ROW_HEIGHT).ceil() as usize;
+        top.item_ix = index.saturating_sub(preceding);
+        top.offset_in_item = (ROW_HEIGHT * (index - top.item_ix) as f32 - goal).max(px(0.));
         list.scroll_to(top);
-    }
-    // The Open ring extends outside the row. Leave room for it at the edge.
-    if button && let Some(row) = list.bounds_for_item(index) {
-        let viewport = list.viewport_bounds();
-        let margin = crate::design::SPACE_2;
-        if row.bottom() + margin > viewport.bottom() {
-            list.scroll_by(row.bottom() + margin - viewport.bottom());
-        } else if row.top() - margin < viewport.top() {
-            list.scroll_by(row.top() - margin - viewport.top());
-        }
     }
 }
 

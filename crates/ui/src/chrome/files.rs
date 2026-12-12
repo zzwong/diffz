@@ -467,14 +467,14 @@ impl Workbench {
             .is_some_and(|list| !list.commits.is_empty());
         let stops = self.browser.commit_stops.clone();
         let focused = window.focused(cx);
-        let opener = if self.panel == Panel::Palette {
-            self.return_focus.as_ref()
-        } else {
+        let opener = if self.panel == Panel::None {
             focused.as_ref()
+        } else {
+            self.return_focus.as_ref()
         };
         let grouped = self.group_by_commit;
         div()
-            .on_children_prepainted(self.browser.track_focus(opener))
+            .on_children_prepainted(self.browser.track_focus(opener, window))
             .capture_key_down(cx.listener(|a, event: &KeyDownEvent, w, c| {
                 if matches!(event.keystroke.key.as_str(), "enter" | "space")
                     && !event.keystroke.modifiers.modified()

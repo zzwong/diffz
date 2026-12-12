@@ -38,6 +38,13 @@ fn workbench(cx: &mut TestAppContext, state: &Path) -> (AnyWindowHandle, Entity<
 }
 
 fn open_buttons(cx: &mut TestAppContext) -> (Entity<Workbench>, &mut gpui_kit::VisualTestContext) {
+    grouped_buttons(cx, 1)
+}
+
+fn grouped_buttons(
+    cx: &mut TestAppContext,
+    first_size: usize,
+) -> (Entity<Workbench>, &mut gpui_kit::VisualTestContext) {
     use super::rich_ownership_test::{opened, rooted_workbench};
     use diffz_core::commits::{CommitFile, CommitInfo, CommitList};
 
@@ -66,6 +73,20 @@ fn open_buttons(cx: &mut TestAppContext) -> (Entity<Workbench>, &mut gpui_kit::V
                     .collect(),
                 truncated: false,
             });
+            if first_size > 1 {
+                let commits = &mut source.snapshot.overview.commits.as_mut().unwrap().commits;
+                let extra = (1..first_size).map(|i| (0, format!("f{i:03}")));
+                for (index, path) in extra.chain([(8, "z".to_owned())]) {
+                    source
+                        .snapshot
+                        .patch
+                        .files
+                        .extend(opened(&path, "work").snapshot.patch.files);
+                    let mut file = commits[index].files[0].clone();
+                    file.path = path;
+                    commits[index].files.push(file);
+                }
+            }
             app.install(source, vec![], cx);
             app.files_visible = true;
             app.toggle_commit_groups(cx);
@@ -79,7 +100,7 @@ fn open_buttons(cx: &mut TestAppContext) -> (Entity<Workbench>, &mut gpui_kit::V
 }
 
 fn check_open(app: &Workbench, window: &gpui_kit::Window, index: usize) {
-    let row = index * 2;
+    let row = *app.browser.commit_stops.keys().nth(index).unwrap();
     let list = &app.browser.list;
     assert_eq!(app.browser.rows[row].commit, Some(index));
     let bounds = list.bounds_for_item(row).expect("measured header");
@@ -98,6 +119,7 @@ fn press_open(
     window: &mut gpui_kit::Window,
     cx: &mut gpui_kit::App,
     key: &str,
+    index: usize,
 ) {
     window.press(key, cx);
     app.update(cx, |app, _| {
@@ -112,7 +134,7 @@ fn press_open(
             .unwrap();
         assert_eq!(
             app.loading_request.as_ref().unwrap(),
-            &commits.open_request(8).unwrap()
+            &commits.open_request(index).unwrap()
         );
         app.cancel_source_selection();
     });
@@ -132,7 +154,7 @@ fn tree_open_resize_keeps_the_commit(cx: &mut TestAppContext) {
         w.render_frame(cx);
         check_open(view.read(cx), w, 8);
         assert!(opener.is_focused(w));
-        press_open(&view, w, cx, "enter");
+        press_open(&view, w, cx, "enter", 8);
     });
 }
 
@@ -156,6 +178,73 @@ fn tree_open_tabs_across_viewport_in_both_directions(cx: &mut TestAppContext) {
     });
     cx.simulate_keystrokes("shift-tab tab");
     cx.update(|w, cx| check_open(view.read(cx), w, 0));
+}
+
+#[gpui_kit::test]
+fn tree_open_repeats_long_jumps_in_both_directions(cx: &mut TestAppContext) {
+    let (view, cx) = grouped_buttons(cx, 100);
+    cx.simulate_resize(size(px(900.), px(620.)));
+    cx.simulate_keystrokes("tab");
+    for _ in 0..3 {
+        cx.update(|w, cx| check_open(view.read(cx), w, 0));
+        cx.simulate_keystrokes("tab");
+        cx.update(|w, cx| check_open(view.read(cx), w, 1));
+        cx.simulate_keystrokes("shift-tab");
+    }
+    cx.simulate_keystrokes("tab");
+    cx.update(|w, cx| {
+        check_open(view.read(cx), w, 1);
+        press_open(&view, w, cx, "enter", 1);
+    });
+}
+
+#[gpui_kit::test]
+fn tree_open_after_scrolling_away_needs_a_fresh_enter(cx: &mut TestAppContext) {
+    let (view, cx) = grouped_buttons(cx, 100);
+    cx.simulate_keystrokes("tab tab shift-tab tab");
+    cx.update(|w, cx| {
+        check_open(view.read(cx), w, 1);
+        view.read(cx).browser.list.scroll_to(Default::default());
+        w.render_frame(cx);
+    });
+    cx.simulate_keystrokes("f1");
+    cx.simulate_resize(size(px(900.), px(620.)));
+    cx.simulate_keystrokes("escape");
+    cx.update(|w, cx| {
+        assert_eq!(view.read(cx).browser.list.logical_scroll_top().item_ix, 0);
+        w.press("enter", cx);
+        w.render_frame(cx);
+        check_open(view.read(cx), w, 1);
+        press_open(&view, w, cx, "enter", 1);
+    });
+}
+
+#[gpui_kit::test]
+fn tree_tab_return_reveals_the_unique_last_file(cx: &mut TestAppContext) {
+    let (view, cx) = grouped_buttons(cx, 100);
+    cx.simulate_resize(size(px(900.), px(620.)));
+    cx.update(|w, cx| view.read(cx).browser.focus.clone().focus(w, cx));
+    cx.simulate_keystrokes("end");
+    let last = cx.update(|w, cx| {
+        let tree = &view.read(cx).browser;
+        assert!(tree.cursor_visible(w));
+        assert_eq!(tree.cursor, tree.rows.len() - 1);
+        tree.rows[tree.cursor].file.clone().unwrap()
+    });
+    cx.simulate_keystrokes("tab tab tab tab tab");
+    cx.update(|w, cx| check_open(view.read(cx), w, 0));
+    cx.simulate_keystrokes("shift-tab shift-tab shift-tab shift-tab shift-tab");
+    cx.update(|w, cx| {
+        let app = view.read(cx);
+        let tree = &app.browser;
+        assert!(tree.focus.is_focused(w));
+        assert_eq!(tree.cursor, tree.rows.len() - 1);
+        assert_eq!(app.active.as_ref().unwrap().progress, (0, 101));
+        assert_ne!(app.viewport.as_ref().unwrap().borrow().file, last);
+        assert!(tree.cursor_visible(w));
+        w.press("enter", cx);
+        assert_eq!(view.read(cx).viewport.as_ref().unwrap().borrow().file, last);
+    });
 }
 
 #[gpui_kit::test]
@@ -184,7 +273,7 @@ fn tree_open_palette_resize_and_manual_scroll(cx: &mut TestAppContext) {
         w.press("space", cx);
         w.render_frame(cx);
         check_open(view.read(cx), w, 8);
-        press_open(&view, w, cx, "space");
+        press_open(&view, w, cx, "space", 8);
     });
 }
 
