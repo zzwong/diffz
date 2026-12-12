@@ -1213,6 +1213,81 @@ fn suggested_code_is_selectable_inside_the_thread_modal(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
+fn suggested_code_copies_the_source_in_both_directions(cx: &mut TestAppContext) {
+    use gpui_kit::base::TextSelection;
+    cx.update(crate::commands::bind);
+    let (app, visual) = rooted_workbench(cx);
+    visual.simulate_resize(size(px(900.), px(620.)));
+    visual.update(|window, cx| {
+        let mut review = threaded_review();
+        review.snapshot.patch = diffz_core::patch::parse_patch(
+            b"diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,3 +1,3 @@\n \told\r\n \n   end \n",
+            Default::default(),
+        ).unwrap();
+        let added = format!("\tone  \r\n\r\n  three\r\n\t{}\r\n five ", "π".repeat(100));
+        review.snapshot.comments.truncate(1);
+        let root = &mut review.snapshot.comments[0];
+        root.start_line = Some(1);
+        root.start_side = root.side;
+        root.line = Some(3);
+        root.body = format!("```suggestion\r\n{added}\r\n```");
+        app.update(cx, |app, cx| {
+            app.install(review, vec![], cx);
+            app.show_thread(1, window, cx);
+        });
+        settle(window, cx);
+        let change = window.within("thread-change-0-0");
+        let old = change.find("removed").bounds();
+        let new = change.find("added").bounds();
+        let removed = "\told\r\n\n  end ";
+        for (first, last, expected) in [
+            (new, new, added.clone()),
+            (old, old, removed.to_string()),
+            (old, new, format!("{removed}\n{added}")),
+        ] {
+            let a = point(first.left() + px(20.), first.top() + px(12.));
+            let b = point(last.right() - px(12.), last.bottom() - px(12.));
+            for (from, to) in [(a, b), (b, a)] {
+                window.drag(from, to, cx);
+                settle(window, cx);
+                assert_eq!(TextSelection::selected_text(window, cx), expected);
+                window.press(if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-c" }, cx);
+                assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), expected);
+            }
+        }
+        // The line break is selectable even when no non-space glyph is in it.
+        window.drag(point(old.center().x, old.top() + px(12.)), old.center(), cx);
+        settle(window, cx);
+        window.press(if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-c" }, cx);
+        assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "\r\n");
+        window.press("escape", cx);
+        settle(window, cx);
+        assert!(app.read(cx).thread_root.is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn suggestions_keep_rendered_reference_labels_across_changes(cx: &mut TestAppContext) {
+    use diffz_core::review_details::{ThreadIndex, ThreadPart};
+    use gpui_kit::base::text::TextViewState;
+    cx.update(gpui_kit::init);
+    let mut review = threaded_review();
+    let change = "\n\n```suggestion\nx\n```\n\n";
+    review.snapshot.comments[0].body =
+        format!("[First][ref].{change}[REF]: #limit\n\n[Second][ref].{change}[Third][ref].");
+    let index = ThreadIndex::new(&review.snapshot);
+    let mut rendered = Vec::new();
+    for part in index.message(&review.snapshot, 0) {
+        if let ThreadPart::Markdown(text) = part {
+            let view = cx.update(|cx| cx.new(|cx| TextViewState::markdown(&text.source, cx)));
+            cx.run_until_parked();
+            rendered.push(view.read_with(cx, |v, _| v.rendered_text().as_str().trim().to_owned()));
+        }
+    }
+    assert_eq!(rendered, ["First.", "Second.", "Third."]);
+}
+
+#[gpui_kit::test]
 fn suggestions_follow_the_root_through_replies_and_return_to_comments(cx: &mut TestAppContext) {
     cx.update(crate::commands::bind);
     let (app, visual) = rooted_workbench(cx);

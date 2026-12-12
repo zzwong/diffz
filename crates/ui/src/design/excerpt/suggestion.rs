@@ -1,7 +1,8 @@
 //! A replacement uses the anchor itself, not the excerpt's context or word pairs.
 use super::*;
 use crate::{design::note, theme::Ground};
-use gpui_kit::base::SelectableText;
+mod selection;
+use selection::ChangeText;
 
 /// A short fence can repeat thousands of original lines. Limit layout across
 /// the whole reader, independently of the review's syntax budget. Never draw
@@ -13,6 +14,7 @@ pub struct Suggestions {
     skin: Skin,
     remaining: Rc<Cell<usize>>,
     blocks: Rc<Cell<usize>>,
+    selections: Rc<RefCell<Vec<Entity<selection::Selection>>>>,
 }
 
 impl Suggestions {
@@ -23,6 +25,7 @@ impl Suggestions {
             skin,
             remaining: Rc::new(Cell::new(2 * 1024 * 1024)),
             blocks: Rc::default(),
+            selections: Rc::default(),
         }
     }
 
@@ -56,6 +59,7 @@ impl Suggestions {
                 id: id.into(),
                 source,
                 reader: self.clone(),
+                order: index as u64,
                 path: path.into(),
                 replacement,
             }
@@ -91,6 +95,7 @@ struct SuggestedChange {
     id: ElementId,
     source: Option<Excerpt>,
     reader: Suggestions,
+    order: u64,
     path: String,
     replacement: Arc<str>,
 }
@@ -141,7 +146,14 @@ impl Proposal {
     }
 }
 
-fn line(index: usize, text: &str, kind: RowKind, spans: &[Span], skin: Skin) -> Div {
+fn line(
+    change: &mut ChangeText,
+    text: &str,
+    ending: &str,
+    kind: RowKind,
+    spans: &[Span],
+    skin: Skin,
+) -> Div {
     let (fill, sign, color) = line_colors(kind, skin);
     let display = DisplayText::new(text, 4);
     let styles = code_styles(text, &display, spans, &[], kind, fill, skin);
@@ -155,27 +167,33 @@ fn line(index: usize, text: &str, kind: RowKind, spans: &[Span], skin: Skin) -> 
         .mono()
         .child(div().flex_shrink_0().text_color(color).child(sign))
         .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_color(skin.ink(Ink::Text, fill))
-                .child(
-                    SelectableText::new(("change-line", index), display.text)
-                        .selection_color(skin.selection)
-                        .highlights(styles),
-                ),
+            change
+                .row(text, ending, display, styles, skin.selection)
+                .text_color(skin.ink(Ink::Text, fill)),
         )
 }
 
 impl SuggestedChange {
-    fn removed(&self, src: &Excerpt, located: Rc<Located>, cx: &App) -> impl IntoElement + use<> {
+    fn removed(
+        &self,
+        change: &mut ChangeText,
+        src: &Excerpt,
+        located: Rc<Located>,
+        cx: &App,
+    ) -> impl IntoElement + use<> {
         let state = src.highlights(&located);
-        let lines = located.rows(&src.snapshot).enumerate().map(|(i, row)| {
+        let lines = located.rows(&src.snapshot).map(|row| {
             let n = row.number(src.side).unwrap();
             let spans = state.as_ref().and_then(|v| v.read(cx).lines.get(&n));
             line(
-                i,
+                change,
                 &row.text,
+                // Even a removal at EOF needs a separator before the additions.
+                if row.ending == diffz_core::domain::LineEnding::CrLf {
+                    "\r\n"
+                } else {
+                    "\n"
+                },
                 RowKind::Removed,
                 spans.map_or(&[], |d| &d.spans),
                 self.reader.skin,
@@ -191,7 +209,12 @@ impl SuggestedChange {
             })
     }
 
-    fn added(&self, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
+    fn added(
+        &self,
+        change: &mut ChangeText,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> impl IntoElement + use<> {
         let key = ElementId::NamedChild(Arc::new(self.id.clone()), "proposal".into());
         let new = || Proposal {
             text: self.replacement.clone(),
@@ -208,16 +231,22 @@ impl SuggestedChange {
         {
             state.update(cx, |p, _| *p = new());
         }
-        let lines = self.replacement.lines().enumerate().map(|(i, text)| {
-            let spans = state.read(cx).spans.as_ref().and_then(|s| s.get(i));
-            line(
-                i,
-                text,
-                RowKind::Added,
-                spans.map_or(&[], Vec::as_slice),
-                self.reader.skin,
-            )
-        });
+        let lines = self
+            .replacement
+            .split_inclusive('\n')
+            .enumerate()
+            .map(|(i, raw)| {
+                let text = raw.lines().next().unwrap();
+                let spans = state.read(cx).spans.as_ref().and_then(|s| s.get(i));
+                line(
+                    change,
+                    text,
+                    &raw[text.len()..],
+                    RowKind::Added,
+                    spans.map_or(&[], Vec::as_slice),
+                    self.reader.skin,
+                )
+            });
         let cache = self.reader.cache.clone();
         let registry = self.reader.registry.clone();
         div()
@@ -289,11 +318,17 @@ impl RenderOnce for SuggestedChange {
                         .child(note),
                 )
             })
-            .when(fits, |d| {
-                d.when_some(self.source.as_ref().zip(located), |d, (src, located)| {
-                    d.child(self.removed(src, located, cx))
-                })
-                .when(!deletion, |d| d.child(self.added(window, cx)))
+            .when(fits && (located.is_some() || !deletion), |d| {
+                let mut change = ChangeText::default();
+                d.child(
+                    div()
+                        .relative()
+                        .when_some(self.source.as_ref().zip(located), |d, (src, located)| {
+                            d.child(self.removed(&mut change, src, located, cx))
+                        })
+                        .when(!deletion, |d| d.child(self.added(&mut change, window, cx)))
+                        .child(change.layer(self.id, self.order, &self.reader, window, cx)),
+                )
             })
     }
 }

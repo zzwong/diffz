@@ -20,7 +20,7 @@ pub(super) fn span(node: &Node) -> Option<Range<usize>> {
     Some(p.start.offset..p.end.offset)
 }
 
-pub(super) struct Document<'a> {
+pub(in crate::review_details) struct Document<'a> {
     pub nodes: Vec<&'a Node>,
     pub definitions: HashMap<&'a str, &'a Definition>,
     image_labels: HashSet<&'a str>,

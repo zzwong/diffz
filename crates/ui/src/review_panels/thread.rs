@@ -5,7 +5,7 @@ use crate::{
     design::{
         AnchorSlot, ButtonStyle, Modal, NoticeTone, PICKER_WIDTH, RADIUS_SM, Role as Ty, SPACE_4,
         SPACE_8, SPACE_12, Suggestions, TEXT_PANE_MAX_HEIGHT, TypeStyle as _, button, empty,
-        floating, heading_path_chars, markdown, modal, notice, path_heading, path_room,
+        floating, heading_path_chars, modal, notice, path_heading, path_room, prose,
     },
     theme::{Ground, Ink},
 };
@@ -345,6 +345,7 @@ impl Workbench {
                         )),
                 );
         }
+        let suggestions = Suggestions::new(&active.excerpts, &self.registry, skin);
         if !groups.is_empty() {
             let mut thread = div()
                 .id("line-thread-scroll")
@@ -361,7 +362,6 @@ impl Workbench {
                         .track_scroll(&self.thread_scroll)
                         .overflow_y_scroll()
                 });
-            let suggestions = Suggestions::new(&active.excerpts, &self.registry, skin);
             for group in groups {
                 let root = &comments[group.root];
                 let location = active.threads.location(root.root_id);
@@ -379,11 +379,16 @@ impl Workbench {
                     let c = &comments[index];
                     let parts = active.threads.message(&active.snapshot, index);
                     let body = parts.iter().enumerate().filter_map(|(i, part)| match part {
-                        ThreadPart::Markdown(text) if text.trim().is_empty() => None,
+                        ThreadPart::Markdown(text) if text.source.trim().is_empty() => None,
                         ThreadPart::Markdown(text) => Some(
-                            markdown(format!("thread-body-{index}-{i}"), text.as_str(), skin, on)
-                                .ty(Ty::Body)
-                                .into_any_element(),
+                            prose(
+                                format!("thread-body-{index}-{i}"),
+                                text.source.as_str(),
+                                skin,
+                                on,
+                            )
+                            .ty(Ty::Body)
+                            .into_any_element(),
                         ),
                         ThreadPart::Suggestion(lines) => suggestions.change(
                             format!("thread-change-{index}-{i}"),
@@ -591,6 +596,9 @@ impl Workbench {
             })
             .absolute()
             .inset_0()
+            .when(self.thread_root.is_some(), |d| {
+                d.on_action(move |_: &gpui_kit::base::input::Copy, _, cx| suggestions.copy(cx))
+            })
             .when(reading, |d| {
                 d.on_key_down(cx.listener(move |a, e: &KeyDownEvent, _, c| {
                     let mut offset = a.thread_scroll.offset();

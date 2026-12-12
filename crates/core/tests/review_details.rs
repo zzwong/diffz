@@ -704,7 +704,9 @@ fn only_line_threads_project_suggestions_and_reloading_the_same_patch_replaces_t
     );
     assert_eq!(
         files.message(&snapshot, 0),
-        [ThreadPart::Markdown(snapshot.comments[0].body.clone())]
+        [ThreadPart::Markdown(
+            snapshot.comments[0].body.clone().into()
+        )]
     );
     snapshot.comments.truncate(1);
     let orphan = ThreadIndex::new(&snapshot);

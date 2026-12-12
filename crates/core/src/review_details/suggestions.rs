@@ -1,13 +1,38 @@
 use super::{ThreadIndex, shared_text, visible_markdown};
 use crate::domain::Snapshot;
 use markdown::mdast::Node;
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ThreadPart {
-    Markdown(String),
+    Markdown(ThreadProse),
     /// Original bytes between the fence lines, including the last line ending.
     Suggestion(Arc<str>),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct ThreadProse {
+    pub source: String,
+    /// Flattening Markdown would turn definitions into visible text on the card.
+    pub plain_preview: Option<String>,
+}
+
+impl From<String> for ThreadProse {
+    fn from(source: String) -> Self {
+        Self {
+            source,
+            plain_preview: None,
+        }
+    }
+}
+
+impl From<&str> for ThreadProse {
+    fn from(source: &str) -> Self {
+        source.to_owned().into()
+    }
 }
 
 impl ThreadIndex {
@@ -39,7 +64,7 @@ impl ThreadIndex {
             {
                 parts(&comment.body)
             } else {
-                vec![ThreadPart::Markdown(visible_markdown(&comment.body))]
+                vec![ThreadPart::Markdown(visible_markdown(&comment.body).into())]
             }
         })
     }
@@ -67,7 +92,7 @@ fn parts(body: &str) -> Vec<ThreadPart> {
             && let Some(lines) = replacement(literal)
         {
             if !prose.is_empty() {
-                parts.push(ThreadPart::Markdown(std::mem::take(prose)));
+                parts.push(ThreadPart::Markdown(std::mem::take(prose).into()));
             }
             parts.push(ThreadPart::Suggestion(lines.into()));
         } else {
@@ -77,9 +102,91 @@ fn parts(body: &str) -> Vec<ThreadPart> {
         return vec![ThreadPart::Markdown("Markdown preview unavailable".into())];
     };
     if !tail.is_empty() {
-        parts.push(ThreadPart::Markdown(tail));
+        parts.push(ThreadPart::Markdown(tail.into()));
+    }
+    if parts.len() > 1 && body.contains("]:") {
+        share_definitions(&mut parts);
     }
     parts
+}
+
+// Parse only the visible prose, with a block boundary where each change was.
+// Never import definitions from hidden comments, examples or replacement code.
+fn share_definitions(parts: &mut [ThreadPart]) {
+    let mut visible = String::new();
+    let mut starts = Vec::new();
+    for part in parts.iter() {
+        starts.push(visible.len());
+        match part {
+            ThreadPart::Markdown(text) => visible.push_str(&text.source),
+            ThreadPart::Suggestion(_) => visible.push_str("\n\n---\n\n"),
+        }
+    }
+    let options = markdown::ParseOptions::gfm();
+    let Ok(root) = markdown::to_mdast(&visible, &options) else {
+        return;
+    };
+    let doc = super::description::Document::new(&root);
+    if doc.definitions.is_empty() {
+        return;
+    }
+    let mut seen = HashSet::new();
+    let mut standalone = HashMap::new();
+    let mut prefixes = vec![String::new(); parts.len()];
+    // One short label can point at a very long URL. Charge each imported
+    // definition once per fragment, with one allowance for the whole message.
+    let mut remaining = 128 * 1024;
+    for node in doc.nodes {
+        let Some(pos) = node.position() else { continue };
+        let i = starts.partition_point(|&start| start <= pos.start.offset) - 1;
+        let ThreadPart::Markdown(prose) = &mut parts[i] else {
+            continue;
+        };
+        let preview = prose.plain_preview.get_or_insert_default();
+        match node {
+            Node::Text(t) => preview.push_str(&t.value),
+            Node::InlineCode(c) => preview.push_str(&c.value),
+            Node::Code(c) => preview.push_str(&c.value),
+            Node::Paragraph(_) | Node::Break(_) => preview.push(' '),
+            Node::LinkReference(link) if seen.insert((i, &link.identifier)) => {
+                let Some(def) = doc.definitions.get(link.identifier.as_str()) else {
+                    continue;
+                };
+                let Some(p) = &def.position else { continue };
+                if (starts[i]..starts[i] + prose.source.len()).contains(&p.start.offset) {
+                    continue;
+                }
+                let literal = &visible[p.start.offset..p.end.offset];
+                if literal.len() + 2 > remaining {
+                    continue;
+                }
+                remaining -= literal.len() + 2;
+                if *standalone
+                    .entry(p.start.offset)
+                    .or_insert_with(|| standalone_definition(literal, def))
+                {
+                    prefixes[i].push_str(literal);
+                    prefixes[i].push_str("\n\n");
+                }
+            }
+            _ => {}
+        }
+    }
+    for (part, prefix) in parts.iter_mut().zip(prefixes) {
+        if let ThreadPart::Markdown(prose) = part {
+            prose.source.insert_str(0, &prefix);
+        }
+    }
+}
+
+// Container prefixes on continuation lines can become prose when moved
+// outside a quote or list. Only reuse a self-contained definition.
+fn standalone_definition(literal: &str, def: &markdown::mdast::Definition) -> bool {
+    let Ok(Node::Root(parsed)) = markdown::to_mdast(literal, &markdown::ParseOptions::gfm()) else {
+        return false;
+    };
+    matches!(parsed.children.as_slice(), [Node::Definition(d)]
+        if d.identifier == def.identifier && d.url == def.url && d.title == def.title)
 }
 
 fn replacement(literal: &str) -> Option<&str> {
@@ -122,6 +229,48 @@ mod tests {
     }
 
     #[test]
+    fn reuse_only_referenced_visible_definitions_and_keep_them_out_of_the_card() {
+        let body = "[**First**][OK] [ok][] [ok] [hidden] [example] [proposal]\n\n\
+            ```suggestion\n[proposal]: #code\n```\n\n\
+            <!--\n\n[hidden]: #secret\n\n-->\n\n\
+            ```md\n[example]: #literal\n```\n\n\
+            [ok]: #visible\n  \"A title\"\n[OK]: #later\n[unused]: #other\n\n![plot][ok]";
+        let projected = parts(body);
+        let [Markdown(first), Suggestion(_), Markdown(last)] = projected.as_slice() else {
+            panic!()
+        };
+        assert_eq!(
+            first.source,
+            "[ok]: #visible\n  \"A title\"\n\n[**First**][OK] [ok][] [ok] [hidden] [example] [proposal]\n\n"
+        );
+        assert_eq!(
+            first.plain_preview.as_ref().unwrap().trim(),
+            "First ok ok [hidden] [example] [proposal]"
+        );
+        assert!(!last.source.contains("secret"));
+        assert!(last.source.contains("```md\n[example]: #literal\n```"));
+        assert!(last.source.ends_with("[image: plot][ok]"));
+    }
+
+    #[test]
+    fn a_repeated_reference_cannot_multiply_a_long_definition_without_limit() {
+        let body = format!(
+            "[x]: #{}\n\n{}",
+            "a".repeat(4096),
+            "```suggestion\nnew\n```\n[x] [x]\n\n".repeat(200)
+        );
+        let mut total = 0;
+        for part in parts(&body) {
+            if let Markdown(text) = part {
+                assert!(text.source.matches("[x]:").count() <= 1);
+                total += text.source.len();
+            }
+        }
+        assert!(total > body.len());
+        assert!(total <= body.len() + 128 * 1024);
+    }
+
+    #[test]
     fn only_complete_top_level_literal_fences_qualify() {
         for body in [
             "> ```suggestion\n> example\n> ```",
@@ -146,7 +295,11 @@ mod tests {
             "`suggestion` and ```suggestion```",
             "why <!-- hidden\n\n```suggestion\nexample\n```\n\n-->end",
         ] {
-            assert_eq!(parts(body), [Markdown(visible_markdown(body))], "{body:?}");
+            assert_eq!(
+                parts(body),
+                [Markdown(visible_markdown(body).into())],
+                "{body:?}"
+            );
         }
     }
 }

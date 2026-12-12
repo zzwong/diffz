@@ -215,10 +215,14 @@ impl Workbench {
                     entry.place = Some((t.path.clone(), suffix));
                     entry.excerpt = self.thread_excerpt(group);
                     entry.body = parts.iter().find_map(|part| match part {
-                        ThreadPart::Markdown(text) if !text.trim().is_empty() => {
+                        ThreadPart::Markdown(text) if !text.source.trim().is_empty() => {
+                            if let Some(plain) = &text.plain_preview {
+                                return (!plain.trim().is_empty())
+                                    .then(|| Body::Plain(preview(plain, 180)));
+                            }
                             Some(Body::Markdown(
                                 format!("thread-preview-{index}").into(),
-                                preview(text, 180),
+                                preview(&text.source, 180),
                             ))
                         }
                         _ => None,
