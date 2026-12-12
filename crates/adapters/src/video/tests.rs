@@ -55,6 +55,10 @@ fn find(bytes: &[u8], tag: &[u8; 4]) -> usize {
 // Two contiguous chunks, separate clocks and a right/bottom cropped SPS. Slice
 // prefixes exercise admission; the fake tool supplies pixels, not these headers.
 pub(super) fn clip() -> Vec<u8> {
+    clip_with_aspect(None)
+}
+
+fn clip_with_aspect(aspect: Option<[u32; 2]>) -> Vec<u8> {
     let mut movie = vec![0; 100];
     let mut track = vec![0; 84];
     for (h, at) in [(&mut movie, 36), (&mut track, 40)] {
@@ -80,6 +84,9 @@ pub(super) fn clip() -> Vec<u8> {
         16, 0, 0, 3, 1, 64, 241, 66, 164, 128, 1, 0, 5, 104, 203, 131, 203, 32,
     ];
     entry.extend(atom(b"avcC", &avcc));
+    if let Some(ratio) = aspect {
+        entry.extend(atom(b"pasp", &words(&ratio)));
+    }
     let stbl = atom(
         b"stbl",
         &[
@@ -127,6 +134,128 @@ pub(super) fn clip() -> Vec<u8> {
     put(&mut bytes, pos, data);
     put(&mut bytes, pos + 4, data + 8);
     bytes
+}
+
+#[test]
+fn pixel_aspect_and_track_scaling_are_display_choices() {
+    let square = clip_with_aspect(Some([1, 1]));
+    assert_eq!(inspect(&square).unwrap().unwrap().as_ref(), [0, 40, 200]);
+    let width = find(&square, b"tkhd") + 76;
+    for (ratio, display) in [
+        ([2, 1], 640 << 16),
+        ([4, 3], ((320 << 16) * 4 + 1) / 3),
+        ([3, 4], 240 << 16),
+        ([4, 3], 320 << 16),
+        ([1, 1], 640 << 16),
+    ] {
+        let mut b = clip_with_aspect(Some(ratio));
+        put(&mut b, width, display);
+        assert_eq!(inspect(&b), Err(Unsupported), "{ratio:?} at {display}");
+    }
+    let mut b = square;
+    put(&mut b, width + 4, 240 << 16);
+    assert_eq!(inspect(&b), Err(Unsupported));
+}
+
+#[test]
+fn alternate_presentation_and_table_layouts_are_unsupported() {
+    let bytes = clip();
+    for (tag, offset, value) in [
+        (b"tkhd", 40, 0),
+        (b"mvhd", 36, 0),
+        (b"avc1", 74, 0x0020ffff),
+    ] {
+        let mut b = bytes.clone();
+        put(&mut b, find(&bytes, tag) + offset, value);
+        assert_eq!(inspect(&b), Err(Unsupported), "{tag:?}");
+    }
+    for (from, to) in [(b"stss", b"ctts"), (b"stco", b"co64"), (b"stsz", b"stz2")] {
+        let mut b = bytes.clone();
+        let at = find(&bytes, from) - 4;
+        b[at..at + 4].copy_from_slice(to);
+        // Do not compare presentation clocks using an unsupported layout.
+        put(&mut b, find(&bytes, b"tkhd") + 20, 240);
+        assert_eq!(inspect(&b), Err(Unsupported));
+    }
+}
+
+#[test]
+fn unsupported_avc_features_are_not_truncated_payloads() {
+    use super::avc::Codec;
+    let bytes = clip();
+    let at = find(&bytes, b"avcC");
+    let mut config = bytes[at..find(&bytes, b"stts") - 8].to_vec();
+    let mut codec = Codec::new(&config, 320, 180).unwrap();
+    // An optional picture parameter extension after the baseline fields.
+    *config.last_mut().unwrap() = 0x0c;
+    assert_eq!(Codec::new(&config, 320, 180).err(), Some(Unsupported));
+    let data = find(&bytes, b"mdat");
+    let idr = &bytes[data..data + 8];
+    assert_eq!(codec.sample(idr, false), Err(Unsupported));
+    let escaped = words(&[7, 0x65888437]);
+    let padded = [escaped.as_slice(), &[0, 0, 3]].concat();
+    assert_eq!(codec.sample(&padded, true), Err(Unsupported));
+    codec.sample(idr, true).unwrap();
+    assert_eq!(
+        codec.sample(&words(&[4, 0x419a541b]), false),
+        Err(Unsupported)
+    );
+
+    // Two unregistered user data messages, each with a 16-byte identifier.
+    let message = [&[5, 16][..], &[1; 16]].concat();
+    let sei = [&[6][..], &message, &message, &[0x80]].concat();
+    let mut sample = words(&[sei.len() as u32]);
+    sample.extend(sei);
+    sample.extend(idr);
+    assert_eq!(codec.sample(&sample, true), Err(Unsupported));
+    put(&mut sample, 0, u32::MAX);
+    assert_eq!(codec.sample(&sample, true), Err(Corrupt));
+}
+
+#[test]
+fn extended_boxes_and_media_padding_are_not_truncation() {
+    let bytes = clip();
+    let data = find(&bytes, b"mdat");
+    let offsets = find(&bytes, b"stco") + 8;
+    let mut b = bytes.clone();
+    put(&mut b, data - 8, 0);
+    assert_eq!(inspect(&b), Err(Unsupported));
+    for gap in [0, 8, 16] {
+        let mut b = bytes.clone();
+        b.splice(data + gap..data + gap, [0; 8]);
+        put(&mut b, data - 8, 32);
+        for i in 0..2 {
+            if i * 8 >= gap {
+                put(&mut b, offsets + i * 4, (data + i * 8 + 8) as u32);
+            }
+        }
+        assert_eq!(inspect(&b), Err(Unsupported));
+        if gap == 0 {
+            put(&mut b, data - 8, 1);
+            put(&mut b, data + 4, 32);
+            assert_eq!(inspect(&b), Err(Unsupported));
+        }
+    }
+    for (at, value) in [(data - 8, 7), (data - 8, 25), (offsets, 0), (data, 9)] {
+        let mut b = bytes.clone();
+        put(&mut b, at, value);
+        assert_eq!(inspect(&b), Err(Corrupt));
+    }
+}
+
+#[test]
+fn movie_clock_must_represent_the_exact_duration() {
+    let bytes = clip();
+    let movie = find(&bytes, b"mvhd");
+    let track = find(&bytes, b"tkhd");
+    // A 200 ms clip spans 4.8 ticks at 24 Hz. Neither adjacent tick is exact.
+    for (ticks, error) in [(4, Unsupported), (5, Unsupported), (6, Corrupt)] {
+        let mut b = bytes.clone();
+        put(&mut b, movie + 12, 24);
+        put(&mut b, movie + 16, ticks);
+        put(&mut b, track + 20, ticks);
+        assert_eq!(inspect(&b), Err(error));
+    }
 }
 
 #[test]
@@ -218,7 +347,7 @@ fn malformed_or_ambiguous_tables_and_pictures_fail_closed() {
         let len = u32::from_be_bytes(b[at..at + 4].try_into().unwrap());
         put(&mut b, at, len + 8);
         b.splice(at + 8..at + 8, atom(tag, &[]));
-        assert!(inspect(&b).is_err());
+        assert_eq!(inspect(&b), Err(Unsupported));
     }
     let at = find(&bytes, b"mdat") - 8;
     let tail = [&bytes[..16], &bytes[at..], &bytes[16..at]].concat();
@@ -229,11 +358,11 @@ fn malformed_or_ambiguous_tables_and_pictures_fail_closed() {
 #[test]
 fn dimensions_and_totals_are_checked_even_when_headers_agree() {
     let bytes = clip();
-    for width in [640, 1920] {
+    for (width, error) in [(640, Unsupported), (1920, Limit)] {
         let mut b = bytes.clone();
         put(&mut b, find(&bytes, b"tkhd") + 76, width << 16);
         put(&mut b, find(&bytes, b"avc1") + 24, width << 16 | 180);
-        assert!(inspect(&b).is_err());
+        assert_eq!(inspect(&b), Err(error));
     }
     let mut b = bytes.clone();
     put(&mut b, find(&bytes, b"stsz") + 8, 16);

@@ -71,13 +71,18 @@ pub(super) fn inspect(bytes: &[u8]) -> Result<Option<Box<[u32]>>> {
     info.finish()?;
     let mut codec = description(tables.take(b"stsd")?, tkhd)?;
     let sizes = sizes(tables.take(b"stsz")?)?;
-    let times = timing(tables.take(b"stts")?, sizes.len(), mvhd, tkhd, mdhd)?;
-    chunks(tables.take(b"stsc")?, tables.take(b"stco")?, offset, &sizes)?;
+    let durations = tables.take(b"stts")?;
+    let map = tables.take(b"stsc")?;
+    let offsets = tables.take(b"stco")?;
     let sync = tables
         .optional(b"stss")
         .map(|b| entries(b, 4))
         .transpose()?;
+    // Composition offsets can change the presentation duration. Exclude them
+    // before comparing the decode timeline with the presentation clocks.
     tables.finish()?;
+    let times = timing(durations, sizes.len(), mvhd, tkhd, mdhd)?;
+    chunks(map, offsets, offset..bytes.len(), &sizes)?;
     let mut keys = sync.unwrap_or_default();
     let mut rest = data;
     for (index, size) in sizes.into_iter().enumerate() {
@@ -89,8 +94,11 @@ pub(super) fn inspect(bytes: &[u8]) -> Result<Option<Box<[u32]>>> {
         }
         codec.sample(sample, key)?;
     }
-    if !keys.is_empty() || !rest.is_empty() {
+    if !keys.is_empty() {
         return Err(Corrupt);
+    }
+    if !rest.is_empty() {
+        return Err(Unsupported);
     }
     Ok(times)
 }
@@ -129,6 +137,14 @@ fn description(bytes: &[u8], track: &[u8]) -> Result<avc::Codec> {
     if !(1..=1280).contains(&width) || !(1..=720).contains(&height) {
         return Err(Limit);
     }
+    let mut extra = Boxes::parse(extra)?;
+    if let Some(aspect) = extra.optional(b"pasp")
+        && (aspect.len() != 8 || word(aspect, 0)? == 0 || word(aspect, 0)? != word(aspect, 4)?)
+    {
+        return Err(Unsupported);
+    }
+    // The track describes the presentation, not necessarily the sample grid.
+    // Even square pixels can be scaled to a different display size.
     if fields[..8] != 1u64.to_be_bytes()
         || fields[8..24] != [0; 16]
         || fields[40..42] != [0, 1]
@@ -136,12 +152,6 @@ fn description(bytes: &[u8], track: &[u8]) -> Result<avc::Codec> {
         || fields[74..] != [0, 24, 255, 255]
         || word(track, 76)? != width << 16
         || word(track, 80)? != height << 16
-    {
-        return Err(Corrupt);
-    }
-    let mut extra = Boxes::parse(extra)?;
-    if let Some(aspect) = extra.optional(b"pasp")
-        && (aspect.len() != 8 || word(aspect, 0)? == 0 || word(aspect, 0)? != word(aspect, 4)?)
     {
         return Err(Unsupported);
     }
@@ -172,7 +182,13 @@ fn sizes(table: &[u8]) -> Result<Vec<usize>> {
 }
 
 // Require every sample to belong to exactly one chunk, in order, with no gaps.
-fn chunks(map: &[u8], offsets: &[u8], mut pos: usize, sizes: &[usize]) -> Result<()> {
+fn chunks(
+    map: &[u8],
+    offsets: &[u8],
+    media: std::ops::Range<usize>,
+    sizes: &[usize],
+) -> Result<()> {
+    let mut pos = media.start;
     let mut runs = entries(map, 12)?;
     let offsets = entries(offsets, 4)?;
     let mut index = 0;
@@ -185,8 +201,13 @@ fn chunks(map: &[u8], offsets: &[u8], mut pos: usize, sizes: &[usize]) -> Result
             }
             runs = &runs[12..];
         }
-        if count == 0 || count > sizes.len() - index || word(chunk, 0)? as usize != pos {
+        let start = word(chunk, 0)? as usize;
+        if count == 0 || count > sizes.len() - index || !media.contains(&start) {
             return Err(Corrupt);
+        }
+        // A muxer can pad or reorder chunks. We require a single forward pass.
+        if start != pos {
+            return Err(Unsupported);
         }
         for size in &sizes[index..index + count] {
             pos = pos.checked_add(*size).ok_or(Corrupt)?;
@@ -248,8 +269,15 @@ fn timing(
     ] {
         if duration == 0 || duration == u32::MAX {
             known = false;
-        } else if u64::from(duration) * 1000 != u64::from(total) * u64::from(scale) {
-            return Err(Corrupt);
+            continue;
+        }
+        // A coarse movie clock can place the end between ticks. Refuse either
+        // adjacent tick without rounding or claiming the clocks contradict.
+        let difference = (u64::from(duration) * 1000).abs_diff(u64::from(total) * u64::from(scale));
+        match difference {
+            0 => (),
+            1..1000 => return Err(Unsupported),
+            _ => return Err(Corrupt),
         }
     }
     Ok(known.then(|| times.into_boxed_slice()))
@@ -303,6 +331,14 @@ impl<'a> Boxes<'a> {
                 return Err(Limit);
             }
             let size = word(bytes, 0)? as usize;
+            // Zero extends to EOF; one signals a 64-bit size. We require
+            // explicit 32-bit lengths even when the entire header is present.
+            if bytes.len() < 8 || (size == 1 && bytes.len() < 16) {
+                return Err(Corrupt);
+            }
+            if matches!(size, 0 | 1) {
+                return Err(Unsupported);
+            }
             if size < 8 || size > bytes.len() {
                 return Err(Corrupt);
             }

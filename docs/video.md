@@ -37,6 +37,14 @@ the total duration is exactly one second. It never rounds frame times. A
 millisecond delays can pass the timing check. A microphone track, B-frames,
 an edit list or a 1920 × 1080 picture still rules out a preview.
 
+`Unsupported` means the decoder cannot use the layout or timing. For example,
+320 × 240 samples with 2:1 pixels can have a 640 × 240 display size. The
+adapter rejects non-square pixels and track scaling rather than stretching the
+picture. It also rejects a movie clock that cannot represent the exact end.
+`Limit` marks a bound such as the maximum picture count. `Corrupt` indicates
+structural damage, such as a truncated sample or conflicting counts. `Decoder`
+can mean that `ffmpeg` lacks a codec. It does not diagnose the recording.
+
 A successful poster has one 640 × 360 opaque BGRA canvas, scaled to fit with
 padding. Only a timed poster retains the source in a shared `Clip`.
 `boundaries_ms` gives container starts and the exclusive end, not timestamps

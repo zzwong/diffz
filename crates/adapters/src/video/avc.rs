@@ -58,7 +58,7 @@ impl Codec {
             bottom = s.bounded(7)? * 2;
         }
         if coded_width - right != width || coded_height - bottom != height {
-            return Err(Corrupt);
+            return Err(Unsupported);
         }
         if s.flag()? {
             vui(&mut s, refs)?;
@@ -88,8 +88,9 @@ impl Codec {
                 }
                 0x21 | 0x41 | 0x61 | 0x25 | 0x45 | 0x65 if bytes.is_empty() => {
                     let idr = tag & 31 == 5;
+                    // A sync sample need not use our IDR-only access pattern.
                     if idr != key {
-                        return Err(Corrupt);
+                        return Err(Unsupported);
                     }
                     let mut slice = Bits::new(payload)?;
                     slice.expect_ue(0)?; // first macroblock
@@ -99,11 +100,14 @@ impl Codec {
                     }
                     slice.expect_ue(0)?;
                     let number = slice.read(self.frame_bits)?;
-                    if (idr && number != 0) || (!idr && Some(number) != self.next) {
-                        return Err(Corrupt);
-                    }
                     if idr {
+                        if number != 0 {
+                            return Err(Corrupt);
+                        }
                         slice.bounded(65535)?;
+                    } else if Some(number) != self.next {
+                        // Reference management can reset numbering between IDRs.
+                        return Err(Unsupported);
                     }
                     self.next = Some((number + 1) % (1 << self.frame_bits));
                     return Ok(());
@@ -175,7 +179,10 @@ fn picture_parameters(p: &mut Bits, high: bool) -> Result<()> {
     p.bounded(24)?;
     p.read(2)?;
     p.zero(1)?; // no redundant pictures
-    if high && !p.at_end() {
+    if !p.at_end() {
+        if !high {
+            return Err(Unsupported);
+        }
         p.read(1)?;
         p.zero(1)?;
         p.bounded(24)?;
@@ -195,7 +202,14 @@ fn encoder_info(payload: &[u8]) -> Result<()> {
             break;
         }
     }
-    if size < 16 || rest.len() != size + 1 || rest[size] != 0x80 {
+    if size < 16 || rest.len() <= size {
+        return Err(Corrupt);
+    }
+    // A single SEI unit can carry more than one message.
+    if rest.len() > size + 1 {
+        return Err(Unsupported);
+    }
+    if rest[size] != 0x80 {
         return Err(Corrupt);
     }
     Ok(())
@@ -216,8 +230,11 @@ impl Bits {
                     return Err(Corrupt);
                 }
                 if b == 3 {
-                    if !matches!(encoded.get(i + 1), Some(0..=3)) {
-                        return Err(Corrupt);
+                    match encoded.get(i + 1) {
+                        Some(0..=3) => (),
+                        // A slice can end with an escaped CABAC zero word.
+                        None => return Err(Unsupported),
+                        _ => return Err(Corrupt),
                     }
                     zeros = 0;
                     continue;
