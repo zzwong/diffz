@@ -327,6 +327,84 @@ fn composer_failed_save_blocks_discard_through_dismissal_and_stale_completions(
 }
 
 #[gpui_kit::test]
+fn composer_tab_reaches_remove_and_keeps_the_next_reply_in_view(cx: &mut TestAppContext) {
+    let (app, cx) = compose(cx, 280.);
+    cx.update(|_, c| {
+        app.update(c, |a, _| {
+            a.settings.saved_replies = (1..=30)
+                .map(|i| diffz_core::domain::SavedReply {
+                    title: format!("Stop {i}"),
+                    body: format!("Check stop {i}."),
+                })
+                .collect();
+        })
+    });
+    cx.simulate_keystrokes("h i space / down down enter up tab");
+    cx.update(|w, c| {
+        w.render_frame(c);
+        let a = app.read(c);
+        assert_eq!(a.composer.comment_slash, Some(SlashMenu::Replies));
+        assert!(a.composer.menu_focus.contains_focused(w, c));
+    });
+    let menu = cx.debug_bounds("comment-menu-rows").unwrap();
+    inside(cx, menu, &["remove-reply-29"]);
+    assert!(cx.debug_bounds("discard-line").is_none());
+    for (key, name) in [
+        ("tab", "comment-menu-back"),
+        ("shift-tab", "remove-reply-29"),
+    ] {
+        press(cx, key);
+        cx.update(|w, c| {
+            w.render_frame(c);
+            let a = app.read(c);
+            let index = if key == "tab" { 0 } else { 30 };
+            assert!(a.composer.reply_controls[index].is_focused(w));
+            assert_eq!(a.composer.comment_slash_index, index);
+        });
+        let rows = cx.debug_bounds("comment-menu-rows").unwrap();
+        inside(cx, rows, &[name]);
+    }
+    for (key, count, name) in [
+        ("space", 29, "remove-reply-28"),
+        ("enter", 28, "remove-reply-27"),
+    ] {
+        if key == "enter" {
+            cx.simulate_keystrokes("shift-tab");
+            cx.update(|w, c| w.render_frame(c));
+        }
+        press(cx, key);
+        cx.update(|w, c| {
+            w.render_frame(c);
+            let a = app.read(c);
+            assert_eq!(a.settings.saved_replies.len(), count);
+            assert_eq!(a.composer.comment_slash_index, count);
+            assert_eq!(a.composer.comment_slash, Some(SlashMenu::Replies));
+            assert!(a.composer.draft_input.read(c).focus_handle(c).is_focused(w));
+            assert_eq!(draft(a).body, "hi /");
+        });
+        let rows = cx.debug_bounds("comment-menu-rows").unwrap();
+        inside(cx, rows, &[name]);
+    }
+    cx.simulate_keystrokes("enter");
+    cx.update(|_, c| {
+        let a = app.read(c);
+        assert!(a.composer.comment_slash.is_none());
+        assert_eq!(a.settings.saved_replies.len(), 28);
+        assert!(draft(a).body.ends_with("Check stop 28."));
+    });
+    cx.simulate_keystrokes("space / down down enter enter");
+    cx.update(|w, c| {
+        w.render_frame(c);
+        let a = app.read(c);
+        assert_eq!(a.composer.comment_slash, Some(SlashMenu::Replies));
+        assert_eq!(a.settings.saved_replies.len(), 29);
+        assert_eq!(a.composer.comment_slash_index, 29);
+    });
+    let rows = cx.debug_bounds("comment-menu-rows").unwrap();
+    inside(cx, rows, &["remove-reply-28"]);
+}
+
+#[gpui_kit::test]
 fn composer_marker_focus_and_both_escape_actions(cx: &mut TestAppContext) {
     cx.update(commands::bind);
     let (app, cx) = rooted_workbench(cx);

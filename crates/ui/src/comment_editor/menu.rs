@@ -7,6 +7,15 @@ use crate::design::{
 use crate::theme::{Ground, Ink};
 use gpui_kit::{base::FocusTrapElement, component::IconName};
 
+fn reply_accessory_style(cursor: bool) -> ButtonStyle {
+    // Primary shares the cursor's accent fill and on-accent icon ink.
+    if cursor {
+        ButtonStyle::Primary
+    } else {
+        ButtonStyle::Quiet
+    }
+}
+
 /// The count a table dimension takes after a step of `delta`, kept inside what a table
 /// allows.
 pub(super) fn stepped_dimension(current: usize, delta: isize) -> usize {
@@ -89,6 +98,10 @@ impl Workbench {
     fn slash_step_header(&self, name: &'static str, cx: &mut Context<Self>) -> AnyElement {
         let skin = self.skin();
         let on = Ground::Raised;
+        let mut back = button("comment-menu-back", "Back", skin);
+        if self.composer.comment_slash == Some(SlashMenu::Replies) {
+            back = back.focus_handle(&self.composer.reply_controls[0]);
+        }
         div()
             .flex()
             .items_center()
@@ -96,8 +109,7 @@ impl Workbench {
             .px(SPACE_4)
             .pb(SPACE_4)
             .child(
-                button("comment-menu-back", "Back", skin)
-                    .style(ButtonStyle::Quiet)
+                back.style(ButtonStyle::Quiet)
                     .icon(AppIcon::ArrowLeft)
                     .on(on)
                     .on_click(cx.listener(|a, _, w, c| {
@@ -117,6 +129,7 @@ impl Workbench {
     pub(crate) fn comment_slash_menu(
         &self,
         menu_step: SlashMenu,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Overlay {
         let skin = self.skin();
@@ -315,10 +328,14 @@ impl Workbench {
                     .iter()
                     .any(|reply| reply.body == candidate);
                 let can_save = !candidate.is_empty() && !already_saved;
-                if can_save && index == 0 {
+                if self.composer.menu_focus.contains_focused(window, cx) {
+                    hints = &[("Tab", "Move"), ("Esc", "Close")];
+                    enter = if index == 0 { "Back" } else { "Remove" };
+                } else if can_save && index == 0 {
                     enter = "Save";
                 }
-                let save = list_row("save-reply", "Save this draft", skin)
+                let save = list_row("save-reply", "Save This Draft", skin)
+                    .arrow_driven()
                     .pickable()
                     .leading(Icon::new(IconName::Plus).size(ICON_SIZE))
                     .cursor(index == 0);
@@ -353,6 +370,7 @@ impl Workbench {
                         .collect::<String>();
                     rows = rows.child(menu_row(
                         list_row(("saved-reply", ix), reply.title.clone(), skin)
+                            .arrow_driven()
                             .pickable()
                             .detail(excerpt)
                             .cursor(index == ix + 1)
@@ -367,17 +385,13 @@ impl Workbench {
                                     format!("Remove saved reply: {}", reply.title),
                                     skin,
                                 )
-                                .style(ButtonStyle::Quiet)
+                                .style(reply_accessory_style(index == ix + 1))
+                                .focus_handle(&self.composer.reply_controls[ix + 1])
                                 .on(on)
                                 .tooltip("Remove")
-                                .on_click(cx.listener(
-                                    move |a, _, _, c| {
-                                        a.settings.saved_replies.remove(ix);
-                                        a.composer.comment_slash_index = 0;
-                                        a.save_settings(c);
-                                        c.notify();
-                                    },
-                                )),
+                                .on_click(
+                                    cx.listener(move |a, _, w, c| a.remove_saved_reply(ix, w, c)),
+                                ),
                             ),
                     ));
                 }
@@ -393,6 +407,24 @@ impl Workbench {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn saved_reply_remove_uses_the_cursor_ink_in_both_skins() {
+        for dark in [true, false] {
+            let skin = Skin::new(dark);
+            let colors = crate::design::button_colors(
+                reply_accessory_style(true),
+                false,
+                true,
+                skin,
+                Ground::Raised,
+            );
+            assert_eq!(colors.fill, skin.accent);
+            assert_eq!(colors.ink, skin.on_accent());
+            assert_eq!(colors.hover_ink, skin.on_accent());
+            assert_eq!(reply_accessory_style(false), ButtonStyle::Quiet);
+        }
+    }
 
     #[test]
     fn a_step_stays_inside_what_a_table_allows() {

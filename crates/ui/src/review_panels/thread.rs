@@ -166,12 +166,13 @@ impl Workbench {
         cx.notify();
     }
     pub(crate) fn line_panel(
-        &self,
+        &mut self,
         pane: &AnchorSlot,
         row: &AnchorSlot,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.composer.sync_reply_focus(window);
         let skin = self.skin();
         let on = Ground::Raised;
         let Some(active) = &self.active else {
@@ -280,7 +281,7 @@ impl Workbench {
         }
         .focus(&self.panel_focus)
         .when_some(menu, |frame, menu| {
-            frame.toolbar_menu(self.comment_slash_menu(menu, cx))
+            frame.toolbar_menu(self.comment_slash_menu(menu, window, cx))
         })
         // The workbench turns Esc into Cancel, which also puts focus back.
         .esc_handled_elsewhere()
@@ -512,7 +513,7 @@ impl Workbench {
         div()
             .id("line-comment-layer")
             // The textarea binds Tab as indentation. Enter the nested scope before
-            // the floating form can move focus behind it. Lists use arrows instead.
+            // the floating form can move focus behind it or a reply's Remove button.
             .when_some(menu, |layer, step| {
                 let enter =
                     move |a: &mut Self, backwards, w: &mut Window, c: &mut Context<Self>| {
@@ -523,6 +524,14 @@ impl Workbench {
                                 &a.composer.table_columns_input
                             };
                             field.read(c).focus_handle(c).focus(w, c);
+                        } else if step == SlashMenu::Replies {
+                            let count = a.settings.saved_replies.len();
+                            let index = match a.composer.comment_slash_index {
+                                0 if backwards => count,
+                                0 => count.min(1),
+                                current => current,
+                            };
+                            a.composer.reply_controls[index].focus(w, c);
                         } else {
                             a.escape_panel(w, c);
                         }

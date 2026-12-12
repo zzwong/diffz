@@ -15,6 +15,8 @@ pub(crate) struct ComposerState {
     pub slash_anchor: AnchorSlot,
     pub menu_focus: FocusHandle,
     pub menu_scroll: ScrollHandle,
+    /// Back, then one Remove button per saved reply, in tab order.
+    pub reply_controls: Vec<FocusHandle>,
     pub reading_thread: bool,
     pub comment_preview: bool,
     pub comment_slash: Option<SlashMenu>,
@@ -40,6 +42,7 @@ impl ComposerState {
             slash_anchor: AnchorSlot::new(),
             menu_focus,
             menu_scroll: ScrollHandle::new(),
+            reply_controls: Vec::new(),
             reading_thread: false,
             comment_preview: false,
             comment_slash: None,
@@ -49,8 +52,26 @@ impl ComposerState {
         }
     }
 
+    pub fn sync_reply_focus(&mut self, window: &Window) {
+        // Read focus before layout: GPUI sends focus notifications after paint,
+        // which would leave a newly focused button offscreen for a frame.
+        if self.comment_slash == Some(SlashMenu::Replies)
+            && let Some(index) = self
+                .reply_controls
+                .iter()
+                .position(|h| h.is_focused(window))
+            && self.comment_slash_index != index
+        {
+            self.comment_slash_index = index;
+            // Back precedes the Save action and the first reply.
+            self.menu_scroll
+                .scroll_to_item(if index == 0 { 0 } else { index + 1 });
+        }
+    }
+
     pub fn reset(&mut self) {
         self.menu_scroll = ScrollHandle::new();
+        self.reply_controls.clear();
         self.reading_thread = false;
         self.comment_preview = false;
         self.comment_slash = None;

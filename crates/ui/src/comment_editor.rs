@@ -43,10 +43,10 @@ impl SlashCommand {
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::Table => "Table",
-            Self::Language => "Code with language",
-            Self::Replies => "Saved reply",
-            Self::QuoteSource => "Quote selected line",
+            Self::Table => "Table…",
+            Self::Language => "Code with Language…",
+            Self::Replies => "Saved Reply…",
+            Self::QuoteSource => "Quote Selected Line",
         }
     }
 
@@ -263,7 +263,7 @@ impl Workbench {
                 self.composer.comment_slash = Some(SlashMenu::Table);
             }
             SlashCommand::Language => self.composer.comment_slash = Some(SlashMenu::Language),
-            SlashCommand::Replies => self.composer.comment_slash = Some(SlashMenu::Replies),
+            SlashCommand::Replies => self.open_saved_replies(cx),
             SlashCommand::QuoteSource => {
                 self.quote_source_comment(window, cx);
                 return;
@@ -468,6 +468,30 @@ impl Workbench {
         body.trim().to_string()
     }
 
+    fn open_saved_replies(&mut self, cx: &App) {
+        self.composer.comment_slash = Some(SlashMenu::Replies);
+        self.composer.reply_controls = (0..=self.settings.saved_replies.len())
+            .map(|_| cx.focus_handle())
+            .collect();
+    }
+
+    fn remove_saved_reply(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.saved_replies.remove(index);
+        self.composer.reply_controls.pop();
+        self.save_settings(cx);
+        // Focus must leave the disappearing button. Keep Enter on a visible reply,
+        // not the Save action at the other end of a long list.
+        self.composer
+            .draft_input
+            .read(cx)
+            .focus_handle(cx)
+            .focus(window, cx);
+        let next = (index + 1).min(self.settings.saved_replies.len());
+        self.composer.comment_slash_index = next;
+        self.composer.menu_scroll.scroll_to_item(next + 1);
+        cx.notify();
+    }
+
     fn save_comment_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let body = self.current_reply_body(cx);
         if body.is_empty() {
@@ -493,13 +517,16 @@ impl Workbench {
         if let Some(range) = self.active_slash_range(cx) {
             self.edit_comment(Edit::caret(String::new(), 0), Some(range), window, cx);
         }
-        self.composer.comment_slash = Some(SlashMenu::Replies);
+        self.open_saved_replies(cx);
         self.composer.comment_slash_index = self
             .settings
             .saved_replies
             .iter()
             .position(|reply| reply.body == body)
             .map_or(0, |index| index + 1);
+        self.composer
+            .menu_scroll
+            .scroll_to_item(self.composer.comment_slash_index + 1);
         cx.notify();
     }
 

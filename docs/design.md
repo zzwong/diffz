@@ -381,6 +381,9 @@ limited by the pane. It measures the toolbar and form together, opens on
 the side with more room, shifts inward and scrolls long lists inside its
 frame. The textarea drives the cursor in a slash list. In the table picker,
 Tab enters Columns and Shift-Tab enters Rows. Tab then stays in the picker.
+In Saved replies, Tab reaches the selected reply’s Remove button. Its icon
+uses the cursor row’s `on_accent` ink. Removing a reply returns focus to the
+textarea and reveals the next reply, or the previous one at the end.
 Esc closes the picker and returns to the textarea before it closes the form.
 
 A keycap draws arrows and Enter as icons. Noto Sans has no arrow glyphs,
