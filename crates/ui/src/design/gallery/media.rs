@@ -490,7 +490,8 @@ mod tests {
                 assert!(gallery.read(cx).playback_focus[index].is_focused(w));
                 assert!(w.find_by_label(label).visible());
             });
-            let sample = cx.debug_bounds("playback-sample").unwrap();
+            // Include the shortcut instructions beside the buttons.
+            let sample = cx.debug_bounds("playback-specimen").unwrap();
             let viewport = gallery.read_with(cx, |g, _| g.scroll.bounds());
             assert!(
                 sample.top() >= viewport.top()

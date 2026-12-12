@@ -19,10 +19,8 @@ impl Gallery {
             Some("No clock. With a button focused, press period to step or R to restart."),
             self.skin(),
             div()
-                .relative()
                 .p(SPACE_8)
                 .debug_selector(|| "playback-sample".into())
-                .child(self.playback_anchor.probe())
                 .child(playback_controls(
                     self.transport,
                     &self.playback_focus,
@@ -30,5 +28,8 @@ impl Gallery {
                     change,
                 )),
         )
+        .relative()
+        .debug_selector(|| "playback-specimen".into())
+        .child(self.playback_anchor.probe())
     }
 }
