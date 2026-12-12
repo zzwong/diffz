@@ -461,6 +461,16 @@ impl Workbench {
                 }
             }),
         );
+        cx.observe_window_visibility(window, |app, visibility, window, cx| {
+            if !visibility.is_visible() && app.media.viewer.is_some() {
+                app.media.stop_playback();
+                for image in app.media.take_retired() {
+                    cx.drop_image(image, Some(window));
+                }
+                cx.notify();
+            }
+        })
+        .detach();
         let mut this = Self {
             services,
             registry,
