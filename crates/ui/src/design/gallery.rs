@@ -2055,8 +2055,8 @@ impl Gallery {
             || self
                 .animation_focus
                 .iter()
-                .chain([&self.reduced_focus])
                 .chain(&self.playback_focus)
+                .chain([&self.reduced_focus])
                 .any(|card| card.is_focused(window))
         {
             self.focus.focus(window, cx);

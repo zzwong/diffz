@@ -335,6 +335,7 @@ impl Gallery {
                 .child(self.animation_pane.probe())
                 .debug_selector(|| "animation-pane".into()),
             ),
+            self.playback_sample(cx),
             specimen(
                 "Reduced",
                 Some("The preview fits the mat. The dimensions describe the original PNG."),
@@ -373,7 +374,6 @@ impl Gallery {
                     .compact(),
                 ),
             ),
-            self.playback_sample(cx),
         ];
         vec![block("media", "Media card", None, skin, states)]
     }
@@ -608,7 +608,7 @@ mod tests {
             controls.top() >= viewport.top() && controls.bottom() <= viewport.bottom()
         };
         for (key, index) in [("tab", 0), ("tab", 1), ("shift-tab", 0)] {
-            scroll_away(cx);
+            scroll_away(cx, "playback-sample");
             assert!(!controls_visible(cx));
             cx.simulate_keystrokes(key);
             assert!(controls_visible(cx), "{key} must reveal playback controls");
@@ -623,16 +623,16 @@ mod tests {
             assert!(window.find_by_label("Playing · Frame 1").visible());
         });
         cx.simulate_keystrokes("shift-tab");
-        scroll_away(cx);
+        scroll_away(cx, "animation-pane");
         cx.simulate_keystrokes("shift-tab");
-        assert!(visible(cx));
+        assert!(visible(cx, "animation-pane"));
         enter(cx);
         assert_eq!(at(cx), Some((Pair::Animation, MediaSide::Before)));
         cx.simulate_keystrokes("right");
         assert_eq!(at(cx), Some((Pair::Animation, MediaSide::After)));
         cx.simulate_keystrokes("escape");
 
-        cx.simulate_keystrokes("tab tab");
+        cx.simulate_keystrokes("tab tab tab tab tab");
         assert!(visible(cx, "reduced-pane"));
         enter(cx);
         cx.simulate_keystrokes("left");

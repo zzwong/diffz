@@ -59,16 +59,6 @@ impl MediaView {
         }
     }
 
-    pub(crate) fn select(&mut self, file: &FileId) {
-        if self.viewer.as_ref().is_some_and(|at| at.file != *file) {
-            self.stop_playback();
-            self.viewer = None;
-        }
-        if let Some(store) = &mut self.store {
-            store.select(file);
-        }
-    }
-
     #[cfg(test)]
     pub(crate) fn playing_image(&self) -> Option<Arc<RenderImage>> {
         self.playback.image.clone()
