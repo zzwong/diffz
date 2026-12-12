@@ -456,6 +456,7 @@ fn description_reveals_commit_actions_in_a_long_range(cx: &mut TestAppContext) {
             .map(|i| CommitInfo {
                 sha: format!("{i:040x}"),
                 parent: None,
+                other_parents: vec![],
                 subject: format!("Greeting {i}"),
                 trailers: vec![],
                 files: vec![],
