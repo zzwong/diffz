@@ -657,6 +657,7 @@ impl Workbench {
         self.active = Some(Active {
             progress: Active::count_progress(&opened.snapshot, &opened.view),
             threads: diffz_core::review_details::ThreadIndex::new(&opened.snapshot),
+            excerpts: Default::default(),
             snapshot: Arc::new(opened.snapshot),
             expanded_checks: Default::default(),
             description_list: crate::review_panels::PanelList::new(cx),

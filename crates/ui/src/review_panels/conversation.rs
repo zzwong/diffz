@@ -353,6 +353,7 @@ impl Workbench {
                         });
                         files.next().filter(|_| files.next().is_none()).map(|file| {
                             Excerpt::new(
+                                &active.excerpts,
                                 &active.snapshot,
                                 &self.registry,
                                 &file.id,

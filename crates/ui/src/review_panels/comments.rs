@@ -49,10 +49,11 @@ impl Workbench {
         {
             return None;
         }
-        let snapshot = &self.active.as_ref()?.snapshot;
+        let active = self.active.as_ref()?;
         let source = match location {
             ThreadLocation::Line(p) => Some(Excerpt::new(
-                snapshot,
+                &active.excerpts,
+                &active.snapshot,
                 &self.registry,
                 &p.file,
                 p.side,
@@ -163,6 +164,7 @@ impl Workbench {
                     if !d.is_file_level() {
                         let source = (d.snapshot == active.snapshot.id).then(|| {
                             Excerpt::new(
+                                &active.excerpts,
                                 &active.snapshot,
                                 &self.registry,
                                 &d.file,

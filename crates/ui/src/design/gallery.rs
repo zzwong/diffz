@@ -73,6 +73,7 @@ const PANEL_KINDS: [(&str, Option<usize>); 5] = [
 ];
 
 pub struct Gallery {
+    excerpts: super::ExcerptCache,
     dark: bool,
     page: Page,
     focus: FocusHandle,
@@ -229,6 +230,7 @@ impl Gallery {
         .detach();
         Self {
             dark: true,
+            excerpts: Default::default(),
             page: Page::Controls,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
@@ -1462,6 +1464,7 @@ impl Gallery {
             div().w(SAMPLE_ROW_WIDTH).max_w_full().child(excerpt(
                 id,
                 Some(Excerpt::new(
+                    &self.excerpts,
                     &snapshot,
                     &registry,
                     &snapshot.patch.files[0].id,

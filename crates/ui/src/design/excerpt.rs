@@ -4,14 +4,17 @@ use crate::theme::{Ink, Skin, Tone};
 use diffz_core::{
     domain::{FileId, Side, Snapshot},
     layout::DisplayText,
-    patch::{ContentKind, PatchRow, RowKind},
+    patch::{PatchRow, RowKind, SideRows},
     presentation,
     registry::Registry,
     syntax::{self, Span},
 };
 use gpui_kit::{Role as A11yRole, prelude::*, *};
 use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet, VecDeque},
     ops::Range,
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -21,6 +24,7 @@ use std::{
 /// Callers verify the provider's path and revision before naming a file here.
 #[derive(Clone)]
 pub struct Excerpt {
+    cache: ExcerptCache,
     snapshot: Arc<Snapshot>,
     registry: Arc<Registry>,
     file: FileId,
@@ -31,6 +35,7 @@ pub struct Excerpt {
 
 impl Excerpt {
     pub fn new(
+        cache: &ExcerptCache,
         snapshot: &Arc<Snapshot>,
         registry: &Arc<Registry>,
         file: &FileId,
@@ -39,6 +44,7 @@ impl Excerpt {
         end: u32,
     ) -> Self {
         Self {
+            cache: cache.clone(),
             snapshot: snapshot.clone(),
             registry: registry.clone(),
             file: file.clone(),
@@ -48,36 +54,108 @@ impl Excerpt {
         }
     }
 
-    fn lines(&self) -> Option<(usize, Vec<&PatchRow>)> {
-        let file = self.snapshot.file(&self.file)?;
-        let (start, end, side) = (self.start, self.end, self.side);
-        if file.content != ContentKind::Text || start == 0 || start > end || end - start > 10_000 {
-            return None;
-        }
-        let mut hunks = file
-            .hunks
+    fn locate(&self) -> Option<Located> {
+        let file = self
+            .snapshot
+            .patch
+            .files
             .iter()
-            .enumerate()
-            .filter(|(_, h)| h.rows.iter().any(|r| r.number(side) == Some(end)));
-        let (index, hunk) = hunks.next()?;
-        if hunks.next().is_some() {
-            return None;
-        }
-        let mut next = start..=end;
-        let mut lines = Vec::new();
+            .position(|f| f.id == self.file)?;
+        let change = &self.snapshot.patch.files[file];
+        let hunk = change.range_hunk(self.side, self.start, self.end)?;
+        let key = (file, hunk, self.side);
+        let mut cache = self.cache.0.borrow_mut();
+        let entry = if let Some(i) = cache
+            .iter()
+            .position(|e| e.snapshot == self.snapshot.id && e.key == key)
+        {
+            cache.remove(i)?
+        } else {
+            let rows = SideRows::index(&change.hunks[hunk], self.side)?;
+            if cache.len() == MAX_SIDES {
+                cache.pop_front();
+            }
+            CachedSide {
+                snapshot: self.snapshot.id.clone(),
+                key,
+                rows,
+                highlights: None,
+            }
+        };
         // A long range gives up context before it gives up its anchor.
-        let first = start.saturating_sub(1).max(end.saturating_sub(2));
-        let last = end.saturating_add(1).min(first.saturating_add(2));
-        for row in &hunk.rows {
-            let Some(n) = row.number(side) else { continue };
-            if (start..=end).contains(&n) && next.next() != Some(n) {
-                return None;
+        let first = self.start.saturating_sub(1).max(self.end.saturating_sub(2));
+        let last = self.end.saturating_add(1).min(first.saturating_add(2));
+        let offsets = (first..=last)
+            .filter_map(|n| entry.rows.offset(n))
+            .collect();
+        cache.push_back(entry);
+        Some(Located { key, offsets })
+    }
+}
+
+type Key = (usize, usize, Side);
+struct Located {
+    key: Key,
+    offsets: Vec<usize>,
+}
+
+impl Located {
+    fn rows<'a>(&'a self, snapshot: &'a Snapshot) -> impl Iterator<Item = &'a PatchRow> {
+        let (file, hunk, _) = self.key;
+        let rows = &snapshot.patch.files[file].hunks[hunk].rows;
+        self.offsets.iter().map(|&i| &rows[i])
+    }
+}
+
+// One review owns the cache, not the cards. Keep a page plus a few reader
+// hunks warm. Evicted cards still have their three offsets and render plain.
+const MAX_SIDES: usize = 24;
+const MAX_LINES: usize = 96;
+const MAX_JOBS: usize = 2;
+#[derive(Clone, Default)]
+pub struct ExcerptCache(Rc<RefCell<VecDeque<CachedSide>>>);
+struct CachedSide {
+    snapshot: diffz_core::domain::SnapshotId,
+    key: Key,
+    rows: SideRows,
+    highlights: Option<Entity<Highlights>>,
+}
+
+impl ExcerptCache {
+    fn request(
+        &self,
+        source: &Excerpt,
+        located: &Located,
+        cx: &mut App,
+    ) -> Option<Entity<Highlights>> {
+        let mut cache = self.0.borrow_mut();
+        let busy = cache
+            .iter()
+            .filter_map(|e| e.highlights.as_ref())
+            .filter(|e| e.read(cx).running)
+            .count();
+        let side = cache
+            .iter_mut()
+            .find(|e| e.snapshot == source.snapshot.id && e.key == located.key)?;
+        let state = side
+            .highlights
+            .get_or_insert_with(|| cx.new(|_| Highlights::default()));
+        let numbers = located
+            .rows(&source.snapshot)
+            .filter_map(|r| r.number(source.side));
+        state.update(cx, |state, cx| {
+            for n in numbers {
+                if state.lines.len() + state.pending.len() < MAX_LINES
+                    && !state.lines.contains_key(&n)
+                {
+                    state.pending.insert(n);
+                }
             }
-            if (first..=last).contains(&n) {
-                lines.push(row);
+            if !state.running && !state.pending.is_empty() && busy < MAX_JOBS {
+                state.load(source, located.key, cx);
             }
-        }
-        next.next().is_none().then_some((index, lines))
+        });
+        Some(state.clone())
     }
 }
 
@@ -89,7 +167,9 @@ struct Decoration {
 
 #[derive(Default)]
 struct Highlights {
-    lines: std::collections::HashMap<u32, Decoration>,
+    lines: HashMap<u32, Decoration>,
+    pending: HashSet<u32>,
+    running: bool,
     cancel: Arc<AtomicUsize>,
 }
 
@@ -100,27 +180,42 @@ impl Drop for Highlights {
 }
 
 impl Highlights {
-    fn load(source: Excerpt, index: usize, numbers: Vec<u32>, cx: &mut Context<Self>) -> Self {
-        let state = Self::default();
-        let cancel = state.cancel.clone();
+    fn load(&mut self, source: &Excerpt, (file, index, side): Key, cx: &mut Context<Self>) {
+        self.running = true;
+        let cancel = self.cancel.clone();
+        let snapshot = source.snapshot.clone();
+        let registry = source.registry.clone();
         cx.spawn(async move |this, cx| {
+            // Collect the whole frame's requests before starting the parser.
+            let Ok(numbers) = this.update(cx, |state, _| {
+                let requested = std::mem::take(&mut state.pending);
+                for &n in &requested {
+                    state.lines.insert(n, Decoration::default());
+                }
+                requested
+            }) else {
+                return;
+            };
             let lines = cx
                 .background_spawn(async move {
-                    let mut out = std::collections::HashMap::<u32, Decoration>::new();
-                    let Some(file) = source.snapshot.file(&source.file) else {
+                    let mut out: HashMap<_, _> = numbers
+                        .into_iter()
+                        .map(|n| (n, Decoration::default()))
+                        .collect();
+                    if cancel.load(Ordering::Relaxed) != 0 {
                         return out;
-                    };
+                    }
+                    let file = &snapshot.patch.files[file];
                     let hunk = &file.hunks[index];
-                    let side = source.side;
-                    for (n, spans) in syntax::highlight_hunk(
-                        &source.registry,
-                        &file.display_path(),
-                        hunk,
-                        side,
-                        &cancel,
-                    ) {
-                        if numbers.contains(&n) {
-                            out.entry(n).or_default().spans = spans;
+                    for (n, spans) in
+                        syntax::highlight_hunk(&registry, &file.display_path(), hunk, side, &cancel)
+                    {
+                        if let Some(line) = out.get_mut(&n) {
+                            line.spans = spans
+                                .into_iter()
+                                .take_while(|s| s.bytes.start < MAX_BYTES)
+                                .take(MAX_BYTES)
+                                .collect();
                         }
                     }
                     for (old, new) in presentation::word_pairs(hunk) {
@@ -128,22 +223,21 @@ impl Highlights {
                             break;
                         }
                         let row = if side == Side::Left { old } else { new };
-                        if let Some(n) = row.number(side).filter(|n| numbers.contains(n)) {
+                        if let Some(line) = row.number(side).and_then(|n| out.get_mut(&n)) {
                             let (left, right) = diffz_core::inline::word_diff(&old.text, &new.text);
-                            out.entry(n).or_default().words =
-                                if side == Side::Left { left } else { right };
+                            line.words = if side == Side::Left { left } else { right };
                         }
                     }
                     out
                 })
                 .await;
             let _ = this.update(cx, |state, cx| {
-                state.lines = lines;
+                state.running = false;
+                state.lines.extend(lines);
                 cx.notify();
             });
         })
         .detach();
-        state
     }
 }
 
@@ -233,7 +327,26 @@ impl RenderOnce for CodeExcerpt {
             .rounded(RADIUS_SM)
             .bg(skin.base)
             .ty(Role::Caption);
-        let Some((src, (index, lines))) = self.source.as_ref().and_then(|s| Some((s, s.lines()?)))
+        let location = self.source.as_ref().map(|src| {
+            let key = format!(
+                "excerpt-{}-{}-{:?}-{}-{}",
+                src.snapshot.id.0, src.file.0, src.side, src.start, src.end
+            );
+            let key = ElementId::NamedChild(Arc::new(self.id), key.into());
+            let state = window.use_keyed_state(key, cx, |_, _| {
+                (Rc::downgrade(&src.cache.0), src.locate().map(Rc::new))
+            });
+            if state.read(cx).0.upgrade().is_none() {
+                state.update(cx, |v, _| {
+                    *v = (Rc::downgrade(&src.cache.0), src.locate().map(Rc::new))
+                });
+            }
+            state
+        });
+        let Some((src, located)) = self
+            .source
+            .as_ref()
+            .zip(location.as_ref().and_then(|v| v.read(cx).1.clone()))
         else {
             let message = "Line excerpt unavailable.";
             return frame
@@ -245,20 +358,18 @@ impl RenderOnce for CodeExcerpt {
                 .child(message);
         };
         let side = src.side;
-        let numbers: Vec<_> = lines.iter().filter_map(|row| row.number(side)).collect();
-        let digits = numbers.last().unwrap().to_string().len();
-        let key = format!(
-            "excerpt-{}-{}-{side:?}-{}-{}",
-            src.snapshot.id.0, src.file.0, src.start, src.end
-        );
-        let key = ElementId::NamedChild(Arc::new(self.id), key.into());
-        let state = window.use_keyed_state(key, cx, |_, cx| {
-            Highlights::load(src.clone(), index, numbers, cx)
-        });
+        let digits = located
+            .rows(&src.snapshot)
+            .last()
+            .and_then(|r| r.number(side))
+            .unwrap()
+            .to_string()
+            .len();
+        let state = src.cache.request(src, &located, cx);
         let mut block = frame
             .role(A11yRole::Group)
             .aria_label(format!("Code excerpt, {}", side.span(src.start, src.end)));
-        for row in lines {
+        for row in located.rows(&src.snapshot) {
             let n = row.number(side).unwrap();
             let (fill, sign, color) = match row.kind {
                 RowKind::Added => (skin.added, "+", skin.tone_ink(Tone::Ok, skin.added)),
@@ -267,7 +378,7 @@ impl RenderOnce for CodeExcerpt {
             };
             let target = (src.start..=src.end).contains(&n);
             let text = skin.ink(Ink::Text, fill);
-            let decoration = state.read(cx).lines.get(&n);
+            let decoration = state.as_ref().and_then(|v| v.read(cx).lines.get(&n));
             block = block.child(
                 div()
                     .flex()
@@ -319,6 +430,96 @@ mod tests {
     use super::*;
     use core::prelude::v1::test;
 
+    #[gpui_kit::test]
+    fn shared_hunk_is_indexed_and_decorated_once_across_cards_and_reopens(cx: &mut TestAppContext) {
+        struct Counter(Arc<AtomicUsize>);
+        impl diffz_core::registry::LanguageProvider for Counter {
+            fn claim(&self, _: &str) -> Option<(&str, u8)> {
+                Some(("test", 1))
+            }
+            fn highlight(&self, _: &str, source: &str, _: &AtomicUsize) -> Option<Vec<Vec<Span>>> {
+                assert_eq!(source.lines().count(), 12_500);
+                self.0.fetch_add(1, Ordering::Relaxed);
+                None
+            }
+        }
+        let patch = format!(
+            "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -0,0 +1,12500 @@\n{}@@ -0,0 +12502 @@\n+not requested\n",
+            "+let x = 12345;\n".repeat(12_500)
+        );
+        let patch = diffz_core::patch::parse_patch(patch.as_bytes(), Default::default()).unwrap();
+        let snapshot = Arc::new(Snapshot::new("test".into(), patch, None, vec![]));
+        let calls = Arc::new(AtomicUsize::default());
+        let mut registry = Registry::default();
+        registry.add_language(Arc::new(Counter(calls.clone())));
+        let cache = ExcerptCache::default();
+        let src = Excerpt::new(
+            &cache,
+            &snapshot,
+            &Arc::new(registry),
+            &snapshot.patch.files[0].id,
+            Side::Right,
+            12_499,
+            12_499,
+        );
+        for _ in 0..2 {
+            cx.update(|cx| {
+                for _ in 0..20 {
+                    let location = src.locate().unwrap();
+                    assert_eq!(location.offsets, [12_497, 12_498, 12_499]);
+                    cache.request(&src, &location, cx).unwrap();
+                }
+            });
+            cx.run_until_parked();
+            assert_eq!(cache.0.borrow().len(), 1);
+            assert_eq!(calls.load(Ordering::Relaxed), 1);
+        }
+        let cancel = cx.update(|cx| {
+            let cache = cache.0.borrow();
+            let h = cache[0].highlights.as_ref().unwrap().read(cx);
+            assert_eq!(h.lines.len(), 3);
+            h.cancel.clone()
+        });
+        drop(src);
+        drop(cache);
+        cx.update(|_| {});
+        assert_ne!(cancel.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn indexing_is_bounded_and_refuses_ambiguous_or_inconsistent_rows() {
+        let mut patch = String::from("diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n");
+        for n in 1..=MAX_SIDES + 1 {
+            patch.push_str(&format!("@@ -{n} +{n} @@\n context\n"));
+        }
+        let mut patch =
+            diffz_core::patch::parse_patch(patch.as_bytes(), Default::default()).unwrap();
+        let cache = ExcerptCache::default();
+        let registry = Arc::new(Registry::default());
+        let locate = |cache: &ExcerptCache, patch, n| {
+            let snapshot = Arc::new(Snapshot::new("test".into(), patch, None, vec![]));
+            Excerpt::new(
+                cache,
+                &snapshot,
+                &registry,
+                &snapshot.patch.files[0].id,
+                Side::Right,
+                n,
+                n,
+            )
+            .locate()
+        };
+        for n in 1..=MAX_SIDES + 1 {
+            assert!(locate(&cache, patch.clone(), n as u32).is_some());
+        }
+        assert_eq!(cache.0.borrow().len(), MAX_SIDES);
+        assert_eq!(cache.0.borrow()[0].key.1, 1);
+        patch.files[0].hunks[0].rows[0].new_line = Some(2);
+        assert!(locate(&ExcerptCache::default(), patch.clone(), 1).is_none());
+        patch.files[0].hunks[0].new_start = 2;
+        assert!(locate(&ExcerptCache::default(), patch, 2).is_none());
+    }
+
     #[test]
     fn excerpt_context_stops_at_the_hunk_and_stays_on_one_side() {
         let patch = diffz_core::patch::parse_patch(b"diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -4,4 +4,5 @@\n one\n-\told\n+\tnew\n+more\n next\n last\n@@ -9 +10 @@\n other\n", Default::default()).unwrap();
@@ -326,6 +527,7 @@ mod tests {
         let registry = Arc::new(Registry::default());
         let lines = |side, start, end| {
             let source = Excerpt::new(
+                &ExcerptCache::default(),
                 &snapshot,
                 &registry,
                 &snapshot.patch.files[0].id,
@@ -333,8 +535,9 @@ mod tests {
                 start,
                 end,
             );
-            source.lines().map(|(_, rows)| {
-                rows.into_iter()
+            source.locate().map(|location| {
+                location
+                    .rows(&snapshot)
                     .map(|row| row.text.to_string())
                     .collect::<Vec<_>>()
             })
