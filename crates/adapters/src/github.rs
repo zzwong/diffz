@@ -1219,11 +1219,13 @@ pub fn check_row(v: &Value, kind: &str) -> Option<diffz_core::review_details::Ch
         };
         (status, Some(state))
     } else {
+        let status = nonempty(&v["status"])?;
         let conclusion = match &v["conclusion"] {
             Value::Null => None,
-            value => Some(nonempty(value)?),
+            value if status == "completed" => Some(nonempty(value)?),
+            _ => return None,
         };
-        (nonempty(&v["status"])?, conclusion)
+        (status, conclusion)
     };
     Some(diffz_core::review_details::Check {
         name: nonempty(&v[if legacy { "context" } else { "name" }])?.into(),

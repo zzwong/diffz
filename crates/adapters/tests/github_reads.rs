@@ -108,6 +108,7 @@ fn pipelined_snapshot_rechecks_head_and_account_and_refetches_after_a_move() {
         "conversation-error",
         "malformed-lists",
         "mixed-rows",
+        "conflicting-results",
     ] {
         let temp = tempfile::tempdir().unwrap();
         let gh = temp.path().join("gh");
@@ -124,6 +125,7 @@ http() {
         malformed-lists:*/issues/1/comments*|malformed-lists:*/actions/runs*) printf 'HTTP/2 200\r\n\r\n"private"' ;;
         malformed-lists:*/check-runs*) printf 'HTTP/2 200\r\n\r\n{"check_runs":"private"}' ;;
         malformed-lists:*/status*) printf 'HTTP/2 200\r\n\r\n{"statuses": private}' ;;
+        conflicting-results:*/check-runs*) printf 'HTTP/2 200\r\n\r\n{"check_runs":[{"id":1,"name":"Build","status":"in_progress","conclusion":"success"},{"id":2,"name":"Test","status":"queued","conclusion":null}]}' ;;
         mixed-rows:*/check-runs*) printf 'HTTP/2 200\r\n\r\n{"check_runs":[null,{"id":1,"name":"Test","status":"queued"},{"id":2,"status":"queued"},{"id":"private","name":"Test","status":"queued"}]}' ;;
         mixed-rows:*/actions/runs*) printf 'HTTP/2 200\r\n\r\n{"workflow_runs":[{"id":3,"name":"Build","status":"completed","conclusion":"success"},{"id":4,"name":"Build"},{"id":5,"name":" ","status":"queued"}]}' ;;
         mixed-rows:*/status*) printf 'HTTP/2 200\r\n\r\n{"statuses":[{"id":6,"context":"CI","state":"pending"},{"id":7,"state":"success"},{"id":8,"context":"CI","state":null}]}' ;;
@@ -205,6 +207,22 @@ esac
                 assert_eq!(
                     result.unwrap_err().to_string(),
                     "the GitHub account changed while the snapshot was captured",
+                );
+                1
+            }
+            "conflicting-results" => {
+                use diffz_core::review_details::ReviewNotice;
+                let overview = result.unwrap().overview;
+                assert_eq!(overview.check_collection, Some(CheckCollection::Incomplete));
+                assert_eq!(overview.checks.len(), 1);
+                assert_eq!(overview.checks[0].name, "Test");
+                assert_eq!(overview.checks[0].status, "queued");
+                assert_eq!(overview.checks[0].conclusion, None);
+                assert_eq!(
+                    overview.notices,
+                    [ReviewNotice::Error(
+                        "Some check metadata could not be read.".into()
+                    )]
                 );
                 1
             }
