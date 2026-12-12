@@ -12,6 +12,7 @@ pub(crate) struct TableButtons {
 
 #[derive(PartialEq)]
 struct BodyTarget {
+    focus: Option<FocusHandle>,
     viewport: Size<Pixels>,
     width: Pixels,
     index: usize,
@@ -106,6 +107,8 @@ impl ComposerState {
             return;
         };
         let target = BodyTarget {
+            // All toolbar stops share one scroll item, but Tab can move between them.
+            focus: window.focused(cx),
             viewport: window.viewport_size(),
             width,
             index,
@@ -114,7 +117,10 @@ impl ComposerState {
         };
         // A redraw alone must not undo a wheel scroll to the notes or warning.
         if self.body_target.as_ref() != Some(&target) {
-            if index == toolbar + 1 && !warning {
+            if index == toolbar {
+                // Leave room below the last row for the ring, which paints outside the button.
+                self.body_scroll.scroll_to_top_of_item(index);
+            } else if index == toolbar + 1 && !warning {
                 // Include the bottom padding so the focus ring clears the footer.
                 self.body_scroll.scroll_to_bottom();
             } else {

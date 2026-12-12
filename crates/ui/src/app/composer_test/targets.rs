@@ -433,6 +433,48 @@ fn composer_reveals_the_focused_field_with_find_after_resize_and_picker_return(
 }
 
 #[gpui_kit::test]
+fn composer_reveals_each_toolbar_stop_after_scrolling_to_notes(cx: &mut TestAppContext) {
+    let (app, cx) = annotated_range(cx, true);
+    cx.simulate_keystrokes("c");
+    cx.simulate_resize(size(px(900.), px(520.)));
+    cx.simulate_keystrokes("t e s t shift-tab");
+    let focused = |cx: &mut VisualTestContext| {
+        cx.update(|w, c| {
+            w.render_frame(c);
+            assert!(app.read(c).composer.toolbar_focus.contains_focused(w, c));
+            w.focused(c).unwrap()
+        })
+    };
+    let body = cx.update(|_, c| app.read(c).composer.body_scroll.bounds());
+    let write = focused(cx);
+    inside(cx, body, &["comment-mode-0"]);
+    let mut wheel_then_tab = |previous, key, name| {
+        cx.simulate_event(gpui_kit::ScrollEvent {
+            position: body.center(),
+            delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(360.))),
+            ..Default::default()
+        });
+        assert_eq!(focused(cx), previous);
+        assert!(cx.debug_bounds(name).unwrap().bottom() > body.bottom());
+        press(cx, key);
+        let current = focused(cx);
+        assert_ne!(current, previous);
+        // The focus ring extends three pixels past the control.
+        inside(cx, body.inset(px(3.)), &[name]);
+        current
+    };
+    let slash = wheel_then_tab(write, "shift-tab", "comment-slash");
+    let checklist = wheel_then_tab(slash.clone(), "shift-tab", "comment-format-9");
+    assert_eq!(wheel_then_tab(checklist, "tab", "comment-slash"), slash);
+    press(cx, "enter");
+    cx.update(|_, c| {
+        let a = app.read(c);
+        assert_eq!(a.composer.comment_slash, Some(SlashMenu::Commands));
+        assert_eq!(draft(a).body, "test");
+    });
+}
+
+#[gpui_kit::test]
 fn composer_upward_selection_includes_all_notes_and_keeps_the_field_above_the_warning(
     cx: &mut TestAppContext,
 ) {
