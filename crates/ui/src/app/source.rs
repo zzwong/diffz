@@ -201,32 +201,46 @@ impl Workbench {
             let result = match (saved, pending) {
                 (Err(error), _) => Err(error),
                 (Ok(()), Some(task)) => task.await,
-                (Ok(()), None) => cx.background_spawn(async move {
-                    services.preview(job, cancel)
-                }).await,
+                (Ok(()), None) => {
+                    cx.background_spawn(async move { services.preview(job, cancel) })
+                        .await
+                }
             };
             diffz_core::timing::mark("snapshot opened");
             // Lenses read the patch before the review is installed, so their marks are there at
             // first paint. Every way a snapshot reaches `install_review` passes through here.
             let result = match result {
-                Ok(mut opened) => cx
-                    .background_spawn(async move {
+                Ok(mut opened) => {
+                    cx.background_spawn(async move {
                         let reports = registry.project(&opened.snapshot, &lens_cancel);
                         // Finish cancellable projection before committing. A failed save leaves
                         // the reader on the same metadata it would restore after a restart.
-                        if let Some(store) = store && !lens_cancel.cancelled() {
+                        if let Some(store) = store
+                            && !lens_cancel.cancelled()
+                        {
                             if !refresh {
                                 store.stage_source(&mut opened, &lens_cancel)?;
-                            } else if let Some(old) = &previous && old.id == opened.snapshot.id {
+                            } else if let Some(old) = &previous
+                                && old.id == opened.snapshot.id
+                            {
                                 store.save_refresh(&old.id, &opened.snapshot, &lens_cancel)?;
                             }
                         }
                         let progress = previous.and_then(|old| {
-                            diffz_core::progress::RevisionProgress::compare(&old, &opened.snapshot, same_request)
+                            diffz_core::progress::RevisionProgress::compare(
+                                &old,
+                                &opened.snapshot,
+                                same_request,
+                            )
                         });
-                        Ok(RevisionOffer { opened, reports, progress })
+                        Ok(RevisionOffer {
+                            opened,
+                            reports,
+                            progress,
+                        })
                     })
-                    .await,
+                    .await
+                }
                 Err(e) => Err(e),
             };
             diffz_core::timing::mark("lenses");
@@ -272,7 +286,9 @@ impl Workbench {
                     }
                     Ok(mut offer) => {
                         // An edit can finish saving while a normal reopen projects the same patch.
-                        if let Some(active) = &mut app.active && active.snapshot.id == offer.opened.snapshot.id {
+                        if let Some(active) = &mut app.active
+                            && active.snapshot.id == offer.opened.snapshot.id
+                        {
                             offer.opened.view = std::mem::take(&mut active.view);
                             offer.opened.drafts = std::mem::take(&mut active.drafts);
                         }
