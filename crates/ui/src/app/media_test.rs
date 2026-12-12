@@ -37,13 +37,16 @@ struct Blobs {
 }
 impl WorkbenchServices for Blobs {
     fn open(&self, _: OpenRequest, _: Cancellation) -> Result<Opened, ServiceError> {
+        panic!("a refresh must not open a saved review")
+    }
+    fn preview(&self, _: OpenRequest, _: Cancellation) -> Result<Opened, ServiceError> {
         Ok(Opened {
             snapshot: self
                 .refresh
                 .lock()
                 .unwrap()
                 .take()
-                .expect("unexpected open"),
+                .expect("unexpected preview"),
             drafts: vec![],
             view: SavedView::default(),
         })
@@ -1762,6 +1765,8 @@ fn shutdown_with_pending_reads(cx: &mut TestAppContext, quit: bool) {
     if quit {
         cx.quit();
     } else {
+        // Opening a saved review is read-only. Exercise close during an actual write.
+        visual.update(|_, cx| workbench.update(cx, |app, cx| app.schedule_view_save(cx)));
         assert!(!visual.simulate_close(), "the view save is pending");
         assert!(tokens.iter().all(|token| !token.cancelled()));
         visual
