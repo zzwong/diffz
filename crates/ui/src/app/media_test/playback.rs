@@ -57,6 +57,86 @@ fn tick(cx: &mut VisualTestContext, ms: u64) {
     cx.update(|w, cx| w.render_frame(cx));
 }
 
+pub(super) fn apng(side: Side) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, 300, 200);
+    encoder.set_animated(2, 0).unwrap();
+    encoder.set_sep_def_img(true).unwrap();
+    let mut writer = encoder.write_header().unwrap();
+    // Both defaults and both first frames match. Every pixel changes in frame two.
+    let last = if side == Side::Left { 0 } else { 255 };
+    for gray in [40, 90, last] {
+        writer.write_image_data(&vec![gray; 300 * 200]).unwrap();
+    }
+    writer.finish().unwrap();
+    bytes
+}
+
+#[gpui_kit::test]
+fn apng_defaults_never_enable_comparison_playback_or_extra_reads(cx: &mut TestAppContext) {
+    for hosted in [false, true] {
+        let blobs = Arc::new(Blobs::default());
+        let (window, view) = workbench(cx, blobs.clone());
+        cx.update(crate::commands::bind);
+        let mut cx = VisualTestContext::from_window(window, cx);
+        if hosted {
+            let mut snapshot = crate::media::tests::hosted(&["loop.png"]);
+            snapshot.title = "apng".into();
+            show_pr(&mut cx, &view, snapshot);
+            assert!(blobs.reads.lock().unwrap().is_empty());
+            click_load(&mut cx);
+        } else {
+            show_pr(&mut cx, &view, local("apng", &["loop.png".into()]).snapshot);
+        }
+        tick(&mut cx, 0);
+        assert!(
+            cx.debug_bounds("Comparison needs two still images.")
+                .is_some()
+        );
+        assert!(cx.debug_bounds("wrapped-segment-0").is_none());
+        let card = cx.debug_bounds("media-mat-before").unwrap();
+        cx.simulate_click(card.center(), Default::default());
+        for (arrow, side) in [("left", Side::Left), ("right", Side::Right)] {
+            for key in [arrow, ".", "r", "space"] {
+                press(&mut cx, key);
+            }
+            tick(&mut cx, 500);
+            cx.update(|window, cx| {
+                let app = view.read(cx);
+                assert_eq!(app.media.viewer.as_ref().unwrap().side, side);
+                let store = app.media.store.as_ref().unwrap();
+                let ready = store.ready(&key(app, side)).unwrap();
+                assert!(ready.animated && ready.source_digest.is_none());
+                assert!(window.has_image_atlas_entry(&ready.image));
+                assert_eq!(&ready.image.as_bytes(0).unwrap()[..4], &[40, 40, 40, 255]);
+                let label = format!(
+                    "{}: loop.png, 300 by 200 pixels, {}, animation, default image only",
+                    crate::media::media_side(side).label(),
+                    crate::media::format_bytes(ready.bytes)
+                );
+                let viewer = window.find("viewer-image");
+                assert_eq!(viewer.role(), Some(Role::Image));
+                assert_eq!(viewer.label(), Some(label.as_str()));
+                assert_eq!(
+                    window.find(("image-side", side as usize)).label(),
+                    viewer.label()
+                );
+                assert!(window.try_find("playback-limits").is_none());
+                assert!(window.try_find_by_label("Play").is_none());
+                assert_eq!(app.media.playback_pulls, 0);
+                assert_eq!(store.playback_reserved(), 0);
+                assert!(app.media.comparison_output().is_none());
+            });
+        }
+        press(&mut cx, "escape");
+        assert_eq!(blobs.reads.lock().unwrap().len(), 2);
+        assert_eq!(
+            blobs.hosted_reads.lock().unwrap().len(),
+            if hosted { 2 } else { 0 }
+        );
+    }
+}
+
 #[gpui_kit::test]
 fn hosted_animations_stay_on_the_first_frame_after_load_images(cx: &mut TestAppContext) {
     let blobs = Arc::new(Blobs::default());

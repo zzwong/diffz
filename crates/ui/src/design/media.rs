@@ -12,7 +12,7 @@ use super::tokens::{Role as Ty, *};
 use super::type_style::TypeStyle;
 use super::{button, chip};
 use crate::theme::{Ground, Ink, Skin, Tone};
-use diffz_core::media::{Decoded, ImageFacts, PreviewSize};
+use diffz_core::media::{Decoded, ImageFacts, ImageFormat, PreviewSize};
 use gpui_kit::component::{Sizable, spinner::Spinner};
 use gpui_kit::{RenderImage, Role, prelude::*, *};
 pub(crate) use mat::{Swipe, comparison_mat};
@@ -315,21 +315,24 @@ impl MediaSide {
     }
 }
 
-/// The compare and viewers without playback show only the first canvas.
+/// GIF and WebP previews show the first canvas. An APNG can have a separate poster.
 pub const FIRST_FRAME: &str = "Animation · first frame only";
 
 #[derive(Clone, Copy)]
 pub enum PreviewNote {
     None,
     FirstFrame,
+    DefaultImage,
     Animation,
-    Reduced(ImageFacts),
+    Reduced { facts: ImageFacts, animated: bool },
 }
 
 impl PreviewNote {
     pub fn new(facts: ImageFacts, preview: PreviewSize, animated: bool) -> Self {
         if preview != facts.full_size() {
-            Self::Reduced(facts)
+            Self::Reduced { facts, animated }
+        } else if animated && facts.format == ImageFormat::Png {
+            Self::DefaultImage
         } else if animated {
             Self::FirstFrame
         } else {
@@ -341,21 +344,23 @@ impl PreviewNote {
         match self {
             Self::None => None,
             Self::FirstFrame => Some(FIRST_FRAME),
+            Self::DefaultImage => Some("Animation · default image only"),
             Self::Animation => Some("Animation"),
-            Self::Reduced(_) => Some("Reduced"),
+            Self::Reduced { animated: true, .. } => Some("Reduced · APNG default image"),
+            Self::Reduced { .. } => Some("Reduced"),
         }
     }
 }
 
 fn viewer_detail(side: MediaSide, note: PreviewNote) -> String {
     let side = side.label();
-    match note {
-        PreviewNote::None => format!("· {side}"),
-        PreviewNote::FirstFrame => format!("· {side} · {FIRST_FRAME}"),
-        PreviewNote::Animation => format!("· {side} · Animation"),
-        PreviewNote::Reduced(facts) => {
-            format!("· {side} · Reduced · {} × {}", facts.width, facts.height)
-        }
+    let Some(label) = note.chip() else {
+        return format!("· {side}");
+    };
+    if let PreviewNote::Reduced { facts, .. } = note {
+        format!("· {side} · {label} · {} × {}", facts.width, facts.height)
+    } else {
+        format!("· {side} · {label}")
     }
 }
 
@@ -524,7 +529,7 @@ impl RenderOnce for MediaCard {
                 preview,
                 note,
             } => {
-                let reduced = matches!(note, PreviewNote::Reduced(_));
+                let reduced = matches!(note, PreviewNote::Reduced { .. });
                 mat()
                     .when(reduced, |m| m.h(REDUCED_MAT_HEIGHT))
                     .child(ImageSurface {
@@ -763,7 +768,27 @@ mod tests {
         assert_eq!(other, "· Before");
         assert!(room < path_room(width, &other));
     }
-    use diffz_core::media::ImageFormat;
+
+    #[test]
+    fn apng_notes_name_the_default_image_even_when_reduced() {
+        let facts = ImageFacts {
+            format: ImageFormat::Png,
+            width: 600,
+            height: 10000,
+        };
+        let full = PreviewNote::new(facts, facts.full_size(), true);
+        assert_eq!(full.chip(), Some("Animation · default image only"));
+        let preview = PreviewSize {
+            width: 246,
+            height: 4096,
+        };
+        let reduced = PreviewNote::new(facts, preview, true);
+        assert_eq!(reduced.chip(), Some("Reduced · APNG default image"));
+        assert_eq!(
+            viewer_detail(MediaSide::Before, reduced),
+            "· Before · Reduced · APNG default image · 600 × 10000"
+        );
+    }
 
     #[test]
     fn an_image_is_fitted_and_never_enlarged() {

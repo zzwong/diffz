@@ -9,7 +9,7 @@ mod viewer;
 
 pub(crate) use store::*;
 
-use crate::design::{AnchorSlot, MediaSide};
+use crate::design::{AnchorSlot, MediaSide, PreviewNote};
 use diffz_core::{
     domain::{FileId, Side, Snapshot},
     media::{self, Budget, ImageFacts, ImageFormat, MediaError, format_from_path},
@@ -312,10 +312,12 @@ fn image_label(side: MediaSide, path: &str, state: &ImageState, animation: &str)
             ready.facts.height,
             format_bytes(ready.bytes),
             match ready.note() {
-                crate::design::PreviewNote::FirstFrame | crate::design::PreviewNote::Animation =>
-                    animation,
-                crate::design::PreviewNote::Reduced(_) => ", reduced preview",
-                crate::design::PreviewNote::None => "",
+                PreviewNote::FirstFrame | PreviewNote::Animation => animation,
+                PreviewNote::DefaultImage => ", animation, default image only",
+                PreviewNote::Reduced { animated: true, .. } =>
+                    ", animation, reduced default image only",
+                PreviewNote::Reduced { .. } => ", reduced preview",
+                PreviewNote::None => "",
             }
         ),
         ImageState::Pending => format!("{}: {path}, loading", side.label()),

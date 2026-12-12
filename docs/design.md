@@ -303,11 +303,15 @@ state directory and opens no review.
   lines. A concurrent file mode change keeps its own line even when a
   preview fails. A missing side has no size. Equal sizes do not imply equal
   images.
-  Only an animated GIF or WebP
-  gets the neutral “Animation · first frame only” chip beside the side name.
+  Animated PNGs show only the default image, which can differ from the
+  first animation frame. The cards and viewer identify it even when reduced.
+  These files have no playback or still-image comparison controls.
+  Animated GIFs and WebPs get the neutral “Animation · first frame only”
+  chip beside the side name.
   The viewer shortens the path from the left to keep the side and animation
-  label visible. Both views start with the first canvas before disposal,
-  with transparent space around an inset frame. The cards never play.
+  label visible. For GIF and WebP, both views start with the first canvas
+  before disposal, with transparent space around an inset frame. The cards
+  never play.
   The Media gallery opens the viewer from the Changed, Focused and
   Animation specimens. Tab and Shift-Tab reveal the focused card, and
   Esc brings the opener back into view.
@@ -386,9 +390,10 @@ state directory and opens no review.
   focused controls, but the wheel can still scroll them out of view.
 
   Playback is available only for local GIFs. In a GitHub pull request,
-  Load Images shows only the first frame of an animation, even in the
-  viewer. The viewer offers no playback controls, and playback shortcuts
-  never read the file again. A change to the file’s listing evidence
+  Load Images shows only the default image of an animated PNG or the
+  first frame of an animated GIF or WebP, even in the viewer. The viewer
+  offers no playback controls, and playback shortcuts never read the file
+  again. A change to the file’s listing evidence
   closes its viewer and cancels any pending work for the old evidence.
 
   In a local review, only Play or the first step reads the GIF again.
