@@ -429,7 +429,7 @@ impl Render for Workbench {
             .capture_key_down(cx.listener(|a, event: &KeyDownEvent, w, c| {
                 a.media
                     .file_keys
-                    .key_down(event, w, a.media.load_focus.is_focused(w));
+                    .key_down(event, w, a.media.file_action_focused(w));
                 if let Some(d) = &mut a.media.description {
                     d.keys.key_down(event, w, d.action_focused(w));
                 }
@@ -439,7 +439,7 @@ impl Render for Workbench {
                 let key = &event.keystroke.key;
                 a.media
                     .file_keys
-                    .key_up(key, w, a.media.load_focus.is_focused(w));
+                    .key_up(key, w, a.media.file_action_focused(w));
                 if let Some(d) = &mut a.media.description {
                     d.keys.key_up(key, w, d.action_focused(w));
                 }

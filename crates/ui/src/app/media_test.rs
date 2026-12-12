@@ -146,6 +146,18 @@ impl WorkbenchServices for Blobs {
             ("oversized", _) if path == "shot-0.png" => {
                 return BlobRead::TooLarge { bytes: cap + 1 };
             }
+            ("webp before", Side::Left) | ("webp after", Side::Right) => {
+                use image::{ExtendedColorType, ImageEncoder, codecs::webp::WebPEncoder};
+                // A tall predictor stream that needs the grouped workspace bound.
+                let pixels: Vec<_> = (0..320 * 1600).map(|i| (i ^ (i / 320)) as u8).collect();
+                let mut bytes = Vec::new();
+                WebPEncoder::new_lossless(&mut bytes)
+                    .write_image(&pixels, 320, 1600, ExtendedColorType::L8)
+                    .unwrap();
+                assert!(bytes.len() > 2048);
+                return BlobRead::Bytes(bytes);
+            }
+            ("webp before" | "webp after", _) => b"RIFF\0\0\0\0WEBP",
             ("blend", _) => {
                 use image::ImageEncoder;
                 let mut bytes = Vec::new();
@@ -714,7 +726,8 @@ fn the_keyboard_opens_switches_and_closes_the_viewer(cx: &mut TestAppContext) {
     let blobs = Arc::new(Blobs::default());
     let (window, workbench) = workbench(cx, blobs);
     cx.update(crate::commands::bind);
-    cx.update_window(window, |_, _, cx| {
+    cx.update_window(window, |_, window, cx| {
+        window.activate_window();
         workbench.update(cx, |app, cx| {
             app.install(local("first", &names("shot", 1)), vec![], cx)
         });
@@ -1423,6 +1436,7 @@ fn pr_with_previous_path(known: bool) -> Snapshot {
 
 fn show_pr(visual: &mut VisualTestContext, view: &Entity<Workbench>, snapshot: Snapshot) {
     visual.update(|window, cx| {
+        window.activate_window();
         view.update(cx, |app, cx| {
             app.install(
                 Opened {

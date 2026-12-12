@@ -99,7 +99,7 @@ impl Workbench {
             let Some(card) = slot.bounds() else { return };
             // Measure from Before. A wheel scroll moves both slots by the same amount.
             let top = window.pixel_snap(card.top() - slots[0].top());
-            let layout = Some((side, top, card.size.height, scroll.bounds().size.height));
+            let layout = Some((side, top, card.size, scroll.bounds().size));
             if previous.read(cx).replace(layout) != layout {
                 crate::design::reveal_media_bounds(&scroll, card.dilate(SPACE_8), window);
             }
@@ -373,6 +373,19 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let skin = self.skin();
+        let painted = self.comparison_foreground();
+        let visit = self.media.compare.epoch;
+        let selected = file.id.clone();
+        let current = move |app: &Self, window: &Window| {
+            painted
+                && window.is_window_active()
+                && app.comparison_foreground()
+                && app.media.compare.epoch == visit
+                && app
+                    .viewport
+                    .as_ref()
+                    .is_some_and(|v| v.borrow().file == selected)
+        };
         let card = |side: Side, state: &ImageState, cx: &mut Context<Self>| {
             let shown = media_side(side);
             let path = side_path(file, side);
@@ -389,33 +402,52 @@ impl Workbench {
                         .then(|| SharedString::from(path.clone())),
                 },
             };
-            let file = file.id.clone();
-            media_card(("image-side", side as usize), shown, body, skin)
+            let copy = matches!(
+                &body,
+                MediaBody::Notice {
+                    copy_path: Some(_),
+                    ..
+                }
+            );
+            let current = current.clone();
+            let card = media_card(("image-side", side as usize), shown, body, skin)
                 .when(layout.compact_cards(), |card| card.compact())
                 .a11y_label(a11y_label(shown, &path, state))
                 .focus_handle(self.media.card_focus(side))
                 .measured_by(&self.media.cards[side as usize])
+                .in_scroll(&self.media.compare_scroll)
                 .when_some(facts_line(state), |c, facts| c.facts(facts))
-                .when_some(kind(state), |c, kind| c.kind(kind))
-                .when(matches!(state, ImageState::Ready(_)), |c| {
-                    let presentation =
-                        self.media
-                            .store
-                            .as_ref()
-                            .unwrap()
-                            .presentation(&ImageKey::File {
-                                file: file.clone(),
-                                side,
-                            });
-                    let painted = self.comparison_foreground();
-                    c.presentation(presentation)
-                        .in_scroll(&self.media.compare_scroll)
-                        .on_open(cx.listener(move |this, _, window, cx| {
-                            if painted && this.comparison_foreground() {
-                                this.open_viewer(file.clone(), side, window, cx)
-                            }
-                        }))
+                .when_some(kind(state), |c, kind| c.kind(kind));
+            let press = &self.media.copy_press[side as usize];
+            if !painted || !copy {
+                press.interrupt();
+            }
+            if matches!(state, ImageState::Ready(_)) {
+                let file = file.id.clone();
+                let presentation =
+                    self.media
+                        .store
+                        .as_ref()
+                        .unwrap()
+                        .presentation(&ImageKey::File {
+                            file: file.clone(),
+                            side,
+                        });
+                card.presentation(presentation)
+                    .on_open(cx.listener(move |this, _, window, cx| {
+                        if current(this, window) {
+                            this.open_viewer(file.clone(), side, window, cx)
+                        }
+                    }))
+            } else if copy {
+                let view = cx.weak_entity();
+                card.guard_copy(press.clone(), move |window, cx| {
+                    view.upgrade()
+                        .is_some_and(|view| current(view.read(cx), window))
                 })
+            } else {
+                card
+            }
         };
         let pair = media_pair(
             card(Side::Left, before, cx),
@@ -434,8 +466,15 @@ impl Workbench {
             .w_full()
             .overflow_y_scroll()
             .track_scroll(&self.media.compare_scroll)
+            .on_key_down(cx.listener(move |app, event, window, _| {
+                if current(app, window) {
+                    app.media.file_keys.arm(event, window);
+                }
+            }))
             .child(
                 div()
+                    // A new file must not inherit a pending click or Copied label.
+                    .id(("comparison-visit", visit))
                     .flex()
                     .flex_col()
                     .px(layout.inset)

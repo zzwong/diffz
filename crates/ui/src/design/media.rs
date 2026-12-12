@@ -423,6 +423,8 @@ pub enum MediaBody {
     },
 }
 
+type CopyGuard = Box<dyn Fn(&Window, &App) -> bool>;
+
 /// One version of an image: a heading, the image on a mat in the page's ground colour, and
 /// what is known about the file. A card with an image is a tab stop that opens it.
 #[derive(IntoElement)]
@@ -438,6 +440,7 @@ pub struct MediaCard {
     focus: Option<FocusHandle>,
     measure: Option<AnchorSlot>,
     scroll: Option<ScrollHandle>,
+    copy_guard: Option<(PromptPress, CopyGuard)>,
     compact: bool,
     pair: Option<PairFit>,
     shown: Shown,
@@ -462,6 +465,7 @@ pub fn media_card(
         focus: None,
         measure: None,
         scroll: None,
+        copy_guard: None,
         compact: false,
         pair: None,
         shown: Shown::Live,
@@ -513,6 +517,16 @@ impl MediaCard {
     pub(crate) fn in_scroll(mut self, scroll: &ScrollHandle) -> Self {
         self.scroll = Some(scroll.clone());
         self.measure.get_or_insert_default();
+        self
+    }
+
+    /// The reader can interrupt a press even while the card is unmounted.
+    pub(crate) fn guard_copy(
+        mut self,
+        press: PromptPress,
+        active: impl Fn(&Window, &App) -> bool + 'static,
+    ) -> Self {
+        self.copy_guard = Some((press, Box::new(active)));
         self
     }
 
@@ -611,28 +625,32 @@ impl RenderOnce for MediaCard {
                     };
                     // Gate the write itself, not just the confirmation. The notice
                     // and button must stay in view from press through release.
-                    let press = window.use_keyed_state(
-                        ElementId::NamedChild(id.clone(), "copy-press".into()),
-                        cx,
-                        |_, _| PromptPress::default(),
-                    );
+                    let (press, active) = self.copy_guard.unwrap_or_else(|| {
+                        let press = window.use_keyed_state(
+                            ElementId::NamedChild(id.clone(), "copy-press".into()),
+                            cx,
+                            |_, _| PromptPress::default(),
+                        );
+                        (press.read(cx).clone(), Box::new(|_, _| true))
+                    });
                     let state = window.use_keyed_state(
                         ElementId::NamedChild(id, "copy-state".into()),
                         cx,
                         |_, _| super::controls::CopyFeedback::default(),
                     );
-                    let prompt = description::Prompt::new(
-                        scroll.clone(),
-                        self.focus.as_ref(),
-                        press.read(cx).clone(),
-                    );
+                    let prompt =
+                        description::Prompt::new(scroll.clone(), self.focus.as_ref(), press);
                     let control = copy.control(state.read(cx).showing()).into_enabled();
-                    let action = prompt
-                        .guard(control)
-                        .on_click(prompt.click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(path.to_string()));
-                            state.update(cx, |feedback, cx| feedback.copied(cx));
-                        }));
+                    let action =
+                        prompt
+                            .guard(control)
+                            .on_click(prompt.click(move |_, window, cx| {
+                                if !active(window, cx) {
+                                    return;
+                                }
+                                cx.write_to_clipboard(ClipboardItem::new_string(path.to_string()));
+                                state.update(cx, |feedback, cx| feedback.copied(cx));
+                            }));
                     copy_prompt = Some(prompt);
                     action.test_support().into_any_element()
                 });

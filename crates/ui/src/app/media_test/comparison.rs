@@ -10,6 +10,14 @@ fn narrow_with(
     title: &str,
     count: usize,
 ) -> (Entity<Workbench>, VisualTestContext) {
+    narrow_files(cx, title, &names("shot", count))
+}
+
+fn narrow_files(
+    cx: &mut TestAppContext,
+    title: &str,
+    files: &[String],
+) -> (Entity<Workbench>, VisualTestContext) {
     let (window, view) = workbench(cx, Arc::new(Blobs::default()));
     cx.update(crate::commands::bind);
     let mut cx = VisualTestContext::from_window(window, cx);
@@ -17,7 +25,7 @@ fn narrow_with(
     cx.update(|window, cx| {
         window.activate_window();
         view.update(cx, |app, cx| {
-            app.install(local(title, &names("shot", count)), vec![], cx);
+            app.install(local(title, files), vec![], cx);
             app.files_visible = true;
             app.files_width = 220.;
             app.inspector_visible = true;
@@ -115,13 +123,7 @@ fn hidden_card_needs_a_fresh_press_after_reveal(cx: &mut TestAppContext) {
     use gpui_kit::{KeyDownEvent, ScrollDelta, ScrollEvent, point};
     for title in ["growing", "shrinking"] {
         let (view, mut cx) = narrow_with(cx, title, 1);
-        let frame = |cx: &mut VisualTestContext| {
-            cx.update(|w, c| {
-                w.render_frame(c);
-                w.simulate_next_frame(c);
-                w.render_frame(c);
-            });
-        };
+        let frame = paint_cards;
         for (side, selector, key, dy) in [
             (Side::Left, "media-card-before", "enter", -1000.),
             (Side::Right, "media-card-after", "space", 1000.),
@@ -141,7 +143,7 @@ fn hidden_card_needs_a_fresh_press_after_reveal(cx: &mut TestAppContext) {
             let hidden = cx.debug_bounds(selector).unwrap();
             assert!(!pane.intersects(&hidden), "{hidden:?} in {pane:?}");
             let keystroke = Keystroke::parse(key).unwrap();
-            for is_held in [false, true, true] {
+            for is_held in [false, true, true, false] {
                 cx.simulate_event(KeyDownEvent {
                     keystroke: keystroke.clone(),
                     is_held,
@@ -168,6 +170,173 @@ fn hidden_card_needs_a_fresh_press_after_reveal(cx: &mut TestAppContext) {
             cx.update(|w, c| assert!(view.read(c).media.card_focus(side).is_focused(w)));
         }
     }
+}
+
+fn paint_cards(cx: &mut VisualTestContext) {
+    cx.update(|w, c| {
+        w.render_frame(c);
+        w.simulate_next_frame(c);
+        w.render_frame(c);
+    });
+}
+
+fn sentinel(cx: &mut VisualTestContext) {
+    cx.update(|_, c| c.write_to_clipboard(gpui_kit::ClipboardItem::new_string("unchanged".into())));
+}
+
+fn clipboard(cx: &mut VisualTestContext) -> String {
+    cx.update(|_, c| c.read_from_clipboard().unwrap().text().unwrap())
+}
+
+#[gpui_kit::test]
+fn reader_copy_requires_a_fresh_visible_press_beside_a_tall_webp(cx: &mut TestAppContext) {
+    use gpui_kit::{KeyDownEvent, ScrollDelta, ScrollEvent, point};
+    for (title, side, selector) in [
+        ("webp after", Side::Left, "image-side-0-copy-path"),
+        ("webp before", Side::Right, "image-side-1-copy-path"),
+    ] {
+        let (view, mut cx) = narrow_files(cx, title, &["card.webp".into()]);
+        if side == Side::Right {
+            cx.simulate_keystrokes("tab");
+        }
+        let visible = |cx: &mut VisualTestContext| {
+            paint_cards(cx);
+            cx.update(|w, c| assert!(view.read(c).media.card_focus(side).is_focused(w)));
+            let pane = cx.debug_bounds("comparison-cards").unwrap();
+            let ring = cx.debug_bounds(selector).unwrap().dilate(px(3.));
+            assert_eq!(pane.intersect(&ring), ring);
+        };
+        visible(&mut cx);
+        for width in [1360., 900.] {
+            cx.simulate_resize(size(px(width), px(620.)));
+            visible(&mut cx);
+        }
+        let scroll = view.read_with(&cx, |a, _| a.media.compare_scroll.clone());
+        let pane = scroll.bounds();
+        let wheel = |cx: &mut VisualTestContext, clipped| {
+            let button = cx.debug_bounds(selector).unwrap();
+            let dy = match (side, clipped) {
+                (Side::Left, true) => pane.top() - button.center().y,
+                (Side::Right, true) => pane.bottom() - button.center().y,
+                (Side::Left, false) => px(-2000.),
+                (Side::Right, false) => px(2000.),
+            };
+            cx.simulate_event(ScrollEvent {
+                position: pane.center(),
+                delta: ScrollDelta::Pixels(point(px(0.), dy)),
+                ..Default::default()
+            });
+            paint_cards(cx);
+            let button = cx.debug_bounds(selector).unwrap();
+            assert_ne!(pane.intersect(&button), button);
+            assert_eq!(pane.intersects(&button), clipped);
+        };
+        wheel(&mut cx, false);
+        for width in [940., 900.] {
+            cx.simulate_resize(size(px(width), px(620.)));
+            visible(&mut cx);
+        }
+        for (key, clipped) in [("enter", false), ("space", true)] {
+            sentinel(&mut cx);
+            wheel(&mut cx, clipped);
+            let stroke = Keystroke::parse(key).unwrap();
+            let up = || KeyUpEvent {
+                keystroke: stroke.clone(),
+            };
+            for is_held in [false, true, true, false] {
+                cx.simulate_event(KeyDownEvent {
+                    keystroke: stroke.clone(),
+                    is_held,
+                    prefer_character_input: false,
+                });
+                paint_cards(&mut cx);
+            }
+            cx.simulate_event(up());
+            assert_eq!(clipboard(&mut cx), "unchanged");
+            visible(&mut cx);
+            let offset = scroll.offset();
+            cx.simulate_keystrokes(key);
+            wheel(&mut cx, false);
+            scroll.set_offset(offset);
+            visible(&mut cx);
+            cx.simulate_event(up());
+            assert_eq!(clipboard(&mut cx), "unchanged");
+            cx.simulate_keystrokes(key);
+            assert_eq!(clipboard(&mut cx), "unchanged");
+            cx.simulate_event(up());
+            assert_eq!(clipboard(&mut cx), "card.webp");
+            sentinel(&mut cx);
+            cx.simulate_event(up());
+            assert_eq!(clipboard(&mut cx), "unchanged");
+        }
+        wheel(&mut cx, true);
+        let clipped = pane.intersect(&cx.debug_bounds(selector).unwrap());
+        cx.simulate_click(clipped.center(), Default::default());
+        visible(&mut cx);
+        assert_eq!(clipboard(&mut cx), "unchanged");
+        let button = cx.debug_bounds(selector).unwrap();
+        let offset = scroll.offset();
+        cx.simulate_mouse_down(
+            button.center(),
+            gpui_kit::MouseButton::Left,
+            Default::default(),
+        );
+        wheel(&mut cx, false);
+        scroll.set_offset(offset);
+        visible(&mut cx);
+        cx.simulate_mouse_up(
+            button.center(),
+            gpui_kit::MouseButton::Left,
+            Default::default(),
+        );
+        assert_eq!(clipboard(&mut cx), "unchanged");
+        cx.simulate_click(button.center(), Default::default());
+        assert_eq!(clipboard(&mut cx), "card.webp");
+    }
+}
+
+#[gpui_kit::test]
+fn reader_copy_does_not_follow_focus_across_files_or_window_activation(cx: &mut TestAppContext) {
+    let (view, mut cx) = narrow_with(cx, "denied", 2);
+    paint_cards(&mut cx);
+    sentinel(&mut cx);
+    let up = || KeyUpEvent {
+        keystroke: Keystroke::parse("enter").unwrap(),
+    };
+    cx.simulate_keystrokes("enter");
+    cx.deactivate_window();
+    cx.run_until_parked();
+    cx.simulate_event(up());
+    enter(&mut cx);
+    assert_eq!(clipboard(&mut cx), "unchanged");
+    cx.update(|w, _| w.activate_window());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter ]");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("tab");
+    paint_cards(&mut cx);
+    cx.update(|w, c| assert!(view.read(c).media.before_focus.is_focused(w)));
+    cx.simulate_event(up());
+    assert_eq!(clipboard(&mut cx), "unchanged");
+    enter(&mut cx);
+    assert_eq!(clipboard(&mut cx), "shot-1.png");
+}
+
+#[gpui_kit::test]
+fn reader_copy_cannot_act_behind_a_palette(cx: &mut TestAppContext) {
+    let (view, mut cx) = narrow_files(cx, "webp after", &["card.webp".into()]);
+    paint_cards(&mut cx);
+    sentinel(&mut cx);
+    cx.update(|w, c| {
+        view.update(c, |app, c| {
+            app.command(crate::commands::Command::Palette, w, c)
+        });
+        w.render_frame(c);
+        view.read(c).media.before_focus.clone().focus(w, c);
+        w.render_frame(c);
+    });
+    enter(&mut cx);
+    assert_eq!(clipboard(&mut cx), "unchanged");
 }
 
 #[gpui_kit::test]

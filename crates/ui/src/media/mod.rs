@@ -455,6 +455,7 @@ pub(crate) struct MediaView {
     pub load_focus: FocusHandle,
     pub file_keys: PictureKeys,
     file_press: crate::design::PromptPress,
+    copy_press: [crate::design::PromptPress; 2],
     pub compare_scroll: ScrollHandle,
     reset_card_focus: bool,
     cards: [AnchorSlot; 2],
@@ -484,6 +485,7 @@ impl MediaView {
             load_focus: cx.focus_handle(),
             file_keys: PictureKeys::default(),
             file_press: Default::default(),
+            copy_press: Default::default(),
             compare_scroll: ScrollHandle::new(),
             reset_card_focus: false,
             cards: Default::default(),
@@ -622,6 +624,12 @@ impl MediaView {
     #[cfg(test)]
     pub fn live(&self) -> usize {
         self.store.as_ref().map_or(0, MediaStore::live)
+    }
+
+    pub fn file_action_focused(&self, window: &gpui_kit::Window) -> bool {
+        self.load_focus.is_focused(window)
+            || self.before_focus.is_focused(window)
+            || self.after_focus.is_focused(window)
     }
 
     pub fn card_focus(&self, side: Side) -> &FocusHandle {
