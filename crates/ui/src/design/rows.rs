@@ -521,15 +521,19 @@ impl ListRow {
 
 impl RenderOnce for ListRow {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let enabled = self.disabled.is_none();
+        let id = (self.on_click.is_some() || self.accessory.is_some())
+            .then(|| std::sync::Arc::new(self.id.clone()));
         // In a menu the keyboard's place is the cursor pill, as in a picker, not a ring.
-        let menu_item = self.role == Role::MenuItem;
-        if menu_item && enabled && self.on_click.is_some() {
+        if let Some(id) = &id
+            && self.role == Role::MenuItem
+            && self.disabled.is_none()
+            && self.on_click.is_some()
+        {
             let handle = match self.focus.take() {
                 Some(handle) => handle,
                 None => window
                     .use_keyed_state(
-                        ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "focus".into()),
+                        ElementId::NamedChild(id.clone(), "focus".into()),
                         cx,
                         |_, cx| cx.focus_handle(),
                     )
@@ -541,29 +545,44 @@ impl RenderOnce for ListRow {
         }
         let mut colors = self.colors();
         let mut labels = self.resting_labels(colors);
-        if self.shown != Shown::Hover && self.on_click.is_none() && self.accessory.is_none() {
-            colors.hover = None;
-        }
-        if let Some(fill) = colors.hover
+        let Some(id) = id else {
+            if self.shown != Shown::Hover {
+                colors.hover = None;
+            }
+            return self.frame(colors, labels).into_any_element();
+        };
+        // GPUI keys the implicit focus handle by the whole path. Keep the frame
+        // in that path even when becoming current changes the hover treatment.
+        let key = ElementId::NamedChild(id, "row-hover".into());
+        let hover = if let Some(fill) = colors.hover
             && labels != (colors.title, colors.detail)
         {
             // Group hover paints the current fill, but text layout only sees the last
             // mouse move. Use one state for both when scrolling moves the row.
-            let key =
-                ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "row-hover".into());
             let hover = window.use_keyed_state(key.clone(), cx, |_, _| false);
             colors.hover = None;
             if *hover.read(cx) {
                 colors.fill = Some(fill);
                 labels = (colors.title, colors.detail);
             }
-            return self
-                .frame(colors, labels)
-                .id(key)
-                .on_hover(move |over, _, cx| hover.write(cx, *over))
-                .into_any_element();
-        }
-        self.frame(colors, labels).into_any_element()
+            Some(hover)
+        } else {
+            None
+        };
+        self.frame(colors, labels)
+            .id(key)
+            .when_some(hover, |d, hover| {
+                // GPUI remembers the last hover on the listener's element. Drop it
+                // with the ink state so both restart together under a still pointer.
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .id("ink-hover")
+                        .on_hover(move |over, _, cx| hover.write(cx, *over)),
+                )
+            })
+            .into_any_element()
     }
 }
 
@@ -950,10 +969,10 @@ mod tests {
                     .child(div().h(px(120.)))
             }
         }
-        let palette = include_str!("../../../core/tests/fixtures/themes/gruvbox/colors.toml")
-            .replace("#504945", "#6c6c6c");
-        let skin = Skin::from_theme(&Theme::from_palette(Palette::parse(&palette).unwrap()));
-        for current in [false, true] {
+        for (selection, current) in [("#6c6c6c", false), ("#6c6c6c", true), ("#696969", true)] {
+            let palette = include_str!("../../../core/tests/fixtures/themes/gruvbox/colors.toml")
+                .replace("#504945", selection);
+            let skin = Skin::from_theme(&Theme::from_palette(Palette::parse(&palette).unwrap()));
             let sample = Sample(skin, current);
             let row = sample.row();
             let colors = row.colors();
@@ -974,7 +993,7 @@ mod tests {
                     hovered
                 );
             };
-            let (_, visual) = cx.add_window_view(|_, _| sample);
+            let (view, visual) = cx.add_window_view(|_, _| sample);
             let position = visual.update(|w, cx| {
                 for target in ["outside", "row", "outside", "row"] {
                     w.render_frame(cx);
@@ -998,6 +1017,22 @@ mod tests {
                     check(w, hovered);
                 });
             }
+            // Only the current row needs separate hover inks on #696969.
+            for next in [!current, current] {
+                visual.update(|w, cx| {
+                    view.update(cx, |sample, cx| {
+                        sample.1 = next;
+                        cx.notify();
+                    });
+                    w.render_frame(cx);
+                });
+                visual.run_until_parked();
+            }
+            visual.update(|w, cx| {
+                w.render_frame(cx);
+                assert_eq!(w.mouse_position(), position);
+                check(w, true);
+            });
         }
     }
 

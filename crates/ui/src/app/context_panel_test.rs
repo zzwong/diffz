@@ -614,6 +614,45 @@ fn release_review() -> Opened {
 }
 
 #[gpui_kit::test]
+fn a_release_row_keeps_focus_when_enter_applies_and_clears_the_filter(cx: &mut TestAppContext) {
+    use diffz_core::{palette::Palette, theme::Theme};
+
+    // The middle two palettes switch hover treatments when the row becomes current.
+    for selection in ["#504945", "#696969", "#6a6a6a", "#6c6c6c"] {
+        let palette = include_str!("../../../core/tests/fixtures/themes/gruvbox/colors.toml")
+            .replace("#504945", selection);
+        let (app, visual) = description(release_review(), cx);
+        visual.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.theme = Some(Theme::from_palette(Palette::parse(&palette).unwrap()));
+                cx.notify();
+            });
+            settle(window, cx);
+            for key in ["down", "down", "tab", "tab", "tab"] {
+                window.press(key, cx);
+            }
+            // A strong handle would keep the row's implicit focus alive for the test.
+            let focus = window.focused(cx).unwrap().downgrade();
+            for expected in [Some(0), None] {
+                window.press("enter", cx);
+                settle(window, cx);
+                assert_eq!(app.read(cx).release_filter, expected, "{selection}");
+                assert!(
+                    focus.upgrade().is_some_and(|f| f.is_focused(window)),
+                    "{selection}"
+                );
+                assert_description_ring(window, ("release", 0usize));
+            }
+            for expected in [Some(0), None] {
+                window.click(("release", 0usize), cx);
+                settle(window, cx);
+                assert_eq!(app.read(cx).release_filter, expected, "{selection}");
+            }
+        });
+    }
+}
+
+#[gpui_kit::test]
 fn refreshing_returns_only_the_disappearing_release_reset_to_the_selector(cx: &mut TestAppContext) {
     for on_reset in [true, false] {
         let (app, visual) = description(release_review(), cx);
