@@ -77,6 +77,21 @@ fn copy_mode_and_binary_notes() {
 }
 
 #[test]
+fn only_an_empty_blob_is_called_an_empty_file() {
+    let r = parse(
+        "diff --git a/e b/e\nnew file mode 100644\nindex 0000000..e69de29\n\
+         diff --git a/gone b/gone\ndeleted file mode 100644\nindex 1a2b3c4..0000000\n\
+         diff --git a/was-empty b/was-empty\ndeleted file mode 100644\nindex e69de29..0000000\n",
+    );
+    assert_eq!(r.files[0].empty_note().unwrap(), "Empty file.");
+    assert_eq!(
+        r.files[1].empty_note().unwrap(),
+        "This file has no text to show."
+    );
+    assert_eq!(r.files[2].empty_note().unwrap(), "Empty file.");
+}
+
+#[test]
 fn files_with_hunks_have_no_note() {
     let r = parse("diff --git a/a b/b\nrename from a\nrename to b\n@@ -1 +1 @@\n-x\n+y\n");
     assert_eq!(r.files[0].empty_note(), None);

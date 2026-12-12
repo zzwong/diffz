@@ -451,14 +451,14 @@ impl Workbench {
             .h_flex()
             .gap(SPACE_8)
             .child(
-                button("open-failure-retry", "Try again", skin)
+                button("open-failure-retry", "Try Again", skin)
                     .on(ground)
                     .on_click(
                         cx.listener(move |this, _, _, cx| this.open(request.clone(), false, cx)),
                     ),
             )
             .child(
-                button("open-failure-open", "Open another source", skin)
+                button("open-failure-open", "Open Another Source…", skin)
                     .style(ButtonStyle::Quiet)
                     .on(ground)
                     .on_click(cx.listener(|this, _, window, cx| {

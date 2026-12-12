@@ -204,13 +204,23 @@ pub(super) fn file_row(
                     .child(row.label.clone())
                 })
                 .when_some(row.old_name.clone(), |d, name| {
+                    // An icon, since the code font has no arrow glyph and a fallback face draws
+                    // one too small and low.
                     d.child(
                         div()
+                            .h_flex()
+                            .items_center()
                             .min_w_0()
-                            .truncate()
+                            .overflow_hidden()
+                            .gap(SPACE_2)
                             .ml(SPACE_4)
                             .text_color(faint)
-                            .child(format!("← {name}")),
+                            .child(
+                                Icon::from(AppIcon::ArrowLeft)
+                                    .size(ICON_SIZE_SMALL)
+                                    .flex_shrink_0(),
+                            )
+                            .child(div().min_w_0().truncate().child(name)),
                     )
                 }),
         )

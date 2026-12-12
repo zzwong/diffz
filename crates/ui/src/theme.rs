@@ -352,10 +352,10 @@ pub fn pick_ui_font(installed: &[String]) -> &'static str {
 
 /// Code families tried on Linux, in order, for chrome text that is code: file names, SHAs,
 /// refs. GPUI does not use fontconfig's substitution, so a family that is not installed
-/// draws as the first font of its own fallback list: proportional, with one face. Diff text
-/// avoids that by taking the family fontconfig names for `monospace`. Noto Sans Mono comes
-/// first because it has a weight axis and no ligatures, so a current row can be Semibold and
-/// "->" stays two characters. Adwaita Mono follows, then the fonts with only Regular and Bold.
+/// draws as the first font of its own fallback list: proportional, with one face. Noto Sans
+/// Mono comes first because it has a weight axis and no ligatures, so a current row can be
+/// Semibold and "->" stays two characters. Adwaita Mono follows with Regular and Bold, then
+/// the fonts that have only those two.
 pub const LINUX_CODE_FONTS: [&str; 4] = [
     "Noto Sans Mono",
     "Adwaita Mono",
@@ -363,24 +363,30 @@ pub const LINUX_CODE_FONTS: [&str; 4] = [
     "Liberation Mono",
 ];
 
-/// What chrome code asks for when none of `LINUX_CODE_FONTS` is installed.
+/// What chrome code asks for when none of `LINUX_CODE_FONTS` is installed and diff text has
+/// no family of its own to lend.
 const LINUX_CODE_FALLBACK: &str = "DejaVu Sans Mono";
 
-static CODE_FONT: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+static CODE_FONT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
-/// The first preferred code family that `installed` names.
-pub fn pick_code_font(installed: &[String]) -> &'static str {
+/// The first preferred code family that `installed` names. With none of them installed, the
+/// family diff text resolved through fontconfig's `monospace`, which is installed by
+/// construction, is a sturdier last resort than a fixed name.
+pub fn pick_code_font(installed: &[String], diff_font: Option<&str>) -> String {
     LINUX_CODE_FONTS
         .into_iter()
         .find(|family| installed.iter().any(|name| name == family))
+        .or(diff_font.filter(|family| !family.is_empty()))
         .unwrap_or(LINUX_CODE_FALLBACK)
+        .to_string()
 }
 
-pub fn configure_typography(cx: &mut gpui_kit::App) {
+/// `diff_font` is the family diff text draws in, when the app has resolved one.
+pub fn configure_typography(cx: &mut gpui_kit::App, diff_font: Option<&str>) {
     if !cfg!(target_os = "macos") {
         let installed = cx.text_system().all_font_names();
         let _ = UI_FONT.set(pick_ui_font(&installed));
-        let _ = CODE_FONT.set(pick_code_font(&installed));
+        let _ = CODE_FONT.set(pick_code_font(&installed, diff_font));
     }
     let theme = gpui_kit::component::Theme::global_mut(cx);
     theme.font_family = ui_font().into();
@@ -394,7 +400,7 @@ pub fn code_font() -> &'static str {
     if cfg!(target_os = "macos") {
         "Menlo"
     } else {
-        CODE_FONT.get().copied().unwrap_or(LINUX_CODE_FALLBACK)
+        CODE_FONT.get().map_or(LINUX_CODE_FALLBACK, String::as_str)
     }
 }
 
@@ -470,23 +476,37 @@ mod tests {
     fn the_code_font_is_the_first_preferred_family_installed() {
         let names = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(
-            pick_code_font(&names(&["DejaVu Sans Mono", "Noto Sans Mono", "Noto Sans"])),
+            pick_code_font(
+                &names(&["DejaVu Sans Mono", "Noto Sans Mono", "Noto Sans"]),
+                None
+            ),
             "Noto Sans Mono"
         );
         assert_eq!(
-            pick_code_font(&names(&["Liberation Mono", "Adwaita Mono"])),
+            pick_code_font(&names(&["Liberation Mono", "Adwaita Mono"]), None),
             "Adwaita Mono"
         );
         assert_eq!(
-            pick_code_font(&names(&["Liberation Mono", "DejaVu Sans Mono"])),
+            pick_code_font(&names(&["Liberation Mono", "DejaVu Sans Mono"]), None),
             "DejaVu Sans Mono"
         );
         assert_eq!(
-            pick_code_font(&names(&["Liberation Mono"])),
+            pick_code_font(&names(&["Liberation Mono"]), None),
             "Liberation Mono"
         );
-        assert_eq!(pick_code_font(&names(&["Noto Sans"])), "DejaVu Sans Mono");
-        assert_eq!(pick_code_font(&[]), "DejaVu Sans Mono");
+        assert_eq!(
+            pick_code_font(&names(&["Noto Sans"]), None),
+            "DejaVu Sans Mono"
+        );
+        assert_eq!(pick_code_font(&[], None), "DejaVu Sans Mono");
+        assert_eq!(
+            pick_code_font(&names(&["Noto Sans"]), Some("JetBrains Mono")),
+            "JetBrains Mono"
+        );
+        assert_eq!(
+            pick_code_font(&names(&["Liberation Mono"]), Some("JetBrains Mono")),
+            "Liberation Mono"
+        );
     }
 
     const BUILTIN: [bool; 2] = [true, false];

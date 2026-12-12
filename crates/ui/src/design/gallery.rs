@@ -113,7 +113,7 @@ pub fn launch_gallery(activation_token: Option<String>) {
         .with_assets(crate::icons::Assets)
         .run(|cx| {
             gpui_kit::init(cx);
-            crate::theme::configure_typography(cx);
+            crate::theme::configure_typography(cx, None);
             crate::app::apply_appearance(true, None, None, cx);
             cx.activate(true);
             let options = WindowOptions {

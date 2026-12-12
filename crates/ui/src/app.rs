@@ -837,7 +837,7 @@ pub fn launch(services: Arc<dyn WorkbenchServices>, mut options: LaunchOptions) 
             cx.on_action(|_: &commands::Quit, cx| cx.quit());
             cx.set_menus(commands::menus());
             cx.activate(true);
-            crate::theme::configure_typography(cx);
+            crate::theme::configure_typography(cx, options.font_family.as_deref());
             Theme::change(ThemeMode::Dark, None, cx);
             Theme::update(cx, |theme| {
                 theme.cursor_blink = theme.cursor_blink.with_idle_timeout(Duration::from_secs(5));

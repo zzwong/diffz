@@ -199,9 +199,10 @@ first installed family of `LINUX_CODE_FONTS` in `crates/ui/src/theme.rs`: Noto
 Sans Mono, Adwaita Mono, DejaVu Sans Mono, Liberation Mono. GPUI does not
 follow fontconfig's substitution here either, so a name that is not installed
 draws as a proportional font with one face. Noto Sans Mono comes first because
-it has a weight axis, so the current row in the file tree can be Semibold. Diff
-text takes the family fontconfig names for `monospace`, which is the same
-family wherever Noto Sans Mono is installed.
+it has a weight axis, so the current row in the file tree can be Semibold. When
+none of the four is installed, chrome takes the family diff text resolved, which
+is fontconfig's `monospace` unless `--font` names another. The two can differ
+on a system whose `monospace` is not Noto Sans Mono.
 
 The Type page of `diffz --gallery` has a specimen for the code family that
 says which family it resolved and how many faces its four weights use.

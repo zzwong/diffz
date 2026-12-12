@@ -93,6 +93,11 @@ pub struct FileChange {
     pub hunks: Vec<Hunk>,
     pub metadata: Vec<String>,
 }
+/// Git's object IDs for an empty blob, in SHA-1 and SHA-256.
+const EMPTY_BLOBS: [&str; 2] = [
+    "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+    "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813",
+];
 impl FileChange {
     pub fn path(&self) -> &RepoPath {
         self.new_path
@@ -148,6 +153,28 @@ impl FileChange {
             None => format!("{host} left out the text of this change."),
         })
     }
+    /// Whether a text file with no hunks is empty on `side`. Git writes no hunk for an empty
+    /// file, but hosted patches also drop the hunks of a file whose text the provider left out,
+    /// and mark it with [`OMITTED_TEXT`]. An object ID other than the empty blob's also means
+    /// there is text.
+    pub fn is_empty_on(&self, side: Side) -> bool {
+        if self
+            .metadata
+            .iter()
+            .any(|line| line.ends_with(OMITTED_TEXT))
+        {
+            return false;
+        }
+        let oid = match side {
+            Side::Left => self.old_oid.as_deref(),
+            Side::Right => self.new_oid.as_deref(),
+        };
+        oid.is_none_or(|oid| {
+            let oid = oid.to_ascii_lowercase();
+            // Git abbreviates object IDs to at least 4 digits.
+            oid.len() >= 4 && EMPTY_BLOBS.iter().any(|empty| empty.starts_with(&oid))
+        })
+    }
     /// Why the reader has no lines to show for this file, if that is so. Always a plain
     /// sentence: the reader shows it as the file's only content.
     pub fn empty_note(&self) -> Option<String> {
@@ -186,7 +213,15 @@ impl FileChange {
                 (Some((old, new)), _) => {
                     Some(format!("Only the file mode changed ({old} → {new})."))
                 }
-                (None, ChangeKind::Added | ChangeKind::Deleted) => Some("Empty file.".into()),
+                (None, ChangeKind::Added) if self.is_empty_on(Side::Right) => {
+                    Some("Empty file.".into())
+                }
+                (None, ChangeKind::Deleted) if self.is_empty_on(Side::Left) => {
+                    Some("Empty file.".into())
+                }
+                (None, ChangeKind::Added | ChangeKind::Deleted) => {
+                    Some("This file has no text to show.".into())
+                }
                 _ => None,
             },
         }
