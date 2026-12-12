@@ -17,12 +17,20 @@ fn composer_handoff_keeps_a_failed_edit_visible_for_retry(cx: &mut TestAppContex
 #[gpui_kit::test]
 fn composer_offered_revision_waits_for_discard_and_keeps_the_offer(cx: &mut TestAppContext) {
     let (app, cx) = compose(cx, 280.);
+    let state = tempfile::tempdir().unwrap();
+    attach_store(cx, &app, state.path());
+    let next = opened("next.rs", "next");
+    let expected = next.snapshot.id.clone();
     cx.simulate_keystrokes("x");
     cx.update(|w, c| {
         app.update(c, |a, c| {
             let active = a.active.as_mut().unwrap();
             active.view_ack = active.view.revision;
-            a.offered = Some((opened("next.rs", "next"), vec![]));
+            a.offered = Some(crate::app::RevisionOffer {
+                opened: next,
+                reports: vec![],
+                progress: None,
+            });
             a.accept_offer(c);
             assert!(a.offered.is_some());
             let d = draft(a).clone();
@@ -37,8 +45,14 @@ fn composer_offered_revision_waits_for_discard_and_keeps_the_offer(cx: &mut Test
             assert!(!a.busy);
             a.accept_offer(c);
             assert!(a.offered.is_none());
-            assert_ne!(a.active.as_ref().unwrap().snapshot.id, d.snapshot);
+            assert_eq!(a.active.as_ref().unwrap().snapshot.id, d.snapshot);
         })
+    });
+    cx.run_until_parked();
+    cx.update(|_, c| {
+        let a = app.read(c);
+        assert!(!a.busy);
+        assert_eq!(a.active.as_ref().unwrap().snapshot.id, expected);
     });
 }
 
