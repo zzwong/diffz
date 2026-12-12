@@ -37,6 +37,8 @@ pub enum Passage {
 pub struct Picture {
     pub span: Range<usize>,
     pub alt: String,
+    /// A source-side label remains useful even without a matching partner.
+    pub caption: Option<&'static str>,
     /// The next accepted image is the matching After in the same section.
     pub paired_before: bool,
     pub dimensions: Option<(u32, u32)>,
@@ -201,6 +203,7 @@ fn picture(review: &Arc<Snapshot>, body: &str, node: &Node) -> Option<Picture> {
     Some(Picture {
         span,
         alt: alt.into(),
+        caption: None,
         paired_before: false,
         dimensions,
         source: Source {
