@@ -1,4 +1,4 @@
-use super::ContextKind;
+use super::{ContextKind, PanelList};
 use crate::{
     app::Workbench,
     design::{DescriptionImage, ImageMat, SPACE_8, description_text},
@@ -55,7 +55,7 @@ impl Workbench {
             return;
         }
         self.media.store_for(&snapshot);
-        self.media.description = Some(Description::new(cx));
+        self.media.description = Some(Description::new());
         let services = self.services.clone();
         cx.spawn(async move |this, cx| {
             let current = snapshot.clone();
@@ -77,14 +77,14 @@ impl Workbench {
         .detach();
     }
 
-    /// The store identifies the review. Exposure distinguishes visits to the
+    /// The epoch identifies the projection. Exposure distinguishes visits to the
     /// same panel, including a modal opened and closed between two frames.
     fn description_frame(&self, window: &Window) -> Option<(u64, u64)> {
         if !self.description_foreground(window) {
             return None;
         }
         Some((
-            self.media.store.as_ref()?.generation(),
+            self.media.description_epoch,
             self.media.description.as_ref()?.exposure,
         ))
     }
@@ -92,6 +92,7 @@ impl Workbench {
     pub(super) fn description_blocks(
         &self,
         description: &Description,
+        list: &PanelList,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -122,7 +123,7 @@ impl Workbench {
                     if p.allowed() {
                         eligible.push(i);
                     }
-                    let mat = self.image_mat(i, p, &description.list.scroll);
+                    let mat = self.image_mat(i, p, &list.scroll);
                     let load = matches!(mat, ImageMat::Load(..));
                     let image = DescriptionImage {
                         index: i,
@@ -160,7 +161,7 @@ impl Workbench {
                     let block = image
                         .draw(skin, click)
                         .on_mouse_down(MouseButton::Left, press);
-                    column = column.child(description.list.item(("description-item", i), block));
+                    column = column.child(list.item(("description-item", i), block));
                 }
             }
         }
@@ -211,9 +212,7 @@ impl Workbench {
             }
             _ => match self.media.image_state(i) {
                 None | Some(ImageState::Pending) => ImageMat::Pending,
-                Some(ImageState::Ready(r)) => {
-                    ImageMat::Ready(r.image.clone(), r.facts.width, r.facts.height)
-                }
+                Some(ImageState::Ready(r)) => ImageMat::Ready(r.image.clone(), r.preview),
                 Some(ImageState::Failed(reason)) => ImageMat::Failed(reason.to_string()),
                 _ => ImageMat::Failed("Couldn’t decode this image.".into()),
             },

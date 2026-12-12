@@ -287,11 +287,6 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.on_app_quit(|app, _| {
-            app.media.shutdown();
-            async {}
-        })
-        .detach();
         let mut settings = services.settings().unwrap_or_default();
         let theme_changed = theme.is_some() && theme != settings.theme;
         if let Some(theme) = theme {
@@ -470,15 +465,6 @@ impl Workbench {
             }
             cx.notify();
         }));
-        let weak = cx.weak_entity();
-        subscriptions.push(window.observe_window_visibility(move |visibility, _, cx| {
-            let _ = weak.update(cx, |app, cx| {
-                if !visibility.is_visible() {
-                    app.media.suspend_panel();
-                }
-                cx.notify();
-            });
-        }));
         let weak = cx.entity().downgrade();
         window.on_window_should_close(cx, move |_, cx| {
             weak.update(cx, Self::can_close).unwrap_or(true)
@@ -509,13 +495,16 @@ impl Workbench {
             }),
         );
         cx.observe_window_visibility(window, |app, visibility, window, cx| {
+            if !visibility.is_visible() {
+                app.media.suspend_panel();
+            }
             if !visibility.is_visible() && app.media.viewer.is_some() {
                 app.media.stop_playback();
                 for image in app.media.take_retired() {
                     cx.drop_image(image, Some(window));
                 }
-                cx.notify();
             }
+            cx.notify();
         })
         .detach();
         let mut this = Self {

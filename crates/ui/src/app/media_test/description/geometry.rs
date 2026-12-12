@@ -37,8 +37,7 @@ fn extreme_declared_and_decoded_ratios_fit_the_panel(cx: &mut TestAppContext) {
             let holds = cx.update(crate::media::hold_decode_slots);
             let (_, v) = open(cx, &body, blobs.clone());
             v.update(|w, cx| {
-                w.press("tab", cx);
-                w.press("tab", cx);
+                first_picture(w, cx);
                 let frame = prompt(w, 0, "images.example.org");
                 if declared {
                     assert_eq!(frame.size, expected);
@@ -76,8 +75,7 @@ fn end_then_enter_only_reveals_the_original_host(cx: &mut TestAppContext) {
     let blobs = Arc::new(Blobs::default());
     let (app, v) = open(cx, &mixed(), blobs.clone());
     v.update(|w, cx| {
-        w.press("tab", cx);
-        w.press("tab", cx);
+        first_picture(w, cx);
         w.press("pagedown", cx);
         w.render_frame(cx);
         assert!(!w.find(("description-host", 0usize)).visible());
@@ -190,8 +188,7 @@ fn inspector_toggles_once_per_press_even_after_focus_transfer(cx: &mut TestAppCo
 fn held_navigation_and_editing_still_reach_their_controls(cx: &mut TestAppContext) {
     let (app, v) = open(cx, &mixed(), Arc::new(Blobs::default()));
     v.update(|w, cx| {
-        w.press("tab", cx);
-        w.press("tab", cx);
+        first_picture(w, cx);
         prompt(w, 0, FIRST);
         down(w, cx, "pagedown", true);
         assert!(!w.find(("description-host", 0usize)).visible());
@@ -219,8 +216,7 @@ fn a_held_key_cannot_load_or_open_the_picture_it_revealed(cx: &mut TestAppContex
         let blobs = Arc::new(Blobs::default());
         let (app, v) = open(cx, &mixed(), blobs.clone());
         v.update(|w, cx| {
-            w.press("tab", cx);
-            w.press("tab", cx);
+            first_picture(w, cx);
             w.press("end", cx);
             assert!(!w.find(("description-host", 0usize)).visible());
             down(w, cx, key, false);
@@ -261,8 +257,7 @@ fn disclosure_must_be_visible_on_both_down_and_release(cx: &mut TestAppContext) 
     let blobs = Arc::new(Blobs::default());
     let (_, v) = open(cx, &mixed(), blobs.clone());
     v.update(|w, cx| {
-        w.press("tab", cx);
-        w.press("tab", cx);
+        first_picture(w, cx);
         w.press("end", cx);
         down(w, cx, "enter", false);
         w.scroll(PANEL, ScrollDelta::Pixels(point(px(0.), px(900.))), cx);
@@ -286,8 +281,7 @@ fn key_release_elsewhere_does_not_arm_or_disable_a_prompt(cx: &mut TestAppContex
         let blobs = Arc::new(Blobs::default());
         let (_, v) = open(cx, &mixed(), blobs.clone());
         v.update(|w, cx| {
-            w.press("tab", cx);
-            w.press("tab", cx);
+            first_picture(w, cx);
             w.press("end", cx);
             down(w, cx, key, false);
             w.press("tab", cx);
@@ -314,8 +308,7 @@ fn a_clipped_press_cannot_complete_an_earlier_key_down(cx: &mut TestAppContext) 
     let blobs = Arc::new(Blobs::default());
     let (_, v) = open(cx, &mixed(), blobs.clone());
     v.update(|w, cx| {
-        w.press("tab", cx);
-        w.press("tab", cx);
+        first_picture(w, cx);
         down(w, cx, "enter", false);
         w.scroll(PANEL, ScrollDelta::Pixels(point(px(0.), px(-900.))), cx);
         assert!(!w.find(("description-host", 0usize)).visible());
@@ -334,8 +327,7 @@ fn a_keyboard_reveal_does_not_swallow_a_separate_click(cx: &mut TestAppContext) 
     let blobs = Arc::new(Blobs::default());
     let (app, v) = open(cx, &mixed(), blobs.clone());
     v.update(|w, cx| {
-        w.press("tab", cx);
-        w.press("tab", cx);
+        first_picture(w, cx);
         w.press("end", cx);
         down(w, cx, "space", false);
         prompt(w, 0, FIRST);
@@ -399,8 +391,7 @@ fn long_disclosure_cannot_authorize_until_the_prompt_fits(cx: &mut TestAppContex
     let (_, v) = open(cx, &format!("![Canvas](https://{host}/a)"), blobs.clone());
     v.simulate_resize(size(px(900.), px(330.)));
     v.update(|w, cx| {
-        w.press("tab", cx);
-        w.press("tab", cx);
+        first_picture(w, cx);
         for _ in 0..2 {
             w.press("enter", cx);
         }
@@ -440,7 +431,8 @@ fn resize_reveals_keyboard_focus_without_undoing_manual_scroll(cx: &mut TestAppC
         v.update(|_, cx| app.update(cx, |app, _| app.overview_width = 400.));
         settle(v);
         v.update(|w, cx| {
-            for _ in 0..4 {
+            first_picture(w, cx);
+            for _ in 0..2 {
                 w.press("tab", cx);
             }
             if load {

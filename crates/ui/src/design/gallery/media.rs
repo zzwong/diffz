@@ -407,9 +407,10 @@ impl Gallery {
         };
         let (path, picture) = pair.select(side, pictures);
         let close = Self::act(cx, |g, _: (), _, _| g.viewer = None);
+        let comparison = matches!(pair, Pair::Settings | Pair::Animation);
         let keys = Self::act(cx, move |g, key: String, window, cx| match key.as_str() {
-            "left" if pair != Pair::Description => g.viewer = Some((pair, MediaSide::Before)),
-            "right" if pair != Pair::Description => g.viewer = Some((pair, MediaSide::After)),
+            "left" if comparison => g.viewer = Some((pair, MediaSide::Before)),
+            "right" if comparison => g.viewer = Some((pair, MediaSide::After)),
             "enter" => {
                 g.viewer = None;
                 if let Some(to) = g.viewer_return.clone() {
@@ -422,12 +423,17 @@ impl Gallery {
             picture_overlay(
                 path,
                 picture.image.clone(),
-                picture.width,
-                picture.height,
+                picture.facts,
+                picture.preview,
                 skin,
             )
         } else {
-            media_overlay("gallery-viewer", path, side, picture.animated, skin, window)
+            let hints: &[(&str, &str)] = if comparison {
+                &[("← →", "Before or after"), ("Esc", "Close")]
+            } else {
+                &[("Esc", "Close")]
+            };
+            media_overlay("gallery-viewer", path, side, picture.note(), skin, window)
                 .child(
                     div()
                         .flex_1()
@@ -438,16 +444,11 @@ impl Gallery {
                         .bg(skin.ground(Ground::Base))
                         .border_1()
                         .border_color(skin.border)
-                        .child(image_fill(
-                            picture.image.clone(),
-                            picture.width,
-                            picture.height,
-                            skin,
-                        )),
+                        .child(image_fill(picture.image.clone(), picture.preview, skin)),
                 )
                 .footer(key_hints_without_enter(
                     "gallery-viewer-keys",
-                    &[("← →", "Before or after"), ("Esc", "Close")],
+                    hints,
                     skin,
                     Ground::Raised,
                 ))
@@ -461,9 +462,8 @@ impl Gallery {
             .absolute()
             .inset_0()
             .on_key_down(move |event, window, cx| {
-                if pair == Pair::Description
-                    && event.keystroke.key == "enter"
-                    && (event.is_held || event.keystroke.modifiers.modified())
+                if event.keystroke.modifiers.modified()
+                    || (event.keystroke.key == "enter" && event.is_held)
                 {
                     return;
                 }
@@ -664,16 +664,10 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn animation_cards_open_their_own_pair_and_return_to_the_opener(cx: &mut TestAppContext) {
+    fn held_enter_does_not_dismiss_the_description_viewer(cx: &mut TestAppContext) {
         let (gallery, cx) = media_gallery(cx);
         cx.simulate_resize(size(px(900.), px(620.)));
         cx.run_until_parked();
-        (gallery, cx)
-    }
-
-    #[gpui_kit::test]
-    fn held_enter_does_not_dismiss_the_description_viewer(cx: &mut TestAppContext) {
-        let (gallery, cx) = media_gallery(cx);
         cx.update(|w, cx| {
             w.draw(cx).clear(cx);
             gallery.read(cx).description_focus[0].clone().focus(w, cx);
@@ -690,6 +684,7 @@ mod tests {
             cx.update(|w, cx| w.draw(cx).clear(cx));
         };
         enter(cx, false);
+        cx.simulate_keystrokes("right left right");
         cx.deactivate_window();
         cx.update(|w, _| w.activate_window());
         enter(cx, true);
@@ -707,6 +702,8 @@ mod tests {
     #[gpui_kit::test]
     fn animation_cards_open_their_own_pair_and_return_to_the_opener(cx: &mut TestAppContext) {
         let (gallery, cx) = media_gallery(cx);
+        cx.simulate_resize(size(px(900.), px(620.)));
+        cx.run_until_parked();
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
             let view = gallery.read(cx);

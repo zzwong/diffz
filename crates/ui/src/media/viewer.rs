@@ -16,6 +16,11 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.media.viewer.is_some()
+            || !matches!(self.viewer_state(&file, side), ImageState::Ready(_))
+        {
+            return;
+        }
         self.media.stop_playback();
         self.media.suspend_panel();
         self.media.viewer = Some(ViewerAt::File {
@@ -116,16 +121,23 @@ impl Workbench {
         let (id, side) = match self.media.viewer.as_ref()? {
             ViewerAt::File { file, side, .. } => (file, *side),
             ViewerAt::Description(i) => {
-                let p = self.media.description.as_ref()?.image(*i)?;
-                let ImageState::Ready(r) = self.media.image_state(*i)? else {
+                let (Some(p), Some(ImageState::Ready(r))) = (
+                    self.media.description.as_ref().and_then(|d| d.image(*i)),
+                    self.media.image_state(*i),
+                ) else {
+                    self.media.viewer = None;
+                    if let Some(store) = &mut self.media.store {
+                        store.pin(None);
+                    }
+                    cx.notify();
                     return None;
                 };
                 return Some(
                     crate::design::picture_overlay(
                         p.name(),
                         r.image.clone(),
-                        r.facts.width,
-                        r.facts.height,
+                        r.facts,
+                        r.preview,
                         self.skin(),
                     )
                     .focus(&self.media.viewer_focus)
@@ -137,7 +149,11 @@ impl Workbench {
         };
         let on_screen = self.viewport.as_ref().map(|v| v.borrow().file.clone());
         let snapshot = self.active.as_ref()?.snapshot.clone();
-        let Some(file) = snapshot.file(id).filter(|_| on_screen.as_ref() == Some(id)) else {
+        let Some(file) = snapshot.file(id).filter(|file| {
+            on_screen.as_ref() == Some(id)
+                && candidate(&snapshot, file)
+                && (is_local(&snapshot) || self.media.store.as_ref().is_some_and(|s| s.allowed(id)))
+        }) else {
             // The file changed under the viewer, through the palette or a new revision.
             self.media.stop_playback();
             self.media.viewer = None;
@@ -175,7 +191,7 @@ impl Workbench {
             .on(Ground::Raised)
             .when(
                 !matches!(other, ImageState::Missing | ImageState::Pending)
-                    && !unknown_path(file, at.side),
+                    && !unknown_path(file, side),
                 |n| {
                     n.action(
                         button("viewer-copy-path", "Copy Path", skin)
@@ -191,7 +207,6 @@ impl Workbench {
         } else {
             &[("Esc", "Close")]
         };
-        let close = cx.listener(|this, _: &(), window, cx| this.close_viewer(window, cx));
         let keys = key_hints_without_enter("viewer-keys", hints, skin, Ground::Raised);
         let mut detail = match &state {
             ImageState::Ready(ready) => ready.note(),

@@ -213,7 +213,7 @@ fn hosted_animations_stay_on_the_first_frame_after_load_images(cx: &mut TestAppC
         assert_eq!(blobs.reads.lock().unwrap().len(), 2);
         cx.update(|window, cx| {
             let app = app.read(cx);
-            assert_eq!(app.media.viewer.as_ref().unwrap().side, side);
+            assert_eq!(viewer_sides(app).0, side);
             let store = app.media.store.as_ref().unwrap();
             let ready = store.ready(&key(app, side)).unwrap();
             assert!(ready.animated && ready.source_digest.is_none());
@@ -544,7 +544,7 @@ fn a_deferred_success_cannot_enable_the_same_still_in_a_new_viewer(cx: &mut Test
     let checked = Rc::new(Cell::new(false));
     let check = checked.clone();
     cx.update(|window, cx| {
-        let file = key(app.read(cx), Side::Left).file;
+        let file = selected_file(app.read(cx));
         // Reopen between painting the cached still and receiving the result.
         window.render_frame(cx);
         app.update(cx, |app, cx| {

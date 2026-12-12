@@ -1,12 +1,9 @@
 //! A projection lives only as long as the exact review that supplied its sources.
 use super::*;
-use crate::review_panels::PanelList;
 use diffz_core::review_details::description::{Access, Block, Failure, Picture, Source, blocks};
 use gpui_kit::{KeyDownEvent, KeyboardButton, SharedString, Window};
-use std::sync::RwLock;
 
 pub(crate) struct Description {
-    pub list: PanelList,
     pub parts: Vec<Part>,
     pub visible: Vec<usize>,
     pub keys: PictureKeys,
@@ -111,9 +108,8 @@ pub(crate) fn project(
 }
 
 impl Description {
-    pub fn new(cx: &App) -> Self {
+    pub fn new() -> Self {
         Self {
-            list: PanelList::new(cx),
             parts: Vec::new(),
             visible: Vec::new(),
             keys: PictureKeys::default(),
@@ -149,7 +145,7 @@ impl Description {
         }
     }
 
-    fn picture_focused(&self, window: &Window) -> bool {
+    pub fn picture_focused(&self, window: &Window) -> bool {
         self.parts
             .iter()
             .any(|part| matches!(part, Part::Image(p) if p.focus.is_focused(window)))
@@ -228,16 +224,16 @@ impl Read {
         services: &dyn WorkbenchServices,
         snapshot: &Arc<Snapshot>,
         job: &Job,
-        transport: &RwLock<()>,
     ) -> Outcome {
-        let response = {
-            let _running = transport.read().expect("transport barrier");
-            if job.cancel.cancelled() {
-                return Outcome::Cancelled;
-            }
-            services.read_description_image(snapshot, &self.source, self.prompt, job.cancel.clone())
-        };
-        match response {
+        if job.cancel.cancelled() {
+            return Outcome::Cancelled;
+        }
+        match services.read_description_image(
+            snapshot,
+            &self.source,
+            self.prompt,
+            job.cancel.clone(),
+        ) {
             Ok(bytes) => decode(bytes, job, Budget::default(), false),
             Err(Failure::Cancelled) => Outcome::Cancelled,
             Err(reason) => Outcome::Failed(reason.to_string()),

@@ -125,6 +125,7 @@ impl Workbench {
         if snapshot.remote.is_some() && !store.allowed(&file_id) {
             store.select(&file_id);
             let generation = store.generation();
+            let disclosed_snapshot = snapshot.clone();
             let skin = self.skin();
             let consent = div()
                 .size_full()
@@ -159,7 +160,14 @@ impl Workbench {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if disclosed.get()
                         && this.panel == Panel::None
+                        && this.media.viewer.is_none()
+                        && !this.showing_home
+                        && !this.context_menu
                         && !this.files_peek.shown()
+                        && this
+                            .active
+                            .as_ref()
+                            .is_some_and(|a| Arc::ptr_eq(&a.snapshot, &disclosed_snapshot))
                         && let Some(store) = &mut this.media.store
                         && store.allow(generation, &file_id)
                     {
@@ -508,7 +516,6 @@ impl Workbench {
         for job in jobs {
             let slots = self.media.slots.clone();
             let read = self.media.read(&job.key);
-            let transport = self.media.transport.clone();
             let services = self.services.clone();
             let snapshot = snapshot.clone();
             cx.spawn(async move |this, cx| {
@@ -516,9 +523,12 @@ impl Workbench {
                 let outcome = cx
                     .background_spawn(async move {
                         slots
-                            .run(|| match read {
-                                Some(read) => read.run(&*services, &snapshot, &work, &transport),
-                                None => load(&*services, &snapshot, &work),
+                            .run(|| match &work.key {
+                                ImageKey::File { .. } => load(&*services, &snapshot, &work),
+                                ImageKey::Description(_) => match read {
+                                    Some(read) => read.run(&*services, &snapshot, &work),
+                                    None => Outcome::Failed("Image unavailable.".into()),
+                                },
                             })
                             .await
                     })

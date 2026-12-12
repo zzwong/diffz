@@ -276,9 +276,21 @@ fn names(prefix: &str, n: usize) -> Vec<String> {
     (0..n).map(|i| format!("{prefix}-{i}.png")).collect()
 }
 
+fn selected_file(app: &Workbench) -> FileId {
+    app.viewport.as_ref().unwrap().borrow().file.clone()
+}
+
+fn viewer_sides(app: &Workbench) -> (Side, Side) {
+    let Some(crate::media::ViewerAt::File { file, side, from }) = &app.media.viewer else {
+        panic!("expected a file viewer");
+    };
+    assert_eq!(file, &selected_file(app));
+    (*side, *from)
+}
+
 fn key(app: &Workbench, side: Side) -> ImageKey {
     ImageKey::File {
-        file: app.viewport.as_ref().unwrap().borrow().file.clone(),
+        file: selected_file(app),
         side,
     }
 }
@@ -698,6 +710,21 @@ fn the_keyboard_opens_switches_and_closes_the_viewer(cx: &mut TestAppContext) {
         let focus = workbench.read(cx).media.card_focus(Side::Left).clone();
         assert!(focus.is_focused(window), "focus is back on the card");
     });
+    enter(cx);
+    assert_eq!(viewer(cx), Some(Side::Left));
+    for is_held in [false, true, true] {
+        cx.simulate_event(gpui_kit::KeyDownEvent {
+            keystroke: gpui_kit::Keystroke::parse("enter").unwrap(),
+            is_held,
+            prefer_character_input: false,
+        });
+        cx.update(|window, cx| window.render_frame(cx));
+        assert_eq!(viewer(cx), None);
+    }
+    cx.simulate_event(gpui_kit::KeyUpEvent {
+        keystroke: gpui_kit::Keystroke::parse("enter").unwrap(),
+    });
+    assert_eq!(viewer(cx), None, "a held dismissal cannot reopen the card");
     // A panel opened from the viewer would sit hidden under it, so the viewer closes first.
     enter(cx);
     assert_eq!(viewer(cx), Some(Side::Left));
@@ -768,7 +795,7 @@ fn stacked_cards_show_the_focused_opener_on_tab_and_escape(cx: &mut TestAppConte
     check_reveal(cx);
     enter(cx);
     assert_eq!(
-        workbench.read_with(cx, |app, _| app.media.viewer.as_ref().unwrap().side),
+        workbench.read_with(cx, |app, _| viewer_sides(app).0),
         Side::Right
     );
     scroll.set_offset(Default::default());
@@ -788,7 +815,7 @@ fn stacked_cards_show_the_focused_opener_on_tab_and_escape(cx: &mut TestAppConte
     assert!(visible(cx, "media-card-before") && visible(cx, "media-card-after"));
     enter(cx);
     assert_eq!(
-        workbench.read_with(cx, |app, _| app.media.viewer.as_ref().unwrap().from),
+        workbench.read_with(cx, |app, _| viewer_sides(app).1),
         Side::Right
     );
     cx.simulate_window_resize(window, size(px(900.), px(620.)));
@@ -851,7 +878,7 @@ fn stacked_notices_reveal_and_activate_copy_path_on_either_side(cx: &mut TestApp
             });
             enter(cx);
             assert_eq!(
-                workbench.read_with(cx, |app, _| app.media.viewer.as_ref().unwrap().side),
+                workbench.read_with(cx, |app, _| viewer_sides(app).0),
                 opener
             );
             cx.simulate_keystrokes("escape");
@@ -1046,7 +1073,7 @@ fn after_action_stays_visible_when_before_finishes_loading(cx: &mut TestAppConte
             let file = &snapshot.patch.files[0].id;
             let mut jobs = app.media.store_for(&snapshot).show(file);
             let before = jobs.remove(0);
-            assert_eq!(before.key.side, Side::Left);
+            assert_eq!(before.key, key(app, Side::Left));
             app.run_media_jobs(&snapshot, jobs, cx);
             (snapshot, before)
         })
@@ -1118,7 +1145,7 @@ fn comparison_scroll_belongs_to_the_selected_file_and_snapshot(cx: &mut TestAppC
     workbench.read_with(cx, |app, _| app.media.compare_scroll.set_offset(after));
     enter(cx);
     assert_eq!(
-        workbench.read_with(cx, |app, _| app.media.viewer.as_ref().unwrap().side),
+        workbench.read_with(cx, |app, _| viewer_sides(app).0),
         Side::Right
     );
     cx.simulate_keystrokes("escape");
@@ -1412,7 +1439,7 @@ fn refresh_retires_the_changed_pair_and_viewer_but_keeps_other_images(cx: &mut T
             assert_eq!(old.len(), if known { 1 } else { 2 });
             assert!(old.iter().all(|image| !window.has_image_atlas_entry(image)));
             let store = app.media.store.as_ref().unwrap();
-            assert_eq!(key(app, Side::Left).file, first);
+            assert_eq!(selected_file(app), first);
             assert!(store.allowed(&other));
             assert_eq!(store.live(), if known { 4 } else { 3 });
             assert_eq!(store.ready(&key(app, Side::Left)).is_some(), known);
@@ -1579,7 +1606,7 @@ fn legacy_pr_headers_offer_refresh_before_any_image_read(cx: &mut TestAppContext
     let selected = snapshot.patch.files[1].id.clone();
     refresh_pr(&mut visual, &view, &blobs, snapshot);
     assert!(visual.debug_bounds("load-images").is_some());
-    visual.update(|_, cx| assert_eq!(key(view.read(cx), Side::Right).file, selected));
+    visual.update(|_, cx| assert_eq!(selected_file(view.read(cx)), selected));
     assert!(blobs.reads.lock().unwrap().is_empty());
 }
 
@@ -1778,7 +1805,7 @@ fn a_load_action_cannot_be_pressed_under_a_panel(cx: &mut TestAppContext) {
                 .store
                 .as_ref()
                 .unwrap()
-                .allowed(&key(app, Side::Left).file)
+                .allowed(&selected_file(app))
         );
     });
 }

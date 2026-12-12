@@ -4,7 +4,7 @@ pub(crate) enum ImageMat {
     Pending,
     Load(String, ScrollHandle),
     Failed(String),
-    Ready(Arc<RenderImage>, u32, u32),
+    Ready(Arc<RenderImage>, PreviewSize),
 }
 
 pub(crate) struct DescriptionImage<'a> {
@@ -221,7 +221,7 @@ impl DescriptionImage<'_> {
                             }),
                     )
             }
-            ImageMat::Ready(image, w, h) => frame
+            ImageMat::Ready(image, preview) => frame
                 .role(Role::Button)
                 .aria_label(format!("Open {name}"))
                 .cursor_pointer()
@@ -233,7 +233,7 @@ impl DescriptionImage<'_> {
                         .absolute()
                         .inset_0()
                         .p(SPACE_6)
-                        .child(image_fill(image, w, h, skin)),
+                        .child(image_fill(image, preview, skin)),
                 ),
         }
     }
@@ -243,8 +243,8 @@ impl DescriptionImage<'_> {
 pub(crate) fn picture_overlay(
     name: &str,
     image: Arc<RenderImage>,
-    width: u32,
-    height: u32,
+    facts: ImageFacts,
+    preview: PreviewSize,
     skin: Skin,
 ) -> Overlay {
     fill_overlay("picture-viewer", name.to_owned(), skin)
@@ -252,7 +252,10 @@ pub(crate) fn picture_overlay(
             div()
                 .id("viewer-image")
                 .role(Role::Image)
-                .aria_label(format!("{name}, {width} by {height} pixels"))
+                .aria_label(format!(
+                    "{name}, {} by {} pixels",
+                    facts.width, facts.height
+                ))
                 .flex_1()
                 .min_h_0()
                 .flex()
@@ -261,7 +264,7 @@ pub(crate) fn picture_overlay(
                 .bg(skin.ground(Ground::Base))
                 .border_1()
                 .border_color(skin.border)
-                .child(image_fill(image, width, height, skin)),
+                .child(image_fill(image, preview, skin)),
         )
         .footer(crate::design::key_hints_without_enter(
             "picture-keys",
@@ -295,7 +298,13 @@ mod tests {
                 index: 2,
                 name: "Settings",
                 dimensions: None,
-                mat: ImageMat::Ready(texture, 1, 1),
+                mat: ImageMat::Ready(
+                    texture,
+                    PreviewSize {
+                        width: 1,
+                        height: 1,
+                    },
+                ),
                 focus: Some(&focus),
                 on: Ground::Surface,
             };

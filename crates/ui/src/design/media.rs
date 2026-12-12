@@ -696,6 +696,12 @@ impl RenderOnce for MediaCard {
             let ring = focus_ring(skin, Ground::Base);
             frame = tab_stop(frame, self.focus.as_ref())
                 .cursor_pointer()
+                // Enter can still be held when the viewer returns focus here.
+                .capture_key_down(|event, window, _| {
+                    if event.is_held && event.keystroke.key == "enter" {
+                        window.prevent_default();
+                    }
+                })
                 .on_click(move |event, window, cx| open(event, window, cx));
             frame = if self.shown == Shown::Focus {
                 frame.shadow(ring)

@@ -1,5 +1,6 @@
 mod foreground;
 mod geometry;
+mod mixed;
 use super::*;
 use crate::review_panels::ContextKind;
 use gpui_kit::{ScrollDelta, Task, Window, point, px, size};
@@ -45,6 +46,16 @@ fn open<'a>(
     (app, v)
 }
 
+fn first_picture(w: &mut Window, cx: &mut gpui_kit::App) {
+    w.press("tab", cx); // Close
+    for _ in 0..3 {
+        w.press("tab", cx);
+        assert_eq!(w.find("review-summary").focused(), Some(true));
+    }
+    w.press("tab", cx);
+    assert_eq!(w.find(("description-item", 0usize)).focused(), Some(true));
+}
+
 fn revealed(window: &Window, index: usize) {
     let viewport = window.find("overview-scroll-description").bounds();
     let image = window.find(("description-image", index));
@@ -69,8 +80,7 @@ fn description_tab_reveals_each_occurrence_and_escape_restores_the_visible_opene
     let reads = || blobs.images.lock().unwrap().len();
     assert!((1..=3).contains(&reads()), "{} initial requests", reads());
     v.update(|w, cx| {
-        w.press("tab", cx);
-        w.press("tab", cx);
+        first_picture(w, cx);
         revealed(w, 0);
         w.scroll(
             "overview-scroll-description",
@@ -141,7 +151,8 @@ fn description_reveals_load_and_the_larger_focused_picture(cx: &mut TestAppConte
     let body = "![Canvas](https://images.example.org/a)\n\n".repeat(8);
     let (_, v) = open(cx, &body, blobs.clone());
     v.update(|w, cx| {
-        for _ in 0..8 {
+        first_picture(w, cx);
+        for _ in 0..6 {
             w.press("tab", cx);
         }
         let viewport = w.find("overview-scroll-description").bounds();
@@ -167,9 +178,14 @@ fn fitted_viewers_suspend_panel_reads_until_escape(cx: &mut TestAppContext) {
             "<img width='320' height='200' src='https://example.org/b' alt='Other'>\n\n".repeat(8)
         );
         let (app, v) = open(cx, &body, blobs.clone());
+        if file_viewer {
+            click_load(v);
+            settle(v);
+            assert_eq!(blobs.reads.lock().unwrap().len(), 2);
+            v.update(|w, cx| app.read(cx).context_selector.clone().focus(w, cx));
+        }
         v.update(|w, cx| {
-            w.press("tab", cx);
-            w.press("tab", cx);
+            first_picture(w, cx);
             w.press("enter", cx);
         });
         settle(v);
@@ -189,7 +205,6 @@ fn fitted_viewers_suspend_panel_reads_until_escape(cx: &mut TestAppContext) {
                 .focus
                 .clone();
             if file_viewer {
-                // Inject the other fitted viewer without adding a hosted file service.
                 app.update(cx, |app, cx| {
                     let file = app.viewport.as_ref().unwrap().borrow().file.clone();
                     app.open_viewer(file, Side::Right, w, cx);
@@ -240,10 +255,15 @@ fn fitted_viewers_suspend_panel_reads_until_escape(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn fitted_viewer_cancels_panel_work_before_the_next_frame(cx: &mut TestAppContext) {
-    let holds = cx.update(crate::media::hold_decode_slots);
     let blobs = Arc::new(Blobs::default());
+    let (app, v) = open(cx, "Initial text", blobs.clone());
+    click_load(v);
+    settle(v);
+    assert_eq!(blobs.reads.lock().unwrap().len(), 2);
+    let holds = v.update(|_, cx| crate::media::hold_decode_slots(cx));
     let body = "![Canvas](https://example.org/a)\n\n".repeat(12);
-    let (app, v) = open(cx, &body, blobs.clone());
+    refresh_pr(v, &app, &blobs, review(&body).snapshot);
+    settle(v);
     v.update(|w, cx| {
         // Leave a new measurement to be delivered after the viewer opens.
         w.scroll(
@@ -304,8 +324,7 @@ fn description_consent_is_per_occurrence_and_expires_on_same_snapshot_refresh(
     let (app, v) = open(cx, body, blobs.clone());
     assert!(blobs.images.lock().unwrap().is_empty());
     v.update(|w, cx| {
-        w.press("tab", cx);
-        w.press("tab", cx);
+        first_picture(w, cx);
         w.press("enter", cx);
     });
     settle(v);

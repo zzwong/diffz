@@ -80,44 +80,35 @@ impl RenderOnce for PanelItem {
             (cx.focus_handle(), Rc::new(Cell::new(None)))
         });
         let (scope, previous) = state.read(cx);
-        let focused = window
+        let mut item = div().child(self.control);
+        if let Some(focus) = window
             .focused(cx)
             .filter(|focus| scope.contains(focus, window))
-            .map(|focus| (focus.downgrade(), self.below));
-        let changed = previous.replace(focused.clone()) != focused;
-        let mut item = div().child(self.control);
-        if !scope.contains_focused(window, cx) {
-            previous.set(None);
-        } else {
+        {
+            let focus = focus.downgrade();
             let previous = previous.clone();
             let keyboard = window.last_input_was_keyboard();
             item = item.on_children_prepainted(move |bounds, window, _| {
                 let scroll = &self.scroll;
                 let viewport = scroll.bounds();
                 let control = bounds[0];
-                // The focused control takes priority over its preview in a short viewport.
                 // Compare content coordinates: a resize or reflow can move
                 // focus out of view, but a deliberate scroll must stay put.
                 let layout = Some((
                     viewport,
                     control.origin.y - window.pixel_snap_point(window.element_offset()).y,
                     control.size,
-                    self.expanded,
+                    self.below,
+                    focus.clone(),
                 ));
-                let last = previous.replace(layout);
+                let last = previous.replace(layout.clone());
                 // Dragging a window edge changes input modality without
                 // changing the focused control.
-                let resized = last.is_some_and(|(old, ..)| old != viewport);
+                let resized = last.as_ref().is_some_and(|(old, ..)| *old != viewport);
                 if last == layout || !(keyboard || resized) {
                     return;
                 }
-                // Keep the ring clear of both edges and show the first child
-                // when a disclosure opens at the bottom of the viewport.
-                let below = if self.expanded {
-                    ROW_HEIGHT_TWO_LINE + SPACE_8
-                } else {
-                    SPACE_12
-                };
+                // The focused control takes priority over its preview in a short viewport.
                 let top = control.top() - SPACE_12;
                 let bottom = (control.bottom() + self.below).min(top + viewport.size.height);
                 let mut offset = scroll.offset();
@@ -131,6 +122,8 @@ impl RenderOnce for PanelItem {
                 scroll.set_offset(offset);
                 window.request_animation_frame();
             });
+        } else {
+            previous.set(None);
         }
         item.id(self.id).test_support().track_focus(scope)
     }

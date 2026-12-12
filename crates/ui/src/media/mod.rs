@@ -361,13 +361,7 @@ pub(crate) fn load(services: &dyn WorkbenchServices, snapshot: &Snapshot, job: &
     } else {
         &job.cancel
     };
-    let read = services.read_blob(
-        snapshot,
-        file,
-        *side,
-        budget.source_bytes,
-        cancel.clone(),
-    );
+    let read = services.read_blob(snapshot, file, *side, budget.source_bytes, cancel.clone());
     if cancel.cancelled() {
         return Outcome::Cancelled;
     }
@@ -394,10 +388,9 @@ fn decode(bytes: Vec<u8>, job: &Job, budget: Budget, local: bool) -> Outcome {
     }
     match media::decode_preview(&bytes, &budget, &job.selection) {
         Ok(decoded) => {
-            let source_digest = (local
-                && decoded.animated
-                && media::animation::eligible(decoded.facts).is_ok())
-            .then(|| diffz_core::domain::digest(&[&bytes]));
+            let source_digest =
+                (local && decoded.animated && media::animation::eligible(decoded.facts).is_ok())
+                    .then(|| diffz_core::domain::digest(&[&bytes]));
             drop(bytes);
             match crate::design::texture(&decoded) {
                 Some(image) => Outcome::Decoded(Ready {
@@ -442,7 +435,7 @@ pub(crate) struct MediaView {
     compare: comparison::Comparison,
     slots: DecodeSlots,
     pub description: Option<Description>,
-    transport: Arc<std::sync::RwLock<()>>,
+    pub description_epoch: u64,
     generation: u64,
     pub viewer: Option<ViewerAt>,
     pub load_focus: FocusHandle,
@@ -468,7 +461,7 @@ impl MediaView {
             store: None,
             compare: comparison::Comparison::new(cx),
             description: None,
-            transport: Arc::default(),
+            description_epoch: 0,
             slots: cx.default_global::<DecodeSlots>().clone(),
             generation: 0,
             viewer: None,
@@ -498,7 +491,7 @@ impl MediaView {
     }
 
     pub fn select(&mut self, file: &FileId) {
-        if self.viewer.as_ref().is_some_and(|at| at.file != *file) {
+        if matches!(&self.viewer, Some(ViewerAt::File { file: shown, .. }) if shown != file) {
             self.stop_playback();
             self.viewer = None;
         }
@@ -518,6 +511,7 @@ impl MediaView {
     /// be dropped, and every decoded image waits for `release`.
     pub fn close(&mut self) {
         self.generation += 1;
+        self.description_epoch += 1;
         self.stop_playback();
         self.description = None;
         self.viewer = None;
@@ -527,18 +521,21 @@ impl MediaView {
         }
     }
 
-    /// Wait for the process runner to reap cancelled children before exiting.
-    pub fn shutdown(&mut self) {
-        self.close();
-        drop(self.transport.write());
-    }
-
     /// The source ID fixes file order and paths, but not the supplemental listing.
     /// Return focus to the reader if the viewer lost its evidence.
     pub fn refresh(&mut self, old: &Snapshot, new: &Snapshot) -> bool {
         let Some(store) = &mut self.store else {
             return false;
         };
+        // Occurrence sources refer to the exact snapshot allocation. A new body
+        // must not inherit permissions or evict unchanged file previews.
+        if self.description.take().is_some() {
+            self.description_epoch += 1;
+            store.clear_description();
+            if matches!(self.viewer, Some(ViewerAt::Description(_))) {
+                self.viewer = None;
+            }
+        }
         let mut closed_viewer = false;
         let mut reset_pair = false;
         for (before, after) in old.patch.files.iter().zip(&new.patch.files) {
@@ -606,12 +603,6 @@ impl MediaView {
             Side::Left => &self.before_focus,
             Side::Right => &self.after_focus,
         }
-    }
-}
-
-impl Drop for MediaView {
-    fn drop(&mut self) {
-        self.shutdown();
     }
 }
 

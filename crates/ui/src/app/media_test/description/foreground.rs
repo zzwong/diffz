@@ -66,7 +66,7 @@ fn shortcuts_and_menu_actions_leave_focus_inside_the_dialog(cx: &mut TestAppCont
         v.update(|w, cx| {
             assert!(!app.read(cx).inspector_visible);
             w.press(inspector, cx);
-            for _ in 0..3 {
+            for _ in 0..6 {
                 w.press("down", cx);
             }
             let a = app.read(cx);
@@ -79,7 +79,7 @@ fn shortcuts_and_menu_actions_leave_focus_inside_the_dialog(cx: &mut TestAppCont
         });
         no_consent(&app, v, &blobs);
         v.update(|w, cx| {
-            for _ in 0..3 {
+            for _ in 0..6 {
                 w.press("down", cx);
             }
             assert!(load(&app, cx).is_focused(w));
@@ -196,8 +196,7 @@ fn a_tooltip_over_the_host_only_reveals_the_prompt(cx: &mut TestAppContext) {
     let blobs = Arc::new(Blobs::default());
     let (app, v) = open(cx, &format!("{BODY}\n\n").repeat(10), blobs.clone());
     let close = v.update(|w, cx| {
-        w.press("tab", cx);
-        w.press("tab", cx);
+        first_picture(w, cx);
         let panel = "overview-scroll-description";
         let top = w.find(panel).bounds().top();
         let label = w.find(("description-host", 0usize)).bounds();
@@ -314,8 +313,7 @@ fn a_disclosed_long_press_completes_once_but_not_across_a_modal(cx: &mut TestApp
         let blobs = Arc::new(Blobs::default());
         let (app, v) = open(cx, BODY, blobs.clone());
         v.update(|w, cx| {
-            w.press("tab", cx);
-            w.press("tab", cx);
+            first_picture(w, cx);
             geometry::down(w, cx, key, false);
             app.update(cx, |a, cx| a.command(Command::Palette, w, cx));
             w.render_frame(cx);
