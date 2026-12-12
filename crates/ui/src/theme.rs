@@ -719,9 +719,16 @@ mod tests {
 
     #[test]
     fn evidence_sources_and_pair_labels_contrast_with_their_actual_fills() {
-        use crate::design::{Role, row_colors};
-        for dark in [false, true] {
-            let skin = Skin::new(dark);
+        let palette = include_str!("../../core/tests/fixtures/themes/gruvbox/colors.toml")
+            .replace("#504945", "#69615c");
+        let palette = diffz_core::palette::Palette::parse(&palette).unwrap();
+        let custom = Skin::from_theme(&Theme::from_palette(palette));
+        assert_eq!(to_rgb(custom.raised), Rgb(105, 97, 92));
+        for (dark, skin) in [
+            (false, Skin::new(false)),
+            (true, Skin::new(true)),
+            (true, custom),
+        ] {
             let check = |ink, fill, min| {
                 let ratio = to_rgb(ink).contrast_ratio(to_rgb(fill));
                 eprintln!(
@@ -731,8 +738,8 @@ mod tests {
                 );
                 assert!(ratio >= min);
             };
-            for current in [false, true] {
-                let row = row_colors(false, current, true, Role::Body, skin, Ground::Raised);
+            for source in crate::review_panels::evidence_rows(skin) {
+                let row = source.colors();
                 for fill in [row.fill.unwrap_or(skin.raised), row.hover.unwrap()] {
                     check(row.title, fill, 4.5);
                     check(row.detail, fill, 4.5);

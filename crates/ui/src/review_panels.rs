@@ -18,6 +18,8 @@ mod comments;
 mod conversation;
 mod description;
 mod evidence;
+#[cfg(test)]
+pub(crate) use evidence::evidence_rows;
 mod item;
 mod kind;
 mod lists;

@@ -153,12 +153,23 @@ impl Workbench {
                     cx.notify();
                     return None;
                 };
+                let evidence = self.shown_kind() == crate::review_panels::ContextKind::Evidence;
+                let title = self
+                    .media
+                    .description
+                    .as_ref()?
+                    .number(*i, evidence)
+                    .map(|n| p.title(n));
                 return Some(
-                    crate::design::picture_overlay(p.name(), picture, self.skin())
-                        .focus(&self.media.viewer_focus)
-                        .esc_handled_elsewhere()
-                        .on_dismiss(move |w, c| close(&(), w, c))
-                        .into_any_element(),
+                    crate::design::picture_overlay(
+                        title.as_deref().unwrap_or_else(|| p.name()),
+                        picture,
+                        self.skin(),
+                    )
+                    .focus(&self.media.viewer_focus)
+                    .esc_handled_elsewhere()
+                    .on_dismiss(move |w, c| close(&(), w, c))
+                    .into_any_element(),
                 );
             }
         };

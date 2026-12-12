@@ -159,7 +159,7 @@ impl Workbench {
             .iter()
             .enumerate()
             .filter(|(i, _)| !evidence || indices.contains(i));
-        for (position, (i, part)) in parts.enumerate() {
+        for (i, part) in parts {
             match part {
                 Part::Prose(sections) => {
                     let mut group = div()
@@ -212,14 +212,23 @@ impl Workbench {
                 }
                 Part::Image(p) => {
                     let mat = self.image_mat(i, p, &list.scroll);
+                    let number = description.number(i, evidence);
+                    let title = number
+                        .map(|n| p.title(n))
+                        .unwrap_or_else(|| p.name().to_owned());
+                    let identity = number.map(|n| match p.picture.caption {
+                        Some(side) => format!("{n}. {side}"),
+                        None => format!("Image {n}"),
+                    });
                     let paired = (evidence
                         && description.approved_pair(i).is_some()
                         && matches!(mat, ImageMat::Ready(_)))
-                    .then(|| format!("Before and After · {}", p.name()));
+                    .then(|| format!("Before and After · {title}"));
                     let load = matches!(mat, ImageMat::Load(..));
                     let image = DescriptionImage {
                         index: i,
-                        name: paired.as_deref().unwrap_or_else(|| p.name()),
+                        name: paired.as_deref().unwrap_or(&title),
+                        identity: identity.as_deref(),
                         dimensions: p.picture.dimensions.or(p.natural),
                         host: match &p.access {
                             Access::Load { host, .. } => Some(host),
@@ -251,14 +260,7 @@ impl Workbench {
                         .item(("description-item", i), block)
                         .destination(&p.focus);
                     column = if evidence {
-                        column.child(self.evidence_card(
-                            description,
-                            i,
-                            position + 1,
-                            list,
-                            item,
-                            cx,
-                        ))
+                        column.child(self.evidence_card(description, i, title, list, item, cx))
                     } else {
                         column.child(item)
                     };

@@ -1,5 +1,6 @@
 //! Changed files and description pictures share a read and decode store and
-//! a fitted viewer. Only changed files have a two-sided comparison.
+//! a fitted viewer. File comparisons use revisions; Evidence can also show
+//! two independently permitted description occurrences side by side.
 mod compare;
 mod comparison;
 mod description;

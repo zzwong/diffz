@@ -248,7 +248,9 @@ state directory and opens no review.
 - `rows.rs`: `ListRow` with the cursor, current and chosen looks above (its tail
   can be set in the code font), match letters, one or several keycaps, a check
   for the row in use, an optional code prefix (a short SHA), a line of chips, a
-  tooltip and an accessory button, `section_label`, `SectionHeading`, `Card`
+  tooltip and an accessory button. A `path` title loses text from the left
+  so the filename stays visible. Its tooltip and accessible name keep the full
+  path. Try the live file list in Rows. Also `section_label`, `SectionHeading`, `Card`
   (`flat` drops its frame for a surface that already is a card, such as a
   popover) and `Row`.
 - `excerpt.rs`: `excerpt` shows code above a thread, never a control inside
@@ -509,8 +511,14 @@ state directory and opens no review.
   image files. Its selector count includes both pictures in a labelled pair
   but only one entry for a file with two revisions. Each description card
   has a Raised source row and the same `DescriptionImage` as the description.
-  The source row goes to the occurrence, even while it awaits Load. A file
-  row reveals the file in the reader, clearing filters that hide it. Listing
+  The source row goes to the occurrence, even while it awaits Load. The mat
+  repeats the number and side beside the host and Load so a tall image can
+  scroll its source row away. All three must fit together to approve a read.
+  Load and Open name the occurrence and its side, even for repeated alt text.
+  A Raised file row keeps the filename visible and reveals the file in the
+  reader, clearing filters that hide it. On refresh a dialog returns to the
+  same eligible file or to the selector, never a replacement row. A new
+  description projection always retires its old source and mat handles. Listing
   a file does not load either revision or accept the GitHub CLI warning.
   The two panels share one texture and one Load decision per occurrence.
   Scrolling requests only visible permitted mats. An identical address in
@@ -518,7 +526,9 @@ state directory and opens no review.
 
   Only adjacent Before and After labels pair: matching heading levels,
   standalone labels or the two image labels. Neither filenames nor order
-  alone are labels. An approved image opens alone until its partner has
+  alone are labels. A lone caption still names its image. Competing labels
+  and pictures in the original Markdown count even beyond the 32-image limit.
+  An approved image opens alone until its partner has
   permission too. Then either opens `picture_pair_overlay`: two equal-width
   fitted stills with Heading labels and separate Caption facts on Raised.
   Each side keeps its preview caveat. The viewer never plays or combines

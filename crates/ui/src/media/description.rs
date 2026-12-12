@@ -76,6 +76,7 @@ pub(crate) struct Occurrence {
     pub picture: Picture,
     pub focus: FocusHandle,
     pub press: PromptPress,
+    pub source_focus: FocusHandle,
     pub access: Access,
     pub consent: bool,
     // Decoded dimensions survive texture eviction, so the list doesn't jump.
@@ -86,6 +87,19 @@ impl Occurrence {
     pub fn name(&self) -> &str {
         let alt = self.picture.alt.trim();
         if alt.is_empty() { "Image" } else { alt }
+    }
+
+    pub fn title(&self, number: usize) -> String {
+        let name = self.name();
+        match self.picture.caption {
+            Some(side)
+                if name == "Image" || name.trim_end_matches(':').eq_ignore_ascii_case(side) =>
+            {
+                format!("{number}. {side}")
+            }
+            Some(side) => format!("{number}. {side} · {name}"),
+            None => format!("{number}. {name}"),
+        }
     }
 
     pub fn allowed(&self) -> bool {
@@ -147,12 +161,18 @@ pub(crate) fn project(
                 // Keep extensionless attachments, but not explicit movie links
                 // written in image syntax. This does not change Markdown rendering.
                 let in_evidence = picture.source.address(snapshot).is_some_and(|address| {
-                    let path = address.split(['?', '#']).next().unwrap_or_default();
+                    let filename = address
+                        .split(['?', '#'])
+                        .next()
+                        .unwrap_or_default()
+                        .strip_prefix("https://")
+                        .and_then(|url| url.rsplit_once('/'))
+                        .map_or("", |(_, name)| name);
                     const MOVIES: &[&str] = &[
                         "mp4", "webm", "mov", "avi", "mkv", "flv", "wmv", "m4v", "mpeg", "mpg",
-                        "ogv", "3gp",
+                        "ogv", "3gp", "m2ts", "mpe",
                     ];
-                    !path.rsplit_once('.').is_some_and(|(_, ext)| {
+                    !filename.rsplit_once('.').is_some_and(|(_, ext)| {
                         MOVIES.iter().any(|format| ext.eq_ignore_ascii_case(format))
                     })
                 });
@@ -238,6 +258,12 @@ impl Description {
         })
     }
 
+    pub fn owns_picture_focus(&self, handle: &FocusHandle) -> bool {
+        self.any_action(|focus| focus == handle) || self.parts
+            .iter()
+            .any(|part| matches!(part, Part::Image(p) if p.focus == *handle || p.source_focus == *handle))
+    }
+
     /// Only an identical body has the same occurrences in the same order.
     /// Carry layout across the swap, never sources, presses, focus or consent.
     pub fn refreshed(&self, parts: Vec<Projected>, cx: &App) -> Self {
@@ -292,11 +318,28 @@ impl Description {
                     access,
                     focus: cx.focus_handle(),
                     press: PromptPress::default(),
+                    source_focus: cx.focus_handle(),
                     consent: false,
                     natural: None,
                 }),
             })
             .collect();
+    }
+
+    /// Keep the same number at the destination. In prose a unique alt already
+    /// identifies its picture, but repeated names and side labels need context.
+    pub fn number(&self, index: usize, evidence: bool) -> Option<usize> {
+        let pictures = self.pictures.as_ref()?;
+        let p = self.image(index)?;
+        if evidence
+            || p.picture.caption.is_some()
+            || pictures
+                .iter()
+                .any(|&i| i != index && self.image(i).is_some_and(|other| other.name() == p.name()))
+        {
+            return pictures.iter().position(|&i| i == index).map(|i| i + 1);
+        }
+        None
     }
 
     pub fn pair(&self, index: usize) -> Option<[usize; 2]> {

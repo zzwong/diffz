@@ -104,6 +104,7 @@ pub(crate) struct Active {
     pub expanded_checks: std::collections::BTreeSet<crate::review_panels::CheckGroup>,
     pub description_list: crate::review_panels::PanelList,
     pub evidence_list: crate::review_panels::PanelList,
+    pub evidence_files: HashMap<FileId, FocusHandle>,
     pub checks_list: crate::review_panels::PanelList,
     pub sessions_list: crate::review_panels::PanelList,
     pub comments_list: crate::review_panels::PanelList,

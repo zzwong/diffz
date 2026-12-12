@@ -63,7 +63,12 @@ impl Gallery {
                 (index < 3 || matches!(mat, ImageMat::Ready(..))).then_some((320, 200));
             let block = DescriptionImage {
                 index,
-                name: "Canvas",
+                name: if index == 4 {
+                    "1. Before · Canvas"
+                } else {
+                    "Canvas"
+                },
+                identity: (index == 4).then_some("1. Before"),
                 dimensions,
                 host: (index == 4).then_some("images.example.org"),
                 mat,

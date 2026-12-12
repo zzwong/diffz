@@ -3,17 +3,52 @@
 use super::{ContextKind, PanelList};
 use crate::{
     app::Workbench,
-    design::{SPACE_8, card, list_row, note, panel_empty, panel_loading, section_heading},
-    media::{Description, candidate, projects_description},
-    theme::Ground,
+    design::{ListRow, SPACE_8, card, list_row, note, panel_empty, panel_loading, section_heading},
+    media::{Description, projects_description},
+    theme::{Ground, Skin},
 };
 use diffz_core::{domain::FileId, patch::FileChange};
 use gpui_kit::{prelude::*, *};
 use std::sync::Arc;
 
+fn file_source(i: usize, path: String, current: bool, skin: Skin) -> ListRow {
+    list_row(("file-source", i), path, skin)
+        .path()
+        .on(Ground::Raised)
+        .role(Role::Button)
+        .detail("Show in Diff")
+        .current(current)
+}
+
+fn picture_source(i: usize, title: String, skin: Skin) -> ListRow {
+    list_row(("picture-source", i), title, skin)
+        .on(Ground::Raised)
+        .role(Role::Button)
+        .detail("Show in Description")
+}
+
+#[cfg(test)]
+pub(crate) fn evidence_rows(skin: Skin) -> [ListRow; 3] {
+    [
+        picture_source(1, "Screen".into(), skin),
+        file_source(
+            1,
+            "assets/images/new-design/shared/common/screens/wide.png".into(),
+            false,
+            skin,
+        ),
+        file_source(
+            2,
+            "assets/images/new-design/shared/common/screens/compact.png".into(),
+            true,
+            skin,
+        ),
+    ]
+}
+
 struct Evidence<'a> {
     pictures: &'a [usize],
-    files: Vec<&'a FileChange>,
+    files: Vec<(&'a FileChange, &'a FocusHandle)>,
 }
 
 impl Evidence<'_> {
@@ -24,7 +59,8 @@ impl Evidence<'_> {
 
 impl Workbench {
     fn evidence(&self) -> Option<Evidence<'_>> {
-        let snapshot = &self.active.as_ref()?.snapshot;
+        let active = self.active.as_ref()?;
+        let snapshot = &active.snapshot;
         let pictures = if projects_description(snapshot) {
             self.media.description.as_ref()?.pictures.as_deref()?
         } else {
@@ -34,7 +70,7 @@ impl Workbench {
             .patch
             .files
             .iter()
-            .filter(|file| candidate(snapshot, file))
+            .filter_map(|file| Some((file, active.evidence_files.get(&file.id)?)))
             .collect();
         Some(Evidence { pictures, files })
     }
@@ -82,23 +118,26 @@ impl Workbench {
                     .into_any_element(),
             );
             let mut files = card("evidence-file-list", "Changed files", skin);
-            for (i, file) in index.files.into_iter().enumerate() {
+            for (i, (file, focus)) in index.files.into_iter().enumerate() {
                 let id = file.id.clone();
                 let snapshot = Arc::downgrade(&active.snapshot);
-                let row = list_row(("file-source", i), file.display_path(), skin)
-                    .role(Role::Button)
-                    .detail("Show in Diff")
-                    .current(active.view.selected_file.as_ref() == Some(&file.id))
-                    .on_click(cx.listener(move |app, _, window, cx| {
-                        if app
-                            .active
-                            .as_ref()
-                            .is_some_and(|a| snapshot.ptr_eq(&Arc::downgrade(&a.snapshot)))
-                        {
-                            app.show_evidence_file(id.clone(), window, cx);
-                        }
-                    }));
-                files = files.row(list.item(("evidence-file", i), row));
+                let row = file_source(
+                    i,
+                    file.display_path(),
+                    active.view.selected_file.as_ref() == Some(&file.id),
+                    skin,
+                )
+                .focus_handle(focus)
+                .on_click(cx.listener(move |app, _, window, cx| {
+                    if app
+                        .active
+                        .as_ref()
+                        .is_some_and(|a| snapshot.ptr_eq(&Arc::downgrade(&a.snapshot)))
+                    {
+                        app.show_evidence_file(id.clone(), window, cx);
+                    }
+                }));
+                files = files.row(list.item(("evidence-file", i), row).destination(focus));
             }
             out.push(files.into_any_element());
         }
@@ -109,7 +148,7 @@ impl Workbench {
         &self,
         description: &Description,
         i: usize,
-        number: usize,
+        title: String,
         list: &PanelList,
         item: super::scroll::PanelItem,
         cx: &mut Context<Self>,
@@ -117,21 +156,9 @@ impl Workbench {
         let skin = self.skin();
         let p = description.image(i).unwrap();
         let pair = description.pair(i);
-        let title = match pair {
-            Some([before, _]) => {
-                let side = if i == before { "Before" } else { "After" };
-                if p.name().eq_ignore_ascii_case(side) || p.name() == "Image" {
-                    side.to_owned()
-                } else {
-                    format!("{side} · {}", p.name())
-                }
-            }
-            None => p.name().to_owned(),
-        };
         let focus = p.focus.clone();
-        let row = list_row(("picture-source", i), format!("{number}. {title}"), skin)
-            .role(Role::Button)
-            .detail("Show in Description")
+        let row = picture_source(i, title.clone(), skin)
+            .focus_handle(&p.source_focus)
             .on_click(cx.listener(move |app, _, window, cx| {
                 if app
                     .media
@@ -153,7 +180,7 @@ impl Workbench {
                 d.child(
                     note(
                         ("pair-hint", i),
-                        "Open either image to compare both once loaded.",
+                        "Choose Load for each external image. Open either image to compare both.",
                         skin,
                         Ground::Raised,
                     )

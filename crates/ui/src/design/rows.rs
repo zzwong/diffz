@@ -110,6 +110,7 @@ pub struct ListRow {
     ground: Ground,
     role: Role,
     title: SharedString,
+    path: bool,
     title_role: Ty,
     matches: Vec<Range<usize>>,
     detail: Option<SharedString>,
@@ -139,6 +140,7 @@ pub fn list_row(id: impl Into<ElementId>, title: impl Into<SharedString>, skin: 
         ground: Ground::Surface,
         role: Role::ListItem,
         title: title.into(),
+        path: false,
         title_role: Ty::Body,
         matches: Vec::new(),
         detail: None,
@@ -185,6 +187,13 @@ impl ListRow {
     /// Titles of rows the reader picks from, as in the palette, are Medium.
     pub fn pickable(mut self) -> Self {
         self.title_role = Ty::BodyMedium;
+        self
+    }
+
+    /// Keep the filename at the visible edge and offer the uncut path on hover.
+    pub fn path(mut self) -> Self {
+        self.path = true;
+        self.tooltip = Some(self.title.clone());
         self
     }
 
@@ -305,18 +314,21 @@ impl ListRow {
         self
     }
 
+    pub(crate) fn colors(&self) -> RowColors {
+        row_colors(
+            self.cursor,
+            self.current,
+            self.disabled.is_none(),
+            self.title_role,
+            self.skin,
+            self.ground,
+        )
+    }
+
     /// The pressable part of the row, as assistive technology sees it.
     pub fn main(&mut self) -> Stateful<Div> {
         let skin = self.skin;
-        let enabled = self.disabled.is_none();
-        let colors = row_colors(
-            self.cursor,
-            self.current,
-            enabled,
-            self.title_role,
-            skin,
-            self.ground,
-        );
+        let colors = self.colors();
         let detail = self.disabled.clone().or_else(|| self.detail.clone());
         let two_lines = detail.is_some() || !self.chips.is_empty();
         let highlights: Vec<_> = clean_matches(&self.title, &self.matches)
@@ -424,7 +436,13 @@ impl ListRow {
                                     .font_weight(colors.weight)
                                     .text_color(colors.title)
                                     .overflow_hidden()
-                                    .text_ellipsis()
+                                    .map(|d| {
+                                        if self.path {
+                                            d.text_ellipsis_start()
+                                        } else {
+                                            d.text_ellipsis()
+                                        }
+                                    })
                                     .whitespace_nowrap()
                                     .child(title),
                             ),
@@ -501,14 +519,7 @@ impl RenderOnce for ListRow {
             self.cursor |= handle.is_focused(window);
             self.focus = Some(handle);
         }
-        let colors = row_colors(
-            self.cursor,
-            self.current,
-            enabled,
-            self.title_role,
-            skin,
-            self.ground,
-        );
+        let colors = self.colors();
         let ring = focus_ring(skin, self.ground);
         let shown = self.shown;
         let mut main = self.main();
@@ -549,7 +560,7 @@ impl RenderOnce for ListRow {
             .when_some(self.tooltip.take(), |d, text| {
                 with_pointer_tooltip(d, text, skin)
             });
-        let control = crate::design::a11y::Control::new(main, enabled);
+        let control = crate::design::a11y::Control::new(main, enabled).observed();
         div()
             .group(ROW_GROUP)
             .flex()
@@ -853,6 +864,18 @@ impl RenderOnce for Row {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn evidence_paths_keep_the_filename_and_offer_the_complete_path() {
+        let [picture, first, second] = crate::review_panels::evidence_rows(Skin::new(true));
+        assert!(!picture.path);
+        for (row, file) in [(first, "wide.png"), (second, "compact.png")] {
+            let full = format!("assets/images/new-design/shared/common/screens/{file}");
+            assert!(row.path);
+            assert_eq!(row.title.as_str(), full);
+            assert_eq!(row.tooltip.as_deref(), Some(full.as_str()));
+        }
+    }
 
     #[test]
     fn a_row_can_be_cursor_and_current_at_once() {

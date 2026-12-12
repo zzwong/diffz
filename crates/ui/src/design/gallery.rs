@@ -1287,6 +1287,7 @@ impl Gallery {
                 files.into_iter().enumerate().map(|(ix, path)| {
                     let pick = pick.clone();
                     list_row(SharedString::from(format!("row-live-{ix}")), path, skin)
+                        .path()
                         .on(on)
                         .current(ix == self.current)
                         .on_click(move |_, window, cx| pick(ix, window, cx))

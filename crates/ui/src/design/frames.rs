@@ -399,7 +399,7 @@ impl RenderOnce for TitleSelector {
             .relative()
             .flex()
             .min_w_0()
-            .child(with_ring(control, ring, self.shown))
+            .child(with_ring(control, ring, self.shown).test_support())
             .children(self.anchor.as_ref().map(AnchorSlot::probe))
     }
 }
