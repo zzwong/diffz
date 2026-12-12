@@ -471,7 +471,7 @@ impl RenderOnce for CodeExcerpt {
                             .min_w_0()
                             .mono()
                             .text_color(text)
-                            .overflow_hidden()
+                            .text_ellipsis()
                             .line_clamp(2)
                             .child(code(
                                 row,

@@ -256,7 +256,8 @@ state directory and opens no review.
   Show the target and at most one neighbour either side, keeping the end of
   a long range. Give the target's number stronger ink. Use the diff's signs,
   four-column tabs, syntax spans and word changes, with the colours solved
-  against each line or changed word. Keep long lines inside the card. A line
+  against each line or changed word. Wrap long lines inside the card and
+  show an ellipsis when code extends beyond two visual lines. A line
   without a verified anchor says the excerpt is unavailable. A file comment
   has no excerpt. Share row offsets and background highlighting across cards
   on the same hunk side. Request decoration only where the excerpt meets
