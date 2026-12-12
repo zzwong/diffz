@@ -1590,9 +1590,14 @@ impl Gallery {
                         .flex_col()
                         .gap(SPACE_8)
                         .child(panel_summary(
-                            "Open review",
+                            "Local review",
                             "This review covers 4 files.",
                             cells,
+                            skin,
+                            on,
+                        ))
+                        .child(review_title(
+                            "greeting · main…shorter-greeting · f07109fd1b3c → 1d968710fb72",
                             skin,
                             on,
                         ))

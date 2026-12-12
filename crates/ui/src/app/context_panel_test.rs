@@ -477,6 +477,29 @@ fn description_reveals_commit_actions_in_a_long_range(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_long_local_title_gives_both_revisions_the_full_panel_width(cx: &mut TestAppContext) {
+    let mut review = opened("greeting.txt", "Hello");
+    let title = "/projects/examples/greeting/demo · base…main · f07109fd1b3c → 1d968710fb72";
+    review.snapshot.title = title.into();
+    let (_, visual) = description(review, cx);
+    visual.update(|window, _| {
+        let heading = window.find("review-title");
+        assert_eq!(heading.label(), Some(title));
+        let revisions = window.find("review-revisions").bounds();
+        assert!(revisions.top() > heading.bounds().top());
+        assert_eq!(
+            revisions.size.width,
+            heading.bounds().size.width - crate::design::TEXT_EDGE * 2.
+        );
+        assert_eq!(
+            revisions.size.height,
+            px(crate::design::Role::Title.line_height())
+        );
+        assert_eq!(heading.bounds().intersect(&revisions), revisions);
+    });
+}
+
+#[gpui_kit::test]
 fn description_reveals_release_actions_and_notes(cx: &mut TestAppContext) {
     let mut review = entire_review();
     let remote = review.snapshot.remote.as_mut().unwrap();

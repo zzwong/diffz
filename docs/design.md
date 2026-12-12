@@ -333,7 +333,10 @@ findings or discussions. Check results never stand in for a review decision.
 An individual vote says “Approval recorded”, not that the review is approved.
 A read-only compare says checks were not captured, not that none were reported.
 The count and caption use inks solved for the current fill. Keyboard focus
-adds a ring without changing that fill.
+adds a ring without changing that fill. Below the shortcuts, `review_title`
+wraps the repository and range and gives the two short revisions a full
+line with the shared arrow. Show All Files returns focus to the selector
+before the action disappears.
 
 In Checks, a saved fact, including a gate that Entire reports as stale, uses
 `note`. A failed read or malformed result uses a Danger `notice`. Older

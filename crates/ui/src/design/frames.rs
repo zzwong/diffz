@@ -16,6 +16,32 @@ use std::{cell::Cell, rc::Rc};
 
 pub type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// A local range can fill the panel on its own. Give the short revisions
+/// their own line rather than dividing its width with the repository path.
+pub fn review_title(title: &str, skin: Skin, ground: Ground) -> Stateful<Div> {
+    let ink = skin.ink(Ink::Text, skin.ground(ground));
+    let heading = div()
+        .id("review-title")
+        .role(Role::Heading)
+        .aria_level(2)
+        .aria_label(title.to_owned())
+        .px(TEXT_EDGE)
+        .ty(Ty::Title)
+        .text_color(ink)
+        .whitespace_normal();
+    if let Some((name, revisions)) = title.rsplit_once(" · ")
+        && revisions.contains(super::ARROW)
+    {
+        heading.child(super::with_arrows(name, ink)).child(
+            super::with_arrows(revisions, ink)
+                .id("review-revisions")
+                .test_support(),
+        )
+    } else {
+        heading.child(super::with_arrows(title, ink))
+    }
+}
+
 /// A panel's status and explanation, followed by shortcuts to its other views.
 pub fn panel_summary(
     status: &'static str,

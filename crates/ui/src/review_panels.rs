@@ -2,11 +2,10 @@ use crate::{
     app::Workbench,
     commands::Command,
     design::{
-        Role, SPACE_8, SPACE_12, TEXT_EDGE, TypeStyle as _, list_row, markdown, menu, menu_row,
-        panel_empty, panel_header, panel_summary, section_heading, summary_cell, title_selector,
-        with_arrows,
+        SPACE_8, SPACE_12, list_row, markdown, menu, menu_row, panel_empty, panel_header,
+        panel_summary, review_title, section_heading, summary_cell, title_selector,
     },
-    theme::{Ground, Ink},
+    theme::Ground,
 };
 use diffz_core::{
     domain::{ProviderId, Snapshot},
@@ -286,18 +285,13 @@ impl Workbench {
             ))
         });
         let summary = panel_summary(status, sentence, cells, skin, on);
-        let title_ink = skin.ink(Ink::Text, skin.ground(on));
         let mut out = vec![
             active
                 .description_list
                 .item("review-summary", summary)
                 .into_any_element(),
-            div()
-                .px(TEXT_EDGE)
-                .ty(Role::Title)
-                .text_color(title_ink)
-                .whitespace_normal()
-                .child(with_arrows(&active.snapshot.title, title_ink))
+            review_title(&active.snapshot.title, skin, on)
+                .test_support()
                 .into_any_element(),
         ];
         let mut sections = false;

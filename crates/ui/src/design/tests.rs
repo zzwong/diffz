@@ -81,6 +81,12 @@ fn review_titles_keep_the_full_name_and_dividers_explain_their_keys(cx: &mut Tes
 fn every_block_tells_assistive_technology_its_role_and_name(_: &mut TestAppContext) {
     let skin = Skin::new(true);
     let on = Ground::Raised;
+    let title = "greeting · main…shorter · f07109fd1b3c → 1d968710fb72";
+    let heading = review_title(title, skin, on);
+    assert_eq!(
+        assert_named("review title", &heading, Role::Heading).label(),
+        Some(title)
+    );
     let cell = summary_cell("summary", "Comments", 12, skin, on, |_, _, _| {});
     assert_eq!(
         assert_named("summary cell", &cell, Role::Button).label(),
