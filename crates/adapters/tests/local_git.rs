@@ -638,6 +638,7 @@ fn renamed_file_is_listed_under_the_commit_that_renamed_it() {
         [CommitFile {
             path: "new.txt".into(),
             previous: Some("old.txt".into()),
+            deleted: false,
         }]
     );
     let files: Vec<_> = s
@@ -655,6 +656,49 @@ fn renamed_file_is_listed_under_the_commit_that_renamed_it() {
     assert_eq!(
         shape,
         [(Some(0), vec!["new.txt"]), (Some(1), vec!["new.txt"])]
+    );
+}
+
+#[test]
+fn reused_paths_do_not_inherit_deleted_files_commits() {
+    let d = repository();
+    let root = d.path();
+    commit_file(root, "green.txt", "green guide\n", &["base"]);
+    git(root, &["tag", "base"]);
+    commit_file(root, "first.txt", "draft one\n", &["first draft"]);
+    commit_file(root, "second.txt", "draft two\n", &["second draft"]);
+    git(root, &["mv", "first.txt", "blue.txt"]);
+    git(root, &["mv", "second.txt", "red.txt"]);
+    git(root, &["commit", "-m", "move drafts"]);
+    git(root, &["rm", "blue.txt", "red.txt"]);
+    git(root, &["commit", "-m", "drop drafts"]);
+    commit_file(root, "blue.txt", "sea\n", &["new blue"]);
+    commit_file(root, "green.txt", "green guide\nwoods\n", &["edit green"]);
+    git(root, &["mv", "green.txt", "red.txt"]);
+    git(root, &["commit", "-m", "new red"]);
+    commit_file(root, "red.txt", "green guide\nwoods\noak\n", &["edit red"]);
+
+    let s = compare(root, "base", "HEAD");
+    let commits = &s.overview.commits.as_ref().unwrap().commits;
+    let files: Vec<_> = s
+        .patch
+        .files
+        .iter()
+        .map(|f| (f.id.clone(), f.display_path()))
+        .collect();
+    let groups = group_by_commit(commits, &files);
+    let shape: Vec<(Option<usize>, Vec<&str>)> = groups
+        .iter()
+        .map(|(c, f)| (*c, f.iter().map(|(_, p)| p.as_str()).collect()))
+        .collect();
+    assert_eq!(
+        shape,
+        [
+            (Some(4), vec!["blue.txt"]),
+            (Some(5), vec!["red.txt"]),
+            (Some(6), vec!["red.txt"]),
+            (Some(7), vec!["red.txt"]),
+        ]
     );
 }
 

@@ -708,19 +708,16 @@ fn parse_log(raw: &[u8]) -> Result<Vec<CommitInfo>> {
             .last_mut()
             .ok_or("Git listed a file before its commit")?;
         // Renames and copies name the source first, then the destination.
-        let file = if matches!(token.first(), Some(b'R' | b'C')) {
-            let previous = path(tokens.next())?;
-            CommitFile {
-                path: path(tokens.next())?,
-                previous: Some(previous),
-            }
+        let previous = if matches!(token.first(), Some(b'R' | b'C')) {
+            Some(path(tokens.next())?)
         } else {
-            CommitFile {
-                path: path(tokens.next())?,
-                previous: None,
-            }
+            None
         };
-        commit.files.push(file);
+        commit.files.push(CommitFile {
+            path: path(tokens.next())?,
+            previous,
+            deleted: token == b"D",
+        });
     }
     Ok(commits)
 }

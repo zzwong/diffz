@@ -79,6 +79,9 @@ pub struct CommitFile {
     /// The path this commit renamed or copied the file from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous: Option<String>,
+    /// A deletion separates earlier uses of the path from a later replacement.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
 }
 
 impl CommitInfo {
@@ -119,14 +122,23 @@ impl CommitList {
 /// A file renamed inside the range is found under its head path in the commits before the rename.
 pub fn commits_by_path(commits: &[CommitInfo]) -> HashMap<&str, Vec<usize>> {
     let mut paths: HashMap<&str, Vec<usize>> = HashMap::new();
-    // Newest first, each earlier name maps to the name the file has at the head.
-    let mut renamed: HashMap<&str, &str> = HashMap::new();
+    let mut heads: HashMap<&str, Option<&str>> = HashMap::new();
     for (i, c) in commits.iter().enumerate().rev() {
         for f in &c.files {
-            let head = renamed.get(f.path.as_str()).copied().unwrap_or(&f.path);
-            paths.entry(head).or_default().push(i);
+            let path = f.path.as_str();
+            // A final deletion belongs to the range diff. A deletion before a later use
+            // ends the search for that file, including under its earlier names.
+            let head = match heads.get(path) {
+                None => Some(path),
+                Some(_) if f.deleted => None,
+                Some(&head) => head,
+            };
+            heads.insert(path, head);
+            if let Some(head) = head {
+                paths.entry(head).or_default().push(i);
+            }
             if let Some(previous) = &f.previous {
-                renamed.insert(previous, head);
+                heads.insert(previous, head);
             }
         }
     }
@@ -184,6 +196,7 @@ mod tests {
                 .map(|(path, previous)| CommitFile {
                     path: (*path).into(),
                     previous: previous.map(Into::into),
+                    deleted: false,
                 })
                 .collect(),
         }
@@ -258,6 +271,22 @@ mod tests {
         assert_eq!(list.open_request(2), None);
         list.root = None;
         assert_eq!(list.open_request(1), None);
+    }
+
+    #[test]
+    fn saved_commit_files_without_deletion_status_still_load() {
+        let file: CommitFile =
+            serde_json::from_str(r#"{"path":"new.rs","previous":"old.rs"}"#).unwrap();
+        assert!(!file.deleted);
+        assert_eq!(file.previous.as_deref(), Some("old.rs"));
+    }
+
+    #[test]
+    fn final_deletion_keeps_earlier_edits() {
+        let mut deletion = commit("c2", Some("c1"), &[("gone.rs", None)]);
+        deletion.files[0].deleted = true;
+        let commits = [commit("c1", None, &[("gone.rs", None)]), deletion];
+        assert_eq!(commits_by_path(&commits)["gone.rs"], [0, 1]);
     }
 
     #[test]
