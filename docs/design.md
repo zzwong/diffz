@@ -286,8 +286,19 @@ state directory and opens no review.
   pane is narrower than 520 px. A picture fits the space it is given and is
   never enlarged. If the device cannot draw the padded texture, the card
   and viewer show a notice instead of a blank mat.
+- `media/description.rs`: `DescriptionImage` sits between selectable paragraphs
+  on the text edge. A Base mat holds the declared ratio at the available width,
+  capped at the declared width with a 216 px floor for readable notices. The
+  height stays between two two-line rows (88 px) and 440 px. An unsized image
+  starts at the lower bound and takes its first decoded ratio once. The picture
+  fits inside a 6 px inset. Captions say what is pending or why a read failed.
+  Only a consent prompt names the full host and offers Load, with extra lines
+  for long names. Each action has its own focus stop. Enter or a click on a
+  picture opens the fitted viewer without comparison controls. Esc reveals the
+  same picture again. The Media page demonstrates Load with a bundled picture.
 - `markdown.rs`: the rendered-Markdown style for descriptions and comments, and
-  `markdown`, which applies it at the body size.
+  `markdown`, which applies it at the body size. `description_text` disables
+  image resolution during both measurement and painting.
 - `a11y.rs`: the disabled state that assistive technology reads, and the
   arrow-key walk through a menu's rows. Every block also sets its own role
   and name.

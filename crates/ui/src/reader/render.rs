@@ -23,6 +23,7 @@ fn find_count(query_empty: bool, shown: usize, hits: usize) -> Option<String> {
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         diffz_core::timing::mark_once("first render");
+        self.prepare_description(cx);
         for image in self.media.take_retired() {
             cx.drop_image(image, Some(window));
         }
@@ -116,13 +117,15 @@ impl Render for Workbench {
         }
         // Image cards choose their arrangement from the space beside the panels.
         let overlay_inspector = !self.showing_home && self.layout_panels(window);
-        source = source.child(if self.rich_active() {
-            self.rich_view(cx)
-        } else if let Some(compare) = self.image_compare(window, cx) {
-            compare
-        } else {
-            self.reader(cx)
-        });
+        if !self.showing_home {
+            source = source.child(if self.rich_active() {
+                self.rich_view(cx)
+            } else if let Some(compare) = self.image_compare(window, cx) {
+                compare
+            } else {
+                self.reader(cx)
+            });
+        }
         let mut body = div()
             .h_flex()
             .items_stretch()

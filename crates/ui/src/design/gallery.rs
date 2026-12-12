@@ -105,6 +105,9 @@ pub struct Gallery {
     panel_width: Pixels,
     reason: Option<SharedString>,
     pictures: media::Pictures,
+    description_focus: [FocusHandle; 2],
+    description_anchor: AnchorSlot,
+    description_loaded: bool,
     animation_focus: [FocusHandle; 2],
     animation_pane: AnchorSlot,
     viewer: Option<(media::Pair, MediaSide)>,
@@ -176,6 +179,13 @@ impl Gallery {
             });
         })
         .detach();
+        let description_focus = [cx.focus_handle(), cx.focus_handle()];
+        for handle in &description_focus {
+            cx.on_focus(handle, window, |g, _, cx| {
+                g.reveal_sample(&g.description_anchor, cx)
+            })
+            .detach();
+        }
         let animation_focus = [cx.focus_handle(), cx.focus_handle()];
         for handle in &animation_focus {
             cx.on_focus(handle, window, Self::reveal_animation).detach();
@@ -242,6 +252,9 @@ impl Gallery {
             panel_width: SAMPLE_ROW_WIDTH / 2.,
             reason: None,
             pictures: media::Pictures::Pending,
+            description_focus,
+            description_anchor: AnchorSlot::new(),
+            description_loaded: false,
             animation_focus,
             animation_pane: AnchorSlot::new(),
             viewer: None,

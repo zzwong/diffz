@@ -18,6 +18,13 @@ pub fn markdown(
         .selectable(true)
 }
 
+/// The projection contains only selectable prose. Guard measurement as well as
+/// paint against markup that Kit might interpret differently from the parser.
+pub(crate) fn description_text(index: usize, text: SharedString, skin: Skin) -> TextView {
+    markdown(("description-prose", index), text, skin, Ground::Surface)
+        .image_source(|_| gpui_kit::ImageSource::Custom(std::sync::Arc::new(|_, _| None)))
+}
+
 /// Body 13, h1 16, h2 14, h3 and below 13, headings Semibold.
 pub fn markdown_style(skin: Skin, ground: Ground) -> TextViewStyle {
     markdown_style_sized(skin, ground, Ty::Body.size())

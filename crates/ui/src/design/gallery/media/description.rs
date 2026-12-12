@@ -1,0 +1,70 @@
+use super::*;
+
+impl Gallery {
+    pub(super) fn description_specimen(&self, picture: &Picture, cx: &mut Context<Self>) -> Div {
+        let skin = self.skin();
+        let ready = || ImageMat::Ready(picture.image.clone(), picture.width, picture.height);
+        let external = if self.description_loaded {
+            ready()
+        } else {
+            ImageMat::Load("images.example.org".into())
+        };
+        let samples = [
+            ImageMat::Pending,
+            ready(),
+            ImageMat::Failed("Image redirect blocked.".into()),
+            ImageMat::Pending,
+            external,
+            ImageMat::Failed("This image source is blocked.".into()),
+        ];
+        let row = div()
+            .flex()
+            .flex_wrap()
+            .gap(SPACE_12)
+            .relative()
+            .child(self.description_anchor.probe());
+        let mut row = row;
+        for (index, mat) in samples.into_iter().enumerate() {
+            let focus = match index {
+                1 => Some(&self.description_focus[0]),
+                4 => Some(&self.description_focus[1]),
+                _ => None,
+            };
+            let load = matches!(mat, ImageMat::Load(_));
+            let dimensions =
+                (index < 3 || matches!(mat, ImageMat::Ready(..))).then_some((320, 200));
+            let block = DescriptionImage {
+                index,
+                name: "Canvas",
+                dimensions,
+                mat,
+                focus,
+                on: Ground::Raised,
+            };
+            let open = Self::act(cx, move |g, _: (), window, cx| {
+                let handle = &g.description_focus[usize::from(index == 4)];
+                if load {
+                    g.description_loaded = true;
+                    handle.focus(window, cx);
+                } else {
+                    g.viewer_return = Some(handle.clone());
+                    g.viewer = Some((Pair::Description, MediaSide::Before));
+                    g.viewer_focus.focus(window, cx);
+                }
+            });
+            row = row.child(
+                div()
+                    .w(LABEL_WIDTH)
+                    .child(block.draw(skin, move |_, w, c| open((), w, c))),
+            );
+        }
+        specimen(
+            "Description",
+            Some(
+                "A declared size holds its space. Load uses a bundled image. Enter opens it; Esc returns here.",
+            ),
+            skin,
+            row,
+        )
+    }
+}

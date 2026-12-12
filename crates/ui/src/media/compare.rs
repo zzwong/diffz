@@ -32,7 +32,7 @@ impl Workbench {
                 .store
                 .as_ref()
                 .and_then(|store| {
-                    store.state(&ImageKey {
+                    store.state(&ImageKey::File {
                         file: file_id.clone(),
                         side,
                     })
@@ -128,13 +128,20 @@ impl Workbench {
     ) {
         for job in jobs {
             let slots = self.media.slots.clone();
+            let read = self.media.read(&job.key);
+            let transport = self.media.transport.clone();
             let services = self.services.clone();
             let snapshot = snapshot.clone();
             cx.spawn(async move |this, cx| {
                 let work = job.clone();
                 let outcome = cx
                     .background_spawn(async move {
-                        slots.run(|| load(&*services, &snapshot, &work)).await
+                        slots
+                            .run(|| match read {
+                                Some(read) => read.run(&*services, &snapshot, &work, &transport),
+                                None => load(&*services, &snapshot, &work),
+                            })
+                            .await
                     })
                     .await;
                 let _ = this.update(cx, |app, cx| app.media_finished(job, outcome, cx));
@@ -156,6 +163,18 @@ impl Workbench {
             return;
         };
         let next = store.finish(job.generation, &job.key, outcome);
+        if let ImageKey::Description(i) = job.key
+            && let Some(ImageState::Ready(ready)) = store.state(&job.key)
+            && let Some(Part::Image(image)) = self
+                .media
+                .description
+                .as_mut()
+                .and_then(|d| d.parts.get_mut(i))
+        {
+            image
+                .natural
+                .get_or_insert((ready.facts.width, ready.facts.height));
+        }
         self.run_media_jobs(&snapshot, next, cx);
         cx.notify();
     }

@@ -1,6 +1,7 @@
 //! The media page: the card that holds one version of an image in each of its states, the
 //! pair a changed image is compared in, and the viewer. The pictures are bundled with the
 //! crate and decoded once when the gallery opens.
+mod description;
 use super::*;
 use diffz_core::{media, provider::Cancellation};
 use std::sync::Arc;
@@ -19,12 +20,14 @@ pub(super) enum Pictures {
 pub(super) enum Pair {
     Settings,
     Animation,
+    Description,
 }
 
 impl Pair {
     fn select(self, side: MediaSide, pictures: &[Picture; 4]) -> (&'static str, &Picture) {
         let [before, after, gif, webp] = pictures;
         match (self, side) {
+            (Self::Description, _) => ("Canvas", before),
             (Self::Settings, MediaSide::Before) => (PATH, before),
             (Self::Settings, MediaSide::After) => (PATH, after),
             (Self::Animation, MediaSide::Before) => ("dusk.gif", gif),
@@ -188,6 +191,7 @@ impl Gallery {
             before.width, before.height, after.width, after.height
         );
         let states = vec![
+            self.description_specimen(&before, cx),
             specimen(
                 "Changed",
                 Some("Old beside new on the page ground. A size change is named above."),
@@ -338,8 +342,8 @@ impl Gallery {
         let (path, picture) = pair.select(side, pictures);
         let close = Self::act(cx, |g, _: (), _, _| g.viewer = None);
         let keys = Self::act(cx, move |g, key: String, window, cx| match key.as_str() {
-            "left" => g.viewer = Some((pair, MediaSide::Before)),
-            "right" => g.viewer = Some((pair, MediaSide::After)),
+            "left" if pair != Pair::Description => g.viewer = Some((pair, MediaSide::Before)),
+            "right" if pair != Pair::Description => g.viewer = Some((pair, MediaSide::After)),
             "enter" => {
                 g.viewer = None;
                 if let Some(to) = g.viewer_return.clone() {
@@ -348,33 +352,43 @@ impl Gallery {
             }
             _ => {}
         });
-        let overlay = media_overlay("gallery-viewer", path, side, picture.animated, skin, window)
-            .focus(&self.viewer_focus)
-            .return_focus(self.viewer_return.clone())
-            .on_dismiss(move |window, cx| close((), window, cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .p(SPACE_12)
-                    .rounded(RADIUS_MD)
-                    .bg(skin.ground(Ground::Base))
-                    .border_1()
-                    .border_color(skin.border)
-                    .child(image_fill(
-                        picture.image.clone(),
-                        picture.width,
-                        picture.height,
-                        skin,
-                    )),
-            )
-            .footer(key_hints_without_enter(
-                "gallery-viewer-keys",
-                &[("← →", "Before or after"), ("Esc", "Close")],
+        let overlay = if pair == Pair::Description {
+            picture_overlay(
+                path,
+                picture.image.clone(),
+                picture.width,
+                picture.height,
                 skin,
-                Ground::Raised,
-            ));
+            )
+        } else {
+            media_overlay("gallery-viewer", path, side, picture.animated, skin, window)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .p(SPACE_12)
+                        .rounded(RADIUS_MD)
+                        .bg(skin.ground(Ground::Base))
+                        .border_1()
+                        .border_color(skin.border)
+                        .child(image_fill(
+                            picture.image.clone(),
+                            picture.width,
+                            picture.height,
+                            skin,
+                        )),
+                )
+                .footer(key_hints_without_enter(
+                    "gallery-viewer-keys",
+                    &[("← →", "Before or after"), ("Esc", "Close")],
+                    skin,
+                    Ground::Raised,
+                ))
+        }
+        .focus(&self.viewer_focus)
+        .return_focus(self.viewer_return.clone())
+        .on_dismiss(move |window, cx| close((), window, cx));
         // The overlay keeps focus inside its card, so the keys bubble up through here. The
         // wrapper covers the window because the overlay sizes itself from its parent.
         div()
@@ -452,7 +466,8 @@ mod tests {
             });
         };
         let at = |cx: &mut VisualTestContext| gallery.read_with(cx, |g, _| g.viewer);
-        cx.simulate_keystrokes("tab tab tab tab tab tab tab");
+        // The ready description and Load are stops before the comparison cards.
+        cx.simulate_keystrokes("tab tab tab tab tab tab tab tab tab");
         for (side, arrow, other) in [
             (MediaSide::Before, "right", MediaSide::After),
             (MediaSide::After, "left", MediaSide::Before),

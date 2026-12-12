@@ -1,0 +1,205 @@
+use super::*;
+use crate::review_panels::ContextKind;
+use gpui_kit::{ScrollDelta, Task, Window, point, px, size};
+
+fn review(body: &str) -> Opened {
+    let mut snapshot = crate::media::tests::hosted(&["shot.png"]);
+    snapshot.overview.description = Some(body.into());
+    Opened {
+        snapshot,
+        drafts: vec![],
+        view: SavedView::default(),
+    }
+}
+
+fn settle(visual: &mut VisualTestContext) {
+    for _ in 0..4 {
+        visual.update(|window, cx| window.render_frame(cx));
+        visual.run_until_parked();
+    }
+}
+
+fn open<'a>(
+    cx: &'a mut TestAppContext,
+    body: &str,
+    blobs: Arc<Blobs>,
+) -> (Entity<Workbench>, &'a mut VisualTestContext) {
+    let (app, v) = crate::app::rich_ownership_test::rooted_workbench(cx);
+    v.update(|_, cx| crate::commands::bind(cx));
+    v.simulate_resize(size(px(900.), px(620.)));
+    v.update(|w, cx| {
+        app.update(cx, |app, cx| {
+            app.services = blobs;
+            app.install(review(body), vec![], cx);
+            app.overview_width = 280.;
+            app.inspector_visible = true;
+            app.choose_kind(ContextKind::Description, w, cx);
+        })
+    });
+    settle(v);
+    (app, v)
+}
+
+fn revealed(window: &Window, index: usize) {
+    let viewport = window.find("overview-scroll-description").bounds();
+    let image = window.find(("description-image", index));
+    assert_eq!(image.focused(), Some(true), "{:?}", image.path());
+    let ring = image.bounds().dilate(px(3.));
+    assert!(
+        image.visible() && viewport.intersect(&ring) == ring,
+        "{ring:?} outside {viewport:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn description_tab_reveals_each_occurrence_and_escape_restores_the_visible_opener(
+    cx: &mut TestAppContext,
+) {
+    let blobs = Arc::new(Blobs::default());
+    let body =
+        "<img width='320' height='200' src='https://example.org/demo' alt='Canvas'>\n\n".repeat(9);
+    let (app, v) = open(cx, &body, blobs.clone());
+    let reads = || blobs.images.lock().unwrap().len();
+    assert!((1..=3).contains(&reads()), "{} initial requests", reads());
+    v.update(|w, cx| {
+        w.press("tab", cx);
+        w.press("tab", cx);
+        revealed(w, 0);
+        w.scroll(
+            "overview-scroll-description",
+            ScrollDelta::Pixels(point(px(0.), px(-2000.))),
+            cx,
+        );
+    });
+    settle(v);
+    assert!(reads() < 9);
+    v.update(|w, cx| {
+        assert!(!w.find(("description-image", 0usize)).visible());
+        assert!(w.find(("description-image", 8usize)).visible());
+        let last = &app
+            .read(cx)
+            .media
+            .description
+            .as_ref()
+            .unwrap()
+            .image(8)
+            .unwrap()
+            .picture;
+        assert!(blobs.images.lock().unwrap().contains(&last.source));
+        w.press("tab", cx);
+        revealed(w, 1);
+        w.press("enter", cx);
+    });
+    settle(v);
+    v.update(|w, cx| {
+        assert!(app.read(cx).media.viewer_focus.is_focused(w));
+        w.press("right", cx);
+        w.scroll(
+            "overview-scroll-description",
+            ScrollDelta::Pixels(point(px(0.), px(-800.))),
+            cx,
+        );
+        assert!(app.read(cx).media.viewer_focus.is_focused(w));
+        w.press("escape", cx);
+        w.render_frame(cx);
+        revealed(w, 1);
+        w.scroll(
+            "overview-scroll-description",
+            ScrollDelta::Pixels(point(px(0.), px(-800.))),
+            cx,
+        );
+        w.press("shift-tab", cx);
+        revealed(w, 0);
+    });
+}
+
+#[gpui_kit::test]
+fn description_reveals_load_and_the_larger_focused_picture(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let body = "![Canvas](https://images.example.org/a)\n\n".repeat(8);
+    let (_, v) = open(cx, &body, blobs.clone());
+    v.update(|w, cx| {
+        for _ in 0..8 {
+            w.press("tab", cx);
+        }
+        let viewport = w.find("overview-scroll-description").bounds();
+        let prompt = w.find(("description-image", 6usize)).bounds();
+        assert_eq!(viewport.intersect(&prompt), prompt);
+        assert_eq!(prompt.size.height, px(88.));
+        w.press("enter", cx);
+    });
+    settle(v);
+    assert_eq!(blobs.images.lock().unwrap().len(), 1);
+    v.update(|w, _| {
+        assert!(w.find(("description-image", 6usize)).bounds().size.height > px(150.));
+        revealed(w, 6);
+    });
+}
+
+#[gpui_kit::test]
+fn description_hidden_panel_drops_transport_waiting_for_a_shared_slot(cx: &mut TestAppContext) {
+    let holds = cx.update(crate::media::hold_decode_slots);
+    let blobs = Arc::new(Blobs::default());
+    let body = "![Canvas](https://example.org/a)\n\n".repeat(8);
+    let (app, v) = open(cx, &body, blobs.clone());
+    v.update(|w, cx| {
+        app.update(cx, |app, cx| {
+            assert_eq!(app.media.store.as_ref().unwrap().in_flight(), 2);
+            app.choose_kind(ContextKind::Checks, w, cx);
+        })
+    });
+    settle(v);
+    drop(holds);
+    settle(v);
+    assert!(blobs.images.lock().unwrap().is_empty());
+    v.update(|_, cx| assert_eq!(app.read(cx).media.store.as_ref().unwrap().in_flight(), 0));
+}
+
+#[gpui_kit::test]
+fn description_consent_is_per_occurrence_and_expires_on_same_snapshot_refresh(
+    cx: &mut TestAppContext,
+) {
+    let blobs = Arc::new(Blobs::default());
+    let body = "![Canvas](https://images.example.org/a)\n\n![Second](https://images.example.org/a)";
+    let (app, v) = open(cx, body, blobs.clone());
+    assert!(blobs.images.lock().unwrap().is_empty());
+    v.update(|w, cx| {
+        w.press("tab", cx);
+        w.press("tab", cx);
+        w.press("enter", cx);
+    });
+    settle(v);
+    assert_eq!(blobs.images.lock().unwrap().len(), 1);
+    let replacement = review(&body.replace("Canvas", "New"));
+    v.update(|w, cx| {
+        revealed(w, 0);
+        app.update(cx, |app, cx| {
+            let active = app.active.as_mut().unwrap();
+            assert_eq!(active.snapshot.id, replacement.snapshot.id);
+            active.view_ack = active.view.revision;
+            app.open_pending(
+                OpenRequest::Fixture("F18".into()),
+                true,
+                Some((Cancellation::default(), Task::ready(Ok(replacement)))),
+                cx,
+            );
+        });
+    });
+    settle(v);
+    v.update(|w, cx| {
+        let app = app.read(cx);
+        assert!(app.context_selector.is_focused(w));
+        assert_eq!(app.media.live(), 0);
+        assert_eq!(
+            app.media
+                .description
+                .as_ref()
+                .unwrap()
+                .image(0)
+                .unwrap()
+                .name(),
+            "New"
+        );
+    });
+    assert_eq!(blobs.images.lock().unwrap().len(), 1);
+}

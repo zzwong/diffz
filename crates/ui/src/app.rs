@@ -248,6 +248,11 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.on_app_quit(|app, _| {
+            app.media.shutdown();
+            async {}
+        })
+        .detach();
         let mut settings = services.settings().unwrap_or_default();
         let theme_changed = theme.is_some() && theme != settings.theme;
         if let Some(theme) = theme {
