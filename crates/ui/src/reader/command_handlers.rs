@@ -399,9 +399,7 @@ impl Workbench {
         cx.notify();
     }
     pub fn accept_offer(&mut self, cx: &mut Context<Self>) {
-        if self.unsaved() {
-            self.status = "Save your drafts before changing revisions.".into();
-            cx.notify();
+        if !self.can_switch_review(cx) {
             return;
         }
         if let Some((opened, reports)) = self.offered.take() {

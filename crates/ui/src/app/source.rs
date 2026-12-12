@@ -184,6 +184,15 @@ impl Workbench {
                 }
                 app.loading = false;
                 app.loading_request = None;
+                // The old editor stays live while the source and lenses load. A choice
+                // list replaces the editor too, even though it arrives as an error.
+                let replaces_editor = match &result {
+                    Ok(_) => !refresh,
+                    Err(error) => error.choices.is_some(),
+                };
+                if replaces_editor && !app.can_switch_review(cx) {
+                    return;
+                }
                 match result {
                     Ok((opened, reports)) if refresh => {
                         if app.active.as_ref().is_some_and(|a| a.snapshot.id != opened.snapshot.id) {
@@ -413,6 +422,16 @@ impl Workbench {
         .detach();
         cx.notify();
     }
+    /// Check before consuming an offer or changing the source used by Refresh.
+    pub(crate) fn can_switch_review(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.handoff_blocker(cx).is_some() {
+            self.status = "Kept the current review. Finish saving before switching reviews.".into();
+            cx.notify();
+            return false;
+        }
+        true
+    }
+
     /// Shows `opened` with `reports`, the lens reports run on its patch.
     pub fn install(&mut self, opened: Opened, reports: Vec<Report>, cx: &mut Context<Self>) {
         let mut opened = opened;

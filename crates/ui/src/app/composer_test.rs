@@ -1,3 +1,4 @@
+mod handoff;
 mod pickers;
 mod targets;
 
