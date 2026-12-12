@@ -368,9 +368,11 @@ impl Workbench {
         ));
         subscriptions.push(cx.subscribe(
             &filter_input,
-            |this: &mut Self, _, event: &InputEvent, cx| {
+            |this: &mut Self, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
-                    this.filter_files(cx);
+                    if !this.browser.filter_grouped(&input.read(cx).value()) {
+                        this.filter_files(cx);
+                    }
                     cx.notify();
                 }
             },

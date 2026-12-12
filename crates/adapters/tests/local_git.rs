@@ -4,6 +4,7 @@ use diffz_adapters::{
     service::Services,
     store::Store,
 };
+use diffz_core::patch::ChangeKind::{Added, Deleted, Modified, Renamed};
 use diffz_core::{
     commits::{COMMIT_LIMIT, CommitFile, EMPTY_TREE_SHA1, group_by_commit},
     patch::{ChangeKind, ContentKind, RowKind},
@@ -638,23 +639,331 @@ fn renamed_file_is_listed_under_the_commit_that_renamed_it() {
         [CommitFile {
             path: "new.txt".into(),
             previous: Some("old.txt".into()),
+            added: false,
+            deleted: false,
         }]
     );
+    assert!(commits[0].files[0].added);
+    assert_eq!(s.patch.files.len(), 1);
+    assert_groups(
+        &s,
+        &[
+            ("add", &[("new.txt", Added)]),
+            ("rename", &[("new.txt", Added)]),
+        ],
+    );
+}
+
+#[test]
+fn reused_paths_do_not_inherit_deleted_files_commits() {
+    let d = repository();
+    let root = d.path();
+    commit_file(root, "green.txt", "green guide\n", &["base"]);
+    git(root, &["tag", "base"]);
+    commit_file(root, "first.txt", "draft one\n", &["first draft"]);
+    commit_file(root, "second.txt", "draft two\n", &["second draft"]);
+    git(root, &["tag", "drafts"]);
+    git(root, &["mv", "first.txt", "blue.txt"]);
+    git(root, &["mv", "second.txt", "red.txt"]);
+    git(root, &["commit", "-m", "move drafts"]);
+    git(root, &["rm", "blue.txt", "red.txt"]);
+    git(root, &["commit", "-m", "drop drafts"]);
+    commit_file(root, "blue.txt", "sea\n", &["new blue"]);
+    commit_file(root, "green.txt", "green guide\nwoods\n", &["edit green"]);
+    git(root, &["mv", "green.txt", "red.txt"]);
+    git(root, &["commit", "-m", "new red"]);
+    commit_file(root, "red.txt", "green guide\nwoods\noak\n", &["edit red"]);
+
+    let blue = ("blue.txt", Added);
+    let red = ("red.txt", Renamed);
+    let drafts = [("first.txt", Deleted), ("second.txt", Deleted)];
+    assert_with_empty_merge(
+        root,
+        "base",
+        &[
+            ("new blue", &[blue]),
+            ("edit green", &[red]),
+            ("new red", &[red]),
+            ("edit red", &[red]),
+        ],
+    );
+    // Starting after both additions makes the original names deletions in the range patch.
+    assert_with_empty_merge(
+        root,
+        "drafts",
+        &[
+            ("move drafts", &drafts),
+            ("drop drafts", &drafts),
+            ("new blue", &[blue]),
+            ("edit green", &[red]),
+            ("new red", &[red]),
+            ("edit red", &[red]),
+        ],
+    );
+}
+
+fn commit_tree(root: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .arg("commit-tree")
+        .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output.stderr);
+    String::from_utf8(output.stdout).unwrap().trim().into()
+}
+
+type ExpectedGroup<'a> = (&'a str, &'a [(&'a str, ChangeKind)]);
+
+fn assert_with_empty_merge(root: &Path, base: &str, expected: &[ExpectedGroup<'_>]) {
+    let linear = compare(root, base, "HEAD");
+    assert_groups(&linear, expected);
+    let side = commit_tree(
+        root,
+        &[&format!("{base}^{{tree}}"), "-p", base, "-m", "empty"],
+    );
+    let join = commit_tree(
+        root,
+        &["HEAD^{tree}", "-p", "HEAD", "-p", &side, "-m", "join"],
+    );
+    let merged = compare(root, base, &join);
+    // Git can list the empty sibling anywhere among the other commits.
+    let commits = &merged.overview.commits.as_ref().unwrap().commits;
+    let original = &linear.overview.commits.as_ref().unwrap().commits;
+    assert_eq!(commits.len(), original.len() + 2);
+    assert!(commits.last().unwrap().files.is_empty());
+    assert_eq!(commits.last().unwrap().other_parents, [side]);
+    assert_groups(&merged, expected);
+}
+
+fn assert_groups(s: &diffz_core::domain::Snapshot, expected: &[ExpectedGroup<'_>]) {
+    let commits = &s.overview.commits.as_ref().unwrap().commits;
     let files: Vec<_> = s
         .patch
         .files
         .iter()
-        .map(|f| (f.id.clone(), f.display_path()))
+        .map(|f| (f.id.clone(), f.display_path(), f.kind))
         .collect();
-    assert_eq!(files.len(), 1);
     let groups = group_by_commit(commits, &files);
-    let shape: Vec<(Option<usize>, Vec<&str>)> = groups
-        .iter()
-        .map(|(c, f)| (*c, f.iter().map(|(_, p)| p.as_str()).collect()))
-        .collect();
-    assert_eq!(
-        shape,
-        [(Some(0), vec!["new.txt"]), (Some(1), vec!["new.txt"])]
+    assert_eq!(groups.len(), expected.len(), "{groups:?}");
+    for ((index, rows), (subject, changes)) in groups.iter().zip(expected) {
+        assert_eq!(commits[index.unwrap()].subject, *subject);
+        assert_eq!(rows.len(), changes.len(), "{subject}");
+        for ((id, path), (name, kind)) in rows.iter().zip(*changes) {
+            let file = s.file(id).unwrap();
+            assert_eq!((path.as_str(), file.kind), (*name, *kind), "{subject}");
+            assert_eq!(file.display_path(), *name);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_and_deleted_file_at_the_same_path_have_separate_groups() {
+    let d = repository();
+    let root = d.path();
+    commit_file(root, "notes", "original\n", &["base"]);
+    commit_file(root, "notes", "edited\n", &["edit"]);
+    git(root, &["rm", "notes"]);
+    git(root, &["commit", "-m", "remove"]);
+    std::os::unix::fs::symlink("new-target", root.join("notes")).unwrap();
+    git(root, &["add", "notes"]);
+    git(root, &["commit", "-m", "link"]);
+    let s = compare(root, "HEAD~3", "HEAD");
+    assert_eq!(s.patch.files.len(), 2);
+    assert_ne!(s.patch.files[0].id, s.patch.files[1].id);
+    let original = ("notes", Deleted);
+    let link = ("notes", Added);
+    assert_groups(
+        &s,
+        &[
+            ("edit", &[original]),
+            ("remove", &[original]),
+            ("link", &[link]),
+        ],
+    );
+    // The same tree reached in one step gives a T in the log, but two patch IDs.
+    let direct = commit_tree(root, &["HEAD^{tree}", "-p", "HEAD~2", "-m", "replace"]);
+    assert_groups(
+        &compare(root, "HEAD~3", &direct),
+        &[("edit", &[original]), ("replace", &[original, link])],
+    );
+}
+
+#[test]
+fn chained_and_simultaneous_moves_keep_their_own_edits() {
+    let d = repository();
+    let root = d.path();
+    commit_file(root, "old", "one long original paragraph\n", &["start"]);
+    commit_file(root, "early", "two\n", &["base"]);
+    git(root, &["tag", "base"]);
+    std::fs::write(root.join("old"), "one long original paragraph\nthree\n").unwrap();
+    std::fs::write(root.join("early"), "two\nfour\n").unwrap();
+    git(root, &["commit", "-am", "edit both"]);
+    git(root, &["mv", "old", "new"]);
+    git(root, &["mv", "early", "mid"]);
+    git(root, &["commit", "-m", "move both"]);
+    commit_file(root, "early", "replacement\n", &["reuse"]);
+    commit_file(root, "mid", "two\nfour\nfive\n", &["edit mid"]);
+    git(root, &["mv", "mid", "late"]);
+    git(root, &["commit", "-m", "move again"]);
+    std::fs::write(
+        root.join("new"),
+        "one long original paragraph\nthree\nsix\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("late"), "two\nfour\nfive\nseven\n").unwrap();
+    git(root, &["commit", "-am", "edit both again"]);
+    let late = ("late", Added);
+    let both = [late, ("new", Renamed)];
+    assert_with_empty_merge(
+        root,
+        "base",
+        &[
+            ("edit both", &both),
+            ("move both", &both),
+            ("reuse", &[("early", Modified)]),
+            ("edit mid", &[late]),
+            ("move again", &[late]),
+            ("edit both again", &both),
+        ],
+    );
+}
+
+#[test]
+fn net_deletion_ignores_a_temporary_replacement() {
+    let d = repository();
+    let root = d.path();
+    commit_file(root, "notes", "original\n", &["base"]);
+    commit_file(root, "notes", "edited\n", &["edit"]);
+    git(root, &["rm", "notes"]);
+    git(root, &["commit", "-m", "remove"]);
+    commit_file(root, "notes", "temporary\n", &["reuse"]);
+    git(root, &["rm", "notes"]);
+    git(root, &["commit", "-m", "remove again"]);
+    assert_with_empty_merge(
+        root,
+        "HEAD~4",
+        &[
+            ("edit", &[("notes", Deleted)]),
+            ("remove", &[("notes", Deleted)]),
+        ],
+    );
+}
+
+#[test]
+fn merge_keeps_the_surviving_side_files_not_their_predecessors() {
+    let d = repository();
+    let root = d.path();
+    commit_file(root, "notes", "original\n", &["base"]);
+    git(root, &["checkout", "-b", "side"]);
+    commit_file(root, "notes", "edited\n", &["edit"]);
+    git(root, &["rm", "notes"]);
+    git(root, &["commit", "-m", "remove"]);
+    commit_file(root, "notes", "replacement\n", &["replace"]);
+    commit_file(root, "draft", "a new file\n", &["add"]);
+    git(root, &["mv", "draft", "guide"]);
+    git(root, &["commit", "-m", "rename"]);
+    let head = commit_tree(
+        root,
+        &["side^{tree}", "-p", "main", "-p", "side", "-m", "join"],
+    );
+    // The merge summarizes the replacement as M and the new, renamed file as A.
+    assert_groups(
+        &compare(root, "main", &head),
+        &[
+            ("replace", &[("notes", Modified)]),
+            ("add", &[("guide", Added)]),
+            ("rename", &[("guide", Added)]),
+            ("join", &[("guide", Added), ("notes", Modified)]),
+        ],
+    );
+}
+
+#[test]
+fn merge_keeps_side_history_when_the_base_advances_past_the_fork() {
+    let d = repository();
+    let root = d.path();
+    commit_file(root, "green.txt", "green guide\n", &["fork"]);
+    git(root, &["tag", "fork"]);
+    git(root, &["commit", "--allow-empty", "-m", "advance"]);
+    git(root, &["checkout", "-b", "side", "fork"]);
+    commit_file(root, "green.txt", "green guide\noak\n", &["edit green"]);
+    git(root, &["mv", "green.txt", "red.txt"]);
+    git(root, &["commit", "-m", "new red"]);
+    commit_file(root, "red.txt", "green guide\noak\nash\n", &["edit red"]);
+
+    // The advance leaves the tree unchanged, so each clean merge takes the side tree.
+    let join = || {
+        commit_tree(
+            root,
+            &["side^{tree}", "-p", "main", "-p", "side", "-m", "join"],
+        )
+    };
+    let renamed = join();
+    git(root, &["rm", "red.txt"]);
+    git(root, &["commit", "-m", "remove red"]);
+    let deleted = join();
+    // Git sees R100 at the merge, but the branch proves this is a new file.
+    commit_file(root, "red.txt", "green guide\n", &["replace"]);
+    let replaced = join();
+    for base in ["fork", "main"] {
+        let red = [("red.txt", Renamed)];
+        assert_groups(
+            &compare(root, base, &renamed),
+            &[
+                ("edit green", &red),
+                ("new red", &red),
+                ("edit red", &red),
+                ("join", &red),
+            ],
+        );
+        let green = [("green.txt", Deleted)];
+        assert_groups(
+            &compare(root, base, &deleted),
+            &[
+                ("edit green", &green),
+                ("new red", &green),
+                ("edit red", &green),
+                ("remove red", &green),
+                ("join", &green),
+            ],
+        );
+        assert_groups(
+            &compare(root, base, &replaced),
+            &[("replace", &red), ("join", &red)],
+        );
+    }
+}
+
+#[test]
+fn merge_deletion_keeps_the_branch_edit_and_deletion() {
+    let d = repository();
+    let root = d.path();
+    commit_file(root, "notes", "original\n", &["base"]);
+    git(root, &["checkout", "-b", "side"]);
+    commit_file(root, "notes", "edited\n", &["edit"]);
+    git(root, &["rm", "notes"]);
+    git(root, &["commit", "-m", "remove"]);
+    // The merge has the branch tree, so its first-parent diff repeats the deletion.
+    let head = commit_tree(
+        root,
+        &["side^{tree}", "-p", "main", "-p", "side", "-m", "join"],
+    );
+    let s = compare(root, "main", &head);
+    let commits = &s.overview.commits.as_ref().unwrap().commits;
+    assert_eq!(commits[2].other_parents, [commits[1].sha.as_str()]);
+    assert_eq!(commits[2].parent, commits[0].parent);
+    assert!(commits[1].files[0].deleted && commits[2].files[0].deleted);
+    assert_groups(
+        &s,
+        &[
+            ("edit", &[("notes", Deleted)]),
+            ("remove", &[("notes", Deleted)]),
+            ("join", &[("notes", Deleted)]),
+        ],
     );
 }
 

@@ -8,7 +8,13 @@ use std::{
     sync::Arc,
 };
 
+struct CommitTree {
+    groups: Vec<RowGroup>,
+    old_paths: HashMap<FileId, String>,
+}
+
 pub(crate) struct FileBrowserState {
+    grouped: Option<CommitTree>,
     pub rows: Arc<Vec<diffz_core::file_tree::TreeRow>>,
     pub collapsed: HashSet<String>,
     pub cursor: usize,
@@ -20,6 +26,7 @@ pub(crate) struct FileBrowserState {
 impl FileBrowserState {
     pub(crate) fn new(focus: FocusHandle) -> Self {
         Self {
+            grouped: None,
             rows: Arc::new(vec![]),
             collapsed: Default::default(),
             cursor: 0,
@@ -35,6 +42,7 @@ impl FileBrowserState {
         old_paths: HashMap<FileId, String>,
         query: &str,
     ) {
+        self.grouped = None;
         let (visible_files, rows) = project(entries, old_paths, &self.collapsed, query);
         self.show(visible_files, rows);
     }
@@ -47,14 +55,25 @@ impl FileBrowserState {
         old_paths: HashMap<FileId, String>,
         query: &str,
     ) {
+        self.grouped = Some(CommitTree { groups, old_paths });
+        self.filter_grouped(query);
+    }
+
+    /// Typing changes only the projection. Reuse the snapshot's commit attribution
+    /// until the source, release filter or grouping changes.
+    pub(crate) fn filter_grouped(&mut self, query: &str) -> bool {
+        let Some(CommitTree { groups, old_paths }) = &self.grouped else {
+            return false;
+        };
         let mut seen = HashSet::new();
-        let visible_files = grouped_rows(&groups, &old_paths, &HashSet::new(), query)
+        let visible_files = grouped_rows(groups, old_paths, &HashSet::new(), query)
             .into_iter()
             .filter_map(|row| row.file)
             .filter(|id| seen.insert(id.clone()))
             .collect();
-        let rows = grouped_rows(&groups, &old_paths, &self.collapsed, query);
+        let rows = grouped_rows(groups, old_paths, &self.collapsed, query);
         self.show(visible_files, rows);
+        true
     }
 
     fn show(&mut self, visible_files: Vec<FileId>, rows: Vec<TreeRow>) {
