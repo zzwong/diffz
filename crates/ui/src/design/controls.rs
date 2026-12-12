@@ -1920,8 +1920,12 @@ impl Disclosure {
         div()
             .id(self.id.clone())
             .role(Role::Button)
-            .aria_label(self.label.clone())
+            .aria_label(match self.count {
+                Some(n) => format!("{}, {n}", self.label).into(),
+                None => self.label.clone(),
+            })
             .aria_expanded(self.expanded)
+            .group("disclosure")
             .min_h(ROW_HEIGHT)
             .px(SPACE_8)
             .flex()
@@ -1945,6 +1949,9 @@ impl Disclosure {
                     .min_w_0()
                     .ty(Ty::Heading)
                     .text_color(text)
+                    .group_hover("disclosure", move |s| {
+                        s.text_color(skin.ink(Ink::Text, hover))
+                    })
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
@@ -1955,6 +1962,9 @@ impl Disclosure {
                     div()
                         .ty(Ty::Caption)
                         .text_color(muted)
+                        .group_hover("disclosure", move |s| {
+                            s.text_color(skin.ink(Ink::Muted, hover))
+                        })
                         .child(count.to_string()),
                 )
             })

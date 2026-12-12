@@ -142,6 +142,14 @@ fn every_block_tells_assistive_technology_its_role_and_name(_: &mut TestAppConte
         assert_named("disclosure", &open.header(), Role::Button).is_expanded(),
         Some(true)
     );
+    for expanded in [false, true] {
+        let thread = disclosure("discussion", "Resolved · Limits", expanded, skin)
+            .panel_item()
+            .count(2);
+        let node = assert_named("resolved discussion", &thread.header(), Role::Button);
+        assert_eq!(node.label(), Some("Resolved · Limits, 2"));
+        assert_eq!(node.is_expanded(), Some(expanded));
+    }
     let mut row = list_row("r", "Open source", skin).disabled("Sign in first.");
     let node = assert_named("list row", &row.main(), Role::ListItem);
     assert_eq!(node.description(), Some("Sign in first."));

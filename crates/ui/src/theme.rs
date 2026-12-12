@@ -234,6 +234,11 @@ impl Skin {
         c(self.solve(self.tone_rgb(tone), fill, READ_RATIO))
     }
 
+    /// A syntax colour on an excerpt's line or changed word.
+    pub fn token_ink(self, token: Token, fill: Hsla) -> Hsla {
+        c(self.solve(to_rgb(self.token(token)), to_rgb(fill), READ_RATIO))
+    }
+
     /// The accent, solved to show at 3:1 on `ground`.
     pub fn focus_ring(self, ground: Ground) -> Hsla {
         self.focus_ring_on(self.ground(ground))
@@ -535,6 +540,28 @@ mod tests {
                 for b in 0..=255u32 {
                     let rgb = Rgb(r as u8, g as u8, b as u8);
                     assert_eq!(to_rgb(c(rgb)), rgb);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn excerpt_inks_read_on_lines_and_changed_words() {
+        for skin in [Skin::new(true), Skin::new(false)] {
+            for fill in [
+                skin.base,
+                skin.added,
+                skin.removed,
+                skin.added_word,
+                skin.removed_word,
+            ] {
+                assert_inks_read_on(skin, fill, "excerpt");
+                for token in Token::ALL {
+                    let ink = skin.token_ink(token, fill);
+                    assert!(
+                        to_rgb(ink).contrast_ratio(to_rgb(fill)) >= READ_RATIO,
+                        "{token:?} on {fill:?}"
+                    );
                 }
             }
         }

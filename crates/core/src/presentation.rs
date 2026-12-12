@@ -156,33 +156,13 @@ pub fn rows(file: &FileChange, split: bool) -> Vec<DisplayRow> {
     // Optional word decoration stays bounded; line identity and hunk eligibility are unaffected.
     let mut words = std::collections::HashMap::new();
     for h in &file.hunks {
-        let mut i = 0;
-        while i < h.rows.len() {
-            if h.rows[i].kind != RowKind::Removed {
-                i += 1;
-                continue;
+        for (old, new) in word_pairs(h) {
+            let (left, right) = crate::inline::word_diff(&old.text, &new.text);
+            if let Some(n) = old.old_line {
+                words.insert((Side::Left, n), left);
             }
-            let start = i;
-            while i < h.rows.len() && h.rows[i].kind == RowKind::Removed {
-                i += 1
-            }
-            let mid = i;
-            while i < h.rows.len() && h.rows[i].kind == RowKind::Added {
-                i += 1
-            }
-            if mid - start != i - mid || mid - start > 32 {
-                continue;
-            }
-            for pair in 0..mid - start {
-                let old = &h.rows[start + pair];
-                let new = &h.rows[mid + pair];
-                let (left, right) = crate::inline::word_diff(&old.text, &new.text);
-                if let Some(n) = old.old_line {
-                    words.insert((Side::Left, n), left);
-                }
-                if let Some(n) = new.new_line {
-                    words.insert((Side::Right, n), right);
-                }
+            if let Some(n) = new.new_line {
+                words.insert((Side::Right, n), right);
             }
         }
     }
@@ -197,6 +177,23 @@ pub fn rows(file: &FileChange, split: bool) -> Vec<DisplayRow> {
     }
     out
 }
+/// Only short, balanced replacement runs have a corresponding line for word marks.
+pub fn word_pairs(hunk: &Hunk) -> impl Iterator<Item = (&PatchRow, &PatchRow)> {
+    hunk.rows
+        .chunk_by(|a, b| {
+            matches!(
+                (a.kind, b.kind),
+                (RowKind::Removed, RowKind::Removed | RowKind::Added)
+                    | (RowKind::Added, RowKind::Added)
+            )
+        })
+        .filter_map(|run| {
+            let (old, new) = run.split_at(run.partition_point(|row| row.kind == RowKind::Removed));
+            (old.len() == new.len() && old.len() <= 32).then(|| old.iter().zip(new))
+        })
+        .flatten()
+}
+
 pub fn default_wrap(path: &str) -> bool {
     let p = path.to_ascii_lowercase();
     [".md", ".markdown", ".mdx"].iter().any(|e| p.ends_with(e))

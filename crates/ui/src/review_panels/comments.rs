@@ -2,7 +2,10 @@
 use super::item::{Body, Item, item, path_budget, preview};
 use crate::{
     app::Workbench,
-    design::{ButtonStyle, ClickHandler, SPACE_8, button, note, panel_empty, section_heading},
+    design::{
+        ButtonStyle, ClickHandler, CodeExcerpt, Excerpt, SPACE_8, button, excerpt, note,
+        panel_empty, section_heading,
+    },
     theme::Ground,
 };
 use diffz_core::{
@@ -16,14 +19,14 @@ use std::collections::BTreeMap;
 const PAGE: usize = 20;
 
 /// One comment per thread: the root, or the earliest one seen when the root is missing.
-pub(super) fn thread_roots(snapshot: &Snapshot) -> Vec<&ThreadComment> {
+pub(super) fn thread_roots(snapshot: &Snapshot) -> BTreeMap<u64, &ThreadComment> {
     let mut roots = BTreeMap::new();
     for c in &snapshot.comments {
         if c.id == c.root_id || !roots.contains_key(&c.root_id) {
             roots.insert(c.root_id, c);
         }
     }
-    roots.into_values().collect()
+    roots
 }
 
 /// `1 message`, `3 messages`.
@@ -47,6 +50,36 @@ fn saved_counts(drafts: usize, threads: usize, conversation: usize) -> String {
 }
 
 impl Workbench {
+    pub(super) fn thread_excerpt(
+        &self,
+        comment: &ThreadComment,
+        location: &ThreadLocation,
+    ) -> Option<CodeExcerpt> {
+        if comment
+            .file_level
+            .unwrap_or(comment.line.is_none() && comment.start_line.is_none())
+        {
+            return None;
+        }
+        let snapshot = &self.active.as_ref()?.snapshot;
+        let source = match location {
+            ThreadLocation::Line(p) => Some(Excerpt::new(
+                snapshot,
+                &self.registry,
+                &p.file,
+                p.side,
+                comment.start_line.unwrap_or(p.line),
+                p.line,
+            )),
+            _ => None,
+        };
+        Some(excerpt(
+            format!("thread-code-{}", comment.root_id),
+            source,
+            self.skin(),
+        ))
+    }
+
     /// Drafts, review threads and conversation comments held with the open review.
     pub(super) fn comment_total(&self) -> usize {
         let Some(active) = &self.active else { return 0 };
@@ -83,7 +116,7 @@ impl Workbench {
                 .into_any_element(),
             );
         }
-        let roots = thread_roots(&active.snapshot);
+        let roots: Vec<_> = thread_roots(&active.snapshot).into_values().collect();
         let mut summary = saved_counts(
             active.drafts.len(),
             roots.len(),
@@ -134,9 +167,22 @@ impl Workbench {
                     let mut entry = Item::new(("overview-draft", index), "Local draft");
                     entry.label = format!("Draft {path}:{line_label}").into();
                     entry.place = Some((path, format!(" · {line_label}")));
+                    if !d.is_file_level() {
+                        let source = (d.snapshot == active.snapshot.id).then(|| {
+                            Excerpt::new(
+                                &active.snapshot,
+                                &self.registry,
+                                &d.file,
+                                d.side,
+                                d.start_line,
+                                d.line,
+                            )
+                        });
+                        entry.excerpt = Some(excerpt(("draft-code", index), source, skin));
+                    }
                     entry.body = Some(Body::Plain(preview(&d.body, 100)));
                     entry.press = Some(press(cx, move |a, w, c| a.select_draft(id.clone(), w, c)));
-                    out.push(item(entry, skin, budget));
+                    out.push(item(entry, skin, budget, &active.comments_list));
                 }
                 1 => {
                     let t = roots[index];
@@ -159,7 +205,13 @@ impl Workbench {
                         ThreadLocation::Outdated => None,
                     };
                     let mut entry = Item::new(("overview-thread", index), t.author.clone());
-                    entry.label = format!("Thread {} {}", t.author, t.path).into();
+                    entry.label = format!(
+                        "Thread by {} · {}{suffix} · {}",
+                        t.author,
+                        t.path,
+                        messages(count)
+                    )
+                    .into();
                     entry.time = t.created_at.as_deref().map(short_timestamp);
                     if matches!(location, ThreadLocation::Outdated) {
                         entry
@@ -167,6 +219,7 @@ impl Workbench {
                             .push(("Outdated".into(), Some(crate::theme::Tone::Warn)));
                     }
                     entry.place = Some((t.path.clone(), suffix));
+                    entry.excerpt = self.thread_excerpt(t, &location);
                     entry.body = Some(Body::Markdown(
                         format!("thread-preview-{index}").into(),
                         preview(&visible_markdown(&t.body), 180),
@@ -193,7 +246,7 @@ impl Workbench {
                             .on_click(cx.listener(move |a, _, w, c| a.show_thread(root, w, c)))
                             .into_any_element(),
                     );
-                    out.push(item(entry, skin, budget));
+                    out.push(item(entry, skin, budget, &active.comments_list));
                 }
                 _ => {
                     let c = &active.snapshot.overview.conversation[index];
@@ -203,44 +256,49 @@ impl Workbench {
                         format!("conversation-{index}").into(),
                         visible_markdown(&c.body),
                     ));
-                    out.push(item(entry, skin, budget));
+                    out.push(item(entry, skin, budget, &active.comments_list));
                 }
             }
         }
         if total > PAGE {
             // A button with nothing to go to is left out, so its reason needs no room.
             out.push(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(SPACE_8)
-                    .child(div().flex_1().flex().children((page > 0).then(|| {
-                        button("comments-prev", "Previous", skin)
-                            .style(ButtonStyle::Quiet)
-                            .on(on)
-                            .on_click(cx.listener(|a, _, _, c| {
-                                a.comment_page = a.comment_page.saturating_sub(1);
-                                c.notify();
-                            }))
-                    })))
-                    .child(note(
-                        "comments-range",
-                        format!("{}–{} of {total}", start + 1, (start + PAGE).min(total)),
-                        skin,
-                        on,
-                    ))
-                    .child(div().flex_1().flex().justify_end().children(
-                        (start + PAGE < total).then(|| {
-                            button("comments-next", "Next", skin)
-                                .style(ButtonStyle::Quiet)
-                                .on(on)
-                                .on_click(cx.listener(|a, _, _, c| {
-                                    a.comment_page += 1;
-                                    c.notify();
-                                }))
-                        }),
-                    ))
+                active
+                    .comments_list
+                    .item(
+                        "comments-pager",
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(SPACE_8)
+                            .child(div().flex_1().flex().children((page > 0).then(|| {
+                                button("comments-prev", "Previous", skin)
+                                    .style(ButtonStyle::Quiet)
+                                    .on(on)
+                                    .on_click(cx.listener(|a, _, _, c| {
+                                        a.comment_page = a.comment_page.saturating_sub(1);
+                                        c.notify();
+                                    }))
+                            })))
+                            .child(note(
+                                "comments-range",
+                                format!("{}–{} of {total}", start + 1, (start + PAGE).min(total)),
+                                skin,
+                                on,
+                            ))
+                            .child(div().flex_1().flex().justify_end().children(
+                                (start + PAGE < total).then(|| {
+                                    button("comments-next", "Next", skin)
+                                        .style(ButtonStyle::Quiet)
+                                        .on(on)
+                                        .on_click(cx.listener(|a, _, _, c| {
+                                            a.comment_page += 1;
+                                            c.notify();
+                                        }))
+                                }),
+                            )),
+                    )
                     .into_any_element(),
             );
         }

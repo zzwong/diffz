@@ -149,7 +149,7 @@ impl Workbench {
         let (content, list) = if let Some(active) = &self.active {
             match shown {
                 ContextKind::Description => (self.description_tab(cx), None),
-                ContextKind::Comments => (self.comments_tab(cx), None),
+                ContextKind::Comments => (self.comments_tab(cx), Some(&active.comments_list)),
                 ContextKind::Checks => (self.checks_tab(cx), Some(&active.checks_list)),
                 ContextKind::Annotations => (self.annotations_tab(cx), None),
                 ContextKind::Sessions => (self.sessions_tab(cx), None),

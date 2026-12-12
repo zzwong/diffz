@@ -8,9 +8,9 @@ use crate::{
         conversation::{Load, list_status, placement_summary},
     },
     design::{
-        ButtonStyle, NoticeTone, Role, SPACE_4, SPACE_8, SPACE_12, Segment, TEXT_EDGE,
-        TypeStyle as _, button, markdown, note, notice, panel_empty, panel_label, panel_loading,
-        section_heading, segmented,
+        ButtonStyle, Excerpt, NoticeTone, Role, SPACE_4, SPACE_8, SPACE_12, Segment, TEXT_EDGE,
+        TypeStyle as _, button, disclosure, excerpt, markdown, note, notice, panel_empty,
+        panel_label, panel_loading, section_heading, segmented,
     },
     theme::{Ground, Ink, Tone},
 };
@@ -19,6 +19,7 @@ use diffz_core::{
         AuthorFilter, ConversationGroup, ConversationKind, ConversationRow, DiscussionDetail,
         FindingFilter, Placement,
     },
+    domain::Side,
     review_details::{short_timestamp, visible_markdown},
 };
 use gpui_kit::{prelude::*, *};
@@ -32,6 +33,8 @@ impl Workbench {
     pub(crate) fn entire_conversation(&self, cx: &mut Context<Self>) -> AnyElement {
         let skin = self.skin();
         let on = Ground::Surface;
+        let active = self.active.as_ref().expect("Comments has an active review");
+        let list = &active.comments_list;
         let state = &self.conversation;
         let mut heading =
             section_heading("entire-heading", "Findings and discussions", skin).first();
@@ -56,7 +59,7 @@ impl Workbench {
             .flex_col()
             .gap(SPACE_8)
             .flex_shrink_0()
-            .child(heading);
+            .child(list.item("entire-load", heading));
         let status = list_status(&state.list);
         pane = pane.child(match &state.list {
             Load::Loading => {
@@ -94,28 +97,34 @@ impl Workbench {
         }
         pane = pane
             .child(
-                self.conversation_filter(
-                    "Authors",
-                    [
-                        ("All", AuthorFilter::All),
-                        ("Agents", AuthorFilter::Agents),
-                        ("People", AuthorFilter::People),
-                    ]
-                    .map(|(label, f)| (label, state.authors == f, f)),
-                    |a, f| a.conversation.authors = f,
-                    cx,
+                list.item(
+                    "authors-filter",
+                    self.conversation_filter(
+                        "Authors",
+                        [
+                            ("All", AuthorFilter::All),
+                            ("Agents", AuthorFilter::Agents),
+                            ("People", AuthorFilter::People),
+                        ]
+                        .map(|(label, f)| (label, state.authors == f, f)),
+                        |a, f| a.conversation.authors = f,
+                        cx,
+                    ),
                 ),
             )
             .child(
-                self.conversation_filter(
-                    "Findings",
-                    [
-                        ("Open, not stale", FindingFilter::OpenCurrent),
-                        ("All", FindingFilter::All),
-                    ]
-                    .map(|(label, f)| (label, state.findings == f, f)),
-                    |a, f| a.conversation.findings = f,
-                    cx,
+                list.item(
+                    "findings-filter",
+                    self.conversation_filter(
+                        "Findings",
+                        [
+                            ("Open, not stale", FindingFilter::OpenCurrent),
+                            ("All", FindingFilter::All),
+                        ]
+                        .map(|(label, f)| (label, state.findings == f, f)),
+                        |a, f| a.conversation.findings = f,
+                        cx,
+                    ),
                 ),
             );
         let visible = state.visible();
@@ -135,18 +144,21 @@ impl Workbench {
                         on,
                     )))
                     .child(
-                        button(
-                            "entire-finding-marks",
-                            if state.marks_hidden {
-                                "Show on diff"
-                            } else {
-                                "Hide from diff"
-                            },
-                            skin,
-                        )
-                        .style(ButtonStyle::Quiet)
-                        .on(on)
-                        .on_click(cx.listener(|a, _, _, c| a.toggle_finding_marks(c))),
+                        list.item(
+                            "finding-marks",
+                            button(
+                                "entire-finding-marks",
+                                if state.marks_hidden {
+                                    "Show on diff"
+                                } else {
+                                    "Hide from diff"
+                                },
+                                skin,
+                            )
+                            .style(ButtonStyle::Quiet)
+                            .on(on)
+                            .on_click(cx.listener(|a, _, _, c| a.toggle_finding_marks(c))),
+                        ),
                     ),
             );
         }
@@ -173,14 +185,41 @@ impl Workbench {
                 };
                 pane = pane.child(panel_label(("entire-group", shown), label, skin, on));
             }
-            pane = pane.child(self.conversation_row(index, row, budget, cx));
-            if state.selected == Some(index) {
+            let selected = state.is_selected(&active.snapshot.id, index);
+            let resolved = row
+                .discussion_id
+                .as_ref()
+                .filter(|id| row.resolved && !id.is_empty());
+            if let Some(id) = resolved {
+                // The existing selection belongs to this immutable list and is
+                // cleared on reload. Key focus by review and discussion, not position.
+                let key = format!("resolved-{}-{id}", active.snapshot.id.0);
+                let this = cx.entity().downgrade();
+                let header = disclosure(
+                    format!("{key}-toggle"),
+                    format!("Resolved · {}", bounded(&row.title, 200)),
+                    selected,
+                    skin,
+                )
+                .count(usize::try_from(row.message_count).unwrap_or(usize::MAX))
+                .panel_item()
+                .on_toggle(move |_, _, cx| {
+                    let _ = this.update(cx, |app, cx| app.select_conversation(index, cx));
+                });
+                pane = pane.child(list.item(key, header).expanded(selected));
+                if !selected {
+                    continue;
+                }
+            }
+            pane = pane.child(self.conversation_row(index, row, budget, resolved.is_none(), cx));
+            if selected {
                 pane = pane.child(self.conversation_detail(index, row));
             }
         }
         if pages > 1 {
-            pane =
-                pane.child(
+            pane = pane.child(
+                list.item(
+                    "entire-pager",
                     div()
                         .flex()
                         .items_center()
@@ -217,7 +256,8 @@ impl Workbench {
                                     }))
                             }),
                         )),
-                );
+                ),
+            );
         }
         pane.into_any_element()
     }
@@ -270,9 +310,11 @@ impl Workbench {
         index: usize,
         row: &ConversationRow,
         budget: usize,
+        pressable: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let skin = self.skin();
+        let active = self.active.as_ref().expect("Comments has an active review");
         let mut entry = Item::new(("entire-conversation-row", index), bounded(&row.author, 80));
         entry.label = format!("{} by {}", row.title, row.author).into();
         entry.time = Some(short_timestamp(&row.last_activity));
@@ -301,8 +343,29 @@ impl Workbench {
             if f.stale_outcome == "stale" {
                 entry.chips.push(("stale".into(), Some(Tone::Warn)));
             }
-        } else if row.resolved {
-            entry.chips.push(("resolved".into(), None));
+            if matches!(f.location.granularity.as_str(), "line" | "range") {
+                let source = match &row.placement {
+                    Some(Placement::Lines { path, start, end }) if f.stale_outcome != "stale" => {
+                        let mut files = active.snapshot.patch.files.iter().filter(|file| {
+                            file.new_path
+                                .as_ref()
+                                .is_some_and(|p| p.bytes() == path.as_bytes())
+                        });
+                        files.next().filter(|_| files.next().is_none()).map(|file| {
+                            Excerpt::new(
+                                &active.snapshot,
+                                &self.registry,
+                                &file.id,
+                                Side::Right,
+                                *start,
+                                *end,
+                            )
+                        })
+                    }
+                    _ => None,
+                };
+                entry.excerpt = Some(excerpt(("finding-code", index), source, skin));
+            }
         }
         entry.body = Some(Body::Plain(bounded(&row.title, 200)));
         let hidden = self.conversation.marks_hidden;
@@ -337,9 +400,11 @@ impl Workbench {
                     "messages",
                 ),
             });
-        entry.selected = self.conversation.selected == Some(index);
-        entry.press = Some(press(cx, move |a, _, c| a.select_conversation(index, c)));
-        item(entry, skin, budget)
+        entry.selected = self.conversation.is_selected(&active.snapshot.id, index);
+        if pressable {
+            entry.press = Some(press(cx, move |a, _, c| a.select_conversation(index, c)));
+        }
+        item(entry, skin, budget, &active.comments_list)
     }
 
     /// The selected row: the finding's text and suggested changes, read-only,
@@ -349,6 +414,8 @@ impl Workbench {
         let on = Ground::Surface;
         let ink = skin.ink(Ink::Text, skin.ground(on));
         let mut detail = div()
+            .id(("entire-detail", index))
+            .test_support()
             .flex()
             .flex_col()
             .gap(SPACE_8)

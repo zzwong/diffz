@@ -88,6 +88,7 @@ pub(crate) struct Active {
     pub snapshot: Arc<Snapshot>,
     pub expanded_checks: std::collections::BTreeSet<crate::review_panels::CheckGroup>,
     pub checks_list: crate::review_panels::PanelList,
+    pub comments_list: crate::review_panels::PanelList,
     pub blame: diffz_core::review_details::BlameRead,
     pub drafts: Vec<Draft>,
     pub view: SavedView,
@@ -785,19 +786,10 @@ fn highlight_file(
             if cancel.load(std::sync::atomic::Ordering::Relaxed) != 0 {
                 return HashMap::new();
             }
-            let rows: Vec<_> = h.rows.iter().filter(|r| r.number(side).is_some()).collect();
-            // Apply the syntax budget before joining source lines into another buffer.
-            let bytes =
-                rows.iter().map(|r| r.text.len()).sum::<usize>() + rows.len().saturating_sub(1);
-            if bytes > 256 * 1024 {
-                continue;
-            }
-            let source = rows.iter().map(|r| &*r.text).collect::<Vec<_>>().join("\n");
-            let spans = registry.highlight(&path, &source, cancel);
-            for (row, line_spans) in rows.into_iter().zip(spans) {
-                if !line_spans.is_empty()
-                    && let Some(n) = row.number(side)
-                {
+            for (n, line_spans) in
+                diffz_core::syntax::highlight_hunk(registry, &path, h, side, cancel)
+            {
+                if !line_spans.is_empty() {
                     out.insert((side, n), line_spans);
                 }
             }

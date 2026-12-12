@@ -35,6 +35,12 @@ pub(crate) struct Ticket {
     head: String,
     pub cancel: Cancellation,
 }
+struct Selection {
+    snapshot: SnapshotId,
+    discussion_id: Option<String>,
+    index: usize,
+}
+
 #[derive(Default)]
 pub(crate) struct Conversation {
     generation: u64,
@@ -42,8 +48,7 @@ pub(crate) struct Conversation {
     list_cancel: Cancellation,
     thread_cancel: Cancellation,
     pub list: Load<Rows>,
-    /// Index into the loaded rows.
-    pub selected: Option<usize>,
+    selected: Option<Selection>,
     pub thread: Load<DiscussionDetail>,
     pub authors: AuthorFilter,
     pub findings: FindingFilter,
@@ -91,6 +96,20 @@ impl Conversation {
         };
         true
     }
+    pub fn is_selected(&self, snapshot: &SnapshotId, index: usize) -> bool {
+        let Load::Loaded(rows) = &self.list else {
+            return false;
+        };
+        self.selected.as_ref().is_some_and(|s| {
+            s.index == index
+                && s.snapshot == *snapshot
+                && rows
+                    .rows
+                    .get(index)
+                    .is_some_and(|row| row.discussion_id == s.discussion_id)
+        })
+    }
+
     /// Selecting the selected row closes it. Returns the thread to read, if the
     /// row has one.
     pub fn select(
@@ -102,7 +121,7 @@ impl Conversation {
         self.thread_cancel.cancel();
         self.thread_seq += 1;
         self.thread = Load::NotLoaded;
-        if self.selected == Some(index) {
+        if self.is_selected(snapshot, index) {
             self.selected = None;
             return None;
         }
@@ -110,7 +129,11 @@ impl Conversation {
             return None;
         };
         let id = rows.rows.get(index)?.discussion_id.clone();
-        self.selected = Some(index);
+        self.selected = Some(Selection {
+            snapshot: snapshot.clone(),
+            discussion_id: id.clone(),
+            index,
+        });
         let id = id?;
         self.thread_cancel = Cancellation::default();
         self.thread = Load::Loading;
@@ -414,8 +437,14 @@ mod tests {
         // Choosing a row without a thread drops the pending read.
         assert!(c.select(1, &id(), "head").is_none());
         assert!(first.cancel.cancelled());
-        assert_eq!(c.selected, Some(1));
+        assert!(c.is_selected(&id(), 1));
+        assert!(!c.is_selected(&SnapshotId("another".into()), 1));
         let (second, _) = c.select(0, &id(), "head").unwrap();
+        assert!(c.is_selected(&id(), 0));
+        if let Load::Loaded(rows) = &mut c.list {
+            rows.rows[0].discussion_id = Some("d2".into());
+        }
+        assert!(!c.is_selected(&id(), 0));
         assert!(!c.finish_thread(&first, Some((&id(), "head")), Err("stale".into())));
         c.reset();
         assert!(!c.finish_thread(&second, Some((&id(), "head")), Err("stale".into())));
@@ -589,6 +618,74 @@ mod workbench_tests {
         cx.update_window(window, |_, window, cx| window.render_frame(cx))
             .unwrap();
         assert!(!ticket.cancel.cancelled());
+    }
+
+    #[gpui_kit::test]
+    fn resolved_discussions_reveal_focus_and_keep_panel_navigation(cx: &mut TestAppContext) {
+        use crate::{
+            app::{
+                context_panel_test::assert_visible_focus, rich_ownership_test::rooted_workbench,
+            },
+            review_panels::ContextKind,
+        };
+        use gpui_kit::{ScrollDelta, point, px, size};
+        let (app, visual) = rooted_workbench(cx);
+        visual.simulate_resize(size(px(900.), px(620.)));
+        visual.update(|window, cx| {
+            let review = entire_review();
+            let snapshot = review.snapshot.id.clone();
+            let discussions = DiscussionList {
+                items: (0..16).map(|index| serde_json::from_value(serde_json::json!({
+                    "id": format!("d{index}"), "trail_id": "change", "title": "Fixed?", "kind": "general",
+                    "resolved": index != 0, "message_count": 2, "created_at": "", "updated_at": "",
+                    "participants": null, "created_by_identity": null, "resolved_by_identity": null, "review_comment": null
+                })).unwrap()).collect(),
+                has_more: false, event_cursors: vec![],
+            };
+            let rows = conversation(&FindingList { items: vec![], has_more: false, event_cursors: vec![], versions: vec![] }, &discussions);
+            app.update(cx, |a, cx| {
+                a.install(review, vec![], cx);
+                a.inspector_visible = true;
+                a.overview_width = 280.;
+                a.conversation.list = Load::Loaded(super::Rows { rows, more: false });
+                a.choose_kind(ContextKind::Comments, window, cx);
+            });
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let list = "overview-scroll-comments";
+            let key = |index| format!("resolved-{}-d{index}", snapshot.0);
+            // Close, Reload, Authors, Findings, then the unresolved card.
+            for _ in 0..5 { window.press("tab", cx); }
+            assert_visible_focus(window, list, ("entire-conversation-row", 0usize));
+            assert!(window.try_find(key(0)).is_none());
+            window.scroll(list, ScrollDelta::Pixels(point(px(0.), px(-500.))), cx);
+            for index in 1..=13 {
+                window.press("tab", cx);
+                assert_visible_focus(window, list, key(index));
+            }
+            let detail = ("entire-detail", 13usize);
+            assert!(window.try_find(detail).is_none());
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert!(window.try_find(detail).is_some());
+            assert_visible_focus(window, list, key(13));
+            window.press("space", cx);
+            window.simulate_next_frame(cx);
+            window.render_frame(cx);
+            assert!(window.try_find(detail).is_none());
+            assert_visible_focus(window, list, key(13));
+            for index in (1..13).rev() {
+                window.press("shift-tab", cx);
+                assert_visible_focus(window, list, key(index));
+            }
+            window.press("right", cx);
+            assert_eq!(app.read(cx).shown_kind(), ContextKind::Checks);
+            assert!(app.read(cx).context_selector.is_focused(window));
+            window.press("left", cx);
+            assert_eq!(app.read(cx).shown_kind(), ContextKind::Comments);
+            assert!(app.read(cx).context_selector.is_focused(window));
+            assert!(window.try_find(("entire-detail", 1usize)).is_none());
+        });
     }
 
     fn placed(snapshot: &Snapshot) -> super::Rows {
