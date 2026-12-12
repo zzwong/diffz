@@ -134,6 +134,7 @@ pub(crate) struct Job {
 
 struct Entry {
     state: ImageState,
+    presentation: crate::design::Presentation,
     /// When the image was last on screen, from the store's own clock.
     shown: u64,
 }
@@ -265,6 +266,7 @@ impl MediaStore {
                         key.clone(),
                         Entry {
                             state: ImageState::Pending,
+                            presentation: Default::default(),
                             shown: self.clock,
                         },
                     );
@@ -300,9 +302,9 @@ impl MediaStore {
         }
         // A refresh removed this entry. Even a successful decode belongs to the
         // old evidence. The next frame can now schedule the replacement.
-        let Some(entry) = self.entries.get_mut(key) else {
+        if !self.entries.contains_key(key) {
             return self.start();
-        };
+        }
         let state = match outcome {
             Outcome::Decoded(ready) => {
                 self.retained += held(&ready.image);
@@ -329,7 +331,29 @@ impl MediaStore {
             Outcome::Cancelled => None,
         };
         match state {
-            Some(state) => entry.state = state,
+            Some(state) => {
+                // The first side may have failed before its peer finished decoding.
+                // Equal padded sizes share one outcome, including on a cached revisit.
+                let other = ImageKey {
+                    file: key.file.clone(),
+                    side: match key.side {
+                        Side::Left => Side::Right,
+                        Side::Right => Side::Left,
+                    },
+                };
+                let presentation = match (&state, self.ready(&other)) {
+                    (ImageState::Ready(a), Some(b)) if a.image.size(0) == b.image.size(0) => {
+                        self.presentation(&other)
+                    }
+                    _ => Default::default(),
+                };
+                let entry = self.entries.get_mut(key).expect("pending image");
+                entry.presentation = presentation;
+                if let ImageState::Ready(old) = std::mem::replace(&mut entry.state, state) {
+                    self.retained -= held(&old.image);
+                    self.retired.push(old.image);
+                }
+            }
             None => {
                 self.entries.remove(key);
             }
@@ -398,6 +422,10 @@ impl MediaStore {
             debug_assert_eq!(held(&image), reservation.0);
             self.retired.push(image);
         }
+    }
+
+    pub(super) fn presentation(&self, key: &ImageKey) -> crate::design::Presentation {
+        self.entries[key].presentation.clone()
     }
 
     pub fn state(&self, key: &ImageKey) -> Option<&ImageState> {

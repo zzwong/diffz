@@ -46,9 +46,11 @@ pub(crate) fn comparison_mat(
     label: String,
     swipe: Option<Swipe>,
     skin: Skin,
+    presentation: Presentation,
 ) -> impl IntoElement {
     let dims = image.size(0);
     let surface = ImageSurface {
+        presentation: Some(presentation),
         image,
         width: dims.width.0 as u32 - 2 * TEXTURE_BORDER,
         height: dims.height.0 as u32 - 2 * TEXTURE_BORDER,

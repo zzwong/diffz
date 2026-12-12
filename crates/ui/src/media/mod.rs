@@ -550,6 +550,7 @@ impl MediaView {
     pub fn take_retired(&mut self) -> Vec<Arc<RenderImage>> {
         let mut out = std::mem::take(&mut self.retired);
         if let Some(store) = &mut self.store {
+            self.compare.retire_failed(store);
             out.extend(store.take_retired());
         }
         out

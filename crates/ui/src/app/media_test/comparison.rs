@@ -103,6 +103,106 @@ fn same_snapshot_refresh_cancels_pending_output_and_drops_painted_output(cx: &mu
 }
 
 #[gpui_kit::test]
+fn rejected_output_retires_once_and_stays_rejected_across_modes_and_remounts(
+    cx: &mut TestAppContext,
+) {
+    use crate::design::RejectPaint;
+    let (view, mut cx) = narrow(cx);
+    let frame = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|w, c| w.render_frame(c));
+    };
+    cx.simulate_keystrokes("right right tab");
+    frame(&mut cx);
+    let rejected = cx.update(|w, c| {
+        let output = view.read(c).media.comparison_output().unwrap();
+        assert!(w.has_image_atlas_entry(&output));
+        c.set_global(RejectPaint(Default::default()));
+        w.render_frame(c);
+        output
+    });
+    let one = crate::design::texture_bytes(320, 200);
+    for keys in [
+        "right",
+        "left",
+        "home",
+        "end",
+        "shift-tab end",
+        "home right",
+        "home",
+        "tab enter",
+    ] {
+        frame(&mut cx);
+        assert!(cx.debug_bounds("image-paint-notice").is_some());
+        cx.simulate_keystrokes(keys);
+        frame(&mut cx);
+        cx.update(|w, c| {
+            assert_eq!(*c.global::<RejectPaint>().0.borrow(), [rejected.id.0]);
+            assert!(!w.has_image_atlas_entry(&rejected));
+            let media = &view.read(c).media;
+            assert_eq!(media.store.as_ref().unwrap().retained(), one * 2);
+            assert!(media.comparison_output().is_none());
+        });
+    }
+    cx.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse("enter").unwrap(),
+    });
+    frame(&mut cx);
+    assert!(view.read_with(&cx, |app, _| app.media.viewer.is_some()));
+    cx.simulate_keystrokes("right escape");
+    cx.update(|_, c| {
+        assert_eq!(
+            c.remove_global::<RejectPaint>().0.into_inner(),
+            [rejected.id.0]
+        )
+    });
+    let select = |cx: &mut VisualTestContext, index: usize| {
+        view.update(cx, |app, c| {
+            let file = app.active.as_ref().unwrap().snapshot.patch.files[index]
+                .id
+                .clone();
+            app.select_file(file, c);
+        });
+        frame(cx);
+    };
+    select(&mut cx, 1);
+    assert!(cx.debug_bounds("image-paint-notice").is_none());
+    cx.update(|w, c| view.read(c).diff_focus.clone().focus(w, c));
+    cx.simulate_keystrokes("tab end");
+    frame(&mut cx);
+    assert!(view.read_with(&cx, |app, _| app.media.comparison_output().is_some()));
+    select(&mut cx, 0);
+    assert!(cx.debug_bounds("image-paint-notice").is_some());
+    assert_eq!(
+        view.read_with(&cx, |app, _| app.media.store.as_ref().unwrap().retained()),
+        4 * one
+    );
+}
+
+#[gpui_kit::test]
+fn a_rejected_card_blocks_its_peer_and_derived_paints(cx: &mut TestAppContext) {
+    use crate::design::RejectPaint;
+    let (view, mut cx) = narrow(cx);
+    cx.update(|w, c| {
+        c.set_global(RejectPaint(Default::default()));
+        w.render_frame(c);
+    });
+    for keys in ["right", "right tab", "right", "shift-tab end"] {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            w.render_frame(c);
+            assert_eq!(c.global::<RejectPaint>().0.borrow().len(), 1);
+            assert_eq!(
+                view.read(c).media.store.as_ref().unwrap().retained(),
+                2 * crate::design::texture_bytes(320, 200)
+            );
+        });
+        assert!(cx.debug_bounds("image-paint-notice").is_some());
+    }
+}
+
+#[gpui_kit::test]
 fn keyboard_modes_charge_a_single_texture_and_release_it_on_switch(cx: &mut TestAppContext) {
     let (view, mut cx) = narrow(cx);
     let one = crate::design::texture_bytes(320, 200);

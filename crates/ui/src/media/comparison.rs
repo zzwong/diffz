@@ -107,6 +107,7 @@ struct Derived {
 
 pub(super) struct Comparison {
     pub pair: Option<PairId>,
+    pub presentation: crate::design::Presentation,
     pub mode: Mode,
     pub percent: u8,
     derived: Option<Derived>,
@@ -120,6 +121,7 @@ impl Comparison {
     pub fn new(cx: &mut App) -> Self {
         Self {
             pair: None,
+            presentation: Default::default(),
             mode: Mode::Pair,
             percent: 50,
             derived: None,
@@ -146,8 +148,23 @@ impl Comparison {
         }
     }
 
+    pub fn retire_failed(&mut self, store: &mut MediaStore) {
+        if self.presentation.failed() {
+            self.retire(store);
+        }
+    }
+
     pub fn reset(&mut self, store: &mut MediaStore, pair: Option<PairId>) {
         self.retire(store);
+        self.presentation = pair
+            .as_ref()
+            .map(|id| {
+                store.presentation(&ImageKey {
+                    file: id.file.clone(),
+                    side: Side::Left,
+                })
+            })
+            .unwrap_or_default();
         self.pair = pair;
         self.mode = Mode::Pair;
         self.percent = 50;
@@ -214,6 +231,9 @@ impl Workbench {
         compare.percent = percent;
         compare.scroll.set_offset(Default::default());
         cx.notify();
+        if compare.presentation.failed() {
+            return;
+        }
         let Some(op) = mode.operation(percent) else {
             return;
         };

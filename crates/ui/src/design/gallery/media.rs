@@ -425,7 +425,7 @@ impl Gallery {
                     .bg(skin.ground(Ground::Base))
                     .border_1()
                     .border_color(skin.border)
-                    .child(image_fill(picture.image.clone(), picture.preview, skin)),
+                    .child(image_fill(picture.image.clone(), picture.preview, skin, None)),
             )
             .footer(key_hints_without_enter(
                 "gallery-viewer-keys",

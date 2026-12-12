@@ -69,10 +69,42 @@ pub fn fit(image: Size<f32>, area: Size<f32>) -> Size<f32> {
     size(image.width * scale, image.height * scale)
 }
 
+/// A failed atlas insertion has no key to retire. Share the failure across
+/// surfaces and derived textures rather than retrying on every new image ID.
+#[derive(Clone, Default)]
+pub(crate) struct Presentation(Rc<std::cell::Cell<bool>>);
+
+impl Presentation {
+    pub(crate) fn failed(&self) -> bool {
+        self.0.get()
+    }
+}
+
+#[cfg(test)]
+pub(crate) struct RejectPaint(pub std::cell::RefCell<Vec<usize>>);
+#[cfg(test)]
+impl Global for RejectPaint {}
+
+pub(crate) fn paint_notice(skin: Skin) -> Div {
+    div()
+        .w_full()
+        .debug_selector(|| "image-paint-notice".into())
+        .child(
+            notice(
+                "image-paint-notice",
+                NoticeTone::Neutral,
+                "This device couldn’t display the preview.",
+                skin,
+            )
+            .on(Ground::Base),
+        )
+}
+
 type PaintResult = Box<dyn FnOnce(bool, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
-pub struct ImageSurface {
+pub(crate) struct ImageSurface {
+    presentation: Option<Presentation>,
     image: Arc<RenderImage>,
     preview: PreviewSize,
     skin: Skin,
@@ -141,43 +173,43 @@ impl ImageSurface {
         cx: &mut App,
         paint: impl FnOnce(Self, Bounds<Pixels>, &mut Window) -> bool + 'static,
     ) -> Div {
-        // The atlas may reject a padded texture even when the canvas fits the decode limit.
-        // Remember that failure only for this image while the surface stays mounted.
-        let failed = window.use_keyed_state(("image-paint", self.image.id.0), cx, |_, _| false);
-        if *failed.read(cx) {
-            return div()
-                .w_full()
-                .debug_selector(|| "image-paint-notice".into())
-                .child(
-                    notice(
-                        "image-paint-notice",
-                        NoticeTone::Neutral,
-                        "This device couldn’t display the preview.",
-                        self.skin,
-                    )
-                    .on(Ground::Base),
-                );
+        let presentation = self.presentation.clone().unwrap_or_else(|| {
+            window
+                .use_keyed_state(("image-paint", self.image.id.0), cx, |_, _| {
+                    Presentation::default()
+                })
+                .read(cx)
+                .clone()
+        });
+        if presentation.failed() {
+            return paint_notice(self.skin);
         }
         let PreviewSize { width, height } = self.preview;
         let fill = self.fill;
         let surface = canvas(
             |_, _, _| (),
             move |bounds, _, window, cx| {
-                if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
+                // The other card or the viewer can paint in this same frame.
+                if presentation.failed() || bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
                     return;
                 }
+                #[cfg(test)]
+                let paint = |surface: Self, bounds, window: &mut Window| {
+                    if let Some(reject) = cx.try_global::<RejectPaint>() {
+                        reject.0.borrow_mut().push(surface.image.id.0);
+                        false
+                    } else {
+                        paint(surface, bounds, window)
+                    }
+                };
                 let report = self.on_paint.take();
                 let painted = paint(self, bounds, window);
                 if let Some(report) = report {
                     window.defer(cx, move |window, cx| report(painted, window, cx));
                 }
                 if !painted {
-                    window.defer(cx, move |_, cx| {
-                        failed.update(cx, |failed, cx| {
-                            *failed = true;
-                            cx.notify();
-                        })
-                    });
+                    presentation.0.set(true);
+                    window.defer(cx, |window, _| window.refresh());
                 }
             },
         )
@@ -217,8 +249,14 @@ impl RenderOnce for ImageSurface {
 }
 
 /// A decoded image fitted inside the viewer, centred and never enlarged.
-pub fn image_fill(image: Arc<RenderImage>, preview: PreviewSize, skin: Skin) -> ImageSurface {
+pub(crate) fn image_fill(
+    image: Arc<RenderImage>,
+    preview: PreviewSize,
+    skin: Skin,
+    presentation: Option<Presentation>,
+) -> ImageSurface {
     ImageSurface {
+        presentation,
         image,
         preview,
         skin,
@@ -360,6 +398,7 @@ pub struct MediaCard {
     shown: Shown,
     checker: bool,
     anchor: Option<super::AnchorSlot>,
+    presentation: Option<Presentation>,
 }
 
 pub fn media_card(
@@ -383,10 +422,16 @@ pub fn media_card(
         shown: Shown::Live,
         checker: false,
         anchor: None,
+        presentation: None,
     }
 }
 
 impl MediaCard {
+    pub(crate) fn presentation(mut self, presentation: Presentation) -> Self {
+        self.presentation = Some(presentation);
+        self
+    }
+
     pub(crate) fn checker(mut self) -> Self {
         self.checker = true;
         self
@@ -478,6 +523,7 @@ impl RenderOnce for MediaCard {
                 .into_any_element(),
             MediaBody::Image { image, preview, .. } => mat()
                 .child(ImageSurface {
+                    presentation: self.presentation,
                     image,
                     preview,
                     skin,
@@ -796,6 +842,7 @@ mod tests {
         impl Render for LimitedAtlas {
             fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 ImageSurface {
+                    presentation: None,
                     image: self.0.clone(),
                     preview: PreviewSize {
                         width: self.0.size(0).width.0 as u32 - 2 * TEXTURE_BORDER,

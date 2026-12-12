@@ -272,9 +272,14 @@ impl Workbench {
                 .when_some(facts_line(state), |c, facts| c.facts(facts))
                 .when_some(kind(state), |c, kind| c.kind(kind))
                 .when(matches!(state, ImageState::Ready(_)), |c| {
-                    c.on_open(cx.listener(move |this, _, window, cx| {
-                        this.open_viewer(file.clone(), side, window, cx)
-                    }))
+                    let presentation = self.media.store.as_ref().unwrap().presentation(&ImageKey {
+                        file: file.clone(),
+                        side,
+                    });
+                    c.presentation(presentation)
+                        .on_open(cx.listener(move |this, _, window, cx| {
+                            this.open_viewer(file.clone(), side, window, cx)
+                        }))
                 })
         };
         let pair = media_pair(
@@ -349,6 +354,9 @@ impl Workbench {
                 set,
             ));
         }
+        if state.presentation.failed() {
+            return body.child(crate::design::paint_notice(skin));
+        }
         let mut label = format!("{}: {path}", mode.label());
         let image = match (mode, t) {
             (Mode::Swipe, _) | (Mode::Onion, 0) => a.image.clone(),
@@ -384,7 +392,13 @@ impl Workbench {
                 output.image.clone()
             }
         };
-        body.child(comparison_mat(image, label, swipe, skin))
+        body.child(comparison_mat(
+            image,
+            label,
+            swipe,
+            skin,
+            state.presentation.clone(),
+        ))
     }
 
     /// The width the diff pane gets beside the panels that are open.
