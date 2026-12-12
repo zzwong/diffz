@@ -260,7 +260,8 @@ pub(crate) fn media_side(side: Side) -> MediaSide {
 /// Reads one side of an image file and decodes it, off the interface thread. Nothing is
 /// written anywhere: the bytes live only until the texture is made.
 pub(crate) fn load(services: &dyn WorkbenchServices, snapshot: &Snapshot, job: &Job) -> Outcome {
-    if job.cancel.cancelled() {
+    // The selection can change while both shared permits belong to another review.
+    if job.cancel.cancelled() || job.selection.cancelled() {
         return Outcome::Cancelled;
     }
     let budget = Budget::default();
