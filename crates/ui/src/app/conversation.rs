@@ -774,11 +774,14 @@ pub(super) mod workbench_tests {
         let (app, visual) = rooted_workbench(cx);
         let review = entire_review();
         visual.update(|_, cx| app.update(cx, |a, cx| a.install(review.clone(), vec![], cx)));
-        let mut other = review.clone();
+        // Resume of the active ID continues the existing reader without a read.
+        let mut saved = review.clone();
+        saved.snapshot.id.0.push_str("-saved");
+        let mut other = saved.clone();
         other.snapshot.remote.as_mut().unwrap().pr += 1;
         for (request, next) in [
-            (OpenRequest::Fixture("Untouched".into()), review.clone()),
-            (OpenRequest::Resume(review.snapshot.id.clone()), review),
+            (OpenRequest::Fixture("Untouched".into()), review),
+            (OpenRequest::Resume(saved.snapshot.id.clone()), saved),
             (OpenRequest::Fixture("Another Change".into()), other),
         ] {
             visual.update(|_, cx| {

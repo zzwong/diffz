@@ -825,6 +825,11 @@ fn jump_then_enter_reads_the_marked_line_and_refresh_removes_stale_markers(
         window.press("escape", cx);
         assert!(app.read(cx).diff_focus.is_focused(window));
     });
+    // A jump schedules a view save. Refresh waits for it to finish.
+    visual
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(300));
+    visual.run_until_parked();
     let mut stale = review();
     stale.snapshot.comments[0].commit_id = "unknown".into();
     refresh(&app, stale, visual);

@@ -648,7 +648,8 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         // Resume never inherits a live discussion read, even for the same Change.
-        let reread = installation == Installation::Fresh && self.should_reload_conversation(&opened.snapshot);
+        let reread = installation == Installation::Fresh
+            && self.should_reload_conversation(&opened.snapshot);
         self.open_failure = None;
         let blame = std::mem::take(&mut opened.snapshot.overview.blame);
         let replacing = self.active.is_some();

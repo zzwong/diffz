@@ -36,7 +36,10 @@ impl WorkbenchServices for Offline {
             .ok_or_else(|| "This provider cannot read discussions".into())
     }
     fn open(&self, _: OpenRequest, _: Cancellation) -> Result<Opened, ServiceError> {
-        Ok(self.next.clone().expect("unexpected open"))
+        panic!("unexpected open")
+    }
+    fn preview(&self, _: OpenRequest, _: Cancellation) -> Result<Opened, ServiceError> {
+        Ok(self.next.clone().expect("unexpected preview"))
     }
     fn save_draft(&self, _: Draft) -> Result<u64, ServiceError> {
         panic!("unexpected write")
