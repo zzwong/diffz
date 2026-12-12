@@ -21,6 +21,19 @@ pub enum Transport {
 }
 
 impl Transport {
+    fn actions(self) -> [(PlaybackAction, &'static str, &'static str); 3] {
+        let toggle = if matches!(self, Self::Playing(_)) {
+            "Pause"
+        } else {
+            "Play"
+        };
+        [
+            (PlaybackAction::Toggle, toggle, "Space when focused"),
+            (PlaybackAction::Step, "Next Frame", "Period"),
+            (PlaybackAction::Restart, "Restart", "R"),
+        ]
+    }
+
     pub fn label(self) -> String {
         match self {
             Self::Ready => "Frame 1".into(),
@@ -31,6 +44,16 @@ impl Transport {
     }
 }
 
+#[cfg(test)]
+#[core::prelude::v1::test]
+fn next_frame_names_the_period_key() {
+    assert!(
+        Transport::Ready
+            .actions()
+            .contains(&(PlaybackAction::Step, "Next Frame", "Period"))
+    );
+}
+
 pub fn playback_controls(
     state: Transport,
     focus: &[FocusHandle; 3],
@@ -38,18 +61,9 @@ pub fn playback_controls(
     act: impl Fn(PlaybackAction, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let act = Rc::new(act);
-    let toggle = if matches!(state, Transport::Playing(_)) {
-        "Pause"
-    } else {
-        "Play"
-    };
-    let actions = [
-        (PlaybackAction::Toggle, toggle, "Space when focused"),
-        (PlaybackAction::Step, "Next Frame", "."),
-        (PlaybackAction::Restart, "Restart", "R"),
-    ];
     let ground = Ground::Raised;
-    let controls = actions
+    let controls = state
+        .actions()
         .into_iter()
         .enumerate()
         .map(|(index, (action, label, key))| {
