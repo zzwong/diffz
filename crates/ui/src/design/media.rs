@@ -660,13 +660,28 @@ impl RenderOnce for MediaCard {
                     .text_color(skin.tone_ink(self.side.tone(), fill))
                     .child(self.side.label())
                     .when_some(note, |d, label| {
-                        d.flex().flex_wrap().items_center().gap(SPACE_8).child(chip(
+                        let note = chip(
                             ElementId::NamedChild(Arc::new(self.id.clone()), "preview-note".into()),
                             label,
                             None,
                             skin,
                             on,
-                        ))
+                        )
+                        .when(self.compact, |note| {
+                            // Stretch the text across the chip so it wraps at the card edge.
+                            note.flex_col()
+                                .items_stretch()
+                                .justify_center()
+                                .max_w_full()
+                                .h_auto()
+                                .min_h(KEYCAP_HEIGHT)
+                                .whitespace_normal()
+                        });
+                        d.flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(SPACE_8)
+                            .child(note.test_support())
                     }),
             )
             .child(body)

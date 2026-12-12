@@ -126,7 +126,8 @@ impl WorkbenchServices for Blobs {
                 return BlobRead::Missing;
             }
             ("unequal", Side::Left) | ("mixed", _) => PNG,
-            ("apng", _) => return BlobRead::Bytes(playback::apng(side)),
+            ("apng", _) => return BlobRead::Bytes(playback::apng(side, 300, 200)),
+            ("tall apng", _) => return BlobRead::Bytes(playback::apng(side, 320, 9000)),
             ("stills", Side::Left) => GIF,
             ("stills", Side::Right) => WEBP,
             _ => JPEG,

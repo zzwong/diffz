@@ -57,19 +57,70 @@ fn tick(cx: &mut VisualTestContext, ms: u64) {
     cx.update(|w, cx| w.render_frame(cx));
 }
 
-pub(super) fn apng(side: Side) -> Vec<u8> {
+pub(super) fn apng(side: Side, width: u32, height: u32) -> Vec<u8> {
     let mut bytes = Vec::new();
-    let mut encoder = png::Encoder::new(&mut bytes, 300, 200);
+    let mut encoder = png::Encoder::new(&mut bytes, width, height);
     encoder.set_animated(2, 0).unwrap();
     encoder.set_sep_def_img(true).unwrap();
     let mut writer = encoder.write_header().unwrap();
     // Both defaults and both first frames match. Every pixel changes in frame two.
     let last = if side == Side::Left { 0 } else { 255 };
     for gray in [40, 90, last] {
-        writer.write_image_data(&vec![gray; 300 * 200]).unwrap();
+        writer
+            .write_image_data(&vec![gray; (width * height) as usize])
+            .unwrap();
     }
     writer.finish().unwrap();
     bytes
+}
+
+#[gpui_kit::test]
+fn apng_notes_fit_both_cards_beside_a_floating_inspector(cx: &mut TestAppContext) {
+    for (title, label) in [
+        ("apng", "Animation · default image only"),
+        ("tall apng", "Reduced · APNG default image"),
+    ] {
+        let (window, view) = workbench(cx, Arc::new(Blobs::default()));
+        let mut cx = VisualTestContext::from_window(window, cx);
+        show_pr(&mut cx, &view, local(title, &["loop.png".into()]).snapshot);
+        for (width, files) in [(865., 282.), (900., 326.), (1360., 282.)] {
+            let floating = width < 1360.;
+            cx.simulate_resize(size(px(width), px(if floating { 620. } else { 900. })));
+            let notes = cx.update(|window, cx| {
+                view.update(cx, |app, _| {
+                    app.files_visible = true;
+                    app.files_width = files;
+                    app.inspector_visible = floating;
+                    app.overview_width = 389.;
+                });
+                window.render_frame(cx);
+                window.find_all_by_label(label)
+            });
+            assert_eq!(notes.len(), 2, "{label}");
+            for (selector, note) in ["media-mat-before", "media-mat-after"]
+                .into_iter()
+                .zip(notes)
+            {
+                let mat = cx.debug_bounds(selector).unwrap();
+                let bounds = note.bounds();
+                assert!(
+                    bounds.left() >= mat.left() && bounds.right() <= mat.right(),
+                    "{bounds:?} outside {mat:?}"
+                );
+                assert!(bounds.bottom() < mat.top());
+                if floating {
+                    let panel = cx.debug_bounds("inspector-overlay").unwrap();
+                    assert!(bounds.right() < panel.left());
+                    assert!(
+                        bounds.size.height
+                            >= px(crate::design::Role::CaptionStrong.line_height() * 2.)
+                    );
+                } else {
+                    assert_eq!(bounds.size.height, crate::design::KEYCAP_HEIGHT);
+                }
+            }
+        }
+    }
 }
 
 #[gpui_kit::test]
