@@ -330,8 +330,12 @@ menu and returns focus to the title selector. Zero still opens the view,
 which explains what was saved or what could not be read. The Comments total
 includes saved threads, conversation comments and drafts, not on-demand
 findings or discussions. Check results never stand in for a review decision.
-In Checks, a saved fact uses `note` and a known read error uses a Danger
-`notice`. Older snapshots have only plain strings, so they always use `note`.
+The count and caption use inks solved for the current fill. Keyboard focus
+adds a ring without changing that fill.
+
+In Checks, a saved fact, including a gate that Entire reports as stale, uses
+`note`. A failed read or malformed result uses a Danger `notice`. Older
+snapshots have only plain strings, so they always use `note`.
 
 A modal keeps Tab inside, closes on Esc or a click on the backdrop, and
 gives focus back to the control that opened it. Tab stays inside through
@@ -363,6 +367,10 @@ The context panel holds one list per kind: commits, releases, checks,
 annotations, reviewers, sessions and approval history. They share one look,
 and a new kind of list copies it.
 
+- Wrap a focusable control or a short row of controls in `PanelList::item`.
+  A keyboard move reveals the new focus, even within one row. Scrolling
+  without moving focus leaves the reader in place. An expanded disclosure
+  leaves room for the start of its content.
 - One container. A list is a `card` of `list_row`s on `Ground::Raised`, under
   a `section_heading` when it has a name. A row inside it builds its chips,
   marks and buttons on the same ground.

@@ -186,7 +186,8 @@ impl Workbench {
     pub(super) fn commit_list(&self, cx: &mut Context<Self>) -> Option<Vec<AnyElement>> {
         let skin = self.skin();
         let on = Ground::Surface;
-        let list = self.active.as_ref()?.snapshot.overview.commits.as_ref()?;
+        let active = self.active.as_ref()?;
+        let list = active.snapshot.overview.commits.as_ref()?;
         let heading = section_heading("commits-heading", "Commits", skin)
             .count(list.commits.len().to_string());
         let mut out = vec![heading.into_any_element()];
@@ -225,15 +226,18 @@ impl Workbench {
                 }));
             if list.open_request(index).is_some() {
                 row = row.accessory(
-                    button(("commit-open", index), "Open", skin)
-                        .style(ButtonStyle::Quiet)
-                        .on(FRAMED)
-                        .a11y_label(format!("Open commit {}", c.short_sha()))
-                        .tooltip(format!(
-                            "Open {} alone as a new local review",
-                            c.short_sha()
-                        ))
-                        .on_click(cx.listener(move |a, _, _, c| a.open_commit(index, c))),
+                    active.description_list.item(
+                        ("commit-action", index),
+                        button(("commit-open", index), "Open", skin)
+                            .style(ButtonStyle::Quiet)
+                            .on(FRAMED)
+                            .a11y_label(format!("Open commit {}", c.short_sha()))
+                            .tooltip(format!(
+                                "Open {} alone as a new local review",
+                                c.short_sha()
+                            ))
+                            .on_click(cx.listener(move |a, _, _, c| a.open_commit(index, c))),
+                    ),
                 );
             }
             row
@@ -379,10 +383,15 @@ impl Workbench {
             ChecksLead::Missing => out.push(
                 panel_empty(
                     "checks-missing",
-                    "The saved review did not capture the checks; reload it from the provider to bring them in.",
+                    if active.snapshot.remote.is_some() {
+                        "The saved review did not capture the checks; reload it from the provider to bring them in."
+                    } else {
+                        "This local review has no saved checks."
+                    },
                     skin,
                     on,
                 )
+                .test_support()
                 .into_any_element(),
             ),
             ChecksLead::Saved => {
@@ -506,7 +515,9 @@ impl Workbench {
     pub(super) fn release_timeline(&self, cx: &mut Context<Self>) -> Option<Vec<AnyElement>> {
         let skin = self.skin();
         let on = Ground::Surface;
-        let snapshot = &self.active.as_ref()?.snapshot;
+        let active = self.active.as_ref()?;
+        let snapshot = &active.snapshot;
+        let list = &active.description_list;
         let refs = snapshot.remote.as_ref()?.compare.as_ref()?;
         let releases = &snapshot.overview.releases;
         if releases.is_empty() {
@@ -521,11 +532,14 @@ impl Workbench {
             section_heading("releases-heading", "Releases", skin).count(releases.len().to_string());
         if self.release_filter.is_some() {
             heading = heading.action(
-                button("release-all", "Show all files", skin)
-                    .style(ButtonStyle::Quiet)
-                    .on(on)
-                    .tooltip("Stop narrowing the file tree to one release")
-                    .on_click(cx.listener(|a, _, _, c| a.filter_release(None, c))),
+                list.item(
+                    "release-reset",
+                    button("release-all", "Show all files", skin)
+                        .style(ButtonStyle::Quiet)
+                        .on(on)
+                        .tooltip("Stop narrowing the file tree to one release")
+                        .on_click(cx.listener(|a, _, _, c| a.filter_release(None, c))),
+                ),
             );
         }
         let mut out = vec![heading.into_any_element()];
@@ -584,11 +598,15 @@ impl Workbench {
                     }));
             }
             // The notes belong to their release, so they share its slot in the frame.
-            let mut entry = div().flex().flex_col().child(row);
+            let mut entry = div()
+                .flex()
+                .flex_col()
+                .child(list.item(("release-actions", index), row));
             if let Some(notes) = r.notes.as_deref() {
-                entry = entry.child(
+                let header =
                     disclosure(("release-notes", index), "Release notes", open_notes, skin)
                         .on(FRAMED)
+                        .panel_item()
                         .on_toggle({
                             let this = cx.entity().downgrade();
                             move |_, _, cx| {
@@ -599,7 +617,10 @@ impl Workbench {
                                     cx.notify();
                                 });
                             }
-                        }),
+                        });
+                entry = entry.child(
+                    list.item(("release-disclosure", index), header)
+                        .expanded(open_notes),
                 );
                 if open_notes {
                     entry = entry.child(div().px(SPACE_12).pb(SPACE_8).child(markdown(

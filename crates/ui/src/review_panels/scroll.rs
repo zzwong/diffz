@@ -44,7 +44,7 @@ impl PanelList {
             id: id.into(),
             control: control.into_any_element(),
             scroll: self.scroll.clone(),
-            expanded: false,
+            below: SPACE_12,
         }
     }
 }
@@ -54,41 +54,46 @@ pub(super) struct PanelItem {
     id: ElementId,
     control: AnyElement,
     scroll: ScrollHandle,
-    expanded: bool,
+    below: Pixels,
 }
 
 impl PanelItem {
-    pub(super) fn expanded(mut self, expanded: bool) -> Self {
-        self.expanded = expanded;
+    pub(super) fn expanded(self, expanded: bool) -> Self {
+        if expanded {
+            self.reveal_below(ROW_HEIGHT_TWO_LINE + SPACE_8)
+        } else {
+            self
+        }
+    }
+
+    pub(super) fn reveal_below(mut self, space: Pixels) -> Self {
+        self.below = space;
         self
     }
 }
 
 impl RenderOnce for PanelItem {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        // The scope observes the control's own tab stop. A wheel scroll or a
-        // redraw with the same focused control must not pull the list back.
+        // One row can contain several tab stops. Track the actual descendant
+        // so moving between them reveals the row but scrolling alone never does.
         let state = window.use_keyed_state(self.id.clone(), cx, |_, cx| {
             (cx.focus_handle(), Cell::new(None))
         });
         let (scope, previous) = state.read(cx);
-        let focused = scope.contains_focused(window, cx).then_some(self.expanded);
-        let changed = previous.replace(focused) != focused;
+        let focused = window
+            .focused(cx)
+            .filter(|focus| scope.contains(focus, window))
+            .map(|focus| (focus.downgrade(), self.below));
+        let changed = previous.replace(focused.clone()) != focused;
         let mut item = div().child(self.control);
         if changed && focused.is_some() && window.last_input_was_keyboard() {
             item = item.on_children_prepainted(move |bounds, window, _| {
                 let scroll = &self.scroll;
                 let viewport = scroll.bounds();
                 let control = bounds[0];
-                // Keep the ring clear of both edges and show the first child
-                // when a disclosure opens at the bottom of the viewport.
-                let below = if self.expanded {
-                    ROW_HEIGHT_TWO_LINE + SPACE_8
-                } else {
-                    SPACE_12
-                };
+                // The focused control takes priority over its preview in a short viewport.
                 let top = control.top() - SPACE_12;
-                let bottom = control.bottom() + below;
+                let bottom = (control.bottom() + self.below).min(top + viewport.size.height);
                 let mut offset = scroll.offset();
                 if top < viewport.top() {
                     offset.y += viewport.top() - top;

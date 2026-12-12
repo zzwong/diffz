@@ -457,7 +457,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod workbench_tests {
+pub(super) mod workbench_tests {
     use super::Load;
     use crate::app::rich_ownership_test::{offline_workbench, opened};
     use diffz_core::{
@@ -469,7 +469,7 @@ mod workbench_tests {
     };
     use gpui_kit::{AppContext, TestAppContext, test::TestWindowExt};
 
-    fn entire_review() -> Opened {
+    pub(in crate::app) fn entire_review() -> Opened {
         let mut review = opened("new.txt", "checked");
         review.snapshot.remote = Some(RemoteTarget {
             provider: ProviderId::ENTIRE,

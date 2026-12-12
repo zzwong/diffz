@@ -1,6 +1,7 @@
 //! The context panel's kinds: which a review has, what the header says and what the menu does.
 use super::{
-    Workbench,
+    ApprovalRead, ApprovalsView, Workbench,
+    conversation::workbench_tests::entire_review,
     rich_ownership_test::{offline_workbench, opened, rooted_workbench},
 };
 use crate::commands::Command;
@@ -167,6 +168,267 @@ fn summary_cells_fit_the_narrow_panel_and_return_focus_to_its_title(cx: &mut Tes
         window.press("right", cx);
         assert_eq!(app.read(cx).shown_kind(), ContextKind::Comments);
         assert!(app.read(cx).context_selector.is_focused(window));
+    });
+}
+
+fn description(
+    review: Opened,
+    cx: &mut TestAppContext,
+) -> (Entity<Workbench>, &mut VisualTestContext) {
+    let (app, visual) = narrow_checks(review, cx);
+    visual.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.choose_kind(ContextKind::Description, window, cx)
+        });
+        settle(window, cx);
+    });
+    (app, visual)
+}
+
+fn assert_description_ring(window: &Window, id: impl Into<ElementId>) {
+    let control = window.find(id);
+    let viewport = window.find("overview-scroll-description").bounds();
+    let ring = control.bounds().dilate(px(3.));
+    assert!(
+        control.visible() && viewport.intersect(&ring) == ring,
+        "{:?}: {ring:?} outside {viewport:?}",
+        control.path()
+    );
+}
+
+fn long_change() -> Opened {
+    let mut review = entire_review();
+    review.snapshot.overview.trail = Some(diffz_core::trail::TrailIntent {
+        number: 42,
+        title: "Project intent".into(),
+        intent: Some("Keep the greeting short.".repeat(160)),
+    });
+    review
+}
+
+#[gpui_kit::test]
+fn summary_reveals_each_new_focus_without_undoing_manual_scroll(cx: &mut TestAppContext) {
+    let (app, visual) = description(long_change(), cx);
+    visual.update(|window, cx| {
+        window.press("down", cx);
+        window.press("down", cx);
+        let comments = window.focused(cx).unwrap();
+        for (key, id) in [
+            ("tab", "summary-checks"),
+            ("tab", "summary-annotations"),
+            ("shift-tab", "summary-checks"),
+            ("shift-tab", "summary-comments"),
+        ] {
+            let old_focus = window.focused(cx).unwrap();
+            window.press("end", cx);
+            settle(window, cx);
+            assert!(!window.find(id).visible());
+            assert!(old_focus.is_focused(window));
+            window.press(key, cx);
+            settle(window, cx);
+            assert!(!old_focus.is_focused(window));
+            assert_eq!(window.find("review-summary").focused(), Some(true));
+            assert_description_ring(window, id);
+        }
+        assert!(comments.is_focused(window));
+        window.scroll(
+            "overview-scroll-description",
+            ScrollDelta::Pixels(point(px(0.), px(-325.))),
+            cx,
+        );
+        settle(window, cx);
+        assert!(comments.is_focused(window));
+        assert!(!window.find("summary-comments").visible());
+        window.press("tab", cx);
+        assert_description_ring(window, "summary-checks");
+        window.press("enter", cx);
+        assert_eq!(app.read(cx).shown_kind(), ContextKind::Checks);
+        assert!(app.read(cx).context_selector.is_focused(window));
+    });
+}
+
+#[gpui_kit::test]
+fn approval_history_reveals_focus_then_the_first_result(cx: &mut TestAppContext) {
+    let (app, visual) = description(long_change(), cx);
+    visual.update(|window, cx| {
+        app.update(cx, |app, _| {
+            app.approvals = Some(ApprovalsView {
+                snapshot: app.active.as_ref().unwrap().snapshot.id.clone(),
+                open: false,
+                read: ApprovalRead::Loading,
+                cancel: Cancellation::default(),
+            });
+        });
+        for key in ["down", "down", "tab", "tab", "end", "tab"] {
+            window.press(key, cx);
+        }
+        assert_description_ring(window, "trail-action");
+        window.press("tab", cx);
+        assert_description_ring(window, "history-action");
+        assert_eq!(window.find("history-action").focused(), Some(true));
+        window.press("enter", cx);
+        settle(window, cx);
+        assert!(app.read(cx).approvals.as_ref().unwrap().open);
+        assert_description_ring(window, "history-action");
+        app.update(cx, |app, cx| {
+            app.approvals.as_mut().unwrap().read =
+                ApprovalRead::Read(vec![diffz_core::trail::ApprovalEvent {
+                    id: "1".into(),
+                    author: "Sam".into(),
+                    event: "approve".into(),
+                    body: None,
+                    commit: None,
+                    created_at: "2026-01-01T00:00:00Z".into(),
+                }]);
+            cx.notify();
+        });
+        settle(window, cx);
+        assert_description_ring(window, "history-action");
+        let first = window.find(("approval-entry", 0usize));
+        let viewport = window.find("overview-scroll-description").bounds();
+        assert!(first.visible());
+        assert_eq!(viewport.intersect(&first.bounds()), first.bounds());
+        window.press("shift-tab", cx);
+        assert_description_ring(window, "trail-action");
+        assert_eq!(window.find("trail-action").focused(), Some(true));
+    });
+}
+
+#[gpui_kit::test]
+fn local_drafts_count_in_the_shortcut_and_checks_need_no_provider(cx: &mut TestAppContext) {
+    let (app, visual) = description(opened("greeting.txt", "Hello"), cx);
+    visual.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.new_draft_file(window, cx);
+            app.edit_draft("Keep the greeting.".into(), cx);
+        });
+        window.press("escape", cx);
+        app.update(cx, |app, cx| {
+            app.choose_kind(ContextKind::Description, window, cx)
+        });
+        settle(window, cx);
+        assert_eq!(app.read(cx).kind_count(ContextKind::Comments), Some(1));
+        assert_eq!(window.find("summary-comments").label(), Some("Comments: 1"));
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+        assert_eq!(app.read(cx).shown_kind(), ContextKind::Comments);
+        assert_eq!(app.read(cx).active.as_ref().unwrap().drafts.len(), 1);
+        window.press("right", cx);
+        assert_eq!(
+            window.find("checks-missing").label(),
+            Some("This local review has no saved checks.")
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn hosted_checks_keep_the_provider_recovery_action(cx: &mut TestAppContext) {
+    let (_, visual) = narrow_checks(entire_review(), cx);
+    visual.update(|window, _| {
+        assert_eq!(window.find("checks-missing").label(), Some("The saved review did not capture the checks; reload it from the provider to bring them in."));
+    });
+}
+
+#[gpui_kit::test]
+fn description_reveals_commit_actions_in_a_long_range(cx: &mut TestAppContext) {
+    use diffz_core::commits::{CommitInfo, CommitList};
+    let mut review = opened("greeting.txt", "Hello");
+    review.snapshot.overview.commits = Some(CommitList {
+        root: Some("demo".into()),
+        truncated: false,
+        commits: (1..=20)
+            .map(|i| CommitInfo {
+                sha: format!("{i:040x}"),
+                parent: None,
+                subject: format!("Greeting {i}"),
+                trailers: vec![],
+                files: vec![],
+            })
+            .collect(),
+    });
+    let (_, visual) = description(review, cx);
+    visual.update(|window, cx| {
+        for key in ["down", "down", "tab", "tab"] {
+            window.press(key, cx);
+        }
+        for index in 0..20usize {
+            window.press("tab", cx);
+            let action = ("commit-action", index);
+            assert_eq!(window.find(action).focused(), Some(true));
+            assert_description_ring(window, action);
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn description_reveals_release_actions_and_notes(cx: &mut TestAppContext) {
+    let mut review = entire_review();
+    let remote = review.snapshot.remote.as_mut().unwrap();
+    remote.provider = diffz_core::domain::ProviderId::GITHUB;
+    remote.compare = Some(diffz_core::domain::CompareRefs {
+        base: "v1".into(),
+        head: "v2".into(),
+        direct: false,
+    });
+    review.snapshot.overview.releases = vec![diffz_core::review_details::Release {
+        tag: Some("v2".into()),
+        commit: remote.head.clone(),
+        date: None,
+        commits: 1,
+        files: vec![],
+        notes: Some("Shorten the greeting.".into()),
+        url: Some("https://example.com/v2".into()),
+        shas: vec![],
+    }];
+    review.snapshot.overview.description = Some("More details. ".repeat(160));
+    let (app, visual) = description(review, cx);
+    visual.update(|window, cx| {
+        for key in ["down", "down", "tab", "tab"] {
+            window.press(key, cx);
+        }
+        for id in ["release-actions", "release-actions", "release-disclosure"] {
+            window.press("end", cx);
+            let item = (id, 0usize);
+            assert!(!window.find(item).visible());
+            window.press("tab", cx);
+            assert_eq!(window.find(item).focused(), Some(true));
+            assert_description_ring(window, item);
+        }
+        window.press("enter", cx);
+        assert!(app.read(cx).release_notes.contains(&0));
+        assert_description_ring(window, ("release-disclosure", 0usize));
+    });
+}
+
+#[gpui_kit::test]
+fn lifecycle_takes_precedence_over_an_earlier_approval(cx: &mut TestAppContext) {
+    let mut review = entire_review();
+    review.snapshot.overview.decision = Some(diffz_core::review_details::ReviewDecision::Approved);
+    let (app, visual) = description(review, cx);
+    visual.update(|window, cx| {
+        for (open, merged, compare, status) in [
+            (true, false, false, "Draft review"),
+            (false, false, false, "Closed review"),
+            (false, true, false, "Merged review"),
+            (false, true, true, "Read-only compare"),
+        ] {
+            app.update(cx, |app, cx| {
+                let snapshot = std::sync::Arc::make_mut(&mut app.active.as_mut().unwrap().snapshot);
+                let remote = snapshot.remote.as_mut().unwrap();
+                remote.draft = true;
+                remote.open = open;
+                remote.merged = merged;
+                remote.compare = compare.then(|| diffz_core::domain::CompareRefs {
+                    base: "v1".into(),
+                    head: "v2".into(),
+                    direct: false,
+                });
+                cx.notify();
+            });
+            settle(window, cx);
+            assert_eq!(window.find("summary-status").label(), Some(status));
+        }
     });
 }
 
