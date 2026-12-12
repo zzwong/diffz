@@ -65,8 +65,11 @@ fn failed_install_survives_home_retry_switch_and_startup_pruning(cx: &mut TestAp
             assert_eq!(active.progress, (1, 3));
             let b = active.snapshot.id.clone();
             assert!(app.install_failed());
-            app.enter_home(w, c);
+            // This test uses real SQLite services. Entering Home through the
+            // command would also start provider discovery on the test host.
+            app.showing_home = true;
             app.home.nav = HomeNav::Continue;
+            app.home.focus.focus(w, c);
             app.open(OpenRequest::Resume(a.clone()), false, c);
             b
         })
@@ -89,7 +92,8 @@ fn failed_install_survives_home_retry_switch_and_startup_pruning(cx: &mut TestAp
             app.open(OpenRequest::Resume(b.clone()), false, c);
             assert!(!app.showing_home);
             assert!(app.install_failed());
-            app.enter_home(w, c);
+            app.showing_home = true;
+            app.home.focus.focus(w, c);
         })
     });
     db.execute_batch("DROP TRIGGER fail_open").unwrap();
