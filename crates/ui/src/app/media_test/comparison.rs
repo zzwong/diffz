@@ -673,8 +673,10 @@ fn onion_keeps_painting_while_drag_and_repeat_coalesce(cx: &mut TestAppContext) 
             output
                 .as_bytes(0)
                 .unwrap()
-                .chunks_exact(4)
-                .all(|p| p == [54, 54, 54, 255])
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| *p == [54, 54, 54, 255])
         );
     });
 }
