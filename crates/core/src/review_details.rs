@@ -336,7 +336,7 @@ pub fn review_decision<'a>(
         None
     }
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Check {
     pub name: String,
     pub kind: String,

@@ -15,11 +15,14 @@ mod conversation;
 mod item;
 mod kind;
 mod lists;
+mod scroll;
 mod thread;
 mod trail;
 
 pub(crate) use kind::ContextKind;
 use kind::{kinds_for, resolve, step};
+pub(crate) use lists::CheckGroup;
+pub(crate) use scroll::PanelList;
 
 impl Workbench {
     /// The kinds the open review has.
@@ -143,23 +146,25 @@ impl Workbench {
     pub(crate) fn inspector(&self, cx: &mut Context<Self>) -> AnyElement {
         let skin = self.skin();
         let shown = self.shown_kind();
-        let content = if self.active.is_some() {
+        let (content, list) = if let Some(active) = &self.active {
             match shown {
-                ContextKind::Description => self.description_tab(cx),
-                ContextKind::Comments => self.comments_tab(cx),
-                ContextKind::Checks => self.checks_tab(),
-                ContextKind::Annotations => self.annotations_tab(cx),
-                ContextKind::Sessions => self.sessions_tab(cx),
+                ContextKind::Description => (self.description_tab(cx), None),
+                ContextKind::Comments => (self.comments_tab(cx), None),
+                ContextKind::Checks => (self.checks_tab(cx), Some(&active.checks_list)),
+                ContextKind::Annotations => (self.annotations_tab(cx), None),
+                ContextKind::Sessions => (self.sessions_tab(cx), None),
             }
         } else {
-            Vec::new()
+            (Vec::new(), None)
         };
+        let key_list = list.cloned();
         div()
             .id("review-overview")
+            .test_support()
             .track_focus(&self.overview_focus)
             .tab_group()
             .on_hover(cx.listener(|a, hovered: &bool, _, _| a.overview_hovered = *hovered))
-            .on_key_down(cx.listener(|a, e: &KeyDownEvent, w, c| {
+            .on_key_down(cx.listener(move |a, e: &KeyDownEvent, w, c| {
                 match e.keystroke.key.as_str() {
                     "down" => {
                         w.focus_next(c);
@@ -168,9 +173,22 @@ impl Workbench {
                         w.focus_prev(c);
                     }
                     key @ ("left" | "right") => {
-                        a.context_kind = step(a.shown_kind(), a.available_kinds(), key == "right");
+                        let shown = a.shown_kind();
+                        if let Some(list) = &key_list {
+                            list.return_focus(&a.context_selector, w, c);
+                        }
+                        a.context_kind = step(shown, a.available_kinds(), key == "right");
                     }
-                    _ => return,
+                    // An unlinked list may have no tab stops below the header.
+                    key => {
+                        let Some(list) = &key_list else { return };
+                        if a.context_menu
+                            || e.keystroke.modifiers.modified()
+                            || !list.scroll_key(key)
+                        {
+                            return;
+                        }
+                    }
                 }
                 c.stop_propagation();
                 c.notify();
@@ -192,6 +210,10 @@ impl Workbench {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .test_support()
+                    .when_some(list, |d, list| {
+                        d.track_scroll(&list.scroll).track_focus(&list.focus)
+                    })
                     .children(content),
             )
             .children(self.context_menu(shown, cx))
