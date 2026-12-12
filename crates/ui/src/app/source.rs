@@ -415,7 +415,8 @@ impl Workbench {
             });
         }
         cx.with_window(cx.entity_id(), |window, cx| {
-            a.comments_list.return_focus(&self.context_selector, window, cx);
+            a.comments_list
+                .return_focus(&self.context_selector, window, cx);
         });
         if self.media.refresh(&a.snapshot, &snapshot) {
             cx.with_window(cx.entity_id(), |window, cx| {

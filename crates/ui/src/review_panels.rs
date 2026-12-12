@@ -249,10 +249,7 @@ impl Workbench {
                     // An unlinked list may have no tab stops below the header.
                     key => {
                         let Some(list) = &key_list else { return };
-                        if a.context_menu
-                            || e.keystroke.modifiers.modified()
-                            || !list.scroll_key(key, w, c)
-                        {
+                        if e.keystroke.modifiers.modified() || !list.scroll_key(key, w, c) {
                             return;
                         }
                     }

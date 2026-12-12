@@ -262,22 +262,24 @@ impl RenderOnce for PanelItem {
                     previous.set(None);
                     return;
                 };
-                // Compare content coordinates: wheel scrolling moves the control
-                // and offset together. Reflow above it changes only its position.
-                let reflow = self.list.targets.as_ref().map(|_| {
-                    (
-                        viewport.size,
-                        control.size,
-                        (control.top() - viewport.top() - scroll.offset().y).round(),
-                    )
-                });
-                // Remember wheel-only frames too. Follow reflow only for a
-                // previously visible stop, but always reveal a new keyboard stop.
-                let geometry = (self.below, reflow);
+                // Content coordinates stay fixed during a wheel scroll. Reflow
+                // above a focused row changes its position even without a key.
+                let geometry = (
+                    viewport,
+                    control.top() - window.pixel_snap_point(window.element_offset()).y,
+                    control.size,
+                    self.below,
+                );
                 let last = previous.replace(Some((focus.clone(), geometry, shown.get())));
+                let paged = self.list.targets.is_some();
+                // A window resize can change input modality. In a paged list,
+                // leave a stop scrolled out of view by the reader alone.
+                let resized = last
+                    .as_ref()
+                    .is_some_and(|(_, (old, ..), _)| *old != viewport);
                 if last.is_some_and(|(old, bounds, visible)| {
-                    old == *focus && (bounds == geometry || (reflow.is_some() && !visible))
-                }) || (reflow.is_none() && !window.last_input_was_keyboard())
+                    old == *focus && (bounds == geometry || (paged && !visible))
+                }) || !(paged || window.last_input_was_keyboard() || resized)
                 {
                     return;
                 }
