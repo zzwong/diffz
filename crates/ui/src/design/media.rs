@@ -2,7 +2,8 @@
 //! of cards a changed image is compared in, and the surface that paints a decoded image.
 //! Textures follow rex-ox's `images.rs` at 62522270: BGRA pixels with a replicated border.
 use super::controls::{ClickHandler, Shown, focus_ring, tab_stop};
-use super::frames::{NoticeTone, notice};
+use super::frames::{NoticeTone, Overlay, fill_overlay, notice, path_heading, path_room};
+use super::glyphs::with_arrows;
 use super::rows::card;
 use super::tokens::{Role as Ty, *};
 use super::type_style::TypeStyle;
@@ -162,6 +163,35 @@ impl MediaSide {
 
 /// An animation is a still in both the compare and the viewer.
 pub const FIRST_FRAME: &str = "Animation · first frame only";
+
+fn viewer_detail(side: MediaSide, animated: bool) -> String {
+    if animated {
+        format!("· {} · {FIRST_FRAME}", side.label())
+    } else {
+        format!("· {}", side.label())
+    }
+}
+
+/// Keep the full address for assistive technology. Only the path can shrink.
+pub fn media_overlay(
+    id: &'static str,
+    path: &str,
+    side: MediaSide,
+    animated: bool,
+    skin: Skin,
+    window: &Window,
+) -> Overlay {
+    let detail = viewer_detail(side, animated);
+    let width = window.viewport_size().width - FILL_MARGIN * 2.;
+    let room = path_room(width, &detail);
+    fill_overlay(id, format!("{path} {detail}"), skin).heading(path_heading(
+        path,
+        detail,
+        room,
+        skin,
+        Ground::Raised,
+    ))
+}
 
 /// What a media card holds under its heading.
 pub enum MediaBody {
@@ -407,17 +437,32 @@ pub fn media_pair(before: impl IntoElement, after: impl IntoElement, stacked: bo
 /// A line of fact above a compare, such as how the dimensions changed, on `ground`. The line
 /// keeps its height without text, so the cards below do not move when the text arrives.
 pub fn media_note(text: Option<impl Into<SharedString>>, skin: Skin, ground: Ground) -> Div {
+    let ink = skin.ink(Ink::Muted, skin.ground(ground));
     div()
         .h(px(Ty::Caption.line_height()))
         .ty(Ty::Caption)
-        .text_color(skin.ink(Ink::Muted, skin.ground(ground)))
-        .children(text.map(Into::into))
+        .text_color(ink)
+        .children(text.map(|text| with_arrows(&text.into(), ink)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn viewer_reserves_the_side_and_first_frame_note_before_cutting_the_path() {
+        let width = px(900.) - FILL_MARGIN * 2.;
+        let detail = viewer_detail(MediaSide::After, true);
+        assert_eq!(detail, "· After · Animation · first frame only");
+        let room = path_room(width, &detail);
+        let path = format!("{}recording.gif", "shots/".repeat(35));
+        let visible = super::super::cut_left(&path, room);
+        assert!(visible.starts_with('…') && visible.ends_with("recording.gif"));
+        let other = viewer_detail(MediaSide::Before, false);
+        assert_eq!(other, "· Before");
+        assert!(room < path_room(width, &other));
+    }
     use diffz_core::media::{ImageFacts, ImageFormat};
 
     #[test]

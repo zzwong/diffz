@@ -2,7 +2,7 @@
 use super::*;
 use crate::app::Workbench;
 use crate::design::{
-    NoticeTone, RADIUS_MD, SPACE_12, button, fill_overlay, image_fill, key_hints_without_enter,
+    NoticeTone, RADIUS_MD, SPACE_12, button, image_fill, key_hints_without_enter, media_overlay,
     notice,
 };
 use crate::theme::Ground;
@@ -81,7 +81,11 @@ impl Workbench {
         true
     }
 
-    pub(crate) fn image_viewer(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn image_viewer(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let at = self.media.viewer.clone()?;
         let on_screen = self.viewport.as_ref().map(|v| v.borrow().file.clone());
         let snapshot = self.active.as_ref()?.snapshot.clone();
@@ -143,13 +147,9 @@ impl Workbench {
             &[("Esc", "Close")]
         };
         let close = cx.listener(|this, _: &(), window, cx| this.close_viewer(window, cx));
-        let mut title = format!("{path} · {}", shown.label());
-        if matches!(&state, ImageState::Ready(ready) if ready.animated) {
-            title.push_str(" · ");
-            title.push_str(crate::design::FIRST_FRAME);
-        }
+        let animated = matches!(&state, ImageState::Ready(ready) if ready.animated);
         Some(
-            fill_overlay("image-viewer", title, skin)
+            media_overlay("image-viewer", &path, shown, animated, skin, window)
                 .focus(&self.media.viewer_focus)
                 .esc_handled_elsewhere()
                 .on_dismiss(move |window, cx| close(&(), window, cx))

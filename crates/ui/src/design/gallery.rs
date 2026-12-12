@@ -101,8 +101,8 @@ pub struct Gallery {
     title_anchor: AnchorSlot,
     title_button: FocusHandle,
     reason: Option<SharedString>,
-    pictures: Option<[media::Picture; 4]>,
-    viewer: Option<MediaSide>,
+    pictures: media::Pictures,
+    viewer: Option<(media::Pair, MediaSide)>,
     viewer_focus: FocusHandle,
     viewer_return: Option<FocusHandle>,
 }
@@ -166,7 +166,7 @@ impl Gallery {
         cx.spawn(async move |this, cx| {
             let pictures = cx.background_spawn(async { media::pictures() }).await;
             let _ = this.update(cx, |gallery, cx| {
-                gallery.pictures = pictures;
+                gallery.pictures = pictures.map_or(media::Pictures::Failed, media::Pictures::Ready);
                 cx.notify();
             });
         })
@@ -224,7 +224,7 @@ impl Gallery {
             title_anchor: AnchorSlot::new(),
             title_button: cx.focus_handle(),
             reason: None,
-            pictures: None,
+            pictures: media::Pictures::Pending,
             viewer: None,
             viewer_focus: cx.focus_handle(),
             viewer_return: None,
@@ -2045,7 +2045,7 @@ impl Gallery {
 }
 
 impl Render for Gallery {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let skin = self.skin();
         let sections = match self.page {
             Page::Controls => self.controls(cx),
@@ -2056,7 +2056,9 @@ impl Render for Gallery {
         };
         let modal = self.modal.map(|m| self.modal_overlay(m, cx));
         let menu = self.menu.map(|at| self.menu_overlay(at, cx));
-        let viewer = self.viewer.map(|side| self.media_viewer(side, cx));
+        let viewer = self
+            .viewer
+            .map(|(pair, side)| self.media_viewer(pair, side, window, cx));
         let open_edge = Self::act(cx, |g, _: (), window, cx| {
             g.open_menu(MenuAt::Edge, window, cx)
         });

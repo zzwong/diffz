@@ -257,8 +257,14 @@ state directory and opens no review.
   size and format, or a neutral notice that says why it is not drawn.
   Local reviews draw PNG, JPEG, GIF and WebP. Only an animated GIF or WebP
   gets the neutral “Animation · first frame only” chip beside the side name.
-  The viewer repeats that limit in its title. Both show the first canvas
-  before disposal, with transparent space around an inset frame.
+  The viewer shortens the path from the left to keep the side and the
+  first-frame limit visible. Both views show the first canvas before
+  disposal, with transparent space around an inset frame. The Media gallery
+  opens the same viewer from either animation card.
+  WebP previews have a separate 128 MiB working memory limit per decode.
+  Some valid files, including lossless frames and compressed alpha planes
+  whose decoding tables cannot be bounded more tightly, show a notice
+  instead. The limit is not a measurement of process memory.
   `media_pair` sets Before beside After, or one above the other when the
   pane is narrower than 520 px. A picture fits the space it is given and is
   never enlarged.

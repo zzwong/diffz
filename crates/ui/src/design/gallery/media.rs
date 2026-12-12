@@ -9,6 +9,30 @@ const BEFORE: &[u8] = include_bytes!("../../../gallery/before.png");
 const AFTER: &[u8] = include_bytes!("../../../gallery/after.jpg");
 const PATH: &str = "docs/screens/settings.png";
 
+pub(super) enum Pictures {
+    Pending,
+    Ready([Picture; 4]),
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Pair {
+    Settings,
+    Animation,
+}
+
+impl Pair {
+    fn select(self, side: MediaSide, pictures: &[Picture; 4]) -> (&'static str, &Picture) {
+        let [before, after, gif, webp] = pictures;
+        match (self, side) {
+            (Self::Settings, MediaSide::Before) => (PATH, before),
+            (Self::Settings, MediaSide::After) => (PATH, after),
+            (Self::Animation, MediaSide::Before) => ("dusk.gif", gif),
+            (Self::Animation, MediaSide::After) => ("night.webp", webp),
+        }
+    }
+}
+
 /// A bundled picture, decoded.
 #[derive(Clone)]
 pub(super) struct Picture {
@@ -79,19 +103,36 @@ const PANE_WIDTH: Pixels = px(800.);
 impl Gallery {
     pub(super) fn media_page(&mut self, cx: &mut Context<Self>) -> Vec<Div> {
         let skin = self.skin();
-        let Some([before, after, gif, webp]) = self.pictures.clone() else {
-            return vec![block(
-                "media",
-                "Media card",
-                None,
-                skin,
-                vec![specimen(
-                    "Unavailable",
-                    Some("The bundled pictures did not decode."),
+        let [before, after, gif, webp] = match &self.pictures {
+            Pictures::Ready(pictures) => pictures.clone(),
+            Pictures::Pending => {
+                return vec![block(
+                    "media",
+                    "Media card",
+                    None,
                     skin,
-                    div(),
-                )],
-            )];
+                    vec![div().child(loading(
+                        "gallery-pictures",
+                        "Loading pictures…",
+                        skin,
+                        Ground::Raised,
+                    ))],
+                )];
+            }
+            Pictures::Failed => {
+                return vec![block(
+                    "media",
+                    "Media card",
+                    None,
+                    skin,
+                    vec![specimen(
+                        "Unavailable",
+                        Some("The bundled pictures did not decode."),
+                        skin,
+                        div(),
+                    )],
+                )];
+            }
         };
         let image = |id: &'static str, side: MediaSide, picture: &Picture, kind: &'static str| {
             media_card(id, side, picture.body(), skin)
@@ -104,14 +145,14 @@ impl Gallery {
                 .facts(picture.facts())
                 .kind(kind)
         };
-        let open = std::rc::Rc::new(Self::act(cx, |g, side: MediaSide, window, cx| {
+        let open = std::rc::Rc::new(Self::act(cx, |g, selection, window, cx| {
             g.viewer_return = window.focused(cx);
-            g.viewer = Some(side);
+            g.viewer = Some(selection);
             g.viewer_focus.focus(window, cx);
         }));
-        let opens = |card: MediaCard, side: MediaSide| {
+        let opens = |card: MediaCard, pair: Pair, side: MediaSide| {
             let open = open.clone();
-            card.on_open(move |_, window, cx| open(side, window, cx))
+            card.on_open(move |_, window, cx| open((pair, side), window, cx))
         };
         let notice_card = |id: &'static str, side: MediaSide, text: &'static str, copy: bool| {
             media_card(
@@ -144,10 +185,12 @@ impl Gallery {
                         .child(media_pair(
                             opens(
                                 image("media-before", MediaSide::Before, &before, "PNG"),
+                                Pair::Settings,
                                 MediaSide::Before,
                             ),
                             opens(
                                 image("media-after", MediaSide::After, &after, "JPEG"),
+                                Pair::Settings,
                                 MediaSide::After,
                             ),
                             false,
@@ -164,6 +207,7 @@ impl Gallery {
                     media_pair(
                         opens(
                             image("media-focus", MediaSide::Before, &before, "PNG"),
+                            Pair::Settings,
                             MediaSide::Before,
                         )
                         .shown(Shown::Focus),
@@ -236,10 +280,18 @@ impl Gallery {
                     skin,
                     PANE_WIDTH,
                     media_pair(
-                        image("media-gif", MediaSide::Before, &gif, "GIF")
-                            .a11y_label(format!("Before: dusk.gif, {FIRST_FRAME}")),
-                        image("media-webp", MediaSide::After, &webp, "WebP")
-                            .a11y_label(format!("After: night.webp, {FIRST_FRAME}")),
+                        opens(
+                            image("media-gif", MediaSide::Before, &gif, "GIF")
+                                .a11y_label(format!("Before: dusk.gif, {FIRST_FRAME}")),
+                            Pair::Animation,
+                            MediaSide::Before,
+                        ),
+                        opens(
+                            image("media-webp", MediaSide::After, &webp, "WebP")
+                                .a11y_label(format!("After: night.webp, {FIRST_FRAME}")),
+                            Pair::Animation,
+                            MediaSide::After,
+                        ),
                         false,
                     ),
                 ),
@@ -249,12 +301,22 @@ impl Gallery {
     }
 
     /// The viewer over the gallery: the window less a margin, the picture fitted inside.
-    pub(super) fn media_viewer(&mut self, side: MediaSide, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn media_viewer(
+        &self,
+        pair: Pair,
+        side: MediaSide,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let skin = self.skin();
+        let Pictures::Ready(pictures) = &self.pictures else {
+            return div().into_any_element();
+        };
+        let (path, picture) = pair.select(side, pictures);
         let close = Self::act(cx, |g, _: (), _, _| g.viewer = None);
-        let keys = Self::act(cx, |g, key: String, window, cx| match key.as_str() {
-            "left" => g.viewer = Some(MediaSide::Before),
-            "right" => g.viewer = Some(MediaSide::After),
+        let keys = Self::act(cx, move |g, key: String, window, cx| match key.as_str() {
+            "left" => g.viewer = Some((pair, MediaSide::Before)),
+            "right" => g.viewer = Some((pair, MediaSide::After)),
             "enter" => {
                 g.viewer = None;
                 if let Some(to) = g.viewer_return.clone() {
@@ -263,14 +325,7 @@ impl Gallery {
             }
             _ => {}
         });
-        let picture = self
-            .pictures
-            .as_ref()
-            .map(|[before, after, ..]| match side {
-                MediaSide::Before => before.clone(),
-                MediaSide::After => after.clone(),
-            });
-        let overlay = fill_overlay("gallery-viewer", format!("{PATH} · {}", side.label()), skin)
+        let overlay = media_overlay("gallery-viewer", path, side, picture.animated, skin, window)
             .focus(&self.viewer_focus)
             .return_focus(self.viewer_return.clone())
             .on_dismiss(move |window, cx| close((), window, cx))
@@ -284,7 +339,11 @@ impl Gallery {
                     .bg(skin.ground(Ground::Base))
                     .border_1()
                     .border_color(skin.border)
-                    .children(picture.map(|p| image_fill(p.image.clone(), p.width, p.height))),
+                    .child(image_fill(
+                        picture.image.clone(),
+                        picture.width,
+                        picture.height,
+                    )),
             )
             .footer(key_hints_without_enter(
                 "gallery-viewer-keys",
@@ -300,5 +359,72 @@ impl Gallery {
             .on_key_down(move |event, window, cx| keys(event.keystroke.key.clone(), window, cx))
             .child(overlay)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[gpui_kit::test]
+    fn animation_cards_open_their_own_pair_and_return_to_the_opener(cx: &mut TestAppContext) {
+        use std::{cell::RefCell, rc::Rc};
+        cx.update(gpui_kit::init);
+        let handle = Rc::new(RefCell::new(None));
+        let slot = handle.clone();
+        let (_, cx) = cx.add_window_view(move |window, cx| {
+            let content = cx.new(|cx| {
+                let mut gallery = Gallery::new(window, cx);
+                assert!(matches!(gallery.pictures, Pictures::Pending));
+                gallery.page = Page::Media;
+                gallery
+            });
+            *slot.borrow_mut() = Some(content.clone());
+            gpui_kit::base::Root::new(content, window, cx)
+        });
+        let gallery = handle.borrow_mut().take().unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let view = gallery.read(cx);
+            let Pictures::Ready(pictures) = &view.pictures else {
+                panic!("pictures not ready")
+            };
+            for (side, path) in [
+                (MediaSide::Before, "dusk.gif"),
+                (MediaSide::After, "night.webp"),
+            ] {
+                let (name, picture) = Pair::Animation.select(side, pictures);
+                assert_eq!(name, path);
+                assert!(picture.animated);
+                assert!(!Pair::Settings.select(side, pictures).1.animated);
+            }
+            view.scroll.scroll_to_bottom();
+            view.focus.clone().focus(window, cx);
+            window.draw(cx).clear(cx);
+        });
+        // The last two stops on the page are the animation pair.
+        cx.simulate_keystrokes("shift-tab");
+        let opener = cx.update(|window, cx| window.focused(cx).unwrap());
+        let enter = |cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes("enter");
+            cx.simulate_event(KeyUpEvent {
+                keystroke: Keystroke::parse("enter").unwrap(),
+            });
+        };
+        enter(cx);
+        let at = |cx: &mut VisualTestContext| gallery.read_with(cx, |g, _| g.viewer);
+        assert_eq!(at(cx), Some((Pair::Animation, MediaSide::After)));
+        cx.simulate_keystrokes("left");
+        assert_eq!(at(cx), Some((Pair::Animation, MediaSide::Before)));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(at(cx), None);
+        assert!(cx.update(|window, _| opener.is_focused(window)));
+        cx.simulate_keystrokes("shift-tab");
+        enter(cx);
+        assert_eq!(at(cx), Some((Pair::Animation, MediaSide::Before)));
+        cx.simulate_keystrokes("right");
+        assert_eq!(at(cx), Some((Pair::Animation, MediaSide::After)));
     }
 }
