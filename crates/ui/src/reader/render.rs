@@ -41,7 +41,6 @@ impl Render for Workbench {
         }
         let skin = self.skin();
         let titlebar = self.topbar(window, cx);
-        let inspector_floats = !self.showing_home && self.layout_panels(window);
         // A floating inspector covers the image cards but starts below the toolbar.
         let mut toolbar_width = f32::from(self.diff_pane_width(window));
         if inspector_floats {
