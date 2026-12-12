@@ -71,8 +71,11 @@ pub(super) fn preview(text: &str, max: usize) -> String {
 
 /// What a card's text is.
 pub(super) enum Body {
-    /// Rendered as Markdown, selectable unless the card is pressable.
-    Markdown(ElementId, String),
+    Markdown {
+        id: ElementId,
+        source: String,
+        selectable: bool,
+    },
     /// A plain sentence in the body role.
     Plain(String),
 }
@@ -207,8 +210,12 @@ pub(super) fn item(item: Item, skin: Skin, budget: usize, list: &super::PanelLis
     }
     main = main.children(item.excerpt);
     match item.body {
-        Some(Body::Markdown(id, source)) => {
-            main = main.child(markdown(id, source, skin, on).selectable(!pressable));
+        Some(Body::Markdown {
+            id,
+            source,
+            selectable,
+        }) => {
+            main = main.child(markdown(id, source, skin, on).selectable(selectable && !pressable));
         }
         Some(Body::Plain(text_body)) => {
             main = main.child(

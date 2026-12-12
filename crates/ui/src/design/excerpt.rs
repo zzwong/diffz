@@ -377,7 +377,11 @@ fn code(row: &PatchRow, decoration: &Decoration, fill: Hsla, skin: Skin) -> Styl
         &display,
         &decoration.spans,
         &decoration.words,
-        row.kind,
+        if row.kind == RowKind::Removed {
+            skin.removed_word
+        } else {
+            skin.added_word
+        },
         fill,
         skin,
     );
@@ -392,16 +396,16 @@ fn code_styles(
     source: &str,
     display: &DisplayText,
     spans: &[Span],
-    words: &[Range<usize>],
-    kind: RowKind,
+    highlights: &[Range<usize>],
+    highlight_fill: Hsla,
     fill: Hsla,
     skin: Skin,
 ) -> Vec<(Range<usize>, HighlightStyle)> {
     let end = display.source_byte(display.text.len());
     let mut edges = vec![0, end];
     // Split overlaps before expanding tabs: GPUI needs disjoint display ranges
-    // and the token's ink depends on whether the word beneath it changed.
-    for range in spans.iter().map(|s| &s.bytes).chain(words) {
+    // and a selection or word change can cut through a token.
+    for range in spans.iter().map(|s| &s.bytes).chain(highlights) {
         if range.start < end && source.get(range.clone()).is_some() {
             edges.extend([range.start, range.end.min(end)]);
         }
@@ -411,14 +415,10 @@ fn code_styles(
     let mut styles = Vec::new();
     for pair in edges.windows(2) {
         let at = pair[0];
-        let changed = words
-            .get(words.partition_point(|w| w.end <= at))
-            .is_some_and(|w| w.contains(&at));
-        let bg = changed.then_some(if kind == RowKind::Removed {
-            skin.removed_word
-        } else {
-            skin.added_word
-        });
+        let bg = highlights
+            .get(highlights.partition_point(|w| w.end <= at))
+            .filter(|w| w.contains(&at))
+            .map(|_| highlight_fill);
         let ground = bg.unwrap_or(fill);
         let color = spans
             .get(spans.partition_point(|s| s.bytes.end <= at))

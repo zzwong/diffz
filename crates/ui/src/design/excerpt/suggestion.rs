@@ -14,7 +14,7 @@ pub struct Suggestions {
     skin: Skin,
     remaining: Rc<Cell<usize>>,
     blocks: Rc<Cell<usize>>,
-    selections: Rc<RefCell<Vec<Entity<selection::Selection>>>>,
+    selections: Rc<RefCell<selection::ReadingOrder>>,
 }
 
 impl Suggestions {
@@ -59,7 +59,6 @@ impl Suggestions {
                 id: id.into(),
                 source,
                 reader: self.clone(),
-                order: index as u64,
                 path: path.into(),
                 replacement,
             }
@@ -95,7 +94,6 @@ struct SuggestedChange {
     id: ElementId,
     source: Option<Excerpt>,
     reader: Suggestions,
-    order: u64,
     path: String,
     replacement: Arc<str>,
 }
@@ -155,8 +153,6 @@ fn line(
     skin: Skin,
 ) -> Div {
     let (fill, sign, color) = line_colors(kind, skin);
-    let display = DisplayText::new(text, 4);
-    let styles = code_styles(text, &display, spans, &[], kind, fill, skin);
     div()
         .flex()
         .items_start()
@@ -168,7 +164,7 @@ fn line(
         .child(div().flex_shrink_0().text_color(color).child(sign))
         .child(
             change
-                .row(text, ending, display, styles, skin.selection)
+                .row(text, ending, spans, fill, skin)
                 .text_color(skin.ink(Ink::Text, fill)),
         )
 }
@@ -319,7 +315,7 @@ impl RenderOnce for SuggestedChange {
                 )
             })
             .when(fits && (located.is_some() || !deletion), |d| {
-                let mut change = ChangeText::default();
+                let (mut change, state, order) = self.reader.selection(self.id.clone(), window, cx);
                 d.child(
                     div()
                         .relative()
@@ -327,7 +323,7 @@ impl RenderOnce for SuggestedChange {
                             d.child(self.removed(&mut change, src, located, cx))
                         })
                         .when(!deletion, |d| d.child(self.added(&mut change, window, cx)))
-                        .child(change.layer(self.id, self.order, &self.reader, window, cx)),
+                        .child(change.layer(state, order)),
                 )
             })
     }
@@ -338,6 +334,43 @@ mod tests {
     use super::*;
     use core::prelude::v1::test;
     use gpui_kit::test::TestWindowExt;
+
+    #[test]
+    fn mixed_suggestion_styles_read_inside_and_outside_partial_tokens() {
+        use crate::theme::to_rgb;
+        let mut custom = Skin::new(true);
+        custom.selection = rgb(0x777777).into();
+        let text = "\tkeyword end";
+        let display = DisplayText::new(text, 4);
+        for skin in [Skin::new(true), Skin::new(false), custom] {
+            for kind in [RowKind::Added, RowKind::Removed] {
+                let fill = line_colors(kind, skin).0;
+                for token in syntax::Token::ALL {
+                    let spans = [Span { bytes: 1..8, token }];
+                    let change = ChangeText::new(3..10);
+                    let styles = change.styles(text, &display, &spans, fill, skin);
+                    for i in 0..display.text.len() {
+                        let (_, style) =
+                            styles.iter().find(|(range, _)| range.contains(&i)).unwrap();
+                        let selected = (6..13).contains(&i);
+                        let ground = if selected { skin.selection } else { fill };
+                        let color = style.color.unwrap();
+                        let ratio = to_rgb(color).contrast_ratio(to_rgb(ground));
+                        assert!(ratio >= 4.5, "{kind:?} {token:?} at {i}: {ratio}");
+                        assert_eq!(style.background_color, selected.then_some(skin.selection));
+                        assert_eq!(
+                            color,
+                            if (4..11).contains(&i) {
+                                skin.token_ink(token, ground)
+                            } else {
+                                skin.ink(Ink::Text, ground)
+                            }
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn repeated_empty_blocks_end_with_one_notice() {

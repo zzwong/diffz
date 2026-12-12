@@ -311,8 +311,10 @@ state directory and opens no review.
   and keep each one between the surrounding paragraphs in the reader.
   Recognize only complete, top-level triple-backtick `suggestion` blocks in
   the original message. Never offer to apply them. In the Comments reader,
-  copy from one source range per suggestion. Keep tabs, indentation, blank
-  lines and line endings, not the signs or the visual line wraps.
+  copy rendered paragraphs and suggested changes in reading order, including
+  across replies. Take one source range per suggestion. Keep tabs, indentation,
+  blank lines and line endings, not the signs or the visual line wraps. Solve
+  each selected token against the selection fill, even for part of a token.
 
   Separate prose blocks share the first visible definition for a reference.
   Reuse only definitions that still parse on their own, once per block that

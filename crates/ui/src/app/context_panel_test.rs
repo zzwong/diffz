@@ -1267,6 +1267,90 @@ fn suggested_code_copies_the_source_in_both_directions(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn mixed_suggestions_copy_in_reading_order_through_a_reply(cx: &mut TestAppContext) {
+    use gpui_kit::{Bounds, ClipboardItem, Pixels};
+    cx.update(crate::commands::bind);
+    let (app, visual) = rooted_workbench(cx);
+    visual.simulate_resize(size(px(1360.), px(900.)));
+    visual.update(|window, cx| {
+        let mut review = threads_then_conversation(2, 3);
+        review.snapshot.patch = diffz_core::patch::parse_patch(
+            b"diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n     old\n",
+            Default::default(),
+        )
+        .unwrap();
+        let comments = &mut review.snapshot.comments;
+        comments[0].body = concat!(
+            "Use **this**.\n```suggestion\r\n\tone  \r\n\r\n  two \r\n```\n",
+            "Or [this][ref].\n```suggestion\n\tthree\n```\nDone.\n\n[ref]: #line",
+        )
+        .into();
+        comments[1].root_id = 1;
+        comments[1].body = concat!(
+            "Reply.\n```suggestion\n\tfour\n```\n",
+            "```suggestion\n\n```\nAfter.",
+        )
+        .into();
+        app.update(cx, |app, cx| {
+            app.install(review, vec![], cx);
+            app.inspector_visible = true;
+            app.choose_kind(ContextKind::Comments, window, cx);
+            app.show_thread(1, window, cx);
+        });
+        settle(window, cx);
+    });
+    visual.run_until_parked();
+    visual.update(|window, cx| {
+        settle(window, cx);
+        let first = window.find("thread-change-0-1").bounds();
+        let second = window.find("thread-change-0-3").bounds();
+        let reply = window.find("thread-change-1-3").bounds();
+        let start = point(first.left(), first.top() - px(14.));
+        let end = |block: Bounds<Pixels>| point(block.center().x, block.bottom() - px(12.));
+        let after = |block: Bounds<Pixels>| point(block.center().x, block.bottom() + px(14.));
+        let added = window.within("thread-change-0-1").find("added").bounds();
+        let code = point(added.left() + px(20.), added.top() + px(12.));
+        let one = "\tone  \r\n\r\n  two ";
+        let two = "Or this.\n    old\n\tthree";
+        let three = "Done.\nReply.\n    old\n\tfour\n    old\n";
+        for (a, b, expected) in [
+            (start, end(first), format!("Use this.\n    old\n{one}")),
+            (
+                start,
+                after(first),
+                format!("Use this.\n    old\n{one}\r\nOr this."),
+            ),
+            (code, end(second), format!("{one}\r\n{two}")),
+            (
+                code,
+                after(reply),
+                format!("{one}\r\n{two}\n{three}\nAfter."),
+            ),
+            (
+                start,
+                after(reply),
+                format!("Use this.\n    old\n{one}\r\n{two}\n{three}\nAfter."),
+            ),
+        ] {
+            for (from, to) in [(a, b), (b, a)] {
+                cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+                window.drag(from, to, cx);
+                settle(window, cx);
+                window.press(
+                    if cfg!(target_os = "macos") {
+                        "cmd-c"
+                    } else {
+                        "ctrl-c"
+                    },
+                    cx,
+                );
+                assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), expected);
+            }
+        }
+    });
+}
+
+#[gpui_kit::test]
 fn suggestions_keep_rendered_reference_labels_across_changes(cx: &mut TestAppContext) {
     use diffz_core::review_details::{ThreadIndex, ThreadPart};
     use gpui_kit::base::text::TextViewState;

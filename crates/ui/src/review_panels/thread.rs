@@ -5,7 +5,7 @@ use crate::{
     design::{
         AnchorSlot, ButtonStyle, Modal, NoticeTone, PICKER_WIDTH, RADIUS_SM, Role as Ty, SPACE_4,
         SPACE_8, SPACE_12, Suggestions, TEXT_PANE_MAX_HEIGHT, TypeStyle as _, button, empty,
-        floating, heading_path_chars, modal, notice, path_heading, path_room, prose,
+        floating, heading_path_chars, modal, notice, path_heading, path_room,
     },
     theme::{Ground, Ink},
 };
@@ -380,16 +380,11 @@ impl Workbench {
                     let parts = active.threads.message(&active.snapshot, index);
                     let body = parts.iter().enumerate().filter_map(|(i, part)| match part {
                         ThreadPart::Markdown(text) if text.source.trim().is_empty() => None,
-                        ThreadPart::Markdown(text) => Some(
-                            prose(
-                                format!("thread-body-{index}-{i}"),
-                                text.source.as_str(),
-                                skin,
-                                on,
-                            )
-                            .ty(Ty::Body)
-                            .into_any_element(),
-                        ),
+                        ThreadPart::Markdown(text) => Some(suggestions.paragraph(
+                            format!("thread-body-{index}-{i}"),
+                            &text.source,
+                            on,
+                        )),
                         ThreadPart::Suggestion(lines) => suggestions.change(
                             format!("thread-change-{index}-{i}"),
                             target.clone(),
@@ -597,7 +592,8 @@ impl Workbench {
             .absolute()
             .inset_0()
             .when(self.thread_root.is_some(), |d| {
-                d.on_action(move |_: &gpui_kit::base::input::Copy, _, cx| suggestions.copy(cx))
+                // A focused Markdown view would trim and copy before the modal.
+                d.capture_action(move |_: &gpui_kit::base::input::Copy, _, cx| suggestions.copy(cx))
             })
             .when(reading, |d| {
                 d.on_key_down(cx.listener(move |a, e: &KeyDownEvent, _, c| {

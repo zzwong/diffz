@@ -220,10 +220,11 @@ impl Workbench {
                                 return (!plain.trim().is_empty())
                                     .then(|| Body::Plain(preview(plain, 180)));
                             }
-                            Some(Body::Markdown(
-                                format!("thread-preview-{index}").into(),
-                                preview(&text.source, 180),
-                            ))
+                            Some(Body::Markdown {
+                                id: format!("thread-preview-{index}").into(),
+                                source: preview(&text.source, 180),
+                                selectable: false,
+                            })
                         }
                         _ => None,
                     });
@@ -252,10 +253,12 @@ impl Workbench {
                     let c = &active.snapshot.overview.conversation[index];
                     let mut entry = Item::new(("overview-conversation", index), c.author.clone());
                     entry.time = c.created_at.as_deref().map(short_timestamp);
-                    entry.body = Some(Body::Markdown(
-                        format!("conversation-{index}").into(),
-                        visible_markdown(&c.body),
-                    ));
+                    entry.body = Some(Body::Markdown {
+                        id: format!("conversation-{index}").into(),
+                        source: visible_markdown(&c.body),
+                        // Covered views must not take positions in the reader's selection.
+                        selectable: self.thread_root.is_none(),
+                    });
                     out.push(item(entry, skin, budget, &active.comments_list));
                 }
             }

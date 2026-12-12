@@ -12,8 +12,11 @@ pub fn markdown(
     skin: Skin,
     ground: Ground,
 ) -> TextView {
-    TextView::markdown(id, source)
-        .style(markdown_style(skin, ground))
+    styled_markdown(TextView::markdown(id, source), skin, ground)
+}
+
+fn styled_markdown(view: TextView, skin: Skin, ground: Ground) -> TextView {
+    view.style(markdown_style(skin, ground))
         .text_size(px(Ty::Body.size()))
         .selectable(true)
 }
@@ -21,16 +24,15 @@ pub fn markdown(
 /// The projection contains only selectable prose. Guard measurement as well as
 /// paint against markup that Kit might interpret differently from the parser.
 pub(crate) fn description_text(index: usize, text: SharedString, skin: Skin) -> TextView {
-    prose(("description-prose", index), text, skin, Ground::Surface)
+    prose(
+        TextView::markdown(("description-prose", index), text),
+        skin,
+        Ground::Surface,
+    )
 }
 
-pub(crate) fn prose(
-    id: impl Into<ElementId>,
-    text: impl Into<SharedString>,
-    skin: Skin,
-    ground: Ground,
-) -> TextView {
-    markdown(id, text, skin, ground)
+pub(crate) fn prose(view: TextView, skin: Skin, ground: Ground) -> TextView {
+    styled_markdown(view, skin, ground)
         .image_source(|_| gpui_kit::ImageSource::Custom(std::sync::Arc::new(|_, _| None)))
 }
 
