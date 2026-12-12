@@ -548,6 +548,42 @@ fn ambiguity_uses_root_nodes_on_both_sides_of_the_image_limit() {
 }
 
 #[test]
+fn descendants_and_suppressed_images_compete_without_joining_the_projection() {
+    let image = "![Screen](https://example.org/a)";
+    let before = "![Before](https://example.org/b)";
+    let after = "![After](https://example.org/c)";
+    let heading = format!("## Before\n\n{image}\n\n## After\n\n{image}");
+    let alts = format!("{before}\n\n{after}");
+    for count in [0, MAX_IMAGES - 2] {
+        let prefix = format!("{image}\n\n").repeat(count);
+        for body in [
+            format!("{heading}\n\n[{after}](https://example.org)"),
+            format!("{heading}\n\n- {image}"),
+            format!("{heading}\n\n> **{image}**"),
+            format!("{heading}\n\n| Notes |\n| --- |\n| {image} |"),
+            format!("{heading}\n\n![Screen](https://example.org/a.svg)"),
+            format!("{heading}\n\n<IMG src='relative.png'>"),
+            format!("{heading}\n\n{UNAVAILABLE}"),
+            format!("{alts}\n\n- {image}\n- {after}"),
+            format!("{alts}\n\n![After][ref]\n\n[ref]: relative.png"),
+            format!("{image} [{before}](https://example.org)\n\n{alts}"),
+        ] {
+            let pictures = images(&review(&format!("{prefix}{body}")));
+            assert_eq!(pictures.len(), count + 2, "{body}");
+            assert!(!pictures[count].paired_before, "{body}");
+        }
+        for tail in [
+            format!("## More\n\n- {after}"),
+            format!("`{after}`"),
+            format!("<!-- {after} -->"),
+        ] {
+            let pictures = images(&review(&format!("{prefix}{heading}\n\n{tail}")));
+            assert!(pictures[count].paired_before, "{tail}");
+        }
+    }
+}
+
+#[test]
 fn positions_are_original_bytes_and_references_are_per_occurrence_and_open_review() {
     let html = r#"<img width="320" height='200' alt="Café" src="https://example.org/a" />"#;
     let md = "![Controls](https://example.org/a)";

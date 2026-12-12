@@ -1,6 +1,6 @@
 //! Only accepted occurrences can pair, but ambiguity belongs to the original
 //! root. A competing picture may be unsupported or past the projection limit.
-use super::{Block, Node, tag};
+use super::{Block, Node, UNAVAILABLE, html, tag};
 
 const BEFORE: &str = "Before";
 const AFTER: &str = "After";
@@ -38,24 +38,39 @@ fn caption(node: &Node) -> Option<(&'static str, u8)> {
 }
 
 // Inspect syntax only. Never turn a neighbour into a Source or a read.
-fn image_alt(node: &Node) -> Option<&str> {
-    match node {
-        Node::Paragraph(p) => p.children.iter().find_map(image_alt),
-        Node::Image(i) => Some(&i.alt),
-        Node::ImageReference(i) => Some(&i.alt),
-        Node::Html(h) if h.value.starts_with("<img ") => Some(tag(&h.value).map_or("", |t| t.alt)),
-        _ => None,
+fn competing_picture(root: &Node, side: Option<&str>) -> bool {
+    let matches = |alt: &str| side.is_none() || label(alt) == side;
+    // A link, list or table can contain several pictures. Code is a leaf.
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        match node {
+            Node::Image(i) if matches(&i.alt) => return true,
+            Node::ImageReference(i) if matches(&i.alt) => return true,
+            Node::Text(t) if side.is_none() && t.value.trim() == UNAVAILABLE => return true,
+            Node::Html(h) if !h.value.starts_with("<!--") => {
+                if html::tags(&h.value, 0, &[]).iter().any(|t| {
+                    t.kind == html::Kind::Image
+                        && matches(tag(&h.value[t.span.clone()]).map_or("", |img| img.alt))
+                }) {
+                    return true;
+                }
+            }
+            _ => {
+                if let Some(children) = node.children() {
+                    stack.extend(children);
+                }
+            }
+        }
     }
+    false
 }
 
 fn competing_before(prefix: &[Node]) -> bool {
     let Some((previous, rest)) = prefix.split_last() else {
         return false;
     };
-    caption(previous).is_some()
-        || image_alt(previous).is_some_and(|alt| {
-            label(alt) == Some(BEFORE) || matches!(rest.last().and_then(caption), Some((BEFORE, _)))
-        })
+    let labelled = matches!(rest.last().and_then(caption), Some((BEFORE, _)));
+    caption(previous).is_some() || competing_picture(previous, (!labelled).then_some(BEFORE))
 }
 
 fn competing_after(tail: &[Node], depth: Option<u8>) -> bool {
@@ -66,8 +81,8 @@ fn competing_after(tail: &[Node], depth: Option<u8>) -> bool {
         if matches!(node, Node::Heading(_)) {
             break;
         }
-        if let Some(alt) = image_alt(node) {
-            return depth.is_some() || label(alt) == Some(AFTER);
+        if competing_picture(node, depth.is_none().then_some(AFTER)) {
+            return true;
         }
         // Only a heading can describe pictures beyond the next root block.
         if !matches!(depth, Some(1..)) {
