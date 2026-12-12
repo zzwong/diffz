@@ -366,6 +366,7 @@ impl Gallery {
                         picture.image.clone(),
                         picture.width,
                         picture.height,
+                        skin,
                     )),
             )
             .footer(key_hints_without_enter(

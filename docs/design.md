@@ -272,7 +272,8 @@ state directory and opens no review.
   review for previews. A patch alone has no repository to read from.
   `media_pair` sets Before beside After, or one above the other when the
   pane is narrower than 520 px. A picture fits the space it is given and is
-  never enlarged.
+  never enlarged. If the device cannot draw the padded texture, the card
+  and viewer show a notice instead of a blank mat.
 - `markdown.rs`: the rendered-Markdown style for descriptions and comments, and
   `markdown`, which applies it at the body size.
 - `a11y.rs`: the disabled state that assistive technology reads, and the

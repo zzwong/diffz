@@ -120,6 +120,7 @@ impl Workbench {
                     ready.image.clone(),
                     ready.facts.width,
                     ready.facts.height,
+                    skin,
                 ))
                 .into_any_element(),
             other => notice(

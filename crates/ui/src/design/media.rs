@@ -65,21 +65,29 @@ pub fn fit(image: Size<f32>, area: Size<f32>) -> Size<f32> {
     size(image.width * scale, image.height * scale)
 }
 
-/// Paints `image`, `width` by `height` pixels before its border, fitted and centred in
-/// `bounds`.
-fn paint_fitted(
-    bounds: Bounds<Pixels>,
-    image: &Arc<RenderImage>,
+#[derive(IntoElement)]
+struct ImageSurface {
+    image: Arc<RenderImage>,
     width: u32,
     height: u32,
-    window: &mut Window,
-) {
+    skin: Skin,
+    fill: bool,
+}
+
+/// Paint the unpadded image fitted and centred in `bounds`.
+fn paint_fitted(surface: ImageSurface, bounds: Bounds<Pixels>, window: &mut Window) -> bool {
+    let ImageSurface {
+        image,
+        width,
+        height,
+        ..
+    } = surface;
     let shown = fit(
         size(width as f32, height as f32),
         size(f32::from(bounds.size.width), f32::from(bounds.size.height)),
     );
     if shown.width <= 0. {
-        return;
+        return true;
     }
     let dest = Bounds {
         origin: point(
@@ -98,38 +106,83 @@ fn paint_fitted(
             px(shown.height + 2. * border),
         ),
     };
-    let _ = window.paint_image(dest, whole, Corners::default(), image.clone(), 0, false);
+    window
+        .paint_image(dest, whole, Corners::default(), image, 0, false)
+        .is_ok()
 }
 
-/// A decoded image that takes the width it is given, up to its own, and the height that
-/// keeps its proportions.
-pub fn image_surface(image: Arc<RenderImage>, width: u32, height: u32) -> Div {
-    // Layout derives a height from the aspect ratio before it clamps the width, so the clamp
-    // sits on an outer box and the ratio on an inner one that fills the clamped width.
-    div().w_full().max_w(px(width as f32)).child(
-        div()
-            .w_full()
-            .aspect_ratio(width as f32 / height as f32)
-            .child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, _| paint_fitted(bounds, &image, width, height, window),
-                )
-                .size_full(),
-            ),
-    )
-}
-
-/// A decoded image fitted inside whatever space it is given, centred, never above its own
-/// size. The image viewer fills its frame with one.
-pub fn image_fill(image: Arc<RenderImage>, width: u32, height: u32) -> Div {
-    div().size_full().child(
-        canvas(
+impl ImageSurface {
+    fn render_with(
+        self,
+        window: &mut Window,
+        cx: &mut App,
+        paint: impl FnOnce(Self, Bounds<Pixels>, &mut Window) -> bool + 'static,
+    ) -> Div {
+        // The atlas may reject a padded texture even when the canvas fits the decode limit.
+        // Remember that failure only for this image while the surface stays mounted.
+        let failed = window.use_keyed_state(("image-paint", self.image.id.0), cx, |_, _| false);
+        if *failed.read(cx) {
+            return div()
+                .w_full()
+                .debug_selector(|| "image-paint-notice".into())
+                .child(
+                    notice(
+                        "image-paint-notice",
+                        NoticeTone::Neutral,
+                        "This device couldn’t display the preview.",
+                        self.skin,
+                    )
+                    .on(Ground::Base),
+                );
+        }
+        let (width, height, fill) = (self.width, self.height, self.fill);
+        let surface = canvas(
             |_, _, _| (),
-            move |bounds, _, window, _| paint_fitted(bounds, &image, width, height, window),
+            move |bounds, _, window, cx| {
+                if !paint(self, bounds, window) {
+                    window.defer(cx, move |_, cx| {
+                        failed.update(cx, |failed, cx| {
+                            *failed = true;
+                            cx.notify();
+                        })
+                    });
+                }
+            },
         )
-        .size_full(),
-    )
+        .size_full();
+        if fill {
+            return div().size_full().child(surface);
+        }
+        // Layout derives height before clamping width. Apply the ratio inside the clamp.
+        div().w_full().max_w(px(width as f32)).child(
+            div()
+                .w_full()
+                .aspect_ratio(width as f32 / height as f32)
+                .child(surface),
+        )
+    }
+}
+
+impl RenderOnce for ImageSurface {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.render_with(window, cx, paint_fitted)
+    }
+}
+
+/// A decoded image fitted inside the viewer, centred and never enlarged.
+pub fn image_fill(
+    image: Arc<RenderImage>,
+    width: u32,
+    height: u32,
+    skin: Skin,
+) -> impl IntoElement {
+    ImageSurface {
+        image,
+        width,
+        height,
+        skin,
+        fill: true,
+    }
 }
 
 /// The height a media card holds for an image that has not arrived yet.
@@ -314,7 +367,13 @@ impl RenderOnce for MediaCard {
                 height,
                 ..
             } => mat()
-                .child(image_surface(image, width, height))
+                .child(ImageSurface {
+                    image,
+                    width,
+                    height,
+                    skin,
+                    fill: false,
+                })
                 .into_any_element(),
             MediaBody::Loading => mat()
                 .h(MEDIA_PLACEHOLDER_HEIGHT)
@@ -494,6 +553,54 @@ mod tests {
             &[3, 2, 1, 4, 3, 2, 1, 4, 7, 6, 5, 8, 7, 6, 5, 8]
         );
         assert_eq!(bytes.len() as u64, texture_bytes(2, 1));
+    }
+
+    #[gpui_kit::test]
+    fn a_padded_texture_that_does_not_fit_the_atlas_shows_a_notice(cx: &mut TestAppContext) {
+        struct LimitedAtlas(Arc<RenderImage>);
+        impl Render for LimitedAtlas {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                ImageSurface {
+                    image: self.0.clone(),
+                    width: self.0.size(0).width.0 as u32 - 2 * TEXTURE_BORDER,
+                    height: 128,
+                    skin: Skin::new(true),
+                    fill: false,
+                }
+                .render_with(window, cx, |surface, bounds, window| {
+                    surface.image.size(0).width.0 <= 8192 && paint_fitted(surface, bounds, window)
+                })
+            }
+        }
+        let picture = |width| {
+            texture(&Decoded {
+                facts: ImageFacts {
+                    format: ImageFormat::Gif,
+                    width,
+                    height: 128,
+                },
+                animated: false,
+                rgba: vec![0; width as usize * 128 * 4],
+            })
+            .unwrap()
+        };
+        let image = picture(8192);
+        assert_eq!(image.size(0).width.0, 8194);
+        let (view, cx) = cx.add_window_view(|_, _| LimitedAtlas(image));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("image-paint-notice").unwrap().size.height > px(0.));
+        let smaller = picture(8190);
+        assert_eq!(smaller.size(0).width.0, 8192);
+        view.update(cx, |view, cx| {
+            view.0 = smaller.clone();
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(window.has_image_atlas_entry(&smaller));
+        });
+        assert!(cx.debug_bounds("image-paint-notice").is_none());
     }
 
     #[test]
