@@ -134,6 +134,12 @@ impl Workbench {
     ) {
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
+        // An activation can transfer focus twice. Repeats still belong to
+        // the original control, including when a press only revealed it.
+        if event.is_held && self.marker_keys_down.contains(key) {
+            cx.stop_propagation();
+            return;
+        }
         if key == "i" && mods == Modifiers::secondary_key(cx) && !event.prefer_character_input {
             if !event.is_held {
                 self.command(Command::Inspector, window, cx);
@@ -306,8 +312,12 @@ impl Workbench {
             && self.panel_focus.contains_focused(window, cx)
             && (self.panel_focus.is_focused(window) || !matches!(key, "space" | "enter"))
             && !mods.modified()
-            && self.marker_key(key, window, cx)
+            && ((event.is_held && matches!(key, "enter" | "space"))
+                || self.marker_key(key, window, cx))
         {
+            if let Some(button) = ["enter", "space"].into_iter().find(|&k| k == key) {
+                self.marker_keys_down.insert(button);
+            }
             cx.stop_propagation();
             return;
         }
@@ -560,8 +570,9 @@ impl Workbench {
                 && !mods.modified()
                 && !self.context_menu
                 && !self.rich_active()
-                && self.open_marker(window, cx)
+                && (event.is_held || self.open_marker(window, cx))
             {
+                self.marker_keys_down.insert("enter");
                 cx.stop_propagation();
                 return;
             }

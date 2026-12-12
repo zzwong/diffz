@@ -704,11 +704,16 @@ once, not its replies. Show 9+ above nine and keep the exact total in the
 accessible description. See Rows in the gallery.
 
 Unified context joins the old and new coordinates of the same row. Split
-keeps a target on each marked side, left before right. M and Shift+M step
+keeps a target on each marked side, left before right. If the space clear
+of both panels cannot fit two gutters and eight source columns per side,
+the diff uses unified rows until it has room again. A ranged conversation
+adds a stop only at its end, but joins other items on a marked line inside
+the range. M and Shift+M step
 through the displayed lines of this file and wrap at either end. Enter
 opens the marker at the moving end of the selection. Clicking the same
 marker opens the same item or list. Use the arrow keys to pick an item
-and Esc to return to the diff. A report opens for reading, never for
+and Esc to reveal the opening line again. Release Enter or Space before
+choosing another item or typing in a resumed draft. A report opens for reading, never for
 editing. C still comments on the selected range.
 
 ## Lists in a panel

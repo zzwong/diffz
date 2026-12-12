@@ -4,6 +4,8 @@ use core::prelude::v1::test;
 use diffz_core::{discussion::SOURCE, patch::parse_patch};
 use gpui_kit::test::TestWindowExt;
 
+mod interaction;
+
 fn finding(side: Side, start: u32, end: u32, severity: Severity) -> Annotation {
     Annotation {
         anchor: Anchor::Lines {
@@ -165,7 +167,7 @@ fn marker_keyboard_opens_one_report_and_skips_the_other_split_lane(cx: &mut Test
             a.annotator_results = vec![finding(Side::Left, 11, 11, Severity::Warning)];
             a.merge_annotations();
             a.inspector_visible = true;
-            a.overview_width = 280.;
+            a.preferred_widths.overview = 280.;
             a.command(Command::Split, w, c);
             a.diff_focus.focus(w, c);
         });
@@ -275,6 +277,7 @@ fn marker_range_interior_stays_readable_and_enter_uses_the_moving_end(cx: &mut T
         w.press("enter", c);
         w.render_frame(c);
         assert_eq!(app.read(c).composer.reading_threads, [1]);
+        assert_eq!(app.read(c).line_context.as_ref().unwrap().end.line, 20);
         w.press("escape", c);
         w.render_frame(c);
         let v = app.read(c).viewport.as_ref().unwrap().borrow();

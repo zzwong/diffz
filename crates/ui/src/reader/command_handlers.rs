@@ -136,13 +136,15 @@ impl Workbench {
                     let mut font = v.font_size;
                     match command {
                         Command::Wrap => wrap = !wrap,
-                        Command::Split => split = !split,
+                        Command::Split => {
+                            self.settings.split = !self.settings.split;
+                            split = self.settings.split;
+                        }
                         Command::ZoomIn => font += 1.0,
                         Command::ZoomOut => font -= 1.0,
                         _ => {}
                     }
                     v.configure(split, wrap, font);
-                    self.settings.split = split;
                     self.settings.font_size = v.font_size;
                     if matches!(command, Command::Wrap) {
                         self.settings.wrap = Some(wrap);
@@ -282,7 +284,7 @@ impl Workbench {
                 } else if self.panel != Panel::None {
                     // Reflow behind a reader can carry its opener off screen.
                     if (self.panel == Panel::Markers
-                        || (self.panel == Panel::Line && !self.composer.reading_threads.is_empty()))
+                        || (self.panel == Panel::Line && self.composer.from_marker))
                         && let Some(v) = &self.viewport
                     {
                         let mut v = v.borrow_mut();

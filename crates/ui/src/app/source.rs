@@ -1427,6 +1427,7 @@ impl Workbench {
         }
     }
     pub(crate) fn refresh_markers(&mut self) {
+        self.clear_marker_hint();
         if let (Some(a), Some(v)) = (&self.active, &self.viewport) {
             let mut v = v.borrow_mut();
             // Thread groups index the comment vector of this exact load.

@@ -49,6 +49,33 @@ fn report_detail(n: &Annotation) -> String {
 }
 
 impl Workbench {
+    pub(crate) fn clear_marker_hint(&mut self) {
+        if let Some((hint, _)) = self.marker_hint.take()
+            && self.status == hint
+        {
+            self.status.clear();
+        }
+    }
+
+    pub(crate) fn check_marker_hint(&mut self, window: &Window) {
+        let Some((_, end)) = &self.marker_hint else {
+            return;
+        };
+        if !self.diff_focus.is_focused(window)
+            || self.panel != Panel::None
+            || self.showing_home
+            || self.context_menu
+            || self.files_peek.shown()
+            || self.rich_active()
+            || self
+                .viewport
+                .as_ref()
+                .is_none_or(|v| !v.borrow().marker_hint_current(end.as_ref()))
+        {
+            self.clear_marker_hint();
+        }
+    }
+
     pub(crate) fn step_marker(
         &mut self,
         forward: bool,
@@ -63,6 +90,10 @@ impl Workbench {
         self.status = v
             .step_marker(forward)
             .unwrap_or_else(|| "No marked lines in this file.".into());
+        self.marker_hint = Some((
+            self.status.clone(),
+            v.selection.as_ref().map(|s| s.end.clone()),
+        ));
         self.diff_focus.focus(window, cx);
         cx.notify();
     }
@@ -71,6 +102,7 @@ impl Workbench {
         if self.panel != Panel::None || self.context_menu || self.media.viewer.is_some() {
             return true;
         }
+        self.clear_marker_hint();
         let (Some(view), Some(active)) = (&self.viewport, &self.active) else {
             return false;
         };
@@ -79,11 +111,10 @@ impl Workbench {
             return false;
         };
         let mut choices = v.marker_targets();
-        let visible = if choices.is_empty() {
-            choices = v.interior_threads();
-            if choices.is_empty() {
-                return false;
-            }
+        if choices.is_empty() {
+            return false;
+        }
+        let visible = if !v.selected_marker() {
             v.last.as_ref().is_some_and(|frame| {
                 v.source_row_bounds(frame, &point).is_some_and(|row| {
                     row.top() >= frame.bounds.top()
@@ -96,7 +127,6 @@ impl Workbench {
         if !visible || self.files_peek.shown() {
             point.byte_column = 0;
             v.reveal(point);
-            self.status = "Bring the line marker into view to open it.".into();
             cx.notify();
             return true;
         }

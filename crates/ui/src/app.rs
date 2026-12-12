@@ -234,6 +234,8 @@ pub(crate) struct Workbench {
     pub line_context: Option<SourceSelection>,
     pub thread_root: Option<u64>,
     pub(crate) marker_panel: Option<markers::MarkerPanel>,
+    pub(crate) marker_keys_down: std::collections::HashSet<&'static str>,
+    marker_hint: Option<(String, Option<SourcePoint>)>,
     pub thread_scroll: ScrollHandle,
     pub context_busy: bool,
     /// While a batch runs, keep the token of the latest review asking for attribution.
@@ -495,6 +497,7 @@ impl Workbench {
             }
             // A key may have been released in another window.
             app.byline_press = Default::default();
+            app.marker_keys_down.clear();
             app.media.file_keys = Default::default();
             if let Some(d) = &mut app.media.description {
                 d.keys = Default::default();
@@ -610,6 +613,8 @@ impl Workbench {
             line_context: None,
             thread_root: None,
             marker_panel: None,
+            marker_keys_down: Default::default(),
+            marker_hint: None,
             thread_scroll: ScrollHandle::new(),
             context_busy: false,
             blame_demand: None,

@@ -1,6 +1,73 @@
 use super::*;
 
 impl Viewport {
+    fn gutter_width(&self, unified: bool, window: &mut Window) -> f32 {
+        // Include the separating space in the measured number columns at every zoom.
+        let columns = if unified {
+            self.digits * 2 + 1
+        } else {
+            self.digits
+        };
+        label_width(&"9".repeat(columns), self.font_size, &self.family, window)
+            + NUMBER_INSET
+            + 4.
+            + crate::design::MARKER_WIDTH
+            + 24.
+    }
+
+    pub(crate) fn minimum_lane_width(&self, unified: bool, window: &mut Window) -> f32 {
+        // Keep at least two four-column tab stops of source beyond the gutter.
+        (self.gutter_width(unified, window)
+            + label_width("00000000", self.font_size, &self.family, window)
+            + BAR)
+            .ceil()
+    }
+
+    // A narrower window changes columns, not which context the reader loaded.
+    // Restore the fetched rows before reindexing the new projection once.
+    pub(super) fn restore_context(&self, rows: &mut Vec<DisplayRow>, split: bool) {
+        let headers = hunk_rows(rows);
+        let mut source = std::mem::take(rows).into_iter();
+        let mut copied = 0;
+        for (h, &header) in headers.iter().enumerate() {
+            let Some(&(before, after)) = self.expanded.get(&h) else {
+                continue;
+            };
+            let end = headers.get(h + 1).copied().unwrap_or(source.len() + copied);
+            let old_end = self
+                .hunk_rows
+                .get(h + 1)
+                .copied()
+                .unwrap_or(self.rows.len());
+            for (at, start, count) in [
+                (header + 1, self.hunk_rows[h] + 1, before),
+                (end, old_end - after as usize, after),
+            ] {
+                rows.extend(source.by_ref().take(at - copied));
+                copied = at;
+                for row in &self.rows[start..start + count as usize] {
+                    if let DisplayRow::Line {
+                        old_number: Some(old),
+                        right: Some(new),
+                        ..
+                    } = row
+                    {
+                        rows.push(DisplayRow::Line {
+                            left: split.then(|| Cell {
+                                number: *old,
+                                ..new.clone()
+                            }),
+                            right: Some(new.clone()),
+                            old_number: Some(*old),
+                            unified: !split,
+                        });
+                    }
+                }
+            }
+        }
+        rows.extend(source);
+    }
+
     fn measure(&mut self, index: usize, window: &mut Window) -> Arc<MeasuredRow> {
         if let Some(row) = self.cache.get(&index) {
             return row.clone();
@@ -46,19 +113,7 @@ impl Viewport {
                 unified,
                 old_number,
             } => {
-                // Measure the separating space too: at large zoom a digit
-                // can be wider than the gap before the marker.
-                let columns = if unified {
-                    self.digits * 2 + 1
-                } else {
-                    self.digits
-                };
-                let gutter =
-                    label_width(&"9".repeat(columns), self.font_size, &self.family, window)
-                        + NUMBER_INSET
-                        + 4.
-                        + crate::design::MARKER_WIDTH
-                        + 24.;
+                let gutter = self.gutter_width(unified, window);
                 let col = if unified {
                     self.width
                 } else {
@@ -79,7 +134,7 @@ impl Viewport {
                         // Wrapping is decided by the text alone, so a line ends where its
                         // neighbours do. The note rides after the last row and clips at the
                         // column edge like any long line when it does not fit.
-                        let avail = col - gutter - 12.0;
+                        let avail = col - gutter - BAR;
                         let native = NativeLine::shape(
                             &cell.text,
                             avail.max(1.0),

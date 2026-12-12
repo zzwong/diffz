@@ -35,7 +35,7 @@ impl PanelWidths {
 impl Workbench {
     /// Resolve both panels before placing the diff, even on the first frame
     /// with comparison controls. A peek fits around the inspector, not vice versa.
-    pub(crate) fn layout_panels(&mut self, window: &Window) -> bool {
+    pub(crate) fn layout_panels(&mut self, window: &mut Window) -> bool {
         // Resolve the same preferences before and after a stationary release,
         // even if the window changed size since the last drag sample.
         let mut widths = self.preferred_widths;
@@ -45,6 +45,37 @@ impl Workbench {
         let sizes = self.panel_widths(window, widths, None);
         self.files_width = sizes.files;
         self.overview_width = sizes.overview;
+        if let Some(view) = &self.viewport
+            && !self.rich_active()
+            && !view.borrow().rows.is_empty()
+        {
+            let mut v = view.borrow_mut();
+            // A floating inspector can cover the same space as a docked one.
+            // Leave room for one readable lane even at the panel drag limits.
+            if self.files_visible
+                && self.inspector_visible
+                && (self.settings.split || v.has_markers())
+            {
+                let available =
+                    f32::from(window.viewport_size().width) - v.minimum_lane_width(true, window);
+                self.files_width = self
+                    .files_width
+                    .min(available - self.overview_width)
+                    .max(180.);
+                self.overview_width = self
+                    .overview_width
+                    .min(available - self.files_width)
+                    .max(280.);
+            }
+            let split = self.settings.split
+                && f32::from(self.diff_pane_width(window))
+                    >= 2. * v.minimum_lane_width(false, window) + 1.;
+            if v.split != split {
+                v.fit_split(split);
+                drop(v);
+                self.clear_marker_hint();
+            }
+        }
         self.inspector_visible && f32::from(window.viewport_size().width) < DOCK_WIDTH
     }
 
@@ -117,13 +148,13 @@ impl Workbench {
         if left { sizes.files } else { sizes.overview }
     }
 
-    fn resize_panel(&mut self, left: bool, start: f32, desired: f32, window: &Window) {
+    fn resize_panel(&mut self, left: bool, start: f32, desired: f32, window: &mut Window) {
         let width = self.fitted_width(left, desired, window);
         self.preferred_widths.adjust(left, start, width);
         self.layout_panels(window);
     }
 
-    fn commit_preview(&mut self, state: PanelResizeState, window: &Window) {
+    fn commit_preview(&mut self, state: PanelResizeState, window: &mut Window) {
         state.apply_preview(&mut self.preferred_widths);
         self.layout_panels(window);
     }

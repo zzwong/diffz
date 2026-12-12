@@ -272,18 +272,51 @@ impl Viewport {
         point
     }
     pub fn configure(&mut self, split: bool, wrap: bool, font_size: f32) {
+        if split != self.split {
+            self.expanded.clear();
+        }
+        self.reflow(split, wrap, font_size);
+    }
+
+    pub(crate) fn fit_split(&mut self, split: bool) {
+        let other = self.other_marker_side();
+        self.reflow(split, self.wrap, self.font_size);
+        // A unified context line can carry a marker on just the old side.
+        if let Some(end) = other
+            && !self.selected_marker()
+            && self.marked(end.side, end.line)
+        {
+            self.selection = Some(SourceSelection {
+                start: end.clone(),
+                end,
+            });
+        }
+    }
+
+    fn reflow(&mut self, split: bool, wrap: bool, font_size: f32) {
         let font_size = font_size.clamp(10.0, 30.0);
         if self.split == split && self.wrap == wrap && (self.font_size - font_size).abs() < 0.01 {
             return;
         }
+        if self.marker_visible()
+            && !self.pending_anchor
+            && self.pending_scroll == 0.
+            && let Some(selection) = &self.selection
+        {
+            let mut end = selection.end.clone();
+            end.byte_column = 0;
+            self.reveal(end);
+        }
         if split != self.split {
-            self.expanded.clear();
             self.hunk_target = None;
-            self.rows = Arc::new(
-                self.snapshot
-                    .file(&self.file)
-                    .map_or_else(Vec::new, |f| presentation::rows(f, split)),
-            );
+            let mut rows = self
+                .snapshot
+                .file(&self.file)
+                .map_or_else(Vec::new, |f| presentation::rows(f, split));
+            if !self.expanded.is_empty() {
+                self.restore_context(&mut rows, split);
+            }
+            self.rows = Arc::new(rows);
             self.hunk_rows = hunk_rows(&self.rows);
             self.markers.project(&self.rows);
         }

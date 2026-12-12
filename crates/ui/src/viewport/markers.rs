@@ -30,7 +30,7 @@ struct Attachment {
 
 #[derive(Clone, Copy)]
 enum Kind {
-    Thread { first: u32 },
+    Thread,
     Draft,
     Report(Severity, bool),
 }
@@ -48,7 +48,7 @@ impl Tally {
     fn change(&mut self, kind: Kind, add: bool) {
         let adjust = |n: &mut usize| if add { *n += 1 } else { *n -= 1 };
         match kind {
-            Kind::Thread { .. } => adjust(&mut self.threads),
+            Kind::Thread => adjust(&mut self.threads),
             Kind::Draft => adjust(&mut self.drafts),
             Kind::Report(level, finding) => {
                 adjust(&mut self.levels[level as usize]);
@@ -114,16 +114,10 @@ impl Stop {
             place = format!("{} / {place}", other.span(old, old));
         }
         format!(
-            "{place} · {} · {}. Press Enter to open.",
+            "{place} · {} · {}.",
             count(self.tally.marker().count, "item", "items"),
             self.tally.describe()
         )
-    }
-    fn includes(&self, a: &Attachment) -> bool {
-        [Some(self.source), self.other]
-            .into_iter()
-            .flatten()
-            .any(|(side, line)| side == a.side && (a.start..=a.end).contains(&line))
     }
 }
 
@@ -160,6 +154,14 @@ impl MarkerIndex {
         if self.items.is_empty() {
             return;
         }
+        // A thread contributes to any marker inside its verified range, but
+        // only its endpoint creates a navigation stop of its own.
+        let ends: std::collections::HashSet<_> = self
+            .items
+            .iter()
+            .filter(|a| matches!(a.kind, Kind::Thread))
+            .map(|a| (a.side, a.end))
+            .collect();
         let left = self.totals(Side::Left);
         let right = self.totals(Side::Right);
         let at = |(side, n)| {
@@ -195,7 +197,10 @@ impl MarkerIndex {
                     self.positions.insert(old, position);
                     tally = tally.combine(at(old));
                 }
-                if tally.marker().count > 0 {
+                if tally.marker().count > tally.threads
+                    || ends.contains(&source)
+                    || other.is_some_and(|old| ends.contains(&old))
+                {
                     self.stops.push(Stop {
                         position,
                         source,
@@ -272,13 +277,11 @@ impl Viewport {
                 items.push(Attachment {
                     target: Target::Thread(root),
                     side: p.side,
-                    start: p.line,
+                    start: self.snapshot.comments[group.root]
+                        .start_line
+                        .unwrap_or(p.line),
                     end: p.line,
-                    kind: Kind::Thread {
-                        first: self.snapshot.comments[group.root]
-                            .start_line
-                            .unwrap_or(p.line),
-                    },
+                    kind: Kind::Thread,
                 });
             }
         }
@@ -315,6 +318,9 @@ impl Viewport {
             .get(&(side, line))
             .map(|&(i, right)| (i, if right { Side::Right } else { Side::Left }))
     }
+    pub(crate) fn has_markers(&self) -> bool {
+        !self.markers.stops.is_empty()
+    }
     pub(super) fn marked(&self, side: Side, line: u32) -> bool {
         self.markers
             .positions
@@ -328,23 +334,28 @@ impl Viewport {
         }
         self.markers.positions.get(&(p.side, p.line)).copied()
     }
+    pub(crate) fn selected_marker(&self) -> bool {
+        self.selected_position()
+            .and_then(|p| self.markers.get(p))
+            .is_some()
+    }
+    pub(super) fn other_marker_side(&self) -> Option<SourcePoint> {
+        let s = self.selection.as_ref()?;
+        if self.split || s.start != s.end {
+            return None;
+        }
+        let stop = self.markers.get(self.selected_position()?)?;
+        let old = stop.other?;
+        Some(self.point_at(if s.end.side == Side::Right {
+            old
+        } else {
+            stop.source
+        }))
+    }
     pub(crate) fn marker_label(&self) -> Option<String> {
         Some(self.markers.get(self.selected_position()?)?.label())
     }
     pub(crate) fn marker_targets(&self) -> Vec<Target> {
-        let Some(stop) = self.selected_position().and_then(|p| self.markers.get(p)) else {
-            return vec![];
-        };
-        self.markers
-            .items
-            .iter()
-            .filter(|a| stop.includes(a))
-            .map(|a| a.target.clone())
-            .collect()
-    }
-    /// The gutter marks a ranged thread at its end. Enter and the comment
-    /// affordance inside the range also read it, without adding more stops.
-    pub(crate) fn interior_threads(&self) -> Vec<Target> {
         let Some((index, right)) = self.selected_position() else {
             return vec![];
         };
@@ -353,9 +364,6 @@ impl Viewport {
             .items
             .iter()
             .filter_map(|a| {
-                let Kind::Thread { first } = a.kind else {
-                    return None;
-                };
                 if self.split && right != (a.side == Side::Right) {
                     return None;
                 }
@@ -370,7 +378,7 @@ impl Viewport {
                     ) => (*old_number)?,
                     _ => row.cell(a.side)?.number,
                 };
-                (first..a.end).contains(&n).then(|| a.target.clone())
+                (a.start..=a.end).contains(&n).then(|| a.target.clone())
             })
             .collect()
     }
@@ -449,6 +457,10 @@ impl Viewport {
             }
         }
         hits
+    }
+    pub(crate) fn marker_hint_current(&self, end: Option<&SourcePoint>) -> bool {
+        self.selection.as_ref().map(|s| &s.end) == end
+            && (!self.has_markers() || self.pending_anchor || self.marker_visible())
     }
     pub(crate) fn marker_visible(&self) -> bool {
         let Some(stop) = self.selected_position().and_then(|p| self.markers.get(p)) else {

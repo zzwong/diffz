@@ -253,6 +253,7 @@ impl Workbench {
         let marker = self
             .viewport
             .as_ref()
+            .filter(|v| v.borrow().marker_visible() && !self.files_peek.shown())
             .and_then(|v| v.borrow().marker_label());
         let owner = cx.entity().downgrade();
         let control = div().id("source-viewport")
@@ -263,12 +264,13 @@ impl Workbench {
             .on_action(cx.listener(|a, _: &commands::NextMarker, w, c| a.command(Command::NextMarker,w,c)))
             .on_action(cx.listener(|a, _: &commands::PreviousMarker, w, c| a.command(Command::PreviousMarker,w,c)))
             .aria_label("Diff viewer. Use arrows to navigate, Shift to extend, and C to comment on a selected line. M and Shift+M move between marked lines.")
-            .aria_keyshortcuts("M Shift+M Enter");
+            .aria_keyshortcuts("M Shift+M");
         if self.panel != Panel::None || self.context_menu || self.media.viewer.is_some() {
             return control;
         }
         control.when_some(marker, |d, label| {
-            d.aria_description(label)
+            d.aria_description(format!("{label} Press Enter to open."))
+                .aria_keyshortcuts("M Shift+M Enter")
                 .on_a11y_action(accesskit::Action::Click, move |_, w, c| {
                     let _ = owner.update(c, |a, c| {
                         if a.panel == Panel::None
@@ -338,15 +340,15 @@ impl Workbench {
                 Some((text, width))
             })
         };
-        // A floating inspector must not cover the right-hand marker lane.
-        let split_width =
-            (v.borrow().split && self.inspector_visible && !v.borrow().rows.is_empty())
+        // Wrap at the uncovered edge even when the two lanes share a column.
+        let source_width =
+            (self.settings.split && self.inspector_visible && !v.borrow().rows.is_empty())
                 .then(|| self.diff_pane_width(window));
         self.source_control(cx)
             .cursor(v.borrow().hover_cursor)
             .relative()
             .size_full()
-            .when_some(split_width, |d, width| d.max_w(width))
+            .when_some(source_width, |d, width| d.max_w(width))
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
@@ -366,6 +368,7 @@ impl Workbench {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.clear_marker_hint();
                     this.diff_focus.focus(window, cx);
                     let expansion = this
                         .viewport
@@ -520,7 +523,12 @@ impl Workbench {
                 canvas(
                     move |bounds, window, _| {
                         let mut view = measure.borrow_mut();
+                        let visible = view.marker_visible();
                         let frame = view.frame(bounds, window);
+                        // The document's accessible action is built before prepaint.
+                        if visible != view.marker_visible() {
+                            window.on_next_frame(|window, _| window.refresh());
+                        }
                         if let Some(target) = placement {
                             target.report_pane(frame.bounds);
                             if let Some(source) = &source

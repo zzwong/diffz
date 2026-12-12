@@ -125,18 +125,11 @@ impl Workbench {
                 view.borrow_mut().selection = Some(selection.clone());
             }
         }
+        // The excerpt follows the chosen root, but the reader belongs beside
+        // the line that opened it, even inside a longer conversation range.
+        let from_marker = target.is_some();
         let roots = match target {
-            Some(Target::Thread(root)) => {
-                let diffz_core::review_details::ThreadLocation::Line(p) = a.threads.location(root)
-                else {
-                    return;
-                };
-                selection = SourceSelection {
-                    start: p.clone(),
-                    end: p,
-                };
-                vec![root]
-            }
+            Some(Target::Thread(root)) => vec![root],
             Some(Target::Together(roots)) => roots,
             Some(Target::Report(_)) => return,
             _ => vec![],
@@ -155,6 +148,7 @@ impl Workbench {
         self.composer.draft_input.update(cx, |input, cx| {
             input.set_value(existing.map_or_else(String::new, |d| d.body), window, cx)
         });
+        self.composer.from_marker = from_marker;
         self.composer.reading_threads = roots;
         let focus = if !self.composer.reading_threads.is_empty() {
             self.thread_scroll.set_offset(point(px(0.), px(0.)));
