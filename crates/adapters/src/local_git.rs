@@ -677,11 +677,9 @@ fn parse_log(raw: &[u8]) -> Result<Vec<CommitInfo>> {
         if let Some(sha) = token.strip_prefix(b"\x1e") {
             let sha = object_id(sha)?;
             let mut field = || tokens.next().ok_or("Git ended a commit's header early");
-            let parent = field()?
-                .split(|b| *b == b' ')
-                .find(|p| !p.is_empty())
-                .map(object_id)
-                .transpose()?;
+            let mut parents = field()?.split(|b| *b == b' ').filter(|p| !p.is_empty());
+            let parent = parents.next().map(object_id).transpose()?;
+            let merge = parents.next().is_some();
             let subject = text(field()?);
             let trailers = field()?
                 .split(|b| *b == 0x1f)
@@ -698,6 +696,7 @@ fn parse_log(raw: &[u8]) -> Result<Vec<CommitInfo>> {
             commits.push(CommitInfo {
                 sha,
                 parent,
+                merge,
                 subject,
                 trailers,
                 files: vec![],
@@ -716,6 +715,7 @@ fn parse_log(raw: &[u8]) -> Result<Vec<CommitInfo>> {
         commit.files.push(CommitFile {
             path: path(tokens.next())?,
             previous,
+            added: token == b"A",
             deleted: token == b"D",
         });
     }

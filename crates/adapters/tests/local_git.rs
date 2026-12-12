@@ -638,24 +638,15 @@ fn renamed_file_is_listed_under_the_commit_that_renamed_it() {
         [CommitFile {
             path: "new.txt".into(),
             previous: Some("old.txt".into()),
+            added: false,
             deleted: false,
         }]
     );
-    let files: Vec<_> = s
-        .patch
-        .files
-        .iter()
-        .map(|f| (f.id.clone(), f.display_path()))
-        .collect();
-    assert_eq!(files.len(), 1);
-    let groups = group_by_commit(commits, &files);
-    let shape: Vec<(Option<usize>, Vec<&str>)> = groups
-        .iter()
-        .map(|(c, f)| (*c, f.iter().map(|(_, p)| p.as_str()).collect()))
-        .collect();
-    assert_eq!(
-        shape,
-        [(Some(0), vec!["new.txt"]), (Some(1), vec!["new.txt"])]
+    assert!(commits[0].files[0].added);
+    assert_eq!(s.patch.files.len(), 1);
+    assert_groups(
+        &s,
+        &[(Some(0), vec!["new.txt"]), (Some(1), vec!["new.txt"])],
     );
 }
 
@@ -667,6 +658,7 @@ fn reused_paths_do_not_inherit_deleted_files_commits() {
     git(root, &["tag", "base"]);
     commit_file(root, "first.txt", "draft one\n", &["first draft"]);
     commit_file(root, "second.txt", "draft two\n", &["second draft"]);
+    git(root, &["tag", "drafts"]);
     git(root, &["mv", "first.txt", "blue.txt"]);
     git(root, &["mv", "second.txt", "red.txt"]);
     git(root, &["commit", "-m", "move drafts"]);
@@ -678,27 +670,101 @@ fn reused_paths_do_not_inherit_deleted_files_commits() {
     git(root, &["commit", "-m", "new red"]);
     commit_file(root, "red.txt", "green guide\nwoods\noak\n", &["edit red"]);
 
-    let s = compare(root, "base", "HEAD");
+    assert_groups(
+        &compare(root, "base", "HEAD"),
+        &[
+            (Some(4), vec!["blue.txt"]),
+            (Some(5), vec!["red.txt"]),
+            (Some(6), vec!["red.txt"]),
+            (Some(7), vec!["red.txt"]),
+        ],
+    );
+    // Starting after both additions makes the original names deletions in the range patch.
+    assert_groups(
+        &compare(root, "drafts", "HEAD"),
+        &[
+            (Some(0), vec!["first.txt", "second.txt"]),
+            (Some(1), vec!["first.txt", "second.txt"]),
+            (Some(2), vec!["blue.txt"]),
+            (Some(3), vec!["red.txt"]),
+            (Some(4), vec!["red.txt"]),
+            (Some(5), vec!["red.txt"]),
+        ],
+    );
+}
+
+fn assert_groups(s: &diffz_core::domain::Snapshot, expected: &[(Option<usize>, Vec<&str>)]) {
     let commits = &s.overview.commits.as_ref().unwrap().commits;
     let files: Vec<_> = s
         .patch
         .files
         .iter()
-        .map(|f| (f.id.clone(), f.display_path()))
+        .map(|f| (f.id.clone(), f.display_path(), f.kind))
         .collect();
     let groups = group_by_commit(commits, &files);
     let shape: Vec<(Option<usize>, Vec<&str>)> = groups
         .iter()
         .map(|(c, f)| (*c, f.iter().map(|(_, p)| p.as_str()).collect()))
         .collect();
-    assert_eq!(
-        shape,
-        [
-            (Some(4), vec!["blue.txt"]),
-            (Some(5), vec!["red.txt"]),
-            (Some(6), vec!["red.txt"]),
-            (Some(7), vec!["red.txt"]),
-        ]
+    assert_eq!(shape, expected);
+}
+
+#[test]
+fn net_deletion_ignores_a_temporary_replacement() {
+    let d = repository();
+    let root = d.path();
+    commit_file(root, "notes", "original\n", &["base"]);
+    commit_file(root, "notes", "edited\n", &["edit"]);
+    git(root, &["rm", "notes"]);
+    git(root, &["commit", "-m", "remove"]);
+    commit_file(root, "notes", "temporary\n", &["reuse"]);
+    git(root, &["rm", "notes"]);
+    git(root, &["commit", "-m", "remove again"]);
+    assert_groups(
+        &compare(root, "HEAD~4", "HEAD"),
+        &[(Some(0), vec!["notes"]), (Some(1), vec!["notes"])],
+    );
+}
+
+#[test]
+fn merge_deletion_keeps_the_branch_edit_and_deletion() {
+    let d = repository();
+    let root = d.path();
+    commit_file(root, "notes", "original\n", &["base"]);
+    git(root, &["checkout", "-b", "side"]);
+    commit_file(root, "notes", "edited\n", &["edit"]);
+    git(root, &["rm", "notes"]);
+    git(root, &["commit", "-m", "remove"]);
+    // The merge has the branch tree, so its first-parent diff repeats the deletion.
+    let merge = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args([
+            "commit-tree",
+            "side^{tree}",
+            "-p",
+            "main",
+            "-p",
+            "side",
+            "-m",
+            "join",
+        ])
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(merge.status.success(), "{:?}", merge.stderr);
+    let head = String::from_utf8(merge.stdout).unwrap();
+    let s = compare(root, "main", head.trim());
+    let commits = &s.overview.commits.as_ref().unwrap().commits;
+    assert!(commits[2].merge);
+    assert!(commits[1].files[0].deleted && commits[2].files[0].deleted);
+    assert_groups(
+        &s,
+        &[
+            (Some(0), vec!["notes"]),
+            (Some(1), vec!["notes"]),
+            (Some(2), vec!["notes"]),
+        ],
     );
 }
 
