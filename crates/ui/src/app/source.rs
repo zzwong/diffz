@@ -496,8 +496,8 @@ impl Workbench {
                 .patch
                 .files
                 .iter()
-                .map(|f| (f.id.clone(), f.display_path()))
-                .filter(|(_, path)| {
+                .map(|f| (f.id.clone(), f.display_path(), f.kind))
+                .filter(|(_, path, _)| {
                     self.release_filter
                         .is_none_or(|i| touched.get(path.as_str()).is_some_and(|t| t.contains(&i)))
                 })
@@ -529,7 +529,14 @@ impl Workbench {
                     .collect();
                 self.browser.rebuild_grouped(groups, old_paths, &query);
             }
-            None => self.browser.rebuild(entries, old_paths, &query),
+            None => self.browser.rebuild(
+                entries
+                    .into_iter()
+                    .map(|(id, path, _)| (id, path))
+                    .collect(),
+                old_paths,
+                &query,
+            ),
         }
     }
     /// Whether the open review lists commits to group the files by.
