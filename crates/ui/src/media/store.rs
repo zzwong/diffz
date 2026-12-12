@@ -163,6 +163,8 @@ pub(crate) struct MediaStore {
     limit: u64,
     reserved: u64,
     entries: HashMap<ImageKey, Entry>,
+    /// Successful decodes displaced by current demand, never read or device failures.
+    pressure: HashSet<ImageKey>,
     allowed: HashSet<FileId>,
     waiting: VecDeque<ImageKey>,
     // Keep the key reserved until the runner returns, even after invalidation.
@@ -186,6 +188,7 @@ impl MediaStore {
             limit,
             reserved: 0,
             entries: HashMap::new(),
+            pressure: HashSet::new(),
             allowed: HashSet::new(),
             waiting: VecDeque::new(),
             in_flight: HashMap::new(),
@@ -249,8 +252,8 @@ impl MediaStore {
         }
         self.selection.cancel();
         self.selection = Cancellation::default();
-        self.on_screen = Some(file.clone());
-        self.prune();
+        let released = self.on_screen.replace(file.clone()).is_some();
+        self.prune(released);
         true
     }
 
@@ -289,7 +292,16 @@ impl MediaStore {
         }
     }
 
-    fn prune(&mut self) {
+    fn prune(&mut self, released_pin: bool) {
+        // A visible overflow stays stable until that occurrence leaves or a
+        // competing pin changes. Ordinary read and device failures stay put.
+        for key in std::mem::take(&mut self.pressure) {
+            if !released_pin && self.needed(&key) {
+                self.pressure.insert(key);
+            } else {
+                self.entries.remove(&key);
+            }
+        }
         for key in std::mem::take(&mut self.waiting) {
             if self.needed(&key) {
                 self.waiting.push_back(key);
@@ -323,8 +335,9 @@ impl MediaStore {
     }
 
     pub fn pin(&mut self, viewer: Option<usize>) {
+        let released = self.viewer.iter().any(|&i| Some(i) != viewer);
         self.viewer = viewer.into_iter().collect();
-        self.prune();
+        self.prune(released);
     }
 
     /// Both occurrences have already passed their own access checks. A tall
@@ -347,7 +360,7 @@ impl MediaStore {
 
     pub fn suspend_panel(&mut self) {
         self.visible.clear();
-        self.prune();
+        self.prune(false);
     }
 
     pub(super) fn clear_description(&mut self) {
@@ -371,7 +384,7 @@ impl MediaStore {
         }
         self.clock += 1;
         self.visible = visible;
-        self.prune();
+        self.prune(false);
         for i in 0..self.visible.len() {
             self.request(ImageKey::Description(self.visible[i]));
         }
@@ -535,16 +548,21 @@ impl MediaStore {
                 })
                 .map(|(key, _)| key.clone());
             let Some(key) = oldest else { break };
+            let rejected = self.presentation(&key).failed();
             self.retire(&key);
-            if self.needed(&key) {
+            if rejected || self.needed(&key) {
+                let reason = if rejected {
+                    "This device couldn’t display the preview."
+                } else {
+                    self.pressure.insert(key.clone());
+                    "The image preview would exceed the memory limit."
+                };
                 self.entries.insert(
                     key,
                     Entry {
                         shown: self.clock,
                         presentation: Default::default(),
-                        state: ImageState::Failed(
-                            "The image preview would exceed the memory limit.".into(),
-                        ),
+                        state: ImageState::Failed(reason.into()),
                     },
                 );
             }
@@ -552,6 +570,7 @@ impl MediaStore {
     }
 
     fn retire(&mut self, key: &ImageKey) {
+        self.pressure.remove(key);
         if let Some(Entry {
             state: ImageState::Ready(ready),
             ..
@@ -637,6 +656,7 @@ impl MediaStore {
         self.cancel.cancel();
         self.selection.cancel();
         self.allowed.clear();
+        self.pressure.clear();
         for (key, token) in self.in_flight.drain() {
             if matches!(key, ImageKey::Description(_)) {
                 token.cancel();
@@ -1012,7 +1032,45 @@ mod tests {
         finish_all(&mut store, jobs, || picture(16, 16));
         assert!(store.state(&ImageKey::Description(1)).is_none());
         assert_eq!(store.take_retired().len(), 1);
+        store.select(&FileId("notes.txt".into()));
+        let jobs = store.show_description(vec![2, 3, 4]);
+        assert_eq!(finish_all(&mut store, jobs, || picture(16, 16)), 3);
+        for i in [2, 3, 4] {
+            assert!(store.ready(&ImageKey::Description(i)).is_some());
+        }
+        assert_eq!(store.take_retired().len(), 3);
         assert_eq!(store.close().len(), 3);
+    }
+
+    #[test]
+    fn only_pressure_retries_on_return_or_when_a_pin_leaves() {
+        let one = texture_bytes(8, 8);
+        let mut store = MediaStore::new(SnapshotId("s".into()), 1, one);
+        let failures = store.show_description(vec![0, 1]);
+        store.finish(1, &failures[0].key, Outcome::Failed("Denied.".into()));
+        store.finish(
+            1,
+            &failures[1].key,
+            Outcome::Refused {
+                error: MediaError::Corrupt,
+                bytes: None,
+                format: None,
+            },
+        );
+        let jobs = store.show_description(vec![2]);
+        finish_all(&mut store, jobs, || picture(8, 8));
+        store.pin(Some(2));
+        for visible in [vec![0, 1, 3], vec![], vec![0, 1, 3]] {
+            let jobs = store.show_description(visible.clone());
+            assert_eq!(jobs.len(), usize::from(!visible.is_empty()));
+            assert!(jobs.iter().all(|j| j.key == ImageKey::Description(3)));
+            finish_all(&mut store, jobs, || picture(8, 8));
+            assert!(store.show_description(visible).is_empty());
+        }
+        store.pin(None);
+        let jobs = store.show_description(vec![0, 1, 3]);
+        assert_eq!(finish_all(&mut store, jobs, || picture(8, 8)), 1);
+        assert!(store.ready(&ImageKey::Description(3)).is_some());
     }
 
     #[test]

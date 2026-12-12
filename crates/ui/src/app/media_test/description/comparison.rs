@@ -323,4 +323,15 @@ fn derived_pressure_retires_only_the_visible_thumbnail_and_does_not_retry(cx: &m
     }
     assert_eq!(blobs.images.lock().unwrap().len(), 1);
     assert_eq!(blobs.reads.lock().unwrap().len(), 2);
+    v.simulate_keystrokes("]");
+    settle(v);
+    v.update(|w, cx| {
+        let a = app.read(cx);
+        let store = a.media.store.as_ref().unwrap();
+        let restored = store.ready(&ImageKey::Description(0)).unwrap();
+        assert!(w.has_image_atlas_entry(&restored.image));
+        assert_eq!(store.in_flight(), 0);
+        assert!(store.retained() <= 3 * one);
+    });
+    assert_eq!(blobs.images.lock().unwrap().len(), 2);
 }
