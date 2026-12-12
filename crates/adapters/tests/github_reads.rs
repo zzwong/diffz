@@ -94,19 +94,8 @@ fn a_truncated_cli_diagnostic_ends_with_only_an_ellipsis() {
     );
 }
 
-#[test]
 #[cfg(unix)]
-fn empty_head_bounds_survive_github_snapshot_and_sqlite_resume() {
-    use diffz_adapters::{github::GithubReader, store::Store};
-    use diffz_core::{
-        domain::{Side, Snapshot, SourcePoint},
-        patch::parse_patch,
-        review_details::{ThreadIndex, ThreadLocation},
-    };
-    use std::fs;
-
-    let temp = tempfile::tempdir().unwrap();
-    let dir = temp.path();
+fn review_reader(dir: &std::path::Path) -> diffz_adapters::github::GithubReader {
     let gh = dir.join("gh");
     fake_cli::write_executable(
         &gh,
@@ -121,6 +110,10 @@ case "$*" in
 esac
 printf 'HTTP/2 200\r\n\r\n'
 case "$endpoint" in
+    */pulls/1) if [ -s metadata ]; then cat metadata; exit; fi ;;
+    */files\?*) if [ -s files ]; then cat files; exit; fi ;;
+esac
+case "$endpoint" in
     user) echo '{"login":"demo"}' ;;
     */pulls/1) echo '{"title":"Demo","changed_files":1,"state":"open","base":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","repo":{"name":"r","id":1,"owner":{"login":"o"}}},"head":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}' ;;
     */compare/*) echo '{"merge_base_commit":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}' ;;
@@ -130,7 +123,572 @@ case "$endpoint" in
 esac
 "#,
     );
-    let reader = GithubReader::new(gh);
+    diffz_adapters::github::GithubReader::new(gh)
+}
+
+#[test]
+#[cfg(unix)]
+fn web_threads_follow_the_current_github_line_after_a_push_and_resume() {
+    use diffz_adapters::store::Store;
+    use diffz_core::{
+        domain::Side,
+        review_details::{ThreadIndex, ThreadLocation},
+    };
+    use serde_json::json;
+    use std::fs;
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let reader = review_reader(dir);
+    let addr = PrAddress::parse("o/r#1").unwrap();
+    let store = Store::open(dir).unwrap();
+    let before = "@@ -1,2 +1,2 @@\n context\n-old\n+price";
+    let after = "@@ -1,2 +1,3 @@\n context\n-old\n+audit\n+price";
+    for (head, hunk, line) in [("b", before, 2), ("c", after, 3)] {
+        let head = head.repeat(40);
+        fs::write(
+            dir.join("metadata"),
+            json!({"title":"Demo", "changed_files":1,"state":"open",
+            "base":{"sha":"a".repeat(40),"repo":{"name":"r","id":1,"owner":{"login":"o"}}},
+            "head":{"sha":head}})
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("diff"),
+            format!("diff --git a/f b/f\n--- a/f\n+++ b/f\n{hunk}\n"),
+        )
+        .unwrap();
+        let files = json!([{"filename":"f","status":"modified","patch":hunk,
+            "changes":line,"deletions":1,"additions":line-1}]);
+        fs::write(dir.join("files"), files.to_string()).unwrap();
+        let note = json!({"id":1,"user":{"login":"Bo"},"body":"Keep","path":"f","side":"RIGHT",
+            "line":line,"commit_id":head,"original_commit_id":"b".repeat(40),"original_line":2,"diff_hunk":before});
+        let mut notes = vec![note.clone()];
+        for (id, key, value) in [
+            (2, "commit_id", json!("d".repeat(40))),
+            (3, "line", json!(null)),
+            (4, "line", json!(99)),
+            (5, "path", json!("elsewhere")),
+            (6, "commit_id", json!(null)),
+            (7, "side", json!(null)),
+            (8, "start_line", json!(1)),
+            (9, "start_side", json!("RIGHT")),
+        ] {
+            let mut invalid = note.clone();
+            invalid["id"] = json!(id);
+            invalid[key] = value;
+            notes.push(invalid);
+        }
+        fs::write(dir.join("comments"), json!(notes).to_string()).unwrap();
+        let snapshot = reader.snapshot(&addr, Default::default()).unwrap();
+        store.put_snapshot(&snapshot).unwrap();
+        for review in [&snapshot, &store.snapshot(&snapshot.id).unwrap()] {
+            let index = ThreadIndex::new(review);
+            let ThreadLocation::Line(point) = index.location(1) else {
+                panic!("missing line {line}")
+            };
+            assert_eq!((point.side, point.line), (Side::Right, line));
+            assert_eq!(&*review.validate_point(&point).unwrap().text, "price");
+            assert_eq!(index.roots_at(review, &point), [1]);
+            assert_eq!(index.markers(&point.file), [(Side::Right, line)].into());
+            for id in 2..=9 {
+                assert_eq!(index.location(id), ThreadLocation::Outdated);
+            }
+        }
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn stable_head_rejects_only_threads_on_conflicting_blobs_even_after_resume() {
+    use diffz_adapters::store::Store;
+    use diffz_core::{
+        domain::{Side, SourcePoint},
+        review_details::{ThreadIndex, ThreadLocation},
+    };
+    use serde_json::json;
+    use std::fs;
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let reader = review_reader(dir);
+    let addr = PrAddress::parse("o/r#1").unwrap();
+    let head = "c".repeat(40);
+    let write = |name: &str, data: serde_json::Value| {
+        fs::write(dir.join(name), data.to_string()).unwrap();
+    };
+    write(
+        "metadata",
+        json!({"title":"Totals","changed_files":2,"state":"open",
+            "base":{"sha":"a".repeat(40),"repo":{"name":"r","id":1,"owner":{"login":"o"}}},
+            "head":{"sha":head}}),
+    );
+    let original = "@@ -1,4 +1,4 @@\n fn total() -> u32 {\n-    0\n+    price()";
+    let stale = format!("{original}\n }}\n \n");
+    let current = stale
+        .replace("+1,4", "+1,5")
+        .replace("+    price", "+    audit();\n+    price");
+    let removed = "@@ -1 +0,0 @@\n-old\n";
+    write(
+        "comments",
+        json!([
+            {"id":1,"user":{"login":"River"},"body":"Tax?","path":"a.rs","side":"RIGHT",
+             "line":3,"commit_id":head,"original_commit_id":"b".repeat(40),"original_line":2,"diff_hunk":original},
+            {"id":2,"user":{"login":"Sam"},"body":"Keep","path":"gone","side":"LEFT",
+             "line":1,"commit_id":head}
+        ]),
+    );
+    let before = "70854dd92568e5c3705cce45ff4f1c93a4f35174";
+    let after = "2a054b7b26a758cc0ffda605d983a8d5d9afefe8";
+    let deleted = "3367afdbbf91e638efe983616377c60477cc6612";
+    // The listing names the new blob for a modification and the old one for a deletion.
+    for (oid, old, listed_old, place_new, place_old) in [
+        (before, "3367AFD", Some(deleted), false, true),
+        ("2A054B7", "1234567", Some(deleted), true, false),
+        (after, "3367afd", None, true, true),
+        (after, "3367afd", Some(""), true, true),
+        ("", "", Some(deleted), true, true), // HTTP 406, no raw index
+    ] {
+        write(
+            "files",
+            json!([
+                {"filename":"gone","status":"removed","sha":listed_old,"patch":removed,"changes":1,"deletions":1,"additions":0},
+                {"filename":"a.rs","status":"modified","sha":after,"patch":current,"changes":3,"deletions":1,"additions":2}
+            ]),
+        );
+        let hunk = if oid == before { &stale } else { &current };
+        let diff = format!(
+            "diff --git a/a.rs b/a.rs\nindex abcdef0..{oid} 100644\n--- a/a.rs\n+++ b/a.rs\n{hunk}\
+             diff --git a/gone b/gone\ndeleted file mode 100644\nindex {old}..0000000\n--- a/gone\n+++ /dev/null\n{removed}"
+        );
+        fs::write(dir.join("diff"), if oid.is_empty() { "" } else { &diff }).unwrap();
+        let snapshot = reader.snapshot(&addr, Default::default()).unwrap();
+        Store::open(dir).unwrap().put_snapshot(&snapshot).unwrap();
+        let saved = Store::open(dir).unwrap().snapshot(&snapshot.id).unwrap();
+        for review in [&snapshot, &saved] {
+            assert_eq!(review.remote.as_ref().unwrap().head, head);
+            let index = ThreadIndex::new(review);
+            let third = if oid == before { "}" } else { "    price()" };
+            for (id, path, side, line, text, placed) in [
+                (1, "a.rs", Side::Right, 3, third, place_new),
+                (2, "gone", Side::Left, 1, "old", place_old),
+            ] {
+                let file = review
+                    .patch
+                    .files
+                    .iter()
+                    .find(|f| f.path().bytes() == path.as_bytes())
+                    .unwrap();
+                let point = SourcePoint {
+                    snapshot: review.id.clone(),
+                    file: file.id.clone(),
+                    side,
+                    line,
+                    byte_column: 0,
+                };
+                assert_eq!(&*review.validate_point(&point).unwrap().text, text);
+                if placed {
+                    assert_eq!(index.location(id), ThreadLocation::Line(point.clone()));
+                    assert_eq!(index.markers(&file.id), [(side, line)].into());
+                    assert_eq!(index.roots_at(review, &point), [id]);
+                } else {
+                    assert_eq!(
+                        index.location(id),
+                        ThreadLocation::Outdated,
+                        "{path}: {text}"
+                    );
+                    assert!(index.markers(&file.id).is_empty());
+                    assert!(index.roots_at(review, &point).is_empty());
+                }
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+mod stable_listing {
+    use super::{PrAddress, review_reader};
+    use diffz_adapters::store::Store;
+    use diffz_core::{
+        domain::{Side, SourcePoint},
+        review_details::{ThreadIndex, ThreadLocation},
+    };
+    use serde_json::{Value, json};
+    use std::fs;
+
+    const HEAD_BLOB: &str = "020e5cd7c0da347094abbf1110e22b3f969f8593";
+    const HUNK: &str = "@@ -1,5 +1,5 @@\n fn total() -> u32 {\n-    price()\n+    final_price()\n }\n \n // end of calculation";
+
+    fn entry(status: &str, previous: Option<&str>) -> Value {
+        json!({"filename":"a.rs","status":status,"previous_filename":previous,
+            "sha":HEAD_BLOB,"patch":HUNK,"changes":2,"additions":1,"deletions":1})
+    }
+
+    fn raw(source: &str, movement: &str, old: &str) -> String {
+        let oid = if old == "price" {
+            "396d39050d277ffa2ae15abe82316bfd0ce89e99"
+        } else {
+            "43bb8b626a0f42283dc97b54c83de03af7f523b9"
+        };
+        let hunk = HUNK.replace("    price()", &format!("    {old}()"));
+        format!(
+            "diff --git a/{source} b/a.rs\n{movement}index {oid}..{HEAD_BLOB} 100644\n--- a/{source}\n+++ b/a.rs\n{hunk}\n"
+        )
+    }
+
+    // Use a fresh reader and database for every split response, even when
+    // the raw patch and both metadata samples stay exactly the same.
+    fn check(diff: &str, files: &[Value], left: bool, right: bool) {
+        check_range(diff, files, left, right, left);
+    }
+
+    fn check_range(diff: &str, files: &[Value], left: bool, right: bool, range_valid: bool) {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let reader = review_reader(dir);
+        let head = "b".repeat(40);
+        let note = |id, side, line| {
+            json!({"id":id,"user":{"login":"River"},"body":"Why remove price()?","path":"a.rs",
+                "side":side,"line":line,"commit_id":head,"original_commit_id":"c".repeat(40),
+                "original_line":2,"diff_hunk":"@@ -1,5 +1,5 @@\n fn total() -> u32 {\n-    price()"})
+        };
+        let mut range = note(13, "LEFT", 3);
+        range["start_side"] = json!("LEFT");
+        range["start_line"] = json!(1);
+        let notes = [note(11, "LEFT", 2), note(12, "RIGHT", 2), range];
+        fs::write(dir.join("comments"), json!(notes).to_string()).unwrap();
+        fs::write(dir.join("files"), json!(files).to_string()).unwrap();
+        fs::write(dir.join("diff"), diff).unwrap();
+        let addr = PrAddress::parse("o/r#1").unwrap();
+        let snapshot = reader.snapshot(&addr, Default::default()).unwrap();
+        Store::open(dir).unwrap().put_snapshot(&snapshot).unwrap();
+        let saved = Store::open(dir).unwrap().snapshot(&snapshot.id).unwrap();
+        for review in [&snapshot, &saved] {
+            let index = ThreadIndex::new(review);
+            let file = &review.patch.files[0];
+            let markers = index.markers(&file.id);
+            for (id, side, line, valid) in [
+                (11, Side::Left, 2, left),
+                (12, Side::Right, 2, right),
+                (
+                    13,
+                    Side::Left,
+                    3,
+                    range_valid && file.line(Side::Left, 3).is_some(),
+                ),
+            ] {
+                let point = SourcePoint {
+                    snapshot: review.id.clone(),
+                    file: file.id.clone(),
+                    side,
+                    line,
+                    byte_column: 0,
+                };
+                if valid {
+                    assert_eq!(
+                        index.location(id),
+                        ThreadLocation::Line(point.clone()),
+                        "{files:?}"
+                    );
+                    assert!(markers.contains(&(side, line)));
+                    assert!(index.roots_at(review, &point).contains(&id));
+                    if line == 2 {
+                        let expected = if side == Side::Left {
+                            "    price()"
+                        } else {
+                            "    final_price()"
+                        };
+                        assert_eq!(&*review.validate_point(&point).unwrap().text, expected);
+                    }
+                } else {
+                    assert_eq!(
+                        index.location(id),
+                        ThreadLocation::Outdated,
+                        "{side:?} {line}: {files:?}"
+                    );
+                    assert!(!markers.contains(&(side, line)));
+                    assert!(index.roots_at(review, &point).is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rename_and_copy_require_the_listed_source_on_the_left() {
+        for (verb, status) in [("rename", "renamed"), ("copy", "copied")] {
+            let movement =
+                |source| format!("similarity index 71%\n{verb} from {source}\n{verb} to a.rs\n");
+            let listed = entry(status, Some("price.rs"));
+            let stale = raw("tax.rs", &movement("tax.rs"), "tax");
+            let current = raw("price.rs", &movement("price.rs"), "price");
+            check(&stale, std::slice::from_ref(&listed), false, true);
+            // The old path alone contradicts placement, even without a patch.
+            let mut other = entry(status, Some("tax.rs"));
+            other["patch"] = Value::Null;
+            check(&current, &[other], false, true);
+            check(&current, std::slice::from_ref(&listed), true, true);
+            check(&current, &[entry(status, None)], true, true);
+            check(&current, &[entry("modified", None)], false, false);
+            check(
+                &raw("price.rs", "", "price"),
+                std::slice::from_ref(&listed),
+                true,
+                true,
+            );
+            check("", &[listed], true, true);
+            for previous in [None, Some(""), Some("a.rs")] {
+                check("", &[entry(status, previous)], false, true);
+            }
+        }
+    }
+
+    #[test]
+    fn matching_paths_and_head_do_not_override_conflicting_source_text() {
+        let current = raw("a.rs", "", "price");
+        let stale = raw("a.rs", "", "tax");
+        let mut listed = entry("modified", None);
+        check(&stale, std::slice::from_ref(&listed), false, true);
+        listed["patch"] = json!("@@ -2 +2 @@ smaller context\n-    price()\n+    different()");
+        check(&current, std::slice::from_ref(&listed), true, false);
+        listed["patch"] = json!("@@ -2 +2 @@\n-    price()\n+    final_price()");
+        check(&current, std::slice::from_ref(&listed), true, true);
+        for patch in [
+            Value::Null,
+            json!("@@ -2,3 +2,3 @@\n-    pri"),
+            json!("@@ -9 +9 @@\n-x\n+y"),
+        ] {
+            listed["patch"] = patch;
+            check(&current, std::slice::from_ref(&listed), true, true);
+        }
+        check(&current, &[], true, true);
+        check(&current, &[json!({"filename":"a.rs"})], true, true);
+        check(&current, &[entry("modified", Some("tax.rs"))], false, true);
+    }
+
+    #[test]
+    fn current_listing_checks_row_kind_and_paired_context_coordinates() {
+        let current = raw("a.rs", "", "price");
+        let mut listed = entry("modified", None);
+        listed["patch"] = json!("@@ -2 +9 @@\n     price()");
+        check(&current, &[listed.clone()], false, true);
+        listed["patch"] = json!("@@ -9 +2 @@\n     final_price()");
+        check(&current, &[listed.clone()], true, false);
+        listed["patch"] = json!("@@ -9 +3 @@\n }");
+        check_range(&current, &[listed], true, true, false);
+    }
+
+    #[test]
+    fn explicit_eof_rules_out_a_moved_line_but_not_earlier_context_after_resume() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let reader = review_reader(dir);
+        let addr = PrAddress::parse("o/r#1").unwrap();
+        let head = "b".repeat(40);
+        let notes = json!([
+            {"id":11,"user":{"login":"River"},"body":"Why remove this?","path":"a.rs",
+             "side":"LEFT","line":3,"commit_id":head,"original_commit_id":"a".repeat(40),
+             "original_line":2,"diff_hunk":"@@ -1,2 +1,2 @@\n fn init() {}\n-fn price() {}"},
+            {"id":12,"user":{"login":"Sam"},"body":"Keep","path":"a.rs",
+             "side":"RIGHT","line":1,"commit_id":head}
+        ]);
+        fs::write(dir.join("comments"), notes.to_string()).unwrap();
+        let diff = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,3 +1,2 @@\n fn init() {}\n-fn audit() {}\n-fn tax() {}\n+fn total() { price(); }\n";
+        fs::write(dir.join("diff"), diff).unwrap();
+        for (marker, valid) in [("\\ No newline at end of file\n", false), ("", true)] {
+            let patch = format!(
+                "@@ -1,2 +1,2 @@\n fn init() {{}}\n-fn audit() {{}}\n{marker}+fn total() {{ price(); }}\n"
+            );
+            let files = json!([{"filename":"a.rs","status":"modified","patch":patch,
+                "additions":1,"deletions":1,"changes":2}]);
+            fs::write(dir.join("files"), files.to_string()).unwrap();
+            let review = reader.snapshot(&addr, Default::default()).unwrap();
+            Store::open(dir).unwrap().put_snapshot(&review).unwrap();
+            let saved = Store::open(dir).unwrap().snapshot(&review.id).unwrap();
+            for snapshot in [&review, &saved] {
+                let index = ThreadIndex::new(snapshot);
+                let file = &snapshot.patch.files[0].id;
+                assert_eq!(snapshot.comments[0].body, "Why remove this?");
+                for (id, side, line, placed) in
+                    [(11, Side::Left, 3, valid), (12, Side::Right, 1, true)]
+                {
+                    let point = SourcePoint {
+                        snapshot: snapshot.id.clone(),
+                        file: file.clone(),
+                        side,
+                        line,
+                        byte_column: 0,
+                    };
+                    let expected = if placed {
+                        ThreadLocation::Line(point.clone())
+                    } else {
+                        ThreadLocation::Outdated
+                    };
+                    assert_eq!(index.location(id), expected);
+                    assert_eq!(index.markers(file).contains(&(side, line)), placed);
+                    assert_eq!(index.roots_at(snapshot, &point).contains(&id), placed);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_eof_conflicts_only_with_continuation_on_the_same_side() {
+        let current = raw("a.rs", "", "price");
+        let eof = "\\ No newline at end of file\n";
+        let listed = |patch: &str| json!({"filename":"a.rs","patch":patch});
+        // Both sides continue on a context row. Its left coordinate cannot
+        // support a range when the right coordinate is past the end.
+        let right = format!("@@ -2 +2 @@\n-    price()\n+    final_price()\n{eof}");
+        check_range(&current, &[listed(&right)], true, false, false);
+        let left = format!("@@ -2 +2 @@\n-    price()\n{eof}+    final_price()");
+        check(&current, &[listed(&left)], false, true);
+        let short = format!("diff --git a/a.rs b/a.rs\n{left}\n");
+        check(&short, &[listed(HUNK)], false, true);
+        // A counted raw patch can itself contradict its marker in a later hunk.
+        check(
+            &format!("{short}@@ -9 +9 @@\n-old\n+new\n"),
+            &[],
+            false,
+            true,
+        );
+        // Neither a missing marker nor a different amount of context proves continuation.
+        check(&short, &[listed(&left)], true, true);
+        check(&short, &[listed(&left.replace(eof, ""))], true, true);
+        check(
+            &current,
+            &[listed(&left.replace("+2 @@", "+2,2 @@"))],
+            true,
+            true,
+        );
+    }
+
+    #[test]
+    fn current_listing_empty_blob_cannot_supply_a_line() {
+        let current = raw("a.rs", "", "price");
+        let no_index = current
+            .lines()
+            .filter(|line| !line.starts_with("index "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let empty = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
+        check_range(
+            &no_index,
+            &[json!({"filename":"a.rs","sha":empty})],
+            true,
+            false,
+            false,
+        );
+        check(
+            &no_index,
+            &[json!({"filename":"a.rs","sha":&empty[..7]})],
+            true,
+            true,
+        );
+        let raw_empty = current.replace(HEAD_BLOB, empty);
+        check_range(&raw_empty, &[], true, false, false);
+    }
+
+    #[test]
+    fn incompatible_status_and_ambiguous_listings_cannot_supply_lines() {
+        let current = raw("a.rs", "", "price");
+        check(&current, &[entry("removed", None)], false, false);
+        check(&current, &[entry("added", None)], false, false);
+        check(
+            &current,
+            &[entry("modified", None), entry("renamed", Some("price.rs"))],
+            false,
+            false,
+        );
+        let deleted = "diff --git a/a.rs b/a.rs\ndeleted file mode 100644\n--- a/a.rs\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-first\n-    price()\n";
+        let mut removed = json!({"filename":"a.rs","status":"removed","patch":"@@ -1,2 +0,0 @@\n-first\n-    price()"});
+        check(deleted, &[entry("modified", None)], false, false);
+        let bare = deleted.replace("deleted file mode 100644", "index 1234567..0000000");
+        removed["sha"] = json!("1234567");
+        check(&bare, std::slice::from_ref(&removed), true, false);
+        removed["sha"] = json!("7654321");
+        check(&bare, std::slice::from_ref(&removed), false, false);
+        let added = "diff --git a/a.rs b/a.rs\nnew file mode 100644\n--- /dev/null\n+++ b/a.rs\n@@ -0,0 +1,2 @@\n+first\n+    final_price()\n";
+        let addition = json!({"filename":"a.rs","status":"added","patch":"@@ -0,0 +1,2 @@\n+first\n+    final_price()"});
+        check(added, std::slice::from_ref(&addition), false, true);
+        check("", &[addition], false, true);
+        for diff in [deleted, ""] {
+            removed["previous_filename"] = Value::Null;
+            check(diff, std::slice::from_ref(&removed), true, false);
+            removed["previous_filename"] = json!("tax.rs");
+            check(diff, std::slice::from_ref(&removed), false, false);
+        }
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn push_after_diff_retries_before_placing_a_moved_thread() {
+    check_push_during_capture(false);
+}
+
+#[test]
+#[cfg(unix)]
+fn push_after_diff_and_files_retries_before_placing_a_moved_thread() {
+    check_push_during_capture(true);
+}
+
+#[cfg(unix)]
+fn check_push_during_capture(after_files: bool) {
+    use diffz_adapters::{github::GithubReader, store::Store};
+    use diffz_core::{
+        domain::Side,
+        review_details::{ThreadIndex, ThreadLocation},
+    };
+    use std::fs;
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let gh = dir.join("gh");
+    fake_cli::write_executable(&gh, include_str!("support/fake_github_push.py"));
+    if after_files {
+        fs::write(dir.join("push-after-files"), "").unwrap();
+    }
+    let addr = PrAddress::parse("demo/art#7").unwrap();
+    let snapshot = GithubReader::new(gh)
+        .snapshot(&addr, Default::default())
+        .unwrap();
+    Store::open(dir).unwrap().put_snapshot(&snapshot).unwrap();
+    let saved = Store::open(dir).unwrap().snapshot(&snapshot.id).unwrap();
+    for review in [&saved, &snapshot] {
+        assert_eq!(review.remote.as_ref().unwrap().head, "c".repeat(40));
+        let index = ThreadIndex::new(review);
+        let ThreadLocation::Line(point) = index.location(11) else {
+            panic!("missing moved thread")
+        };
+        assert_eq!((point.side, point.line), (Side::Right, 3));
+        assert_eq!(index.markers(&point.file), [(Side::Right, 3)].into());
+        assert_eq!(index.roots_at(review, &point), [11]);
+        assert_eq!(&*review.validate_point(&point).unwrap().text, "    price()");
+    }
+    let samples = |name| fs::read_to_string(dir.join(name)).unwrap();
+    assert_eq!(samples("heads"), "bccc");
+    assert_eq!(samples("diff-sampled"), "bc");
+    assert_eq!(
+        samples("files-sampled"),
+        if after_files { "bc" } else { "cc" }
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn empty_head_bounds_survive_github_snapshot_and_sqlite_resume() {
+    use diffz_adapters::store::Store;
+    use diffz_core::{
+        domain::{Side, Snapshot, SourcePoint},
+        patch::parse_patch,
+        review_details::{ThreadIndex, ThreadLocation},
+    };
+    use std::fs;
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let reader = review_reader(dir);
     let addr = PrAddress::parse("o/r#1").unwrap();
     let store = Store::open(dir).unwrap();
     for index in [
@@ -144,7 +702,8 @@ esac
         fs::write(dir.join("diff"), if index.is_empty() { "" } else { &diff }).unwrap();
         for (prefix, valid) in [("@@ -1 +1 @@\n-value", false), (hunk, true)] {
             let comments = serde_json::json!([{"id":1,"user":{"login":"Bo"},"body":"Keep",
-                "path":"f","side":"LEFT","line":1,"commit_id":"b".repeat(40),"diff_hunk":prefix}]);
+                "path":"f","side":"LEFT","line":1,"commit_id":"b".repeat(40),
+                "original_commit_id":"b".repeat(40),"original_line":1,"diff_hunk":prefix}]);
             fs::write(dir.join("comments"), comments.to_string()).unwrap();
             let snapshot = reader.snapshot(&addr, Default::default()).unwrap();
             let patch = parse_patch(diff.as_bytes(), Default::default()).unwrap();
@@ -231,12 +790,15 @@ barrier() {
     exit 1
 }
 mark_content() {
-    touch "before-$1"
-    printf '%s\n' "$1" >> "calls-$1"
+    round=$(cat metadata-count)
+    expected=5
+    if [ "$round" -eq 1 ]; then expected=6; fi
+    barrier "content-$round" "$1" "$expected"
+    printf '%s\n' "$round" >> "calls-$1"
 }
 case "$endpoint" in
     user)
-        if [ ! -f before-account ]; then
+        if [ ! -f calls-account ]; then
             mark_content account
             http '{"login":"original"}'
         elif [ "$mode" = account-changes ]; then
@@ -254,14 +816,18 @@ case "$endpoint" in
             *)
                 count=1
                 if [ -f metadata-count ]; then count=$(($(cat metadata-count) + 1)); fi
-                echo "$count" > metadata-count
-                if [ "$count" -eq 1 ]; then barrier before metadata 7; fi
+                if [ $((count % 2)) -eq 0 ]; then
+                    for part in raw files comments reviews conversation; do
+                        [ "$(tail -n 1 "calls-$part")" = "$((count - 1))" ] || exit 1
+                    done
+                fi
                 case "$mode" in
                     head-keeps-moving) head="$count" ;;
                     head-moves-once) if [ "$count" -eq 1 ]; then head=1; else head=2; fi ;;
                     *) head=1 ;;
                 esac
                 http "$(printf '{"title":"PR","changed_files":1,"state":"open","base":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","repo":{"name":"r","id":1,"owner":{"login":"o"}}},"head":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb%s"}}' "$head")"
+                echo "$count" > metadata-count
                 ;;
         esac
         ;;
@@ -375,9 +941,13 @@ esac
                 2
             }
         };
+        // Odd metadata calls start a capture; even ones close it.
+        let rounds: Vec<_> = (0..expected_captures)
+            .map(|i| (2 * i + 1).to_string())
+            .collect();
         for part in ["raw", "files", "comments", "reviews", "conversation"] {
             let calls = std::fs::read_to_string(temp.path().join(format!("calls-{part}"))).unwrap();
-            assert_eq!(calls.lines().count(), expected_captures, "{mode}: {part}");
+            assert_eq!(calls.lines().collect::<Vec<_>>(), rounds, "{mode}: {part}");
         }
     }
 }

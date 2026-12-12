@@ -693,34 +693,63 @@ fn resolve(
                 .as_ref()?
                 .offset(line)
         };
-        if offset(side, line).is_none() {
+        let Some(end) = offset(side, line) else {
             return ThreadLocation::Outdated;
-        }
+        };
         if let Some(refs) = &comment.gitlab_refs {
+            use crate::{
+                domain::{GitlabRefs, ProviderId},
+                patch::RowKind,
+            };
+            let rows = &file.hunks[hunk].rows;
+            let start = if let Some(start) = refs.removed_start_line {
+                if snapshot
+                    .remote
+                    .as_ref()
+                    .is_none_or(|r| r.provider != ProviderId::GITLAB)
+                    || side != Side::Right
+                    || refs.other_path.is_none()
+                    || comment.start_line.is_some()
+                    || refs.other_start_line.is_some()
+                    || rows[end].kind != RowKind::Added
+                    || file.range_hunk(Side::Left, start, start) != Some(hunk)
+                {
+                    return ThreadLocation::Outdated;
+                }
+                // Old and new numbers are incomparable. Only physical offsets
+                // in one verified hunk establish direction and distance.
+                let Some(i) = offset(Side::Left, start) else {
+                    return ThreadLocation::Outdated;
+                };
+                if i >= end || end - i > 10_000 || rows[i].kind != RowKind::Removed {
+                    return ThreadLocation::Outdated;
+                }
+                Some(i)
+            } else {
+                comment.start_line.and_then(|n| offset(side, n))
+            };
             // Two coordinates assert a single context row, not two independent
             // in-range lines (even adjacent removal/addition rows can share a number).
             for (here, there, code) in [
-                (comment.line, refs.other_line, &refs.line_code),
-                (
-                    comment.start_line,
-                    refs.other_start_line,
-                    &refs.start_line_code,
-                ),
+                (Some(end), refs.other_line, &refs.line_code),
+                (start, refs.other_start_line, &refs.start_line_code),
             ] {
                 if there.is_none() && code.is_none() {
                     continue;
                 }
-                let Some(i) = here.and_then(|n| offset(side, n)) else {
+                let Some(i) = here else {
                     return ThreadLocation::Outdated;
                 };
-                let row = &file.hunks[hunk].rows[i];
-                if code.as_ref().is_some_and(|code| {
-                    *code != crate::domain::GitlabRefs::code(file.path().bytes(), row)
-                }) || there.is_some_and(|n| {
-                    file.range_hunk(other, n, n) != Some(hunk)
-                        || offset(other, n) != Some(i)
-                        || row.kind != crate::patch::RowKind::Context
-                }) {
+                let row = &rows[i];
+                if code
+                    .as_ref()
+                    .is_some_and(|code| !GitlabRefs::matches_code(file.path().bytes(), row, code))
+                    || there.is_some_and(|n| {
+                        file.range_hunk(other, n, n) != Some(hunk)
+                            || offset(other, n) != Some(i)
+                            || row.kind != RowKind::Context
+                    })
+                {
                     return ThreadLocation::Outdated;
                 }
             }
@@ -737,6 +766,7 @@ fn resolve(
         || !comment.file_level.unwrap_or(comment.line.is_none())
         || comment.gitlab_refs.as_ref().is_some_and(|r| {
             r.other_line.is_some()
+                || r.removed_start_line.is_some()
                 || r.other_start_line.is_some()
                 || r.line_code.is_some()
                 || r.start_line_code.is_some()

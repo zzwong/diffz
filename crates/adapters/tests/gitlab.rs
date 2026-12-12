@@ -449,6 +449,421 @@ fn gitlab_read_publish_and_history_are_local_mocked() {
 
 #[test]
 #[cfg(unix)]
+fn web_threads_check_both_gitlab_endpoints_and_open_only_the_mixed_end() {
+    use diffz_core::review_details::{ThreadIndex, ThreadLocation};
+    use serde_json::{Value, json};
+    let hash = "0973b0b779533bb9fb584987e16ebcddbfe706f1"; // a.rs
+    let context = json!({"type":null,"old_line":3,"new_line":5,"line_code":format!("{hash}_3_5")});
+    let old = json!({"type":"old","old_line":2,"new_line":null,"line_code":format!("{hash}_2_2")});
+    let new = json!({"type":"new","old_line":null,"new_line":4,"line_code":format!("{hash}_3_4")});
+    let position = |start: &Value, end: &Value| {
+        json!({
+            "position_type":"text","old_path":"a.rs","new_path":"a.rs",
+            "base_sha":"a".repeat(40),"start_sha":"a".repeat(40),"head_sha":"b".repeat(40),
+            "old_line":end["old_line"],"new_line":end["new_line"],"line_range":{"start":start,"end":end}
+        })
+    };
+    let mixed = position(&old, &new);
+    let single = position(&context, &context);
+    let mut cases = vec![
+        single.clone(),
+        position(&old, &old),
+        position(&new, &new),
+        mixed.clone(),
+    ];
+    let mut missing = single.clone();
+    missing["line_range"]["end"]
+        .as_object_mut()
+        .unwrap()
+        .remove("type");
+    cases.push(missing);
+    for (base, key, value) in [
+        (&single, "/line_range/start/type", json!("unknown")),
+        (&single, "/line_range/end/type", json!("unknown")),
+        (&single, "/line_range/start/old_line", json!(null)),
+        (&single, "/line_range/end/old_line", json!(null)),
+        (
+            &single,
+            "/line_range/end/line_code",
+            json!(format!("{hash}_4_5")),
+        ),
+        (
+            &single,
+            "/line_range/start/line_code",
+            json!(format!("{hash}_3_4")),
+        ),
+        (&single, "/old_line", json!(2)),
+        (&mixed, "/line_range/start", json!(null)),
+        (&mixed, "/line_range/start/old_line", json!(null)),
+        (&mixed, "/line_range/start/old_line", json!(99)),
+        (
+            &mixed,
+            "/line_range/start/line_code",
+            json!(format!("{hash}_1_2")),
+        ),
+        (
+            &mixed,
+            "/line_range/end/line_code",
+            json!(format!("{hash}_3_3")),
+        ),
+        (
+            &mixed,
+            "/line_range/end/line_code",
+            json!(format!("{hash}_x_4")),
+        ),
+        (
+            &mixed,
+            "/line_range/start/line_code",
+            json!(format!("{}_2_2", "f".repeat(40))),
+        ),
+        (&mixed, "/line_range/start/new_line", json!(2)),
+        (&mixed, "/line_range/end/old_line", json!(2)),
+        (&mixed, "/old_path", json!("other.rs")),
+        (&mixed, "/old_path", json!(null)),
+        (&mixed, "/base_sha", json!("d".repeat(40))),
+        (&mixed, "/start_sha", json!("d".repeat(40))),
+        (&mixed, "/head_sha", json!("d".repeat(40))),
+    ] {
+        let mut bad = base.clone();
+        *bad.pointer_mut(key).unwrap() = value;
+        cases.push(bad);
+    }
+    let discussions: Vec<_> = cases
+        .iter()
+        .enumerate()
+        .map(|(i, pos)| json!({"notes":[{"id":i+1,"body":"Keep","position":pos}]}))
+        .collect();
+    let diff = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,3 +1,5 @@\n first\n-old\n+one\n+two\n+new\n last\n";
+    let snapshot = snapshot_with(json!({"raw_diffs":[200,diff],"discussions":[200,discussions]}));
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(temp.path()).unwrap();
+    store.put_snapshot(&snapshot).unwrap();
+    for review in [&snapshot, &store.snapshot(&snapshot.id).unwrap()] {
+        let index = ThreadIndex::new(review);
+        let file = review.patch.files[0].id.clone();
+        assert_eq!(
+            index.markers(&file),
+            [(Side::Right, 5), (Side::Left, 2), (Side::Right, 4)].into()
+        );
+        for (id, side, line) in [
+            (1, Side::Right, 5),
+            (2, Side::Left, 2),
+            (3, Side::Right, 4),
+            (4, Side::Right, 4),
+        ] {
+            let point = SourcePoint {
+                snapshot: review.id.clone(),
+                file: file.clone(),
+                side,
+                line,
+                byte_column: 0,
+            };
+            assert_eq!(index.location(id), ThreadLocation::Line(point.clone()));
+            assert!(index.roots_at(review, &point).contains(&id));
+            if id == 4 {
+                assert_eq!(index.roots_at(review, &point), [3, 4]);
+                for n in [2, 3] {
+                    assert!(
+                        index
+                            .roots_at(
+                                review,
+                                &SourcePoint {
+                                    line: n,
+                                    ..point.clone()
+                                }
+                            )
+                            .is_empty()
+                    );
+                }
+            }
+        }
+        for id in 5..=cases.len() as u64 {
+            assert_eq!(index.location(id), ThreadLocation::Outdated, "case {id}");
+        }
+    }
+}
+
+#[cfg(unix)]
+mod current_listing {
+    use super::*;
+    use diffz_core::review_details::{ThreadIndex, ThreadLocation};
+    use serde_json::{Value, json};
+
+    const HUNK: &str =
+        "@@ -1,4 +1,5 @@\n fn total() -> u32 {\n-    0\n+    audit();\n+    tax()\n }\n \n";
+    const HEADER: &str = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n";
+
+    fn note(id: u64, old: &str, start: Value, end: Value) -> Value {
+        json!({"notes":[{"id":id,"body":"Keep","position":{
+            "position_type":"text","old_path":old,"new_path":"a.rs",
+            "base_sha":"a".repeat(40),"start_sha":"a".repeat(40),"head_sha":"b".repeat(40),
+            "old_line":end["old_line"],"new_line":end["new_line"],"line_range":{"start":start,"end":end}
+        }}]})
+    }
+
+    fn check(raw: &str, listing: Value, discussions: Value, cases: &[(u64, Side, u32, bool)]) {
+        let review = snapshot_with(json!({"raw_diffs":[200,raw],"diffs":[200,[listing]],
+            "discussions":[200,discussions]}));
+        let temp = tempfile::tempdir().unwrap();
+        Store::open(temp.path())
+            .unwrap()
+            .put_snapshot(&review)
+            .unwrap();
+        let saved = Store::open(temp.path())
+            .unwrap()
+            .snapshot(&review.id)
+            .unwrap();
+        for snapshot in [&review, &saved] {
+            let index = ThreadIndex::new(snapshot);
+            let file = &snapshot.patch.files[0].id;
+            for &(id, side, line, valid) in cases {
+                let point = SourcePoint {
+                    snapshot: snapshot.id.clone(),
+                    file: file.clone(),
+                    side,
+                    line,
+                    byte_column: 0,
+                };
+                let expected = if valid {
+                    ThreadLocation::Line(point.clone())
+                } else {
+                    ThreadLocation::Outdated
+                };
+                assert_eq!(index.location(id), expected, "thread {id}: {listing}");
+                let roots = index.roots_at(snapshot, &point);
+                assert_eq!(roots.contains(&id), valid);
+                // Only the full right-side range can also cover the mixed end.
+                if side == Side::Right && line == 3 && !valid {
+                    if cases.contains(&(14, Side::Right, 5, true)) {
+                        assert_eq!(roots, [14]);
+                    } else {
+                        assert!(roots.is_empty());
+                    }
+                }
+            }
+            assert_eq!(
+                index.markers(file),
+                cases.iter().filter(|c| c.3).map(|c| (c.1, c.2)).collect()
+            );
+            assert!(snapshot.comments.iter().all(|c| c.body == "Keep"));
+        }
+    }
+
+    fn rows(listed: Value, placed: &[u64]) {
+        let hash = "0973b0b779533bb9fb584987e16ebcddbfe706f1";
+        let old = json!({"type":"old","old_line":2,"line_code":format!("{hash}_2_2")});
+        let new = json!({"type":"new","new_line":3,"line_code":format!("{hash}_3_3")});
+        let both = json!({"type":null,"old_line":3,"new_line":4,"line_code":format!("{hash}_3_4")});
+        let range = |id, side: &str, line| {
+            let end = |n| json!({"type":side, (format!("{side}_line")):n});
+            note(id, "a.rs", end(1), end(line))
+        };
+        check(
+            &format!("{HEADER}{HUNK}"),
+            json!({"old_path":"a.rs","new_path":"a.rs","new_file":false,
+            "deleted_file":false,"renamed_file":false,"diff":listed}),
+            json!([
+                note(11, "a.rs", old, new),
+                note(12, "a.rs", both.clone(), both),
+                range(13, "old", 4),
+                range(14, "new", 5)
+            ]),
+            &[
+                (11, Side::Right, 3, placed.contains(&11)),
+                (12, Side::Right, 4, placed.contains(&12)),
+                (13, Side::Left, 4, placed.contains(&13)),
+                (14, Side::Right, 5, placed.contains(&14)),
+            ],
+        );
+    }
+
+    #[test]
+    fn explicit_eof_limits_the_removed_start_of_a_mixed_range_after_resume() {
+        let hash = "0973b0b779533bb9fb584987e16ebcddbfe706f1";
+        let start = json!({"type":"old","old_line":3,"line_code":format!("{hash}_3_2")});
+        let end = json!({"type":"new","new_line":2,"line_code":format!("{hash}_4_2")});
+        let first =
+            json!({"type":null,"old_line":1,"new_line":1,"line_code":format!("{hash}_1_1")});
+        let discussions = json!([
+            note(11, "a.rs", start, end),
+            note(12, "a.rs", first.clone(), first)
+        ]);
+        let raw = "@@ -1,3 +1,2 @@\n fn init() {}\n-fn audit() {}\n-fn tax() {}\n+fn total() { price(); }\n";
+        let short = "@@ -1,2 +1,2 @@\n fn init() {}\n-fn audit() {}\n\\ No newline at end of file\n+fn total() { price(); }\n";
+        let marked = raw.replace("+fn", "\\ No newline at end of file\n+fn");
+        for (diff, listed, valid) in [
+            (raw, short, false),
+            (
+                raw,
+                &short.replace("\\ No newline at end of file\n", ""),
+                true,
+            ),
+            (&marked, &marked, true),
+            (&marked, raw, true),
+            (&marked, "@@ -8 +7 @@\n-old\n+new", false),
+        ] {
+            check(
+                &format!("{HEADER}{diff}"),
+                json!({"old_path":"a.rs","new_path":"a.rs","diff":listed}),
+                discussions.clone(),
+                &[(11, Side::Right, 2, valid), (12, Side::Right, 1, true)],
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_eof_checks_the_mixed_end_and_both_context_coordinates() {
+        let eof = "\\ No newline at end of file";
+        rows(
+            json!(format!("@@ -2 +2 @@\n-    0\n+    audit();\n{eof}")),
+            &[],
+        );
+        rows(json!(format!("@@ -3 +4 @@\n }}\n{eof}")), &[11]);
+        rows(json!(format!("{HUNK}{eof}")), &[11, 12, 13, 14]);
+        rows(
+            json!(format!("@@ -3,2 +4,2 @@\n }}\n{eof}")),
+            &[11, 12, 13, 14],
+        );
+    }
+
+    #[test]
+    fn mixed_end_conflict_leaves_independent_context_placed() {
+        rows(json!(HUNK.replace("tax()", "price()")), &[12, 13]);
+    }
+
+    #[test]
+    fn mixed_start_and_same_side_interiors_are_checked() {
+        rows(json!(HUNK.replace("-    0", "-    1")), &[12, 14]);
+        rows(json!(HUNK.replace("audit();", "log();")), &[11, 12, 13]);
+        rows(json!(HUNK.replace("\n \n", "\n value\n")), &[11, 12]);
+    }
+
+    #[test]
+    fn context_requires_matching_kind_and_both_coordinates() {
+        for patch in ["@@ -3 +4 @@\n-}\n+}", "@@ -3 +9 @@\n }", "@@ -9 +4 @@\n }"] {
+            rows(json!(patch), &[11]);
+        }
+        rows(json!("@@ -2 +3 @@\n     tax()"), &[12]);
+    }
+
+    #[test]
+    fn different_context_or_missing_evidence_is_not_a_conflict() {
+        for diff in [
+            json!(HUNK),
+            json!("@@ -2 +2,2 @@\n-    0\n+    audit();\n+    tax()"),
+            Value::Null,
+            json!(""),
+            json!("@@ -2 +2,2 @@\n-unfinished"),
+            json!("@@ -12 +12 @@\n-x\n+y"),
+        ] {
+            rows(diff, &[11, 12, 13, 14]);
+        }
+    }
+
+    #[test]
+    fn known_paths_change_flags_and_empty_blobs_constrain_positions_without_listing_text() {
+        let old = json!({"type":"old","old_line":2});
+        let new = json!({"type":"new","new_line":3});
+        let raw = format!("{HEADER}{HUNK}");
+        for entry in [
+            json!({"new_path":"a.rs","new_file":true}),
+            json!({"new_path":"a.rs","deleted_file":true}),
+            json!({"new_path":"a.rs","renamed_file":true}),
+            json!({"old_path":"a.rs","new_path":"else.rs"}),
+        ] {
+            check(
+                &raw,
+                entry,
+                json!([note(11, "a.rs", old.clone(), new.clone())]),
+                &[(11, Side::Right, 3, false)],
+            );
+        }
+        for verb in ["rename", "copy"] {
+            let raw = format!(
+                "diff --git a/b.rs b/a.rs\n{verb} from b.rs\n{verb} to a.rs\n--- a/b.rs\n+++ b/a.rs\n{HUNK}"
+            );
+            for (source, renamed, valid) in [
+                ("b.rs", verb == "rename", true),
+                ("other.rs", verb == "rename", false),
+                ("b.rs", verb != "rename", false),
+            ] {
+                let entry = json!({"old_path":source,"new_path":"a.rs","renamed_file":renamed});
+                check(
+                    &raw,
+                    entry,
+                    json!([
+                        note(11, "b.rs", old.clone(), new.clone()),
+                        note(12, "b.rs", old.clone(), old.clone())
+                    ]),
+                    &[(11, Side::Right, 3, valid), (12, Side::Left, 2, valid)],
+                );
+            }
+        }
+        let added = "diff --git a/a.rs b/a.rs\n--- /dev/null\n+++ b/a.rs\n@@ -0,0 +1,3 @@\n+first\n+second\n+third\n";
+        for flag in [true, false] {
+            check(
+                added,
+                json!({"old_path":"a.rs","new_path":"a.rs","new_file":flag}),
+                json!([note(11, "a.rs", new.clone(), new.clone())]),
+                &[(11, Side::Right, 3, flag)],
+            );
+        }
+        let deleted =
+            "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-first\n-old\n";
+        for source in ["a.rs", "other.rs"] {
+            check(
+                deleted,
+                json!({"old_path":source,"new_path":"a.rs","deleted_file":true}),
+                json!([note(11, "a.rs", old.clone(), old.clone())]),
+                &[(11, Side::Left, 2, source == "a.rs")],
+            );
+        }
+        let empty = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
+        let raw = raw.replace("---", &format!("index {empty}..abcdef1 100644\n---"));
+        check(
+            &raw,
+            json!({"new_path":"a.rs"}),
+            json!([note(11, "a.rs", old, new)]),
+            &[(11, Side::Right, 3, false)],
+        );
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn mixed_gitlab_ranges_require_a_preceding_removal_in_the_same_hunk() {
+    use diffz_core::review_details::{ThreadIndex, ThreadLocation};
+    use serde_json::json;
+
+    let discussions: Vec<_> = [1, 10, 11, 12, 13]
+        .into_iter()
+        .map(|start| {
+            json!({"notes":[{
+                "id":start,"body":"Keep","position":{
+                    "position_type":"text","old_path":"a.rs","new_path":"a.rs",
+                    "base_sha":"a".repeat(40),"start_sha":"a".repeat(40),"head_sha":"b".repeat(40),
+                    "new_line":9,"line_range":{
+                        "start":{"type":"old","old_line":start},"end":{"type":"new","new_line":9}
+                    }
+                }
+            }]})
+        })
+        .collect();
+    let diff = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +0,0 @@\n-deleted\n@@ -10,3 +9,2 @@\n-before\n+added\n context\n-after\n";
+    let review = snapshot_with(json!({"raw_diffs":[200,diff],"discussions":[200,discussions]}));
+    let index = ThreadIndex::new(&review);
+    let ThreadLocation::Line(point) = index.location(10) else {
+        panic!("physical order, not line numbers, determines a mixed range")
+    };
+    assert_eq!((point.side, point.line), (Side::Right, 9));
+    assert_eq!(index.roots_at(&review, &point), [10]);
+    for id in [1, 11, 12, 13] {
+        assert_eq!(index.location(id), ThreadLocation::Outdated);
+    }
+}
+
+#[test]
+#[cfg(unix)]
 fn gitlab_range_codes_match_the_listed_path_and_both_loaded_coordinates_after_resume() {
     use diffz_core::review_details::{ThreadIndex, ThreadLocation};
     use serde_json::json;
