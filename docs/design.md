@@ -442,8 +442,31 @@ state directory and opens no review.
   If the device rejects a texture, matching sides, the viewer and derived
   modes share the failure while the pair is retained. The notice replaces
   the image, the result is retired and adjustments do not retry.
+
+- `media/description.rs`: `DescriptionImage` sits between selectable paragraphs
+  on the text edge. A Base mat holds the declared ratio at the available width,
+  capped at the declared width with a 216 px floor for readable notices. The
+  height stays between two two-line rows (88 px) and 440 px. An unsized image
+  starts at the minimum and takes its first decoded ratio once. The picture
+  fits inside a 6 px inset. Captions say what is pending or why a read failed.
+  Only the Load action shows the full host. Its wrapped lines set a minimum
+  height that also applies while loading, after success and after refusal.
+  Restoring Load on refresh leaves later pictures in place. The full host
+  and Load must fit together in the scroll
+  viewport at press and release, clear of overlays and tooltips. A modal,
+  panel change or inactive window interrupts the press. Activating a clipped
+  prompt only focuses it and brings it into view. Holding Enter or Space
+  continues an accepted press without counting as another one. Each action has its own focus stop. Resizing or reflow reveals the
+  focused item without reversing ordinary scrolling. Enter or a click on a
+  picture opens the fitted viewer without comparison controls. Esc reveals the
+  same picture again. A caption inside the reserved mat and in the viewer
+  identifies an animation’s first frame or APNG default image. A reduced
+  preview keeps its original dimensions in the viewer. A device refusal
+  follows that occurrence between the mat and viewer, not other pictures
+  or changed files. The Media page demonstrates Load with a bundled picture.
 - `markdown.rs`: the rendered-Markdown style for descriptions and comments, and
-  `markdown`, which applies it at the body size.
+  `markdown`, which applies it at the body size. `description_text` disables
+  image resolution during both measurement and painting.
 - `a11y.rs`: the disabled state that assistive technology reads, and the
   arrow-key walk through a menu's rows. Every block also sets its own role
   and name.

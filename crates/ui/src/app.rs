@@ -51,7 +51,7 @@ pub struct Handoff {
     pub accepted_at: Instant,
     pub reply: Box<dyn FnOnce(Result<(), String>) + Send>,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Panel {
     None,
     Open,
@@ -455,6 +455,16 @@ impl Workbench {
             app.flush_on_shutdown(cx)
         }));
         subscriptions.push(cx.on_release(|app: &mut Self, _| app.media.close()));
+        subscriptions.push(cx.observe_window_activation(window, |app, window, cx| {
+            if !window.is_window_active() {
+                app.media.suspend_panel();
+            }
+            // A key may have been released in another window.
+            if let Some(d) = &mut app.media.description {
+                d.keys = Default::default();
+            }
+            cx.notify();
+        }));
         let weak = cx.entity().downgrade();
         window.on_window_should_close(cx, move |_, cx| {
             weak.update(cx, Self::can_close).unwrap_or(true)
@@ -485,13 +495,16 @@ impl Workbench {
             }),
         );
         cx.observe_window_visibility(window, |app, visibility, window, cx| {
+            if !visibility.is_visible() {
+                app.media.suspend_panel();
+            }
             if !visibility.is_visible() && app.media.viewer.is_some() {
                 app.media.stop_playback();
                 for image in app.media.take_retired() {
                     cx.drop_image(image, Some(window));
                 }
-                cx.notify();
             }
+            cx.notify();
         })
         .detach();
         let mut this = Self {

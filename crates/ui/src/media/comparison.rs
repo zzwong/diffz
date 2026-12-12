@@ -78,7 +78,7 @@ impl PairId {
     pub fn current(store: &MediaStore, file: &FileId) -> Option<Self> {
         let id = |side| {
             store
-                .ready(&ImageKey {
+                .ready(&ImageKey::File {
                     file: file.clone(),
                     side,
                 })
@@ -153,7 +153,7 @@ impl Comparison {
         self.presentation = pair
             .as_ref()
             .map(|id| {
-                store.presentation(&ImageKey {
+                store.presentation(&ImageKey::File {
                     file: id.file.clone(),
                     side: Side::Left,
                 })
@@ -172,7 +172,7 @@ impl MediaView {
             return false;
         };
         let state = |side| {
-            store.state(&ImageKey {
+            store.state(&ImageKey::File {
                 file: file.clone(),
                 side,
             })
@@ -192,20 +192,25 @@ impl MediaView {
     pub(crate) fn restore_diff_focus(
         &mut self,
         diff: &FocusHandle,
+        return_focus: &mut Option<FocusHandle>,
         window: &mut Window,
         cx: &mut App,
     ) {
-        if std::mem::take(&mut self.reset_card_focus)
-            && [
-                &self.load_focus,
-                &self.before_focus,
-                &self.after_focus,
-                &self.compare.mode_focus,
-                &self.compare.range_focus,
-            ]
-            .iter()
-            .any(|focus| focus.is_focused(window))
-        {
+        if !std::mem::take(&mut self.reset_card_focus) {
+            return;
+        }
+        let controls = [
+            &self.load_focus,
+            &self.before_focus,
+            &self.after_focus,
+            &self.compare.mode_focus,
+            &self.compare.range_focus,
+        ];
+        // A refresh can remove the opener while a dialog owns the keyboard.
+        if return_focus.as_ref().is_some_and(|f| controls.contains(&f)) {
+            *return_focus = Some(diff.clone());
+        }
+        if controls.iter().any(|focus| focus.is_focused(window)) {
             diff.focus(window, cx);
         }
     }
@@ -252,7 +257,7 @@ impl Workbench {
         }
         let ready = |side| {
             store
-                .ready(&ImageKey {
+                .ready(&ImageKey::File {
                     file: id.file.clone(),
                     side,
                 })

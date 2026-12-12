@@ -1,6 +1,7 @@
 //! The media page: the card that holds one version of an image in each of its states, the
 //! pair a changed image is compared in, and the viewer. The pictures are bundled with the
 //! crate and decoded once when the gallery opens.
+mod description;
 use super::*;
 use diffz_core::{media, provider::Cancellation};
 use std::sync::Arc;
@@ -20,12 +21,14 @@ pub(super) enum Pair {
     Settings,
     Animation,
     Screenshot,
+    Description,
 }
 
 impl Pair {
     fn select(self, side: MediaSide, pictures: &[Picture; 5]) -> (&'static str, &Picture) {
         let [before, after, gif, webp, tall] = pictures;
         match (self, side) {
+            (Self::Description, _) => ("Canvas", before),
             (Self::Settings, MediaSide::Before) => (PATH, before),
             (Self::Settings, MediaSide::After) => (PATH, after),
             (Self::Animation, MediaSide::Before) => ("dusk.gif", gif),
@@ -57,6 +60,16 @@ impl Picture {
             bytes: bytes.len(),
             animated: decoded.animated,
         })
+    }
+
+    fn description_preview(&self) -> PicturePreview {
+        PicturePreview {
+            image: self.image.clone(),
+            facts: self.facts,
+            preview: self.preview,
+            note: self.note(),
+            presentation: None,
+        }
     }
 
     fn body(&self) -> MediaBody {
@@ -202,6 +215,7 @@ impl Gallery {
             crate::media::size_change(before.bytes as u64, after.bytes as u64)
         );
         let states = vec![
+            self.description_specimen(&before, cx),
             specimen(
                 "Changed",
                 Some("The checker marks transparent pixels. A size change is named above."),
@@ -403,9 +417,10 @@ impl Gallery {
         };
         let (path, picture) = pair.select(side, pictures);
         let close = Self::act(cx, |g, _: (), _, _| g.viewer = None);
+        let comparison = matches!(pair, Pair::Settings | Pair::Animation);
         let keys = Self::act(cx, move |g, key: String, window, cx| match key.as_str() {
-            "left" if pair != Pair::Screenshot => g.viewer = Some((pair, MediaSide::Before)),
-            "right" => g.viewer = Some((pair, MediaSide::After)),
+            "left" if comparison => g.viewer = Some((pair, MediaSide::Before)),
+            "right" if comparison => g.viewer = Some((pair, MediaSide::After)),
             "enter" => {
                 g.viewer = None;
                 if let Some(to) = g.viewer_return.clone() {
@@ -414,44 +429,55 @@ impl Gallery {
             }
             _ => {}
         });
-        let hints: &[(&str, &str)] = if pair == Pair::Screenshot {
-            &[("Esc", "Close")]
+        let overlay = if pair == Pair::Description {
+            picture_overlay(path, picture.description_preview(), skin)
         } else {
-            &[("← →", "Before or after"), ("Esc", "Close")]
-        };
-        let overlay = media_overlay("gallery-viewer", path, side, picture.note(), skin, window)
-            .focus(&self.viewer_focus)
-            .return_focus(self.viewer_return.clone())
-            .on_dismiss(move |window, cx| close((), window, cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .p(SPACE_12)
-                    .rounded(RADIUS_MD)
-                    .bg(skin.ground(Ground::Base))
-                    .border_1()
-                    .border_color(skin.border)
-                    .child(image_fill(
-                        picture.image.clone(),
-                        picture.preview,
-                        skin,
-                        None,
-                    )),
-            )
-            .footer(key_hints_without_enter(
-                "gallery-viewer-keys",
-                hints,
-                skin,
-                Ground::Raised,
-            ));
+            let hints: &[(&str, &str)] = if comparison {
+                &[("← →", "Before or after"), ("Esc", "Close")]
+            } else {
+                &[("Esc", "Close")]
+            };
+            media_overlay("gallery-viewer", path, side, picture.note(), skin, window)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .p(SPACE_12)
+                        .rounded(RADIUS_MD)
+                        .bg(skin.ground(Ground::Base))
+                        .border_1()
+                        .border_color(skin.border)
+                        .child(image_fill(
+                            picture.image.clone(),
+                            picture.preview,
+                            skin,
+                            None,
+                        )),
+                )
+                .footer(key_hints_without_enter(
+                    "gallery-viewer-keys",
+                    hints,
+                    skin,
+                    Ground::Raised,
+                ))
+        }
+        .focus(&self.viewer_focus)
+        .return_focus(self.viewer_return.clone())
+        .on_dismiss(move |window, cx| close((), window, cx));
         // The overlay keeps focus inside its card, so the keys bubble up through here. The
         // wrapper covers the window because the overlay sizes itself from its parent.
         div()
             .absolute()
             .inset_0()
-            .on_key_down(move |event, window, cx| keys(event.keystroke.key.clone(), window, cx))
+            .on_key_down(move |event, window, cx| {
+                if event.keystroke.modifiers.modified()
+                    || (event.keystroke.key == "enter" && event.is_held)
+                {
+                    return;
+                }
+                keys(event.keystroke.key.clone(), window, cx);
+            })
             .child(overlay)
             .into_any_element()
     }
@@ -515,6 +541,34 @@ mod tests {
                 "{card:?} outside {viewport:?}"
             );
         };
+        for index in [0, 1] {
+            away(&mut cx);
+            cx.simulate_keystrokes("tab");
+            let opener = gallery.read_with(&cx, |g, _| g.description_focus[index].clone());
+            let check = |cx: &mut VisualTestContext| {
+                cx.update(|w, c| {
+                    w.render_frame(c);
+                    let g = gallery.read(c);
+                    assert!(opener.is_focused(w));
+                    let row = g.description_anchor.bounds().unwrap();
+                    assert_eq!(g.scroll.bounds().intersect(&row), row);
+                });
+            };
+            check(&mut cx);
+            if index == 1 {
+                cx.update(|w, c| w.press("enter", c));
+                assert!(gallery.read_with(&cx, |g, _| g.description_loaded));
+                check(&mut cx);
+            }
+            cx.update(|w, c| w.press("enter", c));
+            assert_eq!(
+                gallery.read_with(&cx, |g, _| g.viewer),
+                Some((Pair::Description, MediaSide::Before))
+            );
+            away(&mut cx);
+            cx.simulate_keystrokes("escape");
+            check(&mut cx);
+        }
         for (key, index, side) in [
             ("tab", 0, MediaSide::Before),
             ("tab", 1, MediaSide::After),
@@ -647,6 +701,46 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn held_enter_does_not_dismiss_the_description_viewer(cx: &mut TestAppContext) {
+        let (gallery, cx) = media_gallery(cx);
+        cx.simulate_resize(size(px(900.), px(620.)));
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            w.draw(cx).clear(cx);
+            gallery.read(cx).description_focus[0].clone().focus(w, cx);
+            w.draw(cx).clear(cx);
+        });
+        let enter = |cx: &mut VisualTestContext, is_held| {
+            let keystroke = Keystroke::parse("enter").unwrap();
+            cx.simulate_event(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(KeyUpEvent { keystroke });
+            cx.update(|w, cx| w.draw(cx).clear(cx));
+        };
+        enter(cx, false);
+        cx.simulate_keystrokes("right left right");
+        cx.deactivate_window();
+        cx.update(|w, _| w.activate_window());
+        enter(cx, true);
+        assert_eq!(
+            gallery.read_with(cx, |g, _| g.viewer),
+            Some((Pair::Description, MediaSide::Before))
+        );
+        enter(cx, false);
+        cx.update(|w, cx| {
+            assert_eq!(gallery.read(cx).viewer, None);
+            assert!(gallery.read(cx).description_focus[0].is_focused(w));
+            gallery.update(cx, |g, cx| {
+                g.pick_page(Page::Controls, w, cx);
+                assert!(g.focus.is_focused(w));
+            });
+        });
+    }
+
+    #[gpui_kit::test]
     fn animation_cards_open_their_own_pair_and_return_to_the_opener(cx: &mut TestAppContext) {
         let (gallery, cx) = media_gallery(cx);
         cx.simulate_resize(size(px(900.), px(620.)));
@@ -689,8 +783,14 @@ mod tests {
             });
         };
         let at = |cx: &mut VisualTestContext| gallery.read_with(cx, |g, _| g.viewer);
-        // The slider is the first stop on the page after the gallery chrome.
-        cx.simulate_keystrokes("tab tab tab tab tab tab tab tab");
+        cx.simulate_keystrokes("tab tab tab");
+        assert!(cx.update(|w, c| gallery.read(c).range.focus.is_focused(w)));
+        for index in [0, 1] {
+            cx.simulate_keystrokes("tab");
+            assert!(cx.update(|w, c| gallery.read(c).description_focus[index].is_focused(w)));
+        }
+        // Three still cards and two Copy Path actions precede the animations.
+        cx.simulate_keystrokes("tab tab tab tab tab");
         for (side, arrow, other) in [
             (MediaSide::Before, "right", MediaSide::After),
             (MediaSide::After, "left", MediaSide::Before),

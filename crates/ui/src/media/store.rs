@@ -1,6 +1,6 @@
 //! One store per open review for its decoded images.
 //!
-//! The store reads only the file on screen, both of its sides, and never reads ahead. At most
+//! The file pair and visible description pictures share one queue and byte limit. At most
 //! [`MAX_IN_FLIGHT`] reads and decodes run at once; a request for a file the reader has
 //! already left is dropped before it starts. Each request carries the review's generation, so
 //! a result that arrives after the review was replaced is thrown away. Decoded pixels are
@@ -8,7 +8,7 @@
 //! image is handed back through [`MediaStore::take_retired`], because GPUI keeps a texture in
 //! its atlas until `drop_image` removes it; dropping the last reference is not enough.
 //!
-//! Keys are a file and a side, not a blob's object ID: Git records no object ID for a renamed
+//! File keys use a side, not a blob's object ID: Git records no object ID for a renamed
 //! file whose content is unchanged or for an untracked file, and the blob read does not
 //! report the ID it resolved. The store belongs to one snapshot, so the key needs no snapshot.
 use diffz_core::{
@@ -30,27 +30,37 @@ pub(crate) const MAX_IN_FLIGHT: usize = 2;
 /// A store limits what it dispatches. Only the background task knows when a
 /// synchronous codec has actually stopped, even after its store has gone away.
 #[derive(Clone)]
-pub(super) struct DecodeSlots(Arc<smol::lock::Semaphore>);
+pub(super) struct DecodeSlots {
+    permits: Arc<smol::lock::Semaphore>,
+    running: Arc<std::sync::RwLock<()>>,
+}
 
 impl gpui_kit::Global for DecodeSlots {}
 
 impl Default for DecodeSlots {
     fn default() -> Self {
-        Self(Arc::new(smol::lock::Semaphore::new(MAX_IN_FLIGHT)))
+        Self {
+            permits: Arc::new(smol::lock::Semaphore::new(MAX_IN_FLIGHT)),
+            running: Arc::default(),
+        }
     }
 }
 
 impl DecodeSlots {
     /// A slot stays held until the synchronous runner has terminated and reaped its child.
     pub async fn drain(self) {
+        // GPUI times out asynchronous quit handlers. Once every view has
+        // signalled cancellation, wait synchronously for the process runners.
+        drop(self.running.write());
         let mut permits = Vec::with_capacity(MAX_IN_FLIGHT);
         for _ in 0..MAX_IN_FLIGHT {
-            permits.push(self.0.acquire().await);
+            permits.push(self.permits.acquire().await);
         }
     }
 
     pub async fn run<T>(&self, work: impl FnOnce() -> T) -> T {
-        let _permit = self.0.acquire().await;
+        let _permit = self.permits.acquire().await;
+        let _running = self.running.read().expect("media runner barrier");
         work()
     }
 }
@@ -60,13 +70,17 @@ pub(crate) fn hold_decode_slots(
     cx: &mut gpui_kit::App,
 ) -> [smol::lock::SemaphoreGuardArc; MAX_IN_FLIGHT] {
     let slots = cx.default_global::<DecodeSlots>();
-    std::array::from_fn(|_| slots.0.try_acquire_arc().unwrap())
+    std::array::from_fn(|_| slots.permits.try_acquire_arc().unwrap())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct ImageKey {
-    pub file: FileId,
-    pub side: Side,
+pub(crate) enum ImageKey {
+    File {
+        file: FileId,
+        side: Side,
+    },
+    /// Index in this generation's projection, never an address or file path.
+    Description(usize),
 }
 
 /// A decoded image ready to paint.
@@ -152,8 +166,10 @@ pub(crate) struct MediaStore {
     allowed: HashSet<FileId>,
     waiting: VecDeque<ImageKey>,
     // Keep the key reserved until the runner returns, even after invalidation.
-    in_flight: HashSet<ImageKey>,
+    in_flight: HashMap<ImageKey, Cancellation>,
     on_screen: Option<FileId>,
+    visible: Vec<usize>,
+    viewer: Option<usize>,
     selection: Cancellation,
     clock: u64,
     retained: u64,
@@ -172,8 +188,10 @@ impl MediaStore {
             entries: HashMap::new(),
             allowed: HashSet::new(),
             waiting: VecDeque::new(),
-            in_flight: HashSet::new(),
+            in_flight: HashMap::new(),
             on_screen: None,
+            visible: Vec::new(),
+            viewer: None,
             selection: Cancellation::default(),
             clock: 0,
             retained: 0,
@@ -211,10 +229,11 @@ impl MediaStore {
         if current {
             self.selection.cancel();
             self.selection = Cancellation::default();
-            self.waiting.clear();
+            self.waiting
+                .retain(|key| matches!(key, ImageKey::Description(_)));
         }
         for side in [Side::Left, Side::Right] {
-            self.retire(&ImageKey {
+            self.retire(&ImageKey::File {
                 file: file.clone(),
                 side,
             });
@@ -222,7 +241,7 @@ impl MediaStore {
         current
     }
 
-    /// Invalidate both queues at selection time, even when the next file has no image.
+    /// A file switch leaves the description queue alone, even for a text file.
     /// Returns whether the file changed.
     pub fn select(&mut self, file: &FileId) -> bool {
         if self.on_screen.as_ref() == Some(file) {
@@ -230,10 +249,8 @@ impl MediaStore {
         }
         self.selection.cancel();
         self.selection = Cancellation::default();
-        for key in self.waiting.drain(..) {
-            self.entries.remove(&key);
-        }
         self.on_screen = Some(file.clone());
+        self.prune();
         true
     }
 
@@ -257,25 +274,87 @@ impl MediaStore {
         self.clock += 1;
         self.select(file);
         for side in [Side::Left, Side::Right] {
-            let key = ImageKey {
+            self.request(ImageKey::File {
                 file: file.clone(),
                 side,
-            };
-            match self.entries.get_mut(&key) {
-                Some(entry) => entry.shown = self.clock,
-                None if self.in_flight.contains(&key) => continue,
-                None => {
-                    self.entries.insert(
-                        key.clone(),
-                        Entry {
-                            state: ImageState::Pending,
-                            presentation: Default::default(),
-                            shown: self.clock,
-                        },
-                    );
+            });
+        }
+        self.start()
+    }
+
+    fn needed(&self, key: &ImageKey) -> bool {
+        match key {
+            ImageKey::File { file, .. } => self.on_screen.as_ref() == Some(file),
+            ImageKey::Description(i) => self.visible.contains(i) || self.viewer == Some(*i),
+        }
+    }
+
+    fn prune(&mut self) {
+        for key in std::mem::take(&mut self.waiting) {
+            if self.needed(&key) {
+                self.waiting.push_back(key);
+            } else {
+                self.entries.remove(&key);
+            }
+        }
+        for (key, cancel) in &self.in_flight {
+            if matches!(key, ImageKey::Description(_)) && !self.needed(key) {
+                cancel.cancel();
+            }
+        }
+    }
+
+    fn request(&mut self, key: ImageKey) {
+        self.entries
+            .entry(key.clone())
+            .and_modify(|e| e.shown = self.clock)
+            .or_insert_with(|| {
+                // A replacement can reuse a cancelled runner's key. Leave the
+                // new demand pending; finish will queue it once the slot returns.
+                if !self.in_flight.contains_key(&key) {
                     self.waiting.push_back(key);
                 }
-            }
+                Entry {
+                    state: ImageState::Pending,
+                    presentation: Default::default(),
+                    shown: self.clock,
+                }
+            });
+    }
+
+    pub fn pin(&mut self, viewer: Option<usize>) {
+        self.viewer = viewer;
+    }
+
+    pub fn suspend_panel(&mut self) {
+        self.visible.clear();
+        self.prune();
+    }
+
+    pub(super) fn clear_description(&mut self) {
+        self.pin(None);
+        self.suspend_panel();
+        let pictures: Vec<_> = self
+            .entries
+            .keys()
+            .filter(|key| matches!(key, ImageKey::Description(_)))
+            .cloned()
+            .collect();
+        for key in pictures {
+            self.retire(&key);
+        }
+    }
+
+    /// Replace just the panel's demand. Scrolling must not unpin an open picture.
+    pub fn show_description(&mut self, visible: Vec<usize>) -> Vec<Job> {
+        if self.closed || self.cancel.cancelled() {
+            return Vec::new();
+        }
+        self.clock += 1;
+        self.visible = visible;
+        self.prune();
+        for i in 0..self.visible.len() {
+            self.request(ImageKey::Description(self.visible[i]));
         }
         self.start()
     }
@@ -286,12 +365,20 @@ impl MediaStore {
             let Some(key) = self.waiting.pop_front() else {
                 break;
             };
-            self.in_flight.insert(key.clone());
+            let (cancel, selection) = match key {
+                ImageKey::File { .. } => (self.cancel.clone(), self.selection.clone()),
+                ImageKey::Description(_) => {
+                    let token = Cancellation::default();
+                    (token.clone(), token)
+                }
+            };
+            let old = self.in_flight.insert(key.clone(), selection.clone());
+            debug_assert!(old.is_none());
             jobs.push(Job {
                 key,
                 generation: self.generation,
-                cancel: self.cancel.clone(),
-                selection: self.selection.clone(),
+                cancel,
+                selection,
             });
         }
         jobs
@@ -300,14 +387,21 @@ impl MediaStore {
     /// Takes the result of a job and returns the work that may start next. A result for
     /// another generation, or for a closed store, is dropped.
     pub fn finish(&mut self, generation: u64, key: &ImageKey, outcome: Outcome) -> Vec<Job> {
-        if generation != self.generation || self.closed || !self.in_flight.remove(key) {
+        if generation != self.generation || self.closed {
             return Vec::new();
         }
-        // A refresh removed this entry. Even a successful decode belongs to the
-        // old evidence. The next frame can now schedule the replacement.
+        let Some(token) = self.in_flight.remove(key) else {
+            return Vec::new();
+        };
+        // A refresh can remove the pending entry before the old read returns.
         if !self.entries.contains_key(key) {
             return self.start();
         }
+        let outcome = if token.cancelled() || self.cancel.cancelled() {
+            Outcome::Cancelled
+        } else {
+            outcome
+        };
         let state = match outcome {
             Outcome::Decoded(ready) => {
                 self.retained += held(&ready.image);
@@ -325,11 +419,14 @@ impl MediaStore {
             }),
             Outcome::Failed(reason) => Some(ImageState::Failed(reason.into())),
             // The reader can return while the abandoned job still owns its pending entry.
-            Outcome::Cancelled
-                if !self.cancel.cancelled() && self.on_screen.as_ref() == Some(&key.file) =>
-            {
-                self.waiting.push_back(key.clone());
-                Some(ImageState::Pending)
+            Outcome::Cancelled if !self.cancel.cancelled() && self.needed(key) => {
+                if token.cancelled() {
+                    self.waiting.push_back(key.clone());
+                    Some(ImageState::Pending)
+                } else {
+                    // A service refusal without a demand change is not a retry signal.
+                    Some(ImageState::Failed("Image unavailable.".into()))
+                }
             }
             Outcome::Cancelled => None,
         };
@@ -337,19 +434,21 @@ impl MediaStore {
             Some(state) => {
                 // The first side may have failed before its peer finished decoding.
                 // Equal padded sizes share one outcome, including on a cached revisit.
-                let other = ImageKey {
-                    file: key.file.clone(),
-                    side: match key.side {
-                        Side::Left => Side::Right,
-                        Side::Right => Side::Left,
-                    },
-                };
-                let presentation = match (&state, self.ready(&other)) {
-                    (ImageState::Ready(a), Some(b)) if a.image.size(0) == b.image.size(0) => {
-                        self.presentation(&other)
+                let mut presentation = Default::default();
+                if let ImageKey::File { file, side } = key {
+                    let other = ImageKey::File {
+                        file: file.clone(),
+                        side: match side {
+                            Side::Left => Side::Right,
+                            Side::Right => Side::Left,
+                        },
+                    };
+                    if let (ImageState::Ready(a), Some(b)) = (&state, self.ready(&other))
+                        && a.image.size(0) == b.image.size(0)
+                    {
+                        presentation = self.presentation(&other);
                     }
-                    _ => Default::default(),
-                };
+                }
                 let entry = self.entries.get_mut(key).expect("pending image");
                 entry.presentation = presentation;
                 if let ImageState::Ready(old) = std::mem::replace(&mut entry.state, state) {
@@ -367,12 +466,11 @@ impl MediaStore {
 
     /// Make room for one stream without evicting either still on screen.
     pub fn reserve_playback(&mut self, bytes: u64) -> bool {
-        self.reserved = bytes;
-        self.trim();
-        if self.over_limit() {
-            self.reserved = 0;
+        if bytes != 0 && (self.closed || self.cancel.cancelled() || bytes > self.available()) {
             return false;
         }
+        self.reserved = bytes;
+        self.trim();
         true
     }
 
@@ -380,22 +478,57 @@ impl MediaStore {
         self.retained + self.reserved > self.limit
     }
 
-    /// Retires the images shown least recently until the rest fit the limit. The file on
-    /// screen keeps its images: two of them always fit, since each side is capped well
-    /// under half the limit.
+    // Capacity after reclaiming unpinned textures, before playback. A new stream
+    // replaces that charge; a derived output must fit alongside it. Derived
+    // work is already in retained and has no evictable store entry.
+    fn available(&self) -> u64 {
+        let evictable: u64 = self
+            .entries
+            .iter()
+            .filter_map(|(key, entry)| {
+                let ImageState::Ready(ready) = &entry.state else {
+                    return None;
+                };
+                (!self.pinned(key)).then(|| held(&ready.image))
+            })
+            .sum();
+        self.limit.saturating_sub(self.retained - evictable)
+    }
+
+    fn pinned(&self, key: &ImageKey) -> bool {
+        match key {
+            ImageKey::File { .. } => self.needed(key),
+            ImageKey::Description(i) => self.viewer == Some(*i),
+        }
+    }
+
+    /// Evict cold textures first, then visible thumbnails. Leave a stable notice
+    /// instead of requesting a visible picture that cannot fit on every frame.
     fn trim(&mut self) {
         while self.over_limit() {
             let oldest = self
                 .entries
                 .iter()
-                .filter(|(key, entry)| {
-                    matches!(entry.state, ImageState::Ready(_))
-                        && Some(&key.file) != self.on_screen.as_ref()
+                .filter(|(_, entry)| matches!(entry.state, ImageState::Ready(_)))
+                .min_by_key(|(key, entry)| {
+                    let viewer = matches!(key, ImageKey::Description(i) if self.viewer == Some(*i));
+                    (self.needed(key), self.pinned(key), viewer, entry.shown)
                 })
-                .min_by_key(|(_, entry)| entry.shown)
                 .map(|(key, _)| key.clone());
             let Some(key) = oldest else { break };
             self.retire(&key);
+            if self.needed(&key) {
+                self.entries.insert(
+                    key,
+                    Entry {
+                        shown: self.clock,
+                        presentation: Default::default(),
+                        state: ImageState::Failed(
+                            "The image preview would exceed the memory limit.".into(),
+                        ),
+                    },
+                );
+            }
         }
     }
 
@@ -411,7 +544,10 @@ impl MediaStore {
     }
 
     pub(super) fn reserve(&mut self, bytes: u64) -> Option<Reservation> {
-        if self.closed || self.cancel.cancelled() || bytes > self.limit {
+        if self.closed
+            || self.cancel.cancelled()
+            || bytes > self.available().saturating_sub(self.reserved)
+        {
             return None;
         }
         self.retained += bytes;
@@ -435,7 +571,7 @@ impl MediaStore {
         }
     }
 
-    pub(super) fn presentation(&self, key: &ImageKey) -> crate::design::Presentation {
+    pub(crate) fn presentation(&self, key: &ImageKey) -> crate::design::Presentation {
         self.entries[key].presentation.clone()
     }
 
@@ -482,8 +618,13 @@ impl MediaStore {
         self.cancel.cancel();
         self.selection.cancel();
         self.allowed.clear();
+        for (key, token) in self.in_flight.drain() {
+            if matches!(key, ImageKey::Description(_)) {
+                token.cancel();
+            }
+        }
         self.waiting.clear();
-        self.in_flight.clear();
+        self.reserved = 0;
         let mut out = std::mem::take(&mut self.retired);
         for (_, entry) in self.entries.drain() {
             if let ImageState::Ready(ready) = entry.state {
@@ -508,7 +649,7 @@ mod tests {
     use diffz_core::media::{ImageFacts, ImageFormat};
 
     fn key(file: &str, side: Side) -> ImageKey {
-        ImageKey {
+        ImageKey::File {
             file: FileId(file.into()),
             side,
         }
@@ -703,6 +844,69 @@ mod tests {
     }
 
     #[test]
+    fn both_reservation_orders_protect_the_pair_and_viewer_before_evicting_a_thumbnail() {
+        let one = texture_bytes(10, 10);
+        for playback_first in [false, true] {
+            let mut store = MediaStore::new(SnapshotId("s".into()), 1, one * 5);
+            let file = FileId("current.png".into());
+            let jobs = store.show(&file);
+            finish_all(&mut store, jobs, || picture(10, 10));
+            let jobs = store.show_description(vec![0, 1]);
+            finish_all(&mut store, jobs, || picture(10, 10));
+            let viewer = store
+                .ready(&ImageKey::Description(0))
+                .unwrap()
+                .image
+                .clone();
+            let thumbnail = store
+                .ready(&ImageKey::Description(1))
+                .unwrap()
+                .image
+                .clone();
+            store.pin(Some(0));
+            assert_eq!(store.available(), 2 * one);
+            if playback_first {
+                assert!(store.reserve_playback(one));
+                assert!(store.reserve(one + 1).is_none());
+            }
+            let charge = store.reserve(one).unwrap();
+            if !playback_first {
+                assert!(!store.reserve_playback(one + 1));
+                assert!(store.take_retired().is_empty());
+                assert!(store.reserve_playback(one));
+            }
+            assert_eq!(store.retained() + store.playback_reserved(), store.limit);
+            assert!(store.reserve(1).is_none());
+            assert!(!store.reserve_playback(one + 1));
+            assert_eq!(store.playback_reserved(), one);
+            assert_eq!(store.take_retired(), [thumbnail]);
+            assert!(store.show_description(vec![1]).is_empty());
+            assert!(store.show(&file).is_empty());
+            assert!(!store.invalidate(&FileId("unrelated.png".into()), false));
+            assert_eq!(store.live(), 3);
+            assert_eq!(
+                store.ready(&ImageKey::Description(0)).unwrap().image,
+                viewer
+            );
+            store.clear_description();
+            assert_eq!(store.take_retired(), [viewer]);
+            assert_eq!(store.retained(), 3 * one);
+            assert!(store.invalidate(&file, true));
+            assert_eq!(store.take_retired().len(), 2);
+            assert_eq!(store.retained(), one);
+            let Outcome::Decoded(output) = picture(10, 10) else {
+                unreachable!()
+            };
+            store.retire_derived(charge, Some(output.image.clone()));
+            assert_eq!(store.take_retired(), [output.image]);
+            assert_eq!(store.retained(), 0);
+            assert!(store.close().is_empty());
+            assert!(store.reserve(one).is_none());
+            assert!(!store.reserve_playback(one));
+        }
+    }
+
+    #[test]
     fn fifty_files_and_back_stay_within_the_limit_and_closing_releases_every_image() {
         let one = texture_bytes(16, 16);
         let limit = one * 6;
@@ -730,6 +934,152 @@ mod tests {
             store.show(&FileId("shot-0.png".into())).is_empty(),
             "a closed store reads nothing"
         );
+    }
+
+    #[test]
+    fn file_and_panel_requests_share_two_slots_but_switch_independently() {
+        let mut store = MediaStore::new(SnapshotId("s".into()), 1, RETAINED_BYTES);
+        let file = store.show(&FileId("a.png".into()));
+        assert!(store.show_description(vec![2, 4, 6, 8]).is_empty());
+        let first = store.finish(1, &file[0].key, picture(10, 10));
+        assert_eq!(first[0].key, ImageKey::Description(2));
+        assert_eq!(store.in_flight(), 2);
+        assert!(store.show(&FileId("b.png".into())).is_empty());
+        assert!(!first[0].cancel.cancelled());
+        assert!(store.show_description(vec![6, 8, 10]).is_empty());
+        assert!(first[0].cancel.cancelled());
+        assert!(store.state(&ImageKey::Description(4)).is_none());
+        let next = store.finish(1, &first[0].key, picture(10, 10));
+        assert!(
+            store.state(&first[0].key).is_none(),
+            "a late successful read was cancelled"
+        );
+        assert_eq!(finish_all(&mut store, next, || picture(10, 10)), 5);
+        store.finish(1, &file[1].key, Outcome::Cancelled);
+        for i in [6, 8, 10] {
+            assert!(store.ready(&ImageKey::Description(i)).is_some());
+        }
+        for side in [Side::Left, Side::Right] {
+            assert!(store.ready(&key("b.png", side)).is_some());
+        }
+    }
+
+    #[test]
+    fn viewer_and_file_pair_survive_pressure_and_visible_overflow_does_not_retry() {
+        let one = texture_bytes(16, 16);
+        let mut store = MediaStore::new(SnapshotId("s".into()), 1, one * 4 - 1);
+        let jobs = store.show_description(vec![1, 2, 3]);
+        assert_eq!(finish_all(&mut store, jobs, || picture(16, 16)), 3);
+        store.pin(Some(1));
+        let jobs = store.show_description(vec![2, 3, 4]);
+        finish_all(&mut store, jobs, || picture(16, 16));
+        let jobs = store.show(&FileId("b.png".into()));
+        finish_all(&mut store, jobs, || picture(16, 16));
+        assert_eq!(store.retained(), 3 * one);
+        assert_eq!(store.take_retired().len(), 3);
+        for i in [2, 3, 4] {
+            assert!(matches!(
+                store.state(&ImageKey::Description(i)),
+                Some(ImageState::Failed(_))
+            ));
+        }
+        assert!(store.show_description(vec![2, 3, 4]).is_empty());
+        assert!(store.ready(&ImageKey::Description(1)).is_some());
+        for side in [Side::Left, Side::Right] {
+            assert!(store.ready(&key("b.png", side)).is_some());
+        }
+        store.pin(None);
+        let jobs = store.show_description(vec![5]);
+        finish_all(&mut store, jobs, || picture(16, 16));
+        assert!(store.state(&ImageKey::Description(1)).is_none());
+        assert_eq!(store.take_retired().len(), 1);
+        assert_eq!(store.close().len(), 3);
+    }
+
+    #[test]
+    fn closing_cancels_transport_and_rejects_the_previous_generation_at_the_same_id() {
+        let mut store = MediaStore::new(SnapshotId("same".into()), 1, RETAINED_BYTES);
+        let old = store.show_description(vec![0, 1, 2]);
+        store.close();
+        assert!(old.iter().all(|j| j.cancel.cancelled()));
+        let mut store = MediaStore::new(SnapshotId("same".into()), 2, RETAINED_BYTES);
+        store.show_description(vec![0, 1, 2]);
+        for j in old {
+            assert!(store.finish(j.generation, &j.key, picture(4, 4)).is_empty());
+        }
+        assert_eq!(store.in_flight(), 2);
+        assert_eq!(store.live(), 0);
+    }
+
+    #[test]
+    fn replacing_both_sources_while_busy_retries_only_current_demand() {
+        let mut store = MediaStore::new(SnapshotId("same".into()), 1, RETAINED_BYTES);
+        let file = FileId("a.png".into());
+        let pair = store.show(&file);
+        assert!(store.show_description(vec![0, 1, 2]).is_empty());
+        let old = store.finish(1, &pair[0].key, picture(4, 4));
+        assert_eq!(old[0].key, ImageKey::Description(0));
+        store.invalidate(&file, true);
+        store.clear_description();
+        assert!(pair[1].selection.cancelled() && old[0].cancel.cancelled());
+        for _ in 0..3 {
+            assert!(store.show(&file).is_empty());
+            assert!(store.show_description(vec![0, 3, 4]).is_empty());
+        }
+        let mut next = store.finish(1, &old[0].key, picture(8, 8));
+        next.extend(store.finish(1, &pair[1].key, picture(8, 8)));
+        assert_eq!(store.live(), 0);
+        assert_eq!(store.in_flight(), 2);
+        assert_eq!(finish_all(&mut store, next, || picture(4, 4)), 5);
+        assert_eq!(store.live(), 5);
+        assert_eq!(store.retained(), 5 * texture_bytes(4, 4));
+        assert!(store.show(&file).is_empty());
+        assert!(store.show_description(vec![0, 3, 4]).is_empty());
+        assert!(store.waiting.is_empty());
+        assert_eq!(store.in_flight(), 0);
+    }
+
+    #[test]
+    fn late_file_sides_cannot_evict_the_open_picture_or_overcommit() {
+        let one = texture_bytes(8, 8);
+        let mut store = MediaStore::new(SnapshotId("s".into()), 1, 3 * one - 1);
+        let picture_jobs = store.show_description(vec![0]);
+        finish_all(&mut store, picture_jobs, || picture(8, 8));
+        store.pin(Some(0));
+        store.suspend_panel();
+        let file = FileId("file.png".into());
+        let jobs = store.show(&file);
+        assert_eq!(finish_all(&mut store, jobs, || picture(8, 8)), 2);
+        assert!(!store.reserve_playback(one));
+        assert!(store.ready(&ImageKey::Description(0)).is_some());
+        assert_eq!(store.retained(), 2 * one);
+        assert_eq!(store.playback_reserved(), 0);
+        assert!(store.show(&file).is_empty());
+        assert_eq!(store.take_retired().len(), 1);
+        assert_eq!(store.close().len(), 2);
+    }
+
+    #[test]
+    fn suspension_keeps_queued_files_and_service_cancellation_does_not_spin() {
+        let mut store = MediaStore::new(SnapshotId("s".into()), 1, RETAINED_BYTES);
+        let old = store.show_description(vec![0, 1, 2]);
+        let file = FileId("file.png".into());
+        assert!(store.show(&file).is_empty());
+        store.suspend_panel();
+        let mut jobs = Vec::new();
+        for job in old {
+            assert!(job.cancel.cancelled());
+            jobs.extend(store.finish(1, &job.key, picture(4, 4)));
+        }
+        assert_eq!(jobs.len(), 2);
+        for job in jobs {
+            assert!(matches!(job.key, ImageKey::File { .. }));
+            assert!(store.finish(1, &job.key, Outcome::Cancelled).is_empty());
+            assert!(matches!(store.state(&job.key), Some(ImageState::Failed(_))));
+        }
+        assert!(store.show(&file).is_empty());
+        assert_eq!(store.in_flight(), 0);
+        assert_eq!(store.retained(), 0);
     }
 
     #[test]

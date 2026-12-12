@@ -304,7 +304,9 @@ fn bindings() -> impl IntoIterator<Item = KeyBinding> {
         KeyBinding::new(primary!("v"), PasteOpen, Some("Workbench")),
         KeyBinding::new(primary!("f"), Find, Some("Workbench")),
         KeyBinding::new(primary!("b"), Files, Some("Workbench")),
-        KeyBinding::new(primary!("i"), Inspector, Some("Workbench")),
+        // Native menus read the whole keymap. No view installs this context:
+        // only handle_keys should dispatch the shortcut, with its repeat flag.
+        KeyBinding::new(primary!("i"), Inspector, Some("NativeMenu")),
         KeyBinding::new(primary!("k"), Palette, Some("Workbench")),
         KeyBinding::new(primary!("r"), Refresh, Some("Workbench")),
         KeyBinding::new(primary!("enter"), Preview, Some("Workbench")),

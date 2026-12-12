@@ -1,7 +1,10 @@
 //! Images as the interface shows them: the card that holds one version of an image, the pair
 //! of cards a changed image is compared in, and the surface that paints a decoded image.
 //! Textures follow rex-ox's `images.rs` at 62522270: BGRA pixels with a replicated border.
+mod description;
 mod mat;
+pub(crate) use description::*;
+
 use super::controls::{ClickHandler, Shown, focus_ring, tab_stop};
 use super::frames::{
     AnchorSlot, NoticeTone, Overlay, fill_overlay, notice, path_heading, path_room,
@@ -693,6 +696,12 @@ impl RenderOnce for MediaCard {
             let ring = focus_ring(skin, Ground::Base);
             frame = tab_stop(frame, self.focus.as_ref())
                 .cursor_pointer()
+                // Enter can still be held when the viewer returns focus here.
+                .capture_key_down(|event, window, _| {
+                    if event.is_held && event.keystroke.key == "enter" {
+                        window.prevent_default();
+                    }
+                })
                 .on_click(move |event, window, cx| open(event, window, cx));
             frame = if self.shown == Shown::Focus {
                 frame.shadow(ring)

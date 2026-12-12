@@ -94,13 +94,14 @@ fn pull(mut stream: Box<Animation>) -> Result<Pull, String> {
 fn open(
     services: &dyn WorkbenchServices,
     snapshot: &Snapshot,
-    at: &ViewerAt,
+    file: &FileId,
+    side: Side,
     identity: &str,
     cancel: Cancellation,
 ) -> Result<Box<Animation>, String> {
     const CHANGED: &str = "The image changed. Refresh the review to play it.";
     let cap = Budget::default().source_bytes;
-    let bytes = match services.read_blob(snapshot, &at.file, at.side, cap, cancel.clone()) {
+    let bytes = match services.read_blob(snapshot, file, side, cap, cancel.clone()) {
         BlobRead::Bytes(bytes) => bytes,
         BlobRead::Unavailable(reason) if reason == DISK_CHANGED => return Err(CHANGED.into()),
         _ => return Err("Couldn’t read the animation again.".into()),
@@ -115,10 +116,12 @@ fn open(
 
 impl Workbench {
     fn playable_still(&self) -> Option<ImageId> {
-        let at = self.media.viewer.as_ref()?;
-        let ImageState::Ready(ready) = self.media.store.as_ref()?.state(&ImageKey {
-            file: at.file.clone(),
-            side: at.side,
+        let ViewerAt::File { file, side, .. } = self.media.viewer.as_ref()? else {
+            return None;
+        };
+        let ImageState::Ready(ready) = self.media.store.as_ref()?.state(&ImageKey::File {
+            file: file.clone(),
+            side: *side,
         })?
         else {
             return None;
@@ -131,12 +134,14 @@ impl Workbench {
         let image = player.image.as_ref().unwrap_or(&ready.image);
         // Share a still's device refusal across cards and the viewer. A failed
         // animation frame must not poison the still that replaces it.
-        let presentation = if player.image.is_none() {
-            self.media.viewer.as_ref().and_then(|at| {
-                Some(self.media.store.as_ref()?.presentation(&ImageKey {
-                    file: at.file.clone(),
-                    side: at.side,
-                }))
+        let presentation = if player.image.is_none()
+            && let Some(ViewerAt::File { file, side, .. }) = &self.media.viewer
+        {
+            self.media.store.as_ref().map(|store| {
+                store.presentation(&ImageKey::File {
+                    file: file.clone(),
+                    side: *side,
+                })
             })
         } else {
             None
@@ -258,7 +263,7 @@ impl Workbench {
         if let Presentation::AwaitingPaint(_) = self.media.playback.presentation {
             return;
         }
-        let Some(at) = self.media.viewer.clone() else {
+        let Some(ViewerAt::File { file, side, from }) = self.media.viewer.clone() else {
             return;
         };
         let Some(active) = &self.active else { return };
@@ -273,9 +278,9 @@ impl Workbench {
         if store.snapshot() != &snapshot.id || !window.visibility().is_visible() {
             return;
         }
-        let key = ImageKey {
-            file: at.file.clone(),
-            side: at.side,
+        let key = ImageKey::File {
+            file: file.clone(),
+            side,
         };
         let Some(ImageState::Ready(ready)) = store.state(&key) else {
             return;
@@ -301,7 +306,11 @@ impl Workbench {
         let gate = self.media.playback_gate.clone();
         let cancel = self.media.playback.cancel.clone();
         let work = cancel.clone();
-        let viewer = at.clone();
+        let at = ViewerAt::File {
+            file: file.clone(),
+            side,
+            from,
+        };
         self.media.playback.job = Some(cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -315,7 +324,7 @@ impl Workbench {
                             }
                             let stream = match stream {
                                 Some(stream) => stream,
-                                None => open(&*services, &snapshot, &viewer, &identity, work)?,
+                                None => open(&*services, &snapshot, &file, side, &identity, work)?,
                             };
                             pull(stream)
                         })

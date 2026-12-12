@@ -50,7 +50,7 @@ gpui-pre = { git = "https://github.com/zzwong/gpui-pre", rev = "58a3c27b57410bec
 # Upstream gpui-base 0.11.0 adds CursorBlink::with_idle_timeout.
 gpui-base = { git = "https://github.com/zzwong/gpui-base", rev = "87468a82a8df7794561b8f82e13e8b24c8711bfe" }
 # X11 frame-demand scheduling (#88) and direct Wayland activation handoff.
-# Published gpui-pre-linux 0.3.14 plus the two recorded patches in patches/.
+# Published gpui-pre-linux 0.3.14 plus the three recorded patches in patches/.
 gpui-pre-linux = { path = "vendor/gpui-pre-linux" }
 # Stops the idle macOS display link (#76).
 gpui-pre-macos = { git = "https://github.com/zzwong/gpui-pre-macos", rev = "0231762c142fc0a89c07aed627afb82f1e95d5ef" }

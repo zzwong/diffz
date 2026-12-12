@@ -1,0 +1,394 @@
+use super::*;
+
+pub(crate) enum ImageMat {
+    Pending,
+    Load(ScrollHandle),
+    Failed(String),
+    Ready(PicturePreview),
+}
+
+pub(crate) struct PicturePreview {
+    pub image: Arc<RenderImage>,
+    pub facts: ImageFacts,
+    pub preview: PreviewSize,
+    pub note: PreviewNote,
+    pub presentation: Option<Presentation>,
+}
+
+impl PicturePreview {
+    fn surface(self, skin: Skin) -> ImageSurface {
+        image_fill(self.image, self.preview, skin, self.presentation)
+    }
+
+    fn label(&self, name: &str) -> String {
+        match self.note.chip() {
+            Some(detail) => format!("{name}, {detail}"),
+            None => name.to_owned(),
+        }
+    }
+}
+
+pub(crate) struct DescriptionImage<'a> {
+    pub index: usize,
+    pub name: &'a str,
+    pub dimensions: Option<(u32, u32)>,
+    pub host: Option<&'a str>,
+    pub mat: ImageMat,
+    pub focus: Option<&'a FocusHandle>,
+    pub on: Ground,
+}
+
+// A minimum for readable notices and a ceiling for very tall captures. The
+// inner frame takes its ratio from the actual width after the outer clamp.
+const MIN_WIDTH: Pixels = px(216.);
+const MAX_HEIGHT: Pixels = px(440.);
+
+// The adapter supplies an ASCII host of at most 253 characters. Even a
+// single DNS label can exceed the mat width, so break without elision.
+const HOST_COLUMNS: usize = 18;
+
+fn wrap_host(host: &str) -> String {
+    let mut label = String::new();
+    for (i, ch) in host.chars().enumerate() {
+        if i > 0 && i % HOST_COLUMNS == 0 {
+            label.push('\n');
+        }
+        label.push(ch);
+    }
+    label
+}
+
+struct PromptLayout {
+    tip: Rc<crate::design::tooltip::TipBounds>,
+    bounds: Bounds<Pixels>,
+    clip: Bounds<Pixels>,
+    offset: Point<Pixels>,
+    window_size: Size<Pixels>,
+}
+
+impl PromptLayout {
+    fn visible(&self, scroll: &ScrollHandle, window: &Window) -> bool {
+        !self
+            .tip
+            .get()
+            .is_some_and(|tip| tip.intersects(&self.bounds))
+            && self.offset == scroll.offset()
+            && self.window_size == window.viewport_size()
+            && self.bounds.size.width > px(0.)
+            && self.bounds.size.height > px(0.)
+            && self.clip.intersect(&self.bounds) == self.bounds
+    }
+}
+
+fn activation(event: &KeyDownEvent) -> bool {
+    !event.keystroke.modifiers.modified()
+        && matches!(event.keystroke.key.as_str(), "enter" | "space")
+}
+
+impl DescriptionImage<'_> {
+    pub fn draw(
+        self,
+        skin: Skin,
+        activate: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Div {
+        let mut slot = div().w_full().flex_shrink_0();
+        if let Some((w, _)) = self.dimensions {
+            slot = slot.max_w(px(w as f32).max(MIN_WIDTH));
+        }
+        let opens = matches!(self.mat, ImageMat::Ready(..));
+        let focus = self
+            .focus
+            .filter(|_| !matches!(self.mat, ImageMat::Load(..)));
+        slot.capture_key_down(|event, window, _| {
+            if event.is_held && activation(event) {
+                window.prevent_default();
+            }
+        })
+        .child(
+            self.frame(skin, activate)
+                .test_support()
+                .when_some(focus, |d, f| d.track_focus(&f.clone().tab_stop(opens))),
+        )
+    }
+
+    fn frame(
+        self,
+        skin: Skin,
+        activate: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Stateful<Div> {
+        let i = self.index;
+        let name = self.name;
+        let base = skin.ground(Ground::Base);
+        let ring = focus_ring(skin, self.on);
+        let caption = |text: String| {
+            div()
+                .px(SPACE_8)
+                .ty(Ty::Caption)
+                .whitespace_normal()
+                .text_color(skin.ink(Ink::Muted, base))
+                .child(text)
+        };
+        // Expiring permission must not move later pictures into the viewport.
+        // Reserve the disclosure in every state; the ratio still uses the live width.
+        let lines = self
+            .host
+            .map_or(0, |host| host.len().div_ceil(HOST_COLUMNS));
+        let disclosure = ROW_HEIGHT_TWO_LINE + px(Ty::Caption.line_height() * lines as f32);
+        let mut frame = card(("description-image", i), name.to_owned(), skin)
+            .frame()
+            // A ratio transfers the height limits back to width unless both
+            // width limits are definite. Pin it to the already constrained slot.
+            .w_full()
+            .min_w_full()
+            .max_w_full()
+            .bg(base)
+            .items_center()
+            .justify_center()
+            .gap(SPACE_4)
+            .min_h(disclosure.max(ROW_HEIGHT_TWO_LINE * 2.))
+            .max_h(MAX_HEIGHT);
+        if let Some((w, h)) = self.dimensions {
+            frame = frame.aspect_ratio(w as f32 / h as f32);
+        }
+        match self.mat {
+            ImageMat::Pending => frame
+                .aria_label(format!("Loading {name}"))
+                .focus_visible(move |s| s.shadow(ring))
+                .child(caption("Loading image…".into())),
+            ImageMat::Failed(why) => frame
+                .aria_label(format!("{name}: {why}"))
+                .focus_visible(move |s| s.shadow(ring))
+                .child(caption(why)),
+            ImageMat::Load(scroll) => {
+                let host = self.host.expect("Load requires a disclosed host");
+                let label = wrap_host(host);
+                // Bind the hit target to this frame's actual disclosure, not
+                // the intersection used to schedule already permitted reads.
+                let prompt = Rc::new(std::cell::RefCell::<Option<PromptLayout>>::default());
+                let measured = prompt.clone();
+                let viewport = scroll.clone();
+                let focus = self.focus.cloned();
+                let disclosed = move |window: &mut Window, cx: &mut App| {
+                    let prompt = prompt.borrow();
+                    let Some(layout) = prompt.as_ref() else {
+                        return false;
+                    };
+                    if layout.visible(&scroll, window) {
+                        return true;
+                    }
+                    if let Some(handle) = &focus {
+                        handle.focus(window, cx);
+                    }
+                    let mut target = layout.offset;
+                    target.y += layout.clip.center().y - layout.bounds.center().y;
+                    scroll.set_offset(target);
+                    window.refresh();
+                    false
+                };
+                // GPUI arms a click on down and delivers it on release. Check
+                // both frames: revealing the prompt must never arm the click.
+                let keyboard = disclosed.clone();
+                let pointer = disclosed.clone();
+                let load = button(("description-load", i), "Load", skin)
+                    .style(crate::design::ButtonStyle::Quiet)
+                    .on(Ground::Base)
+                    .a11y_label(format!("Load {name} from {host}"))
+                    .when_some(self.focus, |b, f| b.focus_handle(f))
+                    .on_click(move |event, window, cx| {
+                        if disclosed(window, cx) {
+                            activate(event, window, cx);
+                        }
+                    });
+                frame
+                    .aria_label(format!("{name} from {host}"))
+                    // Measure the host and action together, not the surrounding mat.
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .flex_shrink_0()
+                            .gap(SPACE_4)
+                            .child(
+                                caption(label)
+                                    .whitespace_nowrap()
+                                    .id(("description-host", i))
+                                    .test_support(),
+                            )
+                            .child(
+                                div()
+                                    .id(("description-action", i))
+                                    .capture_key_down(move |event, window, cx| {
+                                        if activation(event)
+                                            && !window.default_prevented()
+                                            && !keyboard(window, cx)
+                                        {
+                                            window.prevent_default();
+                                        }
+                                    })
+                                    .capture_any_mouse_down(move |event, window, cx| {
+                                        if event.button == MouseButton::Left && !pointer(window, cx)
+                                        {
+                                            cx.stop_propagation();
+                                        }
+                                    })
+                                    .test_support()
+                                    .child(load),
+                            )
+                            .on_children_prepainted(move |children, window, cx| {
+                                let bounds = children[0].union(&children[1].dilate(SPACE_4));
+                                measured.replace(Some(PromptLayout {
+                                    tip: crate::design::tooltip::watch_tip(window, cx),
+                                    bounds,
+                                    clip: window
+                                        .content_mask()
+                                        .bounds
+                                        .intersect(&viewport.bounds()),
+                                    offset: viewport.offset(),
+                                    window_size: window.viewport_size(),
+                                }));
+                            }),
+                    )
+            }
+            ImageMat::Ready(picture) => {
+                let detail = picture.note.chip();
+                frame
+                    .role(Role::Button)
+                    .aria_label(format!("Open {}", picture.label(name)))
+                    .cursor_pointer()
+                    .focus_visible(move |s| s.shadow(ring))
+                    .on_click(activate)
+                    .relative()
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .p(SPACE_6)
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(SPACE_4)
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .child(picture.surface(skin)),
+                            )
+                            .when_some(detail, |d, text| {
+                                d.child(
+                                    crate::design::note(
+                                        ("description-note", i),
+                                        text,
+                                        skin,
+                                        Ground::Base,
+                                    )
+                                    .flex_shrink_0()
+                                    .test_support(),
+                                )
+                            }),
+                    )
+            }
+        }
+    }
+}
+
+/// A standalone picture has no comparison side or side-switching shortcut.
+pub(crate) fn picture_overlay(name: &str, picture: PicturePreview, skin: Skin) -> Overlay {
+    let facts = picture.facts;
+    let detail = picture.note.chip().map(|label| match picture.note {
+        PreviewNote::Reduced { .. } => format!("{label} · {} × {}", facts.width, facts.height),
+        _ => label.to_owned(),
+    });
+    let keys = crate::design::key_hints_without_enter(
+        "picture-keys",
+        &[("Esc", "Close")],
+        skin,
+        Ground::Raised,
+    );
+    fill_overlay("picture-viewer", name.to_owned(), skin)
+        .child(
+            div()
+                .id("viewer-image")
+                .role(Role::Image)
+                .aria_label(picture.label(&format!(
+                    "{name}, {} by {} pixels",
+                    facts.width, facts.height
+                )))
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .p(SPACE_12)
+                .rounded(RADIUS_MD)
+                .bg(skin.ground(Ground::Base))
+                .border_1()
+                .border_color(skin.border)
+                .child(picture.surface(skin))
+                .test_support(),
+        )
+        .footer(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(SPACE_12)
+                .when_some(detail, |d, text| {
+                    d.child(
+                        crate::design::note("picture-detail", text, skin, Ground::Raised)
+                            .test_support(),
+                    )
+                })
+                .child(keys),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+    #[test]
+    fn disclose_every_character_of_a_maximum_length_host() {
+        let host = format!("{}{}", ("w".repeat(63) + ".").repeat(3), "z".repeat(61));
+        let label = wrap_host(&host);
+        assert_eq!(label.lines().collect::<String>(), host);
+        assert!(label.lines().all(|line| line.len() <= 18));
+        assert_eq!(label.lines().count(), 15);
+    }
+
+    #[gpui_kit::test]
+    fn description_opener_is_named_for_assistive_technology(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let focus = cx.focus_handle();
+            let texture = Arc::new(RenderImage::new([image::Frame::new(
+                image::RgbaImage::new(3, 3),
+            )]));
+            let image = DescriptionImage {
+                index: 2,
+                name: "Settings",
+                dimensions: None,
+                host: None,
+                mat: ImageMat::Ready(PicturePreview {
+                    image: texture,
+                    facts: ImageFacts {
+                        width: 1,
+                        height: 1,
+                        format: ImageFormat::Png,
+                    },
+                    preview: PreviewSize {
+                        width: 1,
+                        height: 1,
+                    },
+                    note: PreviewNote::None,
+                    presentation: None,
+                }),
+                focus: Some(&focus),
+                on: Ground::Surface,
+            };
+            let frame = image.frame(Skin::new(true), |_, _, _| {});
+            assert_eq!(frame.a11y_role(), Some(Role::Button));
+            let mut node = accesskit::Node::new(Role::Button);
+            frame.write_a11y_info(&mut node);
+            assert_eq!(node.label(), Some("Open Settings"));
+        });
+    }
+}
