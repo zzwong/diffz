@@ -4,6 +4,7 @@ use diffz_core::review_details::description::{self, Access, Block, Failure, Sour
 use std::{
     fs,
     io::Read,
+    process::Command,
     time::{Duration, Instant},
 };
 
@@ -26,7 +27,14 @@ def unexpected(kind, value, trace):
     if kind != BrokenPipeError:  # The aggregate cap can close the pipe mid-response.
         with (root/'calls').open('a') as log: print('unexpected',file=log)
 sys.excepthook = unexpected
-assert not set(os.environ) - {'LC_CTYPE'}
+# The system Python launcher can add variables even to an empty environment.
+# Compare names only. Never record inherited values or tool arguments.
+if sys.argv[1:] == ['--empty-environment']:
+    (root/'environment').write_text('\n'.join(sorted(os.environ)))
+    sys.exit(0)
+assert set(os.environ) == set((root/'environment').read_text().splitlines())
+if sys.argv[1:] == ['--check-environment']:
+    sys.exit(0)
 "#;
 const RESOLVER: &str = r#"
 assert sys.argv[1:-1] in (['ahosts'], ['-q','host','-a','name'])
@@ -93,6 +101,13 @@ impl Fixture {
         write_executable(&root.join("gh"), GH);
         write_executable(&root.join("dns"), &format!("{TOOL}{RESOLVER}"));
         write_executable(&root.join("curl"), &format!("{TOOL}{CURL}"));
+        let clean = Command::new(root.join("dns"))
+            .arg("--empty-environment")
+            .env_clear()
+            .current_dir("/")
+            .status()
+            .unwrap();
+        assert!(clean.success());
         services.gh_reader = Some(Arc::new(GithubReader::new(root.join("gh"))));
         services.register(
             Arc::new(GithubProvider::new(services.gh_reader.clone())),
@@ -224,6 +239,24 @@ fn only_explicit_load_for_this_review_occurrence_and_displayed_host_starts_dns()
     f.redirect(2, FIRST);
     assert_eq!(f.read(&s, &src[0], Some(load())), Err(Failure::Redirect));
     assert_eq!(f.calls(), "dns\ncurl\ndns\ncurl\n");
+}
+
+#[test]
+fn fake_tools_reject_an_extra_environment_variable() {
+    let fixture = Fixture::new();
+    for name in ["dns", "curl"] {
+        let mut tool = Command::new(fixture.dir.path().join(name));
+        tool.arg("--check-environment").env_clear().current_dir("/");
+        assert!(tool.status().unwrap().success());
+        assert!(
+            !tool
+                .env("DIFFZ_TEST_EXTRA", "1")
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    assert_eq!(fixture.calls(), "unexpected\nunexpected\n");
 }
 
 #[test]
