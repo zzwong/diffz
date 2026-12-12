@@ -546,6 +546,42 @@ fn hosted_arrows_wrap_without_losing_the_title_repository_or_number(cx: &mut Tes
     }
 }
 
+#[gpui_kit::test]
+fn a_long_repository_in_an_arrow_title_wraps_inside_the_description(cx: &mut TestAppContext) {
+    let repo = "example/the-example-repository-for-lightweight-build-status-monitoring";
+    let title =
+        format!("Move the build queue → shared storage and keep local caches warm · {repo} #42");
+    let mut review = entire_review();
+    review.snapshot.remote.as_mut().unwrap().provider = diffz_core::domain::ProviderId::GITHUB;
+    review.snapshot.title = title.clone();
+    let (app, visual) = description(review, cx);
+    for width in [280., 400.] {
+        visual.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.overview_width = width;
+                cx.notify();
+            });
+            settle(window, cx);
+            assert_eq!(
+                window.find("review-overview").bounds().size.width,
+                px(width)
+            );
+            let heading = window.find("description-title");
+            assert_eq!(heading.label(), Some(title.as_str()));
+            let painted = gpui_kit::base::test_support::texts(window);
+            let mut words = painted
+                .iter()
+                .filter(|t| t.path().starts_with(heading.path()) && t.visible());
+            let path = words.find(|t| t.text() == repo).unwrap().bounds();
+            let number = words.find(|t| t.text() == "#42").unwrap().bounds();
+            assert!(path.size.height >= px(crate::design::Role::Title.line_height() * 2.));
+            assert!(path.right() <= heading.bounds().right() - crate::design::TEXT_EDGE);
+            assert!(number.top() >= path.bottom());
+            assert_eq!(heading.bounds().intersect(&number), number);
+        });
+    }
+}
+
 fn release_review() -> Opened {
     let mut review = entire_review();
     let remote = review.snapshot.remote.as_mut().unwrap();

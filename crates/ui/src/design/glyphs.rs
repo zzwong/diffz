@@ -122,7 +122,14 @@ pub(super) fn wrapping_arrows(text: &str, ink: Hsla) -> Div {
         }
         for word in piece.split_whitespace() {
             let word = SharedString::from(word.to_owned());
-            row = row.child(word.clone().test_text(word));
+            // A bare flex item keeps its intrinsic width. Give a long path the
+            // width of a line so the text shaper can wrap inside it.
+            row = row.child(
+                div()
+                    .min_w_0()
+                    .max_w_full()
+                    .child(word.clone().test_text(word)),
+            );
         }
     }
     row
