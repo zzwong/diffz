@@ -257,7 +257,7 @@ pub fn blocks(review: &Arc<Snapshot>) -> Vec<Block> {
                 if let Some(name) = name {
                     prose.video(visible, at, name);
                 } else {
-                    visible.push_str("Video unavailable");
+                    visible.push_str(video::UNAVAILABLE);
                 }
                 return Some(end);
             }

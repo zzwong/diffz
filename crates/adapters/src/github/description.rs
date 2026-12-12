@@ -111,6 +111,21 @@ mod tests {
     }
 
     #[test]
+    fn video_filter_keeps_ordinary_links_and_the_text_around_withheld_addresses() {
+        let video = "https://user-images.githubusercontent.com/42/demo.mp4";
+        let inline = format!("See {video}?raw=1&name=preview! Or [the clip]({video}#t=3).");
+        let opaque = "https://github.com/user-attachments/assets/opaque?name=demo.mp4";
+        let raw = format!(
+            "{inline}\n\n{opaque}\n\n{video}#DEMO\n\nSee {video}?jwt=DEMO and [**notes**][n].\n\n[n]: {video}?token=DEMO"
+        );
+        let expected = format!(
+            "{inline}\n\n{opaque}\n\nVideo unavailable\n\nSee Video unavailable and **notes** Video unavailable.\n\n"
+        );
+        assert_eq!(for_storage(&raw), expected);
+        assert_eq!(for_home(&raw), expected);
+    }
+
+    #[test]
     fn code_labels_do_not_repeat_withheld_addresses() {
         let image = "https://private-user-images.githubusercontent.com/a.png?jwt=DEMO";
         for link in [

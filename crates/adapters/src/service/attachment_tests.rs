@@ -471,8 +471,14 @@ fn home_keeps_labels_and_never_shows_generated_markdown_escapes() {
 fn saved_video_projects_without_metadata_or_transport() {
     let f = Fixture::new();
     let url = "https://user-images.githubusercontent.com/42/demo.mp4";
-    let s = f.open(&format!("{url}\n\n{url}?jwt=DEMO_SIGNED"));
-    assert!(!f.briefing().contains("DEMO_SIGNED"));
+    let credentials = url.replace("https://", "https://demo:DEMO_PRIVATE@");
+    let s = f.open(&format!("{url}\n\n{url}?jwt=DEMO_SIGNED\n\n{credentials}\n\n{url}?\n\n{url}?raw=1&name=DEMO_PRIVATE!\n\nRead [**notes**]({url}?jwt=DEMO_SIGNED) here."));
+    let expected = format!(
+        "{url}{}\n\nRead **notes** Video unavailable here.",
+        "\n\nVideo unavailable".repeat(4)
+    );
+    assert_eq!(f.briefing(), expected);
+    assert_eq!(s.overview.description.as_deref(), Some(expected.as_str()));
     fs::remove_file(f.dir.path().join("gh")).unwrap();
     let saved = Arc::new(
         f.services

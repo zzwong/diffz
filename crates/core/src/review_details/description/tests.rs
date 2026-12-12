@@ -111,6 +111,69 @@ fn video_requires_an_exact_host_route_and_literal_file_extension() {
     }
 }
 
+#[test]
+fn withheld_uploads_consume_the_whole_token_but_not_prose_or_opaque_links() {
+    for suffix in [
+        "?",
+        "?raw=1&name=preview!",
+        "?a=1&amp;b=sample...",
+        "#chapter;",
+        "!",
+        ")",
+        "?jwt=sample!",
+    ] {
+        let raw = format!("One\r\n  {VIDEO}{suffix}\t\r\nTwo");
+        let expected = "One\r\n  Video unavailable\t\r\nTwo";
+        assert_eq!(filter_media(&raw, |_| false), expected);
+        assert_eq!(filter_media_excerpt(&raw, |_| false), expected);
+        assert!(matches!(&blocks(&review(&raw))[..], [Block::Text(t)] if t == expected));
+    }
+    for raw in [
+        format!("See {VIDEO}?raw=1&name=preview!"),
+        format!("{VIDEO}? More text."),
+        format!("[clip]({VIDEO}?raw=1)"),
+        "https://github.com/user-attachments/assets/opaque?name=demo.mp4!".into(),
+    ] {
+        assert_eq!(filter_media(&raw, |_| false), raw);
+        assert!(matches!(&blocks(&review(&raw))[..], [Block::Text(t)] if t == &raw));
+        assert_eq!(parsed_links(&raw).len(), 1);
+    }
+}
+
+#[test]
+fn splitting_a_video_preserves_paragraph_continuations_and_real_code() {
+    for indent in ["    ", "\t", "      "] {
+        let raw = format!(
+            "Title\r\n{VIDEO}  \r\n{indent}See [notes][n] for **details**.\n\n    literal\n\n[n]: https://example.org/notes"
+        );
+        let parts = blocks(&review(&raw));
+        let [Block::WithVideos(passages)] = parts.as_slice() else {
+            panic!()
+        };
+        let [
+            Passage::Text(_),
+            Passage::Video { .. },
+            Passage::Text(after),
+        ] = passages.as_slice()
+        else {
+            panic!()
+        };
+        let root = markdown::to_mdast(after, &markdown::ParseOptions::gfm()).unwrap();
+        let doc = markup::Document::new(&root);
+        assert!(
+            doc.nodes
+                .iter()
+                .any(|n| matches!(n, Node::Link(l) if l.url == "https://example.org/notes"))
+        );
+        assert!(doc.nodes.iter().any(|n| matches!(n, Node::Strong(_))));
+        assert!(
+            doc.nodes
+                .iter()
+                .any(|n| matches!(n, Node::Code(c) if c.value == "literal"))
+        );
+    }
+}
+
 fn images(review: &Arc<Snapshot>) -> Vec<Picture> {
     blocks(review)
         .into_iter()
