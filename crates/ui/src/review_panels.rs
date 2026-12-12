@@ -39,7 +39,8 @@ fn review_summary(snapshot: &Snapshot) -> (&'static str, String) {
         Some(r) if r.draft => "Draft review",
         _ => match snapshot.overview.decision {
             Some(ReviewDecision::ChangesRequested) => "Changes requested",
-            Some(ReviewDecision::Approved) => "Approved",
+            // GitHub and older GitLab snapshots can represent a single vote.
+            Some(ReviewDecision::Approved) => "Approval recorded",
             None if remote.is_some() => "Open review",
             None => "Local review",
         },
@@ -375,6 +376,6 @@ mod tests {
         snapshot.overview.decision = None;
         assert_eq!(review_summary(&snapshot).0, "Local review");
         snapshot.overview.decision = Some(ReviewDecision::Approved);
-        assert_eq!(review_summary(&snapshot).0, "Approved");
+        assert_eq!(review_summary(&snapshot).0, "Approval recorded");
     }
 }

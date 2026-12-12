@@ -59,6 +59,91 @@ fn failed_glab_run_reports_its_stderr() {
     );
 }
 
+#[cfg(unix)]
+fn snapshot_with(responses: serde_json::Value) -> Snapshot {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("responses.json"), responses.to_string()).unwrap();
+    let snapshot = reader(temp.path())
+        .snapshot(
+            &MrAddress::parse("team/sub/repo!7").unwrap(),
+            Cancellation::default(),
+        )
+        .unwrap();
+    assert!(snapshot.verify_identity());
+    snapshot
+}
+
+#[test]
+#[cfg(unix)]
+fn an_individual_vote_or_incomplete_reviewer_data_cannot_confirm_approval() {
+    use diffz_core::review_details::{ReviewDecision, ReviewNotice};
+    use serde_json::json;
+
+    let vote = json!([{"user":{"username":"sam"}}]);
+    let partial = json!({"approved":false,"approvals_left":1,"approved_by":vote});
+    let confirmed = json!({"approved":true,"approvals_left":0,"approved_by":vote});
+    for approvals in [&partial, &confirmed] {
+        let snapshot = snapshot_with(json!({"approvals":[200, approvals], "reviewers":[503, {}]}));
+        assert_eq!(snapshot.overview.decision, None);
+        assert_eq!(
+            snapshot.overview.notices,
+            [ReviewNotice::Error(
+                "Reviewer states unavailable: GitLab list returned HTTP 503.".into()
+            )]
+        );
+    }
+    for approvals in [
+        partial,
+        json!({"approved_by":vote}),
+        json!({"approved":true,"approvals_left":1,"approved_by":vote}),
+        json!({"approved":true,"approvals_left":0,"approved_by":[]}),
+        json!({"approved":true,"approvals_left":0,"approved_by":[{}]}),
+    ] {
+        let snapshot = snapshot_with(json!({"approvals":[200, approvals]}));
+        assert_eq!(snapshot.overview.decision, None);
+    }
+    let snapshot = snapshot_with(json!({"approvals":[200, confirmed]}));
+    assert_eq!(snapshot.overview.decision, Some(ReviewDecision::Approved));
+    assert!(snapshot.overview.notices.is_empty());
+
+    for reviewers in [json!([{}]), json!([{"state":"unknown"}])] {
+        let snapshot =
+            snapshot_with(json!({"approvals":[200, confirmed], "reviewers":[200, reviewers]}));
+        assert_eq!(snapshot.overview.decision, None);
+        assert!(matches!(
+            snapshot.overview.notices.as_slice(),
+            [ReviewNotice::Error(_)]
+        ));
+    }
+    for approvals in [json!([200, confirmed]), json!([503, {}])] {
+        let snapshot = snapshot_with(
+            json!({"approvals": approvals, "reviewers":[200, [{"state":"requested_changes"}]]}),
+        );
+        assert_eq!(
+            snapshot.overview.decision,
+            Some(ReviewDecision::ChangesRequested)
+        );
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn gitlab_http_notices_end_in_periods_and_omit_response_bodies() {
+    use diffz_core::review_details::ReviewNotice;
+    let snapshot = snapshot_with(serde_json::json!({
+        "approvals":[503, {"message":"private"}], "jobs":[503, {"message":"private"}]
+    }));
+    assert_eq!(snapshot.overview.decision, None);
+    assert_eq!(snapshot.overview.checks.len(), 1);
+    assert_eq!(
+        snapshot.overview.notices,
+        [
+            ReviewNotice::Error("Approvals unavailable: GitLab read returned HTTP 503.".into()),
+            ReviewNotice::Error("Pipeline jobs unavailable: GitLab list returned HTTP 503.".into()),
+        ]
+    );
+}
+
 #[test]
 #[cfg(unix)]
 fn failed_pipeline_reads_preserve_the_review_and_identify_the_missing_checks() {

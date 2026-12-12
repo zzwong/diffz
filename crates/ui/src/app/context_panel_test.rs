@@ -402,6 +402,26 @@ fn description_reveals_release_actions_and_notes(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_saved_reviewer_vote_is_not_a_provider_verdict(cx: &mut TestAppContext) {
+    for provider in [
+        diffz_core::domain::ProviderId::GITHUB,
+        diffz_core::domain::ProviderId::GITLAB,
+    ] {
+        let mut review = entire_review();
+        review.snapshot.remote.as_mut().unwrap().provider = provider;
+        review.snapshot.overview.decision =
+            Some(diffz_core::review_details::ReviewDecision::Approved);
+        let (_, visual) = description(review, cx);
+        visual.update(|window, _| {
+            assert_eq!(
+                window.find("summary-status").label(),
+                Some("Approval recorded")
+            );
+        });
+    }
+}
+
+#[gpui_kit::test]
 fn lifecycle_takes_precedence_over_an_earlier_approval(cx: &mut TestAppContext) {
     let mut review = entire_review();
     review.snapshot.overview.decision = Some(diffz_core::review_details::ReviewDecision::Approved);

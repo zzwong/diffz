@@ -3,6 +3,7 @@ pub(crate) mod attachments;
 pub(crate) mod description;
 use crate::{
     AdapterError, Result,
+    error::read_failure,
     process::{ProcessOutput, ProcessRequest, Runner, stderr_excerpt},
     provider::{Blame, ReviewProvider, ReviewRemote, SendOutcome, Span},
 };
@@ -604,9 +605,9 @@ impl GithubReader {
                 Ok(rows) => overview
                     .checks
                     .extend(rows.iter().map(|v| check_row(v, kind))),
-                Err(e) => overview.notices.push(ReviewNotice::Error(format!(
-                    "{kind} metadata unavailable: {e}"
-                ))),
+                Err(e) => overview
+                    .notices
+                    .push(read_failure(&format!("{kind} metadata"), e)),
             }
         }
         match conversation {
@@ -623,9 +624,7 @@ impl GithubReader {
                     })
                     .collect()
             }
-            Err(e) => overview.notices.push(ReviewNotice::Error(format!(
-                "Conversation unavailable: {e}"
-            ))),
+            Err(e) => overview.notices.push(read_failure("Conversation", e)),
         }
         (compare, overview)
     }

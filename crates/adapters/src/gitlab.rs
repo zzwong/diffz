@@ -1,6 +1,7 @@
 //! glab transport for a chosen host. Reads have limits; uncertain writes stay one-shot.
 use crate::{
     Result,
+    error::read_failure,
     github::{HttpResponse, decode_http, decode_path, quote_path, ref_name},
     process::{ProcessRequest, Runner},
     provider::{Blame, ReviewProvider, ReviewRemote, SendOutcome, Span},
@@ -672,6 +673,41 @@ impl GitlabReader {
             .collect();
         Ok((releases, warnings))
     }
+    fn read_decision(&self, a: &MrAddress, c: Cancellation, overview: &mut Overview) {
+        let approved = match self.get(a, &format!("{}/approvals", a.root()), c.clone()) {
+            Ok(v) => confirmed_approval(&v),
+            Err(e) => {
+                overview.notices.push(read_failure("Approvals", e));
+                false
+            }
+        };
+        let reviewers = match self.pages(a, &format!("{}/reviewers", a.root()), c) {
+            Ok(rows) => rows,
+            Err(e) => {
+                overview.notices.push(read_failure("Reviewer states", e));
+                return;
+            }
+        };
+        let mut complete = true;
+        for reviewer in reviewers {
+            match reviewer["state"].as_str() {
+                Some("requested_changes") => {
+                    overview.decision = Some(ReviewDecision::ChangesRequested)
+                }
+                Some(
+                    "unreviewed" | "reviewed" | "approved" | "unapproved" | "pending" | "started",
+                ) => {}
+                _ => complete = false,
+            }
+        }
+        if !complete {
+            overview.notices.push(ReviewNotice::Error(
+                "Some GitLab reviewer states could not be read.".into(),
+            ));
+        } else if approved && overview.decision.is_none() {
+            overview.decision = Some(ReviewDecision::Approved);
+        }
+    }
     pub fn snapshot(&self, a: &MrAddress, c: Cancellation) -> Result<Snapshot> {
         let m = self.get(a, &a.root(), c.clone())?;
         let user = self.get(a, "user", c.clone())?;
@@ -713,30 +749,9 @@ impl GitlabReader {
         }
         drop(files);
         let discussions = self.pages(a, &format!("{}/discussions", a.root()), c.clone())?;
-        let approved = self
-            .get(a, &format!("{}/approvals", a.root()), c.clone())
-            .ok()
-            .and_then(|v| Some(!v["approved_by"].as_array()?.is_empty()))
-            .unwrap_or(false);
-        let requested_changes = self
-            .get(a, &format!("{}/reviewers", a.root()), c.clone())
-            .ok()
-            .and_then(|v| {
-                Some(
-                    v.as_array()?
-                        .iter()
-                        .any(|reviewer| reviewer["state"] == "requested_changes"),
-                )
-            })
-            .unwrap_or(false);
         let mut overview = Overview {
             description: m["description"].as_str().map(str::to_owned),
             author: m["author"]["username"].as_str().map(str::to_owned),
-            decision: if requested_changes {
-                Some(ReviewDecision::ChangesRequested)
-            } else {
-                approved.then_some(ReviewDecision::Approved)
-            },
             captured_at: Some(
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -745,6 +760,7 @@ impl GitlabReader {
             ),
             ..Default::default()
         };
+        self.read_decision(a, c.clone(), &mut overview);
         let mut comments = discussion_comments(&discussions, &mut overview);
         drop(discussions);
         for comment in &mut comments {
@@ -783,16 +799,12 @@ impl GitlabReader {
                             Ok(jobs) => {
                                 overview.checks.extend(jobs.iter().map(|j| check(j, "Job")))
                             }
-                            Err(e) => overview.notices.push(ReviewNotice::Error(format!(
-                                "Pipeline jobs unavailable: {e}"
-                            ))),
+                            Err(e) => overview.notices.push(read_failure("Pipeline jobs", e)),
                         }
                     }
                 }
             }
-            Err(e) => overview
-                .notices
-                .push(ReviewNotice::Error(format!("Pipelines unavailable: {e}"))),
+            Err(e) => overview.notices.push(read_failure("Pipelines", e)),
         }
         if self.target(a, c)? != t {
             return Err(
@@ -966,6 +978,21 @@ fn target(a: &MrAddress, m: &Value, user: &Value) -> Result<RemoteTarget> {
     }
     Ok(t)
 }
+// A vote alone does not satisfy the project rules. A project that requires
+// no votes can also report zero approvals left without anyone approving.
+fn confirmed_approval(v: &Value) -> bool {
+    if v["approved"] != true || v["approvals_left"] != 0 {
+        return false;
+    }
+    v["approved_by"].as_array().is_some_and(|votes| {
+        votes.iter().any(|vote| {
+            vote["user"]["username"]
+                .as_str()
+                .is_some_and(|name| !name.trim().is_empty())
+        })
+    })
+}
+
 pub fn check(v: &Value, kind: &str) -> Check {
     let status = v["status"].as_str().unwrap_or("unknown");
     let conclusion = match status {

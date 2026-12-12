@@ -82,7 +82,12 @@ fn pipelined_snapshot_rechecks_head_and_account_and_refetches_after_a_move() {
     use diffz_adapters::github::GithubReader;
     use diffz_core::provider::Cancellation;
 
-    for mode in ["head-keeps-moving", "account-changes", "head-moves-once"] {
+    for mode in [
+        "head-keeps-moving",
+        "account-changes",
+        "head-moves-once",
+        "http-errors",
+    ] {
         let temp = tempfile::tempdir().unwrap();
         let gh = temp.path().join("gh");
         std::fs::write(temp.path().join("mode"), mode).unwrap();
@@ -93,7 +98,12 @@ set -eu
 cd "$(dirname "$0")"
 mode="$(cat mode)"
 for endpoint do :; done
-http() { printf 'HTTP/2 200\r\n\r\n%s' "$1"; }
+http() {
+    case "$mode:$endpoint" in
+        http-errors:*/issues/1/comments*|http-errors:*/actions/runs*) printf 'HTTP/2 503\r\n\r\nprivate' ;;
+        *) printf 'HTTP/2 200\r\n\r\n%s' "$1" ;;
+    esac
+}
 barrier() {
     group="$1"
     touch "$group-$2"
@@ -168,6 +178,20 @@ esac
                 assert_eq!(
                     result.unwrap_err().to_string(),
                     "the GitHub account changed while the snapshot was captured",
+                );
+                1
+            }
+            "http-errors" => {
+                use diffz_core::review_details::ReviewNotice;
+                let snapshot = result.unwrap();
+                let error =
+                    "GitHub read failed with HTTP 503; no credentials or content were logged.";
+                assert_eq!(
+                    snapshot.overview.notices,
+                    [
+                        ReviewNotice::Error(format!("Workflow metadata unavailable: {error}")),
+                        ReviewNotice::Error(format!("Conversation unavailable: {error}")),
+                    ]
                 );
                 1
             }
