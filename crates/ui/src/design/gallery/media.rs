@@ -16,6 +16,7 @@ pub(super) struct Picture {
     width: u32,
     height: u32,
     bytes: usize,
+    animated: bool,
 }
 
 impl Picture {
@@ -27,6 +28,7 @@ impl Picture {
             width: decoded.facts.width,
             height: decoded.facts.height,
             bytes: bytes.len(),
+            animated: decoded.animated,
         })
     }
 
@@ -35,6 +37,7 @@ impl Picture {
             image: self.image.clone(),
             width: self.width,
             height: self.height,
+            animated: self.animated,
         }
     }
 
@@ -48,9 +51,13 @@ impl Picture {
     }
 }
 
-/// The two bundled pictures: a PNG before and a larger JPEG after.
-pub(super) fn pictures() -> Option<(Picture, Picture)> {
-    Some((Picture::decode(BEFORE)?, Picture::decode(AFTER)?))
+pub(super) fn pictures() -> Option<[Picture; 4]> {
+    Some([
+        Picture::decode(BEFORE)?,
+        Picture::decode(AFTER)?,
+        Picture::decode(include_bytes!("../../../gallery/dusk.gif"))?,
+        Picture::decode(include_bytes!("../../../gallery/night.webp"))?,
+    ])
 }
 
 /// The page ground the compare sits on in a review, so the cards read as they do there.
@@ -72,7 +79,7 @@ const PANE_WIDTH: Pixels = px(800.);
 impl Gallery {
     pub(super) fn media_page(&mut self, cx: &mut Context<Self>) -> Vec<Div> {
         let skin = self.skin();
-        let Some((before, after)) = self.pictures.clone() else {
+        let Some([before, after, gif, webp]) = self.pictures.clone() else {
             return vec![block(
                 "media",
                 "Media card",
@@ -221,6 +228,22 @@ impl Gallery {
                     ),
                 ),
             ),
+            specimen(
+                "Animation",
+                Some("GIF and WebP previews show only the first frame."),
+                skin,
+                pane(
+                    skin,
+                    PANE_WIDTH,
+                    media_pair(
+                        image("media-gif", MediaSide::Before, &gif, "GIF")
+                            .a11y_label(format!("Before: dusk.gif, {FIRST_FRAME}")),
+                        image("media-webp", MediaSide::After, &webp, "WebP")
+                            .a11y_label(format!("After: night.webp, {FIRST_FRAME}")),
+                        false,
+                    ),
+                ),
+            ),
         ];
         vec![block("media", "Media card", None, skin, states)]
     }
@@ -240,10 +263,13 @@ impl Gallery {
             }
             _ => {}
         });
-        let picture = self.pictures.as_ref().map(|(before, after)| match side {
-            MediaSide::Before => before.clone(),
-            MediaSide::After => after.clone(),
-        });
+        let picture = self
+            .pictures
+            .as_ref()
+            .map(|[before, after, ..]| match side {
+                MediaSide::Before => before.clone(),
+                MediaSide::After => after.clone(),
+            });
         let overlay = fill_overlay("gallery-viewer", format!("{PATH} · {}", side.label()), skin)
             .focus(&self.viewer_focus)
             .return_focus(self.viewer_return.clone())

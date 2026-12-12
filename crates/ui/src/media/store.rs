@@ -1,4 +1,4 @@
-//! One store per open review for the decoded images of its changed PNG and JPEG files.
+//! One store per open review for its decoded images.
 //!
 //! The store reads only the file on screen, both of its sides, and never reads ahead. At most
 //! [`MAX_IN_FLIGHT`] reads and decodes run at once; a request for a file the reader has
@@ -38,6 +38,7 @@ pub(crate) struct ImageKey {
 pub(crate) struct Ready {
     pub image: Arc<RenderImage>,
     pub facts: ImageFacts,
+    pub animated: bool,
     /// The size of the file the image was decoded from.
     pub bytes: u64,
 }
@@ -63,11 +64,7 @@ pub(crate) enum ImageState {
 /// What one read and decode produced, on its way to the store.
 #[derive(Debug)]
 pub(crate) enum Outcome {
-    Decoded {
-        image: Arc<RenderImage>,
-        facts: ImageFacts,
-        bytes: u64,
-    },
+    Decoded(Ready),
     Missing,
     Refused {
         error: MediaError,
@@ -212,17 +209,9 @@ impl MediaStore {
         }
         self.in_flight = self.in_flight.saturating_sub(1);
         let state = match outcome {
-            Outcome::Decoded {
-                image,
-                facts,
-                bytes,
-            } => {
-                self.retained += held(&image);
-                Some(ImageState::Ready(Ready {
-                    image,
-                    facts,
-                    bytes,
-                }))
+            Outcome::Decoded(ready) => {
+                self.retained += held(&ready.image);
+                Some(ImageState::Ready(ready))
             }
             Outcome::Missing => Some(ImageState::Missing),
             Outcome::Refused {
@@ -359,13 +348,15 @@ mod tests {
                 width,
                 height,
             },
+            animated: false,
             rgba: vec![0; width as usize * height as usize * 4],
         };
-        Outcome::Decoded {
+        Outcome::Decoded(Ready {
             image: crate::design::texture(&decoded).unwrap(),
             facts: decoded.facts,
+            animated: decoded.animated,
             bytes: 100,
-        }
+        })
     }
 
     fn finish_all(store: &mut MediaStore, jobs: Vec<Job>, outcome: impl Fn() -> Outcome) -> usize {

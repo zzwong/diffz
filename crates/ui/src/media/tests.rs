@@ -56,19 +56,23 @@ fn ready(width: u32, height: u32, bytes: u64) -> ImageState {
             width,
             height,
         },
+        animated: false,
         rgba: vec![0; width as usize * height as usize * 4],
     };
     ImageState::Ready(Ready {
         image: crate::design::texture(&decoded).unwrap(),
         facts: decoded.facts,
+        animated: decoded.animated,
         bytes,
     })
 }
 
 #[test]
-fn only_png_and_jpeg_files_in_local_reviews_are_drawn() {
+fn only_supported_binary_images_in_local_reviews_are_drawn() {
     let local = review(
-        &["a.png", "b.JPG", "c.jpeg", "d.gif", "e.svg", "f.bin"],
+        &[
+            "a.png", "b.JPG", "c.jpeg", "d.gif", "e.svg", "f.bin", "g.WebP", "h.GIF",
+        ],
         true,
     );
     let drawn: Vec<bool> = local
@@ -77,11 +81,14 @@ fn only_png_and_jpeg_files_in_local_reviews_are_drawn() {
         .iter()
         .map(|f| candidate(&local, f))
         .collect();
-    assert_eq!(drawn, [true, true, true, false, false, false]);
-    let patch_file = review(&["a.png"], false);
-    assert!(!candidate(&patch_file, &patch_file.patch.files[0]));
-    let remote = hosted(&["a.png"]);
-    assert!(!candidate(&remote, &remote.patch.files[0]));
+    assert_eq!(drawn, [true, true, true, true, false, false, true, true]);
+    let paths = ["a.png", "b.gif", "c.webp"];
+    for snapshot in [review(&paths, false), hosted(&paths)] {
+        for file in &snapshot.patch.files {
+            assert!(!candidate(&snapshot, file));
+            assert!(unavailable_sentence(&snapshot, file).is_some());
+        }
+    }
 }
 
 /// A local review of a raw patch.
@@ -180,7 +187,7 @@ fn a_renamed_image_reads_each_side_from_its_own_path() {
 
 #[test]
 fn files_that_are_not_drawn_say_why() {
-    let local = review(&["a.png", "d.gif", "e.webp", "f.bin"], true);
+    let local = review(&["a.png", "d.gif", "e.webp", "f.bin", "g.bmp"], true);
     let said: Vec<Option<String>> = local
         .patch
         .files
@@ -191,9 +198,10 @@ fn files_that_are_not_drawn_say_why() {
         said,
         [
             None,
-            Some("GIF previews are not available yet.".into()),
-            Some("WebP previews are not available yet.".into()),
             None,
+            None,
+            None,
+            Some("BMP previews are not available yet.".into()),
         ]
     );
     let remote = hosted(&["a.png", "d.gif"]);
@@ -299,6 +307,17 @@ fn facts_are_shown_only_when_known() {
     };
     assert_eq!(facts_line(&unread).as_deref(), Some("20 MB"));
     assert_eq!(kind(&unread), None);
+    let refused = |bytes| ImageState::Refused {
+        error: MediaError::Corrupt,
+        bytes,
+        format: Some(ImageFormat::WebP),
+    };
+    assert_eq!(facts_line(&refused(None)), None);
+    assert_eq!(facts_line(&refused(Some(0))).as_deref(), Some("0 B"));
+    assert_eq!(
+        sentence(&refused(None), MediaSide::After, "wrong.gif").as_deref(),
+        Some("Couldn't decode this WebP.")
+    );
     assert_eq!(facts_line(&ImageState::Missing), None);
     assert_eq!(facts_line(&ImageState::Pending), None);
 }

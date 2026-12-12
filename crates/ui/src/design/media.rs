@@ -160,6 +160,9 @@ impl MediaSide {
     }
 }
 
+/// An animation is a still in both the compare and the viewer.
+pub const FIRST_FRAME: &str = "Animation · first frame only";
+
 /// What a media card holds under its heading.
 pub enum MediaBody {
     /// A decoded image of `width` by `height` pixels, on a mat.
@@ -167,6 +170,7 @@ pub enum MediaBody {
         image: Arc<RenderImage>,
         width: u32,
         height: u32,
+        animated: bool,
     },
     /// The image is being read or decoded. The mat keeps a fixed height until it arrives.
     Loading,
@@ -257,6 +261,7 @@ impl RenderOnce for MediaCard {
         let on = Ground::Raised;
         let fill = skin.ground(on);
         let opens = matches!(self.body, MediaBody::Image { .. }) && self.on_open.is_some();
+        let animated = matches!(self.body, MediaBody::Image { animated: true, .. });
         let side = self.side;
         let mat = move || {
             div()
@@ -277,6 +282,7 @@ impl RenderOnce for MediaCard {
                 image,
                 width,
                 height,
+                ..
             } => mat()
                 .child(image_surface(image, width, height))
                 .into_any_element(),
@@ -350,7 +356,16 @@ impl RenderOnce for MediaCard {
                 div()
                     .ty(Ty::Heading)
                     .text_color(skin.tone_ink(self.side.tone(), fill))
-                    .child(self.side.label()),
+                    .child(self.side.label())
+                    .when(animated, |d| {
+                        d.flex().flex_wrap().items_center().gap(SPACE_8).child(chip(
+                            ElementId::NamedChild(Arc::new(self.id.clone()), "animation".into()),
+                            FIRST_FRAME,
+                            None,
+                            skin,
+                            on,
+                        ))
+                    }),
             )
             .child(body)
             .children(facts);
@@ -421,6 +436,7 @@ mod tests {
                 width: 2,
                 height: 1,
             },
+            animated: false,
             rgba: vec![1, 2, 3, 4, 5, 6, 7, 8],
         };
         let image = texture(&decoded).expect("a texture");
@@ -443,6 +459,7 @@ mod tests {
                 width: 2,
                 height: 2,
             },
+            animated: false,
             rgba: vec![0; 8],
         };
         assert!(texture(&decoded).is_none());

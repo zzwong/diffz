@@ -143,8 +143,13 @@ impl Workbench {
             &[("Esc", "Close")]
         };
         let close = cx.listener(|this, _: &(), window, cx| this.close_viewer(window, cx));
+        let mut title = format!("{path} · {}", shown.label());
+        if matches!(&state, ImageState::Ready(ready) if ready.animated) {
+            title.push_str(" · ");
+            title.push_str(crate::design::FIRST_FRAME);
+        }
         Some(
-            fill_overlay("image-viewer", format!("{path} · {}", shown.label()), skin)
+            fill_overlay("image-viewer", title, skin)
                 .focus(&self.media.viewer_focus)
                 .esc_handled_elsewhere()
                 .on_dismiss(move |window, cx| close(&(), window, cx))

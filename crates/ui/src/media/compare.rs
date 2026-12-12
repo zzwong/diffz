@@ -9,7 +9,7 @@ use diffz_core::domain::Snapshot;
 use gpui_kit::{prelude::*, *};
 
 impl Workbench {
-    /// The compare for the file on screen when it is a PNG or JPEG in a local review, and
+    /// The compare for the file on screen when it is a supported image in a local review, and
     /// `None` for every other file. Showing it asks the store for that file's two sides.
     pub(crate) fn image_compare(
         &mut self,
@@ -53,6 +53,7 @@ impl Workbench {
                     image: ready.image.clone(),
                     width: ready.facts.width,
                     height: ready.facts.height,
+                    animated: ready.animated,
                 },
                 ImageState::Pending => MediaBody::Loading,
                 other => MediaBody::Notice {

@@ -1,4 +1,4 @@
-//! Changed PNG and JPEG files in local reviews: which files are drawn, the store that reads
+//! Changed images in local reviews: which files are drawn, the store that reads
 //! and decodes them, the 2-up compare shown in place of the diff rows, and the viewer.
 mod compare;
 mod store;
@@ -25,8 +25,7 @@ pub(crate) fn is_local(snapshot: &Snapshot) -> bool {
 /// What a path's extension says about drawing the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PathKind {
-    /// PNG or JPEG, which diffz decodes.
-    Drawable,
+    Drawable(ImageFormat),
     /// An image format diffz does not decode yet, by the name the sentence uses.
     NotYet(&'static str),
 }
@@ -34,9 +33,10 @@ enum PathKind {
 fn path_kind(path: &str) -> Option<PathKind> {
     let ext = path.rsplit_once('.')?.1.to_ascii_lowercase();
     Some(match ext.as_str() {
-        "png" | "jpg" | "jpeg" => PathKind::Drawable,
-        "gif" => PathKind::NotYet("GIF"),
-        "webp" => PathKind::NotYet("WebP"),
+        "png" => PathKind::Drawable(ImageFormat::Png),
+        "jpg" | "jpeg" => PathKind::Drawable(ImageFormat::Jpeg),
+        "gif" => PathKind::Drawable(ImageFormat::Gif),
+        "webp" => PathKind::Drawable(ImageFormat::WebP),
         "avif" => PathKind::NotYet("AVIF"),
         "bmp" => PathKind::NotYet("BMP"),
         "tif" | "tiff" => PathKind::NotYet("TIFF"),
@@ -46,14 +46,14 @@ fn path_kind(path: &str) -> Option<PathKind> {
 }
 
 /// Whether `file` is shown as a compare of images: the review is local, Git found the file
-/// binary, and the path ends in `.png`, `.jpg` or `.jpeg`. A file Git diffs as text, such as
+/// binary, and the extension names a supported format. A file Git diffs as text, such as
 /// a Git LFS pointer or a symlink, keeps its lines. The format the card names is the one the
 /// bytes declare.
 pub(crate) fn candidate(snapshot: &Snapshot, file: &FileChange) -> bool {
     is_local(snapshot)
         && file.content == ContentKind::Binary
         && file.hunks.is_empty()
-        && path_kind(&file.display_path()) == Some(PathKind::Drawable)
+        && format_from_path(&file.display_path()).is_some()
 }
 
 /// The path of the version a side shows: a renamed file's Before side is its old path.
@@ -75,14 +75,14 @@ pub(crate) fn unavailable_sentence(snapshot: &Snapshot, file: &FileChange) -> Op
     }
     match path_kind(&file.display_path())? {
         PathKind::NotYet(name) => Some(format!("{name} previews are not available yet.")),
-        PathKind::Drawable if snapshot.remote.is_some() => {
+        PathKind::Drawable(_) if snapshot.remote.is_some() => {
             Some("Image previews are available for local reviews.".into())
         }
         // A patch file, or a restored session that does not record its repository.
-        PathKind::Drawable if !is_local(snapshot) => {
+        PathKind::Drawable(_) if !is_local(snapshot) => {
             Some("This review has no repository to read images from.".into())
         }
-        PathKind::Drawable => None,
+        PathKind::Drawable(_) => None,
     }
 }
 
@@ -117,6 +117,8 @@ pub(crate) fn format_name(format: ImageFormat) -> &'static str {
     match format {
         ImageFormat::Png => "PNG",
         ImageFormat::Jpeg => "JPEG",
+        ImageFormat::Gif => "GIF",
+        ImageFormat::WebP => "WebP",
     }
 }
 
@@ -126,11 +128,9 @@ fn dimensions(facts: &ImageFacts) -> String {
 
 /// The format of a file the bytes did not settle, from its path.
 fn format_from_path(path: &str) -> Option<ImageFormat> {
-    let ext = path.rsplit_once('.')?.1.to_ascii_lowercase();
-    match ext.as_str() {
-        "png" => Some(ImageFormat::Png),
-        "jpg" | "jpeg" => Some(ImageFormat::Jpeg),
-        _ => None,
+    match path_kind(path)? {
+        PathKind::Drawable(format) => Some(format),
+        PathKind::NotYet(_) => None,
     }
 }
 
@@ -168,7 +168,7 @@ pub(crate) fn sentence(state: &ImageState, side: MediaSide, path: &str) -> Optio
                 Some(format) => format!("Couldn't decode this {}.", format_name(format)),
                 None => "Couldn't decode this image.".into(),
             },
-            MediaError::Unsupported => "This file is not a PNG or JPEG image.".into(),
+            MediaError::Unsupported => "This file is not a PNG, JPEG, GIF or WebP image.".into(),
             MediaError::Cancelled => return None,
         },
     })
@@ -226,11 +226,16 @@ pub(crate) fn dimension_change(before: &ImageState, after: &ImageState) -> Optio
 pub(crate) fn a11y_label(side: MediaSide, path: &str, state: &ImageState) -> String {
     match state {
         ImageState::Ready(ready) => format!(
-            "{}: {path}, {} by {} pixels, {}",
+            "{}: {path}, {} by {} pixels, {}{}",
             side.label(),
             ready.facts.width,
             ready.facts.height,
-            format_bytes(ready.bytes)
+            format_bytes(ready.bytes),
+            if ready.animated {
+                ", animation, first frame only"
+            } else {
+                ""
+            }
         ),
         ImageState::Pending => format!("{}: {path}, loading", side.label()),
         other => match sentence(other, side, path) {
@@ -278,11 +283,12 @@ pub(crate) fn load(services: &dyn WorkbenchServices, snapshot: &Snapshot, job: &
         Ok(decoded) => {
             drop(bytes);
             match crate::design::texture(&decoded) {
-                Some(image) => Outcome::Decoded {
+                Some(image) => Outcome::Decoded(Ready {
                     image,
                     facts: decoded.facts,
+                    animated: decoded.animated,
                     bytes: size,
-                },
+                }),
                 None => Outcome::Refused {
                     error: MediaError::Corrupt,
                     bytes: Some(size),

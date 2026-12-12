@@ -101,7 +101,7 @@ pub struct Gallery {
     title_anchor: AnchorSlot,
     title_button: FocusHandle,
     reason: Option<SharedString>,
-    pictures: Option<(media::Picture, media::Picture)>,
+    pictures: Option<[media::Picture; 4]>,
     viewer: Option<MediaSide>,
     viewer_focus: FocusHandle,
     viewer_return: Option<FocusHandle>,
@@ -163,6 +163,14 @@ impl Gallery {
                     .default_value(value)
             })
         };
+        cx.spawn(async move |this, cx| {
+            let pictures = cx.background_spawn(async { media::pictures() }).await;
+            let _ = this.update(cx, |gallery, cx| {
+                gallery.pictures = pictures;
+                cx.notify();
+            });
+        })
+        .detach();
         Self {
             dark: true,
             page: Page::Controls,
@@ -216,7 +224,7 @@ impl Gallery {
             title_anchor: AnchorSlot::new(),
             title_button: cx.focus_handle(),
             reason: None,
-            pictures: media::pictures(),
+            pictures: None,
             viewer: None,
             viewer_focus: cx.focus_handle(),
             viewer_return: None,

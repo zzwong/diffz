@@ -255,6 +255,10 @@ state directory and opens no review.
   hold an arrow.
 - `media.rs`: `MediaCard`, one version of a changed image on a mat with its
   size and format, or a neutral notice that says why it is not drawn.
+  Local reviews draw PNG, JPEG, GIF and WebP. Only an animated GIF or WebP
+  gets the neutral “Animation · first frame only” chip beside the side name.
+  The viewer repeats that limit in its title. Both show the first canvas
+  before disposal, with transparent space around an inset frame.
   `media_pair` sets Before beside After, or one above the other when the
   pane is narrower than 520 px. A picture fits the space it is given and is
   never enlarged.
