@@ -33,6 +33,12 @@ fn evidence_pairs_share_only_the_approved_occurrence_and_return_focus(cx: &mut T
     assert_eq!(reads(), 0);
     v.update(|w, cx| {
         assert_eq!(app.read(cx).kind_count(ContextKind::Evidence), Some(3));
+        assert!(
+            w.find(("pair-hint", 0usize))
+                .label()
+                .unwrap()
+                .contains("Load")
+        );
         for _ in 0..3 {
             w.press("tab", cx);
         }
@@ -57,6 +63,10 @@ fn evidence_pairs_share_only_the_approved_occurrence_and_return_focus(cx: &mut T
     for pointer in [false, true] {
         v.update(|w, cx| {
             visible(w, 1);
+            assert_eq!(
+                w.find(("pair-hint", 0usize)).label(),
+                Some("Open either image to compare both.")
+            );
             if pointer {
                 w.click(("description-image", 1usize), cx);
             } else {
@@ -111,6 +121,75 @@ fn evidence_pairs_share_only_the_approved_occurrence_and_return_focus(cx: &mut T
         assert!(app.read(cx).media.picture_preview(1).is_none());
         assert!(w.find(("description-action", 1usize)).visible());
     });
+}
+
+#[gpui_kit::test]
+fn evidence_unavailable_partners_leave_single_openers_and_no_comparison_hint(
+    cx: &mut TestAppContext,
+) {
+    for bad in [0usize, 1] {
+        for blocked in [true, false] {
+            let blobs = Arc::new(Blobs::default());
+            let mut hosts = ["images.example.org/ok"; 2];
+            hosts[bad] = if blocked {
+                "localhost/blocked"
+            } else {
+                "example.org/refused"
+            };
+            let body = format!(
+                "![Before](https://{})\n\n![After](https://{})",
+                hosts[0], hosts[1]
+            );
+            let (app, v) = open(cx, &body, blobs.clone());
+            evidence(&app, v);
+            let good = 1 - bad;
+            v.update(|w, cx| {
+                assert!(w.try_find(("pair-hint", 0usize)).is_none());
+                assert!(w.try_find(("description-load", bad)).is_none());
+                w.click(("description-load", good), cx);
+            });
+            settle(v);
+            v.update(|w, cx| {
+                let button = w.find(("description-image", good));
+                assert_eq!(button.role(), Some(Role::Button));
+                assert!(!button.label().unwrap().contains("and After"));
+                w.press("enter", cx);
+                assert!(w.find("viewer-image").visible());
+                w.press("escape", cx);
+                visible(w, good);
+            });
+            assert_eq!(
+                blobs.images.lock().unwrap().len(),
+                if blocked { 1 } else { 2 }
+            );
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn evidence_nested_competitors_leave_two_singles_without_extra_reads(cx: &mut TestAppContext) {
+    for extra in [
+        "[![After](https://example.org/c)](https://example.org)",
+        "- ![Other](https://example.org/d)",
+    ] {
+        let blobs = Arc::new(Blobs::default());
+        let body = format!(
+            "## Before\n\n![x](https://example.org/a)\n\n## After\n\n![x](https://example.org/b)\n\n{extra}"
+        );
+        let (app, v) = open(cx, &body, blobs.clone());
+        evidence(&app, v);
+        v.update(|w, cx| {
+            assert_eq!(app.read(cx).kind_count(ContextKind::Evidence), Some(3));
+            assert!(w.try_find(("pair-hint", 1usize)).is_none());
+            for i in [1usize, 3] {
+                w.click(("description-image", i), cx);
+                assert!(w.find("viewer-image").visible());
+                w.press("escape", cx);
+            }
+        });
+        settle(v);
+        assert_eq!(blobs.images.lock().unwrap().len(), 2);
+    }
 }
 
 #[gpui_kit::test]

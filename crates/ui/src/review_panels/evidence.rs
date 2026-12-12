@@ -155,7 +155,7 @@ impl Workbench {
     ) -> impl IntoElement + use<> {
         let skin = self.skin();
         let p = description.image(i).unwrap();
-        let pair = description.pair(i);
+        let pair = self.media.available_pair(i);
         let focus = p.focus.clone();
         let row = picture_source(i, title.clone(), skin)
             .focus_handle(&p.source_focus)
@@ -177,15 +177,16 @@ impl Workbench {
             .child(list.item(("evidence-source", i), row))
             .child(div().px(SPACE_8).pb(SPACE_8).child(item))
             .when(pair.is_some_and(|[before, _]| before == i), |d| {
+                let hint = if self.media.approved_pair(i).is_some() {
+                    "Open either image to compare both."
+                } else {
+                    "Choose Load for each external image. Open either image to compare both."
+                };
                 d.child(
-                    note(
-                        ("pair-hint", i),
-                        "Choose Load for each external image. Open either image to compare both.",
-                        skin,
-                        Ground::Raised,
-                    )
-                    .px(SPACE_8)
-                    .pb(SPACE_8),
+                    note(("pair-hint", i), hint, skin, Ground::Raised)
+                        .test_support()
+                        .px(SPACE_8)
+                        .pb(SPACE_8),
                 )
             })
     }

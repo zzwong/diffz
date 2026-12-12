@@ -530,9 +530,11 @@ state directory and opens no review.
   Only adjacent Before and After labels pair: matching heading levels,
   standalone labels or the two image labels. Neither filenames nor order
   alone are labels. A lone caption still names its image. Competing labels
-  and pictures in the original Markdown count even beyond the 32-image limit.
-  An approved image opens alone until its partner has
-  permission too. Then either opens `picture_pair_overlay`: two equal-width
+  and pictures in the original Markdown count even inside links and lists
+  or beyond the 32-image limit. These checks never authorize a read.
+  A blocked or failed partner removes the comparison hint and leaves the
+  usable picture to open alone. Otherwise an approved image opens alone
+  until its partner has permission too. Then either opens `picture_pair_overlay`: two equal-width
   fitted stills with Heading labels and separate Caption facts on Raised.
   Each side keeps its preview caveat. The viewer never plays or combines
   these images. Esc returns to the opening mat. In the Media gallery,

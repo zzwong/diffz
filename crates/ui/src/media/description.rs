@@ -357,13 +357,6 @@ impl Description {
         })
     }
 
-    pub fn approved_pair(&self, index: usize) -> Option<[usize; 2]> {
-        self.pair(index).filter(|pair| {
-            pair.iter()
-                .all(|&side| self.image(side).is_some_and(Occurrence::allowed))
-        })
-    }
-
     pub fn image(&self, index: usize) -> Option<&Occurrence> {
         match self.parts.get(index)? {
             Part::Image(p) => Some(p),
@@ -373,6 +366,31 @@ impl Description {
 }
 
 impl MediaView {
+    /// An offscreen partner may not have a texture yet. Only a known refusal
+    /// or failure rules out comparison, both in the hint and on activation.
+    pub fn available_pair(&self, index: usize) -> Option<[usize; 2]> {
+        let description = self.description.as_ref()?;
+        description.pair(index).filter(|pair| {
+            pair.iter().all(|&i| {
+                description
+                    .image(i)
+                    .is_some_and(|p| p.access != Access::Blocked)
+                    && matches!(
+                        self.image_state(i),
+                        None | Some(ImageState::Pending | ImageState::Ready(_))
+                    )
+            })
+        })
+    }
+
+    pub fn approved_pair(&self, index: usize) -> Option<[usize; 2]> {
+        let description = self.description.as_ref()?;
+        self.available_pair(index).filter(|pair| {
+            pair.iter()
+                .all(|&i| description.image(i).is_some_and(Occurrence::allowed))
+        })
+    }
+
     /// Withdraw demand immediately, before a slot or a completed read can
     /// advance the queue. Keep the projection and any pinned viewer intact.
     pub fn suspend_panel(&mut self) {

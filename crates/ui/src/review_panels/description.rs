@@ -221,7 +221,7 @@ impl Workbench {
                         None => format!("Image {n}"),
                     });
                     let paired = (evidence
-                        && description.approved_pair(i).is_some()
+                        && self.media.approved_pair(i).is_some()
                         && matches!(mat, ImageMat::Ready(_)))
                     .then(|| format!("Before and After · {title}"));
                     let load = matches!(mat, ImageMat::Load(..));
@@ -342,8 +342,8 @@ impl Workbench {
                 p.focus.focus(window, cx);
             }
         } else if matches!(self.media.image_state(i), Some(ImageState::Ready(_))) {
-            let description = self.media.description.as_ref().unwrap();
-            let pair = description
+            let pair = self
+                .media
                 .approved_pair(i)
                 .filter(|_| self.shown_kind() == ContextKind::Evidence);
             let store = self.media.store.as_mut().unwrap();
