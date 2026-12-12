@@ -101,8 +101,10 @@ pub struct Gallery {
     title_anchor: AnchorSlot,
     title_button: FocusHandle,
     reason: Option<SharedString>,
-    pictures: Option<(media::Picture, media::Picture)>,
-    viewer: Option<MediaSide>,
+    pictures: media::Pictures,
+    animation_focus: [FocusHandle; 2],
+    animation_pane: AnchorSlot,
+    viewer: Option<(media::Pair, MediaSide)>,
     viewer_focus: FocusHandle,
     viewer_return: Option<FocusHandle>,
 }
@@ -163,6 +165,18 @@ impl Gallery {
                     .default_value(value)
             })
         };
+        cx.spawn(async move |this, cx| {
+            let pictures = cx.background_spawn(async { media::pictures() }).await;
+            let _ = this.update(cx, |gallery, cx| {
+                gallery.pictures = pictures.map_or(media::Pictures::Failed, media::Pictures::Ready);
+                cx.notify();
+            });
+        })
+        .detach();
+        let animation_focus = [cx.focus_handle(), cx.focus_handle()];
+        for handle in &animation_focus {
+            cx.on_focus(handle, window, Self::reveal_animation).detach();
+        }
         Self {
             dark: true,
             page: Page::Controls,
@@ -216,7 +230,9 @@ impl Gallery {
             title_anchor: AnchorSlot::new(),
             title_button: cx.focus_handle(),
             reason: None,
-            pictures: media::pictures(),
+            pictures: media::Pictures::Pending,
+            animation_focus,
+            animation_pane: AnchorSlot::new(),
             viewer: None,
             viewer_focus: cx.focus_handle(),
             viewer_return: None,
@@ -1777,12 +1793,25 @@ fn weight_report(text_system: &std::sync::Arc<TextSystem>, family: &str) -> Stri
 }
 
 impl Gallery {
+    fn pick_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        // The picker preserves focus on click. A lingering card would scroll Media back
+        // to the animation row when the page mounts again.
+        if self
+            .animation_focus
+            .iter()
+            .any(|card| card.is_focused(window))
+        {
+            self.focus.focus(window, cx);
+        }
+        self.page = page;
+        self.menu = None;
+        self.scroll.set_offset(point(px(0.), px(0.)));
+    }
+
     fn header(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let skin = self.skin();
-        let page = Self::act(cx, |g, ix: usize, _, _| {
-            g.page = Page::ALL[ix];
-            g.menu = None;
-            g.scroll.set_offset(point(px(0.), px(0.)));
+        let page = Self::act(cx, |g, ix: usize, window, cx| {
+            g.pick_page(Page::ALL[ix], window, cx)
         });
         let dark = Self::act(cx, |g, ix: usize, _, cx| {
             g.dark = ix == 0;
@@ -2037,7 +2066,7 @@ impl Gallery {
 }
 
 impl Render for Gallery {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let skin = self.skin();
         let sections = match self.page {
             Page::Controls => self.controls(cx),
@@ -2048,7 +2077,9 @@ impl Render for Gallery {
         };
         let modal = self.modal.map(|m| self.modal_overlay(m, cx));
         let menu = self.menu.map(|at| self.menu_overlay(at, cx));
-        let viewer = self.viewer.map(|side| self.media_viewer(side, cx));
+        let viewer = self
+            .viewer
+            .map(|(pair, side)| self.media_viewer(pair, side, window, cx));
         let open_edge = Self::act(cx, |g, _: (), window, cx| {
             g.open_menu(MenuAt::Edge, window, cx)
         });

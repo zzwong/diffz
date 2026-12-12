@@ -747,6 +747,10 @@ pub fn heading_path_chars(window_width: f32, modal: Modal, detail: &str) -> usiz
     let card = modal
         .width()
         .min(px(window_width - 2. * f32::from(SPACE_20)));
+    path_room(card, detail)
+}
+
+pub(super) fn path_room(card: Pixels, detail: &str) -> usize {
     let beside = f32::from(SPACE_12 + SPACE_6 + SPACE_8 + CONTROL_HEIGHT + SPACE_8)
         + 2.
         + detail.chars().count() as f32 * HEADING_TEXT_WIDTH;

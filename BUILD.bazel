@@ -23,7 +23,7 @@ ADAPTER_TESTS = diffz_crate(
 UI_TESTS = diffz_crate(
     name = "ui", package = "crates/ui", crate_name = "diffz_ui",
     features = ["default", "syntax"], deps = [":core"],
-    compile_data = glob(["crates/ui/icons/**"]),
+    compile_data = glob(["crates/ui/icons/**", "crates/ui/gallery/**"]),
     unit_compile_data = [
         "fixtures/split-asymmetric/change.patch",
         "crates/ui/src/app/testdata/release_step_github.py",
