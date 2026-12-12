@@ -460,7 +460,15 @@ impl Gallery {
         div()
             .absolute()
             .inset_0()
-            .on_key_down(move |event, window, cx| keys(event.keystroke.key.clone(), window, cx))
+            .on_key_down(move |event, window, cx| {
+                if pair == Pair::Description
+                    && event.keystroke.key == "enter"
+                    && (event.is_held || event.keystroke.modifiers.modified())
+                {
+                    return;
+                }
+                keys(event.keystroke.key.clone(), window, cx);
+            })
             .child(overlay)
             .into_any_element()
     }
@@ -660,6 +668,45 @@ mod tests {
         let (gallery, cx) = media_gallery(cx);
         cx.simulate_resize(size(px(900.), px(620.)));
         cx.run_until_parked();
+        (gallery, cx)
+    }
+
+    #[gpui_kit::test]
+    fn held_enter_does_not_dismiss_the_description_viewer(cx: &mut TestAppContext) {
+        let (gallery, cx) = media_gallery(cx);
+        cx.update(|w, cx| {
+            w.draw(cx).clear(cx);
+            gallery.read(cx).description_focus[0].clone().focus(w, cx);
+            w.draw(cx).clear(cx);
+        });
+        let enter = |cx: &mut VisualTestContext, is_held| {
+            let keystroke = Keystroke::parse("enter").unwrap();
+            cx.simulate_event(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(KeyUpEvent { keystroke });
+            cx.update(|w, cx| w.draw(cx).clear(cx));
+        };
+        enter(cx, false);
+        cx.deactivate_window();
+        cx.update(|w, _| w.activate_window());
+        enter(cx, true);
+        assert_eq!(
+            gallery.read_with(cx, |g, _| g.viewer),
+            Some((Pair::Description, MediaSide::Before))
+        );
+        enter(cx, false);
+        cx.update(|w, cx| {
+            assert_eq!(gallery.read(cx).viewer, None);
+            assert!(gallery.read(cx).description_focus[0].is_focused(w));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn animation_cards_open_their_own_pair_and_return_to_the_opener(cx: &mut TestAppContext) {
+        let (gallery, cx) = media_gallery(cx);
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
             let view = gallery.read(cx);
