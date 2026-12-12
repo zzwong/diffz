@@ -2,7 +2,8 @@
 //! of cards a changed image is compared in, and the surface that paints a decoded image.
 //! Textures follow rex-ox's `images.rs` at 62522270: BGRA pixels with a replicated border.
 use super::controls::{ClickHandler, Shown, focus_ring, tab_stop};
-use super::frames::{NoticeTone, notice};
+use super::frames::{NoticeTone, Overlay, fill_overlay, notice, path_heading, path_room};
+use super::glyphs::with_arrows;
 use super::rows::card;
 use super::tokens::{Role as Ty, *};
 use super::type_style::TypeStyle;
@@ -64,21 +65,29 @@ pub fn fit(image: Size<f32>, area: Size<f32>) -> Size<f32> {
     size(image.width * scale, image.height * scale)
 }
 
-/// Paints `image`, `width` by `height` pixels before its border, fitted and centred in
-/// `bounds`.
-fn paint_fitted(
-    bounds: Bounds<Pixels>,
-    image: &Arc<RenderImage>,
+#[derive(IntoElement)]
+struct ImageSurface {
+    image: Arc<RenderImage>,
     width: u32,
     height: u32,
-    window: &mut Window,
-) {
+    skin: Skin,
+    fill: bool,
+}
+
+/// Paint the unpadded image fitted and centred in `bounds`.
+fn paint_fitted(surface: ImageSurface, bounds: Bounds<Pixels>, window: &mut Window) -> bool {
+    let ImageSurface {
+        image,
+        width,
+        height,
+        ..
+    } = surface;
     let shown = fit(
         size(width as f32, height as f32),
         size(f32::from(bounds.size.width), f32::from(bounds.size.height)),
     );
     if shown.width <= 0. {
-        return;
+        return true;
     }
     let dest = Bounds {
         origin: point(
@@ -97,38 +106,83 @@ fn paint_fitted(
             px(shown.height + 2. * border),
         ),
     };
-    let _ = window.paint_image(dest, whole, Corners::default(), image.clone(), 0, false);
+    window
+        .paint_image(dest, whole, Corners::default(), image, 0, false)
+        .is_ok()
 }
 
-/// A decoded image that takes the width it is given, up to its own, and the height that
-/// keeps its proportions.
-pub fn image_surface(image: Arc<RenderImage>, width: u32, height: u32) -> Div {
-    // Layout derives a height from the aspect ratio before it clamps the width, so the clamp
-    // sits on an outer box and the ratio on an inner one that fills the clamped width.
-    div().w_full().max_w(px(width as f32)).child(
-        div()
-            .w_full()
-            .aspect_ratio(width as f32 / height as f32)
-            .child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, _| paint_fitted(bounds, &image, width, height, window),
-                )
-                .size_full(),
-            ),
-    )
-}
-
-/// A decoded image fitted inside whatever space it is given, centred, never above its own
-/// size. The image viewer fills its frame with one.
-pub fn image_fill(image: Arc<RenderImage>, width: u32, height: u32) -> Div {
-    div().size_full().child(
-        canvas(
+impl ImageSurface {
+    fn render_with(
+        self,
+        window: &mut Window,
+        cx: &mut App,
+        paint: impl FnOnce(Self, Bounds<Pixels>, &mut Window) -> bool + 'static,
+    ) -> Div {
+        // The atlas may reject a padded texture even when the canvas fits the decode limit.
+        // Remember that failure only for this image while the surface stays mounted.
+        let failed = window.use_keyed_state(("image-paint", self.image.id.0), cx, |_, _| false);
+        if *failed.read(cx) {
+            return div()
+                .w_full()
+                .debug_selector(|| "image-paint-notice".into())
+                .child(
+                    notice(
+                        "image-paint-notice",
+                        NoticeTone::Neutral,
+                        "This device couldn’t display the preview.",
+                        self.skin,
+                    )
+                    .on(Ground::Base),
+                );
+        }
+        let (width, height, fill) = (self.width, self.height, self.fill);
+        let surface = canvas(
             |_, _, _| (),
-            move |bounds, _, window, _| paint_fitted(bounds, &image, width, height, window),
+            move |bounds, _, window, cx| {
+                if !paint(self, bounds, window) {
+                    window.defer(cx, move |_, cx| {
+                        failed.update(cx, |failed, cx| {
+                            *failed = true;
+                            cx.notify();
+                        })
+                    });
+                }
+            },
         )
-        .size_full(),
-    )
+        .size_full();
+        if fill {
+            return div().size_full().child(surface);
+        }
+        // Layout derives height before clamping width. Apply the ratio inside the clamp.
+        div().w_full().max_w(px(width as f32)).child(
+            div()
+                .w_full()
+                .aspect_ratio(width as f32 / height as f32)
+                .child(surface),
+        )
+    }
+}
+
+impl RenderOnce for ImageSurface {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.render_with(window, cx, paint_fitted)
+    }
+}
+
+/// A decoded image fitted inside the viewer, centred and never enlarged.
+pub fn image_fill(
+    image: Arc<RenderImage>,
+    width: u32,
+    height: u32,
+    skin: Skin,
+) -> impl IntoElement {
+    ImageSurface {
+        image,
+        width,
+        height,
+        skin,
+        fill: true,
+    }
 }
 
 /// The height a media card holds for an image that has not arrived yet.
@@ -160,6 +214,38 @@ impl MediaSide {
     }
 }
 
+/// An animation is a still in both the compare and the viewer.
+pub const FIRST_FRAME: &str = "Animation · first frame only";
+
+fn viewer_detail(side: MediaSide, animated: bool) -> String {
+    if animated {
+        format!("· {} · {FIRST_FRAME}", side.label())
+    } else {
+        format!("· {}", side.label())
+    }
+}
+
+/// Keep the full address for assistive technology. Only the path can shrink.
+pub fn media_overlay(
+    id: &'static str,
+    path: &str,
+    side: MediaSide,
+    animated: bool,
+    skin: Skin,
+    window: &Window,
+) -> Overlay {
+    let detail = viewer_detail(side, animated);
+    let width = window.viewport_size().width - FILL_MARGIN * 2.;
+    let room = path_room(width, &detail);
+    fill_overlay(id, format!("{path} {detail}"), skin).heading(path_heading(
+        path,
+        detail,
+        room,
+        skin,
+        Ground::Raised,
+    ))
+}
+
 /// What a media card holds under its heading.
 pub enum MediaBody {
     /// A decoded image of `width` by `height` pixels, on a mat.
@@ -167,6 +253,7 @@ pub enum MediaBody {
         image: Arc<RenderImage>,
         width: u32,
         height: u32,
+        animated: bool,
     },
     /// The image is being read or decoded. The mat keeps a fixed height until it arrives.
     Loading,
@@ -257,6 +344,7 @@ impl RenderOnce for MediaCard {
         let on = Ground::Raised;
         let fill = skin.ground(on);
         let opens = matches!(self.body, MediaBody::Image { .. }) && self.on_open.is_some();
+        let animated = matches!(self.body, MediaBody::Image { animated: true, .. });
         let side = self.side;
         let mat = move || {
             div()
@@ -277,8 +365,15 @@ impl RenderOnce for MediaCard {
                 image,
                 width,
                 height,
+                ..
             } => mat()
-                .child(image_surface(image, width, height))
+                .child(ImageSurface {
+                    image,
+                    width,
+                    height,
+                    skin,
+                    fill: false,
+                })
                 .into_any_element(),
             MediaBody::Loading => mat()
                 .h(MEDIA_PLACEHOLDER_HEIGHT)
@@ -350,7 +445,16 @@ impl RenderOnce for MediaCard {
                 div()
                     .ty(Ty::Heading)
                     .text_color(skin.tone_ink(self.side.tone(), fill))
-                    .child(self.side.label()),
+                    .child(self.side.label())
+                    .when(animated, |d| {
+                        d.flex().flex_wrap().items_center().gap(SPACE_8).child(chip(
+                            ElementId::NamedChild(Arc::new(self.id.clone()), "animation".into()),
+                            FIRST_FRAME,
+                            None,
+                            skin,
+                            on,
+                        ))
+                    }),
             )
             .child(body)
             .children(facts);
@@ -392,17 +496,32 @@ pub fn media_pair(before: impl IntoElement, after: impl IntoElement, stacked: bo
 /// A line of fact above a compare, such as how the dimensions changed, on `ground`. The line
 /// keeps its height without text, so the cards below do not move when the text arrives.
 pub fn media_note(text: Option<impl Into<SharedString>>, skin: Skin, ground: Ground) -> Div {
+    let ink = skin.ink(Ink::Muted, skin.ground(ground));
     div()
         .h(px(Ty::Caption.line_height()))
         .ty(Ty::Caption)
-        .text_color(skin.ink(Ink::Muted, skin.ground(ground)))
-        .children(text.map(Into::into))
+        .text_color(ink)
+        .children(text.map(|text| with_arrows(&text.into(), ink)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn viewer_reserves_the_side_and_first_frame_note_before_cutting_the_path() {
+        let width = px(900.) - FILL_MARGIN * 2.;
+        let detail = viewer_detail(MediaSide::After, true);
+        assert_eq!(detail, "· After · Animation · first frame only");
+        let room = path_room(width, &detail);
+        let path = format!("{}recording.gif", "shots/".repeat(35));
+        let visible = super::super::cut_left(&path, room);
+        assert!(visible.starts_with('…') && visible.ends_with("recording.gif"));
+        let other = viewer_detail(MediaSide::Before, false);
+        assert_eq!(other, "· Before");
+        assert!(room < path_room(width, &other));
+    }
     use diffz_core::media::{ImageFacts, ImageFormat};
 
     #[test]
@@ -421,6 +540,7 @@ mod tests {
                 width: 2,
                 height: 1,
             },
+            animated: false,
             rgba: vec![1, 2, 3, 4, 5, 6, 7, 8],
         };
         let image = texture(&decoded).expect("a texture");
@@ -435,6 +555,54 @@ mod tests {
         assert_eq!(bytes.len() as u64, texture_bytes(2, 1));
     }
 
+    #[gpui_kit::test]
+    fn a_padded_texture_that_does_not_fit_the_atlas_shows_a_notice(cx: &mut TestAppContext) {
+        struct LimitedAtlas(Arc<RenderImage>);
+        impl Render for LimitedAtlas {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                ImageSurface {
+                    image: self.0.clone(),
+                    width: self.0.size(0).width.0 as u32 - 2 * TEXTURE_BORDER,
+                    height: 128,
+                    skin: Skin::new(true),
+                    fill: false,
+                }
+                .render_with(window, cx, |surface, bounds, window| {
+                    surface.image.size(0).width.0 <= 8192 && paint_fitted(surface, bounds, window)
+                })
+            }
+        }
+        let picture = |width| {
+            texture(&Decoded {
+                facts: ImageFacts {
+                    format: ImageFormat::Gif,
+                    width,
+                    height: 128,
+                },
+                animated: false,
+                rgba: vec![0; width as usize * 128 * 4],
+            })
+            .unwrap()
+        };
+        let image = picture(8192);
+        assert_eq!(image.size(0).width.0, 8194);
+        let (view, cx) = cx.add_window_view(|_, _| LimitedAtlas(image));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("image-paint-notice").unwrap().size.height > px(0.));
+        let smaller = picture(8190);
+        assert_eq!(smaller.size(0).width.0, 8192);
+        view.update(cx, |view, cx| {
+            view.0 = smaller.clone();
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(window.has_image_atlas_entry(&smaller));
+        });
+        assert!(cx.debug_bounds("image-paint-notice").is_none());
+    }
+
     #[test]
     fn a_buffer_shorter_than_its_facts_makes_no_texture() {
         let decoded = Decoded {
@@ -443,6 +611,7 @@ mod tests {
                 width: 2,
                 height: 2,
             },
+            animated: false,
             rgba: vec![0; 8],
         };
         assert!(texture(&decoded).is_none());

@@ -1,4 +1,4 @@
-//! One store per open review for the decoded images of its changed PNG and JPEG files.
+//! One store per open review for its decoded images.
 //!
 //! The store reads only the file on screen, both of its sides, and never reads ahead. At most
 //! [`MAX_IN_FLIGHT`] reads and decodes run at once; a request for a file the reader has
@@ -27,6 +27,34 @@ pub(crate) const RETAINED_BYTES: u64 = 192 * 1024 * 1024;
 /// Reads and decodes that may run at once.
 pub(crate) const MAX_IN_FLIGHT: usize = 2;
 
+/// A store limits what it dispatches. Only the background task knows when a
+/// synchronous codec has actually stopped, even after its store has gone away.
+#[derive(Clone)]
+pub(super) struct DecodeSlots(Arc<smol::lock::Semaphore>);
+
+impl gpui_kit::Global for DecodeSlots {}
+
+impl Default for DecodeSlots {
+    fn default() -> Self {
+        Self(Arc::new(smol::lock::Semaphore::new(MAX_IN_FLIGHT)))
+    }
+}
+
+impl DecodeSlots {
+    pub async fn run<T>(&self, work: impl FnOnce() -> T) -> T {
+        let _permit = self.0.acquire().await;
+        work()
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn hold_decode_slots(
+    cx: &mut gpui_kit::App,
+) -> [smol::lock::SemaphoreGuardArc; MAX_IN_FLIGHT] {
+    let slots = cx.default_global::<DecodeSlots>();
+    std::array::from_fn(|_| slots.0.try_acquire_arc().unwrap())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ImageKey {
     pub file: FileId,
@@ -38,6 +66,7 @@ pub(crate) struct ImageKey {
 pub(crate) struct Ready {
     pub image: Arc<RenderImage>,
     pub facts: ImageFacts,
+    pub animated: bool,
     /// The size of the file the image was decoded from.
     pub bytes: u64,
 }
@@ -63,11 +92,7 @@ pub(crate) enum ImageState {
 /// What one read and decode produced, on its way to the store.
 #[derive(Debug)]
 pub(crate) enum Outcome {
-    Decoded {
-        image: Arc<RenderImage>,
-        facts: ImageFacts,
-        bytes: u64,
-    },
+    Decoded(Ready),
     Missing,
     Refused {
         error: MediaError,
@@ -75,7 +100,7 @@ pub(crate) enum Outcome {
         format: Option<ImageFormat>,
     },
     Failed(String),
-    /// The review was replaced while the work ran; nothing is shown for it.
+    /// The review closed, or the reader left the file before its read started.
     Cancelled,
 }
 
@@ -85,6 +110,8 @@ pub(crate) struct Job {
     pub key: ImageKey,
     pub generation: u64,
     pub cancel: Cancellation,
+    /// A file switch invalidates work waiting for a permit, not a read already underway.
+    pub selection: Cancellation,
 }
 
 struct Entry {
@@ -102,6 +129,7 @@ pub(crate) struct MediaStore {
     waiting: VecDeque<ImageKey>,
     in_flight: usize,
     on_screen: Option<FileId>,
+    selection: Cancellation,
     clock: u64,
     retained: u64,
     retired: Vec<Arc<RenderImage>>,
@@ -119,6 +147,7 @@ impl MediaStore {
             waiting: VecDeque::new(),
             in_flight: 0,
             on_screen: None,
+            selection: Cancellation::default(),
             clock: 0,
             retained: 0,
             retired: Vec::new(),
@@ -145,27 +174,26 @@ impl MediaStore {
         self.in_flight
     }
 
-    /// Notes that `file` is on screen. Asks for both of its sides the first time, drops
-    /// requests for files the reader has left before they start, and returns the work that
-    /// may start now.
+    /// Invalidate both queues at selection time, even when the next file has no image.
+    pub fn select(&mut self, file: &FileId) {
+        if self.on_screen.as_ref() == Some(file) {
+            return;
+        }
+        self.selection.cancel();
+        self.selection = Cancellation::default();
+        for key in self.waiting.drain(..) {
+            self.entries.remove(&key);
+        }
+        self.on_screen = Some(file.clone());
+    }
+
+    /// Ask for both sides on first display and return the work that may start now.
     pub fn show(&mut self, file: &FileId) -> Vec<Job> {
         if self.closed || self.cancel.cancelled() {
             return Vec::new();
         }
         self.clock += 1;
-        if self.on_screen.as_ref() != Some(file) {
-            let left: Vec<ImageKey> = self
-                .waiting
-                .iter()
-                .filter(|key| &key.file != file)
-                .cloned()
-                .collect();
-            for key in left {
-                self.entries.remove(&key);
-            }
-            self.waiting.retain(|key| &key.file == file);
-            self.on_screen = Some(file.clone());
-        }
+        self.select(file);
         for side in [Side::Left, Side::Right] {
             let key = ImageKey {
                 file: file.clone(),
@@ -199,6 +227,7 @@ impl MediaStore {
                 key,
                 generation: self.generation,
                 cancel: self.cancel.clone(),
+                selection: self.selection.clone(),
             });
         }
         jobs
@@ -212,17 +241,9 @@ impl MediaStore {
         }
         self.in_flight = self.in_flight.saturating_sub(1);
         let state = match outcome {
-            Outcome::Decoded {
-                image,
-                facts,
-                bytes,
-            } => {
-                self.retained += held(&image);
-                Some(ImageState::Ready(Ready {
-                    image,
-                    facts,
-                    bytes,
-                }))
+            Outcome::Decoded(ready) => {
+                self.retained += held(&ready.image);
+                Some(ImageState::Ready(ready))
             }
             Outcome::Missing => Some(ImageState::Missing),
             Outcome::Refused {
@@ -235,6 +256,13 @@ impl MediaStore {
                 format,
             }),
             Outcome::Failed(reason) => Some(ImageState::Failed(reason.into())),
+            // The reader can return while the abandoned job still owns its pending entry.
+            Outcome::Cancelled
+                if !self.cancel.cancelled() && self.on_screen.as_ref() == Some(&key.file) =>
+            {
+                self.waiting.push_back(key.clone());
+                Some(ImageState::Pending)
+            }
             Outcome::Cancelled => None,
         };
         match state {
@@ -359,13 +387,15 @@ mod tests {
                 width,
                 height,
             },
+            animated: false,
             rgba: vec![0; width as usize * height as usize * 4],
         };
-        Outcome::Decoded {
+        Outcome::Decoded(Ready {
             image: crate::design::texture(&decoded).unwrap(),
             facts: decoded.facts,
+            animated: decoded.animated,
             bytes: 100,
-        }
+        })
     }
 
     fn finish_all(store: &mut MediaStore, jobs: Vec<Job>, outcome: impl Fn() -> Outcome) -> usize {
@@ -405,6 +435,26 @@ mod tests {
         let keys: Vec<_> = next.iter().map(|j| j.key.clone()).collect();
         assert_eq!(keys, [key("c.png", Side::Left), key("c.png", Side::Right)]);
         assert_eq!(store.state(&key("b.png", Side::Left)), None);
+    }
+
+    #[test]
+    fn returning_before_cancelled_jobs_finish_retries_both_sides() {
+        let mut store = MediaStore::new(SnapshotId("s".into()), 1, RETAINED_BYTES);
+        let file = FileId("first.gif".into());
+        let old = store.show(&file);
+        assert!(store.show(&FileId("second.webp".into())).is_empty());
+        assert!(store.show(&file).is_empty());
+        let mut retry = Vec::new();
+        for job in old {
+            assert!(job.selection.cancelled());
+            retry.extend(store.finish(job.generation, &job.key, Outcome::Cancelled));
+        }
+        assert!(retry.iter().all(|job| !job.selection.cancelled()));
+        assert_eq!(finish_all(&mut store, retry, || picture(4, 4)), 2);
+        for side in [Side::Left, Side::Right] {
+            assert!(store.ready(&key("first.gif", side)).is_some());
+            assert!(store.state(&key("second.webp", side)).is_none());
+        }
     }
 
     #[test]

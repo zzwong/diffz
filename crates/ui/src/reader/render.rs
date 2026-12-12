@@ -432,7 +432,7 @@ impl Render for Workbench {
         } else if self.panel != Panel::None {
             root = root.child(self.panel_view(window, cx));
         }
-        if let Some(viewer) = self.image_viewer(cx) {
+        if let Some(viewer) = self.image_viewer(window, cx) {
             root = root.child(viewer);
         }
         if crate::magnify::pinch_enabled() {

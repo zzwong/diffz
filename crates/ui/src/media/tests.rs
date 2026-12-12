@@ -56,19 +56,83 @@ fn ready(width: u32, height: u32, bytes: u64) -> ImageState {
             width,
             height,
         },
+        animated: false,
         rgba: vec![0; width as usize * height as usize * 4],
     };
     ImageState::Ready(Ready {
         image: crate::design::texture(&decoded).unwrap(),
         facts: decoded.facts,
+        animated: decoded.animated,
         bytes,
     })
 }
 
+#[gpui_kit::test]
+fn replacing_a_review_does_not_release_running_decodes(cx: &mut gpui_kit::TestAppContext) {
+    use smol::{block_on, future::poll_once};
+    use std::sync::{
+        Barrier,
+        atomic::{AtomicUsize, Ordering::SeqCst},
+    };
+
+    let mut view = cx.update(MediaView::new);
+    let first = review(&["first.gif"], true);
+    let second = review(&["second.gif"], true);
+    let old = view.store_for(&first).show(&first.patch.files[0].id);
+    assert_eq!(old.len(), 2);
+    let active = AtomicUsize::new(0);
+    let peak = AtomicUsize::new(0);
+    let gate = Barrier::new(3);
+    let decode = |hold| {
+        peak.fetch_max(active.fetch_add(1, SeqCst) + 1, SeqCst);
+        // A synchronous call cannot see cancellation while it is blocked.
+        if hold {
+            gate.wait();
+            gate.wait();
+        }
+        let result = media::decode(
+            include_bytes!("../../gallery/dusk.gif"),
+            &Budget::default(),
+            &Default::default(),
+        );
+        active.fetch_sub(1, SeqCst);
+        result.unwrap();
+    };
+    std::thread::scope(|scope| {
+        for _ in &old {
+            let slots = view.slots.clone();
+            let decode = &decode;
+            scope.spawn(move || block_on(slots.run(|| decode(true))));
+        }
+        gate.wait();
+        view.close();
+        let new = view.store_for(&second).show(&second.patch.files[0].id);
+        let mut pending: Vec<_> = new
+            .iter()
+            .map(|_| Box::pin(view.slots.run(|| decode(false))))
+            .collect();
+        let started = pending
+            .iter_mut()
+            .filter_map(|job| block_on(poll_once(job)))
+            .count();
+        gate.wait();
+        assert!(old.iter().all(|job| job.cancel.cancelled()));
+        assert_eq!(pending.len(), 2);
+        assert_eq!(started, 0, "neither replacement may start early");
+        for job in pending {
+            block_on(job);
+        }
+    });
+    assert_eq!(peak.load(SeqCst), 2);
+    assert_eq!(active.load(SeqCst), 0);
+}
+
 #[test]
-fn only_png_and_jpeg_files_in_local_reviews_are_drawn() {
+fn only_supported_binary_images_in_local_reviews_are_drawn() {
     let local = review(
-        &["a.png", "b.JPG", "c.jpeg", "d.gif", "e.svg", "f.bin"],
+        &[
+            "a.png", "b.JPG", "c.jpeg", "d.gif", "e.svg", "f.bin", "g.WebP", "h.GIF",
+        ],
         true,
     );
     let drawn: Vec<bool> = local
@@ -77,11 +141,23 @@ fn only_png_and_jpeg_files_in_local_reviews_are_drawn() {
         .iter()
         .map(|f| candidate(&local, f))
         .collect();
-    assert_eq!(drawn, [true, true, true, false, false, false]);
-    let patch_file = review(&["a.png"], false);
-    assert!(!candidate(&patch_file, &patch_file.patch.files[0]));
-    let remote = hosted(&["a.png"]);
-    assert!(!candidate(&remote, &remote.patch.files[0]));
+    assert_eq!(drawn, [true, true, true, true, false, false, true, true]);
+    let paths = ["a.png", "b.gif", "c.webp"];
+    for snapshot in [review(&paths, false), hosted(&paths)] {
+        for file in &snapshot.patch.files {
+            assert!(!candidate(&snapshot, file));
+            let expected = if snapshot.remote.is_some() {
+                "Image previews are available for local reviews."
+            } else {
+                "This review has no repository to read images from."
+            };
+            assert_eq!(
+                unavailable_sentence(&snapshot, file).as_deref(),
+                Some(expected)
+            );
+            assert_eq!(note_for(&snapshot, file).as_deref(), Some(expected));
+        }
+    }
 }
 
 /// A local review of a raw patch.
@@ -180,7 +256,7 @@ fn a_renamed_image_reads_each_side_from_its_own_path() {
 
 #[test]
 fn files_that_are_not_drawn_say_why() {
-    let local = review(&["a.png", "d.gif", "e.webp", "f.bin"], true);
+    let local = review(&["a.png", "d.gif", "e.webp", "f.bin", "g.bmp"], true);
     let said: Vec<Option<String>> = local
         .patch
         .files
@@ -191,9 +267,10 @@ fn files_that_are_not_drawn_say_why() {
         said,
         [
             None,
-            Some("GIF previews are not available yet.".into()),
-            Some("WebP previews are not available yet.".into()),
             None,
+            None,
+            None,
+            Some("BMP previews are not available yet.".into()),
         ]
     );
     let remote = hosted(&["a.png", "d.gif"]);
@@ -203,9 +280,7 @@ fn files_that_are_not_drawn_say_why() {
     );
     assert_eq!(
         note_for(&remote, &remote.patch.files[0]).as_deref(),
-        Some(
-            "Binary file. diffz does not open binary content. Image previews are available for local reviews."
-        )
+        Some("Image previews are available for local reviews.")
     );
     assert_eq!(
         note_for(&local, &local.patch.files[3]).as_deref(),
@@ -214,8 +289,20 @@ fn files_that_are_not_drawn_say_why() {
     let patch_file = review(&["a.png"], false);
     assert_eq!(
         note_for(&patch_file, &patch_file.patch.files[0]).as_deref(),
+        Some("This review has no repository to read images from.")
+    );
+    assert_eq!(
+        note_for(&local, &local.patch.files[4]).as_deref(),
+        Some("BMP previews are not available yet.")
+    );
+    let changed = parse_patch(
+        b"diff --git a/d.gif b/d.gif\nold mode 100644\nnew mode 100755\nBinary files a/d.gif and b/d.gif differ\n",
+        Default::default(),
+    ).unwrap();
+    assert_eq!(
+        note_for(&remote, &changed.files[0]).as_deref(),
         Some(
-            "Binary file. diffz does not open binary content. This review has no repository to read images from."
+            "Image previews are available for local reviews. The file mode changed (100644 → 100755)."
         )
     );
 }
@@ -260,6 +347,32 @@ fn each_refusal_has_its_sentence() {
         say(&big).as_deref(),
         Some("This file is 24.1 MB. diffz reads images up to 16 MB.")
     );
+    let workspace = ImageState::Refused {
+        error: MediaError::WebPWorkspace {
+            facts: ImageFacts {
+                format: ImageFormat::WebP,
+                width: 64,
+                height: 64,
+            },
+        },
+        bytes: Some(4096),
+        format: Some(ImageFormat::WebP),
+    };
+    assert_eq!(
+        say(&workspace).as_deref(),
+        Some("diffz can’t safely preview this WebP within its memory limit.")
+    );
+    assert_eq!(facts_line(&workspace).as_deref(), Some("64 × 64 · 4 KB"));
+    assert_eq!(kind(&workspace), Some("WebP"));
+    let unsupported = ImageState::Refused {
+        error: MediaError::Unsupported,
+        bytes: None,
+        format: None,
+    };
+    assert_eq!(
+        say(&unsupported).as_deref(),
+        Some("This file is not a PNG, JPEG, GIF or WebP image.")
+    );
     let corrupt = |format| ImageState::Refused {
         error: MediaError::Corrupt,
         bytes: Some(10),
@@ -299,6 +412,17 @@ fn facts_are_shown_only_when_known() {
     };
     assert_eq!(facts_line(&unread).as_deref(), Some("20 MB"));
     assert_eq!(kind(&unread), None);
+    let refused = |bytes| ImageState::Refused {
+        error: MediaError::Corrupt,
+        bytes,
+        format: Some(ImageFormat::WebP),
+    };
+    assert_eq!(facts_line(&refused(None)), None);
+    assert_eq!(facts_line(&refused(Some(0))).as_deref(), Some("0 B"));
+    assert_eq!(
+        sentence(&refused(None), MediaSide::After, "wrong.gif").as_deref(),
+        Some("Couldn't decode this WebP.")
+    );
     assert_eq!(facts_line(&ImageState::Missing), None);
     assert_eq!(facts_line(&ImageState::Pending), None);
 }

@@ -17,8 +17,9 @@ use std::{
 };
 
 const PNG: &[u8] = include_bytes!("../../gallery/before.png");
-/// What every review not titled "first" reads, so its images tell apart from the first's.
 const JPEG: &[u8] = include_bytes!("../../gallery/after.jpg");
+const GIF: &[u8] = include_bytes!("../../gallery/dusk.gif");
+const WEBP: &[u8] = include_bytes!("../../gallery/night.webp");
 
 #[derive(Default)]
 struct Blobs {
@@ -44,7 +45,13 @@ impl WorkbenchServices for Blobs {
         if let Some(cancel) = self.close_during_read.lock().unwrap().take() {
             cancel.cancel();
         }
-        BlobRead::Bytes(if s.title == "first" { PNG } else { JPEG }.to_vec())
+        let bytes = match (s.title.as_str(), side) {
+            ("first", _) => PNG,
+            ("stills", Side::Left) => GIF,
+            ("stills", Side::Right) => WEBP,
+            _ => JPEG,
+        };
+        BlobRead::Bytes(bytes.to_vec())
     }
     fn save_draft(&self, _: Draft) -> Result<u64, ServiceError> {
         panic!("unexpected write")
@@ -185,6 +192,123 @@ fn showing_an_image_file_reads_its_two_sides_and_draws_them(cx: &mut TestAppCont
             assert_eq!((ready.facts.width, ready.facts.height), (320, 200));
             assert_eq!(ready.bytes, PNG.len() as u64);
             assert!(window.has_image_atlas_entry(&ready.image), "painted");
+        }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn only_the_current_file_starts_reading_when_decode_slots_open(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let (window, workbench) = workbench(cx, blobs.clone());
+    let permits = cx.update(crate::media::hold_decode_slots);
+    let review = local(
+        "stills",
+        &[
+            "first.gif".into(),
+            "second.webp".into(),
+            "third.png".into(),
+            "other.bin".into(),
+        ],
+    );
+    let first = review.snapshot.patch.files[0].id.clone();
+    let second = review.snapshot.patch.files[1].id.clone();
+    let third = review.snapshot.patch.files[2].id.clone();
+    let binary = review.snapshot.patch.files[3].id.clone();
+    cx.update_window(window, |_, window, cx| {
+        workbench.update(cx, |app, cx| app.install(review, vec![], cx));
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let select = |cx: &mut TestAppContext, id| {
+        cx.update_window(window, |_, window, cx| {
+            workbench.update(cx, |app, cx| app.select_file(id, cx));
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    workbench.read_with(cx, |app, _| {
+        assert_eq!(app.media.store.as_ref().unwrap().in_flight(), 2);
+        assert_eq!(key(app, Side::Left).file, first);
+    });
+    select(cx, second);
+    assert!(blobs.reads.lock().unwrap().is_empty());
+    drop(permits);
+    cx.run_until_parked();
+    let check_pair = |cx: &mut TestAppContext, path: &str| {
+        let mut reads = std::mem::take(&mut *blobs.reads.lock().unwrap());
+        reads.sort_by_key(|(_, side)| *side == Side::Right);
+        assert_eq!(
+            reads,
+            [
+                (path.to_owned(), Side::Left),
+                (path.to_owned(), Side::Right)
+            ]
+        );
+        workbench.read_with(cx, |app, _| {
+            let store = app.media.store.as_ref().unwrap();
+            assert_eq!(store.in_flight(), 0);
+            for side in [Side::Left, Side::Right] {
+                assert!(store.ready(&key(app, side)).is_some());
+            }
+        });
+    };
+    check_pair(cx, "second.webp");
+    select(cx, first);
+    check_pair(cx, "first.gif");
+
+    // A non-image never asks the store to show its sides.
+    let permits = cx.update(crate::media::hold_decode_slots);
+    select(cx, third);
+    select(cx, binary);
+    drop(permits);
+    cx.run_until_parked();
+    assert!(blobs.reads.lock().unwrap().is_empty());
+}
+
+#[gpui_kit::test]
+fn animations_hold_one_texture_per_side_until_the_review_closes(cx: &mut TestAppContext) {
+    use diffz_core::media::ImageFormat;
+    let (window, workbench) = workbench(cx, Arc::new(Blobs::default()));
+    cx.update_window(window, |_, window, cx| {
+        workbench.update(cx, |app, cx| {
+            app.install(local("stills", &["ridge.gif".into()]), vec![], cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let app = workbench.read(cx);
+        let store = app.media.store.as_ref().unwrap();
+        let mut images = Vec::new();
+        for (side, format, bytes) in [
+            (Side::Left, ImageFormat::Gif, GIF),
+            (Side::Right, ImageFormat::WebP, WEBP),
+        ] {
+            let state = store.state(&key(app, side)).unwrap();
+            let ImageState::Ready(ready) = state else {
+                panic!("missing side {side:?}")
+            };
+            assert_eq!(ready.facts.format, format);
+            assert_eq!(ready.bytes, bytes.len() as u64);
+            assert!(ready.animated);
+            assert!(
+                crate::media::a11y_label(crate::media::media_side(side), "ridge.gif", state)
+                    .contains("animation, first frame only")
+            );
+            assert_eq!(ready.image.frame_count(), 1);
+            assert!(window.has_image_atlas_entry(&ready.image));
+            images.push(ready.image.clone());
+        }
+        assert_eq!(store.retained(), 2 * crate::design::texture_bytes(240, 135));
+        workbench.update(cx, |app, cx| app.install(local("next", &[]), vec![], cx));
+        window.render_frame(cx);
+        for image in images {
+            assert!(!window.has_image_atlas_entry(&image));
         }
     })
     .unwrap();

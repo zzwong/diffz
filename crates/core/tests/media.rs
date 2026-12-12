@@ -1,4 +1,6 @@
-//! Bounded decoding of PNG and JPEG files.
+//! Bounded image previews.
+#[path = "media/stills.rs"]
+mod stills;
 use diffz_core::{
     media::{Budget, ImageFacts, ImageFormat, MediaError, decode, facts, facts_from, sniff},
     provider::Cancellation,
@@ -94,7 +96,7 @@ fn ok(bytes: &[u8]) -> diffz_core::media::Decoded {
 fn sniff_goes_by_the_first_bytes_and_nothing_else() {
     assert_eq!(sniff(&png(2, 2)), Some(ImageFormat::Png));
     assert_eq!(sniff(&jpeg(8, 8)), Some(ImageFormat::Jpeg));
-    assert_eq!(sniff(b"GIF89a\x01\0\x01\0"), None);
+    assert_eq!(sniff(b"GIF89a\x01\0\x01\0"), Some(ImageFormat::Gif));
     assert_eq!(sniff(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>"), None);
     assert_eq!(sniff(b"just some text\n"), None);
     assert_eq!(sniff(b""), None);
@@ -129,7 +131,11 @@ fn facts_refuses_what_is_not_a_whole_png_or_jpeg_header() {
     assert_eq!(facts(&jpeg(40, 40)[..12]), Err(MediaError::Corrupt));
     assert_eq!(
         facts(b"GIF89a\x01\0\x01\0\0\0\0;"),
-        Err(MediaError::Unsupported)
+        Ok(ImageFacts {
+            format: ImageFormat::Gif,
+            width: 1,
+            height: 1
+        })
     );
     assert_eq!(
         facts(b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\"/>"),
@@ -352,7 +358,7 @@ fn a_damaged_file_is_corrupt_and_not_a_panic() {
     );
     assert_eq!(
         decode(b"GIF89a", &Budget::default(), &Cancellation::default()),
-        Err(MediaError::Unsupported)
+        Err(MediaError::Corrupt)
     );
 }
 

@@ -178,6 +178,11 @@ impl FileChange {
     /// Why the reader has no lines to show for this file, if that is so. Always a plain
     /// sentence: the reader shows it as the file's only content.
     pub fn empty_note(&self) -> Option<String> {
+        self.empty_note_with_binary(BINARY_NOTE)
+    }
+
+    /// Use a format-specific explanation without losing a concurrent file mode change.
+    pub fn empty_note_with_binary(&self, binary_note: &str) -> Option<String> {
         if !self.hunks.is_empty() {
             return None;
         }
@@ -190,7 +195,7 @@ impl FileChange {
             None => note,
         };
         if self.content == ContentKind::Binary {
-            return Some(with_mode(BINARY_NOTE.into()));
+            return Some(with_mode(binary_note.into()));
         }
         if self.content == ContentKind::Submodule {
             return Some("Submodule changed.".into());

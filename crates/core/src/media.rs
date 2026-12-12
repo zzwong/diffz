@@ -1,4 +1,4 @@
-//! Bounded decoding of PNG and JPEG files.
+//! Bounded previews of PNG, JPEG, GIF and WebP files.
 //!
 //! A decode is refused from the header alone when the file would need more memory than its
 //! [`Budget`] allows. The decoder must then report the same size as that header before it
@@ -6,6 +6,9 @@
 //! decoder is refused as damaged. The PNG decoder also gets an allocation limit, so a header
 //! that understates what the file expands to is refused there. The JPEG decoder takes no
 //! allocation limit, only the limit on each side. Nothing here knows about the interface.
+mod gif;
+mod webp;
+
 use crate::provider::Cancellation;
 use image::{
     ImageDecoder, ImageError, Limits,
@@ -18,6 +21,8 @@ use std::io::{self, Cursor, Read};
 pub enum ImageFormat {
     Png,
     Jpeg,
+    Gif,
+    WebP,
 }
 
 const PNG_SIGNATURE: [u8; 8] = *b"\x89PNG\r\n\x1a\n";
@@ -29,6 +34,10 @@ pub fn sniff(head: &[u8]) -> Option<ImageFormat> {
         Some(ImageFormat::Png)
     } else if head.starts_with(&[0xFF, 0xD8, 0xFF]) {
         Some(ImageFormat::Jpeg)
+    } else if head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a") {
+        Some(ImageFormat::Gif)
+    } else if head.starts_with(b"RIFF") && head.get(8..12) == Some(b"WEBP") {
+        Some(ImageFormat::WebP)
     } else {
         None
     }
@@ -42,6 +51,14 @@ pub struct ImageFacts {
     pub height: u32,
 }
 impl ImageFacts {
+    fn rgba_len(&self) -> Result<usize, MediaError> {
+        self.pixels()
+            .checked_mul(4)
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|&n| n <= isize::MAX as usize)
+            .ok_or(MediaError::TooLarge { facts: *self })
+    }
+
     pub fn pixels(&self) -> u64 {
         u64::from(self.width) * u64::from(self.height)
     }
@@ -73,7 +90,9 @@ pub enum MediaError {
     TooManyBytes { bytes: u64 },
     #[error("The image is {} by {} pixels, over the limit for images.", .facts.width, .facts.height)]
     TooLarge { facts: ImageFacts },
-    #[error("Only PNG and JPEG images can be shown.")]
+    #[error("diffz can’t safely preview this WebP within its memory limit.")]
+    WebPWorkspace { facts: ImageFacts },
+    #[error("Only PNG, JPEG, GIF and WebP images can be shown.")]
     Unsupported,
     #[error("The image file is damaged.")]
     Corrupt,
@@ -87,6 +106,8 @@ pub enum MediaError {
 pub struct Decoded {
     pub facts: ImageFacts,
     pub rgba: Vec<u8>,
+    /// A GIF with another image or a WebP with the animation feature.
+    pub animated: bool,
 }
 
 /// The format and size `bytes` declare.
@@ -95,15 +116,20 @@ pub fn facts(bytes: &[u8]) -> Result<ImageFacts, MediaError> {
 }
 
 /// [`facts`] over a reader. It reads the signature and the one header that holds the size, and
-/// nothing after it, and it allocates nothing whatever the file holds. A PNG's size is at a
-/// fixed offset. A JPEG's is in the first frame header, which is found by skipping the segments
-/// before it without keeping them, so a hostile JPEG can make it read most of the file.
+/// nothing after it, and it allocates nothing whatever the file holds. GIF and WebP report
+/// canvas size, not a frame's rectangle. A JPEG's size is in the first frame header, found
+/// by skipping earlier segments without keeping them. That can take most of the file.
 pub fn facts_from(mut reader: impl Read) -> Result<ImageFacts, MediaError> {
-    let mut head = [0u8; 8];
-    let got = read_up_to(&mut reader, &mut head).map_err(|_| MediaError::Corrupt)?;
+    let mut head = [0u8; 12];
+    let mut got = read_up_to(&mut reader, &mut head[..8]).map_err(|_| MediaError::Corrupt)?;
+    if got == 8 && head.starts_with(b"RIFF") {
+        got += read_up_to(&mut reader, &mut head[8..]).map_err(|_| MediaError::Corrupt)?;
+    }
     match sniff(&head[..got]) {
         Some(ImageFormat::Png) => png_facts(reader),
         Some(ImageFormat::Jpeg) => jpeg_facts((&head[..got]).chain(reader)),
+        Some(ImageFormat::Gif) => gif::facts((&head[6..got]).chain(reader)),
+        Some(ImageFormat::WebP) => webp::facts(reader),
         None => Err(MediaError::Unsupported),
     }
 }
@@ -204,7 +230,8 @@ fn agree(decoder: &impl ImageDecoder, facts: &ImageFacts) -> Result<(), MediaErr
 /// [`facts`] about where the size is, so each is asked its dimensions and the file is refused
 /// as corrupt on a mismatch before any pixel buffer exists. The PNG decoder is also given an
 /// allocation limit of twice the pixel budget's output. The JPEG decoder ignores that limit.
-/// A PNG with animation frames decodes as its default image.
+/// A PNG with animation frames decodes as its default image. GIF and WebP show only
+/// the first canvas, before disposal.
 pub fn decode(bytes: &[u8], budget: &Budget, cancel: &Cancellation) -> Result<Decoded, MediaError> {
     let len = bytes.len() as u64;
     if len > budget.source_bytes {
@@ -217,6 +244,20 @@ pub fn decode(bytes: &[u8], budget: &Budget, cancel: &Cancellation) -> Result<De
     if cancel.cancelled() {
         return Err(MediaError::Cancelled);
     }
+    let result = decode_checked(bytes, facts, budget, cancel);
+    if cancel.cancelled() {
+        Err(MediaError::Cancelled)
+    } else {
+        result
+    }
+}
+
+fn decode_checked(
+    bytes: &[u8],
+    facts: ImageFacts,
+    budget: &Budget,
+    cancel: &Cancellation,
+) -> Result<Decoded, MediaError> {
     let limits = {
         let mut limits = Limits::no_limits();
         limits.max_image_width = Some(budget.side);
@@ -241,6 +282,8 @@ pub fn decode(bytes: &[u8], budget: &Budget, cancel: &Cancellation) -> Result<De
             decoder.set_limits(limits).map_err(refused)?;
             image::DynamicImage::from_decoder(decoder).map_err(refused)?
         }
+        ImageFormat::Gif => return gif::decode(bytes, facts, cancel),
+        ImageFormat::WebP => return webp::decode(bytes, facts, cancel),
     };
     let rgba = image.into_rgba8();
     if rgba.dimensions() != (facts.width, facts.height) {
@@ -249,5 +292,6 @@ pub fn decode(bytes: &[u8], budget: &Budget, cancel: &Cancellation) -> Result<De
     Ok(Decoded {
         facts,
         rgba: rgba.into_raw(),
+        animated: false,
     })
 }
