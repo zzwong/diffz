@@ -939,6 +939,61 @@ fn merge_keeps_side_history_when_the_base_advances_past_the_fork() {
 }
 
 #[test]
+fn deletions_after_a_base_merge_keep_both_commit_groups() {
+    let d = repository();
+    let root = d.path();
+    git(root, &["config", "user.name", "Demo"]);
+    git(root, &["config", "user.email", "demo@example.com"]);
+    commit_file(root, "g", "Original guide\n", &["fork"]);
+    let fork = head_oid(root);
+    git(root, &["checkout", "-b", "feature"]);
+    commit_file(root, "f1.txt", "Feature notes\n", &["feature work"]);
+    let first = head_oid(root);
+    git(root, &["checkout", "main"]);
+    git(root, &["mv", "g", "h"]);
+    commit_file(root, "n.txt", "New from main\n", &["advance main"]);
+    let base = head_oid(root);
+    git(root, &["checkout", "feature"]);
+    git(root, &["merge", "--no-ff", "main", "-m", "merge main"]);
+    git(root, &["rm", "h", "n.txt"]);
+    git(root, &["commit", "-m", "remove both"]);
+
+    let s = compare(root, "main", "feature");
+    assert_eq!(s.local.as_ref().unwrap().base.as_ref(), Some(&base));
+    let list = s.overview.commits.as_ref().unwrap();
+    assert!(!list.truncated);
+    let [work, merge, remove] = list.commits.as_slice() else {
+        panic!("unexpected range: {list:?}");
+    };
+    assert_eq!(work.parent, Some(fork));
+    assert_eq!(work.sha, first);
+    assert_eq!(merge.parent, Some(first));
+    assert_eq!(merge.other_parents, [base]);
+    assert_eq!(remove.parent.as_ref(), Some(&merge.sha));
+    assert_eq!(remove.sha, head_oid(root));
+    assert_eq!(merge.files.len(), 2);
+    assert_eq!(merge.files[0].previous.as_deref(), Some("g"));
+    assert_eq!(merge.files[0].path, "h");
+    assert_eq!(merge.files[1].path, "n.txt");
+    assert!(merge.files[1].added);
+    assert_eq!(remove.files.len(), 2);
+    assert!(remove.files.iter().all(|f| f.deleted));
+    assert_eq!(remove.files[0].path, "h");
+    assert_eq!(remove.files[1].path, "n.txt");
+
+    assert_eq!(s.patch.files.len(), 3);
+    let deleted = [("h", Deleted), ("n.txt", Deleted)];
+    assert_groups(
+        &s,
+        &[
+            ("feature work", &[("f1.txt", Added)]),
+            ("merge main", &deleted),
+            ("remove both", &deleted),
+        ],
+    );
+}
+
+#[test]
 fn merge_deletion_keeps_the_branch_edit_and_deletion() {
     let d = repository();
     let root = d.path();

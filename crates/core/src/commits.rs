@@ -311,6 +311,68 @@ mod tests {
     }
 
     #[test]
+    fn deleted_base_names_follow_a_merge_and_later_moves_but_not_replacements() {
+        let work = commit("work", Some("fork"), &[("g", None)]);
+        let mut merge = commit("merge", Some("work"), &[("h", Some("g")), ("n", None)]);
+        merge.files[1].added = true;
+        merge.other_parents.push("base".into());
+        let moved = commit("move", Some("merge"), &[("next", Some("h"))]);
+        // A type change has two records and two range IDs at the same path.
+        let mut replace = commit("replace", Some("move"), &[("n", None), ("n", None)]);
+        replace.files[0].deleted = true;
+        replace.files[1].added = true;
+        let mut end = commit("end", Some("replace"), &[("next", None), ("n", None)]);
+        end.files[0].deleted = true;
+        let commits = [work, merge, moved, replace, end];
+        let files = [
+            (FileId("guide".into()), "h".into(), ChangeKind::Deleted),
+            (FileId("old".into()), "n".into(), ChangeKind::Deleted),
+            (FileId("new".into()), "n".into(), ChangeKind::Added),
+        ];
+        let groups = commits_by_path(&commits, &files);
+        assert_eq!(groups[&files[0].0], [0, 1, 2, 4]);
+        assert_eq!(groups[&files[1].0], [1, 3]);
+        assert_eq!(groups[&files[2].0], [3, 4]);
+    }
+
+    #[test]
+    fn an_unlisted_parent_does_not_override_a_listed_side_or_a_known_deletion() {
+        let mut first = commit("first", Some("fork"), &[("notes", None)]);
+        first.files[0].deleted = true;
+        let mut side = commit("side", Some("fork"), &[("draft", None)]);
+        side.files[0].added = true;
+        let mut merge = commit("merge", Some("first"), &[("notes", None), ("draft", None)]);
+        merge.files.iter_mut().for_each(|f| f.added = true);
+        merge.other_parents = vec!["outside".into(), "side".into()];
+        let mut drop = commit("drop", Some("merge"), &[("notes", None)]);
+        drop.files[0].deleted = true;
+        let files = [
+            (FileId("notes".into()), "notes".into(), ChangeKind::Deleted),
+            (FileId("draft".into()), "draft".into(), ChangeKind::Added),
+        ];
+        let groups = commits_by_path(&[first, side, merge, drop], &files);
+        assert_eq!(groups[&files[0].0], [0]);
+        assert_eq!(groups[&files[1].0], [1, 2]);
+    }
+
+    #[test]
+    fn a_partial_history_cannot_identify_competing_imports_by_name_alone() {
+        let mut commits = Vec::new();
+        for i in 1..=COMMIT_LIMIT {
+            let mut c = commit(&i.to_string(), Some(&(i - 1).to_string()), &[("n", None)]);
+            if i % 2 == 1 {
+                c.other_parents.push(format!("outside-{i}"));
+                c.files[0].added = true;
+            } else {
+                c.files[0].deleted = true;
+            }
+            commits.push(c);
+        }
+        let files = [(FileId("n".into()), "n".into(), ChangeKind::Deleted)];
+        assert!(commits_by_path(&commits, &files).is_empty());
+    }
+
+    #[test]
     fn a_merge_or_gap_does_not_undo_a_proven_introduction() {
         let old = commit("old", Some("unlisted"), &[("a", None)]);
         let mut remove = commit("drop", Some("old"), &[("a", None)]);

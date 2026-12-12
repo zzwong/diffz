@@ -144,6 +144,8 @@ pub fn commits_by_path(
     let mut touches: HashMap<Origin, Vec<usize>> = HashMap::new();
     let mut tips = Vec::new();
     let mut bases = HashSet::new();
+    // None means distinct lineages claimed the same boundary name.
+    let mut side_names: HashMap<&str, Option<Origin>> = HashMap::new();
     for i in parent_first(&graph) {
         let c = &commits[i];
         let links = &graph[i];
@@ -163,6 +165,7 @@ pub fn commits_by_path(
                 }
             }
         };
+        let has_unlisted_side = links.sides.len() < c.other_parents.len();
         let mut shared = HashSet::new();
         if !links.sides.is_empty() && !c.files.is_empty() {
             shared = ancestors(links.first, &graph);
@@ -193,6 +196,16 @@ pub fn commits_by_path(
                 dest.dedup();
             }
             let origin = paths.apply(f, i, &c.sha, incoming, &states);
+            // The merge base can be an unlisted side parent. Its name for a
+            // file brought in by A or R is the destination, not the source.
+            // Keep that boundary name separate so a rename retains earlier
+            // edits and an addition never inherits a previous file's touches.
+            if has_unlisted_side && incoming.is_none() && (f.added || f.previous.is_some()) {
+                let candidate = side_names.entry(&f.path).or_insert(Some(origin));
+                if *candidate != Some(origin) {
+                    *candidate = None;
+                }
+            }
             let indexes = touches.entry(origin).or_default();
             if indexes.last() != Some(&i) {
                 indexes.push(i);
@@ -210,7 +223,7 @@ pub fn commits_by_path(
     let mut seen = vec![None; commits.len()];
     for (file, (id, name, kind)) in files.iter().enumerate() {
         let mut indexes = Vec::new();
-        let mut include = |origin| {
+        let mut include = |origin, indexes: &mut Vec<usize>| {
             if let Some(touched) = touches.get(&origin) {
                 for &i in touched {
                     if seen[i] != Some(file) {
@@ -221,13 +234,19 @@ pub fn commits_by_path(
             }
         };
         if *kind == ChangeKind::Deleted {
+            // Prefer a known first-parent history to an inferred side name.
             for &revision in &bases {
-                include(Origin { revision, name });
+                include(Origin { revision, name }, &mut indexes);
+            }
+            if indexes.is_empty()
+                && let Some(&Some(origin)) = side_names.get(name.as_str())
+            {
+                include(origin, &mut indexes);
             }
         } else {
             for &i in &tips {
                 if let Some((_, origin)) = states[i].lookup(name, &states) {
-                    include(origin);
+                    include(origin, &mut indexes);
                 }
             }
         }
