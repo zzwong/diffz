@@ -24,7 +24,6 @@ mod scroll;
 mod thread;
 mod trail;
 
-pub(crate) use comments::thread_roots;
 pub(crate) use kind::ContextKind;
 use kind::{kinds_for, resolve, step};
 pub(crate) use lists::CheckGroup;
@@ -209,7 +208,10 @@ impl Workbench {
                     self.description_tab(window, cx),
                     Some(&active.description_list),
                 ),
-                ContextKind::Comments => (self.comments_tab(cx), None),
+                ContextKind::Comments => {
+                    active.comments_list.begin_frame();
+                    (self.comments_tab(cx), Some(&active.comments_list))
+                }
                 ContextKind::Checks => (self.checks_tab(cx), Some(&active.checks_list)),
                 ContextKind::Annotations => (self.annotations_tab(cx), None),
                 ContextKind::Sessions => (self.sessions_tab(cx), Some(&active.sessions_list)),
@@ -247,7 +249,7 @@ impl Workbench {
                     // An unlinked list may have no tab stops below the header.
                     key => {
                         let Some(list) = &key_list else { return };
-                        if e.keystroke.modifiers.modified() || !list.scroll_key(key) {
+                        if e.keystroke.modifiers.modified() || !list.scroll_key(key, w, c) {
                             return;
                         }
                     }

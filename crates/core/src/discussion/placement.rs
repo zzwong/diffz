@@ -154,7 +154,7 @@ fn version_is_head(
         .and_then(|v| v.head_sha.as_deref())
         .filter(|sha| !sha.is_empty())
         .ok_or(Unplaced::UnknownVersion)?;
-    if head.is_empty() || !sha.eq_ignore_ascii_case(head) {
+    if !crate::domain::same_object_id(sha, head) {
         return Err(Unplaced::OtherVersion(sha.into()));
     }
     Ok(())
@@ -485,6 +485,7 @@ mod tests {
                 placement: Some(place(&f, &versions(), &snapshot(), HEAD)),
                 finding: Some(f),
                 discussion_id: None,
+                discussion_updated_at: None,
                 resolved: false,
             }
         };

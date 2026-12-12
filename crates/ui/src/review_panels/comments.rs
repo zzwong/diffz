@@ -2,29 +2,20 @@
 use super::item::{Body, Item, item, path_budget, preview};
 use crate::{
     app::Workbench,
-    design::{ButtonStyle, ClickHandler, SPACE_8, button, note, panel_empty, section_heading},
+    design::{
+        ButtonStyle, ClickHandler, CodeExcerpt, Excerpt, SPACE_8, button, excerpt, note,
+        panel_empty, section_heading,
+    },
     theme::Ground,
 };
 use diffz_core::{
-    domain::Snapshot,
-    review_details::{ThreadLocation, short_timestamp, thread_location, visible_markdown},
+    domain::ThreadComment,
+    review_details::{ThreadLocation, short_timestamp, visible_markdown},
 };
 use gpui_kit::{prelude::*, *};
-use std::collections::BTreeMap;
 
 /// How many entries one page of the list holds.
 const PAGE: usize = 20;
-
-/// Index each thread once per snapshot, using its earliest reply if the root is missing.
-pub(crate) fn thread_roots(snapshot: &Snapshot) -> Vec<usize> {
-    let mut roots = BTreeMap::new();
-    for (index, c) in snapshot.comments.iter().enumerate() {
-        if c.id == c.root_id || !roots.contains_key(&c.root_id) {
-            roots.insert(c.root_id, index);
-        }
-    }
-    roots.into_values().collect()
-}
 
 /// `1 message`, `3 messages`.
 fn messages(count: usize) -> String {
@@ -47,11 +38,42 @@ fn comment_counts(drafts: usize, threads: usize, conversation: usize) -> String 
 }
 
 impl Workbench {
+    pub(super) fn thread_excerpt(
+        &self,
+        comment: &ThreadComment,
+        location: &ThreadLocation,
+    ) -> Option<CodeExcerpt> {
+        if comment
+            .file_level
+            .unwrap_or(comment.line.is_none() && comment.start_line.is_none())
+        {
+            return None;
+        }
+        let active = self.active.as_ref()?;
+        let source = match location {
+            ThreadLocation::Line(p) => Some(Excerpt::new(
+                &active.excerpts,
+                &active.snapshot,
+                &self.registry,
+                &p.file,
+                p.side,
+                comment.start_line.unwrap_or(p.line),
+                p.line,
+            )),
+            _ => None,
+        };
+        Some(excerpt(
+            format!("thread-code-{}", comment.root_id),
+            source,
+            self.skin(),
+        ))
+    }
+
     /// Drafts, review threads and conversation comments held with the open review.
     pub(super) fn comment_total(&self) -> usize {
         let Some(active) = &self.active else { return 0 };
         active.drafts.len()
-            + active.thread_roots.len()
+            + active.threads.groups().len()
             + active.snapshot.overview.conversation.len()
     }
 
@@ -83,7 +105,7 @@ impl Workbench {
                 .into_any_element(),
             );
         }
-        let roots = &active.thread_roots;
+        let roots = active.threads.groups();
         let mut summary = comment_counts(
             active.drafts.len(),
             roots.len(),
@@ -139,20 +161,30 @@ impl Workbench {
                     let mut entry = Item::new(("overview-draft", index), title);
                     entry.label = format!("{title} {path}:{line_label}").into();
                     entry.place = Some((path, format!(" · {line_label}")));
+                    if !d.is_file_level() {
+                        let source = (d.snapshot == active.snapshot.id).then(|| {
+                            Excerpt::new(
+                                &active.excerpts,
+                                &active.snapshot,
+                                &self.registry,
+                                &d.file,
+                                d.side,
+                                d.start_line,
+                                d.line,
+                            )
+                        });
+                        entry.excerpt = Some(excerpt(("draft-code", index), source, skin));
+                    }
                     entry.body = Some(Body::Plain(preview(&d.body, 100)));
                     entry.press = Some(press(cx, move |a, w, c| a.select_draft(id.clone(), w, c)));
-                    out.push(item(entry, skin, budget));
+                    out.push(item(entry, skin, budget, &active.comments_list));
                 }
                 1 => {
-                    let t = &active.snapshot.comments[roots[index]];
+                    let group = &roots[index];
+                    let t = &active.snapshot.comments[group.root];
                     let root = t.root_id;
-                    let count = active
-                        .snapshot
-                        .comments
-                        .iter()
-                        .filter(|c| c.root_id == root)
-                        .count();
-                    let location = thread_location(&active.snapshot, t);
+                    let count = group.messages.len();
+                    let location = active.threads.location(root);
                     let suffix = match &location {
                         ThreadLocation::Line(_) => format!(":{}", t.line.unwrap_or(0)),
                         ThreadLocation::File(_) => " · file comment".to_string(),
@@ -164,14 +196,19 @@ impl Workbench {
                         ThreadLocation::Outdated => None,
                     };
                     let mut entry = Item::new(("overview-thread", index), t.author.clone());
-                    entry.label = format!("Thread {} {}", t.author, t.path).into();
+                    entry.label = format!(
+                        "Thread by {} · {}{suffix} · {}",
+                        t.author,
+                        t.path,
+                        messages(count)
+                    )
+                    .into();
                     entry.time = t.created_at.as_deref().map(short_timestamp);
                     if matches!(location, ThreadLocation::Outdated) {
-                        entry
-                            .chips
-                            .push(("Outdated".into(), Some(crate::theme::Tone::Warn)));
+                        entry.chips.push(("Location unavailable".into(), None));
                     }
                     entry.place = Some((t.path.clone(), suffix));
+                    entry.excerpt = self.thread_excerpt(t, &location);
                     entry.body = Some(Body::Markdown(
                         format!("thread-preview-{index}").into(),
                         preview(&visible_markdown(&t.body), 180),
@@ -179,26 +216,22 @@ impl Workbench {
                     entry.notes.push(messages(count));
                     entry.press = Some(press(cx, move |a, w, c| a.show_thread(root, w, c)));
                     if let Some(go_label) = go_label {
-                        entry.footer.push(
+                        entry.footer.push((
                             button(("overview-goto", index), go_label, skin)
                                 .style(ButtonStyle::Quiet)
                                 .on(Ground::Raised)
-                                .tooltip("Show this thread location in the diff")
-                                .on_click(
-                                    cx.listener(move |a, _, w, c| a.jump_to_thread(root, w, c)),
-                                )
-                                .into_any_element(),
-                        );
+                                .tooltip("Show this thread location in the diff"),
+                            press(cx, move |a, w, c| a.jump_to_thread(root, w, c)),
+                        ));
                     }
-                    entry.footer.push(
+                    entry.footer.push((
                         button(("overview-open", index), "Open thread", skin)
                             .style(ButtonStyle::Quiet)
                             .on(Ground::Raised)
-                            .tooltip("Read and reply")
-                            .on_click(cx.listener(move |a, _, w, c| a.show_thread(root, w, c)))
-                            .into_any_element(),
-                    );
-                    out.push(item(entry, skin, budget));
+                            .tooltip("Read and reply"),
+                        press(cx, move |a, w, c| a.show_thread(root, w, c)),
+                    ));
+                    out.push(item(entry, skin, budget, &active.comments_list));
                 }
                 _ => {
                     let c = &active.snapshot.overview.conversation[index];
@@ -208,44 +241,55 @@ impl Workbench {
                         format!("conversation-{index}").into(),
                         visible_markdown(&c.body),
                     ));
-                    out.push(item(entry, skin, budget));
+                    out.push(item(entry, skin, budget, &active.comments_list));
                 }
             }
         }
         if total > PAGE {
             // A button with nothing to go to is left out, so its reason needs no room.
             out.push(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(SPACE_8)
-                    .child(div().flex_1().flex().children((page > 0).then(|| {
-                        button("comments-prev", "Previous", skin)
-                            .style(ButtonStyle::Quiet)
-                            .on(on)
-                            .on_click(cx.listener(|a, _, _, c| {
-                                a.comment_page = a.comment_page.saturating_sub(1);
-                                c.notify();
-                            }))
-                    })))
-                    .child(note(
-                        "comments-range",
-                        format!("{}–{} of {total}", start + 1, (start + PAGE).min(total)),
-                        skin,
-                        on,
-                    ))
-                    .child(div().flex_1().flex().justify_end().children(
-                        (start + PAGE < total).then(|| {
-                            button("comments-next", "Next", skin)
-                                .style(ButtonStyle::Quiet)
-                                .on(on)
-                                .on_click(cx.listener(|a, _, _, c| {
-                                    a.comment_page += 1;
-                                    c.notify();
-                                }))
-                        }),
-                    ))
+                active
+                    .comments_list
+                    .item(
+                        "comments-pager",
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(SPACE_8)
+                            .child(div().flex_1().flex().children((page > 0).then(|| {
+                                button("comments-prev", "Previous", skin)
+                                    .style(ButtonStyle::Quiet)
+                                    .on(on)
+                                    .on_click(cx.listener(|a, _, w, c| {
+                                        a.comment_page = a.comment_page.saturating_sub(1);
+                                        a.active.as_ref().unwrap().comments_list.reset_page(w, c);
+                                        c.notify();
+                                    }))
+                            })))
+                            .child(note(
+                                "comments-range",
+                                format!("{}–{} of {total}", start + 1, (start + PAGE).min(total)),
+                                skin,
+                                on,
+                            ))
+                            .child(div().flex_1().flex().justify_end().children(
+                                (start + PAGE < total).then(|| {
+                                    button("comments-next", "Next", skin)
+                                        .style(ButtonStyle::Quiet)
+                                        .on(on)
+                                        .on_click(cx.listener(|a, _, w, c| {
+                                            a.comment_page += 1;
+                                            a.active
+                                                .as_ref()
+                                                .unwrap()
+                                                .comments_list
+                                                .reset_page(w, c);
+                                            c.notify();
+                                        }))
+                                }),
+                            )),
+                    )
                     .into_any_element(),
             );
         }

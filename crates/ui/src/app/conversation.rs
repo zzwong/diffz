@@ -9,6 +9,16 @@ use diffz_core::{
         conversation, place_rows,
     },
 };
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
+fn discussion_time(value: &str) -> Option<OffsetDateTime> {
+    // The parser accepts any separator. Keep the space used by older
+    // summaries as well as the RFC 3339 delimiters.
+    if !matches!(value.as_bytes().get(10), Some(b'T' | b't' | b' ')) {
+        return None;
+    }
+    OffsetDateTime::parse(value, &Rfc3339).ok()
+}
 
 #[derive(Debug, Default)]
 pub(crate) enum Load<T> {
@@ -35,6 +45,12 @@ pub(crate) struct Ticket {
     head: String,
     pub cancel: Cancellation,
 }
+struct Selection {
+    snapshot: SnapshotId,
+    discussion_id: Option<String>,
+    index: usize,
+}
+
 #[derive(Default)]
 pub(crate) struct Conversation {
     generation: u64,
@@ -42,8 +58,7 @@ pub(crate) struct Conversation {
     list_cancel: Cancellation,
     thread_cancel: Cancellation,
     pub list: Load<Rows>,
-    /// Index into the loaded rows.
-    pub selected: Option<usize>,
+    selected: Option<Selection>,
     pub thread: Load<DiscussionDetail>,
     pub authors: AuthorFilter,
     pub findings: FindingFilter,
@@ -91,6 +106,20 @@ impl Conversation {
         };
         true
     }
+    pub fn is_selected(&self, snapshot: &SnapshotId, index: usize) -> bool {
+        let Load::Loaded(rows) = &self.list else {
+            return false;
+        };
+        self.selected.as_ref().is_some_and(|s| {
+            s.index == index
+                && s.snapshot == *snapshot
+                && rows
+                    .rows
+                    .get(index)
+                    .is_some_and(|row| row.discussion_id == s.discussion_id)
+        })
+    }
+
     /// Selecting the selected row closes it. Returns the thread to read, if the
     /// row has one.
     pub fn select(
@@ -102,7 +131,7 @@ impl Conversation {
         self.thread_cancel.cancel();
         self.thread_seq += 1;
         self.thread = Load::NotLoaded;
-        if self.selected == Some(index) {
+        if self.is_selected(snapshot, index) {
             self.selected = None;
             return None;
         }
@@ -110,7 +139,11 @@ impl Conversation {
             return None;
         };
         let id = rows.rows.get(index)?.discussion_id.clone();
-        self.selected = Some(index);
+        self.selected = Some(Selection {
+            snapshot: snapshot.clone(),
+            discussion_id: id.clone(),
+            index,
+        });
         let id = id?;
         self.thread_cancel = Cancellation::default();
         self.thread = Load::Loading;
@@ -129,7 +162,39 @@ impl Conversation {
             return false;
         }
         self.thread = match result {
-            Ok(detail) => Load::Loaded(detail),
+            Ok(detail) => {
+                let summary = &detail.discussion;
+                let Some(selection) = &self.selected else {
+                    return false;
+                };
+                if selection.discussion_id.as_deref() != Some(&summary.id) {
+                    return false;
+                }
+                if let Load::Loaded(rows) = &mut self.list {
+                    let mut linked = rows
+                        .rows
+                        .iter_mut()
+                        .filter(|row| row.discussion_id.as_ref() == Some(&summary.id));
+                    // A detail can supply the first reverse link. Keep messages
+                    // fetched by ID, but never fold a disputed finding.
+                    if let Some(row) = linked.next()
+                        && linked.next().is_none()
+                    {
+                        // An unreadable summary timestamp cannot prove the detail is newer.
+                        if let Some(at) = discussion_time(&summary.updated_at)
+                            && row.discussion_updated_at.as_deref().is_none_or(|previous| {
+                                discussion_time(previous).is_some_and(|last| at > last)
+                            })
+                        {
+                            row.discussion_updated_at = Some(summary.updated_at.clone());
+                            row.resolved = summary.resolved
+                                && row.finding.as_ref().is_none_or(|f| summary.agrees_with(f));
+                            row.message_count = summary.message_count;
+                        }
+                    }
+                }
+                Load::Loaded(detail)
+            }
             Err(e) => Load::Failed(e),
         };
         true
@@ -350,6 +415,7 @@ mod tests {
             last_activity: "2026-11-08T00:00:00Z".into(),
             finding: None,
             discussion_id: thread.map(Into::into),
+            discussion_updated_at: None,
             resolved: false,
             placement: None,
         }
@@ -414,8 +480,14 @@ mod tests {
         // Choosing a row without a thread drops the pending read.
         assert!(c.select(1, &id(), "head").is_none());
         assert!(first.cancel.cancelled());
-        assert_eq!(c.selected, Some(1));
+        assert!(c.is_selected(&id(), 1));
+        assert!(!c.is_selected(&SnapshotId("another".into()), 1));
         let (second, _) = c.select(0, &id(), "head").unwrap();
+        assert!(c.is_selected(&id(), 0));
+        if let Load::Loaded(rows) = &mut c.list {
+            rows.rows[0].discussion_id = Some("d2".into());
+        }
+        assert!(!c.is_selected(&id(), 0));
         assert!(!c.finish_thread(&first, Some((&id(), "head")), Err("stale".into())));
         c.reset();
         assert!(!c.finish_thread(&second, Some((&id(), "head")), Err("stale".into())));
@@ -519,6 +591,24 @@ pub(super) mod workbench_tests {
         }
     }
 
+    #[test]
+    fn conflicting_detail_keeps_messages_without_folding_the_finding() {
+        let mut state = super::Conversation::default();
+        let snapshot = SnapshotId("review".into());
+        state.list = Load::Loaded(loaded());
+        let (ticket, id) = state.select(0, &snapshot, "head").unwrap();
+        let detail: DiscussionDetail = serde_json::from_value(serde_json::json!({
+            "discussion":{"id":id, "trail_id":"change", "title":"Fixed?", "kind":"review_comment",
+                "resolved":true, "message_count":1, "created_at":"", "updated_at":"2026-11-09T00:00:00Z",
+                "review_comment_id":"different", "participants":null, "created_by_identity":null,
+                "resolved_by_identity":null, "review_comment":null},
+            "messages":[{"id":"m","author":"Reader", "identity":null,"created_at":"", "body":"Keep", "replies":null}], "event_cursor":"6"
+        })).unwrap();
+        assert!(state.finish_thread(&ticket, Some((&snapshot, "head")), Ok(detail)));
+        assert!(!state.visible()[0].1.resolved);
+        assert!(matches!(&state.thread, Load::Loaded(d) if d.messages[0].body == "Keep"));
+    }
+
     // Each render only checks that the state draws without panicking.
     #[gpui_kit::test]
     fn an_install_drops_reads_and_each_load_state_renders(cx: &mut TestAppContext) {
@@ -589,6 +679,426 @@ pub(super) mod workbench_tests {
         cx.update_window(window, |_, window, cx| window.render_frame(cx))
             .unwrap();
         assert!(!ticket.cancel.cancelled());
+    }
+
+    #[gpui_kit::test]
+    fn resolved_discussions_reveal_focus_and_keep_panel_navigation(cx: &mut TestAppContext) {
+        use crate::{
+            app::{
+                context_panel_test::assert_visible_focus, rich_ownership_test::rooted_workbench,
+            },
+            review_panels::ContextKind,
+        };
+        use gpui_kit::{ScrollDelta, point, px, size};
+        let (app, visual) = rooted_workbench(cx);
+        visual.simulate_resize(size(px(900.), px(620.)));
+        visual.update(|window, cx| {
+            let review = entire_review();
+            let snapshot = review.snapshot.id.clone();
+            let discussions = DiscussionList {
+                items: (0..16).map(|index| serde_json::from_value(serde_json::json!({
+                    "id": format!("d{index}"), "trail_id": "change", "title": "Fixed?", "kind": "general",
+                    "resolved": index != 0, "message_count": 2, "created_at": "", "updated_at": "",
+                    "participants": null, "created_by_identity": null, "resolved_by_identity": null, "review_comment": null
+                })).unwrap()).collect(),
+                has_more: false, event_cursors: vec![],
+            };
+            let rows = conversation(&FindingList { items: vec![], has_more: false, event_cursors: vec![], versions: vec![] }, &discussions);
+            app.update(cx, |a, cx| {
+                a.install(review, vec![], cx);
+                a.inspector_visible = true;
+                a.overview_width = 280.;
+                a.conversation.list = Load::Loaded(super::Rows { rows, more: false });
+                a.choose_kind(ContextKind::Comments, window, cx);
+            });
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let list = "overview-scroll-comments";
+            let key = |index| format!("resolved-{}-d{index}", snapshot.0);
+            // Close, Reload, Authors, Findings, then the unresolved card.
+            for _ in 0..5 { window.press("tab", cx); }
+            assert_visible_focus(window, list, ("entire-conversation-row", 0usize));
+            assert!(window.try_find(key(0)).is_none());
+            window.scroll(list, ScrollDelta::Pixels(point(px(0.), px(-500.))), cx);
+            for index in 1..=13 {
+                window.press("tab", cx);
+                assert_visible_focus(window, list, key(index));
+            }
+            let detail = ("entire-detail", 13usize);
+            assert!(window.try_find(detail).is_none());
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert!(window.try_find(detail).is_some());
+            assert_visible_focus(window, list, key(13));
+            window.press("space", cx);
+            window.simulate_next_frame(cx);
+            window.render_frame(cx);
+            assert!(window.try_find(detail).is_none());
+            assert_visible_focus(window, list, key(13));
+            for index in (1..13).rev() {
+                window.press("shift-tab", cx);
+                assert_visible_focus(window, list, key(index));
+            }
+            window.press("right", cx);
+            assert_eq!(app.read(cx).shown_kind(), ContextKind::Checks);
+            assert!(app.read(cx).context_selector.is_focused(window));
+            window.press("left", cx);
+            assert_eq!(app.read(cx).shown_kind(), ContextKind::Comments);
+            assert!(app.read(cx).context_selector.is_focused(window));
+            assert!(window.try_find(("entire-detail", 1usize)).is_none());
+        });
+    }
+
+    fn discussion_list(n: usize) -> DiscussionList {
+        DiscussionList {
+            items: (0..n).map(|i| serde_json::from_value(serde_json::json!({
+                "id": format!("d{i}"), "trail_id":"change", "title":"Fixed?", "kind":"general",
+                "resolved":true, "message_count":1, "created_at":"", "updated_at":"2026-11-09T00:00:00Z",
+                "participants":null,"created_by_identity":null,"resolved_by_identity":null,"review_comment":null
+            })).unwrap()).collect(),
+            has_more:false, event_cursors:vec![],
+        }
+    }
+
+    fn discussions(n: usize) -> super::Rows {
+        let list = discussion_list(n);
+        let rows = conversation(
+            &FindingList {
+                items: vec![],
+                has_more: false,
+                event_cursors: vec![],
+                versions: vec![],
+            },
+            &list,
+        );
+        super::Rows { rows, more: false }
+    }
+
+    #[test]
+    fn only_strictly_newer_discussion_details_replace_the_summary() {
+        let snapshot = SnapshotId("review".into());
+        let previous = Some("2026-11-09T00:00:00.1Z");
+        let details = [
+            ("2026-11-09T01:00:00.100000001+01:00", true),
+            ("2026-11-08T19:00:00.11-05:00", true),
+            ("2026-11-09T01:00:00.100+01:00", false),
+            ("2026-11-09T01:00:00.099999999+01:00", false),
+            ("2026-11-10T00:00:00", false),
+            ("2026-11-10X00:00:00Z", false),
+            ("2026-11-10T00:00:00+24:00", false),
+            ("2026-11-10T00:00:00Zextra", false),
+            ("2026-11-31T00:00:00Z", false),
+            ("2026-11-09 00:00:00.2Z", true),
+        ];
+        let at = "2026-11-09T01:00:00.1+01:00";
+        for (previous, updated, newer) in details
+            .into_iter()
+            .map(|(updated, newer)| (previous, updated, newer))
+            .chain([
+                (Some("2026-11-09 00:00:00.100000001Z"), at, false),
+                (Some("invalid"), at, false),
+                (None, at, true),
+            ])
+        {
+            let mut state = super::Conversation::default();
+            let mut rows = discussions(1);
+            rows.rows[0].discussion_updated_at = previous.map(String::from);
+            state.list = Load::Loaded(rows);
+            let (ticket, _) = state.select(0, &snapshot, "head").unwrap();
+            let mut discussion = discussion_list(1).items.remove(0);
+            discussion.updated_at = updated.into();
+            discussion.resolved = false;
+            discussion.message_count = 2;
+            let detail = DiscussionDetail {
+                discussion,
+                messages: vec![],
+                event_cursor: "next".into(),
+            };
+            assert!(state.finish_thread(&ticket, Some((&snapshot, "head")), Ok(detail)));
+            let row = state.visible()[0].1;
+            assert_eq!(row.resolved, !newer, "{updated}");
+            assert_eq!(row.message_count, if newer { 2 } else { 1 }, "{updated}");
+            assert_eq!(
+                row.discussion_updated_at.as_deref(),
+                if newer { Some(updated) } else { previous }
+            );
+        }
+    }
+
+    #[gpui_kit::test]
+    fn same_head_refresh_stays_lazy_on_untouched_resumed_or_unrelated_reviews(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::app::rich_ownership_test::{Offline, rooted_workbench};
+        use diffz_core::provider::OpenRequest;
+        use std::sync::Arc;
+
+        let (app, visual) = rooted_workbench(cx);
+        let review = entire_review();
+        visual.update(|_, cx| app.update(cx, |a, cx| a.install(review.clone(), vec![], cx)));
+        // Resume of the active ID continues the existing reader without a read.
+        let mut saved = review.clone();
+        saved.snapshot.id.0.push_str("-saved");
+        let mut other = saved.clone();
+        other.snapshot.remote.as_mut().unwrap().pr += 1;
+        for (request, next) in [
+            (OpenRequest::Fixture("Untouched".into()), review),
+            (OpenRequest::Resume(saved.snapshot.id.clone()), saved),
+            (OpenRequest::Fixture("Another Change".into()), other),
+        ] {
+            visual.update(|_, cx| {
+                app.update(cx, |a, cx| {
+                    a.services = Arc::new(Offline {
+                        next: Some(next),
+                        discussions: Some(discussion_list(1)),
+                    });
+                    let active = a.active.as_mut().unwrap();
+                    active.view_ack = active.view.revision;
+                    let refresh = !matches!(request, OpenRequest::Resume(_));
+                    a.open(request, refresh, cx);
+                    assert!(a.loading);
+                })
+            });
+            visual.run_until_parked();
+            visual.update(|_, cx| {
+                app.update(cx, |a, _| {
+                    assert!(!a.loading && a.offered.is_none());
+                    assert!(matches!(a.conversation.list, Load::NotLoaded));
+                    // The next transition must not inherit this review's opt-in.
+                    a.conversation.list = Load::Loaded(discussions(1));
+                })
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn same_head_refresh_reopens_the_discussion_and_retires_old_reads(cx: &mut TestAppContext) {
+        use crate::app::rich_ownership_test::{Offline, rooted_workbench};
+        use crate::review_panels::ContextKind;
+        use diffz_core::provider::OpenRequest;
+        use std::sync::Arc;
+
+        let (app, visual) = rooted_workbench(cx);
+        let review = entire_review();
+        let id = review.snapshot.id.clone();
+        let head = review.snapshot.remote.as_ref().unwrap().head.as_str();
+        let key = format!("resolved-{}-d0", id.0);
+        let mut reopened = discussion_list(1);
+        reopened.items[0].resolved = false;
+        reopened.items[0].updated_at = "2026-11-10T00:00:00Z".into();
+        let refresh = |a: &mut super::Workbench, cx: &mut gpui_kit::Context<super::Workbench>| {
+            let active = a.active.as_mut().unwrap();
+            active.view_ack = active.view.revision;
+            a.open(OpenRequest::Fixture("Change".into()), true, cx);
+            assert!(a.loading, "{}", a.status);
+        };
+        visual.update(|window, cx| {
+            app.update(cx, |a, cx| {
+                a.services = Arc::new(Offline {
+                    next: Some(review.clone()),
+                    discussions: Some(discussion_list(1)),
+                });
+                a.install(review.clone(), vec![], cx);
+                a.inspector_visible = true;
+                a.choose_kind(ContextKind::Comments, window, cx);
+                a.load_conversation(cx);
+            });
+        });
+        visual.run_until_parked();
+        let detail = visual.update(|window, cx| {
+            assert!(app.read(cx).conversation.visible()[0].1.resolved);
+            window.render_frame(cx);
+            for _ in 0..5 {
+                window.press("tab", cx);
+            }
+            crate::app::context_panel_test::assert_visible_focus(
+                window,
+                "overview-scroll-comments",
+                key.clone(),
+            );
+            app.update(cx, |a, cx| {
+                let (ticket, _) = a.conversation.select(0, &id, head).unwrap();
+                a.services = Arc::new(Offline {
+                    next: Some(review.clone()),
+                    discussions: Some(reopened),
+                });
+                refresh(a, cx);
+                ticket
+            })
+        });
+        visual.run_until_parked();
+        let old_list = visual.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(detail.cancel.cancelled());
+            assert!(app.read(cx).context_selector.is_focused(window));
+            assert!(window.try_find(key).is_none());
+            assert!(
+                window
+                    .try_find(("entire-conversation-row", 0usize))
+                    .is_some()
+            );
+            app.update(cx, |a, cx| {
+                let state = &mut a.conversation;
+                assert!(!state.visible()[0].1.resolved);
+                assert!(!state.is_selected(&id, 0));
+                assert!(matches!(state.thread, Load::NotLoaded));
+                state.select(0, &id, head).unwrap();
+                let stale = DiscussionDetail {
+                    discussion: discussion_list(1).items.remove(0),
+                    messages: vec![],
+                    event_cursor: "old".into(),
+                };
+                assert!(!state.finish_thread(&detail, Some((&id, head)), Ok(stale)));
+                let pending = state.begin(&id, head);
+                refresh(a, cx);
+                pending
+            })
+        });
+        visual.run_until_parked();
+        visual.update(|_, cx| {
+            app.update(cx, |a, _| {
+                assert!(old_list.cancel.cancelled());
+                assert!(
+                    !a.conversation
+                        .finish(&old_list, Some((&id, head)), Ok(discussions(1)))
+                );
+                assert!(!a.conversation.visible()[0].1.resolved);
+            })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn newer_detail_reopens_in_place_and_long_messages_cannot_fold_offscreen(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::app::{
+            context_panel_test::assert_visible_focus, rich_ownership_test::rooted_workbench,
+        };
+        use crate::review_panels::ContextKind;
+        use gpui_kit::{px, size};
+        for (updated, reopened, wheel) in [
+            ("2026-11-09T01:00:00.1+01:00", true, false),
+            ("2026-11-09T01:00:00+02:00", false, false),
+            ("2026-11-09T01:00:00.1+01:00", true, true),
+        ] {
+            let (app, visual) = rooted_workbench(cx);
+            visual.simulate_resize(size(px(900.), px(620.)));
+            visual.update(|w, cx| {
+                let review = entire_review();
+                let snapshot = review.snapshot.id.clone();
+                let head = review.snapshot.remote.as_ref().unwrap().head.clone();
+                app.update(cx, |a, cx| {
+                    a.install(review, vec![], cx);
+                    a.inspector_visible = true;
+                    a.overview_width = 280.;
+                    a.conversation.list = Load::Loaded(discussions(if wheel { 20 } else { 1 }));
+                    a.choose_kind(ContextKind::Comments, w, cx);
+                });
+                w.render_frame(cx);
+                let list = "overview-scroll-comments";
+                let key = format!("resolved-{}-d0", snapshot.0);
+                for _ in 0..5 { w.press("tab", cx); }
+                assert_visible_focus(w, list, key.clone());
+                let opener = w.focused(cx).unwrap();
+                w.press("enter", cx);
+                let away = wheel.then(|| {
+                    use gpui_kit::{ScrollDelta, point};
+                    w.render_frame(cx);
+                    w.scroll(list, ScrollDelta::Pixels(point(px(0.), px(-440.))), cx);
+                    w.render_frame(cx);
+                    assert!(!w.find(key.clone()).visible());
+                    w.find(key.clone()).bounds().top()
+                });
+                app.update(cx, |a, cx| {
+                    let state = &mut a.conversation;
+                    let ticket = state.ticket(&snapshot, &head, state.thread_cancel.clone());
+                    let mut detail: DiscussionDetail = serde_json::from_value(serde_json::json!({
+                        "discussion":{"id":"other", "trail_id":"change", "title":"Fixed?", "kind":"general",
+                        "resolved":false, "message_count":1, "created_at":"", "updated_at":updated,
+                        "participants":null,"created_by_identity":null,"resolved_by_identity":null,"review_comment":null},
+                        "messages":[{"id":"m","author":"Reader", "identity":null,"created_at":"", "body":"A long discussion. ".repeat(200), "replies":null}], "event_cursor":"6"
+                    })).unwrap();
+                    assert!(!state.finish_thread(&ticket, Some((&snapshot, &head)), Ok(detail.clone())));
+                    detail.discussion.id = "d0".into();
+                    assert!(state.finish_thread(&ticket, Some((&snapshot, &head)), Ok(detail)));
+                    cx.notify();
+                });
+                w.render_frame(cx);
+                w.render_frame(cx);
+                assert!(opener.is_focused(w));
+                assert_eq!(w.try_find(key.clone()).is_none(), reopened);
+                let detail = ("entire-detail", 0usize);
+                assert!(w.try_find(detail).is_some());
+                if let Some(top) = away {
+                    let card = ("entire-conversation-row", 0usize);
+                    assert!(!w.find(card).visible());
+                    // Replacing the disclosure adds the card's one-pixel border.
+                    assert!((w.find(card).bounds().top() - top).abs() <= px(1.));
+                    w.press("space", cx);
+                    w.render_frame(cx);
+                    assert!(w.try_find(detail).is_some());
+                    assert_eq!(w.find(list).focused(), Some(true));
+                    w.press("home", cx);
+                    assert_visible_focus(w, list, card);
+                } else if reopened {
+                    let card = ("entire-conversation-row", 0usize);
+                    assert_visible_focus(w, list, card);
+                    w.press("space", cx);
+                    w.render_frame(cx);
+                    assert!(w.try_find(detail).is_none());
+                    assert!(w.try_find(key).is_none());
+                    assert_visible_focus(w, list, card);
+                } else {
+                    assert_visible_focus(w, list, key.clone());
+                    w.press("pagedown", cx);
+                    w.press("pagedown", cx);
+                    assert!(!w.find(key).visible());
+                    assert_eq!(w.find(list).focused(), Some(true));
+                    w.press("space", cx);
+                    w.render_frame(cx);
+                    assert!(w.try_find(detail).is_some());
+                }
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn entire_pager_moves_from_last_disclosure_to_first_on_next_page(cx: &mut TestAppContext) {
+        use crate::app::{
+            context_panel_test::assert_visible_focus, rich_ownership_test::rooted_workbench,
+        };
+        use crate::review_panels::ContextKind;
+        use gpui_kit::{px, size};
+        let (app, visual) = rooted_workbench(cx);
+        visual.simulate_resize(size(px(900.), px(620.)));
+        visual.update(|w, cx| {
+            let review = entire_review();
+            let snapshot = review.snapshot.id.clone();
+            app.update(cx, |a, cx| {
+                a.install(review, vec![], cx);
+                a.inspector_visible = true;
+                a.overview_width = 280.;
+                a.conversation.list = Load::Loaded(discussions(25));
+                a.choose_kind(ContextKind::Comments, w, cx);
+            });
+            w.render_frame(cx);
+            for _ in 0..5 {
+                w.press("tab", cx);
+            }
+            for i in [20, 0] {
+                for key in ["end", "tab", "enter"] {
+                    w.press(key, cx);
+                }
+                w.render_frame(cx);
+                w.simulate_next_frame(cx);
+                w.render_frame(cx);
+                assert_visible_focus(
+                    w,
+                    "overview-scroll-comments",
+                    format!("resolved-{}-d{i}", snapshot.0),
+                );
+            }
+        });
     }
 
     fn placed(snapshot: &Snapshot) -> super::Rows {

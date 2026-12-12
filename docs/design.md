@@ -251,6 +251,20 @@ state directory and opens no review.
   tooltip and an accessory button, `section_label`, `SectionHeading`, `Card`
   (`flat` drops its frame for a surface that already is a card, such as a
   popover) and `Row`.
+- `excerpt.rs`: `excerpt` shows code above a thread, never a control inside
+  its opener. It takes a verified line range on one side of one loaded hunk.
+  Show the target and at most one neighbour either side, keeping the end of
+  a long range. Give the target's number stronger ink. Use the diff's signs,
+  four-column tabs, syntax spans and word changes, with the colours solved
+  against each line or changed word. Wrap long lines inside the card and
+  show an ellipsis when code extends beyond two visual lines. A line
+  without a verified anchor says the excerpt is unavailable. A file comment
+  has no excerpt. Share row offsets and background highlighting across cards
+  on the same hunk side. Request decoration only where the excerpt meets
+  the visible pane. Cancel work when its last visible reader leaves. Charge
+  repeated parses and different hunks to one budget for the open review;
+  once spent, keep the verified lines readable without decoration. See Rows for both sides and
+  the unavailable state.
 - `frames.rs`: `PanelHeader`, `TitleSelector` (a panel's title as a control
   that opens a menu of the panel's kinds), `panel_summary` with `summary_cell`
   buttons, `Overlay` (a centred modal, Picker
@@ -583,7 +597,14 @@ and a new kind of list copies it.
   author, a time, a place, rendered Markdown and their own actions, which the
   one title line and one detail line of a row cannot hold. They keep the
   card's ground, line and radius, so the panel still reads as one container
-  family.
+  family. Only a discussion Entire explicitly reports as resolved starts as
+  a disclosure. Its button precedes the content it opens; Tab reveals the
+  focused control and Left and Right still change the panel kind. In Comments,
+  Home, End and page keys move list focus to a visible card or disclosure
+  on the new page, or to the list itself when no opener fits. Keep the ring
+  visible through reflow without undoing wheel scrolling. Never activate a
+  control hidden by scrolling. A new page starts at the top.
+  The line reader keeps each thread's messages together under one excerpt.
 - "Nothing to show" is always `panel_empty`, and a wait is `panel_loading`. A
   `note` is extra information beside content, such as where the rows came
   from. A gap the reader has to act on is a `notice`.

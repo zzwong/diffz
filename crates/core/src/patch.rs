@@ -76,6 +76,167 @@ pub struct Hunk {
     pub section: String,
     pub rows: Vec<PatchRow>,
 }
+/// Physical row offsets for the consecutive source lines on one side of a hunk.
+/// An inconsistent header or duplicate coordinate cannot prove an anchor.
+pub struct SideRows {
+    first: u32,
+    offsets: Vec<usize>,
+}
+impl SideRows {
+    pub fn index(hunk: &Hunk, side: Side) -> Option<Self> {
+        let (first, count) = hunk.extent(side);
+        let mut offsets = Vec::new();
+        for (i, row) in hunk.rows.iter().enumerate() {
+            if let Some(n) = row.number(side) {
+                if first.checked_add(offsets.len() as u32)? != n {
+                    return None;
+                }
+                offsets.push(i);
+            }
+        }
+        (offsets.len() == count as usize).then_some(Self { first, offsets })
+    }
+
+    pub fn offset(&self, line: u32) -> Option<usize> {
+        self.offsets
+            .get(line.checked_sub(self.first)? as usize)
+            .copied()
+    }
+}
+impl Hunk {
+    /// Lines consumed before the first row. A zero-length range names the
+    /// preceding line, not the next one (including at the start of a file).
+    fn cursors(&self) -> (u32, u32) {
+        let before = |start: u32, count| start.saturating_sub(u32::from(count != 0));
+        (
+            before(self.old_start, self.old_count),
+            before(self.new_start, self.new_count),
+        )
+    }
+
+    fn end_cursors(&self) -> (u32, u32) {
+        let (old, new) = self.cursors();
+        // The parser rejects overflowing ranges, including in excerpt headers.
+        (old + self.old_count, new + self.new_count)
+    }
+
+    /// Both cursors must meet at the same row boundary. A run of additions
+    /// or removals can leave one cursor unchanged for many rows.
+    fn boundary(rows: &[PatchRow], mut at: (u32, u32), end: (u32, u32)) -> Option<usize> {
+        for (i, row) in rows.iter().enumerate() {
+            if at == end {
+                return Some(i);
+            }
+            if at.0 > end.0 || at.1 > end.1 {
+                return None;
+            }
+            at.0 = row.old_line.unwrap_or(at.0);
+            at.1 = row.new_line.unwrap_or(at.1);
+        }
+        (at == end).then_some(rows.len())
+    }
+
+    /// GitHub can stop the comment's unified hunk at the anchor, before
+    /// the header counts are exhausted. Locate its start on *both* sides,
+    /// then consume exactly the supplied prefix of that sequence of rows.
+    pub fn matches_excerpt(&self, excerpt: &str, side: Side, line: u32) -> bool {
+        self.matches_excerpt_with_end(excerpt, side, line, &[], |side| self.known_end(side))
+    }
+
+    fn known_end(&self, side: Side) -> Option<u32> {
+        let row = self.rows.iter().rev().find(|r| r.number(side).is_some())?;
+        row.number(side).filter(|_| row.ending == LineEnding::None)
+    }
+
+    fn matches_excerpt_with_end(
+        &self,
+        excerpt: &str,
+        side: Side,
+        line: u32,
+        later: &[Hunk],
+        known_end: impl Fn(Side) -> Option<u32>,
+    ) -> bool {
+        let mut lines = excerpt.split_terminator('\n');
+        let Some(header) = lines.next().and_then(|s| hunk_header(s.as_bytes(), 0).ok()) else {
+            return false;
+        };
+        let start = header.cursors();
+        let end = header.end_cursors();
+        let Some(offset) = Self::boundary(&self.rows, self.cursors(), start) else {
+            return false;
+        };
+        let mut rows = &self.rows[offset..];
+        let last = self.end_cursors();
+        if end.0 < last.0 || end.1 < last.1 {
+            let Some(limit) = Self::boundary(rows, start, end) else {
+                return false;
+            };
+            rows = &rows[..limit];
+        } else if end != last
+            && (!self.can_continue_to(later, end)
+                || (end.0 > last.0 && known_end(Side::Left).is_some_and(|n| end.0 > n))
+                || (end.1 > last.1 && known_end(Side::Right).is_some_and(|n| end.1 > n)))
+        {
+            return false;
+        }
+        let mut rows = rows.iter();
+        let mut anchored = false;
+        let mut eof_allowed = false;
+        for text in lines {
+            if text == "\\ No newline at end of file" && eof_allowed {
+                eof_allowed = false;
+                continue;
+            }
+            let Some(row) = rows.next() else { return false };
+            let prefix = match row.kind {
+                RowKind::Context => ' ',
+                RowKind::Removed => '-',
+                RowKind::Added => '+',
+            };
+            let Some(mut source) = text.strip_prefix(prefix) else {
+                return false;
+            };
+            // The last LF can be missing. Only a recorded CRLF allows a
+            // terminator CR; a bare CR before Git's EOF marker is source.
+            if row.ending == LineEnding::CrLf {
+                source = source.strip_suffix('\r').unwrap_or(source);
+            }
+            if source != &*row.text {
+                return false;
+            }
+            eof_allowed = row.ending == LineEnding::None;
+            anchored |= row.number(side) == Some(line);
+        }
+        anchored
+    }
+
+    fn can_continue_to(&self, later: &[Hunk], end: (u32, u32)) -> bool {
+        // Skip whole hunks by their headers. Only the hunk containing the
+        // endpoint can require inspecting rows. An unseen tail is not EOF.
+        let i = later.partition_point(|h| {
+            let last = h.end_cursors();
+            last.0 <= end.0 && last.1 <= end.1
+        });
+        let Some(next) = later.get(i) else {
+            return true;
+        };
+        let start = next.cursors();
+        if end.0 >= start.0 && end.1 >= start.1 {
+            return Self::boundary(&next.rows, start, end).is_some();
+        }
+        // Omitted context advances both sides together. A range cannot
+        // enter the next hunk on one side while still in the gap on the other.
+        let prev = later[..i].last().unwrap_or(self).end_cursors();
+        end.0 <= start.0 && end.1 <= start.1 && end.0 - prev.0 == end.1 - prev.1
+    }
+
+    fn extent(&self, side: Side) -> (u32, u32) {
+        match side {
+            Side::Left => (self.old_start, self.old_count),
+            Side::Right => (self.new_start, self.new_count),
+        }
+    }
+}
 /// Ends the header line a hosted patch writes for a file whose lines the provider left out. Such a
 /// file has `---`/`+++` headers and no hunks, which otherwise reads as an empty file.
 pub const OMITTED_TEXT: &str = "omitted its text";
@@ -319,6 +480,72 @@ impl FileChange {
             .flat_map(|h| &h.rows)
             .filter(|r| r.kind == RowKind::Removed)
             .count()
+    }
+    /// The last line on either side can be in a later hunk than the anchor.
+    pub fn matches_excerpt(&self, excerpt: &str, side: Side, line: u32) -> bool {
+        self.matches_excerpt_with_listing(excerpt, side, line, false)
+    }
+
+    /// A verified empty head tightens the bound without rewriting the patch's object IDs.
+    pub fn matches_excerpt_with_listing(
+        &self,
+        excerpt: &str,
+        side: Side,
+        line: u32,
+        empty_head: bool,
+    ) -> bool {
+        let Some(i) = self.range_hunk(side, line, line) else {
+            return false;
+        };
+        self.hunks[i].matches_excerpt_with_end(excerpt, side, line, &self.hunks[i + 1..], |side| {
+            if empty_head && side == Side::Right {
+                Some(0)
+            } else {
+                self.known_end(side)
+            }
+        })
+    }
+
+    fn known_end(&self, side: Side) -> Option<u32> {
+        let (path, oid) = match side {
+            Side::Left => (&self.old_path, self.old_oid.as_deref()),
+            Side::Right => (&self.new_path, self.new_oid.as_deref()),
+        };
+        if path.is_none() || oid.is_some_and(is_empty_blob) {
+            return Some(0);
+        }
+        self.hunks
+            .iter()
+            .rev()
+            .find(|h| h.extent(side).1 != 0)?
+            .known_end(side)
+    }
+
+    /// Find a single loaded hunk covering the range, without scanning its rows.
+    /// Check its coordinates with `SideRows` before displaying source.
+    pub fn range_hunk(&self, side: Side, start: u32, end: u32) -> Option<usize> {
+        match side {
+            Side::Left if self.old_path.is_none() || self.kind == ChangeKind::Added => return None,
+            Side::Right if self.new_path.is_none() || self.kind == ChangeKind::Deleted => {
+                return None;
+            }
+            _ => {}
+        }
+        if self.content != ContentKind::Text || start == 0 || start > end || end - start > 10_000 {
+            return None;
+        }
+        let mut found = None;
+        for (i, hunk) in self.hunks.iter().enumerate() {
+            let (first, count) = hunk.extent(side);
+            if count == 0 || end < first || start.saturating_sub(first) >= count {
+                continue;
+            }
+            if found.is_some() || start < first || end - first >= count {
+                return None;
+            }
+            found = Some(i);
+        }
+        found
     }
     pub fn eligible(&self, side: Side, start: u32, end: u32) -> bool {
         self.content == ContentKind::Text

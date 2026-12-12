@@ -96,6 +96,91 @@ fn a_truncated_cli_diagnostic_ends_with_only_an_ellipsis() {
 
 #[test]
 #[cfg(unix)]
+fn empty_head_bounds_survive_github_snapshot_and_sqlite_resume() {
+    use diffz_adapters::{github::GithubReader, store::Store};
+    use diffz_core::{
+        domain::{Side, Snapshot, SourcePoint},
+        patch::parse_patch,
+        review_details::{ThreadIndex, ThreadLocation},
+    };
+    use std::fs;
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let gh = dir.join("gh");
+    fake_cli::write_executable(
+        &gh,
+        r#"#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+for endpoint do :; done
+case "$*" in
+    *application/vnd.github.diff*)
+        if [ ! -s diff ]; then printf 'HTTP/2 406\r\n\r\n{}'; exit 1; fi
+        printf 'HTTP/2 200\r\n\r\n'; cat diff; exit ;;
+esac
+printf 'HTTP/2 200\r\n\r\n'
+case "$endpoint" in
+    user) echo '{"login":"demo"}' ;;
+    */pulls/1) echo '{"title":"Demo","changed_files":1,"state":"open","base":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","repo":{"name":"r","id":1,"owner":{"login":"o"}}},"head":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}' ;;
+    */compare/*) echo '{"merge_base_commit":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}' ;;
+    */files\?*) printf '%s' '[{"filename":"f","status":"modified","changes":1,"additions":0,"deletions":1,"sha":"e69de29bb2d1d6434b8b29ae775ad8c2e48c5391","patch":"@@ -1 +0,0 @@\n-value"}]' ;;
+    */pulls/1/comments\?*) cat comments ;;
+    *) echo '[]' ;;
+esac
+"#,
+    );
+    let reader = GithubReader::new(gh);
+    let addr = PrAddress::parse("o/r#1").unwrap();
+    let store = Store::open(dir).unwrap();
+    for index in [
+        "index 6d4e150796aec4d9ee5a728616ba079ea2121ab3..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391 100644\n",
+        "index 6d4e150..e69de29 100644\n",
+        "",
+    ] {
+        let hunk = "@@ -1 +0,0 @@\n-value";
+        let diff = format!("diff --git a/f b/f\n{index}--- a/f\n+++ b/f\n{hunk}\n");
+        // The 406 response leaves only the hunk from the file listing, without an index.
+        fs::write(dir.join("diff"), if index.is_empty() { "" } else { &diff }).unwrap();
+        for (prefix, valid) in [("@@ -1 +1 @@\n-value", false), (hunk, true)] {
+            let comments = serde_json::json!([{"id":1,"user":{"login":"Bo"},"body":"Keep",
+                "path":"f","side":"LEFT","line":1,"commit_id":"b".repeat(40),"diff_hunk":prefix}]);
+            fs::write(dir.join("comments"), comments.to_string()).unwrap();
+            let snapshot = reader.snapshot(&addr, Default::default()).unwrap();
+            let patch = parse_patch(diff.as_bytes(), Default::default()).unwrap();
+            let original = Snapshot::new(String::new(), patch, snapshot.remote.clone(), vec![]);
+            assert_eq!(snapshot.id, original.id);
+            store.put_snapshot(&snapshot).unwrap();
+            let saved = store.snapshot(&snapshot.id).unwrap();
+            let point = SourcePoint {
+                snapshot: original.id,
+                file: original.patch.files[0].id.clone(),
+                side: Side::Left,
+                line: 1,
+                byte_column: 0,
+            };
+            for review in [&snapshot, &saved] {
+                let threads = ThreadIndex::new(review);
+                assert_eq!(review.comments[0].body, "Keep");
+                assert_eq!(review.comments[0].side, valid.then_some(Side::Left));
+                assert_eq!(
+                    threads.markers(&point.file).contains(&(Side::Left, 1)),
+                    valid
+                );
+                if valid {
+                    assert_eq!(threads.location(1), ThreadLocation::Line(point.clone()));
+                    assert_eq!(threads.roots_at(review, &point), [1]);
+                } else {
+                    assert_eq!(threads.location(1), ThreadLocation::Outdated);
+                    assert!(threads.roots_at(review, &point).is_empty());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[cfg(unix)]
 fn pipelined_snapshot_rechecks_head_and_account_and_refetches_after_a_move() {
     use diffz_adapters::github::GithubReader;
     use diffz_core::{provider::Cancellation, review_details::CheckCollection};

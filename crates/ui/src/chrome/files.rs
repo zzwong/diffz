@@ -401,9 +401,10 @@ impl Workbench {
             .as_ref()
             .map(|a| a.view.preferences.clone())
             .unwrap_or_default();
-        let counts = snapshot
+        let counts = self
+            .active
             .as_ref()
-            .map(|s| diffz_core::review_details::thread_counts(&s.comments))
+            .map(|a| a.threads.counts())
             .unwrap_or_default();
         let mut marks: std::collections::HashMap<
             String,

@@ -208,6 +208,8 @@ fn unified_context_finds_threads_from_the_other_side() {
         side: Some(Side::Left),
         line: Some(1),
         start_line: None,
+        start_side: None,
+        gitlab_refs: None,
         file_level: Some(false),
         body: "text".into(),
         author: "reviewer".into(),
@@ -245,6 +247,8 @@ fn file_thread_has_a_location_and_appears_in_file_panel() {
         side: Some(Side::Right),
         line: None,
         start_line: None,
+        start_side: None,
+        gitlab_refs: None,
         file_level: Some(true),
         body: "file note".into(),
         author: "reviewer".into(),
@@ -287,9 +291,39 @@ fn legacy_thread_without_anchor_kind_deserializes() {
 }
 
 #[test]
-fn file_thread_from_an_older_head_is_outdated() {
+fn legacy_line_threads_require_the_exact_side_path_and_revision() {
     use diffz_core::domain::*;
-    let mut snapshot = Snapshot::new(
+    let patch = parse_patch(b"diff --git a/old.rs b/new.rs\nrename from old.rs\nrename to new.rs\n--- a/old.rs\n+++ b/new.rs\n@@ -2 +2,2 @@\n-old\n+new\n+extra\n", ParseLimits::default()).unwrap();
+    let mut snapshot = Snapshot::new("test".into(), patch, None, vec![comment(1, 1, "old.rs")]);
+    let mut value = serde_json::to_value(&snapshot).unwrap();
+    let stored = value["comments"][0].as_object_mut().unwrap();
+    stored.remove("file_level");
+    stored.remove("created_at");
+    snapshot = serde_json::from_value(value).unwrap();
+    assert!(snapshot.verify_identity());
+    let mut c = snapshot.comments[0].clone();
+    c.side = Some(Side::Left);
+    c.line = Some(2);
+    assert!(matches!(
+        thread_location(&snapshot, &c),
+        ThreadLocation::Line(_)
+    ));
+    c.line = Some(3);
+    assert_eq!(thread_location(&snapshot, &c), ThreadLocation::Outdated);
+    c.side = Some(Side::Right);
+    assert_eq!(thread_location(&snapshot, &c), ThreadLocation::Outdated);
+    c.path = "new.rs".into();
+    assert!(matches!(
+        thread_location(&snapshot, &c),
+        ThreadLocation::Line(_)
+    ));
+    c.commit_id = "unverified".into();
+    assert_eq!(thread_location(&snapshot, &c), ThreadLocation::Outdated);
+}
+
+fn hosted_snapshot() -> diffz_core::domain::Snapshot {
+    use diffz_core::domain::*;
+    Snapshot::new(
         "test".into(),
         parse_patch(
             include_bytes!("../../../fixtures/review-flow/change.patch"),
@@ -306,9 +340,9 @@ fn file_thread_from_an_older_head_is_outdated() {
             },
             account: "reviewer".into(),
             pr: 1,
-            target_tip: "base".into(),
-            comparison_base: "base".into(),
-            head: "new-head".into(),
+            target_tip: "c".repeat(40),
+            comparison_base: "a".repeat(40),
+            head: "b".repeat(40),
             open: true,
             draft: false,
             merged: false,
@@ -317,7 +351,13 @@ fn file_thread_from_an_older_head_is_outdated() {
             entire: None,
         }),
         vec![],
-    );
+    )
+}
+
+#[test]
+fn file_thread_from_an_older_head_is_outdated() {
+    use diffz_core::domain::*;
+    let mut snapshot = hosted_snapshot();
     let root = ThreadComment {
         id: 12,
         root_id: 12,
@@ -325,6 +365,8 @@ fn file_thread_from_an_older_head_is_outdated() {
         side: Some(Side::Right),
         line: None,
         start_line: None,
+        start_side: None,
+        gitlab_refs: None,
         file_level: Some(true),
         body: "file note".into(),
         author: "reviewer".into(),
@@ -341,6 +383,258 @@ fn file_thread_from_an_older_head_is_outdated() {
     };
     assert_eq!(thread_location(&snapshot, &root), ThreadLocation::Outdated);
     assert!(thread_roots_at(&snapshot, &point).is_empty());
+    let mut line = root;
+    line.file_level = Some(false);
+    line.line = Some(12);
+    for side in [Side::Left, Side::Right] {
+        line.side = Some(side);
+        for revision in [
+            "",
+            "old-head",
+            "base",
+            "new-head",
+            &"a".repeat(40),
+            &"b".repeat(39),
+            &"B".repeat(40),
+            &"b".repeat(40),
+        ] {
+            line.commit_id = revision.into();
+            assert_eq!(
+                matches!(thread_location(&snapshot, &line), ThreadLocation::Line(_)),
+                revision == "b".repeat(40) || revision == "B".repeat(40)
+            );
+        }
+    }
+}
+
+#[test]
+fn renamed_threads_follow_provider_paths_in_the_gutter_and_reader() {
+    use diffz_core::domain::*;
+    let patch = parse_patch(b"diff --git a/old.rs b/new.rs\nrename from old.rs\nrename to new.rs\n--- a/old.rs\n+++ b/new.rs\n@@ -10,2 +10,2 @@\n context\n-old\n+new\n", ParseLimits::default()).unwrap();
+    for (provider, path, wrong) in [
+        (ProviderId::GITHUB, "new.rs", "old.rs"),
+        (ProviderId::GITLAB, "old.rs", "new.rs"),
+    ] {
+        let mut target = hosted_snapshot().remote.unwrap();
+        target.provider = provider;
+        let mut root = comment(1, 1, path);
+        root.side = Some(Side::Left);
+        root.line = Some(11);
+        root.start_side = root.side;
+        root.start_line = Some(10);
+        root.commit_id = target.head.clone();
+        if target.provider == ProviderId::GITLAB {
+            root.gitlab_refs = Some(GitlabRefs {
+                base_sha: target.comparison_base.clone(),
+                start_sha: target.target_tip.clone(),
+                ..Default::default()
+            });
+        }
+        let mut s = Snapshot::new(
+            "test".into(),
+            patch.clone(),
+            Some(target),
+            vec![root.clone()],
+        );
+        let point = SourcePoint {
+            snapshot: s.id.clone(),
+            file: s.patch.files[0].id.clone(),
+            side: Side::Left,
+            line: 11,
+            byte_column: 0,
+        };
+        let index = ThreadIndex::new(&s);
+        assert_eq!(index.location(1), ThreadLocation::Line(point.clone()));
+        assert!(index.markers(&point.file).contains(&(Side::Left, 11)));
+        assert_eq!(index.counts().get("new.rs"), Some(&1));
+        assert_eq!(thread_roots_at(&s, &point), [1]);
+        let context = SourcePoint {
+            side: Side::Right,
+            line: 10,
+            ..point.clone()
+        };
+        assert_eq!(thread_roots_at(&s, &context), [1]);
+        let mut reply = root.clone();
+        reply.id = 2;
+        s.comments.push(reply);
+        for invalid in [
+            ThreadComment {
+                path: wrong.into(),
+                ..root.clone()
+            },
+            ThreadComment {
+                start_line: Some(9),
+                ..root.clone()
+            },
+            ThreadComment {
+                start_side: Some(Side::Right),
+                ..root.clone()
+            },
+            ThreadComment {
+                commit_id: "d".repeat(40),
+                ..root.clone()
+            },
+        ] {
+            s.comments[0] = invalid;
+            let index = ThreadIndex::new(&s);
+            assert_eq!(index.location(1), ThreadLocation::Outdated);
+            assert!(index.markers(&point.file).is_empty());
+            assert!(index.roots_at(&s, &point).is_empty());
+        }
+    }
+}
+
+#[test]
+fn gitlab_coordinates_and_paths_must_describe_one_change_after_resume() {
+    use diffz_core::domain::*;
+    let patch = parse_patch(b"diff --git a/old.rs b/new.rs\nrename from old.rs\nrename to new.rs\n--- a/old.rs\n+++ b/new.rs\n@@ -1,3 +1,4 @@\n context\n-old\n+new\n+extra\n last\n", Default::default()).unwrap();
+    let mut target = hosted_snapshot().remote.unwrap();
+    target.provider = ProviderId::GITLAB;
+    let mut root = comment(1, 1, "new.rs");
+    root.commit_id = target.head.clone();
+    root.side = Some(Side::Right);
+    root.start_side = root.side;
+    root.start_line = Some(1);
+    root.line = Some(4);
+    root.gitlab_refs = Some(GitlabRefs {
+        base_sha: target.comparison_base.clone(),
+        start_sha: target.target_tip.clone(),
+        other_path: Some("old.rs".into()),
+        other_line: Some(3),
+        other_start_line: Some(1),
+        ..Default::default()
+    });
+    let mut s = Snapshot::new("test".into(), patch, Some(target), vec![root.clone()]);
+    let check = |s: &Snapshot, valid: bool| {
+        let saved: Snapshot = serde_json::from_slice(&serde_json::to_vec(s).unwrap()).unwrap();
+        assert!(saved.verify_identity());
+        let index = ThreadIndex::new(&saved);
+        assert_eq!(matches!(index.location(1), ThreadLocation::Line(_)), valid);
+        assert_eq!(!index.markers(&saved.patch.files[0].id).is_empty(), valid);
+    };
+    check(&s, true);
+    let hash = "0973b0b779533bb9fb584987e16ebcddbfe706f1"; // a.rs, not new.rs
+    s.comments[0].gitlab_refs.as_mut().unwrap().line_code = Some(format!("{hash}_3_4"));
+    check(&s, false);
+    s.comments[0] = root.clone();
+    s.comments[0].gitlab_refs.as_mut().unwrap().other_start_line = Some(2);
+    check(&s, false);
+    root.start_side = None;
+    root.start_line = None;
+    root.gitlab_refs.as_mut().unwrap().other_start_line = None;
+    for (here, there, valid) in [
+        (1, 1, true),
+        (2, 1, false),
+        (2, 2, false),
+        (4, 3, true),
+        (4, 4, false),
+    ] {
+        root.line = Some(here);
+        root.gitlab_refs.as_mut().unwrap().other_line = Some(there);
+        s.comments[0] = root.clone();
+        check(&s, valid);
+    }
+    root.side = Some(Side::Left);
+    root.path = "old.rs".into();
+    root.line = Some(2);
+    root.gitlab_refs.as_mut().unwrap().other_line = None;
+    for (path, valid) in [("different.rs", false), ("new.rs", true)] {
+        root.gitlab_refs.as_mut().unwrap().other_path = Some(path.into());
+        s.comments[0] = root.clone();
+        check(&s, valid);
+    }
+}
+
+#[test]
+fn a_replacement_hunk_cannot_create_an_absent_file_side() {
+    use diffz_core::domain::*;
+    for (old, new, missing) in [
+        ("/dev/null", "b/a.rs", Side::Left),
+        ("a/a.rs", "/dev/null", Side::Right),
+    ] {
+        let patch =
+            format!("diff --git a/a.rs b/a.rs\n--- {old}\n+++ {new}\n@@ -1 +1 @@\n-old\n+new\n");
+        let mut root = comment(1, 1, "a.rs");
+        root.side = Some(missing);
+        root.line = Some(1);
+        root.commit_id = "b".repeat(40);
+        let s = Snapshot::new(
+            "test".into(),
+            parse_patch(patch.as_bytes(), Default::default()).unwrap(),
+            hosted_snapshot().remote,
+            vec![root],
+        );
+        let index = ThreadIndex::new(&s);
+        assert_eq!(index.location(1), ThreadLocation::Outdated);
+        assert!(index.markers(&s.patch.files[0].id).is_empty());
+    }
+}
+
+#[test]
+fn only_full_hex_revisions_are_comparable() {
+    use diffz_core::domain::same_object_id;
+    for size in [40, 64] {
+        assert!(same_object_id(&"a".repeat(size), &"A".repeat(size)));
+        assert!(!same_object_id(&"a".repeat(size), &"b".repeat(size)));
+    }
+    for id in ["", "abc123", "opaque", &"x".repeat(40), &"f".repeat(41)] {
+        assert!(!same_object_id(id, id));
+        assert!(!same_object_id(id, &id.to_uppercase()));
+    }
+}
+
+#[test]
+fn a_saved_comparison_must_prove_both_ends_and_both_sides() {
+    use diffz_core::domain::*;
+    let mut s = hosted_snapshot();
+    let mut c = comment(1, 1, "src/review.rs");
+    c.body = "Keep this".into();
+    c.commit_id = "B".repeat(40);
+    c.line = Some(12);
+    c.side = Some(Side::Left);
+    c.start_line = Some(11);
+    for side in [None, Some(Side::Right)] {
+        c.start_side = side;
+        assert_eq!(thread_location(&s, &c), ThreadLocation::Outdated);
+    }
+    c.start_side = c.side;
+    assert!(matches!(thread_location(&s, &c), ThreadLocation::Line(_)));
+    let mut remote = s.remote.take().unwrap();
+    remote.provider = ProviderId::GITLAB;
+    s = Snapshot::new("test".into(), s.patch, Some(remote), vec![c.clone()]);
+    let legacy = serde_json::to_value(&s).unwrap();
+    assert!(legacy["comments"][0].get("gitlab_refs").is_none());
+    let legacy: Snapshot = serde_json::from_value(legacy).unwrap();
+    assert!(legacy.verify_identity());
+    assert_eq!(legacy.comments[0].body, "Keep this");
+    assert_eq!(
+        thread_location(&legacy, &legacy.comments[0]),
+        ThreadLocation::Outdated
+    );
+    for (base, start, verified) in [
+        ("A", "C", true),
+        ("d", "c", false),
+        ("a", "d", false),
+        ("", "c", false),
+        ("a", "", false),
+    ] {
+        c.gitlab_refs = Some(GitlabRefs {
+            base_sha: base.repeat(40),
+            start_sha: start.repeat(40),
+            ..Default::default()
+        });
+        s.comments[0] = c.clone();
+        let saved: Snapshot = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
+        assert!(saved.verify_identity());
+        assert_eq!(saved.id, legacy.id);
+        assert_eq!(
+            matches!(
+                thread_location(&saved, &saved.comments[0]),
+                ThreadLocation::Line(_)
+            ),
+            verified
+        );
+    }
 }
 
 #[test]
@@ -374,6 +668,8 @@ fn comment(id: u64, root_id: u64, path: &str) -> diffz_core::domain::ThreadComme
         side: None,
         line: None,
         start_line: None,
+        start_side: None,
+        gitlab_refs: None,
         file_level: None,
         body: String::new(),
         author: "reviewer".into(),

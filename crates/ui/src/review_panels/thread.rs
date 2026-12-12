@@ -12,23 +12,15 @@ use crate::{
 use diffz_core::{
     annotation::{Anchor, Severity},
     domain::*,
-    review_details::{
-        ThreadLocation, short_timestamp, thread_location, thread_roots_at, visible_markdown,
-    },
+    review_details::{ThreadLocation, short_timestamp, visible_markdown},
 };
 use gpui_kit::{prelude::*, *};
 
 impl Workbench {
     fn thread_target(&self, root: u64) -> Option<(ThreadComment, ThreadLocation)> {
         let a = self.active.as_ref()?;
-        let comment = a
-            .snapshot
-            .comments
-            .iter()
-            .find(|c| c.id == root)
-            .or_else(|| a.snapshot.comments.iter().find(|c| c.root_id == root))
-            .cloned()?;
-        let location = thread_location(&a.snapshot, &comment);
+        let comment = a.snapshot.comments[a.threads.group(root)?.root].clone();
+        let location = a.threads.location(root);
         Some((comment, location))
     }
     /// Select and highlight a thread line from the overview without opening the reader.
@@ -63,7 +55,7 @@ impl Workbench {
             }
             ThreadLocation::Outdated => {
                 self.status = format!(
-                    "{} · {}'s thread is outdated; this revision has no matching location",
+                    "{} · Location unavailable for {}'s thread.",
                     comment.path, comment.author
                 );
             }
@@ -199,14 +191,15 @@ impl Workbench {
         let roots = if let Some(root) = self.thread_root {
             vec![root]
         } else {
-            source.map_or_else(Vec::new, |s| thread_roots_at(&active.snapshot, &s.end))
+            source.map_or_else(Vec::new, |s| {
+                active.threads.roots_at(&active.snapshot, &s.end)
+            })
         };
-        let comments: Vec<_> = active
-            .snapshot
-            .comments
-            .iter()
-            .filter(|c| roots.contains(&c.root_id))
+        let groups: Vec<_> = roots
+            .into_iter()
+            .filter_map(|id| active.threads.group(id))
             .collect();
+        let comments = &active.snapshot.comments;
         // Keep the moving endpoint for placement, not for range ordering.
         let range = source.map(|s| {
             (
@@ -249,11 +242,8 @@ impl Workbench {
                 };
                 (Some(path), detail)
             }
-            (None, _) => match comments.first() {
-                Some(c) => (
-                    Some(c.path.clone()),
-                    "comment from an earlier revision".to_string(),
-                ),
+            (None, _) => match groups.first().map(|g| &comments[g.root]) {
+                Some(c) => (Some(c.path.clone()), "location unavailable".to_string()),
                 None => (None, String::new()),
             },
         };
@@ -350,7 +340,7 @@ impl Workbench {
                         )),
                 );
         }
-        if !comments.is_empty() {
+        if !groups.is_empty() {
             let mut thread = div()
                 .id("line-thread-scroll")
                 .flex()
@@ -361,47 +351,54 @@ impl Workbench {
                         .track_scroll(&self.thread_scroll)
                         .overflow_y_scroll()
                 });
-            for c in comments {
-                thread = thread.child(
-                    div()
-                        .id(("line-thread-comment", c.id as usize))
-                        .flex()
-                        .flex_col()
-                        .gap(SPACE_4)
-                        .flex_shrink_0()
-                        .pb(SPACE_12)
-                        .border_b_1()
-                        .border_color(skin.border)
-                        .child(
-                            div()
-                                .flex()
-                                .items_baseline()
-                                .gap(SPACE_8)
-                                .child(
-                                    div()
-                                        .ty(Ty::Heading)
-                                        .text_color(skin.ink(Ink::Text, skin.ground(on)))
-                                        .child(c.author.clone()),
-                                )
-                                .when_some(c.created_at.as_deref(), |d, at| {
-                                    d.child(
+            for group in groups {
+                let root = &comments[group.root];
+                let location = active.threads.location(root.root_id);
+                thread = thread.children(self.thread_excerpt(root, &location));
+                for &index in &group.messages {
+                    let c = &comments[index];
+                    thread = thread.child(
+                        div()
+                            .id(("line-thread-comment", c.id as usize))
+                            .test_support()
+                            .flex()
+                            .flex_col()
+                            .gap(SPACE_4)
+                            .flex_shrink_0()
+                            .pb(SPACE_12)
+                            .border_b_1()
+                            .border_color(skin.border)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_baseline()
+                                    .gap(SPACE_8)
+                                    .child(
                                         div()
-                                            .ty(Ty::Caption)
-                                            .text_color(skin.ink(Ink::Muted, skin.ground(on)))
-                                            .child(short_timestamp(at)),
+                                            .ty(Ty::Heading)
+                                            .text_color(skin.ink(Ink::Text, skin.ground(on)))
+                                            .child(c.author.clone()),
                                     )
-                                }),
-                        )
-                        .child(
-                            markdown(
-                                format!("thread-body-{}", c.id),
-                                visible_markdown(&c.body),
-                                skin,
-                                on,
+                                    .when_some(c.created_at.as_deref(), |d, at| {
+                                        d.child(
+                                            div()
+                                                .ty(Ty::Caption)
+                                                .text_color(skin.ink(Ink::Muted, skin.ground(on)))
+                                                .child(short_timestamp(at)),
+                                        )
+                                    }),
                             )
-                            .ty(Ty::Body),
-                        ),
-                );
+                            .child(
+                                markdown(
+                                    format!("thread-body-{}", c.id),
+                                    visible_markdown(&c.body),
+                                    skin,
+                                    on,
+                                )
+                                .ty(Ty::Body),
+                            ),
+                    );
+                }
             }
             frame = frame.child(thread);
         }
@@ -515,7 +512,7 @@ impl Workbench {
         } else if source.is_none() {
             frame = frame.child(empty(
                 "line-outside-revision",
-                "This thread refers to source outside the loaded revision.",
+                "This thread’s location could not be verified in the loaded diff.",
                 skin,
                 on,
             ));

@@ -11,9 +11,10 @@ use diffz_core::{
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
-/// A saved patch alone cannot establish that GitHub listed the same paths.
-pub(super) fn match_images(snapshot: &mut Snapshot, listing: &[Value], fallback: bool) {
-    let patch = &mut snapshot.patch.files;
+pub(super) type Listing<'a> = HashMap<&'a str, Option<&'a Value>>;
+
+/// A path must identify one entry on both sides of the join.
+pub(super) fn unique_entries<'a>(patch: &[FileChange], listing: &'a [Value]) -> Listing<'a> {
     let mut entries = HashMap::new();
     for entry in listing {
         if let Some(name) = entry["filename"].as_str() {
@@ -31,7 +32,41 @@ pub(super) fn match_images(snapshot: &mut Snapshot, listing: &[Value], fallback:
             entries.remove(name);
         }
     }
-    for file in patch {
+    entries
+}
+
+pub(super) fn empty_head(file: &FileChange, entries: &Listing<'_>) -> bool {
+    let Ok(name) = file.path().utf8() else {
+        return false;
+    };
+    let Some(Some(entry)) = entries.get(name) else {
+        return false;
+    };
+    // A removal lists the base blob. Unlike an image read, a text anchor
+    // also needs the original path, even in the per-file fallback.
+    if file.new_path.is_none()
+        || !entry["sha"].as_str().is_some_and(is_empty_blob)
+        || !matches_listing(file, entry, false)
+        || entry["additions"].as_u64() != Some(0)
+    {
+        return false;
+    }
+    // Even omitted context would leave lines in the head. Check the counted
+    // ranges rather than rescanning all removed rows for every comment.
+    let mut deleted = 0u64;
+    for h in &file.hunks {
+        if h.new_start != 0 || h.new_count != 0 || u64::from(h.old_start) != deleted + 1 {
+            return false;
+        }
+        deleted += u64::from(h.old_count);
+    }
+    entry["deletions"].as_u64() == Some(deleted)
+        && (entry.get("changes").is_none() || entry["changes"].as_u64() == Some(deleted))
+}
+
+/// A saved patch alone cannot establish that GitHub listed the same paths.
+pub(super) fn match_images(snapshot: &mut Snapshot, entries: &Listing<'_>, fallback: bool) {
+    for file in &mut snapshot.patch.files {
         let Ok(name) = file.path().utf8() else {
             continue;
         };

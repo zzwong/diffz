@@ -458,6 +458,50 @@ pub struct EntireTarget {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_trail_id: Option<String>,
 }
+/// Compare only complete Git object IDs. Provider IDs and abbreviated hashes
+/// are not evidence that a comment belongs to this comparison.
+pub fn same_object_id(a: &str, b: &str) -> bool {
+    matches!(a.len(), 40 | 64)
+        && a.bytes().all(|b| b.is_ascii_hexdigit())
+        && a.eq_ignore_ascii_case(b)
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GitlabRefs {
+    pub base_sha: String,
+    pub start_sha: String,
+    /// The other half of a position can disambiguate a copy, or contradict
+    /// a seemingly valid path or line. Older saves only have the chosen side.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_line: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_start_line: Option<u32>,
+    /// Optional range evidence. A zero in a line code asserts that the
+    /// source row is absent on that side; an omitted coordinate does not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_line_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_code: Option<String>,
+}
+
+impl GitlabRefs {
+    /// GitLab uses the listed path even on an old-side range of a rename.
+    pub fn code(path: &[u8], row: &crate::patch::PatchRow) -> String {
+        use sha1::{Digest, Sha1};
+        let hash = Sha1::digest(path)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        format!(
+            "{hash}_{}_{}",
+            row.old_line.unwrap_or(0),
+            row.new_line.unwrap_or(0)
+        )
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ThreadComment {
     pub id: u64,
@@ -466,6 +510,12 @@ pub struct ThreadComment {
     pub side: Option<Side>,
     pub line: Option<u32>,
     pub start_line: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_side: Option<Side>,
+    /// The head alone does not identify a GitLab comparison. Older snapshots
+    /// lack these refs and can still show the discussion, but not its code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gitlab_refs: Option<GitlabRefs>,
     /// Explicit provider anchor. Older snapshots leave this unset and use location inference.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_level: Option<bool>,

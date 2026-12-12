@@ -1,5 +1,5 @@
 use super::{shutdown::SaveState, *};
-use crate::{media, review_panels::thread_roots};
+use crate::media;
 use diffz_core::{
     commits::group_by_commit, file_tree::RowGroup, lens::Report, review_details::Release,
 };
@@ -9,9 +9,15 @@ impl Active {
         &mut self,
         snapshot: Arc<Snapshot>,
         blame: diffz_core::review_details::BlameRead,
+        viewport: Option<&RefCell<Viewport>>,
     ) {
         // The same patch can return with different comments on refresh.
-        self.thread_roots = thread_roots(&snapshot);
+        self.threads = diffz_core::review_details::ThreadIndex::new(&snapshot);
+        if let Some(viewport) = viewport {
+            let mut view = viewport.borrow_mut();
+            view.comment_lines = self.threads.markers(&view.file);
+            view.snapshot = snapshot.clone();
+        }
         self.snapshot = snapshot;
         self.blame = blame;
     }
@@ -376,6 +382,7 @@ impl Workbench {
         self.loading = false;
         self.loading_request = None;
         cx.notify();
+        let reread = self.should_reload_conversation(&snapshot);
         // A revision offered earlier can be accepted while the projection runs.
         let Some(a) = &mut self.active else { return };
         if a.snapshot.id != snapshot.id {
@@ -407,17 +414,25 @@ impl Workbench {
                     .return_focus(&self.context_selector, window, cx);
             });
         }
+        cx.with_window(cx.entity_id(), |window, cx| {
+            a.comments_list
+                .return_focus(&self.context_selector, window, cx);
+        });
         if self.media.refresh(&a.snapshot, &snapshot) {
             cx.with_window(cx.entity_id(), |window, cx| {
                 self.diff_focus.focus(window, cx)
             });
         }
         self.media.description = replacement;
-        a.replace_snapshot(snapshot.clone(), blame);
-        self.refresh_comparison(cx);
-        if let Some(v) = &self.viewport {
-            v.borrow_mut().snapshot = snapshot;
+        a.replace_snapshot(snapshot, blame, self.viewport.as_deref());
+        // Discussions can reopen without a new patch or head.
+        if reread {
+            self.load_conversation(cx);
+        } else if self.conversation.wanted() {
+            self.conversation.reset();
+            self.merge_annotations();
         }
+        self.refresh_comparison(cx);
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
         self.trim_allocator_after_switch(cx);
         // The release list is read again, so indexes into the old one no longer hold.
@@ -610,6 +625,16 @@ impl Workbench {
         true
     }
 
+    fn should_reload_conversation(&self, next: &Snapshot) -> bool {
+        self.conversation.wanted()
+            && self
+                .active
+                .as_ref()
+                .and_then(|a| a.snapshot.remote.as_ref())
+                .zip(next.remote.as_ref())
+                .is_some_and(|(a, b)| conversation::same_change(a, b))
+    }
+
     #[cfg(test)]
     pub(super) fn install(&mut self, opened: Opened, reports: Vec<Report>, cx: &mut Context<Self>) {
         self.install_review(opened, reports, Installation::Fresh, cx);
@@ -623,17 +648,12 @@ impl Workbench {
         installation: Installation,
         cx: &mut Context<Self>,
     ) {
+        // Resume never inherits a live discussion read, even for the same Change.
+        let reread = installation == Installation::Fresh
+            && self.should_reload_conversation(&opened.snapshot);
         self.open_failure = None;
         let blame = std::mem::take(&mut opened.snapshot.overview.blame);
         let replacing = self.active.is_some();
-        // A refresh of the same Change reads its findings again and places them on the new head.
-        let reread = self.conversation.wanted()
-            && self
-                .active
-                .as_ref()
-                .and_then(|a| a.snapshot.remote.as_ref())
-                .zip(opened.snapshot.remote.as_ref())
-                .is_some_and(|(a, b)| conversation::same_change(a, b));
         let ack = opened.view.revision;
         let selected = opened
             .view
@@ -644,14 +664,23 @@ impl Workbench {
         self.verdict = opened.view.review_verdict.unwrap_or(Verdict::Comment);
         self.draft_saves.clear();
         self.browser.hide_reviewed = false;
+        if let Some(active) = &self.active {
+            cx.with_window(cx.entity_id(), |window, cx| {
+                active
+                    .comments_list
+                    .return_focus(&self.context_selector, window, cx);
+            });
+        }
         self.active = Some(Active {
-            thread_roots: thread_roots(&opened.snapshot),
             progress: Active::count_progress(&opened.snapshot, &opened.view),
+            threads: diffz_core::review_details::ThreadIndex::new(&opened.snapshot),
+            excerpts: Default::default(),
             snapshot: Arc::new(opened.snapshot),
             expanded_checks: Default::default(),
             description_list: crate::review_panels::PanelList::new(cx),
             checks_list: crate::review_panels::PanelList::new(cx),
             sessions_list: crate::review_panels::PanelList::new(cx),
+            comments_list: crate::review_panels::PanelList::comments(cx),
             blame,
             drafts: opened.drafts,
             view: opened.view,
@@ -704,9 +733,6 @@ impl Workbench {
             self.browser.reveal(&id);
         }
         self.annotate(cx);
-        if reread {
-            self.load_conversation(cx);
-        }
         self.read_revisions(cx);
         // Release and attribution saves must follow the install that replaces their metadata.
         self.promote_active(installation, cx);
@@ -718,6 +744,9 @@ impl Workbench {
         } else {
             self.load_releases(cx);
             self.fetch_blame(cx);
+        }
+        if reread {
+            self.load_conversation(cx);
         }
         self.start_profile_steps(cx);
         self.status =
@@ -966,7 +995,7 @@ impl Workbench {
             .unwrap_or_else(|| presentation::default_wrap(&file.display_path()));
         let anchor = a.view.anchors.get(&id.0).cloned();
         a.view.selected_file = Some(id.clone());
-        self.viewport = Some(Rc::new(RefCell::new(Viewport::new(
+        let mut viewport = Viewport::new(
             a.snapshot.clone(),
             id.clone(),
             self.settings.split,
@@ -974,7 +1003,9 @@ impl Workbench {
             self.settings.font_size,
             self.font_family.clone(),
             anchor,
-        ))));
+        );
+        viewport.comment_lines = a.threads.markers(&id);
+        self.viewport = Some(Rc::new(RefCell::new(viewport)));
         self.drag_start = None;
         self.mark_annotations();
         self.mark_releases();
@@ -1088,10 +1119,7 @@ impl Workbench {
                         let blame = std::mem::take(&mut snapshot.overview.blame);
                         let snapshot = Arc::new(snapshot);
                         if let Some(a) = &mut app.active {
-                            a.replace_snapshot(snapshot.clone(), blame);
-                        }
-                        if let Some(v) = &app.viewport {
-                            v.borrow_mut().snapshot = snapshot;
+                            a.replace_snapshot(snapshot, blame, app.viewport.as_deref());
                         }
                         // Attribution needs the releases, so it starts once they are here.
                         app.mark_releases();

@@ -522,6 +522,23 @@ impl Workbench {
                 cx.notify();
                 return;
             }
+            if key == "enter"
+                && !mods.modified()
+                && let Some(active) = &self.active
+                && let Some(selection) = self
+                    .viewport
+                    .as_ref()
+                    .and_then(|v| v.borrow().draft_selection())
+                && !active
+                    .threads
+                    .roots_at(&active.snapshot, &selection.end)
+                    .is_empty()
+            {
+                // Keyboard and pointer must resume the same draft or reader.
+                self.open_marker(window, cx);
+                cx.stop_propagation();
+                return;
+            }
             let document = mods.platform || mods.control;
             let motion = match key {
                 "up" => Some(Motion::Up),

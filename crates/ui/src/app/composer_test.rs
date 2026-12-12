@@ -568,6 +568,8 @@ fn composer_marker_focus_and_both_escape_actions(cx: &mut TestAppContext) {
             side: Some(Side::Right),
             line: Some(1),
             start_line: None,
+            start_side: None,
+            gitlab_refs: None,
             file_level: None,
             body: "Is this intended?".into(),
             author: "Demo".into(),

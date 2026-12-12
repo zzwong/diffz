@@ -84,13 +84,15 @@ pub(super) struct Item {
     pub chips: Vec<(SharedString, Option<Tone>)>,
     /// A path with the text that follows it, such as the line.
     pub place: Option<(String, String)>,
+    pub excerpt: Option<crate::design::CodeExcerpt>,
     pub body: Option<Body>,
     /// Grey lines under the body.
     pub notes: Vec<String>,
     /// The item the panel is showing: the accent tint.
     pub selected: bool,
+    pub focus_key: Option<ElementId>,
     pub press: Option<ClickHandler>,
-    pub footer: Vec<AnyElement>,
+    pub footer: Vec<(crate::design::Button, ClickHandler)>,
 }
 
 impl Item {
@@ -103,16 +105,18 @@ impl Item {
             time: None,
             chips: Vec::new(),
             place: None,
+            excerpt: None,
             body: None,
             notes: Vec::new(),
             selected: false,
+            focus_key: None,
             press: None,
             footer: Vec::new(),
         }
     }
 }
 
-pub(super) fn item(item: Item, skin: Skin, budget: usize) -> AnyElement {
+pub(super) fn item(item: Item, skin: Skin, budget: usize, list: &super::PanelList) -> AnyElement {
     let on = Ground::Raised;
     let resting = if item.selected {
         skin.tint(Tone::Accent, on)
@@ -166,7 +170,10 @@ pub(super) fn item(item: Item, skin: Skin, budget: usize) -> AnyElement {
     }
 
     let mut main = div()
-        .id(item.id.clone())
+        .id(ElementId::NamedChild(
+            std::sync::Arc::new(id.clone()),
+            "content".into(),
+        ))
         .role(if pressable {
             A11yRole::Button
         } else {
@@ -193,6 +200,7 @@ pub(super) fn item(item: Item, skin: Skin, budget: usize) -> AnyElement {
                 .child(path_tail(path, suffix, budget)),
         );
     }
+    main = main.children(item.excerpt);
     match item.body {
         Some(Body::Markdown(id, source)) => {
             main = main.child(markdown(id, source, skin, on).selectable(!pressable));
@@ -217,19 +225,28 @@ pub(super) fn item(item: Item, skin: Skin, budget: usize) -> AnyElement {
                 .child(note),
         );
     }
-    if let Some(press) = item.press {
-        main = tab_stop(main, None)
-            .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .hover(move |s| s.bg(hover))
-            .on_click(move |event, window, cx| press(event, window, cx));
+    let main = if let Some(press) = item.press {
+        main = main.cursor_pointer().hover(move |s| s.bg(hover));
         // With a footer under it, the ring follows only the top corners so it does not read as
         // a second card inside this one.
         if !item.footer.is_empty() {
             main = main.rounded_b_none();
         }
         main = with_ring(main, focus_ring(skin, on), Shown::Live);
-    }
+        list.page_item(item.id, item.focus_key, move |handle| {
+            let opener = handle.clone();
+            tab_stop(main, Some(handle))
+                .on_click(move |event, window, cx| {
+                    opener.focus(window, cx);
+                    press(event, window, cx);
+                })
+                .into_any_element()
+        })
+        .expanded(item.selected)
+        .into_any_element()
+    } else {
+        main.into_any_element()
+    };
     let frame = div()
         .flex()
         .flex_col()
@@ -256,7 +273,18 @@ pub(super) fn item(item: Item, skin: Skin, budget: usize) -> AnyElement {
                 .gap(SPACE_4)
                 .px(SPACE_8)
                 .pb(SPACE_8)
-                .children(item.footer),
+                .children(
+                    item.footer
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (button, press))| {
+                            let action = ElementId::NamedChild(
+                                std::sync::Arc::new(id.clone()),
+                                format!("action-{i}").into(),
+                            );
+                            list.action(action, button, press)
+                        }),
+                ),
         )
         .into_any_element()
 }
