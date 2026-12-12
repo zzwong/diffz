@@ -3,7 +3,7 @@ use super::Workbench;
 use diffz_adapters::service::Services;
 use diffz_core::{commits::EMPTY_TREE_SHA1, patch::ChangeKind, registry::Registry};
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext, WindowOptions};
+use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext, WindowOptions, px, size};
 use std::{path::Path, process::Command, sync::Arc};
 
 fn git(root: &Path, args: &[&str]) {
@@ -35,6 +35,191 @@ fn workbench(cx: &mut TestAppContext, state: &Path) -> (AnyWindowHandle, Entity<
         })
         .unwrap()
     })
+}
+
+fn open_buttons(cx: &mut TestAppContext) -> (Entity<Workbench>, &mut gpui_kit::VisualTestContext) {
+    use super::rich_ownership_test::{opened, rooted_workbench};
+    use diffz_core::commits::{CommitFile, CommitInfo, CommitList};
+
+    cx.update(crate::commands::bind);
+    let (view, cx) = rooted_workbench(cx);
+    cx.simulate_resize(size(px(1360.), px(900.)));
+    cx.update(|window, cx| {
+        view.update(cx, |app, cx| {
+            let mut source = opened("f", "work");
+            source.snapshot.overview.commits = Some(CommitList {
+                root: Some("demo".into()),
+                commits: (1..=9)
+                    .map(|i| CommitInfo {
+                        sha: format!("{i:040x}"),
+                        parent: Some(format!("{:040x}", i - 1)),
+                        other_parents: vec![],
+                        subject: format!("Edit {i}"),
+                        trailers: vec![],
+                        files: vec![CommitFile {
+                            path: "f".into(),
+                            previous: None,
+                            added: false,
+                            deleted: false,
+                        }],
+                    })
+                    .collect(),
+                truncated: false,
+            });
+            app.install(source, vec![], cx);
+            app.files_visible = true;
+            app.toggle_commit_groups(cx);
+            app.browser.reviewed_filter_focus.focus(window, cx);
+        });
+        window.render_frame(cx);
+        window.press("tab", cx);
+        window.render_frame(cx);
+    });
+    (view, cx)
+}
+
+fn check_open(app: &Workbench, window: &gpui_kit::Window, index: usize) {
+    let row = index * 2;
+    let list = &app.browser.list;
+    assert_eq!(app.browser.rows[row].commit, Some(index));
+    let bounds = list.bounds_for_item(row).expect("measured header");
+    assert_eq!(
+        bounds.intersect(&list.viewport_bounds()),
+        bounds,
+        "commit {index}"
+    );
+    assert!(window.find(("tree-open-commit", row)).visible());
+    assert!(app.browser.commit_stops[&row].is_focused(window));
+    assert!(app.loading_request.is_none());
+}
+
+fn press_open(
+    app: &Entity<Workbench>,
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::App,
+    key: &str,
+) {
+    window.press(key, cx);
+    app.update(cx, |app, _| {
+        let commits = app
+            .active
+            .as_ref()
+            .unwrap()
+            .snapshot
+            .overview
+            .commits
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            app.loading_request.as_ref().unwrap(),
+            &commits.open_request(8).unwrap()
+        );
+        app.cancel_source_selection();
+    });
+}
+
+#[gpui_kit::test]
+fn tree_open_resize_keeps_the_commit(cx: &mut TestAppContext) {
+    let (view, cx) = open_buttons(cx);
+    cx.simulate_keystrokes("tab tab tab tab tab tab tab tab tab");
+    let opener = cx.update(|w, cx| {
+        check_open(view.read(cx), w, 8);
+        w.focused(cx).unwrap()
+    });
+    cx.simulate_resize(size(px(900.), px(620.)));
+    cx.run_until_parked();
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        check_open(view.read(cx), w, 8);
+        assert!(opener.is_focused(w));
+        press_open(&view, w, cx, "enter");
+    });
+}
+
+#[gpui_kit::test]
+fn tree_open_tabs_across_viewport_in_both_directions(cx: &mut TestAppContext) {
+    let (view, cx) = open_buttons(cx);
+    cx.simulate_resize(size(px(900.), px(620.)));
+    for i in 0..9 {
+        cx.simulate_keystrokes("tab");
+        cx.update(|w, cx| check_open(view.read(cx), w, i));
+    }
+    cx.simulate_keystrokes("tab shift-tab");
+    cx.update(|w, cx| check_open(view.read(cx), w, 8));
+    for i in (0..8).rev() {
+        cx.simulate_keystrokes("shift-tab");
+        cx.update(|w, cx| check_open(view.read(cx), w, i));
+    }
+    cx.update(|w, cx| {
+        view.read(cx).browser.list.scroll_to_reveal_item(16);
+        w.render_frame(cx);
+    });
+    cx.simulate_keystrokes("shift-tab tab");
+    cx.update(|w, cx| check_open(view.read(cx), w, 0));
+}
+
+#[gpui_kit::test]
+fn tree_open_palette_resize_and_manual_scroll(cx: &mut TestAppContext) {
+    let (view, cx) = open_buttons(cx);
+    cx.simulate_keystrokes("tab tab tab tab tab tab tab tab tab");
+    let palette = |w: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+        view.update(cx, |app, cx| {
+            app.command(crate::commands::Command::Palette, w, cx)
+        });
+        w.render_frame(cx);
+    };
+    cx.update(palette);
+    cx.simulate_resize(size(px(900.), px(620.)));
+    cx.simulate_keystrokes("escape");
+    cx.update(|w, cx| {
+        check_open(view.read(cx), w, 8);
+        view.read(cx).browser.list.scroll_to(Default::default());
+        w.render_frame(cx);
+        palette(w, cx);
+    });
+    cx.simulate_resize(size(px(900.), px(600.)));
+    cx.simulate_keystrokes("escape");
+    cx.update(|w, cx| {
+        assert_eq!(view.read(cx).browser.list.logical_scroll_top().item_ix, 0);
+        w.press("space", cx);
+        w.render_frame(cx);
+        check_open(view.read(cx), w, 8);
+        press_open(&view, w, cx, "space");
+    });
+}
+
+#[gpui_kit::test]
+fn tree_open_cannot_finish_a_hidden_or_replaced_press(cx: &mut TestAppContext) {
+    use gpui_kit::{InputEvent, KeyDownEvent, KeyUpEvent, Keystroke};
+    let (view, cx) = open_buttons(cx);
+    cx.simulate_keystrokes("tab tab tab tab tab tab tab tab tab");
+    cx.simulate_resize(size(px(900.), px(620.)));
+    cx.update(|w, cx| {
+        let list = view.read(cx).browser.list.clone();
+        let key = || Keystroke::parse("enter").unwrap();
+        let down = |is_held| {
+            KeyDownEvent {
+                keystroke: key(),
+                is_held,
+                prefer_character_input: false,
+            }
+            .to_platform_input()
+        };
+        let up = || KeyUpEvent { keystroke: key() }.to_platform_input();
+        list.scroll_to(Default::default());
+        w.render_frame(cx);
+        w.dispatch_event(down(false), cx);
+        list.scroll_to_reveal_item(16);
+        w.render_frame(cx);
+        w.dispatch_event(down(true), cx);
+        w.dispatch_event(up(), cx);
+        check_open(view.read(cx), w, 8);
+        w.dispatch_event(down(false), cx);
+        view.update(cx, |a, cx| a.filter_files(cx));
+        w.render_frame(cx);
+        w.dispatch_event(up(), cx);
+        assert!(view.read(cx).loading_request.is_none());
+    });
 }
 
 #[gpui_kit::test]

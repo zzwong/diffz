@@ -916,7 +916,11 @@ impl Workbench {
                         },
                     })
                     .collect();
-                self.browser.rebuild_grouped(groups, old_paths, &query);
+                let open = (0..list.commits.len())
+                    .filter_map(|i| list.open_request(i).map(|_| (i, cx.focus_handle())))
+                    .collect();
+                self.browser
+                    .rebuild_grouped(groups, old_paths, &query, open);
             }
             None => self.browser.rebuild(
                 entries

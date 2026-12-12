@@ -116,7 +116,8 @@ fn grouped_tree(
                     }],
                 })
                 .collect();
-            app.browser.rebuild_grouped(groups, Default::default(), "");
+            app.browser
+                .rebuild_grouped(groups, Default::default(), "", Default::default());
             app.browser.focus.focus(window, cx);
         });
         window.render_frame(cx);
@@ -147,6 +148,28 @@ fn tree_resize_reveals_the_same_occurrence(cx: &mut TestAppContext) {
         let app = view.read(cx);
         assert!(last_visible(app));
         assert_eq!(selected(app), "a.rs");
+    });
+}
+
+#[gpui_kit::test]
+fn tree_palette_resize_restores_the_same_occurrence(cx: &mut TestAppContext) {
+    use gpui_kit::{px, size};
+    cx.update(commands::bind);
+    let (view, cx) = grouped_tree(cx);
+    cx.update(|window, cx| {
+        assert!(last_visible(view.read(cx)));
+        view.update(cx, |app, cx| app.command(Command::Palette, window, cx));
+        window.render_frame(cx);
+    });
+    cx.simulate_resize(size(px(900.), px(620.)));
+    cx.simulate_keystrokes("escape");
+    cx.update(|window, cx| {
+        let app = view.read(cx);
+        assert!(app.browser.focus.is_focused(window));
+        assert!(last_visible(app));
+        assert_eq!(selected(app), "a.rs");
+        window.press("enter", cx);
+        assert_eq!(selected(view.read(cx)), "b.rs");
     });
 }
 

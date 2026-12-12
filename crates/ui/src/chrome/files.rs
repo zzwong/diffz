@@ -1,5 +1,5 @@
 use crate::{
-    app::Workbench,
+    app::{Panel, Workbench},
     commands::{Command, tip},
     design::{
         BAR_HEIGHT, ButtonStyle, ICON_SIZE_SMALL, RADIUS_MD, ROW_HEIGHT, Role as Ty, SPACE_2,
@@ -60,7 +60,7 @@ fn severity_tone(severity: Severity) -> Option<Tone> {
 pub(super) struct CommitHead {
     pub short_sha: String,
     pub chips: Vec<String>,
-    pub opens: bool,
+    pub open: Option<FocusHandle>,
 }
 
 /// Everything one row of the file tree shows, so the row is built from data alone.
@@ -337,14 +337,16 @@ pub(super) fn file_row(
             )
         });
     let main = with_pointer_tooltip(main, tooltip.into(), skin);
-    let open = row.commit.as_ref().filter(|commit| commit.opens).map(|_| {
+    let focus = row.commit.as_ref().and_then(|c| c.open.as_ref());
+    let open = focus.map(|handle| {
         button(("tree-open-commit", index), "Open", skin)
+            .focus_handle(handle)
             .style(ButtonStyle::Quiet)
             .on(ground)
             .tooltip("Open this commit alone as a new local review")
             .on_click(move |_, window, cx| on_open_commit(window, cx))
     });
-    div()
+    let row = div()
         .h_flex()
         .items_center()
         .h(ROW_HEIGHT)
@@ -352,8 +354,11 @@ pub(super) fn file_row(
         .pl(SPACE_4 + px(indent))
         .pr(SPACE_4)
         .child(main)
-        .children(open)
-        .into_any_element()
+        .children(open);
+    match focus {
+        Some(handle) => row.id(handle).key_context("TreeCommit").into_any_element(),
+        None => row.into_any_element(),
+    }
 }
 
 impl Workbench {
@@ -460,9 +465,34 @@ impl Workbench {
             .as_ref()
             .and_then(|s| s.overview.commits.as_ref())
             .is_some_and(|list| !list.commits.is_empty());
+        let stops = self.browser.commit_stops.clone();
+        let focused = window.focused(cx);
+        let opener = if self.panel == Panel::Palette {
+            self.return_focus.as_ref()
+        } else {
+            focused.as_ref()
+        };
         let grouped = self.group_by_commit;
         div()
-            .on_children_prepainted(self.browser.track_cursor(cursor))
+            .on_children_prepainted(self.browser.track_focus(opener))
+            .capture_key_down(cx.listener(|a, event: &KeyDownEvent, w, c| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                    && !event.keystroke.modifiers.modified()
+                    && a.browser.guard_commit_press(event.is_held, w, c)
+                {
+                    w.prevent_default();
+                    c.stop_propagation();
+                    c.notify();
+                }
+            }))
+            .on_action(cx.listener(|a, _: &crate::commands::NextTreeCommit, w, c| {
+                a.browser.step_commit(false, w, c)
+            }))
+            .on_action(
+                cx.listener(|a, _: &crate::commands::PreviousTreeCommit, w, c| {
+                    a.browser.step_commit(true, w, c)
+                }),
+            )
             .id("file-tree")
             .track_focus(&self.browser.focus)
             .tab_stop(true)
@@ -576,25 +606,35 @@ impl Workbench {
             .when(has_commits, |d| {
                 let e = entity.clone();
                 d.child(
-                    div().h_flex().px(SPACE_12).pb(SPACE_8).child(
-                        toggle(
-                            "group-by-commit",
-                            if narrow {
-                                "Group by commit"
-                            } else {
-                                "Group files by commit"
-                            },
-                            grouped,
-                            skin,
-                        )
-                        .on(ground)
-                        .on_toggle(move |_, _, cx| e.update(cx, |a, c| a.toggle_commit_groups(c))),
-                    ),
+                    div()
+                        .when(!stops.is_empty() && release_filter.is_none(), |d| {
+                            d.key_context("TreeCommit")
+                        })
+                        .h_flex()
+                        .px(SPACE_12)
+                        .pb(SPACE_8)
+                        .child(
+                            toggle(
+                                "group-by-commit",
+                                if narrow {
+                                    "Group by commit"
+                                } else {
+                                    "Group files by commit"
+                                },
+                                grouped,
+                                skin,
+                            )
+                            .on(ground)
+                            .on_toggle(move |_, _, cx| {
+                                e.update(cx, |a, c| a.toggle_commit_groups(c))
+                            }),
+                        ),
                 )
             })
             .when_some(release_filter, |d, name| {
                 d.child(
                     div()
+                        .when(!stops.is_empty(), |d| d.key_context("TreeCommit"))
                         .h_flex()
                         .items_center()
                         .gap(SPACE_4)
@@ -666,13 +706,11 @@ impl Workbench {
                         .as_ref()
                         .and_then(|_| released.get(&row.path))
                         .cloned();
-                    let commit = row.commit.and_then(|i| {
-                        let list = snapshot.as_ref()?.overview.commits.as_ref()?;
-                        let c = list.commits.get(i)?;
-                        Some((i, c.clone(), list.open_request(i).is_some()))
-                    });
-                    let mut tooltip = match (&commit, &release) {
-                        (Some((_, c, _)), _) => {
+                    let commit = row
+                        .commit
+                        .and_then(|i| snapshot.as_ref()?.overview.commits.as_ref()?.commits.get(i));
+                    let mut tooltip = match (commit, &release) {
+                        (Some(c), _) => {
                             let mut text = format!("{}\n{}", c.sha, c.subject);
                             for t in &c.trailers {
                                 text.push_str(&format!("\n{}: {}", t.key, t.value));
@@ -699,10 +737,10 @@ impl Workbench {
                         cursor: cursor == Some(index),
                         reviewed,
                         changed_since_review,
-                        commit: commit.as_ref().map(|(_, c, opens)| CommitHead {
+                        commit: commit.map(|c| CommitHead {
                             short_sha: c.short_sha().to_owned(),
                             chips: c.chips().into_iter().map(|chip| chip.to_string()).collect(),
-                            opens: *opens,
+                            open: stops.get(&index).cloned(),
                         }),
                         release: release.map(|(badge, _)| badge),
                         comments: file
@@ -715,8 +753,14 @@ impl Workbench {
                     };
                     let activate = |commit_index| {
                         let entity = entity.clone();
+                        let projection = rows.clone();
                         move |w: &mut Window, c: &mut App| {
                             entity.update(c, |a, c| {
+                                if a.panel != Panel::None
+                                    || !std::sync::Arc::ptr_eq(&projection, &a.browser.rows)
+                                {
+                                    return;
+                                }
                                 if a.browser.reveal_if_clipped(index, w) {
                                     c.notify();
                                 } else if let Some(i) = commit_index {

@@ -5,7 +5,7 @@ use diffz_core::{
 use gpui_kit::{App, Bounds, FocusHandle, ListAlignment, ListState, Pixels, Window, px};
 use std::{
     cell::Cell,
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     rc::Rc,
     sync::Arc,
 };
@@ -13,6 +13,7 @@ use std::{
 struct CommitTree {
     groups: Vec<RowGroup>,
     old_paths: HashMap<FileId, String>,
+    open: HashMap<usize, FocusHandle>,
 }
 
 pub(crate) struct FileBrowserState {
@@ -21,7 +22,9 @@ pub(crate) struct FileBrowserState {
     pub collapsed: HashSet<String>,
     pub hide_reviewed: bool,
     pub cursor: usize,
-    painted_cursor: Rc<Cell<Option<usize>>>,
+    painted_focus: Rc<Cell<Option<usize>>>,
+    pub commit_stops: Rc<BTreeMap<usize, FocusHandle>>,
+    last_commit_focus: Cell<Option<usize>>,
     pub focus: FocusHandle,
     pub reviewed_filter_focus: FocusHandle,
     pub list: ListState,
@@ -36,7 +39,9 @@ impl FileBrowserState {
             collapsed: Default::default(),
             hide_reviewed: false,
             cursor: 0,
-            painted_cursor: Default::default(),
+            painted_focus: Default::default(),
+            commit_stops: Default::default(),
+            last_commit_focus: Default::default(),
             focus,
             reviewed_filter_focus,
             list: ListState::new(0, ListAlignment::Top, px(200.)),
@@ -86,29 +91,74 @@ impl FileBrowserState {
         before != self.collapsed.len()
     }
 
-    /// Measure after the list lays out. A wheel scroll changes the rows in
-    /// view, but only a change in available height calls for another reveal.
-    pub(crate) fn track_cursor(
+    fn focused_commit(&self, handle: Option<&FocusHandle>) -> Option<usize> {
+        let handle = handle?;
+        self.commit_stops
+            .iter()
+            .find_map(|(&i, f)| (f == handle).then_some(i))
+    }
+
+    /// A repeated keydown must not start a new press after the header scrolls back.
+    pub(crate) fn guard_commit_press(&self, held: bool, window: &Window, cx: &App) -> bool {
+        let Some(i) = self.focused_commit(window.focused(cx).as_ref()) else {
+            return false;
+        };
+        held || self.reveal_if_clipped(i, window) || self.painted_focus.get() != Some(i)
+    }
+
+    /// Tab order includes unpainted headers, not just this screenful.
+    pub(crate) fn step_commit(&self, backwards: bool, window: &mut Window, cx: &mut App) {
+        let stops = &self.commit_stops;
+        let row = self.focused_commit(window.focused(cx).as_ref());
+        let next = match (row, backwards) {
+            (Some(i), true) => stops.range(..i).next_back(),
+            (Some(i), false) => stops.range(i + 1..).next(),
+            (None, false) => stops.first_key_value(),
+            (None, true) => None,
+        };
+        if let Some((&index, focus)) = next {
+            reveal_row(&self.list, index, true);
+            focus.focus(window, cx);
+        } else if backwards {
+            // GPUI paints an offscreen focused item after the visible ones.
+            // At the first commit, step past those rows to leave the list.
+            for _ in 0..=stops.len() {
+                window.focus_prev(cx);
+                if !stops.values().any(|f| f.is_focused(window)) {
+                    break;
+                }
+            }
+        } else {
+            window.focus_next(cx);
+        }
+    }
+
+    /// Follow the focused row through layout, including while the palette
+    /// borrows focus. A wheel scroll alone must never trigger a reveal.
+    pub(crate) fn track_focus(
         &self,
-        cursor: Option<usize>,
+        opener: Option<&FocusHandle>,
     ) -> impl Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static {
+        let open = self.focused_commit(opener);
+        let entered = self.last_commit_focus.replace(open) != open && open.is_some();
+        let target = open.or_else(|| (opener == Some(&self.focus)).then_some(self.cursor));
         let list = self.list.clone();
         let old = list.viewport_bounds();
         // During a live resize the next layout can arrive before the reveal
         // has painted. Use the current scroll position in the old viewport.
         let follow = old.size.height < crate::design::ROW_HEIGHT
-            || cursor.is_some_and(|i| row_fits(&list, i, old));
-        let painted = self.painted_cursor.clone();
+            || target.is_some_and(|i| row_fits(&list, i, old));
+        let painted = self.painted_focus.clone();
+        let opener = opener.cloned();
         move |_, window, _| {
-            let visible = cursor.filter(|&i| row_visible(&list, i, window));
-            painted.set(visible);
-            if let Some(i) = cursor
-                && follow
+            let visible = target.filter(|&i| row_visible(&list, i, window));
+            painted.set(visible.filter(|_| opener.as_ref().is_some_and(|f| f.is_focused(window))));
+            if let Some(i) = target
                 && visible.is_none()
-                && old.size.height != list.viewport_bounds().size.height
+                && (entered || (follow && old.size.height != list.viewport_bounds().size.height))
                 && i < list.item_count()
             {
-                reveal_row(&list, i);
+                reveal_row(&list, i, open.is_some());
                 window.request_animation_frame();
             }
         }
@@ -116,7 +166,7 @@ impl FileBrowserState {
 
     pub(crate) fn cursor_visible(&self, window: &Window) -> bool {
         // A scroll can change the logical offset before the next paint.
-        self.painted_cursor.get() == Some(self.cursor)
+        self.painted_focus.get() == Some(self.cursor)
             && row_visible(&self.list, self.cursor, window)
     }
 
@@ -124,12 +174,12 @@ impl FileBrowserState {
         if row_visible(&self.list, index, window) {
             return false;
         }
-        reveal_row(&self.list, index);
+        reveal_row(&self.list, index, self.commit_stops.contains_key(&index));
         true
     }
 
     pub(crate) fn reveal_cursor(&self) {
-        reveal_row(&self.list, self.cursor);
+        reveal_row(&self.list, self.cursor, false);
     }
 
     pub(crate) fn reveal(&mut self, id: &FileId) {
@@ -163,15 +213,23 @@ impl FileBrowserState {
         groups: Vec<RowGroup>,
         old_paths: HashMap<FileId, String>,
         query: &str,
+        open: HashMap<usize, FocusHandle>,
     ) {
-        self.grouped = Some(CommitTree { groups, old_paths });
+        self.grouped = Some(CommitTree {
+            groups,
+            old_paths,
+            open,
+        });
         self.filter_grouped(query);
     }
 
     /// Typing changes only the projection. Reuse the snapshot's commit attribution
     /// until the source, release filter or grouping changes.
     pub(crate) fn filter_grouped(&mut self, query: &str) -> bool {
-        let Some(CommitTree { groups, old_paths }) = &self.grouped else {
+        let Some(CommitTree {
+            groups, old_paths, ..
+        }) = &self.grouped
+        else {
             return false;
         };
         let mut seen = HashSet::new();
@@ -189,8 +247,25 @@ impl FileBrowserState {
         self.visible_files = visible_files;
         self.rows = Arc::new(rows);
         self.cursor = self.cursor.min(self.rows.len().saturating_sub(1));
-        self.painted_cursor = Default::default();
-        self.list = ListState::new(self.rows.len(), ListAlignment::Top, px(180.));
+        self.painted_focus = Default::default();
+        self.last_commit_focus.set(None);
+        let mut stops = BTreeMap::new();
+        self.list = ListState::new(0, ListAlignment::Top, px(180.));
+        if let Some(tree) = &self.grouped {
+            // Focus belongs to the commit, not its current position. Sharing
+            // the handles with the list keeps offscreen key events routable.
+            self.list.splice_focusable(
+                0..0,
+                self.rows.iter().enumerate().map(|(i, row)| {
+                    let focus = tree.open.get(&row.commit?)?;
+                    stops.insert(i, focus.clone());
+                    Some(focus.clone())
+                }),
+            );
+        } else {
+            self.list.splice(0..0, self.rows.len());
+        }
+        self.commit_stops = Rc::new(stops);
     }
 }
 
@@ -204,7 +279,7 @@ fn row_fits(list: &ListState, index: usize, viewport: Bounds<Pixels>) -> bool {
         .is_some_and(|row| row.intersect(&viewport) == row)
 }
 
-fn reveal_row(list: &ListState, index: usize) {
+fn reveal_row(list: &ListState, index: usize, button: bool) {
     if index >= list.item_count() {
         return;
     }
@@ -216,6 +291,16 @@ fn reveal_row(list: &ListState, index: usize) {
         top.item_ix = index;
         top.offset_in_item = px(0.);
         list.scroll_to(top);
+    }
+    // The Open ring extends outside the row. Leave room for it at the edge.
+    if button && let Some(row) = list.bounds_for_item(index) {
+        let viewport = list.viewport_bounds();
+        let margin = crate::design::SPACE_2;
+        if row.bottom() + margin > viewport.bottom() {
+            list.scroll_by(row.bottom() + margin - viewport.bottom());
+        } else if row.top() - margin < viewport.top() {
+            list.scroll_by(row.top() - margin - viewport.top());
+        }
     }
 }
 
