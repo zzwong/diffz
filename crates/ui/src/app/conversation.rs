@@ -12,8 +12,9 @@ use diffz_core::{
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 fn discussion_time(value: &str) -> Option<OffsetDateTime> {
-    // The parser accepts any byte between date and time. Require the RFC 3339 delimiter.
-    if !matches!(value.as_bytes().get(10), Some(b'T' | b't')) {
+    // The parser accepts any separator. Keep the space used by older
+    // summaries as well as the RFC 3339 delimiters.
+    if !matches!(value.as_bytes().get(10), Some(b'T' | b't' | b' ')) {
         return None;
     }
     OffsetDateTime::parse(value, &Rfc3339).ok()
@@ -179,12 +180,11 @@ impl Conversation {
                     if let Some(row) = linked.next()
                         && linked.next().is_none()
                     {
-                        let previous = row
-                            .discussion_updated_at
-                            .as_deref()
-                            .and_then(discussion_time);
+                        // An unreadable summary timestamp cannot prove the detail is newer.
                         if let Some(at) = discussion_time(&summary.updated_at)
-                            && previous.is_none_or(|last| at > last)
+                            && row.discussion_updated_at.as_deref().is_none_or(|previous| {
+                                discussion_time(previous).is_some_and(|last| at > last)
+                            })
                         {
                             row.discussion_updated_at = Some(summary.updated_at.clone());
                             row.resolved = summary.resolved
@@ -777,8 +777,8 @@ pub(super) mod workbench_tests {
     #[test]
     fn only_strictly_newer_discussion_details_replace_the_summary() {
         let snapshot = SnapshotId("review".into());
-        let previous = "2026-11-09T00:00:00.1Z";
-        for (updated, newer) in [
+        let previous = Some("2026-11-09T00:00:00.1Z");
+        let details = [
             ("2026-11-09T01:00:00.100000001+01:00", true),
             ("2026-11-08T19:00:00.11-05:00", true),
             ("2026-11-09T01:00:00.100+01:00", false),
@@ -788,10 +788,21 @@ pub(super) mod workbench_tests {
             ("2026-11-10T00:00:00+24:00", false),
             ("2026-11-10T00:00:00Zextra", false),
             ("2026-11-31T00:00:00Z", false),
-        ] {
+            ("2026-11-09 00:00:00.2Z", true),
+        ];
+        let at = "2026-11-09T01:00:00.1+01:00";
+        for (previous, updated, newer) in details
+            .into_iter()
+            .map(|(updated, newer)| (previous, updated, newer))
+            .chain([
+                (Some("2026-11-09 00:00:00.100000001Z"), at, false),
+                (Some("invalid"), at, false),
+                (None, at, true),
+            ])
+        {
             let mut state = super::Conversation::default();
             let mut rows = discussions(1);
-            rows.rows[0].discussion_updated_at = Some(previous.into());
+            rows.rows[0].discussion_updated_at = previous.map(String::from);
             state.list = Load::Loaded(rows);
             let (ticket, _) = state.select(0, &snapshot, "head").unwrap();
             let mut discussion = discussion_list(1).items.remove(0);
@@ -809,7 +820,7 @@ pub(super) mod workbench_tests {
             assert_eq!(row.message_count, if newer { 2 } else { 1 }, "{updated}");
             assert_eq!(
                 row.discussion_updated_at.as_deref(),
-                Some(if newer { updated } else { previous })
+                if newer { Some(updated) } else { previous }
             );
         }
     }
