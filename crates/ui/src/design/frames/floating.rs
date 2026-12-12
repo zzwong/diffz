@@ -117,11 +117,18 @@ pub(super) fn menu(
                     }
                 })
                 .into_any_element();
-            let measured = card.layout_as_root(
+            let intrinsic = card.layout_as_root(
                 size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
                 window,
                 cx,
             );
+            // Max-content height assumes unwrapped text. At the width limit the
+            // body needs another layout before reserving space for the footer.
+            let measured = if intrinsic.width >= width {
+                card.layout_as_root(size(width.into(), AvailableSpace::MaxContent), window, cx)
+            } else {
+                intrinsic
+            };
             let x = target
                 .left()
                 .min(room.right() - measured.width)

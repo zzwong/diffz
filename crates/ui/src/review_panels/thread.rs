@@ -546,6 +546,9 @@ impl Workbench {
                             current => current,
                         };
                         a.composer.reply_controls[index].focus(w, c);
+                    } else if step == SlashMenu::Language {
+                        a.composer.menu_scroll.scroll_to_item(0);
+                        a.composer.menu_back.focus(w, c);
                     } else {
                         a.escape_panel(w, c);
                     }

@@ -382,10 +382,14 @@ A `toolbar_menu` replaces the form footer so covered actions cannot take
 focus. It asks for 360 px of form height, or 380 px for a nested form,
 limited by the pane. It measures the toolbar and form together, opens on
 the side with more room, shifts inward and scrolls long lists inside its
-frame. The textarea drives the cursor in a slash list. In the table picker,
-Tab enters Columns and Shift-Tab enters Rows. Both then cycle through Back,
-the steppers, the fields and Insert, skipping disabled controls.
-In Saved replies, Tab reaches the selected reply’s Remove button. Its icon
+frame. At the width limit it measures wrapped text before placing the footer.
+The textarea drives the cursor in a slash list. In Code language, Tab and
+Shift-Tab focus Back. Enter there returns to the commands. In the table
+picker, Tab enters Columns and Shift-Tab enters Rows. Both then cycle through
+Back, the steppers, the fields and Insert, skipping disabled controls.
+Saved replies skips Save This Draft when the draft is empty or already saved.
+If no action is available, Tab reaches Back. Otherwise Tab reaches the
+selected reply’s Remove button when there is one. Its icon
 uses the cursor row’s `on_accent` ink. When Back has focus, Save This Draft
 does not show the cursor. Removing a reply returns focus to the
 textarea and reveals the next reply, or the previous one at the end.

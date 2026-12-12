@@ -5,7 +5,6 @@ use gpui_kit::*;
 use std::ops::Range;
 
 pub(crate) struct TableButtons {
-    pub back: FocusHandle,
     pub fewer: [FocusHandle; 2],
     pub more: [FocusHandle; 2],
     pub insert: FocusHandle,
@@ -35,6 +34,7 @@ pub(crate) struct ComposerState {
     /// The toolbar button the menu follows when the form moves or wraps.
     pub slash_anchor: AnchorSlot,
     pub menu_focus: FocusHandle,
+    pub menu_back: FocusHandle,
     pub menu_scroll: ScrollHandle,
     /// Back, then one Remove button per saved reply, in tab order.
     pub reply_controls: Vec<FocusHandle>,
@@ -59,7 +59,6 @@ impl ComposerState {
             body_scroll: ScrollHandle::new(),
             body_target: None,
             table_buttons: TableButtons {
-                back: cx.focus_handle(),
                 fewer: std::array::from_fn(|_| cx.focus_handle()),
                 more: std::array::from_fn(|_| cx.focus_handle()),
                 insert: cx.focus_handle(),
@@ -72,6 +71,7 @@ impl ComposerState {
             table_hover_dimensions: None,
             slash_anchor: AnchorSlot::new(),
             menu_focus: cx.focus_handle(),
+            menu_back: cx.focus_handle(),
             menu_scroll: ScrollHandle::new(),
             reply_controls: Vec::new(),
             reading_thread: false,
@@ -122,9 +122,10 @@ impl ComposerState {
         }
     }
 
-    pub fn reply_cursor(&self, window: &Window) -> Option<usize> {
-        // Back shares index zero with Save but is not a reply-list action.
-        (!self.reply_controls[0].is_focused(window)).then_some(self.comment_slash_index)
+    pub fn reply_cursor(&self, window: &Window, can_save: bool) -> Option<usize> {
+        // Back shares index zero with Save. An empty library may have no action at all.
+        let index = self.comment_slash_index;
+        (!self.menu_back.is_focused(window) && (index != 0 || can_save)).then_some(index)
     }
 
     pub fn sync_reply_focus(&mut self, window: &Window) {

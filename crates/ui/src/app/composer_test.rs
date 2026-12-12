@@ -1,3 +1,4 @@
+mod pickers;
 mod targets;
 
 use super::{
@@ -256,7 +257,7 @@ fn composer_table_cycles_enabled_controls_and_activates_the_focused_one(cx: &mut
         let editor = &app.read(c).composer;
         let buttons = &editor.table_buttons;
         [
-            buttons.back.clone(),
+            editor.menu_back.clone(),
             buttons.fewer[0].clone(),
             editor.table_columns_input.read(c).focus_handle(c),
             buttons.more[0].clone(),
@@ -490,7 +491,10 @@ fn composer_tab_reaches_remove_and_keeps_the_next_reply_in_view(cx: &mut TestApp
             let index = if key == "tab" { 0 } else { 30 };
             assert!(a.composer.reply_controls[index].is_focused(w));
             assert_eq!(a.composer.comment_slash_index, index);
-            assert_eq!(a.composer.reply_cursor(w), (index != 0).then_some(index));
+            assert_eq!(
+                a.composer.reply_cursor(w, true),
+                (index != 0).then_some(index)
+            );
         });
         let rows = cx.debug_bounds("comment-menu-rows").unwrap();
         inside(cx, rows, &[name]);

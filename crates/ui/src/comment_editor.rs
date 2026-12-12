@@ -355,8 +355,14 @@ impl Workbench {
         if count == 0 {
             return false;
         }
-        self.composer.comment_slash_index = (self.composer.comment_slash_index as isize + delta)
-            .rem_euclid(count as isize) as usize;
+        let first = usize::from(menu == SlashMenu::Replies && self.reply_to_save(cx).is_err());
+        if first == count {
+            cx.stop_propagation();
+            return true;
+        }
+        let index = self.composer.comment_slash_index as isize;
+        self.composer.comment_slash_index =
+            first + (index - first as isize + delta).rem_euclid((count - first) as isize) as usize;
         let header = usize::from(menu != SlashMenu::Commands);
         self.composer
             .menu_scroll
@@ -460,18 +466,32 @@ impl Workbench {
         true
     }
 
-    fn current_reply_body(&self, cx: &App) -> String {
+    fn reply_to_save(&self, cx: &App) -> Result<String, &'static str> {
         let mut body = self.composer.draft_input.read(cx).value().to_string();
         if let Some(range) = self.active_slash_range(cx) {
             body.replace_range(range, "");
         }
-        body.trim().to_string()
+        let body = body.trim();
+        if body.is_empty() {
+            Err("Write a comment first")
+        } else if self.settings.saved_replies.iter().any(|r| r.body == body) {
+            Err("Already in your library")
+        } else {
+            Ok(body.to_owned())
+        }
     }
 
     fn open_saved_replies(&mut self, cx: &App) {
         self.composer.comment_slash = Some(SlashMenu::Replies);
-        self.composer.reply_controls = (0..=self.settings.saved_replies.len())
-            .map(|_| cx.focus_handle())
+        self.composer.comment_slash_index =
+            usize::from(!self.settings.saved_replies.is_empty() && self.reply_to_save(cx).is_err());
+        self.composer.reply_controls = std::iter::once(self.composer.menu_back.clone())
+            .chain(
+                self.settings
+                    .saved_replies
+                    .iter()
+                    .map(|_| cx.focus_handle()),
+            )
             .collect();
     }
 
@@ -493,10 +513,9 @@ impl Workbench {
     }
 
     fn save_comment_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let body = self.current_reply_body(cx);
-        if body.is_empty() {
+        let Ok(body) = self.reply_to_save(cx) else {
             return;
-        }
+        };
         let title = body
             .lines()
             .next()
@@ -504,26 +523,16 @@ impl Workbench {
             .chars()
             .take(42)
             .collect::<String>();
-        if !self.settings.saved_replies.iter().any(|r| r.body == body) {
-            if self.settings.saved_replies.len() == 30 {
-                self.settings.saved_replies.remove(0);
-            }
-            self.settings.saved_replies.push(SavedReply {
-                title,
-                body: body.clone(),
-            });
-            self.save_settings(cx);
+        if self.settings.saved_replies.len() == 30 {
+            self.settings.saved_replies.remove(0);
         }
+        self.settings.saved_replies.push(SavedReply { title, body });
+        self.save_settings(cx);
         if let Some(range) = self.active_slash_range(cx) {
             self.edit_comment(Edit::caret(String::new(), 0), Some(range), window, cx);
         }
         self.open_saved_replies(cx);
-        self.composer.comment_slash_index = self
-            .settings
-            .saved_replies
-            .iter()
-            .position(|reply| reply.body == body)
-            .map_or(0, |index| index + 1);
+        self.composer.comment_slash_index = self.settings.saved_replies.len();
         self.composer
             .menu_scroll
             .scroll_to_item(self.composer.comment_slash_index + 1);
