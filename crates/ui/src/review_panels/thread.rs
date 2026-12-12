@@ -252,10 +252,7 @@ impl Workbench {
                 (Some(path), detail)
             }
             (None, _) => match groups.first().map(|g| &comments[g.root]) {
-                Some(c) => (
-                    Some(c.path.clone()),
-                    "location unavailable".to_string(),
-                ),
+                Some(c) => (Some(c.path.clone()), "location unavailable".to_string()),
                 None => (None, String::new()),
             },
         };

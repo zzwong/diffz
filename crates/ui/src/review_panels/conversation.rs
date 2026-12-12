@@ -234,8 +234,9 @@ impl Workbench {
                             button("entire-conversation-prev", "Previous", skin)
                                 .style(ButtonStyle::Quiet)
                                 .on(on)
-                                .on_click(cx.listener(move |a, _, _, c| {
+                                .on_click(cx.listener(move |a, _, w, c| {
                                     a.conversation.page = page.saturating_sub(1);
+                                    a.active.as_ref().unwrap().comments_list.reset_page(w, c);
                                     c.notify();
                                 }))
                         })))
@@ -255,8 +256,9 @@ impl Workbench {
                                 button("entire-conversation-next", "Next", skin)
                                     .style(ButtonStyle::Quiet)
                                     .on(on)
-                                    .on_click(cx.listener(move |a, _, _, c| {
+                                    .on_click(cx.listener(move |a, _, w, c| {
                                         a.conversation.page = page + 1;
+                                        a.active.as_ref().unwrap().comments_list.reset_page(w, c);
                                         c.notify();
                                     }))
                             }),

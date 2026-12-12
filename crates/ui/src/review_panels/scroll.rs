@@ -1,4 +1,4 @@
-use crate::design::{ROW_HEIGHT_TWO_LINE, SPACE_8, SPACE_12};
+use crate::design::{Button, ClickHandler, ROW_HEIGHT_TWO_LINE, SPACE_4, SPACE_8, SPACE_12};
 use gpui_kit::{prelude::*, *};
 use std::{
     cell::{Cell, RefCell},
@@ -13,7 +13,7 @@ type Targets = Rc<RefCell<Vec<(FocusHandle, Bounds<Pixels>)>>>;
 pub(crate) struct PanelList {
     pub(super) focus: FocusHandle,
     pub(super) scroll: ScrollHandle,
-    targets: Targets,
+    targets: Option<Targets>,
 }
 
 impl PanelList {
@@ -21,7 +21,14 @@ impl PanelList {
         Self {
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
-            targets: Default::default(),
+            targets: None,
+        }
+    }
+
+    pub(crate) fn comments(cx: &App) -> Self {
+        Self {
+            targets: Some(Targets::default()),
+            ..Self::new(cx)
         }
     }
 
@@ -33,7 +40,47 @@ impl PanelList {
     }
 
     pub(super) fn begin_frame(&self) {
-        self.targets.borrow_mut().clear();
+        if let Some(targets) = &self.targets {
+            targets.borrow_mut().clear();
+        }
+    }
+
+    pub(super) fn reset_page(&self, window: &mut Window, cx: &mut App) {
+        self.scroll.set_offset(Default::default());
+        self.focus.focus(window, cx);
+        self.begin_frame();
+        let list = self.clone();
+        window.on_next_frame(move |window, cx| {
+            if list.focus.is_focused(window) {
+                list.focus_visible("home", px(0.), window, cx);
+            }
+        });
+    }
+
+    fn focus_visible(&self, key: &str, shift: Pixels, window: &mut Window, cx: &mut App) {
+        let Some(targets) = &self.targets else { return };
+        let viewport = self.scroll.bounds();
+        let aim = match key {
+            "home" => viewport.top(),
+            "end" => viewport.bottom(),
+            _ => viewport.center().y,
+        };
+        let target = targets
+            .borrow()
+            .iter()
+            // Two tall cards can straddle a page. Allow the one whose
+            // centre is here and let focus reveal the rest of its ring.
+            .filter(|(_, b)| (viewport.top()..viewport.bottom()).contains(&(b.center().y + shift)))
+            .min_by_key(|(_, b)| {
+                (
+                    !fits(*b, viewport, shift),
+                    (b.center().y + shift - aim).abs(),
+                )
+            })
+            .map(|(focus, _)| focus.clone());
+        // Long messages and passive comments can fill a whole page. The
+        // scroll region can receive the next key without opening anything.
+        target.as_ref().unwrap_or(&self.focus).focus(window, cx);
     }
 
     pub(super) fn scroll_key(&self, key: &str, window: &mut Window, cx: &mut App) -> bool {
@@ -51,21 +98,7 @@ impl PanelList {
         // Page through cards, never through their secondary actions. Header
         // focus and lists without page targets (Checks) keep scroll-only keys.
         if self.focus.contains_focused(window, cx) {
-            let aim = match key {
-                "home" => viewport.top(),
-                "end" => viewport.bottom(),
-                _ => viewport.center().y,
-            } + self.scroll.offset().y
-                - offset.y;
-            let target = self
-                .targets
-                .borrow()
-                .iter()
-                .min_by_key(|(_, b)| (b.center().y - aim).abs())
-                .map(|(focus, _)| focus.clone());
-            if let Some(target) = target {
-                target.focus(window, cx);
-            }
+            self.focus_visible(key, offset.y - self.scroll.offset().y, window, cx);
         }
         self.scroll.set_offset(offset);
         true
@@ -75,7 +108,16 @@ impl PanelList {
         PanelItem {
             id: id.into(),
             control: Control::Plain(control.into_any_element()),
-            scroll: self.scroll.clone(),
+            list: self.clone(),
+            expanded: false,
+        }
+    }
+
+    pub(super) fn action(&self, id: ElementId, button: Button, press: ClickHandler) -> PanelItem {
+        PanelItem {
+            id,
+            control: Control::Action(Box::new(button), press),
+            list: self.clone(),
             expanded: false,
         }
     }
@@ -87,24 +129,34 @@ impl PanelList {
     ) -> PanelItem {
         PanelItem {
             id: id.into(),
-            control: Control::Target(self.targets.clone(), Box::new(build)),
-            scroll: self.scroll.clone(),
-            below: SPACE_12,
+            control: Control::Target(Box::new(build)),
+            list: self.clone(),
+            expanded: false,
         }
     }
 }
 
+fn fits(control: Bounds<Pixels>, viewport: Bounds<Pixels>, shift: Pixels) -> bool {
+    let top = control.top() + shift;
+    let height = control
+        .size
+        .height
+        .min(viewport.size.height - SPACE_12 * 2.);
+    top >= viewport.top() + SPACE_4 && top + height <= viewport.bottom() - SPACE_4
+}
+
 enum Control {
     Plain(AnyElement),
-    Target(Targets, Box<dyn FnOnce(&FocusHandle) -> AnyElement>),
+    Action(Box<Button>, ClickHandler),
+    Target(Box<dyn FnOnce(&FocusHandle) -> AnyElement>),
 }
 
 #[derive(IntoElement)]
 pub(super) struct PanelItem {
     id: ElementId,
     control: Control,
-    scroll: ScrollHandle,
-    below: Pixels,
+    list: PanelList,
+    expanded: bool,
 }
 
 impl PanelItem {
@@ -138,17 +190,52 @@ impl RenderOnce for PanelItem {
         let previous = previous.clone();
         let (control, target) = match self.control {
             Control::Plain(control) => (control, None),
-            Control::Target(targets, build) => (build(handle), Some((targets, handle.clone()))),
+            Control::Action(button, press) => {
+                let opener = handle.clone();
+                let button = button.focus_handle(handle).on_click(move |event, w, cx| {
+                    opener.focus(w, cx);
+                    press(event, w, cx);
+                });
+                (button.into_any_element(), None)
+            }
+            Control::Target(build) => (
+                build(handle),
+                self.list
+                    .targets
+                    .clone()
+                    .map(|targets| (targets, handle.clone())),
+            ),
         };
-        div()
-            .child(control)
+        let mut wrapper = div().child(control);
+        let shown = Rc::new(Cell::new(false));
+        if self.list.targets.is_some() {
+            // Leave wheel reading alone, including its Tab position. Guard
+            // both ends of a keyboard press in case the list moved between them.
+            let guard = |shown: Rc<Cell<bool>>| {
+                let list = self.list.focus.clone();
+                move |key: &str, window: &mut Window, cx: &mut App| {
+                    if !shown.get() && matches!(key, "enter" | "space") {
+                        list.focus(window, cx);
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    }
+                }
+            };
+            let down = guard(shown.clone());
+            let up = guard(shown.clone());
+            wrapper = wrapper
+                .capture_key_down(move |e, w, c| down(&e.keystroke.key, w, c))
+                .capture_key_up(move |e, w, c| up(&e.keystroke.key, w, c));
+        }
+        wrapper
             .on_children_prepainted(move |bounds, window, _| {
                 let control = bounds[0];
                 if let Some((targets, handle)) = &target {
                     targets.borrow_mut().push((handle.clone(), control));
                 }
-                let scroll = &self.scroll;
+                let scroll = &self.list.scroll;
                 let viewport = scroll.bounds();
+                shown.set(fits(control, viewport, px(0.)));
                 // Compare content coordinates: wheel scrolling moves the control
                 // and offset together. Reflow above it changes only its position.
                 let geometry = focused.then_some((
@@ -159,7 +246,7 @@ impl RenderOnce for PanelItem {
                 ));
                 if previous.replace(geometry) == geometry
                     || !focused
-                    || !window.last_input_was_keyboard()
+                    || (self.list.targets.is_none() && !window.last_input_was_keyboard())
                 {
                     return;
                 }

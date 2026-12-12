@@ -91,7 +91,7 @@ pub(super) struct Item {
     /// The item the panel is showing: the accent tint.
     pub selected: bool,
     pub press: Option<ClickHandler>,
-    pub footer: Vec<AnyElement>,
+    pub footer: Vec<(crate::design::Button, ClickHandler)>,
 }
 
 impl Item {
@@ -223,22 +223,22 @@ pub(super) fn item(item: Item, skin: Skin, budget: usize, list: &super::PanelLis
                 .child(note),
         );
     }
-    if let Some(press) = item.press {
-        main = main
-            .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .hover(move |s| s.bg(hover))
-            .on_click(move |event, window, cx| press(event, window, cx));
+    let main = if let Some(press) = item.press {
+        main = main.cursor_pointer().hover(move |s| s.bg(hover));
         // With a footer under it, the ring follows only the top corners so it does not read as
         // a second card inside this one.
         if !item.footer.is_empty() {
             main = main.rounded_b_none();
         }
         main = with_ring(main, focus_ring(skin, on), Shown::Live);
-    }
-    let main = if pressable {
         list.page_item(item.id, move |handle| {
-            tab_stop(main, Some(handle)).into_any_element()
+            let opener = handle.clone();
+            tab_stop(main, Some(handle))
+                .on_click(move |event, window, cx| {
+                    opener.focus(window, cx);
+                    press(event, window, cx);
+                })
+                .into_any_element()
         })
         .expanded(item.selected)
         .into_any_element()
@@ -271,13 +271,18 @@ pub(super) fn item(item: Item, skin: Skin, budget: usize, list: &super::PanelLis
                 .gap(SPACE_4)
                 .px(SPACE_8)
                 .pb(SPACE_8)
-                .children(item.footer.into_iter().enumerate().map(|(i, button)| {
-                    let action = ElementId::NamedChild(
-                        std::sync::Arc::new(id.clone()),
-                        format!("action-{i}").into(),
-                    );
-                    list.item(action, button)
-                })),
+                .children(
+                    item.footer
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (button, press))| {
+                            let action = ElementId::NamedChild(
+                                std::sync::Arc::new(id.clone()),
+                                format!("action-{i}").into(),
+                            );
+                            list.action(action, button, press)
+                        }),
+                ),
         )
         .into_any_element()
 }

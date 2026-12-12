@@ -663,7 +663,7 @@ impl Workbench {
             description_list: crate::review_panels::PanelList::new(cx),
             checks_list: crate::review_panels::PanelList::new(cx),
             sessions_list: crate::review_panels::PanelList::new(cx),
-            comments_list: crate::review_panels::PanelList::new(cx),
+            comments_list: crate::review_panels::PanelList::comments(cx),
             blame,
             drafts: opened.drafts,
             view: opened.view,

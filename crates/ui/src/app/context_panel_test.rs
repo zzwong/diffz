@@ -944,6 +944,7 @@ fn thread_focus_survives_resize_reflow_and_keyboard_paging(cx: &mut TestAppConte
             window.press("tab", cx);
         }
         assert_visible_focus(window, list, card(6));
+        window.simulate_mouse_move(point(px(450.), px(300.)), cx);
     });
     visual.simulate_resize(size(px(900.), px(620.)));
     visual.update(|window, cx| {
@@ -992,6 +993,128 @@ fn thread_focus_survives_resize_reflow_and_keyboard_paging(cx: &mut TestAppConte
             window.press("escape", cx);
             settle(window, cx);
             assert_visible_focus(window, list, card(i));
+        }
+    });
+}
+
+fn narrow_comments(
+    review: Opened,
+    cx: &mut TestAppContext,
+) -> (Entity<Workbench>, &mut VisualTestContext) {
+    cx.update(crate::commands::bind);
+    let (app, visual) = rooted_workbench(cx);
+    visual.simulate_resize(size(px(900.), px(620.)));
+    visual.update(|w, cx| {
+        app.update(cx, |a, cx| {
+            a.install(review, vec![], cx);
+            a.overview_width = 280.;
+            a.inspector_visible = true;
+            a.choose_kind(ContextKind::Comments, w, cx);
+        });
+        settle(w, cx);
+        w.press("down", cx);
+        w.press("down", cx);
+        assert_visible_focus(w, "overview-scroll-comments", ("overview-thread", 0usize));
+    });
+    (app, visual)
+}
+
+#[gpui_kit::test]
+fn passive_pages_and_wheel_reading_do_not_activate_hidden_threads(cx: &mut TestAppContext) {
+    for key in ["end", "wheel"] {
+        let mut review = threaded_review();
+        review.snapshot.comments.truncate(1);
+        review.snapshot.overview.conversation = (1..=16)
+            .map(|id| diffz_core::review_details::ConversationComment {
+                id,
+                author: "Reader".into(),
+                body: format!("General question {id}."),
+                created_at: None,
+            })
+            .collect();
+        let (app, visual) = narrow_comments(review, cx);
+        visual.update(|w, cx| {
+            let list = "overview-scroll-comments";
+            let first = ("overview-thread", 0usize);
+            if key == "end" {
+                w.press(key, cx);
+            } else {
+                w.scroll(list, ScrollDelta::Pixels(point(px(0.), px(-650.))), cx);
+            }
+            settle(w, cx);
+            let away = w.find(first).bounds();
+            assert!(!w.find(first).visible());
+            for key in ["enter", "space"] {
+                w.press(key, cx);
+                settle(w, cx);
+                assert!(app.read(cx).thread_root.is_none());
+                assert_eq!(w.find(first).bounds(), away);
+                assert_eq!(w.find(list).focused(), Some(true));
+            }
+            w.press("home", cx);
+            assert_visible_focus(w, list, first);
+            w.press("enter", cx);
+            assert_eq!(app.read(cx).thread_root, Some(1));
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn clicking_a_different_opener_returns_to_that_control(cx: &mut TestAppContext) {
+    let mut review = threaded_review();
+    review.snapshot.patch.files[0].hunks[0].rows[1].text = "new".into();
+    let (app, visual) = narrow_comments(review, cx);
+    visual.update(|w, cx| {
+        let second = ("overview-thread", 1usize);
+        let list = "overview-scroll-comments";
+        for opener in [
+            ElementId::from(second),
+            ElementId::NamedChild(std::sync::Arc::new(second.into()), "action-1".into()),
+        ] {
+            w.click(opener.clone(), cx);
+            settle(w, cx);
+            assert_eq!(app.read(cx).thread_root, Some(2));
+            assert!(app.read(cx).panel_focus.contains_focused(w, cx));
+            w.press("escape", cx);
+            settle(w, cx);
+            assert_visible_focus(w, list, opener.clone());
+            w.press("enter", cx);
+            assert_eq!(app.read(cx).thread_root, Some(2));
+            w.press("escape", cx);
+            settle(w, cx);
+            assert_visible_focus(w, list, opener);
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn replacing_a_comments_page_resets_scroll_and_keyboard_focus(cx: &mut TestAppContext) {
+    let mut review = threaded_review();
+    for id in 13..=25 {
+        let mut c = review.snapshot.comments[0].clone();
+        c.id = id;
+        c.root_id = id;
+        review.snapshot.comments.push(c);
+    }
+    let (app, visual) = narrow_comments(review, cx);
+    visual.update(|w, cx| {
+        let list = "overview-scroll-comments";
+        for first in [20usize, 0] {
+            for key in ["end", "tab", "tab", "tab", "enter"] {
+                w.press(key, cx);
+            }
+            settle(w, cx);
+            w.simulate_next_frame(cx);
+            settle(w, cx);
+            assert_visible_focus(w, list, ("overview-thread", first));
+            assert!(
+                w.find(("overview-thread", first)).bounds().top()
+                    < w.find(list).bounds().center().y
+            );
+            w.press("enter", cx);
+            assert_eq!(app.read(cx).thread_root, Some(first as u64 + 1));
+            w.press("escape", cx);
+            settle(w, cx);
         }
     });
 }

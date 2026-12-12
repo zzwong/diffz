@@ -216,25 +216,21 @@ impl Workbench {
                     entry.notes.push(messages(count));
                     entry.press = Some(press(cx, move |a, w, c| a.show_thread(root, w, c)));
                     if let Some(go_label) = go_label {
-                        entry.footer.push(
+                        entry.footer.push((
                             button(("overview-goto", index), go_label, skin)
                                 .style(ButtonStyle::Quiet)
                                 .on(Ground::Raised)
-                                .tooltip("Show this thread location in the diff")
-                                .on_click(
-                                    cx.listener(move |a, _, w, c| a.jump_to_thread(root, w, c)),
-                                )
-                                .into_any_element(),
-                        );
+                                .tooltip("Show this thread location in the diff"),
+                            press(cx, move |a, w, c| a.jump_to_thread(root, w, c)),
+                        ));
                     }
-                    entry.footer.push(
+                    entry.footer.push((
                         button(("overview-open", index), "Open thread", skin)
                             .style(ButtonStyle::Quiet)
                             .on(Ground::Raised)
-                            .tooltip("Read and reply")
-                            .on_click(cx.listener(move |a, _, w, c| a.show_thread(root, w, c)))
-                            .into_any_element(),
-                    );
+                            .tooltip("Read and reply"),
+                        press(cx, move |a, w, c| a.show_thread(root, w, c)),
+                    ));
                     out.push(item(entry, skin, budget, &active.comments_list));
                 }
                 _ => {
@@ -265,8 +261,9 @@ impl Workbench {
                                 button("comments-prev", "Previous", skin)
                                     .style(ButtonStyle::Quiet)
                                     .on(on)
-                                    .on_click(cx.listener(|a, _, _, c| {
+                                    .on_click(cx.listener(|a, _, w, c| {
                                         a.comment_page = a.comment_page.saturating_sub(1);
+                                        a.active.as_ref().unwrap().comments_list.reset_page(w, c);
                                         c.notify();
                                     }))
                             })))
@@ -281,8 +278,13 @@ impl Workbench {
                                     button("comments-next", "Next", skin)
                                         .style(ButtonStyle::Quiet)
                                         .on(on)
-                                        .on_click(cx.listener(|a, _, _, c| {
+                                        .on_click(cx.listener(|a, _, w, c| {
                                             a.comment_page += 1;
+                                            a.active
+                                                .as_ref()
+                                                .unwrap()
+                                                .comments_list
+                                                .reset_page(w, c);
                                             c.notify();
                                         }))
                                 }),
