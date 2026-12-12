@@ -159,6 +159,7 @@ impl Workbench {
         };
         let mut label = a11y_label(shown, &path, &state);
         let footer = if let ImageState::Ready(ready) = &state
+            && is_local(&snapshot)
             && ready.animated
         {
             let player = &self.media.playback;

@@ -250,6 +250,10 @@ impl Workbench {
             return;
         };
         let Some(active) = &self.active else { return };
+        // Load Images authorizes hosted previews, not a second read for playback.
+        if !is_local(&active.snapshot) {
+            return;
+        }
         let snapshot = active.snapshot.clone();
         let Some(store) = self.media.store.as_mut() else {
             return;

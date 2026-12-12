@@ -374,10 +374,16 @@ state directory and opens no review.
   while a sample button has focus. Tab and window resize reveal the
   focused controls, but the wheel can still scroll them out of view.
 
-  Only Play or the first step reads the GIF again. The bytes must match
-  the preview digest. Each pass reads at most 16 MiB, with at most 8192 px
-  on a side, 2.1 million pixels per canvas, 300 frames and 250 million
-  canvas pixels total. ICC and XMP metadata are each limited to 1 MiB.
+  Playback is available only for local GIFs. In a GitHub pull request,
+  Load Images shows only the first frame of an animation, even in the
+  viewer. The viewer offers no playback controls, and playback shortcuts
+  never read the file again. A change to the file’s listing evidence
+  closes its viewer and cancels any pending work for the old evidence.
+
+  In a local review, only Play or the first step reads the GIF again.
+  The bytes must match the preview digest. Each pass reads at most 16 MiB,
+  with at most 8192 px on a side, 2.1 million pixels per canvas, 300 frames
+  and 250 million canvas pixels total. ICC and XMP metadata are each limited to 1 MiB.
   The scheduled delay is at least 40 ms. A pull composes one canvas;
   only a pull already in flight can finish after Pause. A timer
   holds no decode slot. Of the review’s 192 MiB, playback reserves 64 MiB

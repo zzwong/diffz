@@ -58,6 +58,97 @@ fn tick(cx: &mut VisualTestContext, ms: u64) {
 }
 
 #[gpui_kit::test]
+fn hosted_animations_stay_on_the_first_frame_after_load_images(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let (window, app) = workbench(cx, blobs.clone());
+    cx.update(crate::commands::bind);
+    let mut cx = VisualTestContext::from_window(window, cx);
+    let mut snapshot = crate::media::tests::hosted(&["ridge.gif"]);
+    snapshot.title = "stills".into();
+    show_pr(&mut cx, &app, snapshot.clone());
+    assert!(blobs.reads.lock().unwrap().is_empty());
+    click_load(&mut cx);
+    tick(&mut cx, 0);
+    assert_eq!(blobs.hosted_reads.lock().unwrap().len(), 2);
+    let card = cx.debug_bounds("media-mat-before").unwrap();
+    cx.simulate_click(card.center(), Default::default());
+    tick(&mut cx, 0);
+    for (arrow, side) in [("left", Side::Left), ("right", Side::Right)] {
+        press(&mut cx, arrow);
+        for key in [".", "r", "space"] {
+            press(&mut cx, key);
+            tick(&mut cx, 500);
+        }
+        assert_eq!(blobs.reads.lock().unwrap().len(), 2);
+        cx.update(|window, cx| {
+            let app = app.read(cx);
+            assert_eq!(app.media.viewer.as_ref().unwrap().side, side);
+            let store = app.media.store.as_ref().unwrap();
+            let ready = store.ready(&key(app, side)).unwrap();
+            assert!(ready.animated && ready.source_digest.is_none());
+            assert!(matches!(
+                ready.note(),
+                crate::design::PreviewNote::FirstFrame
+            ));
+            assert!(window.has_image_atlas_entry(&ready.image));
+            assert!(window.try_find("frame-counter").is_none());
+            assert!(window.try_find("playback-limits").is_none());
+            for label in ["Play", "Pause", "Next Frame", "Restart"] {
+                assert!(window.try_find_by_label(label).is_none(), "{label}");
+            }
+            assert_eq!(app.media.playback_pulls, 0);
+            assert_eq!(store.playback_reserved(), 0);
+        });
+    }
+    press(&mut cx, "left");
+    snapshot.patch.files[0].image_proof = None;
+    refresh_pr(&mut cx, &app, &blobs, snapshot);
+    cx.update(|window, cx| {
+        let app = app.read(cx);
+        assert!(app.media.viewer.is_none());
+        assert!(app.diff_focus.is_focused(window));
+        assert_eq!(app.media.live(), 0);
+    });
+    assert_eq!(blobs.reads.lock().unwrap().len(), 2);
+}
+
+#[gpui_kit::test]
+fn proof_change_retires_the_playing_frame_and_cancels_the_waiting_pull(cx: &mut TestAppContext) {
+    // Exercise invalidation with a live stream without granting playback to a PR.
+    let (app, mut cx) = playing_recording(cx);
+    tick(&mut cx, 100);
+    shown(&mut cx, "Playing · Frame 2");
+    let permits = cx.update(|_, cx| crate::media::hold_decode_slots(cx));
+    tick(&mut cx, 100);
+    cx.update(|window, cx| {
+        let image = app.update(cx, |app, _| {
+            let image = app.media.playing_image().unwrap();
+            assert!(window.has_image_atlas_entry(&image));
+            assert_eq!(app.media.playback_pulls, 3);
+            let old = &app.active.as_ref().unwrap().snapshot;
+            let mut new = (**old).clone();
+            let file = &mut new.patch.files[0];
+            file.image_proof = Some(diffz_core::patch::ImageProof::new(
+                &new.id, &file.id, false, None,
+            ));
+            assert!(app.media.refresh(old, &new));
+            assert!(app.media.viewer.is_none());
+            assert!(app.media.playing_image().is_none());
+            assert_eq!(app.media.store.as_ref().unwrap().playback_reserved(), 0);
+            image
+        });
+        window.render_frame(cx);
+        assert!(!window.has_image_atlas_entry(&image));
+    });
+    drop(permits);
+    tick(&mut cx, 500);
+    app.read_with(&cx, |app, _| {
+        assert_eq!(app.media.playback_pulls, 3);
+        assert!(app.media.playing_image().is_none());
+    });
+}
+
+#[gpui_kit::test]
 fn buttons_step_pause_restart_and_return_accessible_focus(cx: &mut TestAppContext) {
     let blobs = Arc::new(Blobs::default());
     let (app, mut cx) = viewer(cx, blobs.clone());

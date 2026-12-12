@@ -383,7 +383,8 @@ pub(crate) fn load(services: &dyn WorkbenchServices, snapshot: &Snapshot, job: &
     }
     match media::decode_preview(&bytes, &budget, &job.selection) {
         Ok(decoded) => {
-            let source_digest = (decoded.animated
+            let source_digest = (is_local(snapshot)
+                && decoded.animated
                 && media::animation::eligible(decoded.facts).is_ok())
             .then(|| diffz_core::domain::digest(&[&bytes]));
             drop(bytes);
@@ -518,6 +519,9 @@ impl MediaView {
                 self.viewer = None;
                 closed_viewer = true;
             }
+        }
+        if closed_viewer {
+            self.stop_playback();
         }
         closed_viewer
     }
