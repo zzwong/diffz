@@ -59,7 +59,7 @@ pub(crate) fn apply(overview: &mut Overview, mergeability: &Value, expected_head
     if !same_revision(mergeability["head_sha"].as_str(), expected_head) {
         notice(
             overview,
-            "Entire gate and CI results are not pinned to the displayed revision; their status is unavailable.",
+            "Entire gate and CI results are not pinned to the displayed revision, so none are shown.",
         );
         return;
     }

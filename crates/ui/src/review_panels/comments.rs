@@ -2,7 +2,7 @@
 use super::item::{Body, Item, item, path_budget, preview};
 use crate::{
     app::Workbench,
-    design::{ButtonStyle, ClickHandler, SPACE_8, button, empty, note, section_heading},
+    design::{ButtonStyle, ClickHandler, SPACE_8, button, note, panel_empty, section_heading},
     theme::Ground,
 };
 use diffz_core::{
@@ -95,11 +95,10 @@ impl Workbench {
                 diffz_core::timefmt::short_unix_timestamp(secs)
             ));
         }
-        out.push(note("comments-summary", summary, skin, on).into_any_element());
         let total = active.drafts.len() + roots.len() + active.snapshot.overview.conversation.len();
         if total == 0 {
             out.push(
-                empty(
+                panel_empty(
                     "comments-empty",
                     "This saved review contains no comments.",
                     skin,
@@ -109,6 +108,7 @@ impl Workbench {
             );
             return out;
         }
+        out.push(note("comments-summary", summary, skin, on).into_any_element());
         let page = self.comment_page.min(total.saturating_sub(1) / PAGE);
         let start = page * PAGE;
         let budget = path_budget(self.overview_width);

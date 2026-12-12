@@ -1309,6 +1309,61 @@ impl Gallery {
                                 ),
                         ),
                 ),
+                specimen(
+                    "Card of list rows",
+                    Some("How a panel lists things: a heading, one card of list rows with the state mark first and a Quiet action last, then a note and an empty sentence on the heading's edge."),
+                    skin,
+                    div()
+                        .w(px(280.))
+                        .max_w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(SPACE_8)
+                        .p(SPACE_12)
+                        .bg(skin.ground(Ground::Surface))
+                        .child(
+                            section_heading("list-card-heading", "Checks", skin)
+                                .first()
+                                .count("1/2 completed"),
+                        )
+                        .child(card("list-card", "Checks", skin).rows([
+                            list_row("list-card-build", "build", skin)
+                                .on(Ground::Raised)
+                                .leading(status_mark(
+                                    "list-card-build-mark",
+                                    Status::Done,
+                                    skin,
+                                    Ground::Raised,
+                                ))
+                                .detail("success")
+                                .accessory(
+                                    button("list-card-build-open", "Details", skin)
+                                        .style(ButtonStyle::Quiet)
+                                        .on(Ground::Raised),
+                                ),
+                            list_row("list-card-lint", "lint", skin)
+                                .on(Ground::Raised)
+                                .leading(status_mark(
+                                    "list-card-lint-mark",
+                                    Status::Failed,
+                                    skin,
+                                    Ground::Raised,
+                                ))
+                                .detail("failure"),
+                        ]))
+                        .child(note(
+                            "list-card-note",
+                            "Saved with this review. Reload it from the provider for current status.",
+                            skin,
+                            Ground::Surface,
+                        ))
+                        .child(panel_empty(
+                            "list-card-empty",
+                            "No annotations for this review.",
+                            skin,
+                            Ground::Surface,
+                        )),
+                ),
             ],
         );
         vec![rows, containers]
@@ -1462,7 +1517,7 @@ impl Gallery {
                     skin,
                     note(
                         "note-captured",
-                        "This revision includes the saved status. Reload directly for current status.",
+                        "Saved with this review. Reload it from the provider for current status.",
                         skin,
                         on,
                     ),
