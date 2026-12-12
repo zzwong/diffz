@@ -6,7 +6,7 @@ mod viewer;
 
 pub(crate) use store::*;
 
-use crate::design::MediaSide;
+use crate::design::{AnchorSlot, MediaSide};
 use diffz_core::{
     domain::{FileId, Side, Snapshot},
     media::{self, Budget, ImageFacts, ImageFormat, MediaError},
@@ -14,7 +14,7 @@ use diffz_core::{
     provider::WorkbenchServices,
     revisions::BlobRead,
 };
-use gpui_kit::{App, FocusHandle, RenderImage};
+use gpui_kit::{App, FocusHandle, RenderImage, ScrollHandle};
 use std::sync::Arc;
 
 /// A review whose files diffz can read from a repository on this machine.
@@ -148,13 +148,13 @@ pub(crate) fn sentence(state: &ImageState, side: MediaSide, path: &str) -> Optio
                 if facts.width > budget.side || facts.height > budget.side =>
             {
                 format!(
-                    "This image is {} px. diffz draws images up to {} px on a side.",
+                    "This image is {} px. Full-resolution previews are limited to {} px on a side.",
                     dimensions(facts),
                     budget.side
                 )
             }
             MediaError::TooLarge { facts } => format!(
-                "This image is {} px. diffz draws images up to {} million pixels.",
+                "This image is {} px. Full-resolution previews are limited to {} million pixels.",
                 dimensions(facts),
                 budget.pixels / 1_000_000
             ),
@@ -163,7 +163,10 @@ pub(crate) fn sentence(state: &ImageState, side: MediaSide, path: &str) -> Optio
                 format_bytes(*bytes),
                 format_bytes(budget.source_bytes)
             ),
-            MediaError::WebPWorkspace { .. } => error.to_string(),
+            MediaError::InterlacedPng { .. }
+            | MediaError::CorruptPng { .. }
+            | MediaError::PngLimit { .. }
+            | MediaError::WebPWorkspace { .. } => error.to_string(),
             MediaError::Corrupt => match format.or_else(|| format_from_path(path)) {
                 Some(format) => format!("Couldn't decode this {}.", format_name(format)),
                 None => "Couldn't decode this image.".into(),
@@ -179,9 +182,11 @@ pub(crate) fn facts_line(state: &ImageState) -> Option<String> {
     let (facts, bytes) = match state {
         ImageState::Ready(ready) => (Some(ready.facts), Some(ready.bytes)),
         ImageState::Refused { error, bytes, .. } => match error {
-            MediaError::TooLarge { facts } | MediaError::WebPWorkspace { facts } => {
-                (Some(*facts), *bytes)
-            }
+            MediaError::TooLarge { facts }
+            | MediaError::InterlacedPng { facts }
+            | MediaError::CorruptPng { facts }
+            | MediaError::PngLimit { facts }
+            | MediaError::WebPWorkspace { facts } => (Some(*facts), *bytes),
             _ => (None, *bytes),
         },
         _ => (None, None),
@@ -200,7 +205,12 @@ pub(crate) fn kind(state: &ImageState) -> Option<&'static str> {
     match state {
         ImageState::Ready(ready) => Some(format_name(ready.facts.format)),
         ImageState::Refused {
-            error: MediaError::TooLarge { facts } | MediaError::WebPWorkspace { facts },
+            error:
+                MediaError::TooLarge { facts }
+                | MediaError::InterlacedPng { facts }
+                | MediaError::CorruptPng { facts }
+                | MediaError::PngLimit { facts }
+                | MediaError::WebPWorkspace { facts },
             ..
         } => Some(format_name(facts.format)),
         ImageState::Refused { format, .. } => format.map(format_name),
@@ -233,10 +243,10 @@ pub(crate) fn a11y_label(side: MediaSide, path: &str, state: &ImageState) -> Str
             ready.facts.width,
             ready.facts.height,
             format_bytes(ready.bytes),
-            if ready.animated {
-                ", animation, first frame only"
-            } else {
-                ""
+            match ready.note() {
+                crate::design::PreviewNote::FirstFrame => ", animation, first frame only",
+                crate::design::PreviewNote::Reduced(_) => ", reduced preview",
+                crate::design::PreviewNote::None => "",
             }
         ),
         ImageState::Pending => format!("{}: {path}, loading", side.label()),
@@ -282,13 +292,17 @@ pub(crate) fn load(services: &dyn WorkbenchServices, snapshot: &Snapshot, job: &
         BlobRead::Unavailable(reason) => return Outcome::Failed(reason),
     };
     let size = bytes.len() as u64;
-    match media::decode(&bytes, &budget, &job.cancel) {
+    if job.cancel.cancelled() {
+        return Outcome::Cancelled;
+    }
+    match media::decode_preview(&bytes, &budget, &job.selection) {
         Ok(decoded) => {
             drop(bytes);
             match crate::design::texture(&decoded) {
                 Some(image) => Outcome::Decoded(Ready {
                     image,
                     facts: decoded.facts,
+                    preview: decoded.preview,
                     animated: decoded.animated,
                     bytes: size,
                 }),
@@ -323,6 +337,9 @@ pub(crate) struct MediaView {
     slots: DecodeSlots,
     generation: u64,
     pub viewer: Option<ViewerAt>,
+    pub compare_scroll: ScrollHandle,
+    reset_card_focus: bool,
+    cards: [AnchorSlot; 2],
     pub before_focus: FocusHandle,
     pub after_focus: FocusHandle,
     pub viewer_focus: FocusHandle,
@@ -338,6 +355,9 @@ impl MediaView {
             slots: cx.default_global::<DecodeSlots>().clone(),
             generation: 0,
             viewer: None,
+            compare_scroll: ScrollHandle::new(),
+            reset_card_focus: false,
+            cards: Default::default(),
             before_focus: cx.focus_handle(),
             after_focus: cx.focus_handle(),
             viewer_focus: cx.focus_handle(),
@@ -346,11 +366,25 @@ impl MediaView {
         }
     }
 
+    fn reset_comparison(&mut self) {
+        self.compare_scroll.set_offset(Default::default());
+        self.reset_card_focus = true;
+    }
+
+    pub fn select(&mut self, file: &FileId) {
+        if let Some(store) = &mut self.store
+            && store.select(file)
+        {
+            self.reset_comparison();
+        }
+    }
+
     /// Ends the current review's images: in-flight work is cancelled and its results will
     /// be dropped, and every decoded image waits for `release`.
     pub fn close(&mut self) {
         self.generation += 1;
         self.viewer = None;
+        self.reset_comparison();
         if let Some(mut store) = self.store.take() {
             self.retired.extend(store.close());
         }

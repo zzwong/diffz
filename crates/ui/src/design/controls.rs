@@ -485,6 +485,7 @@ impl Button {
         };
         let el = div()
             .id(self.id.clone())
+            .debug_selector(|| self.id.to_string())
             .role(Role::Button)
             .aria_label(a11y)
             .h(CONTROL_HEIGHT)

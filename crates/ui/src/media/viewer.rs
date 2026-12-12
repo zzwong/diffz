@@ -116,12 +116,7 @@ impl Workbench {
                 .bg(skin.ground(Ground::Base))
                 .border_1()
                 .border_color(skin.border)
-                .child(image_fill(
-                    ready.image.clone(),
-                    ready.facts.width,
-                    ready.facts.height,
-                    skin,
-                ))
+                .child(image_fill(ready.image.clone(), ready.preview, skin))
                 .into_any_element(),
             other => notice(
                 "viewer-notice",
@@ -148,9 +143,12 @@ impl Workbench {
             &[("Esc", "Close")]
         };
         let close = cx.listener(|this, _: &(), window, cx| this.close_viewer(window, cx));
-        let animated = matches!(&state, ImageState::Ready(ready) if ready.animated);
+        let note = match &state {
+            ImageState::Ready(ready) => ready.note(),
+            _ => crate::design::PreviewNote::None,
+        };
         Some(
-            media_overlay("image-viewer", &path, shown, animated, skin, window)
+            media_overlay("image-viewer", &path, shown, note, skin, window)
                 .focus(&self.media.viewer_focus)
                 .esc_handled_elsewhere()
                 .on_dismiss(move |window, cx| close(&(), window, cx))

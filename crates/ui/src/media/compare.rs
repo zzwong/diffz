@@ -2,20 +2,53 @@
 use super::*;
 use crate::app::Workbench;
 use crate::design::{
-    MEDIA_STACK_BELOW, MediaBody, SPACE_12, SPACE_16, media_card, media_note, media_pair,
+    MEDIA_STACK_BELOW, MediaBody, SPACE_8, SPACE_12, SPACE_16, media_card, media_note, media_pair,
+    reveal_media_bounds,
 };
 use crate::theme::Ground;
 use diffz_core::domain::Snapshot;
 use gpui_kit::{prelude::*, *};
+use std::cell::Cell;
 
 impl Workbench {
+    /// Both stacking and a late decode can move a card without changing focus.
+    fn reveal_focused_card(&self, pair: Div, window: &mut Window, cx: &mut App) -> Div {
+        let previous = window.use_keyed_state("image-compare-focus", cx, |_, _| Cell::new(None));
+        let Some(side) = [Side::Left, Side::Right]
+            .into_iter()
+            .find(|side| self.media.card_focus(*side).is_focused(window))
+        else {
+            previous.read(cx).set(None);
+            return pair;
+        };
+        let slot = self.media.cards[side as usize].clone();
+        let scroll = self.media.compare_scroll.clone();
+        pair.on_children_prepainted(move |slots, window, cx| {
+            let Some(card) = slot.bounds() else { return };
+            // Measure from Before. A wheel scroll moves both slots by the same amount.
+            let top = window.pixel_snap(card.top() - slots[0].top());
+            let layout = Some((side, top, card.size.height, scroll.bounds().size.height));
+            if previous.read(cx).replace(layout) != layout {
+                reveal_media_bounds(&scroll, card.dilate(SPACE_8), window);
+            }
+        })
+    }
+
     /// The compare for the file on screen when it is a supported image in a local review, and
     /// `None` for every other file. Showing it asks the store for that file's two sides.
     pub(crate) fn image_compare(
         &mut self,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        // A reused tab stop can regain focus when a pending side finishes loading.
+        // Keep that old focus from scrolling a different file to its After card.
+        if std::mem::take(&mut self.media.reset_card_focus)
+            && (self.media.before_focus.is_focused(window)
+                || self.media.after_focus.is_focused(window))
+        {
+            self.diff_focus.focus(window, cx);
+        }
         let (snapshot, file_id) = {
             let v = self.viewport.as_ref()?.borrow();
             (v.snapshot.clone(), v.file.clone())
@@ -51,9 +84,8 @@ impl Workbench {
             let body = match state {
                 ImageState::Ready(ready) => MediaBody::Image {
                     image: ready.image.clone(),
-                    width: ready.facts.width,
-                    height: ready.facts.height,
-                    animated: ready.animated,
+                    preview: ready.preview,
+                    note: ready.note(),
                 },
                 ImageState::Pending => MediaBody::Loading,
                 other => MediaBody::Notice {
@@ -66,6 +98,7 @@ impl Workbench {
             media_card(("image-side", side as usize), shown, body, skin)
                 .a11y_label(a11y_label(shown, path, state))
                 .focus_handle(self.media.card_focus(side))
+                .measured_by(&self.media.cards[side as usize])
                 .when_some(facts_line(state), |c, facts| c.facts(facts))
                 .when_some(kind(state), |c, kind| c.kind(kind))
                 .when(matches!(state, ImageState::Ready(_)), |c| {
@@ -76,8 +109,11 @@ impl Workbench {
         };
         let stacked = self.diff_pane_width(window) < f32::from(MEDIA_STACK_BELOW);
         let change = dimension_change(&before, &after);
-        let before_card = card(Side::Left, &before, cx);
-        let after_card = card(Side::Right, &after, cx);
+        let pair = media_pair(
+            card(Side::Left, &before, cx),
+            card(Side::Right, &after, cx),
+            stacked,
+        );
         Some(
             div()
                 .id("image-compare")
@@ -87,6 +123,7 @@ impl Workbench {
                 .min_w_0()
                 .min_h_0()
                 .overflow_y_scroll()
+                .track_scroll(&self.media.compare_scroll)
                 .bg(skin.base)
                 .child(
                     div()
@@ -97,7 +134,7 @@ impl Workbench {
                         // The note holds its line for an added or deleted file too, so the mats sit
                         // at the same height whatever the change is.
                         .child(media_note(change, skin, Ground::Base))
-                        .child(media_pair(before_card, after_card, stacked)),
+                        .child(self.reveal_focused_card(pair, window, cx)),
                 )
                 .into_any_element(),
         )

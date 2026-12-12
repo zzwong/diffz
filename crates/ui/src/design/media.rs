@@ -2,14 +2,16 @@
 //! of cards a changed image is compared in, and the surface that paints a decoded image.
 //! Textures follow rex-ox's `images.rs` at 62522270: BGRA pixels with a replicated border.
 use super::controls::{ClickHandler, Shown, focus_ring, tab_stop};
-use super::frames::{NoticeTone, Overlay, fill_overlay, notice, path_heading, path_room};
+use super::frames::{
+    AnchorSlot, NoticeTone, Overlay, fill_overlay, notice, path_heading, path_room,
+};
 use super::glyphs::with_arrows;
 use super::rows::card;
 use super::tokens::{Role as Ty, *};
 use super::type_style::TypeStyle;
 use super::{button, chip};
 use crate::theme::{Ground, Ink, Skin, Tone};
-use diffz_core::media::Decoded;
+use diffz_core::media::{Decoded, ImageFacts, PreviewSize};
 use gpui_kit::component::{Sizable, spinner::Spinner};
 use gpui_kit::{RenderImage, Role, prelude::*, *};
 use std::{rc::Rc, sync::Arc};
@@ -21,9 +23,9 @@ pub const TEXTURE_BORDER: u32 = 1;
 
 /// The texture GPUI draws `decoded` from: BGRA, alpha not premultiplied, with a
 /// [`TEXTURE_BORDER`] of copied edge pixels. `None` when the buffer does not hold the
-/// pixels its facts declare.
+/// declared preview pixels. The original file can be much larger.
 pub fn texture(decoded: &Decoded) -> Option<Arc<RenderImage>> {
-    let (w, h) = (decoded.facts.width, decoded.facts.height);
+    let (w, h) = (decoded.preview.width, decoded.preview.height);
     if w == 0 || h == 0 || decoded.rgba.len() != w as usize * h as usize * 4 {
         return None;
     }
@@ -68,46 +70,55 @@ pub fn fit(image: Size<f32>, area: Size<f32>) -> Size<f32> {
 #[derive(IntoElement)]
 struct ImageSurface {
     image: Arc<RenderImage>,
-    width: u32,
-    height: u32,
+    preview: PreviewSize,
     skin: Skin,
     fill: bool,
 }
 
-/// Paint the unpadded image fitted and centred in `bounds`.
-fn paint_fitted(surface: ImageSurface, bounds: Bounds<Pixels>, window: &mut Window) -> bool {
-    let ImageSurface {
-        image,
-        width,
-        height,
-        ..
-    } = surface;
+/// The visible destination and the matching rectangle for the padded texture.
+fn fitted_bounds(
+    PreviewSize { width, height }: PreviewSize,
+    bounds: Bounds<Pixels>,
+    window: &Window,
+) -> Option<(Bounds<Pixels>, Bounds<Pixels>)> {
     let shown = fit(
         size(width as f32, height as f32),
         size(f32::from(bounds.size.width), f32::from(bounds.size.height)),
     );
     if shown.width <= 0. {
-        return true;
+        return None;
     }
-    let dest = Bounds {
-        origin: point(
-            bounds.origin.x + px((f32::from(bounds.size.width) - shown.width) / 2.),
-            bounds.origin.y + px((f32::from(bounds.size.height) - shown.height) / 2.),
-        ),
-        size: size(px(shown.width), px(shown.height)),
+    // GPUI snaps both edges independently. If they coincide, centre one device pixel
+    // instead. Scale the hidden border on each axis to keep the same source texels.
+    let axis = |center: Pixels, length: f32, texels: u32| {
+        let start = center - px(length / 2.);
+        let (start, length) = if window.pixel_snap(start) == window.pixel_snap(start + px(length)) {
+            let pixel = px(1. / window.scale_factor());
+            (window.pixel_snap(center - pixel / 2.), pixel)
+        } else {
+            (start, px(length))
+        };
+        (
+            start,
+            length,
+            length * (TEXTURE_BORDER as f32 / texels as f32),
+        )
     };
-    // The border texels sit outside `dest`, where the clip to `dest` hides them.
-    let scale = shown.width / width as f32;
-    let border = TEXTURE_BORDER as f32 * scale;
-    let whole = Bounds {
-        origin: point(dest.origin.x - px(border), dest.origin.y - px(border)),
-        size: size(
-            px(shown.width + 2. * border),
-            px(shown.height + 2. * border),
-        ),
+    let center = bounds.center();
+    let (x, w, dx) = axis(center.x, shown.width, width);
+    let (y, h, dy) = axis(center.y, shown.height, height);
+    let dest = Bounds::new(point(x, y), size(w, h));
+    let whole = Bounds::new(point(x - dx, y - dy), size(w + dx * 2., h + dy * 2.));
+    Some((dest, whole))
+}
+
+/// Paint the unpadded image fitted and centred in `bounds`.
+fn paint_fitted(surface: ImageSurface, bounds: Bounds<Pixels>, window: &mut Window) -> bool {
+    let Some((dest, whole)) = fitted_bounds(surface.preview, bounds, window) else {
+        return true;
     };
     window
-        .paint_image(dest, whole, Corners::default(), image, 0, false)
+        .paint_image(dest, whole, Corners::default(), surface.image, 0, false)
         .is_ok()
 }
 
@@ -135,7 +146,8 @@ impl ImageSurface {
                     .on(Ground::Base),
                 );
         }
-        let (width, height, fill) = (self.width, self.height, self.fill);
+        let PreviewSize { width, height } = self.preview;
+        let fill = self.fill;
         let surface = canvas(
             |_, _, _| (),
             move |bounds, _, window, cx| {
@@ -170,16 +182,10 @@ impl RenderOnce for ImageSurface {
 }
 
 /// A decoded image fitted inside the viewer, centred and never enlarged.
-pub fn image_fill(
-    image: Arc<RenderImage>,
-    width: u32,
-    height: u32,
-    skin: Skin,
-) -> impl IntoElement {
+pub fn image_fill(image: Arc<RenderImage>, preview: PreviewSize, skin: Skin) -> impl IntoElement {
     ImageSurface {
         image,
-        width,
-        height,
+        preview,
         skin,
         fill: true,
     }
@@ -187,6 +193,8 @@ pub fn image_fill(
 
 /// The height a media card holds for an image that has not arrived yet.
 pub const MEDIA_PLACEHOLDER_HEIGHT: Pixels = px(160.);
+/// A reduced picture fits a single mat so its original dimensions stay in view.
+const REDUCED_MAT_HEIGHT: Pixels = px(320.);
 /// Below this width the two cards of a compare stack instead of standing side by side.
 pub const MEDIA_STACK_BELOW: Pixels = px(520.);
 
@@ -217,11 +225,41 @@ impl MediaSide {
 /// An animation is a still in both the compare and the viewer.
 pub const FIRST_FRAME: &str = "Animation · first frame only";
 
-fn viewer_detail(side: MediaSide, animated: bool) -> String {
-    if animated {
-        format!("· {} · {FIRST_FRAME}", side.label())
-    } else {
-        format!("· {}", side.label())
+#[derive(Clone, Copy)]
+pub enum PreviewNote {
+    None,
+    FirstFrame,
+    Reduced(ImageFacts),
+}
+
+impl PreviewNote {
+    pub fn new(facts: ImageFacts, preview: PreviewSize, animated: bool) -> Self {
+        if preview != facts.full_size() {
+            Self::Reduced(facts)
+        } else if animated {
+            Self::FirstFrame
+        } else {
+            Self::None
+        }
+    }
+
+    fn chip(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::FirstFrame => Some(FIRST_FRAME),
+            Self::Reduced(_) => Some("Reduced"),
+        }
+    }
+}
+
+fn viewer_detail(side: MediaSide, note: PreviewNote) -> String {
+    let side = side.label();
+    match note {
+        PreviewNote::None => format!("· {side}"),
+        PreviewNote::FirstFrame => format!("· {side} · {FIRST_FRAME}"),
+        PreviewNote::Reduced(facts) => {
+            format!("· {side} · Reduced · {} × {}", facts.width, facts.height)
+        }
     }
 }
 
@@ -230,11 +268,11 @@ pub fn media_overlay(
     id: &'static str,
     path: &str,
     side: MediaSide,
-    animated: bool,
+    note: PreviewNote,
     skin: Skin,
     window: &Window,
 ) -> Overlay {
-    let detail = viewer_detail(side, animated);
+    let detail = viewer_detail(side, note);
     let width = window.viewport_size().width - FILL_MARGIN * 2.;
     let room = path_room(width, &detail);
     fill_overlay(id, format!("{path} {detail}"), skin).heading(path_heading(
@@ -248,12 +286,11 @@ pub fn media_overlay(
 
 /// What a media card holds under its heading.
 pub enum MediaBody {
-    /// A decoded image of `width` by `height` pixels, on a mat.
+    /// A padded texture and its unpadded pixel dimensions, on a mat.
     Image {
         image: Arc<RenderImage>,
-        width: u32,
-        height: u32,
-        animated: bool,
+        preview: PreviewSize,
+        note: PreviewNote,
     },
     /// The image is being read or decoded. The mat keeps a fixed height until it arrives.
     Loading,
@@ -278,6 +315,7 @@ pub struct MediaCard {
     kind: Option<SharedString>,
     on_open: Option<ClickHandler>,
     focus: Option<FocusHandle>,
+    measure: Option<AnchorSlot>,
     shown: Shown,
 }
 
@@ -297,6 +335,7 @@ pub fn media_card(
         kind: None,
         on_open: None,
         focus: None,
+        measure: None,
         shown: Shown::Live,
     }
 }
@@ -332,6 +371,11 @@ impl MediaCard {
         self
     }
 
+    pub fn measured_by(mut self, slot: &AnchorSlot) -> Self {
+        self.measure = Some(slot.clone());
+        self
+    }
+
     pub fn shown(mut self, shown: Shown) -> Self {
         self.shown = shown;
         self
@@ -344,7 +388,10 @@ impl RenderOnce for MediaCard {
         let on = Ground::Raised;
         let fill = skin.ground(on);
         let opens = matches!(self.body, MediaBody::Image { .. }) && self.on_open.is_some();
-        let animated = matches!(self.body, MediaBody::Image { animated: true, .. });
+        let note = match &self.body {
+            MediaBody::Image { note, .. } => note.chip(),
+            _ => None,
+        };
         let side = self.side;
         let mat = move || {
             div()
@@ -363,14 +410,16 @@ impl RenderOnce for MediaCard {
         let body = match self.body {
             MediaBody::Image {
                 image,
-                width,
-                height,
-                ..
+                preview,
+                note: PreviewNote::Reduced(_),
             } => mat()
+                .h(REDUCED_MAT_HEIGHT)
+                .child(image_fill(image, preview, skin))
+                .into_any_element(),
+            MediaBody::Image { image, preview, .. } => mat()
                 .child(ImageSurface {
                     image,
-                    width,
-                    height,
+                    preview,
                     skin,
                     fill: false,
                 })
@@ -400,6 +449,9 @@ impl RenderOnce for MediaCard {
                             skin,
                         )
                         .on(on)
+                        .when_some(self.focus.as_ref(), |button, handle| {
+                            button.focus_handle(handle)
+                        })
                         .copies(path),
                     )
                 })
@@ -435,6 +487,7 @@ impl RenderOnce for MediaCard {
         });
         let mut frame = card(self.id.clone(), self.label.clone(), skin)
             .frame()
+            .debug_selector(|| format!("media-card-{}", side.label().to_lowercase()))
             .role(if opens { Role::Image } else { Role::Group })
             .aria_label(self.label.clone())
             .w_full()
@@ -446,10 +499,10 @@ impl RenderOnce for MediaCard {
                     .ty(Ty::Heading)
                     .text_color(skin.tone_ink(self.side.tone(), fill))
                     .child(self.side.label())
-                    .when(animated, |d| {
+                    .when_some(note, |d, label| {
                         d.flex().flex_wrap().items_center().gap(SPACE_8).child(chip(
-                            ElementId::NamedChild(Arc::new(self.id.clone()), "animation".into()),
-                            FIRST_FRAME,
+                            ElementId::NamedChild(Arc::new(self.id.clone()), "preview-note".into()),
+                            label,
                             None,
                             skin,
                             on,
@@ -457,7 +510,10 @@ impl RenderOnce for MediaCard {
                     }),
             )
             .child(body)
-            .children(facts);
+            .children(facts)
+            .when_some(self.measure, |frame, slot| {
+                frame.relative().child(slot.probe())
+            });
         if let (true, Some(open)) = (opens, self.on_open.clone()) {
             let ring = focus_ring(skin, Ground::Base);
             frame = tab_stop(frame, self.focus.as_ref())
@@ -471,6 +527,21 @@ impl RenderOnce for MediaCard {
         }
         frame
     }
+}
+
+/// Prefer the heading when the whole card cannot fit in the viewport.
+pub(crate) fn reveal_media_bounds(scroll: &ScrollHandle, card: Bounds<Pixels>, window: &Window) {
+    let viewport = scroll.bounds();
+    let dy = if card.top() < viewport.top() || card.size.height > viewport.size.height {
+        viewport.top() - card.top()
+    } else if card.bottom() > viewport.bottom() {
+        viewport.bottom() - card.bottom()
+    } else {
+        return;
+    };
+    scroll.set_offset(scroll.offset() + point(px(0.), dy));
+    // The measured bounds still use the old offset until the next frame.
+    window.on_next_frame(|window, _| window.refresh());
 }
 
 /// The two cards of a changed image, side by side, or one above the other when `stacked`.
@@ -512,17 +583,17 @@ mod tests {
     #[test]
     fn viewer_reserves_the_side_and_first_frame_note_before_cutting_the_path() {
         let width = px(900.) - FILL_MARGIN * 2.;
-        let detail = viewer_detail(MediaSide::After, true);
+        let detail = viewer_detail(MediaSide::After, PreviewNote::FirstFrame);
         assert_eq!(detail, "· After · Animation · first frame only");
         let room = path_room(width, &detail);
         let path = format!("{}recording.gif", "shots/".repeat(35));
         let visible = super::super::cut_left(&path, room);
         assert!(visible.starts_with('…') && visible.ends_with("recording.gif"));
-        let other = viewer_detail(MediaSide::Before, false);
+        let other = viewer_detail(MediaSide::Before, PreviewNote::None);
         assert_eq!(other, "· Before");
         assert!(room < path_room(width, &other));
     }
-    use diffz_core::media::{ImageFacts, ImageFormat};
+    use diffz_core::media::ImageFormat;
 
     #[test]
     fn an_image_is_fitted_and_never_enlarged() {
@@ -532,11 +603,52 @@ mod tests {
         assert_eq!(fit(size(100., 50.), size(0., 2000.)), size(0., 0.));
     }
 
+    #[gpui_kit::test]
+    fn thin_previews_keep_a_device_pixel_and_clip_the_border(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        cx.simulate_scale_factor_change(1.);
+        cx.update(|window, _| {
+            assert_eq!(window.scale_factor(), 1.);
+            for (width, height) in [(1, 4096), (4096, 1)] {
+                for extent in [294., 295.] {
+                    let area = Bounds::new(point(px(20.), px(40.)), size(px(extent), px(extent)));
+                    let (dest, whole) =
+                        fitted_bounds(PreviewSize { width, height }, area, window).unwrap();
+                    let snapped = Bounds::from_corners(
+                        window.pixel_snap_point(dest.origin),
+                        window.pixel_snap_point(dest.bottom_right()),
+                    );
+                    let expected = if width == 1 {
+                        size(px(1.), px(extent))
+                    } else {
+                        size(px(extent), px(1.))
+                    };
+                    assert_eq!(snapped.size, expected);
+                    assert_eq!(snapped.intersect(&area), snapped);
+                    assert!((snapped.center().x - area.center().x).abs() <= px(0.5));
+                    assert!((snapped.center().y - area.center().y).abs() <= px(0.5));
+                    assert_eq!(
+                        whole.size.width,
+                        dest.size.width * ((width + 2) as f32 / width as f32)
+                    );
+                    assert_eq!(
+                        whole.size.height,
+                        dest.size.height * ((height + 2) as f32 / height as f32)
+                    );
+                }
+            }
+        });
+    }
+
     #[test]
     fn a_texture_is_bgra_with_its_edges_copied_outward() {
         let decoded = Decoded {
             facts: ImageFacts {
                 format: ImageFormat::Png,
+                width: 2,
+                height: 1,
+            },
+            preview: PreviewSize {
                 width: 2,
                 height: 1,
             },
@@ -562,8 +674,10 @@ mod tests {
             fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 ImageSurface {
                     image: self.0.clone(),
-                    width: self.0.size(0).width.0 as u32 - 2 * TEXTURE_BORDER,
-                    height: 128,
+                    preview: PreviewSize {
+                        width: self.0.size(0).width.0 as u32 - 2 * TEXTURE_BORDER,
+                        height: 128,
+                    },
                     skin: Skin::new(true),
                     fill: false,
                 }
@@ -579,6 +693,7 @@ mod tests {
                     width,
                     height: 128,
                 },
+                preview: PreviewSize { width, height: 128 },
                 animated: false,
                 rgba: vec![0; width as usize * 128 * 4],
             })
@@ -608,6 +723,10 @@ mod tests {
         let decoded = Decoded {
             facts: ImageFacts {
                 format: ImageFormat::Png,
+                width: 2,
+                height: 2,
+            },
+            preview: PreviewSize {
                 width: 2,
                 height: 2,
             },

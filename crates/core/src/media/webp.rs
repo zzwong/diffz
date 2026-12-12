@@ -235,6 +235,7 @@ pub(super) fn decode(
     };
     Ok(Decoded {
         facts,
+        preview: facts.full_size(),
         rgba,
         animated: frame.animated,
     })

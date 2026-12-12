@@ -283,9 +283,33 @@ state directory and opens no review.
   instead of showing the generic binary notice. Hosted reviews require a local
   review for previews. A patch alone has no repository to read from.
   `media_pair` sets Before beside After, or one above the other when the
-  pane is narrower than 520 px. A picture fits the space it is given and is
-  never enlarged. If the device cannot draw the padded texture, the card
+  pane is narrower than 520 px. Tab reveals the focused image or the card
+  containing Copy Path. Esc returns to the opener. If the cards stack or
+  Before grows as it loads, the focused card stays in view. Scrolling with
+  the wheel still lets you move away. If the card is taller than the pane,
+  its heading comes into view. A different file or snapshot
+  starts at the top, even when both images are cached.
+  If the device cannot draw the padded texture, the card
   and viewer show a notice instead of a blank mat.
+
+  A non-interlaced PNG over 8192 px on a side or 16 million pixels can show a
+  **Reduced** preview. The card and viewer keep the original dimensions. Fit
+  centres the unpadded preview inside a 320 px mat or the viewer without
+  stretching or enlarging it. If both edges round to the same device pixel,
+  Fit uses one pixel on that axis. Only a full-size preview has original pixels
+  for a 1:1 view. The Media gallery shows a narrow example. The decoder
+  samples pixel centres by row, up to 4096 px on a side and 4 million output
+  pixels. The 16 MiB file limit still applies. Reduction stops at 64 million
+  source pixels, 131072 rows or 256 KiB per row at eight bytes per pixel.
+  If decoding fails after the PNG header passes validation, the card keeps
+  the original dimensions. The store counts the padded texture, not the
+  original bitmap.
+
+  The PNG decoder skips text and ICC profiles. Its 1 MiB limit covers chunk
+  buffer growth and the output row. The initial buffer and metadata copies,
+  including one EXIF copy as large as the buffer, bring the allowance for
+  these payloads to 2 MiB plus 2 KiB per reduction. This excludes the file,
+  rolling inflate and filter buffers, preview pixels and allocator overhead.
 - `markdown.rs`: the rendered-Markdown style for descriptions and comments, and
   `markdown`, which applies it at the body size.
 - `a11y.rs`: the disabled state that assistive technology reads, and the
