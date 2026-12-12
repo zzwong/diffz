@@ -127,6 +127,7 @@ impl Workbench {
         if matches!(self.loading_request, Some(OpenRequest::Resume(_))) {
             self.cancel_source_selection();
         }
+        self.interrupt_acceptance();
         self.showing_home = true;
         self.panel = Panel::None;
         self.home.keyboard_cursor = false;

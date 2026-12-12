@@ -246,11 +246,7 @@ impl Workbench {
         }
         titlebar
             .on_close_window(cx.listener(|a, _, window, cx| {
-                if a.unsaved() || a.busy {
-                    a.status = "Let pending changes finish saving before you close.".into();
-                    cx.notify();
-                } else {
-                    a.media.close();
+                if a.can_close(cx) {
                     window.remove_window();
                 }
             }))
@@ -297,11 +293,7 @@ impl Workbench {
                                         .max_width(px(260.))
                                         .a11y_label("Return to active review")
                                         .tooltip("Return to active review")
-                                        .on_click(cx.listener(|a, _, w, c| {
-                                            a.showing_home = false;
-                                            a.diff_focus.focus(w, c);
-                                            c.notify();
-                                        })),
+                                        .on_click(cx.listener(|a, _, _, c| a.return_to_reader(c))),
                                 )
                             })
                             .child(div().flex_1())
@@ -790,6 +782,22 @@ impl Workbench {
             .bg(skin.surface)
             .ty(Ty::Caption)
             .text_color(skin.ink(Ink::Muted, skin.surface));
+        if self.failed_close && self.panel == Panel::None {
+            return strip
+                .child(div().flex_1().child("Could not save your changes."))
+                .child(
+                    button("retry-saves", "Retry Saving", skin)
+                        .on(bar)
+                        .on_click(cx.listener(|a, _, w, c| a.retry_saves(w, c))),
+                )
+                .child(
+                    button("discard-on-exit", "Close Without Saving", skin)
+                        .on(bar)
+                        .style(ButtonStyle::Danger)
+                        .on_click(cx.listener(|a, _, w, c| a.close_without_saving(w, c))),
+                )
+                .into_any_element();
+        }
         let hints: &[Hint] = if f32::from(window.viewport_size().width) < 600. {
             &[]
         } else {

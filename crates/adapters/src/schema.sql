@@ -5,6 +5,10 @@ CREATE TABLE IF NOT EXISTS snapshots (
  data TEXT NOT NULL,
  updated_at INTEGER NOT NULL DEFAULT (unixepoch())
 );
+-- Unlike hidden reviews, a staged snapshot has never owned a reader or saved marks.
+CREATE TABLE IF NOT EXISTS staged_snapshots (
+ snapshot_id TEXT PRIMARY KEY NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE
+);
 -- Resuming changes recency, not the frozen snapshot. Sequence breaks ties within a second.
 CREATE TABLE IF NOT EXISTS snapshot_opens (
  sequence INTEGER PRIMARY KEY,

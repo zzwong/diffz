@@ -103,20 +103,20 @@ impl RevisionProgress {
         })
     }
 
-    pub fn apply(self, from: &SnapshotId, old: &Preferences, new: &mut Preferences) {
+    pub fn apply(&self, from: &SnapshotId, old: &Preferences, new: &mut Preferences) {
         if &self.from != from {
             return;
         }
-        for (id, same) in self.unchanged {
+        for (id, same) in &self.unchanged {
             // An explicit choice already saved on this snapshot takes precedence.
-            if new.viewed.contains_key(&id.0) || new.changed_since_review.contains(&id) {
+            if new.viewed.contains_key(&id.0) || new.changed_since_review.contains(id) {
                 continue;
             }
-            if old.viewed.get(&id.0) == Some(&true) && same {
-                new.viewed.insert(id.0, true);
-            } else if old.viewed.get(&id.0) == Some(&true) || old.changed_since_review.contains(&id)
+            if old.viewed.get(&id.0) == Some(&true) && *same {
+                new.viewed.insert(id.0.clone(), true);
+            } else if old.viewed.get(&id.0) == Some(&true) || old.changed_since_review.contains(id)
             {
-                new.changed_since_review.insert(id);
+                new.changed_since_review.insert(id.clone());
             }
         }
     }

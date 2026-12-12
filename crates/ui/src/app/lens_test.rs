@@ -306,6 +306,82 @@ fn saved_reviews() -> (
 }
 
 #[gpui_kit::test]
+fn rejected_source_and_revision_leave_the_installed_review_first(cx: &mut TestAppContext) {
+    let (_dir, services, [a, b]) = saved_reviews();
+    let (window, workbench, _) = workbench(cx, Default::default());
+    with(cx, window, &workbench, |app, _, cx| {
+        app.services = services.clone();
+        app.open(OpenRequest::Resume(b.clone()), false, cx);
+    });
+    cx.run_until_parked();
+    for revision in [false, true] {
+        with(cx, window, &workbench, |app, _, cx| {
+            if revision {
+                app.offered = Some(super::RevisionOffer {
+                    opened: services
+                        .preview(OpenRequest::Resume(a.clone()), Default::default())
+                        .unwrap(),
+                    reports: vec![],
+                    progress: None,
+                });
+                app.accept_offer(cx);
+            } else {
+                app.open(OpenRequest::Fixture("F01".into()), false, cx);
+            }
+            app.toggle_reviewed(cx);
+        });
+        cx.run_until_parked();
+        with(cx, window, &workbench, |app, _, _| {
+            assert_eq!(reviewing(app), "b.txt");
+            assert!(app.unsaved());
+        });
+        let recent = services.recent().unwrap();
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0].id, b);
+        assert_eq!(recent[1].id, a);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+        cx.run_until_parked();
+    }
+}
+
+#[gpui_kit::test]
+fn returning_from_home_cancels_a_queued_resume_and_same_active_never_reads(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, services, [a, b]) = saved_reviews();
+    let (window, workbench, lens) = workbench(cx, Default::default());
+    with(cx, window, &workbench, |app, _, cx| {
+        app.services = services.clone();
+        app.open(OpenRequest::Resume(b.clone()), false, cx);
+    });
+    cx.run_until_parked();
+    with(cx, window, &workbench, |app, window, cx| {
+        show_saved_reviews(app, cx);
+        app.open(OpenRequest::Resume(a.clone()), false, cx);
+        app.home.focus.focus(window, cx);
+        app.command(crate::commands::Command::Cancel, window, cx);
+        assert!(!app.showing_home && !app.loading);
+    });
+    cx.run_until_parked();
+    for home in [false, true] {
+        services.record_resume(&a).unwrap();
+        with(cx, window, &workbench, |app, _, cx| {
+            app.showing_home = home;
+            app.recent = services.recent().unwrap();
+            app.last_request = Some(request());
+            app.open(OpenRequest::Resume(b.clone()), false, cx);
+            assert!(!app.loading && !app.showing_home);
+            assert_eq!(app.last_request, Some(request()));
+            assert_eq!(app.recent[0].id, b);
+        });
+        cx.run_until_parked();
+        assert_eq!(services.recent().unwrap()[0].id, b);
+        assert_eq!(lens.0.load(Ordering::Relaxed), 1);
+    }
+}
+
+#[gpui_kit::test]
 fn resume_superseded_after_projection_never_becomes_recent(cx: &mut TestAppContext) {
     let (_dir, services, [a, b]) = saved_reviews();
     let (window, workbench, lens) = workbench(cx, Default::default());

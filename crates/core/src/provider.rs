@@ -154,6 +154,9 @@ pub trait SourceChoices: std::fmt::Debug + Send + Sync {
     fn possibly_partial(&self) -> bool;
     fn entries(&self) -> &[SourceChoice];
     fn open(&self, index: usize, cancel: Cancellation) -> Result<Opened, ServiceError>;
+    fn preview(&self, index: usize, cancel: Cancellation) -> Result<Opened, ServiceError> {
+        self.open(index, cancel)
+    }
 }
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("{message}")]
@@ -240,7 +243,19 @@ pub trait WorkbenchServices: Send + Sync {
     fn record_resume(&self, _id: &SnapshotId) -> Result<(), ServiceError> {
         Ok(())
     }
-    /// Read a refresh or a pending Resume without changing a saved session or its order.
+    /// Make a new source durable without replacing a saved session or advertising it on Home.
+    fn stage_source(
+        &self,
+        _opened: &mut Opened,
+        _cancel: &Cancellation,
+    ) -> Result<(), ServiceError> {
+        Ok(())
+    }
+    /// Publish the metadata and order of a source that reached the reader.
+    fn record_install(&self, snapshot: &Snapshot) -> Result<(), ServiceError> {
+        self.record_resume(&snapshot.id)
+    }
+    /// Read a source without changing a saved session or its order.
     fn preview(
         &self,
         _request: OpenRequest,

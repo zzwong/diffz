@@ -251,6 +251,15 @@ impl SourceChoices for StoredChoices {
         index: usize,
         cancel: Cancellation,
     ) -> std::result::Result<Opened, ServiceError> {
+        let opened = self.preview(index, cancel.clone())?;
+        self.store.open_snapshot(&opened.snapshot, &cancel)?;
+        Ok(opened)
+    }
+    fn preview(
+        &self,
+        index: usize,
+        cancel: Cancellation,
+    ) -> std::result::Result<Opened, ServiceError> {
         let _permit = Services::read_permit(&self.reads, &cancel)?;
         if cancel.cancelled() {
             return Err("Source selection cancelled".into());
@@ -259,8 +268,6 @@ impl SourceChoices for StoredChoices {
         if cancel.cancelled() {
             return Err("Source selection cancelled".into());
         }
-        self.store.put_snapshot(&snapshot)?;
-        self.store.show_recent(&snapshot.id)?;
         Ok(Opened {
             drafts: self.store.drafts(&snapshot.id)?,
             view: self.store.view(&snapshot.id)?,
@@ -595,12 +602,25 @@ impl WorkbenchServices for Services {
         if c.cancelled() {
             return Err("Opening cancelled.".into());
         }
-        if !resume {
-            self.store.put_snapshot(&opened.snapshot)?;
+        if resume {
+            self.store
+                .show_recent_unless_cancelled(&opened.snapshot.id, &c)?;
+        } else {
+            self.store.open_snapshot(&opened.snapshot, &c)?;
         }
-        self.store
-            .show_recent_unless_cancelled(&opened.snapshot.id, &c)?;
         Ok(opened)
+    }
+    fn stage_source(
+        &self,
+        opened: &mut Opened,
+        cancel: &Cancellation,
+    ) -> std::result::Result<(), ServiceError> {
+        self.store.stage_snapshot(&opened.snapshot, None, cancel)?;
+        opened.view = self.store.view(&opened.snapshot.id)?;
+        Ok(())
+    }
+    fn record_install(&self, snapshot: &Snapshot) -> std::result::Result<(), ServiceError> {
+        self.store.install_snapshot(snapshot).map_err(Into::into)
     }
     fn record_resume(&self, id: &SnapshotId) -> std::result::Result<(), ServiceError> {
         self.store.show_recent(id).map_err(Into::into)
@@ -643,7 +663,8 @@ impl WorkbenchServices for Services {
             selected_file: snapshot.patch.files.first().map(|f| f.id.clone()),
             ..Default::default()
         };
-        self.store.accept_snapshot(snapshot, &view)?;
+        self.store
+            .stage_snapshot(snapshot, Some(&view), &Cancellation::default())?;
         opened.view = self.store.view(&snapshot.id)?;
         Ok(())
     }

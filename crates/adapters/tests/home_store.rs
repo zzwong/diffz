@@ -420,6 +420,10 @@ fn previews_are_reads_and_revisiting_a_revision_restores_the_whole_view() {
         .unwrap()
         .apply(&a.snapshot.id, &a.view.preferences, &mut initial);
     services.accept_revision(&mut b, initial).unwrap();
+    assert_eq!(services.recent().unwrap().len(), 1);
+    assert_eq!(services.recent().unwrap()[0].id, a.snapshot.id);
+    services.record_resume(&b.snapshot.id).unwrap();
+    assert_eq!(services.recent().unwrap()[0].id, b.snapshot.id);
     assert!(b.view.preferences.reviewed(&ids[1]));
     assert!(b.view.preferences.changed_since_review.contains(&ids[0]));
     b.view.preferences.toggle_reviewed(&ids[2]);
@@ -433,7 +437,12 @@ fn previews_are_reads_and_revisiting_a_revision_restores_the_whole_view() {
         .unwrap()
         .apply(&b.snapshot.id, &b.view.preferences, &mut initial);
     assert!(initial.reviewed(&ids[2]));
+    back.snapshot.title = "Not installed".into();
     services.accept_revision(&mut back, initial).unwrap();
+    let recent = services.recent().unwrap();
+    assert_eq!(recent[0].id, b.snapshot.id);
+    assert_eq!(recent[1].title, a.snapshot.title);
+    services.record_resume(&back.snapshot.id).unwrap();
     assert_eq!(back.view.selected_file, a.view.selected_file);
     assert_eq!(back.view.preferences.viewed, a.view.preferences.viewed);
     assert_eq!(saved(), original);
@@ -445,6 +454,53 @@ fn previews_are_reads_and_revisiting_a_revision_restores_the_whole_view() {
             .iter()
             .all(|r| (r.reviewed_files, r.total_files) == (2, 3))
     );
+}
+
+#[test]
+fn staging_normal_opens_neither_replaces_metadata_nor_reorders_saved_sessions() {
+    use diffz_adapters::service::Services;
+    use diffz_core::provider::WorkbenchServices;
+    let temp = tempfile::tempdir().unwrap();
+    let services = Services::new(temp.path(), false).unwrap();
+    let open = |id: &str| {
+        services
+            .open(OpenRequest::Fixture(id.into()), Default::default())
+            .unwrap()
+    };
+    let mut a = open("F01");
+    let b = open("F18");
+    let title = a.snapshot.title.clone();
+    a.snapshot.title = "New title".into();
+    let recent = services.recent().unwrap();
+    let db = db(temp.path());
+    db.execute(
+        "UPDATE snapshots SET updated_at=1 WHERE id=?1",
+        [&a.snapshot.id.0],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE snapshot_opens SET opened_at=1 WHERE snapshot_id=?1",
+        [&a.snapshot.id.0],
+    )
+    .unwrap();
+    services.stage_source(&mut a, &Default::default()).unwrap();
+    let staged = services.recent().unwrap();
+    assert_eq!(staged[0].id, b.snapshot.id);
+    assert_eq!(staged[1].title, title);
+    assert_eq!(staged[1].updated_at, 1);
+    services.record_install(&a.snapshot).unwrap();
+    let installed = services.recent().unwrap();
+    assert_eq!(installed[0].title, "New title");
+    assert_eq!(installed[1].updated_at, recent[0].updated_at);
+    services.hide_recent(Some(b.snapshot.id.clone())).unwrap();
+    let mut previous = b.clone();
+    let mut inherited = Preferences::default();
+    inherited.toggle_reviewed(&b.snapshot.patch.files[0].id);
+    services.accept_revision(&mut previous, inherited).unwrap();
+    assert!(previous.view.preferences.viewed.is_empty());
+    assert_eq!(services.recent().unwrap().len(), 1);
+    services.record_install(&previous.snapshot).unwrap();
+    assert_eq!(services.recent().unwrap()[0].id, b.snapshot.id);
 }
 
 #[test]

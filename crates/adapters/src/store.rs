@@ -54,6 +54,13 @@ fn local_path_from_origin(origin: &str) -> Option<String> {
     serde_json::from_str::<String>(&rest[..=end]).ok()
 }
 const KEEP_RECENT: usize = 50;
+
+enum SnapshotWrite<'a> {
+    Save,
+    Stage(Option<&'a SavedView>, &'a Cancellation),
+    Install(&'a Cancellation),
+}
+
 pub struct Store {
     conn: Mutex<Connection>,
     _lock: File,
@@ -145,6 +152,7 @@ impl Store {
         tx.execute(
             "CREATE TEMP TABLE doomed AS SELECT id FROM snapshots s
              WHERE id NOT IN (SELECT id FROM snapshot_recency
+                              WHERE id NOT IN (SELECT snapshot_id FROM staged_snapshots)
                               ORDER BY updated_at DESC, sequence DESC, saved_order DESC LIMIT ?1)
              AND NOT EXISTS (SELECT 1 FROM drafts d WHERE d.snapshot_id = s.id AND d.published = 0)
              AND id NOT IN (SELECT json_extract(data, '$.prepared.snapshot') FROM outbox
@@ -176,10 +184,33 @@ impl Store {
             .map_err(|_| "draft store lock was poisoned".into())
     }
     pub fn put_snapshot(&self, s: &Snapshot) -> Result<()> {
-        self.write_snapshot(s, None)
+        self.write_snapshot(s, SnapshotWrite::Save)
     }
-    pub(crate) fn accept_snapshot(&self, s: &Snapshot, initial: &SavedView) -> Result<()> {
-        self.write_snapshot(s, Some(initial))
+    pub(crate) fn stage_snapshot(
+        &self,
+        s: &Snapshot,
+        initial: Option<&SavedView>,
+        cancel: &Cancellation,
+    ) -> Result<()> {
+        self.write_snapshot(s, SnapshotWrite::Stage(initial, cancel))
+    }
+    pub(crate) fn install_snapshot(&self, s: &Snapshot) -> Result<()> {
+        // A new snapshot already has its metadata. Only a revisit needs to replace it.
+        if Self::staged(&*self.db()?, &s.id)? {
+            self.show_recent(&s.id)
+        } else {
+            self.open_snapshot(s, &Cancellation::default())
+        }
+    }
+    pub(crate) fn open_snapshot(&self, s: &Snapshot, cancel: &Cancellation) -> Result<()> {
+        self.write_snapshot(s, SnapshotWrite::Install(cancel))
+    }
+    fn staged(c: &Connection, id: &SnapshotId) -> Result<bool> {
+        Ok(c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM staged_snapshots WHERE snapshot_id=?1)",
+            [&id.0],
+            |row| row.get(0),
+        )?)
     }
     /// A refresh can replace a saved snapshot's metadata, never create a session or seed a view.
     pub(crate) fn refresh_snapshot(&self, s: &Snapshot, cancel: &Cancellation) -> Result<()> {
@@ -190,7 +221,7 @@ impl Store {
             return Err("Refresh cancelled.".into());
         }
         if tx.execute(
-            "UPDATE snapshots SET title=?2,data=?3,updated_at=unixepoch() WHERE id=?1",
+            "UPDATE snapshots SET title=?2,data=?3 WHERE id=?1",
             params![s.id.0, s.title, data],
         )? != 1
         {
@@ -204,22 +235,35 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
-    fn write_snapshot(&self, s: &Snapshot, initial: Option<&SavedView>) -> Result<()> {
+    fn write_snapshot(&self, s: &Snapshot, write: SnapshotWrite<'_>) -> Result<()> {
         // Encoding a large patch must not hold up settings and other readers of the store.
         let data = encode_snapshot(s)?;
         let mut c = self.db()?;
         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        // A prior session can have no marks or even no view row. Neither invites inheritance.
-        let new_session = initial.is_some()
-            && !tx.query_row(
+        // Even a session without a view owns its metadata. An interrupted first open,
+        // however, can be restaged with the marks from the latest acceptance.
+        if let SnapshotWrite::Stage(_, cancel) = write {
+            if cancel.cancelled() {
+                return Err("Opening cancelled.".into());
+            }
+            if Self::staged(&tx, &s.id)? {
+                tx.execute("DELETE FROM views WHERE snapshot_id=?1", [&s.id.0])?;
+            } else if tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM snapshots WHERE id=?1)",
                 [&s.id.0],
                 |row| row.get::<_, bool>(0),
-            )?;
+            )? {
+                return Ok(());
+            }
+        }
         tx.execute("DELETE FROM snapshot_blame WHERE snapshot_id=?1", [&s.id.0])?;
-        tx.execute("INSERT INTO snapshots(id,title,data) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET title=excluded.title,data=excluded.data,updated_at=unixepoch()",params![s.id.0,s.title,data])?;
-        if let Some(view) = initial {
-            if new_session {
+        tx.execute("INSERT INTO snapshots(id,title,data) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET title=excluded.title,data=excluded.data",params![s.id.0,s.title,data])?;
+        if let SnapshotWrite::Stage(initial, _) = write {
+            tx.execute(
+                "INSERT OR IGNORE INTO staged_snapshots VALUES(?1)",
+                [&s.id.0],
+            )?;
+            if let Some(view) = initial {
                 tx.execute(
                     "INSERT INTO views(snapshot_id,revision,data) VALUES(?1,?2,?3)",
                     params![
@@ -229,6 +273,7 @@ impl Store {
                     ],
                 )?;
             }
+        } else if matches!(write, SnapshotWrite::Install(_)) {
             Self::record_open(&tx, &s.id)?;
         }
         Self::index_files(&tx, s)?;
@@ -263,6 +308,11 @@ impl Store {
                 local_path
             ],
         )?;
+        if let SnapshotWrite::Install(cancel) = write
+            && cancel.cancelled()
+        {
+            return Err("Opening cancelled.".into());
+        }
         tx.commit()?;
         Ok(())
     }
@@ -375,6 +425,7 @@ impl Store {
         d.saved_version = d.version;
         let raw = serde_json::to_string(&d)?;
         tx.execute("INSERT INTO drafts(id,snapshot_id,version,data,published) VALUES(?1,?2,?3,?4,0) ON CONFLICT(id) DO UPDATE SET version=excluded.version,data=excluded.data",params![d.id.0,d.snapshot.0,d.version as i64,raw])?;
+        Self::keep_session(&tx, &d.snapshot)?;
         tx.commit()?;
         Ok(d.version)
     }
@@ -399,7 +450,11 @@ impl Store {
             .collect()
     }
     pub fn save_view(&self, id: &SnapshotId, v: &SavedView) -> Result<()> {
-        self.db()?.execute("INSERT INTO views(snapshot_id,revision,data) VALUES(?1,?2,?3) ON CONFLICT(snapshot_id) DO UPDATE SET revision=excluded.revision,data=excluded.data WHERE excluded.revision >= views.revision",params![id.0,v.revision.min(i64::MAX as u64) as i64,serde_json::to_string(v)?])?;
+        let mut c = self.db()?;
+        let tx = c.transaction()?;
+        tx.execute("INSERT INTO views(snapshot_id,revision,data) VALUES(?1,?2,?3) ON CONFLICT(snapshot_id) DO UPDATE SET revision=excluded.revision,data=excluded.data WHERE excluded.revision >= views.revision",params![id.0,v.revision.min(i64::MAX as u64) as i64,serde_json::to_string(v)?])?;
+        Self::keep_session(&tx, id)?;
+        tx.commit()?;
         Ok(())
     }
     pub fn view(&self, id: &SnapshotId) -> Result<SavedView> {
@@ -490,7 +545,14 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+    // An acknowledged edit belongs to an installed reader even if its ordered
+    // recency write failed. Never prune or reseed that session as a preview.
+    fn keep_session(tx: &rusqlite::Transaction<'_>, id: &SnapshotId) -> Result<()> {
+        tx.execute("DELETE FROM staged_snapshots WHERE snapshot_id=?1", [&id.0])?;
+        Ok(())
+    }
     fn record_open(tx: &rusqlite::Transaction<'_>, id: &SnapshotId) -> Result<()> {
+        Self::keep_session(tx, id)?;
         tx.execute("DELETE FROM hidden_recents WHERE snapshot_id=?1", [&id.0])?;
         // Replacing this small row assigns a fresh sequence even when the timestamp ties.
         tx.execute(
@@ -534,6 +596,7 @@ impl Store {
              LEFT JOIN views v ON v.snapshot_id = s.id
              LEFT JOIN snapshot_file_ids f ON f.snapshot_id = v.snapshot_id AND m.file_count IS NOT NULL
              WHERE s.id NOT IN (SELECT snapshot_id FROM hidden_recents)
+             AND s.id NOT IN (SELECT snapshot_id FROM staged_snapshots)
              ORDER BY s.updated_at DESC, s.sequence DESC, s.saved_order DESC
              LIMIT 30",
         )?;

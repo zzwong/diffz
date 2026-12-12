@@ -1,0 +1,124 @@
+use super::*;
+
+impl Workbench {
+    pub(super) fn bind_quit(view: &Entity<Self>, cx: &mut App) {
+        let weak = view.downgrade();
+        cx.on_action(move |_: &commands::Quit, cx| {
+            if weak.update(cx, Self::can_close).unwrap_or(true) {
+                cx.quit();
+            }
+        });
+    }
+
+    fn writes_pending(&self) -> bool {
+        self.busy
+            || self.accepting
+            || self.recent_write.as_ref().is_some_and(|w| !w.is_closed())
+            || self.view_task.is_some()
+            || self
+                .active
+                .as_ref()
+                .is_some_and(|a| a.drafts.iter().any(|d| self.draft_pending(d)))
+    }
+
+    pub(crate) fn can_close(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.writes_pending() {
+            self.failed_close = false;
+            self.status = "Let pending changes finish saving before you close.".into();
+            cx.notify();
+            return false;
+        }
+        // A failed save has no completion left to wait for. Offer an explicit
+        // choice rather than interpreting repeated Quit shortcuts as consent.
+        if self.unsaved() || self.install_failed() {
+            self.failed_close = true;
+            cx.notify();
+            return false;
+        }
+        self.open_cancel.cancel();
+        self.media.close();
+        true
+    }
+
+    pub(crate) fn close_without_saving(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.failed_close && !self.writes_pending() {
+            self.open_cancel.cancel();
+            self.media.close();
+            self.discarding_on_exit = true;
+            window.remove_window();
+        } else {
+            self.can_close(cx);
+        }
+    }
+
+    pub(crate) fn retry_saves(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.failed_close || self.writes_pending() {
+            return;
+        }
+        self.failed_close = false;
+        self.status.clear();
+        if self.showing_home {
+            self.home.focus.focus(window, cx);
+        } else {
+            self.diff_focus.focus(window, cx);
+        }
+        if self.install_failed() {
+            self.promote_active(self.last_promotion_resume, cx);
+        }
+        if let Some(active) = &self.active {
+            let drafts: Vec<_> = active
+                .drafts
+                .iter()
+                .filter(|d| !d.is_saved())
+                .cloned()
+                .collect();
+            if active.view.revision > active.view_ack {
+                self.schedule_view_save(cx);
+            }
+            for draft in drafts {
+                self.save_draft(draft, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    // A platform shutdown cannot be vetoed. Skip debounce and give GPUI a future
+    // for the latest edits and the ordered writes, independent of the window.
+    pub(super) fn flush_on_shutdown(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> impl Future<Output = ()> + use<> {
+        let writes = self.wait_for_recent_writes();
+        let flush = if self.unsaved() && !self.discarding_on_exit {
+            self.remember_anchor();
+            self.view_task.take();
+            let active = self.active.as_ref().unwrap();
+            let view = (active.view.revision > active.view_ack)
+                .then(|| (active.snapshot.id.clone(), active.view.clone()));
+            let drafts: Vec<_> = active
+                .drafts
+                .iter()
+                .filter(|d| !d.is_saved())
+                .cloned()
+                .collect();
+            self.draft_saves.clear();
+            let services = self.services.clone();
+            Some(cx.background_spawn(async move {
+                if let Some((id, view)) = view {
+                    let _ = services.save_view(&id, view);
+                }
+                for draft in drafts {
+                    let _ = services.save_draft(draft);
+                }
+            }))
+        } else {
+            None
+        };
+        async move {
+            writes.await;
+            if let Some(flush) = flush {
+                flush.await;
+            }
+        }
+    }
+}

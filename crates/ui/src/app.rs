@@ -3,6 +3,7 @@ mod appearance;
 pub(crate) mod conversation;
 mod profile;
 mod review_flow;
+mod shutdown;
 mod source;
 
 pub(crate) use self::appearance::apply_appearance;
@@ -185,6 +186,12 @@ pub(crate) struct Workbench {
     /// Why the last open failed while no review was on screen, so the body can say so.
     pub(crate) open_failure: Option<OpenFailure>,
     pub busy: bool,
+    pub(crate) accepting: bool,
+    pub(crate) revision_focus: FocusHandle,
+    pub(crate) failed_close: bool,
+    discarding_on_exit: bool,
+    last_promotion_resume: bool,
+    promotion_failed: Arc<std::sync::atomic::AtomicBool>,
     pub prepared: Option<PreparedReview>,
     pub verdict: Verdict,
     pub selected_draft: Option<DraftId>,
@@ -250,6 +257,7 @@ pub(crate) struct Workbench {
     revisions_cancel: Cancellation,
     draft_saves: HashMap<DraftId, review_flow::DraftSave>,
     pub view_task: Option<Task<()>>,
+    view_error: Option<String>,
     pub browser: FileBrowserState,
     pub panel_focus: FocusHandle,
     pub(crate) focus_diff_after_install: bool,
@@ -436,25 +444,14 @@ impl Workbench {
             },
         ));
         subscriptions.push(cx.observe_window_bounds(window, |_, _, cx| cx.notify()));
-        subscriptions.push(cx.on_app_quit(|app: &mut Self, _| {
+        subscriptions.push(cx.on_app_quit(|app: &mut Self, cx| {
             app.media.close();
-            std::future::ready(())
+            app.flush_on_shutdown(cx)
         }));
         subscriptions.push(cx.on_release(|app: &mut Self, _| app.media.close()));
         let weak = cx.entity().downgrade();
         window.on_window_should_close(cx, move |_, cx| {
-            weak.update(cx, |app, cx| {
-                let saving_recent = app.recent_write.as_ref().is_some_and(|write| !write.is_closed());
-                if app.unsaved() || app.busy || saving_recent {
-                    app.status = "Close blocked: saves/publication still running. Failed drafts are kept in memory; export before closing.".into();
-                    cx.notify();
-                    false
-                } else {
-                    app.open_cancel.cancel();
-                    app.media.close();
-                    true
-                }
-            }).unwrap_or(true)
+            weak.update(cx, Self::can_close).unwrap_or(true)
         });
         let home = crate::home::HomeState::new(&services, window, cx);
         subscriptions.push(cx.subscribe(
@@ -544,6 +541,12 @@ impl Workbench {
             loading_request: None,
             open_failure: None,
             busy: false,
+            accepting: false,
+            revision_focus: cx.focus_handle(),
+            failed_close: false,
+            discarding_on_exit: false,
+            last_promotion_resume: false,
+            promotion_failed: Default::default(),
             prepared: None,
             verdict: Verdict::Comment,
             selected_draft: None,
@@ -599,6 +602,7 @@ impl Workbench {
             revisions_cancel: Cancellation::default(),
             draft_saves: HashMap::new(),
             view_task: None,
+            view_error: None,
             browser: FileBrowserState::new(
                 cx.focus_handle().tab_stop(true),
                 cx.focus_handle().tab_stop(true),
@@ -631,24 +635,37 @@ impl Workbench {
             .map(Skin::from_theme)
             .unwrap_or_else(|| Skin::new(self.dark))
     }
+    pub(crate) fn interrupt_acceptance(&mut self) {
+        if self.accepting {
+            self.open_generation += 1;
+        }
+    }
     pub fn unsaved(&self) -> bool {
         self.active
             .as_ref()
             .is_some_and(|a| a.drafts.iter().any(|d| !d.is_saved()) || a.view.revision > a.view_ack)
     }
     pub fn save_settings(&mut self, cx: &mut Context<Self>) {
-        if let Err(e) = self.services.save_settings(self.settings.clone()) {
-            self.status = format!("Could not save settings: {e}");
-        }
+        // Settings share the SQLite connection with background review saves.
+        let settings = self.settings.clone();
+        self.queue_write(
+            move |s| s.save_settings(settings),
+            None,
+            "Could not save settings",
+            cx,
+        );
         cx.notify();
     }
     pub fn schedule_view_save(&mut self, cx: &mut Context<Self>) {
+        self.interrupt_acceptance();
+        self.failed_close = false;
         // Read the canvas anchor at execution time; its newest value appears only after the next paint.
         let Some(a) = &mut self.active else { return };
         a.view.revision = a.view.revision.saturating_add(1);
         let revision = a.view.revision;
         let id = a.snapshot.id.clone();
         let services = self.services.clone();
+        self.view_error = None;
         self.view_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(250))
@@ -670,9 +687,10 @@ impl Workbench {
                 .await;
             let _ = this.update(cx, |app, cx| {
                 if let Some(a) = app.active.as_mut().filter(|a| a.snapshot.id == id) {
+                    app.view_task = None;
                     match result {
                         Ok(()) => a.view_ack = a.view_ack.max(revision),
-                        Err(e) => app.status = format!("View not saved: {}", e.message),
+                        Err(e) => app.view_error = Some(format!("View not saved: {}", e.message)),
                     }
                 }
                 cx.notify();
@@ -709,6 +727,16 @@ impl Workbench {
         success: Option<&'static str>,
         cx: &mut Context<Self>,
     ) {
+        self.queue_write(write, success, "Could not update recent reviews", cx);
+        self.refresh_recent(cx);
+    }
+    fn queue_write(
+        &mut self,
+        write: impl FnOnce(&dyn WorkbenchServices) -> Result<(), ServiceError> + Send + 'static,
+        success: Option<&'static str>,
+        failure: &'static str,
+        cx: &mut Context<Self>,
+    ) {
         let prior = self.wait_for_recent_writes();
         let (pending, done) = smol::channel::bounded(1);
         self.recent_write = Some(pending);
@@ -725,13 +753,12 @@ impl Workbench {
                 app.status = match (result, success) {
                     (Ok(()), None) => return,
                     (Ok(()), Some(message)) => message.into(),
-                    (Err(e), _) => format!("Could not update recent reviews: {}", e.message),
+                    (Err(e), _) => format!("{failure}: {}", e.message),
                 };
                 cx.notify();
             });
         })
         .detach();
-        self.refresh_recent(cx);
     }
     // Home can open before the debounced view write reaches the store.
     pub(crate) fn sync_recent_progress(&mut self) {
@@ -749,7 +776,9 @@ impl Workbench {
             writes.await;
             let r = cx.background_spawn(async move { s.recent() }).await;
             let _ = this.update(cx, |app, cx| {
-                if let Ok(v) = r {
+                if let Ok(v) = r
+                    && !app.install_failed()
+                {
                     app.replace_recent(v, cx);
                 }
                 cx.notify();
@@ -932,14 +961,12 @@ pub fn launch(services: Arc<dyn WorkbenchServices>, mut options: LaunchOptions) 
             let cancel = initial_cancel.clone();
             let initial_services = services.clone();
             let initial_task = options.initial.clone().map(|request| {
-                cx.background_executor().spawn(async move {
-                    source::read_source(initial_services.as_ref(), request, false, cancel)
-                })
+                cx.background_executor()
+                    .spawn(async move { initial_services.preview(request, cancel) })
             });
             gpui_kit::init(cx);
             commands::bind(cx);
             cx.on_app_quit(crate::media::MediaView::drain).detach();
-            cx.on_action(|_: &commands::Quit, cx| cx.quit());
             cx.set_menus(commands::menus());
             cx.activate(true);
             crate::theme::configure_typography(cx, options.font_family.as_deref());
@@ -976,6 +1003,7 @@ pub fn launch(services: Arc<dyn WorkbenchServices>, mut options: LaunchOptions) 
                                 cx,
                             )
                         });
+                        Workbench::bind_quit(&view, cx);
                         match options.initial.zip(initial_task) {
                             Some((request, task)) => {
                                 view.update(cx, |app, cx| {
@@ -1152,3 +1180,5 @@ mod revisions_test;
 mod rich_ownership_test;
 #[cfg(test)]
 mod source_test;
+#[cfg(test)]
+mod switch_test;

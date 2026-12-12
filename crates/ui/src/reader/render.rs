@@ -23,7 +23,9 @@ fn find_count(query_empty: bool, shown: usize, hits: usize) -> Option<String> {
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         diffz_core::timing::mark_once("first render");
-        if std::mem::take(&mut self.focus_diff_after_install)
+        // An offer can disappear before the next revision finishes saving.
+        if (std::mem::take(&mut self.focus_diff_after_install)
+            || (self.offered.is_none() && self.revision_focus.is_focused(window)))
             && self.panel == Panel::None
             && !self.showing_home
         {
@@ -92,7 +94,19 @@ impl Render for Workbench {
             notices = notices.pt(SPACE_8);
         }
         let mut noticed = false;
-        if self.offered.is_some() {
+        if self.accepting {
+            // Keep the diff out from under a second click on Open New Revision.
+            noticed = true;
+            notices = notices.child(
+                notice(
+                    "opening-revision",
+                    NoticeTone::Accent,
+                    "Opening the new revision… Editing keeps the current review open.",
+                    skin,
+                )
+                .on(page),
+            );
+        } else if self.offered.is_some() {
             noticed = true;
             notices = notices.child(
                 notice(
@@ -104,6 +118,7 @@ impl Render for Workbench {
                 .on(page)
                 .action(
                     button("accept-revision", "Open New Revision", skin)
+                        .focus_handle(&self.revision_focus)
                         .style(ButtonStyle::Accent)
                         .on(page)
                         .on_click(cx.listener(|a, _, _, c| a.accept_offer(c))),

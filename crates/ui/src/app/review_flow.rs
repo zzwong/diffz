@@ -277,6 +277,8 @@ impl Workbench {
         cx.notify();
     }
     pub fn save_draft(&mut self, draft: Draft, cx: &mut Context<Self>) {
+        self.failed_close = false;
+        self.interrupt_acceptance();
         let id = draft.id.clone();
         let save = self.draft_saves.entry(id.clone()).or_default();
         save.generation += 1;
@@ -348,7 +350,9 @@ impl Workbench {
     }
 
     pub(crate) fn footer_status(&self) -> &str {
-        if let Some(error) = self
+        if self.failed_close {
+            "Save failed. Close the panel to retry or exit without saving."
+        } else if let Some(error) = self
             .active
             .as_ref()
             .and_then(|a| a.drafts.iter().find_map(|d| self.draft_error(d)))
@@ -360,8 +364,12 @@ impl Workbench {
                 .any(|d| !d.is_saved() && !self.draft_pending(d))
         }) {
             "Draft not saved."
+        } else if let Some(error) = &self.view_error {
+            error
         } else if self.unsaved() {
             "Saving…"
+        } else if self.install_failed() {
+            "Could not save the recent review. Close to retry."
         } else {
             &self.status
         }

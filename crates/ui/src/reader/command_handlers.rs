@@ -323,8 +323,7 @@ impl Workbench {
                         self.home.briefing_overlay_open = false;
                         self.home.focus.focus(window, cx);
                     } else if self.active.is_some() {
-                        self.showing_home = false;
-                        self.diff_focus.focus(window, cx);
+                        self.return_to_reader(cx);
                     } else {
                         self.home.focus.focus(window, cx);
                     }
@@ -401,6 +400,9 @@ impl Workbench {
         cx.notify();
     }
     pub fn accept_offer(&mut self, cx: &mut Context<Self>) {
+        if self.accepting {
+            return;
+        }
         if self.loading {
             self.status = "Wait for the current operation before changing revisions.".into();
             cx.notify();
@@ -411,28 +413,35 @@ impl Workbench {
         }
         if let Some(mut offer) = self.offered.take() {
             let mut initial = Default::default();
-            if let (Some(progress), Some(active)) = (offer.progress, &self.active) {
+            if let (Some(progress), Some(active)) = (&offer.progress, &self.active) {
                 progress.apply(&active.snapshot.id, &active.view.preferences, &mut initial);
             }
             let services = self.services.clone();
-            self.busy = true;
+            // The old reader remains editable. Even an edit that finishes saving
+            // before SQLite returns invalidates this handoff and its inherited marks.
+            self.accepting = true;
+            self.status = "Opening the new revision…".into();
+            let generation = self.open_generation;
             let writes = self.wait_for_recent_writes();
             cx.spawn(async move |this, cx| {
                 writes.await;
-                let (result, opened) = cx.background_spawn(async move {
+                let (result, offer) = cx.background_spawn(async move {
                     let result = services.accept_revision(&mut offer.opened, initial);
-                    (result, offer.opened)
+                    (result, offer)
                 }).await;
                 let _ = this.update(cx, |app, cx| {
-                    app.busy = false;
+                    app.accepting = false;
                     match result {
-                        Err(e) => app.status = e.message,
-                        Ok(()) if app.handoff_blocker(cx).is_some() => {
-                            app.status = "Revision saved. Finish saving your changes before switching reviews.".into();
-                            app.refresh_recent(cx);
+                        Err(e) => {
+                            app.status = e.message;
+                            app.offered = Some(offer);
+                        }
+                        Ok(()) if app.open_generation != generation || app.handoff_blocker(cx).is_some() => {
+                            app.status = "Kept the current review. Open the new revision when you’re ready.".into();
+                            app.offered = Some(offer);
                         }
                         Ok(()) => {
-                            app.install(opened, offer.reports, cx);
+                            app.install(offer.opened, offer.reports, cx);
                             app.status = "The new revision is active. Older drafts stay in their session; comments were not remapped.".into();
                         }
                     }
