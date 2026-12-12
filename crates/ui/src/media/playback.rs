@@ -8,6 +8,7 @@ use diffz_core::{
     domain::digest,
     media::animation::{self, Animation},
     provider::Cancellation,
+    revisions::DISK_CHANGED,
 };
 use gpui_kit::{AppContext, Context, Task, Window};
 use std::time::{Duration, Instant};
@@ -98,14 +99,15 @@ fn open(
     identity: &str,
     cancel: Cancellation,
 ) -> Result<Box<Animation>, String> {
+    const CHANGED: &str = "The image changed. Refresh the review to play it.";
     let cap = Budget::default().source_bytes;
-    let BlobRead::Bytes(bytes) =
-        services.read_blob(snapshot, &at.file, at.side, cap, cancel.clone())
-    else {
-        return Err("Couldn’t read the animation again.".into());
+    let bytes = match services.read_blob(snapshot, &at.file, at.side, cap, cancel.clone()) {
+        BlobRead::Bytes(bytes) => bytes,
+        BlobRead::Unavailable(reason) if reason == DISK_CHANGED => return Err(CHANGED.into()),
+        _ => return Err("Couldn’t read the animation again.".into()),
     };
     if cancel.cancelled() || bytes.len() as u64 > cap || digest(&[&bytes]) != identity {
-        return Err("The image changed. Refresh the review to play it.".into());
+        return Err(CHANGED.into());
     }
     Animation::new(bytes, cancel)
         .map(Box::new)

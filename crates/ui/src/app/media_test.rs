@@ -27,6 +27,7 @@ const WEBP: &[u8] = include_bytes!("../../gallery/night.webp");
 #[derive(Default)]
 struct Blobs {
     animation: Mutex<Option<Vec<u8>>>,
+    unavailable: Mutex<Option<String>>,
     reads: Mutex<Vec<(String, Side)>>,
     hosted_reads: Mutex<Vec<Cancellation>>,
     refresh: Mutex<Option<Snapshot>>,
@@ -73,6 +74,9 @@ impl WorkbenchServices for Blobs {
         }
         if let Some(cancel) = self.close_during_read.lock().unwrap().take() {
             cancel.cancel();
+        }
+        if let Some(reason) = self.unavailable.lock().unwrap().take() {
+            return BlobRead::Unavailable(reason);
         }
         if side == Side::Left
             && let Some(bytes) = self.animation.lock().unwrap().as_ref()

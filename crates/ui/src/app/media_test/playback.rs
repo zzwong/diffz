@@ -292,6 +292,29 @@ fn pause_holds_a_late_frame_and_review_replacement_discards_it(cx: &mut TestAppC
     });
 }
 
+#[gpui_kit::test]
+fn playback_explains_only_a_known_disk_change(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let (_, mut cx) = viewer(cx, blobs.clone());
+    for (error, message) in [
+        (
+            diffz_core::revisions::DISK_CHANGED,
+            "The image changed. Refresh the review to play it.",
+        ),
+        (
+            "private adapter detail",
+            "Couldn’t read the animation again.",
+        ),
+    ] {
+        *blobs.unavailable.lock().unwrap() = Some(error.into());
+        press(&mut cx, ".");
+        shown(&mut cx, message);
+        press(&mut cx, "escape");
+        press(&mut cx, "enter");
+    }
+    assert_eq!(blobs.reads.lock().unwrap().len(), 4);
+}
+
 // Repeat the second self-contained image block of the bundled two-frame GIF.
 fn recording() -> Vec<u8> {
     let start = GIF.windows(3).rposition(|s| s == b"!\xf9\x04").unwrap();
