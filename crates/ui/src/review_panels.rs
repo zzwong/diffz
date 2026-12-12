@@ -17,6 +17,7 @@ use gpui_kit::{prelude::*, *};
 mod comments;
 mod conversation;
 mod description;
+mod evidence;
 mod item;
 mod kind;
 mod lists;
@@ -97,6 +98,7 @@ impl Workbench {
         let overview = &active.snapshot.overview;
         match kind {
             ContextKind::Description => None,
+            ContextKind::Evidence => self.evidence_count(),
             ContextKind::Comments => Some(self.comment_total()),
             ContextKind::Checks => Some(overview.checks.len()),
             ContextKind::Annotations => Some(self.annotations.len()),
@@ -211,6 +213,9 @@ impl Workbench {
                 ContextKind::Comments => {
                     active.comments_list.begin_frame();
                     (self.comments_tab(cx), Some(&active.comments_list))
+                }
+                ContextKind::Evidence => {
+                    (self.evidence_tab(window, cx), Some(&active.evidence_list))
                 }
                 ContextKind::Checks => (self.checks_tab(cx), Some(&active.checks_list)),
                 ContextKind::Annotations => (self.annotations_tab(cx), None),

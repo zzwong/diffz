@@ -413,6 +413,87 @@ impl DescriptionImage<'_> {
     }
 }
 
+/// Evidence compares two independent occurrences. Each keeps its own fit,
+/// accessible name and preview caveat, even at the minimum window width.
+pub(crate) fn picture_pair_overlay(
+    pictures: [(&str, Result<PicturePreview, String>); 2],
+    skin: Skin,
+) -> Overlay {
+    let columns = ["Before", "After"]
+        .into_iter()
+        .zip(pictures)
+        .enumerate()
+        .map(|(index, (side, (name, picture)))| {
+            let (label, detail, surface) = match picture {
+                Ok(picture) => {
+                    let facts = picture.facts;
+                    (
+                        picture.label(&format!(
+                            "{side}: {name}, {} by {} pixels",
+                            facts.width, facts.height
+                        )),
+                        picture.label(&format!("{} × {}", facts.width, facts.height)),
+                        picture.surface(skin).into_any_element(),
+                    )
+                }
+                Err(message) => (
+                    format!("{side}: {name}, {message}"),
+                    message,
+                    div().into_any_element(),
+                ),
+            };
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(SPACE_8)
+                .child(
+                    div()
+                        .ty(Ty::Heading)
+                        .text_color(skin.ink(Ink::Text, skin.raised))
+                        .child(side),
+                )
+                .child(
+                    div()
+                        .id(("pair-picture", index))
+                        .role(Role::Image)
+                        .aria_label(label)
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .p(SPACE_12)
+                        .rounded(RADIUS_MD)
+                        .bg(skin.base)
+                        .border_1()
+                        .border_color(skin.border)
+                        .child(surface)
+                        .test_support(),
+                )
+                .child(crate::design::note(
+                    ("pair-detail", index),
+                    detail,
+                    skin,
+                    Ground::Raised,
+                ))
+        });
+    fill_overlay("picture-pair", "Before and after", skin)
+        .child(
+            div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .gap(SPACE_12)
+                .children(columns),
+        )
+        .footer(crate::design::key_hints_without_enter(
+            "picture-keys",
+            &[("Esc", "Close")],
+            skin,
+            Ground::Raised,
+        ))
+}
+
 /// A standalone picture has no comparison side or side-switching shortcut.
 pub(crate) fn picture_overlay(name: &str, picture: PicturePreview, skin: Skin) -> Overlay {
     let facts = picture.facts;

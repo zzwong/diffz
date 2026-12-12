@@ -718,6 +718,36 @@ mod tests {
     }
 
     #[test]
+    fn evidence_sources_and_pair_labels_contrast_with_their_actual_fills() {
+        use crate::design::{Role, row_colors};
+        for dark in [false, true] {
+            let skin = Skin::new(dark);
+            let check = |ink, fill, min| {
+                let ratio = to_rgb(ink).contrast_ratio(to_rgb(fill));
+                eprintln!(
+                    "dark={dark} {:?} on {:?}: {ratio:.2}:1",
+                    to_rgb(ink),
+                    to_rgb(fill)
+                );
+                assert!(ratio >= min);
+            };
+            for current in [false, true] {
+                let row = row_colors(false, current, true, Role::Body, skin, Ground::Raised);
+                for fill in [row.fill.unwrap_or(skin.raised), row.hover.unwrap()] {
+                    check(row.title, fill, 4.5);
+                    check(row.detail, fill, 4.5);
+                }
+            }
+            for ground in [Ground::Surface, Ground::Raised] {
+                let fill = skin.ground(ground);
+                check(skin.ink(Ink::Text, fill), fill, 4.5);
+                check(skin.ink(Ink::Muted, fill), fill, 4.5);
+                check(skin.focus_ring(ground), fill, 3.);
+            }
+        }
+    }
+
+    #[test]
     fn description_captions_load_and_rings_contrast_with_their_actual_fills() {
         use crate::design::{ButtonStyle, button_colors};
         let mut spec = SkinSpec::builtin(Mode::Dark);

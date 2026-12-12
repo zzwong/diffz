@@ -1,4 +1,5 @@
 mod comparison;
+mod evidence;
 mod foreground;
 mod geometry;
 mod mixed;

@@ -51,7 +51,7 @@ fn settle(window: &mut Window, cx: &mut gpui_kit::App) {
 fn the_selector_names_each_kind_whether_or_not_the_pointer_is_on_the_panel(
     cx: &mut TestAppContext,
 ) {
-    for (review, count) in [(opened("a.rs", "new"), 4), (with_sessions(), 5)] {
+    for (review, count) in [(opened("a.rs", "new"), 5), (with_sessions(), 6)] {
         let (window, workbench) = offline_workbench(cx);
         cx.update_window(window, |_, window, cx| {
             workbench.update(cx, |app, cx| {
@@ -163,6 +163,9 @@ fn summary_cells_fit_the_narrow_panel_and_return_focus_to_its_title(cx: &mut Tes
             assert!(app.read(cx).context_selector.is_focused(window));
         }
         window.press("right", cx);
+        assert_eq!(app.read(cx).shown_kind(), ContextKind::Evidence);
+        window.press("right", cx);
+        assert_eq!(app.read(cx).shown_kind(), ContextKind::Description);
         window.press("down", cx);
         window.press("down", cx);
         window.press("right", cx);

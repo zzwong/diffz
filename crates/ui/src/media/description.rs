@@ -14,6 +14,8 @@ impl gpui_kit::Global for OpenedReviews {}
 
 pub(crate) struct Description {
     pub parts: Vec<Part>,
+    /// None until projection finishes. Values are part indices, not URLs.
+    pub pictures: Option<Vec<usize>>,
     pub visible: Vec<usize>,
     pub keys: PictureKeys,
     pointer_down: Option<FocusHandle>,
@@ -108,7 +110,11 @@ impl Occurrence {
 
 pub(crate) enum Projected {
     Prose(Vec<Passage>),
-    Image(Picture, Access),
+    Image {
+        picture: Picture,
+        access: Access,
+        in_evidence: bool,
+    },
 }
 
 pub(crate) fn projects_description(snapshot: &Snapshot) -> bool {
@@ -138,7 +144,23 @@ pub(crate) fn project(
             Block::WithVideos(parts) => Projected::Prose(parts),
             Block::Image(picture) => {
                 let access = services.description_access(snapshot, &picture.source);
-                Projected::Image(picture, access)
+                // Keep extensionless attachments, but not explicit movie links
+                // written in image syntax. This does not change Markdown rendering.
+                let in_evidence = picture.source.address(snapshot).is_some_and(|address| {
+                    let path = address.split(['?', '#']).next().unwrap_or_default();
+                    const MOVIES: &[&str] = &[
+                        "mp4", "webm", "mov", "avi", "mkv", "flv", "wmv", "m4v", "mpeg", "mpg",
+                        "ogv", "3gp",
+                    ];
+                    !path.rsplit_once('.').is_some_and(|(_, ext)| {
+                        MOVIES.iter().any(|format| ext.eq_ignore_ascii_case(format))
+                    })
+                });
+                Projected::Image {
+                    picture,
+                    access,
+                    in_evidence,
+                }
             }
         })
         .collect()
@@ -148,6 +170,7 @@ impl Description {
     pub fn new() -> Self {
         Self {
             parts: Vec::new(),
+            pictures: None,
             visible: Vec::new(),
             keys: PictureKeys::default(),
             pointer_down: None,
@@ -170,36 +193,38 @@ impl Description {
         self.pointer_down = None;
         self.exposure += 1;
     }
+}
 
+impl PictureKeys {
     /// Even an unmarked second down must not arm GPUI's click on release.
     /// Track the whole window, but only suppress clicks on our own controls.
-    pub fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window) {
+    pub fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, focused: bool) {
         let button = PictureKeys::button(&event.keystroke.key);
         // A matching repeat may continue a disclosed press, never start one.
-        if !event.is_held || self.keys.armed != button || event.keystroke.modifiers.modified() {
-            self.keys.armed = None;
+        if !event.is_held || self.armed != button || event.keystroke.modifiers.modified() {
+            self.armed = None;
         }
         if let Some(button) = button
             && !event.is_held
-            && std::mem::replace(self.keys.held(button), true)
-            && self.action_focused(window)
+            && std::mem::replace(self.held(button), true)
+            && focused
         {
             window.prevent_default();
         }
     }
 
-    pub fn key_up(&mut self, key: &str, window: &mut Window) {
-        // With overlapping keys, only the newest press can own the click.
-        // The first release either completes that press or cancels it.
-        let armed = self.keys.armed.take();
+    pub fn key_up(&mut self, key: &str, window: &mut Window, focused: bool) {
+        let armed = self.armed.take();
         if let Some(button) = PictureKeys::button(key) {
-            *self.keys.held(button) = false;
-            if armed != Some(button) && self.action_focused(window) {
+            *self.held(button) = false;
+            if armed != Some(button) && focused {
                 window.prevent_default();
             }
         }
     }
+}
 
+impl Description {
     pub fn action_focused(&self, window: &Window) -> bool {
         self.any_action(|focus| focus.is_focused(window))
     }
@@ -227,6 +252,22 @@ impl Description {
     }
 
     pub fn install(&mut self, parts: Vec<Projected>, cx: &App) {
+        self.pictures = Some(
+            parts
+                .iter()
+                .enumerate()
+                .filter_map(|(i, part)| {
+                    matches!(
+                        part,
+                        Projected::Image {
+                            in_evidence: true,
+                            ..
+                        }
+                    )
+                    .then_some(i)
+                })
+                .collect(),
+        );
         self.parts = parts
             .into_iter()
             .map(|part| match part {
@@ -244,7 +285,9 @@ impl Description {
                         })
                         .collect(),
                 ),
-                Projected::Image(picture, access) => Part::Image(Occurrence {
+                Projected::Image {
+                    picture, access, ..
+                } => Part::Image(Occurrence {
                     picture,
                     access,
                     focus: cx.focus_handle(),
@@ -254,6 +297,26 @@ impl Description {
                 }),
             })
             .collect();
+    }
+
+    pub fn pair(&self, index: usize) -> Option<[usize; 2]> {
+        let indices = self.pictures.as_ref()?;
+        indices.windows(2).find_map(|pair| {
+            let [before, after] = [pair[0], pair[1]];
+            (pair.contains(&index)
+                && self.image(before)?.picture.paired_before
+                && self.parts[before + 1..after]
+                    .iter()
+                    .all(|part| matches!(part, Part::Text(_))))
+            .then_some([before, after])
+        })
+    }
+
+    pub fn approved_pair(&self, index: usize) -> Option<[usize; 2]> {
+        self.pair(index).filter(|pair| {
+            pair.iter()
+                .all(|&side| self.image(side).is_some_and(Occurrence::allowed))
+        })
     }
 
     pub fn image(&self, index: usize) -> Option<&Occurrence> {
@@ -268,6 +331,16 @@ impl MediaView {
     /// Withdraw demand immediately, before a slot or a completed read can
     /// advance the queue. Keep the projection and any pinned viewer intact.
     pub fn suspend_panel(&mut self) {
+        self.interrupt_file_press();
+        self.suspend_description();
+    }
+
+    pub fn interrupt_file_press(&mut self) {
+        self.file_keys.armed = None;
+        self.file_pointer = false;
+    }
+
+    pub fn suspend_description(&mut self) {
         let Some(description) = &mut self.description else {
             return;
         };

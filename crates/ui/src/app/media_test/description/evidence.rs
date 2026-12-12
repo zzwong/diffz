@@ -1,0 +1,374 @@
+use super::*;
+use gpui_kit::{MouseButton, Role};
+
+const PANEL: &str = "overview-scroll-evidence";
+const PAIR: &str =
+    "![Before](https://images.example.org/same)\n\n![After](https://images.example.org/same)";
+
+fn evidence(app: &Entity<Workbench>, v: &mut VisualTestContext) {
+    v.update(|w, cx| {
+        w.press("left", cx);
+        assert_eq!(app.read(cx).shown_kind(), ContextKind::Evidence);
+    });
+    settle(v);
+}
+
+fn visible(w: &Window, index: usize) {
+    let viewport = w.find(PANEL).bounds();
+    let mat = w.find(("description-image", index));
+    let ring = mat.bounds().dilate(px(3.));
+    assert_eq!(w.find(("description-item", index)).focused(), Some(true));
+    assert!(
+        mat.visible() && viewport.intersect(&ring) == ring,
+        "{ring:?} not in {viewport:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn evidence_pairs_share_only_the_approved_occurrence_and_return_focus(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let (app, v) = open(cx, PAIR, blobs.clone());
+    evidence(&app, v);
+    let reads = || blobs.images.lock().unwrap().len();
+    assert_eq!(reads(), 0);
+    v.update(|w, cx| {
+        assert_eq!(app.read(cx).kind_count(ContextKind::Evidence), Some(3));
+        for _ in 0..3 {
+            w.press("tab", cx);
+        }
+        visible(w, 0);
+        w.press("space", cx);
+    });
+    settle(v);
+    assert_eq!(reads(), 1);
+    v.update(|w, cx| {
+        visible(w, 0);
+        w.press("enter", cx);
+        assert!(app.read(cx).media.viewer_focus.is_focused(w));
+        assert_eq!(w.find("viewer-image").role(), Some(Role::Image));
+        w.press("escape", cx);
+        w.press("tab", cx);
+        w.press("tab", cx);
+        visible(w, 1);
+        w.press("enter", cx);
+    });
+    settle(v);
+    assert_eq!(reads(), 2);
+    for pointer in [false, true] {
+        v.update(|w, cx| {
+            visible(w, 1);
+            if pointer {
+                w.click(("description-image", 1usize), cx);
+            } else {
+                w.press("space", cx);
+            }
+            w.render_frame(cx);
+            assert!(app.read(cx).media.viewer_focus.is_focused(w));
+            let before = w.find(("pair-picture", 0usize));
+            let after = w.find(("pair-picture", 1usize));
+            assert_eq!(before.role(), Some(Role::Image));
+            assert!(before.visible() && after.visible());
+            assert!(before.bounds().right() < after.bounds().left());
+            for key in ["right", "r", ".", "space"] {
+                w.press(key, cx);
+            }
+            assert!(w.find(("pair-picture", 1usize)).visible());
+            w.press("escape", cx);
+            w.render_frame(cx);
+            visible(w, 1);
+            let opener = w.find(("description-image", 1usize));
+            assert_eq!(opener.role(), Some(Role::Button));
+            assert_eq!(opener.label(), Some("Open Before and After · After"));
+        });
+    }
+    assert_eq!(reads(), 2);
+    assert!(blobs.reads.lock().unwrap().is_empty());
+    let first = v.update(|w, cx| {
+        let texture = app.read(cx).media.picture_preview(1).unwrap().image.id;
+        w.press("shift-tab", cx);
+        w.press("enter", cx);
+        texture
+    });
+    settle(v);
+    v.update(|w, cx| {
+        revealed(w, 1);
+        assert_eq!(
+            app.read(cx).media.picture_preview(1).unwrap().image.id,
+            first
+        );
+    });
+    assert_eq!(reads(), 2);
+    refresh_pr(
+        v,
+        &app,
+        &blobs,
+        review(&PAIR.replace("same", "new")).snapshot,
+    );
+    settle(v);
+    evidence(&app, v);
+    assert_eq!(reads(), 2);
+    v.update(|w, cx| {
+        assert!(app.read(cx).media.picture_preview(1).is_none());
+        assert!(w.find(("description-action", 1usize)).visible());
+    });
+}
+
+#[gpui_kit::test]
+fn evidence_scroll_replaces_demand_and_quick_close_drops_queued_reads(cx: &mut TestAppContext) {
+    let holds = cx.update(crate::media::hold_decode_slots);
+    let blobs = Arc::new(Blobs::default());
+    let body = "![Repeated](https://example.org/a)\n\n".repeat(32);
+    let (app, v) = open(cx, &body, blobs.clone());
+    evidence(&app, v);
+    v.update(|w, cx| w.press("end", cx));
+    settle(v);
+    drop(holds);
+    settle(v);
+    v.update(|_, cx| {
+        let a = app.read(cx);
+        assert_eq!(a.kind_count(ContextKind::Evidence), Some(33));
+        let d = a.media.description.as_ref().unwrap();
+        let reads = blobs.images.lock().unwrap();
+        assert!((1..=4).contains(&reads.len()));
+        assert!(reads.contains(&d.image(31).unwrap().picture.source));
+        assert!(!reads.contains(&d.image(0).unwrap().picture.source));
+    });
+    let reads = blobs.images.lock().unwrap().len();
+    let holds = v.update(|w, cx| {
+        let holds = crate::media::hold_decode_slots(cx);
+        w.press("home", cx);
+        holds
+    });
+    settle(v);
+    v.update(|w, cx| {
+        assert_eq!(app.read(cx).media.store.as_ref().unwrap().in_flight(), 2);
+        w.press("escape", cx);
+        assert!(!app.read(cx).inspector_visible);
+    });
+    drop(holds);
+    settle(v);
+    assert_eq!(blobs.images.lock().unwrap().len(), reads);
+}
+
+#[gpui_kit::test]
+fn evidence_scroll_and_source_navigation_reveal_the_actual_target(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let body = "![Repeated](https://images.example.org/a)\n\n".repeat(18);
+    let (app, v) = open(cx, &body, blobs.clone());
+    evidence(&app, v);
+    v.update(|w, cx| {
+        assert_eq!(app.read(cx).kind_count(ContextKind::Evidence), Some(19));
+        for _ in 0..3 {
+            w.press("tab", cx);
+        }
+        for (key, i) in [("tab", 1usize), ("shift-tab", 0)] {
+            w.press("end", cx);
+            assert!(!w.find(("description-image", 0usize)).visible());
+            w.press(key, cx);
+            let link = w.find(("evidence-source", 1usize));
+            assert!(link.visible() && link.focused() == Some(true));
+            w.press("end", cx);
+            w.press(key, cx);
+            visible(w, i);
+        }
+        w.press("end", cx);
+        w.click(("evidence-source", 17usize), cx);
+    });
+    settle(v);
+    v.update(|w, cx| {
+        assert_eq!(app.read(cx).shown_kind(), ContextKind::Description);
+        let destination = w.find(("description-item", 17usize));
+        assert_eq!(destination.focused(), Some(true));
+        let bounds = destination.bounds().dilate(px(3.));
+        assert_eq!(
+            w.find("overview-scroll-description")
+                .bounds()
+                .intersect(&bounds),
+            bounds
+        );
+        w.press("enter", cx);
+    });
+    settle(v);
+    assert_eq!(blobs.images.lock().unwrap().len(), 1);
+    v.update(|w, cx| {
+        w.press("left", cx);
+        w.press("end", cx);
+        w.render_frame(cx);
+        assert_eq!(
+            w.find(("description-image", 17usize)).role(),
+            Some(Role::Button)
+        );
+        assert!(w.find(("description-action", 16usize)).visible());
+    });
+}
+
+#[gpui_kit::test]
+fn evidence_file_links_reveal_filtered_collapsed_sources_without_consent(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let mut opened = review("");
+    opened.snapshot = crate::media::tests::hosted(&["one.png", "art/two.png", "art/three.png"]);
+    let target = opened.snapshot.patch.files[1].id.clone();
+    let (app, v) = open_review(cx, opened, blobs.clone(), crate::media::RETAINED_BYTES);
+    evidence(&app, v);
+    v.update(|w, cx| {
+        app.update(cx, |a, cx| {
+            a.browser.collapsed.insert("art".into());
+            a.filter_input
+                .update(cx, |input, cx| input.set_value("one", w, cx));
+            a.filter_files(cx);
+            assert!(!a.browser.visible_files.contains(&target));
+        });
+        for _ in 0..3 {
+            w.press("tab", cx);
+        }
+        assert_eq!(w.find(("evidence-file", 1usize)).focused(), Some(true));
+        w.press("enter", cx);
+        w.render_frame(cx);
+        let a = app.read(cx);
+        assert_eq!(selected_file(a), target);
+        assert!(
+            a.browser
+                .rows
+                .iter()
+                .any(|r| r.file.as_ref() == Some(&target))
+        );
+        assert!(a.diff_focus.is_focused(w));
+        let destination = w.find("image-consent");
+        assert_eq!(destination.focused(), Some(true));
+        assert_eq!(destination.role(), Some(Role::Group));
+        assert_eq!(destination.label(), Some("Image previews for art/two.png"));
+        w.press("tab", cx);
+        assert!(app.read(cx).media.load_focus.is_focused(w));
+    });
+    assert!(blobs.reads.lock().unwrap().is_empty());
+    v.update(|w, cx| w.press("enter", cx));
+    settle(v);
+    assert_eq!(blobs.reads.lock().unwrap().len(), 2);
+    v.update(|w, cx| w.click(("evidence-file", 0usize), cx));
+    settle(v);
+    assert!(v.debug_bounds("load-images").is_some());
+    assert_eq!(blobs.reads.lock().unwrap().len(), 2);
+}
+
+#[gpui_kit::test]
+fn evidence_makes_room_for_the_file_disclosure(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let (app, v) = open(cx, "", blobs.clone());
+    evidence(&app, v);
+    v.update(|w, cx| {
+        app.update(cx, |a, cx| {
+            a.files_visible = true;
+            a.files_width = 400.;
+            a.overview_width = 400.;
+            cx.notify();
+        });
+        w.render_frame(cx);
+        assert!(!app.read(cx).has_disclosure_room(w));
+        w.click(("evidence-file", 0usize), cx);
+        w.render_frame(cx);
+        assert!(w.find("image-consent").visible());
+        w.press("tab", cx);
+        assert!(app.read(cx).media.load_focus.is_focused(w));
+    });
+    assert!(blobs.reads.lock().unwrap().is_empty());
+}
+
+#[gpui_kit::test]
+fn evidence_omits_movies_without_joining_across_them(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let body = "![Before](https://images.example.org/a)\n\n![After](https://images.example.org/demo.MOV?size=1)\n\n![Other](https://images.example.org/b)\n\nhttps://example.org/demo.mp4";
+    let (app, v) = open(cx, body, blobs.clone());
+    evidence(&app, v);
+    v.update(|w, cx| {
+        let a = app.read(cx);
+        assert_eq!(a.kind_count(ContextKind::Evidence), Some(3));
+        let description = a.media.description.as_ref().unwrap();
+        assert_eq!(description.pictures.as_deref(), Some([0, 2].as_slice()));
+        assert_eq!(description.pair(0), None);
+        assert!(w.find(("evidence-source", 2usize)).visible());
+    });
+    assert!(blobs.images.lock().unwrap().is_empty());
+}
+
+#[gpui_kit::test]
+fn evidence_empty_is_not_a_pending_projection(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let mut opened = review("plain");
+    opened.snapshot.patch.files.clear();
+    let (app, v) = open_review(cx, opened, blobs.clone(), crate::media::RETAINED_BYTES);
+    evidence(&app, v);
+    v.update(|w, cx| {
+        assert_eq!(app.read(cx).kind_count(ContextKind::Evidence), Some(0));
+        assert_eq!(
+            w.find("evidence-empty").label(),
+            Some("This review has no images.")
+        );
+        app.update(cx, |a, _| {
+            a.media.description = Some(crate::media::Description::new())
+        });
+        w.render_frame(cx);
+        assert_eq!(app.read(cx).kind_count(ContextKind::Evidence), None);
+        assert_eq!(
+            w.find("evidence-loading").label(),
+            Some("Looking for images…")
+        );
+    });
+    assert!(blobs.images.lock().unwrap().is_empty());
+}
+
+#[gpui_kit::test]
+fn evidence_file_press_cannot_survive_a_cover(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let (app, v) = open(cx, PAIR, blobs.clone());
+    evidence(&app, v);
+    let at = v.debug_bounds("load-images").unwrap().center();
+    v.simulate_mouse_down(at, MouseButton::Left, Default::default());
+    v.update(|w, cx| {
+        app.update(cx, |a, cx| {
+            a.command(crate::commands::Command::Keys, w, cx);
+            a.command(crate::commands::Command::Cancel, w, cx);
+        });
+    });
+    settle(v);
+    v.simulate_mouse_up(at, MouseButton::Left, Default::default());
+    settle(v);
+    assert!(blobs.reads.lock().unwrap().is_empty());
+    click_load(v);
+    settle(v);
+    assert_eq!(blobs.reads.lock().unwrap().len(), 2);
+}
+
+#[gpui_kit::test]
+fn evidence_covered_clipped_and_stale_presses_never_authorize(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let (app, v) = open(cx, &format!("{PAIR}\n\n").repeat(5), blobs.clone());
+    evidence(&app, v);
+    let at = v.update(|w, cx| {
+        for _ in 0..3 {
+            w.press("tab", cx);
+        }
+        w.press("end", cx);
+        w.press("enter", cx);
+        w.render_frame(cx);
+        visible(w, 0);
+        geometry::down(w, cx, "enter", true);
+        geometry::up(w, cx, "enter");
+        geometry::down(w, cx, "space", false);
+        w.press("f1", cx);
+        w.press("escape", cx);
+        geometry::up(w, cx, "space");
+        w.find(("description-action", 0usize)).bounds().center()
+    });
+    v.simulate_mouse_down(at, MouseButton::Left, Default::default());
+    v.update(|w, cx| {
+        app.update(cx, |a, cx| {
+            a.choose_kind(ContextKind::Description, w, cx);
+            a.choose_kind(ContextKind::Evidence, w, cx);
+        });
+    });
+    settle(v);
+    v.simulate_mouse_up(at, MouseButton::Left, Default::default());
+    settle(v);
+    assert!(blobs.images.lock().unwrap().is_empty());
+    assert!(blobs.reads.lock().unwrap().is_empty());
+}

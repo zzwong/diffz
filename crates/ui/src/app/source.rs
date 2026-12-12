@@ -406,6 +406,10 @@ impl Workbench {
                 }
             });
         }
+        cx.with_window(cx.entity_id(), |window, cx| {
+            a.evidence_list
+                .return_focus(&self.context_selector, window, cx);
+        });
         // A provider index can now name a different Details button.
         // Check focus while the old list still owns its controls.
         if a.snapshot.overview.checks != snapshot.overview.checks {
@@ -678,6 +682,7 @@ impl Workbench {
             snapshot: Arc::new(opened.snapshot),
             expanded_checks: Default::default(),
             description_list: crate::review_panels::PanelList::new(cx),
+            evidence_list: crate::review_panels::PanelList::new(cx),
             checks_list: crate::review_panels::PanelList::new(cx),
             sessions_list: crate::review_panels::PanelList::new(cx),
             comments_list: crate::review_panels::PanelList::comments(cx),

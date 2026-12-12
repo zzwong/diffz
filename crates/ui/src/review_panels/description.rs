@@ -48,7 +48,10 @@ impl Workbench {
         self.active.is_some()
             && !self.showing_home
             && self.inspector_visible
-            && self.shown_kind() == ContextKind::Description
+            && matches!(
+                self.shown_kind(),
+                ContextKind::Description | ContextKind::Evidence
+            )
     }
 
     fn description_foreground(&self, window: &Window) -> bool {
@@ -63,9 +66,9 @@ impl Workbench {
 
     pub(crate) fn prepare_description(&mut self, window: &Window, cx: &mut Context<Self>) {
         if !self.description_foreground(window) {
-            self.media.suspend_panel();
-            // A covered panel still draws guarded prose; projection does no I/O.
-            if !self.showing_description() {
+            self.media.suspend_description();
+            // Projection supplies the menu count without scheduling a read.
+            if !self.showing_description() && !self.context_menu {
                 return;
             }
         }
@@ -149,7 +152,14 @@ impl Workbench {
             .flex_col()
             .gap(SPACE_8);
         let mut eligible = Vec::new();
-        for (i, part) in description.parts.iter().enumerate() {
+        let evidence = self.shown_kind() == ContextKind::Evidence;
+        let indices = description.pictures.as_deref().unwrap_or_default();
+        let parts = description
+            .parts
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !evidence || indices.contains(i));
+        for (position, (i, part)) in parts.enumerate() {
             match part {
                 Part::Prose(sections) => {
                     let mut group = div()
@@ -201,14 +211,15 @@ impl Workbench {
                     column = column.child(group);
                 }
                 Part::Image(p) => {
-                    if p.allowed() {
-                        eligible.push(i);
-                    }
                     let mat = self.image_mat(i, p, &list.scroll);
+                    let paired = (evidence
+                        && description.approved_pair(i).is_some()
+                        && matches!(mat, ImageMat::Ready(_)))
+                    .then(|| format!("Before and After · {}", p.name()));
                     let load = matches!(mat, ImageMat::Load(..));
                     let image = DescriptionImage {
                         index: i,
-                        name: p.name(),
+                        name: paired.as_deref().unwrap_or_else(|| p.name()),
                         dimensions: p.picture.dimensions.or(p.natural),
                         host: match &p.access {
                             Access::Load { host, .. } => Some(host),
@@ -216,7 +227,11 @@ impl Workbench {
                         },
                         mat,
                         focus: Some(&p.focus),
-                        on: Ground::Surface,
+                        on: if evidence {
+                            Ground::Raised
+                        } else {
+                            Ground::Surface
+                        },
                     };
                     let handle = p.focus.clone();
                     let click = cx.listener(move |app, event, window, cx| {
@@ -224,10 +239,29 @@ impl Workbench {
                             app.activate_picture(i, load, window, cx);
                         }
                     });
-                    let block = image
+                    let mut block = image
                         .draw(skin, click)
                         .on_mouse_down(MouseButton::Left, press(&p.focus));
-                    column = column.child(list.item(("description-item", i), block));
+                    if p.allowed() {
+                        let mat = crate::design::AnchorSlot::new();
+                        block = block.relative().child(mat.probe());
+                        eligible.push((mat, i));
+                    }
+                    let item = list
+                        .item(("description-item", i), block)
+                        .destination(&p.focus);
+                    column = if evidence {
+                        column.child(self.evidence_card(
+                            description,
+                            i,
+                            position + 1,
+                            list,
+                            item,
+                            cx,
+                        ))
+                    } else {
+                        column.child(item)
+                    };
                 }
             }
         }
@@ -242,16 +276,16 @@ impl Workbench {
             .on_key_down(cx.listener(move |app, event, window, _| {
                 if current(app, window)
                     && let Some(d) = &mut app.media.description
+                    && d.action_focused(window)
                 {
                     d.keys.arm(event, window);
                 }
             }))
-            .on_children_prepainted(move |bounds, window, cx| {
+            .on_children_prepainted(move |_, window, cx| {
                 let clip = window.content_mask().bounds;
                 let visible: Vec<_> = eligible
                     .iter()
-                    .copied()
-                    .filter(|&i| bounds[i].intersects(&clip))
+                    .filter_map(|(mat, i)| mat.bounds()?.intersects(&clip).then_some(*i))
                     .collect();
                 if previous != visible {
                     let this = this.clone();
@@ -306,7 +340,18 @@ impl Workbench {
                 p.focus.focus(window, cx);
             }
         } else if matches!(self.media.image_state(i), Some(ImageState::Ready(_))) {
-            self.media.store.as_mut().unwrap().pin(Some(i));
+            let description = self.media.description.as_ref().unwrap();
+            let pair = description
+                .approved_pair(i)
+                .filter(|_| self.shown_kind() == ContextKind::Evidence);
+            let store = self.media.store.as_mut().unwrap();
+            if let Some(pair) = pair {
+                let jobs = store.pin_pair(pair);
+                let snapshot = self.active.as_ref().unwrap().snapshot.clone();
+                self.run_media_jobs(&snapshot, jobs, cx);
+            } else {
+                store.pin(Some(i));
+            }
             self.media.suspend_panel();
             self.media.viewer = Some(ViewerAt::Description(i));
             self.media.viewer_focus.focus(window, cx);

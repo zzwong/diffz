@@ -128,6 +128,7 @@ impl PanelList {
     pub(super) fn item(&self, id: impl Into<ElementId>, control: impl IntoElement) -> PanelItem {
         PanelItem {
             id: id.into(),
+            destination: None,
             control: Control::Plain(control.into_any_element()),
             list: self.clone(),
             below: SPACE_12,
@@ -137,6 +138,7 @@ impl PanelList {
     pub(super) fn action(&self, id: ElementId, button: Button, press: ClickHandler) -> PanelItem {
         PanelItem {
             id,
+            destination: None,
             control: Control::Action(Box::new(button), press),
             list: self.clone(),
             below: SPACE_12,
@@ -154,6 +156,7 @@ impl PanelList {
             control: Control::Target(focus_key, Box::new(build)),
             list: self.clone(),
             below: SPACE_12,
+            destination: None,
         }
     }
 }
@@ -182,9 +185,17 @@ pub(super) struct PanelItem {
     control: Control,
     list: PanelList,
     below: Pixels,
+    destination: Option<FocusHandle>,
 }
 
 impl PanelItem {
+    /// A source link can focus its destination before the panel has mounted,
+    /// when the previous frame's focus tree cannot yet identify the row.
+    pub(super) fn destination(mut self, focus: &FocusHandle) -> Self {
+        self.destination = Some(focus.clone());
+        self
+    }
+
     pub(super) fn expanded(self, expanded: bool) -> Self {
         if expanded {
             self.reveal_below(ROW_HEIGHT_TWO_LINE + SPACE_8)
@@ -213,10 +224,11 @@ impl RenderOnce for PanelItem {
             )
         });
         let (scope, handle, previous) = state.read(cx);
+        let direct = self.destination.is_some_and(|f| f.is_focused(window));
         // The summary and pager each have several stops inside one row.
         let focused = window
             .focused(cx)
-            .filter(|focus| scope.contains(focus, window))
+            .filter(|focus| direct || scope.contains(focus, window))
             .map(|focus| focus.downgrade());
         let previous = previous.clone();
         let (control, target) = match self.control {
@@ -289,7 +301,7 @@ impl RenderOnce for PanelItem {
                     .is_some_and(|(_, (old, ..), _)| *old != viewport);
                 if last.is_some_and(|(old, bounds, visible)| {
                     old == *focus && (bounds == geometry || (paged && !visible))
-                }) || !(paged || window.last_input_was_keyboard() || resized)
+                }) || !(paged || window.last_input_was_keyboard() || resized || direct)
                 {
                     return;
                 }

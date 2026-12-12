@@ -439,6 +439,8 @@ pub(crate) struct MediaView {
     generation: u64,
     pub viewer: Option<ViewerAt>,
     pub load_focus: FocusHandle,
+    pub file_keys: PictureKeys,
+    file_pointer: bool,
     pub compare_scroll: ScrollHandle,
     reset_card_focus: bool,
     cards: [AnchorSlot; 2],
@@ -466,6 +468,8 @@ impl MediaView {
             generation: 0,
             viewer: None,
             load_focus: cx.focus_handle(),
+            file_keys: PictureKeys::default(),
+            file_pointer: false,
             compare_scroll: ScrollHandle::new(),
             reset_card_focus: false,
             cards: Default::default(),
@@ -491,6 +495,7 @@ impl MediaView {
     }
 
     pub fn select(&mut self, file: &FileId) {
+        self.interrupt_file_press();
         if matches!(&self.viewer, Some(ViewerAt::File { file: shown, .. }) if shown != file) {
             self.stop_playback();
             self.viewer = None;
@@ -514,6 +519,7 @@ impl MediaView {
     /// Ends the current review's images: in-flight work is cancelled and its results will
     /// be dropped, and every decoded image waits for `release`.
     pub fn close(&mut self) {
+        self.interrupt_file_press();
         self.generation += 1;
         self.description_epoch += 1;
         self.stop_playback();
@@ -528,6 +534,7 @@ impl MediaView {
     /// The source ID fixes file order and paths, but not the supplemental listing.
     /// Return focus to the reader if the viewer lost its evidence.
     pub fn refresh(&mut self, old: &Snapshot, new: &Snapshot) -> bool {
+        self.interrupt_file_press();
         let Some(store) = &mut self.store else {
             return false;
         };

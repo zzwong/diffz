@@ -434,6 +434,46 @@ fn images(review: &Arc<Snapshot>) -> Vec<Picture> {
 }
 
 #[test]
+fn only_adjacent_matching_source_labels_pair() {
+    let a = "![screen](https://example.org/same)";
+    let b = "![Before](https://example.org/same)";
+    let c = "![After](https://example.org/same)";
+    for raw in [
+        format!("# Demo\n\n## Before\n\n{a}\n\n## After\n\n{a}"),
+        format!("**Before:**\n\n{a}\n\n**After:**\n\n{a}"),
+        format!("**Before**:\n\n{a}\n\n**After**:\n\n{a}"),
+        format!("before:\n\n{a}\n\nafter:\n\n{a}"),
+        format!("{b}\n\n{c}"),
+    ] {
+        let pictures = images(&review(&raw));
+        assert_eq!(pictures.len(), 2);
+        assert!(pictures[0].paired_before, "{raw}");
+        assert!(!pictures[1].paired_before);
+    }
+    for raw in [
+        format!("## Before\n\n{a}"),
+        format!("## Before\n\n{a}\n\n### After\n\n{a}"),
+        format!("## Before\n\n{a}\n\n# Elsewhere\n\n## After\n\n{a}"),
+        format!("## Before\n\n{a}\n\n{a}\n\n## After\n\n{a}"),
+        format!("## Before\n\n{a}\n\n## After\n\n{a}\n\n{a}"),
+        format!("## Before\n\n{c}\n\n## After\n\n{a}"),
+        format!("## Before\n\n{a}\n\n## Before\n\n{a}\n\n## After\n\n{a}"),
+        format!("## Before\n\n{a}\n\n## After\n\n{a}\n\n## After\n\n{a}"),
+        format!("{b}\n\n{b}\n\n{c}"),
+        format!("{b}\n\n{c}\n\n{c}"),
+        format!("{b}\n\n<!-- break -->\n\n{c}"),
+        format!("{a}\n\n{c}"),
+        format!("{a}\n\n{a}"),
+        "![x](https://example.org/before.png)\n\n![y](https://example.org/after.png)".into(),
+    ] {
+        assert!(
+            !images(&review(&raw)).iter().any(|p| p.paired_before),
+            "{raw}"
+        );
+    }
+}
+
+#[test]
 fn positions_are_original_bytes_and_references_are_per_occurrence_and_open_review() {
     let html = r#"<img width="320" height='200' alt="Café" src="https://example.org/a" />"#;
     let md = "![Controls](https://example.org/a)";

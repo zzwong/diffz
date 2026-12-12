@@ -1,4 +1,4 @@
-//! The image viewer: one side of the file on screen, scaled to fit the window.
+//! Fitted file sides, description pictures and two-up Evidence pairs.
 use super::*;
 use crate::app::Workbench;
 use crate::design::{
@@ -121,6 +121,27 @@ impl Workbench {
         let (id, side) = match self.media.viewer.as_ref()? {
             ViewerAt::File { file, side, .. } => (file, *side),
             ViewerAt::Description(i) => {
+                if let Some(pair) = self.media.store.as_ref()?.viewer_pair() {
+                    let description = self.media.description.as_ref()?;
+                    let pictures = pair.map(|index| {
+                        let p = description.image(index).expect("pinned occurrence");
+                        let image = self.media.picture_preview(index).ok_or_else(|| {
+                            match self.media.image_state(index) {
+                                Some(ImageState::Failed(why)) => why.to_string(),
+                                Some(ImageState::Pending) => "Loading image…".into(),
+                                _ => "Couldn’t decode this image.".into(),
+                            }
+                        });
+                        (p.name(), image)
+                    });
+                    return Some(
+                        crate::design::picture_pair_overlay(pictures, self.skin())
+                            .focus(&self.media.viewer_focus)
+                            .esc_handled_elsewhere()
+                            .on_dismiss(move |w, c| close(&(), w, c))
+                            .into_any_element(),
+                    );
+                }
                 let (Some(p), Some(picture)) = (
                     self.media.description.as_ref().and_then(|d| d.image(*i)),
                     self.media.picture_preview(*i),

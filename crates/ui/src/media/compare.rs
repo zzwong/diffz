@@ -12,6 +12,7 @@ use diffz_core::domain::Snapshot;
 use gpui_kit::{prelude::*, *};
 use std::{cell::Cell, rc::Rc};
 
+const DISCLOSURE_WIDTH: Pixels = px(180.);
 const REDIRECT_NOTE: &str = "GitHub CLI may follow redirects to other hosts.";
 
 fn load_images_button(path: &str, skin: crate::theme::Skin) -> crate::design::Button {
@@ -141,7 +142,8 @@ impl Workbench {
                 .bg(skin.base);
             // Two wide panels can leave less than a button's width. Do not
             // leave a tab stop behind a panel, even during a file-tree peek.
-            if width < px(180.) || self.files_peek.shown() {
+            if width < DISCLOSURE_WIDTH || self.files_peek.shown() {
+                self.media.interrupt_file_press();
                 return Some(
                     consent
                         .child(note(
@@ -153,17 +155,34 @@ impl Workbench {
                         .into_any_element(),
                 );
             }
-            let visible = Rc::new(Cell::new(false));
-            let disclosed = visible.clone();
+            let visible = Rc::new(Cell::new(None::<Bounds<Pixels>>));
+            let measured = visible.clone();
+            let tip = crate::design::watch_tip(window, cx);
+            let size = window.viewport_size();
+            let foreground = |app: &Self| {
+                app.panel == Panel::None
+                    && app.media.viewer.is_none()
+                    && !app.showing_home
+                    && !app.context_menu
+                    && !app.files_peek.shown()
+            };
+            let painted = foreground(self);
+            let disclosed = move |app: &Self, window: &Window| {
+                painted
+                    && foreground(app)
+                    && window.viewport_size() == size
+                    && visible
+                        .get()
+                        .is_some_and(|bounds| !tip.get().is_some_and(|t| t.intersects(&bounds)))
+            };
+            let keyboard = disclosed.clone();
+            let pointer = disclosed.clone();
             let load = load_images_button(&file.display_path(), skin)
                 .focus_handle(&self.media.load_focus)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if disclosed.get()
-                        && this.panel == Panel::None
-                        && this.media.viewer.is_none()
-                        && !this.showing_home
-                        && !this.context_menu
-                        && !this.files_peek.shown()
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    let pressed = std::mem::take(&mut this.media.file_pointer);
+                    if (matches!(event, ClickEvent::Keyboard(_)) || pressed)
+                        && disclosed(this, window)
                         && this
                             .active
                             .as_ref()
@@ -181,9 +200,18 @@ impl Workbench {
                     // Keyboard activation and clicks require the same painted disclosure.
                     .on_children_prepainted(move |bounds, window, _| {
                         let mask = window.content_mask().bounds;
-                        visible.set(bounds.iter().all(|b| b.intersect(&mask) == *b));
+                        measured.set(
+                            bounds
+                                .iter()
+                                .copied()
+                                .reduce(|a, b| a.union(&b))
+                                .filter(|b| b.intersect(&mask) == *b),
+                        );
                     })
                     .id("image-consent")
+                    .test_support()
+                    .role(Role::Group)
+                    .aria_label(format!("Image previews for {}", file.display_path()))
                     .track_focus(&self.diff_focus)
                     .key_context("WorkbenchDiff")
                     .when_some(mode, |d, mode| {
@@ -198,6 +226,17 @@ impl Workbench {
                     .child(
                         div()
                             .id("image-load-action")
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |a, _, w, _| {
+                                    a.media.file_pointer = pointer(a, w);
+                                }),
+                            )
+                            .on_key_down(cx.listener(move |a, event, w, _| {
+                                if keyboard(a, w) {
+                                    a.media.file_keys.arm(event, w);
+                                }
+                            }))
                             .flex_shrink_0()
                             .debug_selector(|| "load-images".into())
                             .child(load),
@@ -292,6 +331,9 @@ impl Workbench {
         };
         let pane = div()
             .id("image-compare")
+            .test_support()
+            .role(Role::Group)
+            .aria_label(format!("Image comparison for {}", file.display_path()))
             .track_focus(&self.diff_focus)
             .key_context("WorkbenchDiff")
             .size_full()
@@ -494,6 +536,10 @@ impl Workbench {
             skin,
             state.presentation.clone(),
         ))
+    }
+
+    pub(crate) fn has_disclosure_room(&self, window: &Window) -> bool {
+        self.diff_pane_width(window) >= DISCLOSURE_WIDTH
     }
 
     /// The width the diff pane gets beside the panels that are open.

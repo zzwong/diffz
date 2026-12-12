@@ -9,12 +9,13 @@ pub(crate) enum ContextKind {
     Comments,
     Checks,
     Annotations,
+    Evidence,
     Sessions,
 }
 
 impl ContextKind {
     #[cfg(test)]
-    pub(crate) const ALL: [ContextKind; 5] = WITH_SESSIONS;
+    pub(crate) const ALL: [ContextKind; 6] = WITH_SESSIONS;
 
     /// A stable identifier for element ids and tests; it never changes with the label.
     pub(crate) const fn id(self) -> &'static str {
@@ -23,6 +24,7 @@ impl ContextKind {
             ContextKind::Comments => "comments",
             ContextKind::Checks => "checks",
             ContextKind::Annotations => "annotations",
+            ContextKind::Evidence => "evidence",
             ContextKind::Sessions => "sessions",
         }
     }
@@ -34,26 +36,28 @@ impl ContextKind {
             ContextKind::Comments => "Comments",
             ContextKind::Checks => "Checks",
             ContextKind::Annotations => "Annotations",
+            ContextKind::Evidence => "Evidence",
             ContextKind::Sessions => "Sessions",
         }
     }
 }
 
-const WITH_SESSIONS: [ContextKind; 5] = [
+const WITH_SESSIONS: [ContextKind; 6] = [
     ContextKind::Description,
     ContextKind::Comments,
     ContextKind::Checks,
     ContextKind::Annotations,
+    ContextKind::Evidence,
     ContextKind::Sessions,
 ];
 
 /// The kinds a review has. Sessions comes last and only for reviews that carry them, so
-/// other providers keep the same four kinds in the same places.
+/// other providers keep the same kinds in the same places.
 pub(crate) fn kinds_for(sessions: bool) -> &'static [ContextKind] {
     if sessions {
         &WITH_SESSIONS
     } else {
-        &WITH_SESSIONS[..4]
+        &WITH_SESSIONS[..5]
     }
 }
 
@@ -85,15 +89,21 @@ mod tests {
 
     #[test]
     fn sessions_show_only_for_reviews_with_sessions() {
-        let four = kinds_for(false);
+        let common = kinds_for(false);
         assert_eq!(
-            four.iter().map(|k| k.label()).collect::<Vec<_>>(),
-            ["Description", "Comments", "Checks", "Annotations"]
+            common.iter().map(|k| k.label()).collect::<Vec<_>>(),
+            [
+                "Description",
+                "Comments",
+                "Checks",
+                "Annotations",
+                "Evidence"
+            ]
         );
-        let five = kinds_for(true);
-        assert_eq!(five.len(), 5);
-        assert_eq!(five[4], ContextKind::Sessions);
-        assert_eq!(&five[..4], four, "the first four keep their places");
+        let all = kinds_for(true);
+        assert_eq!(all.len(), 6);
+        assert_eq!(all[5], ContextKind::Sessions);
+        assert_eq!(&all[..5], common, "the common kinds keep their places");
     }
 
     #[test]

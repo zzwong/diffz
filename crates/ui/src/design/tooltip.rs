@@ -91,13 +91,13 @@ pub fn tooltip_card(id: impl Into<ElementId>, text: &str, skin: Skin) -> Statefu
 
 // GPUI prepaints the tooltip after the content, outside its scroll clip.
 // A disclosure watches the actual card rectangle, not the last hover event.
-pub(super) type TipBounds = Cell<Option<Bounds<Pixels>>>;
+pub(crate) type TipBounds = Cell<Option<Bounds<Pixels>>>;
 
 #[derive(Default)]
 struct TipObservers(std::collections::HashMap<WindowId, std::rc::Weak<TipBounds>>);
 impl Global for TipObservers {}
 
-pub(super) fn watch_tip(window: &Window, cx: &mut App) -> Rc<TipBounds> {
+pub(crate) fn watch_tip(window: &Window, cx: &mut App) -> Rc<TipBounds> {
     let observers = &mut cx.default_global::<TipObservers>().0;
     observers.retain(|_, observer| observer.strong_count() != 0);
     let observer = observers

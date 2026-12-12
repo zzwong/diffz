@@ -505,6 +505,25 @@ state directory and opens no review.
   video cards. Later uploads say “Video unavailable” in the surrounding prose
   without adding controls. The video limit is separate from the picture limit.
   Pictures keep their occurrence indices and independent Load choices.
+- Evidence lists the supported description occurrences and verified changed
+  image files. Its selector count includes both pictures in a labelled pair
+  but only one entry for a file with two revisions. Each description card
+  has a Raised source row and the same `DescriptionImage` as the description.
+  The source row goes to the occurrence, even while it awaits Load. A file
+  row reveals the file in the reader, clearing filters that hide it. Listing
+  a file does not load either revision or accept the GitHub CLI warning.
+  The two panels share one texture and one Load decision per occurrence.
+  Scrolling requests only visible permitted mats. An identical address in
+  another occurrence or a replacement description grants no permission.
+
+  Only adjacent Before and After labels pair: matching heading levels,
+  standalone labels or the two image labels. Neither filenames nor order
+  alone are labels. An approved image opens alone until its partner has
+  permission too. Then either opens `picture_pair_overlay`: two equal-width
+  fitted stills with Heading labels and separate Caption facts on Raised.
+  Each side keeps its preview caveat. The viewer never plays or combines
+  these images. Esc returns to the opening mat. In the Media gallery,
+  activate Load and open that sample to try the pair.
 - `markdown.rs`: the rendered-Markdown style for descriptions and comments, and
   `markdown`, which applies it at the body size. `description_text` disables
   image resolution during both measurement and painting.

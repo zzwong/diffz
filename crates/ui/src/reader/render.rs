@@ -427,14 +427,21 @@ impl Render for Workbench {
                 }),
             )
             .capture_key_down(cx.listener(|a, event: &KeyDownEvent, w, c| {
+                a.media
+                    .file_keys
+                    .key_down(event, w, a.media.load_focus.is_focused(w));
                 if let Some(d) = &mut a.media.description {
-                    d.key_down(event, w);
+                    d.keys.key_down(event, w, d.picture_focused(w));
                 }
                 a.handle_keys(event, w, c);
             }))
             .capture_key_up(cx.listener(|a, event: &KeyUpEvent, w, _| {
+                let key = &event.keystroke.key;
+                a.media
+                    .file_keys
+                    .key_up(key, w, a.media.load_focus.is_focused(w));
                 if let Some(d) = &mut a.media.description {
-                    d.key_up(&event.keystroke.key, w);
+                    d.keys.key_up(key, w, d.picture_focused(w));
                 }
             }))
             .on_action(cx.listener(|a, _: &commands::Home, w, c| a.command(Command::Home, w, c)))
