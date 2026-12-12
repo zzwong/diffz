@@ -1471,7 +1471,7 @@ impl Gallery {
                 specimen(
                     "On a control",
                     Some(
-                        "Rest the pointer on a button. The tooltip opens under it, so it never covers the next one.",
+                        "Rest the pointer on a button. The tooltip opens under it, so it clears the next button in the same bar.",
                     ),
                     skin,
                     wrap([

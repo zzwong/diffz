@@ -77,7 +77,7 @@ pub fn tooltip_card(id: impl Into<ElementId>, text: &str, skin: Skin) -> Statefu
         .bg(fill)
         .border_1()
         .border_color(skin.border)
-        .rounded(RADIUS_MD)
+        .rounded(RADIUS_LG)
         .shadow(floating_card_shadow())
         .ty(Ty::Caption)
         .whitespace_nowrap()
@@ -149,7 +149,8 @@ mod tests {
         Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
     }
 
-    /// Where the card's top ends up, given where GPUI put the tooltip.
+    /// Where the card's top ends up, given where GPUI put the tooltip. The flip mirrors
+    /// `prepaint_tooltip` in GPUI's window.rs; if that rule changes, `tooltip_shift` follows.
     fn card_top(trigger: Bounds<Pixels>, pointer: Point<Pixels>, window_height: f32) -> f32 {
         let window_height = px(window_height);
         let flipped = pointer.y + px(1.) + TIP_HEIGHT > window_height;

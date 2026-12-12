@@ -33,6 +33,15 @@ pub fn with_arrows(text: &str, ink: Hsla) -> Div {
     if pieces.len() == 1 {
         return div().child(text.to_owned());
     }
+    arrow_row(pieces, ink)
+}
+
+/// `from` and `to` with the arrow icon between them, for two names a caller holds apart.
+pub fn arrow_between(from: &str, to: &str, ink: Hsla) -> Div {
+    arrow_row(vec![from, to], ink)
+}
+
+fn arrow_row(pieces: Vec<&str>, ink: Hsla) -> Div {
     let mut row = div().flex().items_center().gap(SPACE_4).min_w_0();
     for (ix, piece) in pieces.into_iter().enumerate() {
         if ix > 0 {

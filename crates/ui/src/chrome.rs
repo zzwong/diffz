@@ -426,6 +426,12 @@ impl Workbench {
                     .copied()
                     .unwrap_or(false)
             });
+        let kinds = self
+            .available_kinds()
+            .iter()
+            .map(|kind| kind.label().to_lowercase())
+            .collect::<Vec<_>>();
+        let context_tip = format!("Toggle context panel: {}", kinds.join(", "));
         div()
             .h_flex()
             .h(BAR_HEIGHT)
@@ -627,10 +633,7 @@ impl Workbench {
             )
             .child(
                 bar_button("notes", "Overview", skin, bar)
-                    .tooltip(tip(
-                        "Toggle context panel: description, comments, checks, annotations, sessions",
-                        Command::Inspector,
-                    ))
+                    .tooltip(tip(&context_tip, Command::Inspector))
                     .on_click(cx.listener(|a, _, w, c| a.command(Command::Inspector, w, c))),
             )
             .into_any_element()

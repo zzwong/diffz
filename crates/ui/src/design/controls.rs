@@ -1063,8 +1063,8 @@ pub fn key_hints(
     hint_row(id, hints, Some(enter), skin, ground)
 }
 
-/// The footer for a moment when Enter does nothing the dialog can name, such as in a text box
-/// where it starts a new line.
+/// The footer for a moment when Enter has no words of its own, such as in a text box where it
+/// starts a new line, or in a viewer where it only repeats what Esc names.
 pub fn key_hints_without_enter(
     id: impl Into<ElementId>,
     hints: &[(&str, &str)],

@@ -1450,7 +1450,11 @@ impl Comparison {
             .filter_map(|f| f.path().utf8().ok())
             .collect();
         if expected != actual {
-            warnings.push(format!("Entire file coverage disagrees: {} listed files, {} files in the diff. Some changed files may be unavailable.", expected.len(), actual.len()));
+            warnings.push(format!(
+                "Entire file coverage disagrees: {} listed, {} in the diff. Some changed files may be unavailable.",
+                diffz_core::plural::count(expected.len(), "file", "files"),
+                diffz_core::plural::count(actual.len(), "file", "files"),
+            ));
         }
         for file in &self.files {
             let path = RepoPath::new(file.path.as_bytes().to_vec())
