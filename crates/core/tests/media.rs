@@ -1,4 +1,6 @@
 //! Bounded image previews.
+#[path = "media/reduction.rs"]
+mod reduction;
 #[path = "media/stills.rs"]
 mod stills;
 use diffz_core::{

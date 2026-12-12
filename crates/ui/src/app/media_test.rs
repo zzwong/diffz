@@ -17,6 +17,7 @@ use std::{
 };
 
 const PNG: &[u8] = include_bytes!("../../gallery/before.png");
+const TALL: &[u8] = include_bytes!("../../gallery/tall.png");
 const JPEG: &[u8] = include_bytes!("../../gallery/after.jpg");
 const GIF: &[u8] = include_bytes!("../../gallery/dusk.gif");
 const WEBP: &[u8] = include_bytes!("../../gallery/night.webp");
@@ -47,6 +48,17 @@ impl WorkbenchServices for Blobs {
         }
         let bytes = match (s.title.as_str(), side) {
             ("first", _) => PNG,
+            ("refused before", Side::Left) | ("refused after", Side::Right) => {
+                &TALL[..TALL.len() - 1]
+            }
+            ("failed before", Side::Left) | ("failed after", Side::Right) => {
+                return BlobRead::Unavailable("Could not read this file.".into());
+            }
+            ("tall" | "refused before" | "refused after" | "failed before" | "failed after", _) => {
+                TALL
+            }
+            ("damaged", Side::Left) => &TALL[..24],
+            ("damaged", Side::Right) => &TALL[..TALL.len() - 1],
             ("stills", Side::Left) => GIF,
             ("stills", Side::Right) => WEBP,
             _ => JPEG,
@@ -543,11 +555,7 @@ fn the_keyboard_opens_switches_and_closes_the_viewer(cx: &mut TestAppContext) {
         let focus = workbench.read(cx).media.card_focus(Side::Left).clone();
         focus.focus(window, cx);
     });
-    // A focused element clicks when Enter comes back up.
-    cx.simulate_keystrokes("enter");
-    cx.simulate_event(gpui_kit::KeyUpEvent {
-        keystroke: gpui_kit::Keystroke::parse("enter").unwrap(),
-    });
+    enter(cx);
     let viewer = |cx: &mut gpui_kit::VisualTestContext| {
         cx.update(|_, cx| workbench.read(cx).media.viewer.as_ref().map(|at| at.side))
     };
@@ -563,10 +571,7 @@ fn the_keyboard_opens_switches_and_closes_the_viewer(cx: &mut TestAppContext) {
         assert!(focus.is_focused(window), "focus is back on the card");
     });
     // A panel opened from the viewer would sit hidden under it, so the viewer closes first.
-    cx.simulate_keystrokes("enter");
-    cx.simulate_event(gpui_kit::KeyUpEvent {
-        keystroke: gpui_kit::Keystroke::parse("enter").unwrap(),
-    });
+    enter(cx);
     assert_eq!(viewer(cx), Some(Side::Left));
     cx.update(|window, cx| {
         workbench.update(cx, |app, cx| {
@@ -583,6 +588,388 @@ fn the_keyboard_opens_switches_and_closes_the_viewer(cx: &mut TestAppContext) {
             "one Esc closes the palette"
         );
         assert!(app.media.card_focus(Side::Left).is_focused(window));
+    });
+}
+
+#[gpui_kit::test]
+fn stacked_cards_show_the_focused_opener_on_tab_and_escape(cx: &mut TestAppContext) {
+    use gpui_kit::{px, size};
+    let (window, workbench) = workbench(cx, Arc::new(Blobs::default()));
+    cx.update(crate::commands::bind);
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    cx.simulate_window_resize(window, size(px(900.), px(620.)));
+    cx.update(|window, cx| {
+        window.activate_window();
+        workbench.update(cx, |app, cx| {
+            app.install(local("tall", &names("shot", 1)), vec![], cx);
+            app.files_width = 405.;
+        });
+        window.render_frame(cx);
+    });
+    cx.run_until_parked();
+    let (scroll, after) = workbench.read_with(cx, |app, _| {
+        (
+            app.media.compare_scroll.clone(),
+            app.media.card_focus(Side::Right).clone(),
+        )
+    });
+    let visible = |cx: &mut VisualTestContext, selector| {
+        cx.update(|window, cx| window.render_frame(cx));
+        let card = cx.debug_bounds(selector).unwrap();
+        let viewport = scroll.bounds();
+        card.top() > viewport.top() && card.bottom() < viewport.bottom()
+    };
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let focus = workbench.read(cx).media.card_focus(Side::Left).clone();
+        focus.focus(window, cx);
+    });
+    assert!(visible(cx, "media-card-before"));
+    assert!(!visible(cx, "media-card-after"));
+    let check_reveal = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            assert!(after.is_focused(window));
+            assert!(
+                window.simulate_next_frame(cx) > 0,
+                "scrolling must schedule a repaint"
+            );
+        });
+        assert!(visible(cx, "media-card-after"));
+    };
+    cx.simulate_keystrokes("tab");
+    check_reveal(cx);
+    enter(cx);
+    assert_eq!(
+        workbench.read_with(cx, |app, _| app.media.viewer.as_ref().unwrap().side),
+        Side::Right
+    );
+    scroll.set_offset(Default::default());
+    assert!(!visible(cx, "media-card-after"));
+    cx.simulate_keystrokes("escape");
+    assert!(workbench.read_with(cx, |app, _| app.media.viewer.is_none()));
+    check_reveal(cx);
+    cx.simulate_keystrokes("shift-tab");
+    assert!(
+        visible(cx, "media-card-before"),
+        "Shift-Tab must reveal Before"
+    );
+
+    // The viewer may outlive the layout in which the user opened it.
+    cx.simulate_window_resize(window, size(px(1100.), px(620.)));
+    cx.simulate_keystrokes("tab");
+    assert!(visible(cx, "media-card-before") && visible(cx, "media-card-after"));
+    enter(cx);
+    assert_eq!(
+        workbench.read_with(cx, |app, _| app.media.viewer.as_ref().unwrap().from),
+        Side::Right
+    );
+    cx.simulate_window_resize(window, size(px(900.), px(620.)));
+    assert!(!visible(cx, "media-card-after"));
+    cx.simulate_keystrokes("escape");
+    check_reveal(cx);
+}
+
+// A focused element clicks when Enter comes back up.
+fn enter(cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui_kit::KeyUpEvent {
+        keystroke: gpui_kit::Keystroke::parse("enter").unwrap(),
+    });
+}
+
+#[gpui_kit::test]
+fn stacked_notices_reveal_and_activate_copy_path_on_either_side(cx: &mut TestAppContext) {
+    use gpui_kit::{px, size};
+    let (window, workbench) = workbench(cx, Arc::new(Blobs::default()));
+    cx.update(crate::commands::bind);
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    for (side, opener, key, selector, height, titles) in [
+        (
+            Side::Right,
+            Side::Left,
+            "tab",
+            "image-side-1-copy-path",
+            620.,
+            ["refused after", "failed after"],
+        ),
+        (
+            Side::Left,
+            Side::Right,
+            "shift-tab",
+            "image-side-0-copy-path",
+            520.,
+            ["refused before", "failed before"],
+        ),
+    ] {
+        for title in titles {
+            cx.simulate_window_resize(window, size(px(900.), px(height)));
+            let path = format!("{}.png", title.replace(' ', "-"));
+            cx.update(|window, cx| {
+                window.activate_window();
+                workbench.update(cx, |app, cx| {
+                    app.install(local(title, std::slice::from_ref(&path)), vec![], cx);
+                    app.files_width = 405.;
+                });
+                window.render_frame(cx);
+            });
+            cx.run_until_parked();
+            let scroll = cx.update(|window, cx| {
+                window.render_frame(cx);
+                let app = workbench.read(cx);
+                let focus = app.media.card_focus(opener).clone();
+                let scroll = app.media.compare_scroll.clone();
+                focus.focus(window, cx);
+                scroll
+            });
+            enter(cx);
+            assert_eq!(
+                workbench.read_with(cx, |app, _| app.media.viewer.as_ref().unwrap().side),
+                opener
+            );
+            cx.simulate_keystrokes("escape");
+            cx.update(|window, cx| window.render_frame(cx));
+            let viewport = scroll.bounds();
+            let hidden = cx.debug_bounds(selector).unwrap();
+            assert_ne!(
+                hidden.intersect(&viewport),
+                hidden,
+                "{title}: initially clipped"
+            );
+            cx.simulate_keystrokes(key);
+            cx.update(|window, cx| {
+                assert!(
+                    workbench.read(cx).media.card_focus(side).is_focused(window),
+                    "{title}"
+                );
+                assert!(window.simulate_next_frame(cx) > 0, "{title}: repaint");
+                window.render_frame(cx);
+            });
+            let button = cx.debug_bounds(selector).unwrap();
+            assert!(!button.is_empty());
+            let ring = button.dilate(px(3.));
+            assert_eq!(ring.intersect(&viewport), ring, "{title}");
+            enter(cx);
+            cx.update(|_, cx| {
+                assert_eq!(
+                    cx.read_from_clipboard().and_then(|item| item.text()),
+                    Some(path)
+                );
+                assert!(workbench.read(cx).media.viewer.is_none());
+            });
+        }
+    }
+}
+
+fn assert_after_action_visible(cx: &mut VisualTestContext, workbench: &Entity<Workbench>) {
+    use gpui_kit::px;
+    let scroll = cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.simulate_next_frame(cx);
+        window.render_frame(cx);
+        let media = &workbench.read(cx).media;
+        assert!(media.after_focus.is_focused(window));
+        media.compare_scroll.clone()
+    });
+    let button = cx.debug_bounds("image-side-1-copy-path").unwrap();
+    assert!(!button.is_empty());
+    let ring = button.dilate(px(3.));
+    let viewport = scroll.bounds();
+    assert_eq!(ring.intersect(&viewport), ring, "viewport: {viewport:?}");
+}
+
+#[gpui_kit::test]
+fn after_action_stays_visible_when_cards_stack_but_wheel_scroll_wins(cx: &mut TestAppContext) {
+    use gpui_kit::{ScrollDelta, ScrollEvent, point, px, size};
+    let (window, workbench) = workbench(cx, Arc::new(Blobs::default()));
+    cx.update(crate::commands::bind);
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    cx.simulate_window_resize(window, size(px(900.), px(520.)));
+    cx.update(|window, cx| {
+        window.activate_window();
+        workbench.update(cx, |app, cx| {
+            app.install(local("refused after", &names("shot", 1)), vec![], cx);
+        });
+        window.render_frame(cx);
+    });
+    cx.run_until_parked();
+    let scroll = cx.update(|window, cx| {
+        window.render_frame(cx);
+        let media = &workbench.read(cx).media;
+        let scroll = media.compare_scroll.clone();
+        media.before_focus.clone().focus(window, cx);
+        scroll
+    });
+    enter(cx);
+    assert!(workbench.read_with(cx, |app, _| app.media.viewer.is_some()));
+    cx.simulate_keystrokes("escape");
+    cx.update(|window, cx| assert!(workbench.read(cx).media.before_focus.is_focused(window)));
+    cx.simulate_keystrokes("tab");
+    assert_after_action_visible(cx, &workbench);
+    let before = |cx: &mut VisualTestContext| cx.debug_bounds("media-card-before").unwrap();
+    let after = |cx: &mut VisualTestContext| cx.debug_bounds("media-card-after").unwrap();
+    assert_eq!(before(cx).top(), after(cx).top());
+    cx.simulate_window_resize(window, size(px(780.), px(520.)));
+    assert_after_action_visible(cx, &workbench);
+    assert!(after(cx).top() > before(cx).bottom());
+    assert!(scroll.offset().y < px(0.));
+
+    let manual = scroll.offset().y + px(150.25);
+    cx.simulate_event(ScrollEvent {
+        position: scroll.bounds().center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(150.25))),
+        ..Default::default()
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.simulate_next_frame(cx);
+        window.render_frame(cx);
+        assert!(workbench.read(cx).media.after_focus.is_focused(window));
+    });
+    assert_eq!(scroll.offset().y, manual);
+    assert!(after(cx).top() > scroll.bounds().bottom());
+    cx.simulate_keystrokes("shift-tab");
+    cx.update(|window, cx| assert!(workbench.read(cx).media.before_focus.is_focused(window)));
+    cx.simulate_keystrokes("tab");
+    assert_after_action_visible(cx, &workbench);
+}
+
+#[gpui_kit::test]
+fn after_action_stays_visible_when_before_finishes_loading(cx: &mut TestAppContext) {
+    use gpui_kit::{px, size};
+    let (window, workbench) = workbench(cx, Arc::new(Blobs::default()));
+    cx.update(crate::commands::bind);
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    cx.simulate_window_resize(window, size(px(780.), px(520.)));
+    // Keep Before pending until After has focus, independent of executor order.
+    let (snapshot, before) = cx.update(|window, cx| {
+        window.activate_window();
+        workbench.update(cx, |app, cx| {
+            app.install(local("failed after", &names("shot", 1)), vec![], cx);
+            let snapshot = app.active.as_ref().unwrap().snapshot.clone();
+            let file = &snapshot.patch.files[0].id;
+            let mut jobs = app.media.store_for(&snapshot).show(file);
+            let before = jobs.remove(0);
+            assert_eq!(before.key.side, Side::Left);
+            app.run_media_jobs(&snapshot, jobs, cx);
+            (snapshot, before)
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        workbench
+            .read(cx)
+            .media
+            .after_focus
+            .clone()
+            .focus(window, cx);
+    });
+    assert_after_action_visible(cx, &workbench);
+    let mat = |cx: &mut VisualTestContext| cx.debug_bounds("media-mat-before").unwrap();
+    let placeholder = mat(cx);
+    workbench.update(cx, |app, cx| {
+        app.run_media_jobs(&snapshot, vec![before], cx)
+    });
+    cx.run_until_parked();
+    assert_after_action_visible(cx, &workbench);
+    assert!(mat(cx).size.height > placeholder.size.height);
+    enter(cx);
+    cx.update(|_, cx| {
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().unwrap(),
+            "shot-0.png"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn comparison_scroll_belongs_to_the_selected_file_and_snapshot(cx: &mut TestAppContext) {
+    use gpui_kit::{point, px, size};
+    let blobs = Arc::new(Blobs::default());
+    let (window, workbench) = workbench(cx, blobs.clone());
+    cx.update(crate::commands::bind);
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    cx.simulate_window_resize(window, size(px(900.), px(620.)));
+    let review = local("tall", &names("shot", 2));
+    let first = review.snapshot.patch.files[0].id.clone();
+    let second = review.snapshot.patch.files[1].id.clone();
+    cx.update(|window, cx| {
+        window.activate_window();
+        workbench.update(cx, |app, cx| {
+            app.install(review, vec![], cx);
+            app.files_width = 405.;
+        });
+        window.render_frame(cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        workbench
+            .read(cx)
+            .media
+            .before_focus
+            .clone()
+            .focus(window, cx);
+    });
+    cx.simulate_keystrokes("tab");
+    let offset = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |app, _| app.media.compare_scroll.offset())
+    };
+    assert!(offset(cx).y < px(0.));
+    // Leave a little more space below After than focus alone would reveal.
+    let after = offset(cx) - point(px(0.), px(4.));
+    workbench.read_with(cx, |app, _| app.media.compare_scroll.set_offset(after));
+    enter(cx);
+    assert_eq!(
+        workbench.read_with(cx, |app, _| app.media.viewer.as_ref().unwrap().side),
+        Side::Right
+    );
+    cx.simulate_keystrokes("escape");
+    assert_eq!(offset(cx), after);
+    workbench.update(cx, |app, cx| app.select_file(first.clone(), cx));
+    assert_eq!(offset(cx), after, "reselecting the same file");
+    for id in [second, first] {
+        workbench.update(cx, |app, cx| app.select_file(id, cx));
+        assert_eq!(offset(cx), Default::default(), "on selection");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+        assert_eq!(blobs.reads.lock().unwrap().len(), 4);
+        assert_eq!(offset(cx), Default::default());
+        let scroll = workbench.read_with(cx, |app, _| app.media.compare_scroll.clone());
+        assert!(cx.debug_bounds("media-card-before").unwrap().top() > scroll.bounds().top());
+        scroll.set_offset(point(px(0.), px(-100.)));
+    }
+    workbench.update(cx, |app, cx| {
+        let mut next = local("tall", &names("shot", 2));
+        next.snapshot.id = SnapshotId("replacement".into());
+        app.install(next, vec![], cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(offset(cx), Default::default(), "same path, new snapshot");
+}
+
+#[gpui_kit::test]
+fn damaged_screenshots_show_only_validated_dimensions(cx: &mut TestAppContext) {
+    let (window, workbench) = workbench(cx, Arc::new(Blobs::default()));
+    cx.update_window(window, |_, window, cx| {
+        workbench.update(cx, |app, cx| {
+            app.install(local("damaged", &names("shot", 1)), vec![], cx)
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    workbench.read_with(cx, |app, _| {
+        let store = app.media.store.as_ref().unwrap();
+        for (side, expected) in [(Side::Left, "24 B"), (Side::Right, "600 × 10000 · 6.2 KB")] {
+            let state = store.state(&key(app, side)).unwrap();
+            assert_eq!(
+                crate::media::sentence(state, crate::media::media_side(side), "shot.png")
+                    .as_deref(),
+                Some("Couldn't decode this PNG.")
+            );
+            assert_eq!(crate::media::facts_line(state).as_deref(), Some(expected));
+        }
     });
 }
 

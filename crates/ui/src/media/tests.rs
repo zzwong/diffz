@@ -56,15 +56,58 @@ fn ready(width: u32, height: u32, bytes: u64) -> ImageState {
             width,
             height,
         },
+        preview: media::PreviewSize { width, height },
         animated: false,
         rgba: vec![0; width as usize * height as usize * 4],
     };
     ImageState::Ready(Ready {
         image: crate::design::texture(&decoded).unwrap(),
         facts: decoded.facts,
+        preview: decoded.preview,
         animated: decoded.animated,
         bytes,
     })
+}
+
+#[test]
+fn reduced_cards_describe_the_source_but_retire_by_padded_preview_bytes() {
+    let bytes = include_bytes!("../../gallery/tall.png");
+    let decoded = media::decode_preview(bytes, &Budget::default(), &Default::default()).unwrap();
+    let picture = || Ready {
+        image: crate::design::texture(&decoded).unwrap(),
+        facts: decoded.facts,
+        preview: decoded.preview,
+        animated: false,
+        bytes: bytes.len() as u64,
+    };
+    let state = ImageState::Ready(picture());
+    assert_eq!(
+        facts_line(&state).unwrap(),
+        format!("600 × 10000 · {}", format_bytes(bytes.len() as u64))
+    );
+    assert_eq!(kind(&state), Some("PNG"));
+    assert!(a11y_label(MediaSide::After, "tall.png", &state).contains("600 by 10000 pixels"));
+    assert!(a11y_label(MediaSide::After, "tall.png", &state).ends_with(", reduced preview"));
+    assert_eq!(
+        dimension_change(&ready(3, 2, 1), &state).unwrap(),
+        "Dimensions changed: 3 × 2 → 600 × 10000"
+    );
+
+    let one = crate::design::texture_bytes(246, 4096);
+    let mut store = MediaStore::new(
+        diffz_core::domain::SnapshotId("review".into()),
+        1,
+        3 * one - 1,
+    );
+    for file in ["first", "second"] {
+        let jobs = store.show(&FileId(file.into()));
+        for job in jobs {
+            store.finish(job.generation, &job.key, Outcome::Decoded(picture()));
+        }
+        assert_eq!(store.retained(), 2 * one);
+    }
+    assert_eq!(store.take_retired().len(), 2);
+    assert_eq!(store.close().len(), 2);
 }
 
 #[gpui_kit::test]
@@ -332,11 +375,15 @@ fn each_refusal_has_its_sentence() {
     let say = |state: &ImageState| sentence(state, MediaSide::After, "shot.png");
     assert_eq!(
         say(&side((1200, 20000))).as_deref(),
-        Some("This image is 1200 × 20000 px. diffz draws images up to 8192 px on a side.")
+        Some(
+            "This image is 1200 × 20000 px. Full-resolution previews are limited to 8192 px on a side."
+        )
     );
     assert_eq!(
         say(&side((5000, 5000))).as_deref(),
-        Some("This image is 5000 × 5000 px. diffz draws images up to 16 million pixels.")
+        Some(
+            "This image is 5000 × 5000 px. Full-resolution previews are limited to 16 million pixels."
+        )
     );
     let big = ImageState::Refused {
         error: MediaError::TooManyBytes { bytes: 25_270_000 },

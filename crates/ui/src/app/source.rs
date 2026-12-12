@@ -628,9 +628,7 @@ impl Workbench {
         let Some(file) = a.snapshot.file(&id) else {
             return;
         };
-        if let Some(store) = &mut self.media.store {
-            store.select(&id);
-        }
+        self.media.select(&id);
         // Keep same-file list state, but do not retain copied prose after
         // leaving that file (including a switch to a non-rich view).
         if self
