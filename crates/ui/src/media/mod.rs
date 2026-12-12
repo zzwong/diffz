@@ -46,7 +46,7 @@ fn path_kind(path: &str) -> Option<PathKind> {
 /// bytes declare.
 pub(crate) fn candidate(snapshot: &Snapshot, file: &FileChange) -> bool {
     if snapshot.remote.is_some() {
-        return revisions::github_image(snapshot, file).is_some();
+        return revisions::github_image(snapshot, file).is_some() && !empty_move(file);
     }
     is_local(snapshot)
         && file.content == ContentKind::Binary
@@ -56,6 +56,11 @@ pub(crate) fn candidate(snapshot: &Snapshot, file: &FileChange) -> bool {
 
 fn unknown_path(file: &FileChange, side: Side) -> bool {
     side == Side::Left && file.image_path(side).is_none() && !revisions::lacks_side(file, side)
+}
+
+// Neither side has anything to load, but only the head has a known size.
+fn empty_move(file: &FileChange) -> bool {
+    unknown_path(file, Side::Left) && file.is_empty_on(Side::Right)
 }
 
 /// The path of the version a side shows: a renamed file's Before side is its old path.
@@ -110,6 +115,11 @@ pub(crate) fn github_image_path(snapshot: &Snapshot, file: &FileChange) -> bool 
 
 /// The reader's note for a file with no lines.
 pub(crate) fn note_for(snapshot: &Snapshot, file: &FileChange) -> Option<String> {
+    if empty_move(file) && revisions::github_image(snapshot, file).is_some() {
+        return Some(
+            "The new file is empty (0 B). GitHub did not provide the previous path.".into(),
+        );
+    }
     // Older per-file patches use the same headers for an empty file and an
     // image. Neither an empty addition nor unchanged contents follow from that.
     if file.content == ContentKind::Text

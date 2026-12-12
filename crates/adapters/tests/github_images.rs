@@ -307,6 +307,42 @@ fn only_unique_matching_patch_and_listing_identities_allow_reads() {
 }
 
 #[test]
+fn incomplete_moves_keep_only_verified_empty_heads_without_contents_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    let (services, snapshot) = scenario(dir.path(), "empty-moves");
+    let saved = services
+        .open(
+            OpenRequest::Resume(snapshot.id.clone()),
+            Cancellation::default(),
+        )
+        .unwrap()
+        .snapshot;
+    for review in [&snapshot, &saved] {
+        assert!(review.verify_identity());
+        assert_eq!(review.patch.files.len(), 5);
+        for (index, file) in review.patch.files.iter().enumerate() {
+            let proof = diffz_core::revisions::github_image(review, file).unwrap();
+            assert!(file.image_path(Side::Left).is_none());
+            assert!(!file.is_empty_on(Side::Left));
+            assert!(matches!(
+                read(&services, review, index, Side::Left),
+                BlobRead::Unavailable(_)
+            ));
+            let verified = matches!(file.display_path().as_str(), "renamed.png" | "copied.png");
+            assert_eq!(proof.empty_on(Side::Right), verified);
+            assert_eq!(file.is_empty_on(Side::Right), verified);
+            if verified {
+                assert_eq!(
+                    read(&services, review, index, Side::Right),
+                    BlobRead::Bytes(vec![])
+                );
+            }
+        }
+    }
+    assert!(!dir.path().join("calls").exists());
+}
+
+#[test]
 fn known_empty_images_keep_the_empty_note_without_a_read() {
     let dir = tempfile::tempdir().unwrap();
     let (services, snapshot) = scenario(dir.path(), "empty");

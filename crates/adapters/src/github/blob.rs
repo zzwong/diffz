@@ -57,11 +57,7 @@ pub(super) fn match_images(snapshot: &mut Snapshot, listing: &[Value], fallback:
         }
         let head_only = file.kind == ChangeKind::Modified && entry["status"] != "modified";
         let empty = if entry["sha"].as_str().is_some_and(is_empty_blob) {
-            // Keep affirmative evidence of an empty file. The fallback header
-            // alone looks identical for a nonempty image and an empty file.
-            if head_only {
-                continue;
-            }
+            // A missing previous path says nothing about the listed head.
             Some(if file.kind == ChangeKind::Deleted {
                 Side::Left
             } else {

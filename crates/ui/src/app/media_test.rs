@@ -1398,6 +1398,42 @@ fn refresh_rechecks_both_directions_while_reads_wait_for_slots(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
+fn incomplete_move_shows_the_empty_head_without_consent_reads_or_a_delta(cx: &mut TestAppContext) {
+    use gpui_kit::{px, size};
+    let blobs = Arc::new(Blobs::default());
+    let (window, view) = workbench(cx, blobs.clone());
+    let mut visual = VisualTestContext::from_window(window, cx);
+    visual.simulate_resize(size(px(865.), px(620.)));
+    let notice = "The new file is empty (0 B). GitHub did not provide the previous path.";
+    for (step, empty) in [true, true, false, true].into_iter().enumerate() {
+        let snapshot = crate::media::tests::incomplete_move(empty);
+        if step == 0 {
+            show_pr(&mut visual, &view, snapshot);
+            visual.update(|window, cx| {
+                view.update(cx, |app, _| {
+                    app.files_visible = true;
+                    app.inspector_visible = true;
+                });
+                window.render_frame(cx);
+            });
+        } else {
+            refresh_pr(&mut visual, &view, &blobs, snapshot);
+        }
+        assert_eq!(visual.debug_bounds("load-images").is_some(), !empty);
+        assert!(visual.debug_bounds("Size change: 0 B").is_none());
+        assert!(visual.debug_bounds("media-card-after").is_none());
+        let bounds = visual.debug_bounds(notice);
+        assert_eq!(bounds.is_some(), empty);
+        if let Some(bounds) = bounds {
+            let panel = visual.debug_bounds("inspector-overlay").unwrap();
+            assert!(bounds.left() >= px(282.) && bounds.right() < panel.left());
+            assert!(bounds.top() > panel.top() && bounds.bottom() < panel.bottom());
+        }
+        assert!(blobs.reads.lock().unwrap().is_empty());
+    }
+}
+
+#[gpui_kit::test]
 fn legacy_pr_headers_offer_refresh_before_any_image_read(cx: &mut TestAppContext) {
     let blobs = Arc::new(Blobs::default());
     let (window, view) = workbench(cx, blobs.clone());

@@ -24,16 +24,22 @@ files = [
 
 case = (root / 'case').read_text() if (root / 'case').exists() else ''
 diff = None
+empty = 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391'
+empty256 = '473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813'
 if case == 'incomplete':
     files = [dict(filename=f'{status}.png', status=status, changes=0)
              for status in ('renamed', 'copied')]
+elif case == 'empty-moves':
+    files = [dict(filename='renamed.png', status='renamed', changes=0, sha=empty),
+             dict(filename='copied.png', status='copied', changes=0, sha=empty256),
+             dict(filename='prefix.png', status='renamed', changes=0, sha=empty[:7]),
+             dict(filename='unsupported.png', status='copied', changes=0, sha=empty+'00'),
+             dict(filename='unknown.png', status='renamed', changes=0)]
 elif case in ('empty', 'truncated'):
     status = 'modified' if case == 'truncated' else 'added'
     files = [dict(filename='empty.png', status=status, changes=0, additions=0, deletions=0,
-                  sha='e69de29bb2d1d6434b8b29ae775ad8c2e48c5391')]
+                  sha=empty)]
 elif case == 'indexed':
-    empty = 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391'
-    empty256 = '473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813'
     head = 'd' * 40
     files = []
     diff = b''

@@ -308,10 +308,13 @@ state directory and opens no review.
   instead of showing the generic binary notice. GitHub pull requests use
   the old path at the comparison base and the new path at the head. The
   file listing must confirm the patch paths. A move without a previous path
-  in the per-file fallback can show only the new version. A zero-line entry
-  can suggest an image, but only the bytes establish its format. Known empty
-  additions keep their empty-file note. For an older header-only entry
-  without evidence, the reader gives the shortcut to refresh from GitHub.
+  in the per-file fallback can show only the new version. If GitHub also
+  identifies the new file as empty, the reader shows 0 B and explains that
+  the previous path is unavailable. It offers no load action and shows no
+  size change. A zero-line entry can suggest an image, but only the bytes
+  establish its format. Known empty additions keep their empty-file note.
+  For an older header-only entry without evidence, the reader gives the
+  shortcut to refresh from GitHub.
   A complete empty-blob ID in the listing or verified patch establishes
   0 B for a present side without a download. A prefix is not enough.
   The change appears once the other size is known. An API metadata

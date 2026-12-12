@@ -331,6 +331,43 @@ fn a_refresh_hint_never_replaces_known_file_contents_or_changes() {
     assert!(!candidate(&snapshot, &file));
 }
 
+pub(crate) fn incomplete_move(empty: bool) -> Snapshot {
+    let mut snapshot = Snapshot::new(
+        "move".into(),
+        parse_patch(b"diff --git a/move.png b/move.png\n", Default::default()).unwrap(),
+        hosted(&["move.png"]).remote,
+        vec![],
+    );
+    let file = &mut snapshot.patch.files[0];
+    file.image_proof = Some(diffz_core::patch::ImageProof::new(
+        &snapshot.id,
+        &file.id,
+        true,
+        empty.then_some(Side::Right),
+    ));
+    snapshot
+}
+
+#[test]
+fn an_empty_move_notice_requires_a_matching_github_pr() {
+    let snapshot = incomplete_move(true);
+    let file = &snapshot.patch.files[0];
+    assert!(note_for(&snapshot, file).unwrap().contains("0 B"));
+    for provider in [ProviderId::GITLAB, ProviderId::ENTIRE] {
+        let mut invalid = snapshot.clone();
+        invalid.remote.as_mut().unwrap().provider = provider;
+        assert_eq!(note_for(&invalid, file), None);
+    }
+    let mut invalid = snapshot.clone();
+    invalid.remote.as_mut().unwrap().head.clear();
+    assert_eq!(note_for(&invalid, file), None);
+    invalid.remote = None;
+    assert_eq!(note_for(&invalid, file), None);
+    let mut stale = snapshot.clone();
+    stale.id.0.clear();
+    assert_eq!(note_for(&stale, file), None);
+}
+
 #[test]
 fn a_renamed_image_reads_each_side_from_its_own_path() {
     let local = local_patch(concat!(
