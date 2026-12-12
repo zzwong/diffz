@@ -71,13 +71,14 @@ impl<'a> Paths<'a> {
 }
 
 #[derive(Default)]
-struct Links {
+struct Links<'a> {
     first: Option<usize>,
     sides: Vec<usize>,
+    unlisted_side: Option<&'a str>,
     children: Vec<usize>,
 }
 
-fn graph(commits: &[CommitInfo]) -> Vec<Links> {
+fn graph(commits: &[CommitInfo]) -> Vec<Links<'_>> {
     let by_sha: HashMap<_, _> = commits
         .iter()
         .enumerate()
@@ -86,11 +87,19 @@ fn graph(commits: &[CommitInfo]) -> Vec<Links> {
     let mut graph: Vec<_> = commits.iter().map(|_| Links::default()).collect();
     for (i, c) in commits.iter().enumerate() {
         let first = c.parent.as_ref().and_then(|sha| by_sha.get(sha)).copied();
-        let sides: Vec<_> = c
-            .other_parents
-            .iter()
-            .filter_map(|sha| by_sha.get(sha).copied())
-            .collect();
+        let mut sides = Vec::new();
+        let mut missing = None;
+        for sha in &c.other_parents {
+            if let Some(&p) = by_sha.get(sha) {
+                sides.push(p);
+            } else {
+                missing = Some(sha.as_str());
+            }
+        }
+        // A first-parent diff cannot distinguish multiple missing sources.
+        if c.other_parents.len() == sides.len() + 1 {
+            graph[i].unlisted_side = missing;
+        }
         for p in first.iter().chain(&sides) {
             graph[*p].children.push(i);
         }
@@ -139,13 +148,22 @@ pub fn commits_by_path(
     commits: &[CommitInfo],
     files: &[(FileId, String, ChangeKind)],
 ) -> HashMap<FileId, Vec<usize>> {
+    commits_by_path_at_base(commits, files, None)
+}
+
+pub(super) fn commits_by_path_at_base(
+    commits: &[CommitInfo],
+    files: &[(FileId, String, ChangeKind)],
+    range_base: Option<&str>,
+) -> HashMap<FileId, Vec<usize>> {
     let graph = graph(commits);
     let mut states: Vec<_> = commits.iter().map(|_| Paths::default()).collect();
     let mut touches: HashMap<Origin, Vec<usize>> = HashMap::new();
     let mut tips = Vec::new();
     let mut bases = HashSet::new();
-    // None means distinct lineages claimed the same boundary name.
-    let mut side_names: HashMap<&str, Option<Origin>> = HashMap::new();
+    // Parallel merges can import the same base file into separate lineages.
+    // Keep their origins separate for head files and for later path reuse.
+    let mut imports: HashMap<Origin, HashSet<Origin>> = HashMap::new();
     for i in parent_first(&graph) {
         let c = &commits[i];
         let links = &graph[i];
@@ -165,7 +183,9 @@ pub fn commits_by_path(
                 }
             }
         };
-        let has_unlisted_side = links.sides.len() < c.other_parents.len();
+        // Truncation also hides parents. Only an exact base edge identifies
+        // the revision whose names the range deletions use.
+        let base_side = links.unlisted_side.filter(|&sha| Some(sha) == range_base);
         let mut shared = HashSet::new();
         if !links.sides.is_empty() && !c.files.is_empty() {
             shared = ancestors(links.first, &graph);
@@ -196,15 +216,17 @@ pub fn commits_by_path(
                 dest.dedup();
             }
             let origin = paths.apply(f, i, &c.sha, incoming, &states);
-            // The merge base can be an unlisted side parent. Its name for a
-            // file brought in by A or R is the destination, not the source.
-            // Keep that boundary name separate so a rename retains earlier
-            // edits and an addition never inherits a previous file's touches.
-            if has_unlisted_side && incoming.is_none() && (f.added || f.previous.is_some()) {
-                let candidate = side_names.entry(&f.path).or_insert(Some(origin));
-                if *candidate != Some(origin) {
-                    *candidate = None;
-                }
+            // The base names a rename by its destination. The original
+            // lineage still carries edits made under the earlier name.
+            if let Some(revision) = base_side
+                && incoming.is_none()
+                && (f.added || f.previous.is_some())
+            {
+                let base_file = Origin {
+                    revision,
+                    name: &f.path,
+                };
+                imports.entry(base_file).or_default().insert(origin);
             }
             let indexes = touches.entry(origin).or_default();
             if indexes.last() != Some(&i) {
@@ -234,14 +256,17 @@ pub fn commits_by_path(
             }
         };
         if *kind == ChangeKind::Deleted {
-            // Prefer a known first-parent history to an inferred side name.
+            // A known first-parent deletion takes precedence over a later import.
             for &revision in &bases {
                 include(Origin { revision, name }, &mut indexes);
             }
             if indexes.is_empty()
-                && let Some(&Some(origin)) = side_names.get(name.as_str())
+                && let Some(revision) = range_base
+                && let Some(origins) = imports.get(&Origin { revision, name })
             {
-                include(origin, &mut indexes);
+                for &origin in origins {
+                    include(origin, &mut indexes);
+                }
             }
         } else {
             for &i in &tips {

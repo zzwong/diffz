@@ -1,7 +1,7 @@
 use super::{shutdown::SaveState, *};
 use crate::media;
 use diffz_core::{
-    commits::group_by_commit, file_tree::RowGroup, lens::Report, review_details::Release,
+    commits::group_by_commit_at_base, file_tree::RowGroup, lens::Report, review_details::Release,
 };
 
 impl Active {
@@ -891,11 +891,15 @@ impl Workbench {
         let commits = self
             .active
             .as_ref()
-            .and_then(|a| a.snapshot.overview.commits.as_ref())
-            .filter(|_| self.group_by_commit);
+            .filter(|_| self.group_by_commit)
+            .and_then(|a| {
+                let list = a.snapshot.overview.commits.as_ref()?;
+                let base = a.snapshot.local.as_ref().and_then(|r| r.base.as_deref());
+                Some((list, base))
+            });
         match commits {
-            Some(list) => {
-                let groups = group_by_commit(&list.commits, &entries)
+            Some((list, base)) => {
+                let groups = group_by_commit_at_base(&list.commits, &entries, base)
                     .into_iter()
                     .map(|(index, files)| match index.map(|i| &list.commits[i]) {
                         Some(c) => RowGroup {

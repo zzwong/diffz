@@ -6,7 +6,7 @@ use diffz_adapters::{
 };
 use diffz_core::patch::ChangeKind::{Added, Deleted, Modified, Renamed};
 use diffz_core::{
-    commits::{COMMIT_LIMIT, CommitFile, EMPTY_TREE_SHA1, group_by_commit},
+    commits::{COMMIT_LIMIT, CommitFile, EMPTY_TREE_SHA1, group_by_commit_at_base},
     patch::{ChangeKind, ContentKind, RowKind},
     provider::{Cancellation, OpenRequest, WorkbenchServices},
 };
@@ -593,6 +593,22 @@ fn ranges_over_the_limit_list_the_newest_commits() {
             message.len()
         ));
     }
+    fast_import(root, &stream);
+
+    let s = compare(root, "main~501", "main");
+    let list = s.overview.commits.as_ref().unwrap();
+    assert!(list.truncated);
+    assert_eq!(list.commits.len(), COMMIT_LIMIT);
+    assert_eq!(list.commits.first().unwrap().subject, "c3");
+    assert_eq!(list.commits.last().unwrap().subject, "c502");
+
+    let s = compare(root, "main~500", "main");
+    let list = s.overview.commits.as_ref().unwrap();
+    assert!(!list.truncated);
+    assert_eq!(list.commits.len(), COMMIT_LIMIT);
+}
+
+fn fast_import(root: &Path, stream: &str) {
     let mut import = Command::new("git")
         .arg("-C")
         .arg(root)
@@ -609,18 +625,6 @@ fn ranges_over_the_limit_list_the_newest_commits() {
         .write_all(stream.as_bytes())
         .unwrap();
     assert!(import.wait().unwrap().success());
-
-    let s = compare(root, "main~501", "main");
-    let list = s.overview.commits.as_ref().unwrap();
-    assert!(list.truncated);
-    assert_eq!(list.commits.len(), COMMIT_LIMIT);
-    assert_eq!(list.commits.first().unwrap().subject, "c3");
-    assert_eq!(list.commits.last().unwrap().subject, "c502");
-
-    let s = compare(root, "main~500", "main");
-    let list = s.overview.commits.as_ref().unwrap();
-    assert!(!list.truncated);
-    assert_eq!(list.commits.len(), COMMIT_LIMIT);
 }
 
 #[test]
@@ -746,7 +750,8 @@ fn assert_groups(s: &diffz_core::domain::Snapshot, expected: &[ExpectedGroup<'_>
         .iter()
         .map(|f| (f.id.clone(), f.display_path(), f.kind))
         .collect();
-    let groups = group_by_commit(commits, &files);
+    let groups =
+        group_by_commit_at_base(commits, &files, s.local.as_ref().unwrap().base.as_deref());
     assert_eq!(groups.len(), expected.len(), "{groups:?}");
     for ((index, rows), (subject, changes)) in groups.iter().zip(expected) {
         assert_eq!(commits[index.unwrap()].subject, *subject);
@@ -991,6 +996,161 @@ fn deletions_after_a_base_merge_keep_both_commit_groups() {
             ("remove both", &deleted),
         ],
     );
+}
+
+fn assert_deleted_groups(
+    s: &diffz_core::domain::Snapshot,
+    names: &[&str],
+    expected: &[Option<&str>],
+) {
+    let commits = &s.overview.commits.as_ref().unwrap().commits;
+    let files: Vec<_> = s
+        .patch
+        .files
+        .iter()
+        .filter(|f| f.kind == Deleted)
+        .map(|f| (f.id.clone(), f.display_path(), f.kind))
+        .collect();
+    let rows: Vec<_> = files
+        .iter()
+        .map(|(id, path, _)| (id.clone(), path.clone()))
+        .collect();
+    assert_eq!(
+        rows.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>(),
+        names
+    );
+    let groups =
+        group_by_commit_at_base(commits, &files, s.local.as_ref().unwrap().base.as_deref());
+    let mut subjects = Vec::new();
+    for (index, members) in groups {
+        let subject = index.map(|i| commits[i].subject.as_str());
+        assert_eq!(members, rows, "{subject:?}");
+        subjects.push(subject);
+    }
+    // Git can list sibling imports in either order.
+    subjects.sort_unstable();
+    assert_eq!(subjects, expected);
+}
+
+#[test]
+fn parallel_imports_of_the_same_base_keep_both_deletions() {
+    let d = repository();
+    let root = d.path();
+    commit_file(root, "g", "guide\n", &["fork"]);
+    git(root, &["tag", "fork"]);
+    git(root, &["mv", "g", "h"]);
+    commit_file(root, "n", "notes\n", &["advance main"]);
+    let base = head_oid(root);
+    for (branch, subject) in [("right", "right import"), ("left", "left import")] {
+        git(root, &["checkout", "-b", branch, "fork"]);
+        commit_file(root, branch, branch, &[branch]);
+        git(root, &["merge", "--no-ff", "main", "-m", subject]);
+    }
+    git(root, &["merge", "--no-ff", "right", "-m", "join"]);
+    git(root, &["rm", "h", "n"]);
+    git(root, &["commit", "-m", "delete both"]);
+    let s = compare(root, "main", "left");
+    assert_eq!(s.local.as_ref().unwrap().base.as_ref(), Some(&base));
+    let list = s.overview.commits.as_ref().unwrap();
+    assert!(!list.truncated);
+    assert_eq!(
+        list.commits
+            .iter()
+            .filter(|c| c.other_parents == [base.as_str()])
+            .count(),
+        2
+    );
+    assert_deleted_groups(
+        &s,
+        &["h", "n"],
+        &[
+            Some("delete both"),
+            Some("left import"),
+            Some("right import"),
+        ],
+    );
+}
+
+#[test]
+fn parallel_imports_of_different_base_files_do_not_share_a_deletion() {
+    let d = repository();
+    let root = d.path();
+    commit_file(root, "g", "guide\n", &["fork"]);
+    git(root, &["tag", "fork"]);
+    commit_file(root, "n", "first\n", &["first"]);
+    git(root, &["tag", "old"]);
+    git(root, &["rm", "n"]);
+    git(root, &["commit", "-m", "remove first"]);
+    commit_file(root, "n", "second\n", &["second"]);
+    for (branch, source) in [("right", "old"), ("left", "main")] {
+        git(root, &["checkout", "-b", branch, "fork"]);
+        commit_file(root, branch, branch, &[branch]);
+        git(
+            root,
+            &[
+                "merge",
+                "--no-ff",
+                source,
+                "-m",
+                &format!("import {source}"),
+            ],
+        );
+        git(root, &["rm", "n"]);
+        git(root, &["commit", "-m", &format!("drop {source}")]);
+    }
+    git(root, &["merge", "--no-ff", "right", "-m", "join"]);
+    let s = compare(root, "main", "left");
+    assert_deleted_groups(&s, &["n"], &[Some("drop main"), Some("import main")]);
+}
+
+#[test]
+fn an_omitted_side_addition_only_counts_when_it_is_the_comparison_base() {
+    let d = repository();
+    let root = d.path();
+    commit_file(root, "n", "original\n", &["original"]);
+    git(root, &["checkout", "-b", "feature"]);
+    git(root, &["rm", "n"]);
+    git(root, &["commit", "-m", "remove original"]);
+    git(root, &["checkout", "-b", "side"]);
+    commit_file(root, "n", "unrelated\n", &["replacement"]);
+    let side = head_oid(root);
+    git(root, &["checkout", "feature"]);
+    commit_file(root, "f", "work\n", &["work"]);
+    git(root, &["merge", "--no-ff", "side", "-m", "import"]);
+    git(root, &["rm", "n"]);
+    git(root, &["commit", "-m", "drop"]);
+    let mut stream = String::new();
+    for i in 0..COMMIT_LIMIT - 2 {
+        stream.push_str(
+            "commit refs/heads/padded\ncommitter Demo <demo@example.com> 1 +0000\ndata 3\npad\n",
+        );
+        if i == 0 {
+            stream.push_str("from refs/heads/feature\n");
+        }
+    }
+    fast_import(root, &stream);
+
+    // The same 500 listed commits can describe either file. Only the side
+    // comparison starts at the replacement, even if the list is cut short.
+    for (head, truncated) in [("padded~1", false), ("padded", true)] {
+        let s = compare(root, "side", head);
+        assert_eq!(s.local.as_ref().unwrap().base.as_ref(), Some(&side));
+        let list = s.overview.commits.as_ref().unwrap();
+        assert_eq!(list.commits.len(), COMMIT_LIMIT);
+        assert_eq!(list.truncated, truncated);
+        assert_deleted_groups(&s, &["n"], &[Some("drop"), Some("import")]);
+    }
+    let s = compare(root, "main", "padded~1");
+    assert_eq!(
+        s.local.as_ref().unwrap().base,
+        Some(head_oid_of(root, "main"))
+    );
+    let list = s.overview.commits.as_ref().unwrap();
+    assert!(list.truncated);
+    assert_eq!(list.commits.len(), COMMIT_LIMIT);
+    assert_eq!(list.commits[0].subject, "work");
+    assert_eq!(list.commits[1].other_parents, [side]);
+    assert_deleted_groups(&s, &["n"], &[None]);
 }
 
 #[test]

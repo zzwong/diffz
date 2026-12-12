@@ -135,7 +135,17 @@ pub fn group_by_commit(
     commits: &[CommitInfo],
     files: &[(FileId, String, ChangeKind)],
 ) -> Vec<CommitGroup> {
-    let touched = commits_by_path(commits, files);
+    group_by_commit_at_base(commits, files, None)
+}
+
+/// Like [`group_by_commit`], with the captured comparison SHA so merges from
+/// that revision can identify deleted files even in a truncated list.
+pub fn group_by_commit_at_base(
+    commits: &[CommitInfo],
+    files: &[(FileId, String, ChangeKind)],
+    range_base: Option<&str>,
+) -> Vec<CommitGroup> {
+    let touched = lineage::commits_by_path_at_base(commits, files, range_base);
     let mut groups: Vec<Vec<(FileId, String)>> = vec![Vec::new(); commits.len()];
     let mut other = Vec::new();
     for (id, path, _) in files {
@@ -163,6 +173,7 @@ pub fn group_by_commit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lineage::commits_by_path_at_base;
 
     fn commit(sha: &str, parent: Option<&str>, files: &[(&str, Option<&str>)]) -> CommitInfo {
         CommitInfo {
@@ -329,7 +340,7 @@ mod tests {
             (FileId("old".into()), "n".into(), ChangeKind::Deleted),
             (FileId("new".into()), "n".into(), ChangeKind::Added),
         ];
-        let groups = commits_by_path(&commits, &files);
+        let groups = commits_by_path_at_base(&commits, &files, Some("base"));
         assert_eq!(groups[&files[0].0], [0, 1, 2, 4]);
         assert_eq!(groups[&files[1].0], [1, 3]);
         assert_eq!(groups[&files[2].0], [3, 4]);
@@ -350,9 +361,51 @@ mod tests {
             (FileId("notes".into()), "notes".into(), ChangeKind::Deleted),
             (FileId("draft".into()), "draft".into(), ChangeKind::Added),
         ];
-        let groups = commits_by_path(&[first, side, merge, drop], &files);
+        let groups = commits_by_path_at_base(&[first, side, merge, drop], &files, Some("outside"));
         assert_eq!(groups[&files[0].0], [0]);
         assert_eq!(groups[&files[1].0], [1, 2]);
+    }
+
+    #[test]
+    fn an_omitted_side_addition_cannot_claim_a_deleted_original() {
+        let work = commit("work", Some("omitted deletion"), &[]);
+        let mut merge = commit("merge", Some("work"), &[("n", None)]);
+        merge.other_parents.push("replacement".into());
+        merge.files[0].added = true;
+        let mut drop = commit("drop", Some("merge"), &[("n", None)]);
+        drop.files[0].deleted = true;
+        let files = [(FileId("original".into()), "n".into(), ChangeKind::Deleted)];
+        let mut commits = [work, merge, drop];
+        assert!(commits_by_path_at_base(&commits, &files, Some("base")).is_empty());
+        assert!(commits_by_path(&commits, &files).is_empty());
+        commits[1].other_parents.push("base".into());
+        assert!(commits_by_path_at_base(&commits, &files, Some("base")).is_empty());
+    }
+
+    #[test]
+    fn parallel_imports_of_the_same_base_share_deleted_destinations() {
+        let import = |sha| {
+            let mut c = commit(sha, Some("fork"), &[("h", Some("g")), ("n", None)]);
+            c.files[1].added = true;
+            c.other_parents.push("base".into());
+            c
+        };
+        let mut join = commit("join", Some("left"), &[]);
+        join.other_parents.push("right".into());
+        let mut drop = commit("drop", Some("join"), &[("h", None), ("n", None)]);
+        drop.files.iter_mut().for_each(|f| f.deleted = true);
+        let mut commits = [import("left"), import("right"), join, drop];
+        let files = [
+            (FileId("guide".into()), "h".into(), ChangeKind::Deleted),
+            (FileId("notes".into()), "n".into(), ChangeKind::Deleted),
+        ];
+        for _ in 0..2 {
+            let groups = commits_by_path_at_base(&commits, &files, Some("base"));
+            for (id, ..) in &files {
+                assert_eq!(groups[id], [0, 1, 3]);
+            }
+            commits.swap(0, 1);
+        }
     }
 
     #[test]
@@ -370,6 +423,7 @@ mod tests {
         }
         let files = [(FileId("n".into()), "n".into(), ChangeKind::Deleted)];
         assert!(commits_by_path(&commits, &files).is_empty());
+        assert!(commits_by_path_at_base(&commits, &files, Some("base")).is_empty());
     }
 
     #[test]
@@ -386,6 +440,10 @@ mod tests {
         assert_eq!(commits_by_path(&commits, &files)[id], [2, 3]);
         commits[2].other_parents.push("unlisted".into());
         assert_eq!(commits_by_path(&commits, &files)[id], [2, 3]);
+        assert_eq!(
+            commits_by_path_at_base(&commits, &files, Some("unlisted"))[id],
+            [2, 3]
+        );
         commits[2].other_parents.clear();
         commits[2].parent = Some("other".into());
         assert_eq!(commits_by_path(&commits, &files)[id], [2, 3]);
