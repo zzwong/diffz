@@ -65,7 +65,13 @@ impl Workbench {
     }
 
     pub(crate) fn prepare_description(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if !self.description_foreground(window) {
+        let foreground = self.description_foreground(window);
+        if (!foreground || self.shown_kind() != ContextKind::Description)
+            && let Some(active) = &self.active
+        {
+            active.description_list.reveal.take();
+        }
+        if !foreground {
             self.media.suspend_description();
             // Projection supplies the menu count without scheduling a read.
             if !self.showing_description() && !self.context_menu {
@@ -123,6 +129,12 @@ impl Workbench {
         // A dismissal can run earlier in the same event. Check what was
         // painted as well as what is in front when the event arrives.
         let frame = self.description_frame(window);
+        // A source link grants one reveal, not a different focus policy for
+        // the picture. Discard it even if focus or the route already changed.
+        let reveal = list
+            .reveal
+            .take()
+            .filter(|(_, exposure)| frame.is_some() && *exposure == description.exposure);
         let current = move |app: &Self, window: &Window| {
             frame.is_some() && app.description_frame(window) == frame
         };
@@ -220,10 +232,9 @@ impl Workbench {
                         Some(side) => format!("{n}. {side}"),
                         None => format!("Image {n}"),
                     });
-                    let paired = (evidence
-                        && self.media.approved_pair(i).is_some()
-                        && matches!(mat, ImageMat::Ready(_)))
-                    .then(|| format!("Before and After · {title}"));
+                    let ready = matches!(mat, ImageMat::Ready(_));
+                    let paired = (evidence && self.media.approved_pair(i).is_some() && ready)
+                        .then(|| format!("Before and After · {title}"));
                     let load = matches!(mat, ImageMat::Load(..));
                     let image = DescriptionImage {
                         index: i,
@@ -256,9 +267,13 @@ impl Workbench {
                         block = block.relative().child(mat.probe());
                         eligible.push((mat, i));
                     }
+                    let requested = reveal.as_ref().is_some_and(|(f, _)| f == &p.focus);
                     let item = list
                         .item(("description-item", i), block)
-                        .destination(&p.focus);
+                        .destination(&p.focus, requested);
+                    // Load guards its disclosure, which can fit even when the
+                    // mat does not. A ready picture is itself the action.
+                    let item = if ready { item.guard_hidden() } else { item };
                     column = if evidence {
                         column.child(self.evidence_card(description, i, title, list, item, cx))
                     } else {

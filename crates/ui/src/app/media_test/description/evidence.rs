@@ -403,8 +403,8 @@ fn evidence_makes_room_for_the_file_disclosure(cx: &mut TestAppContext) {
     v.update(|w, cx| {
         app.update(cx, |a, cx| {
             a.files_visible = true;
-            a.files_width = 400.;
-            a.overview_width = 400.;
+            a.preferred_widths.files = 400.;
+            a.preferred_widths.overview = 400.;
             cx.notify();
         });
         w.render_frame(cx);

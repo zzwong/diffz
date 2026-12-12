@@ -1,3 +1,4 @@
+mod widths;
 use super::{
     Panel, Workbench,
     rich_ownership_test::{offline_workbench, opened, rooted_workbench},
@@ -153,8 +154,8 @@ fn the_reader_keeps_the_path_progress_and_overview_inside_the_toolbar(cx: &mut T
                     app.install(opened(path, "text"), vec![], cx);
                     app.files_visible = true;
                     app.inspector_visible = true;
-                    app.files_width = tree;
-                    app.overview_width = panel;
+                    app.preferred_widths.files = tree;
+                    app.preferred_widths.overview = panel;
                     app.settings.rich = true;
                 });
                 window.render_frame(cx);
@@ -244,8 +245,8 @@ fn focused_dividers_follow_the_window_across_the_docking_boundary(cx: &mut TestA
         let focus = cx.update(|window, cx| {
             let focus = view.update(cx, |app, cx| {
                 selected_review(app, cx);
-                app.files_width = 180.;
-                app.overview_width = 280.;
+                app.preferred_widths.files = 180.;
+                app.preferred_widths.overview = 280.;
                 let focus = if files {
                     &app.files_resize_focus
                 } else {
@@ -311,8 +312,8 @@ fn tab_reaches_both_dividers_and_arrows_only_resize_the_focused_panel(cx: &mut T
         cx.update(|window, cx| {
             view.update(cx, |app, cx| {
                 selected_review(app, cx);
-                app.files_width = 180.;
-                app.overview_width = 280.;
+                app.preferred_widths.files = 180.;
+                app.preferred_widths.overview = 280.;
                 app.diff_focus.focus(window, cx);
             });
             window.render_frame(cx);

@@ -134,6 +134,19 @@ pub(crate) struct ThemeEntry {
     pub reference: String,
     pub theme: Option<AppTheme>,
 }
+#[derive(Clone, Copy)]
+pub(crate) struct PanelWidths {
+    pub files: f32,
+    pub overview: f32,
+}
+
+impl PanelWidths {
+    const DEFAULT: Self = Self {
+        files: 282.,
+        overview: 400.,
+    };
+}
+
 pub(crate) struct PanelResizeState {
     pub(crate) left: bool,
     pub(crate) start_x: f32,
@@ -175,6 +188,8 @@ pub(crate) struct Workbench {
     pub inspector_visible: bool,
     pub files_resize_focus: FocusHandle,
     pub overview_resize_focus: FocusHandle,
+    pub preferred_widths: PanelWidths,
+    /// The sizes available to the current frame, including any drag preview.
     pub files_width: f32,
     pub overview_width: f32,
     pub resizing_panel: Option<PanelResizeState>,
@@ -540,8 +555,9 @@ impl Workbench {
             inspector_visible: false,
             files_resize_focus: cx.focus_handle(),
             overview_resize_focus: cx.focus_handle(),
-            files_width: 282.,
-            overview_width: 400.,
+            preferred_widths: PanelWidths::DEFAULT,
+            files_width: PanelWidths::DEFAULT.files,
+            overview_width: PanelWidths::DEFAULT.overview,
             resizing_panel: None,
             find_visible: false,
             find_next_focus: cx.focus_handle().tab_stop(true),

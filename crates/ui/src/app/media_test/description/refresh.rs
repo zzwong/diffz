@@ -237,7 +237,7 @@ fn wrapped_disclosure_is_a_floor_not_a_saved_height(cx: &mut TestAppContext) {
         assert_eq!(w.find(mat).bounds().size, narrow);
     });
     v.simulate_resize(size(px(1360.), px(900.)));
-    v.update(|_, cx| app.update(cx, |app, _| app.overview_width = 400.));
+    v.update(|_, cx| app.update(cx, |app, _| app.preferred_widths.overview = 400.));
     settle(v);
     v.update(|w, _| assert_eq!(w.find(mat).bounds().size, wide));
     drop(holds);
@@ -246,7 +246,7 @@ fn wrapped_disclosure_is_a_floor_not_a_saved_height(cx: &mut TestAppContext) {
         assert_eq!(w.find(mat).label(), Some("Canvas: Image redirect blocked."));
         assert_eq!(w.find(mat).bounds().size, wide);
     });
-    v.update(|_, cx| app.update(cx, |app, _| app.overview_width = 280.));
+    v.update(|_, cx| app.update(cx, |app, _| app.preferred_widths.overview = 280.));
     v.simulate_resize(size(px(900.), px(620.)));
     settle(v);
     v.update(|w, _| assert_eq!(w.find(mat).bounds().size, narrow));

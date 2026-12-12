@@ -31,7 +31,7 @@ fn compose(cx: &mut TestAppContext, inspector: f32) -> (Entity<Workbench>, &mut 
             a.showing_home = false;
             a.files_visible = true;
             a.inspector_visible = true;
-            a.overview_width = inspector;
+            a.preferred_widths.overview = inspector;
             a.viewport
                 .as_ref()
                 .unwrap()
@@ -94,7 +94,7 @@ fn composer_table_tab_and_space_cannot_discard_the_saved_draft(cx: &mut TestAppC
     for width in [400., 280.] {
         cx.update(|w, c| {
             app.update(c, |a, c| {
-                a.overview_width = width;
+                a.preferred_widths.overview = width;
                 c.notify();
             });
             w.render_frame(c);
@@ -164,7 +164,7 @@ fn composer_table_tab_and_space_cannot_discard_the_saved_draft(cx: &mut TestAppC
     cx.simulate_resize(size(px(780.), px(520.)));
     cx.update(|w, c| {
         app.update(c, |a, c| {
-            a.overview_width = 520.;
+            a.preferred_widths.overview = 520.;
             c.notify();
         });
         w.render_frame(c);
@@ -216,8 +216,8 @@ fn composer_table_fits_across_the_inspector_breakpoint_after_panel_clamping(
         cx.update(|w, c| {
             app.update(c, |a, c| {
                 a.files_visible = files > 0.;
-                a.files_width = files;
-                a.overview_width = 800.;
+                a.preferred_widths.files = files;
+                a.preferred_widths.overview = 800.;
                 a.inspector_visible = inspector;
                 c.notify();
             });
@@ -406,7 +406,7 @@ fn composer_failed_save_blocks_discard_through_dismissal_and_stale_completions(
     for width in [280., 400.] {
         cx.update(|w, c| {
             app.update(c, |a, c| {
-                a.overview_width = width;
+                a.preferred_widths.overview = width;
                 c.notify();
             });
             w.render_frame(c);
@@ -580,7 +580,7 @@ fn composer_marker_focus_and_both_escape_actions(cx: &mut TestAppContext) {
             a.install(review, vec![], cx);
             a.showing_home = false;
             a.inspector_visible = true;
-            a.overview_width = 280.;
+            a.preferred_widths.overview = 280.;
             a.diff_focus.focus(window, cx);
         });
         window.render_frame(cx);

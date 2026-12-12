@@ -6,6 +6,7 @@ use std::{
 };
 
 type Targets = Rc<RefCell<Vec<(FocusHandle, Bounds<Pixels>)>>>;
+type RevealRequest = (WeakFocusHandle, u64);
 
 /// A context list owns its scroll position separately from the persistent header
 /// and the other views that use the same panel.
@@ -15,6 +16,7 @@ pub(crate) struct PanelList {
     pub(super) scroll: ScrollHandle,
     targets: Option<Targets>,
     page_changed: Rc<Cell<bool>>,
+    pub(super) reveal: Rc<Cell<Option<RevealRequest>>>,
 }
 
 impl PanelList {
@@ -24,6 +26,7 @@ impl PanelList {
             scroll: ScrollHandle::new(),
             targets: None,
             page_changed: Default::default(),
+            reveal: Default::default(),
         }
     }
 
@@ -188,13 +191,12 @@ pub(super) struct PanelItem {
     control: Control,
     list: PanelList,
     below: Pixels,
-    destination: Option<FocusHandle>,
+    destination: Option<(FocusHandle, bool)>,
     guard_hidden: bool,
 }
 
 impl PanelItem {
-    /// Guard the source row, not the mat: a tall image can have a fully
-    /// visible disclosure even when the rest of the image is clipped.
+    /// Use when the whole row is the keyboard action.
     pub(super) fn guard_hidden(mut self) -> Self {
         self.guard_hidden = true;
         self
@@ -202,8 +204,8 @@ impl PanelItem {
 
     /// A source link can focus its destination before the panel has mounted,
     /// when the previous frame's focus tree cannot yet identify the row.
-    pub(super) fn destination(mut self, focus: &FocusHandle) -> Self {
-        self.destination = Some(focus.clone());
+    pub(super) fn destination(mut self, focus: &FocusHandle, reveal: bool) -> Self {
+        self.destination = Some((focus.clone(), reveal));
         self
     }
 
@@ -235,11 +237,12 @@ impl RenderOnce for PanelItem {
             )
         });
         let (scope, handle, previous) = state.read(cx);
-        let direct = self.destination.is_some_and(|f| f.is_focused(window));
+        let destination = self.destination.filter(|(f, _)| f.is_focused(window));
+        let requested = destination.as_ref().is_some_and(|(_, reveal)| *reveal);
         // The summary and pager each have several stops inside one row.
         let focused = window
             .focused(cx)
-            .filter(|focus| direct || scope.contains(focus, window))
+            .filter(|focus| destination.is_some() || scope.contains(focus, window))
             .map(|focus| focus.downgrade());
         let previous = previous.clone();
         let (control, target) = match self.control {
@@ -305,14 +308,17 @@ impl RenderOnce for PanelItem {
                 );
                 let last = previous.replace(Some((focus.clone(), geometry, shown.get())));
                 let paged = self.list.targets.is_some();
-                // A window resize can change input modality. In a paged list,
-                // leave a stop scrolled out of view by the reader alone.
+                // A stationary wheel leaves keyboard modality intact. Reflow
+                // should follow a visible stop, not one the reader left behind.
+                // Paged lists also keep hidden openers inert across a resize.
                 let resized = last
                     .as_ref()
                     .is_some_and(|(_, (old, ..), _)| *old != viewport);
-                if last.is_some_and(|(old, bounds, visible)| {
-                    old == *focus && (bounds == geometry || (paged && !visible))
-                }) || !(paged || window.last_input_was_keyboard() || resized || direct)
+                let unchanged = last.is_some_and(|(old, bounds, visible)| {
+                    old == *focus && (bounds == geometry || (!visible && (paged || !resized)))
+                });
+                if !requested
+                    && (unchanged || !(paged || window.last_input_was_keyboard() || resized))
                 {
                     return;
                 }
@@ -326,6 +332,10 @@ impl RenderOnce for PanelItem {
                 } else {
                     return;
                 }
+                // A second image may finish before the reveal paints. Record
+                // where this scroll puts the row, not where it started.
+                let visible = fits(control, viewport, offset.y - scroll.offset().y);
+                previous.set(Some((focus.clone(), geometry, visible)));
                 scroll.set_offset(offset);
                 window.request_animation_frame();
             })

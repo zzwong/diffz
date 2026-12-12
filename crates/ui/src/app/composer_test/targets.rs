@@ -58,7 +58,7 @@ fn context_lines(cx: &mut TestAppContext) -> (Entity<Workbench>, &mut VisualTest
             a.install(review, vec![], c);
             a.files_visible = true;
             a.inspector_visible = true;
-            a.overview_width = 280.;
+            a.preferred_widths.overview = 280.;
             a.diff_focus.focus(w, c);
         });
         w.render_frame(c);
@@ -104,7 +104,7 @@ fn composer_widening_over_files_keeps_the_bottom_row_visible(cx: &mut TestAppCon
     let (app, cx) = context_lines(cx);
     cx.update(|w, c| {
         app.update(c, |a, c| {
-            a.overview_width = 400.;
+            a.preferred_widths.overview = 400.;
             let p = source(a, Side::Right, 19);
             a.viewport
                 .as_ref()

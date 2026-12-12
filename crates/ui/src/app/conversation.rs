@@ -707,7 +707,7 @@ pub(super) mod workbench_tests {
             app.update(cx, |a, cx| {
                 a.install(review, vec![], cx);
                 a.inspector_visible = true;
-                a.overview_width = 280.;
+                a.preferred_widths.overview = 280.;
                 a.conversation.list = Load::Loaded(super::Rows { rows, more: false });
                 a.choose_kind(ContextKind::Comments, window, cx);
             });
@@ -990,7 +990,7 @@ pub(super) mod workbench_tests {
                 app.update(cx, |a, cx| {
                     a.install(review, vec![], cx);
                     a.inspector_visible = true;
-                    a.overview_width = 280.;
+                    a.preferred_widths.overview = 280.;
                     a.conversation.list = Load::Loaded(discussions(if wheel { 20 } else { 1 }));
                     a.choose_kind(ContextKind::Comments, w, cx);
                 });
@@ -1077,7 +1077,7 @@ pub(super) mod workbench_tests {
             app.update(cx, |a, cx| {
                 a.install(review, vec![], cx);
                 a.inspector_visible = true;
-                a.overview_width = 280.;
+                a.preferred_widths.overview = 280.;
                 a.conversation.list = Load::Loaded(discussions(25));
                 a.choose_kind(ContextKind::Comments, w, cx);
             });

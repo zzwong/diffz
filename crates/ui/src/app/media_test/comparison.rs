@@ -27,9 +27,9 @@ fn narrow_files(
         view.update(cx, |app, cx| {
             app.install(local(title, files), vec![], cx);
             app.files_visible = true;
-            app.files_width = 220.;
+            app.preferred_widths.files = 220.;
             app.inspector_visible = true;
-            app.overview_width = 280.;
+            app.preferred_widths.overview = 280.;
         });
         window.render_frame(cx);
     });
@@ -327,7 +327,7 @@ fn reader_copy_fits_one_sided_refusals_across_the_stack_breakpoint(cx: &mut Test
             view.update(c, |app, c| {
                 app.install(review, vec![], c);
                 app.files_visible = true;
-                app.files_width = 282.;
+                app.preferred_widths.files = 282.;
                 app.inspector_visible = false;
             });
             w.render_frame(c);
@@ -436,8 +436,8 @@ fn check_refusal_copy(
 
 fn maximize_panels(view: &Entity<Workbench>, cx: &mut VisualTestContext) {
     view.update(cx, |app, c| {
-        app.files_width = 405.;
-        app.overview_width = 405.;
+        app.preferred_widths.files = 405.;
+        app.preferred_widths.overview = 405.;
         c.notify();
     });
 }
@@ -497,8 +497,8 @@ fn reader_copy_overflow_interrupts_a_press_even_when_the_card_fits(cx: &mut Test
         // Force an undersized host to test the guard independently of the panel clamp.
         let clipped = |cx: &mut VisualTestContext| {
             view.update(cx, |app, _| {
-                app.files_width = 180.;
-                app.overview_width = 280.;
+                app.preferred_widths.files = 180.;
+                app.preferred_widths.overview = 280.;
             });
             let button = resize(cx, 550.);
             let pane = cx.debug_bounds("comparison-cards").unwrap();
@@ -811,9 +811,21 @@ fn two_maximized_panels_leave_the_modes_and_rail_in_reach(cx: &mut TestAppContex
     let (view, mut cx) = narrow(cx);
     maximize_panels(&view, &mut cx);
     cx.simulate_keystrokes("right tab end");
-    for width in [900., 780.] {
+    for (width, files, inspector) in [
+        (900., 288., 280.),
+        (780., 180., 280.),
+        (1360., 405., 405.),
+        (900., 288., 280.),
+    ] {
         cx.simulate_resize(size(px(width), px(520.)));
-        cx.update(|w, c| w.render_frame(c));
+        cx.update(|w, c| {
+            let app = view.read(c);
+            assert_eq!((app.files_width, app.overview_width), (files, inspector));
+            w.render_frame(c);
+        });
+        if width == 1360. {
+            continue;
+        }
         let overlay = cx.debug_bounds("inspector-overlay").unwrap();
         for selector in [
             "wrapped-segment-0",

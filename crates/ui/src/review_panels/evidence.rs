@@ -139,7 +139,7 @@ impl Workbench {
                 }));
                 files = files.row(
                     list.item(("evidence-file", i), row)
-                        .destination(focus)
+                        .destination(focus, false)
                         .guard_hidden(),
                 );
             }
@@ -172,6 +172,13 @@ impl Workbench {
                     .is_some_and(|p| p.focus == focus)
                 {
                     app.choose_kind(ContextKind::Description, window, cx);
+                    if let (Some(active), Some(description)) = (&app.active, &app.media.description)
+                    {
+                        active
+                            .description_list
+                            .reveal
+                            .set(Some((focus.downgrade(), description.exposure)));
+                    }
                     focus.focus(window, cx);
                 }
             }));

@@ -561,7 +561,7 @@ fn a_long_repository_in_an_arrow_title_wraps_inside_the_description(cx: &mut Tes
     for width in [280., 400.] {
         visual.update(|window, cx| {
             app.update(cx, |app, cx| {
-                app.overview_width = width;
+                app.preferred_widths.overview = width;
                 cx.notify();
             });
             settle(window, cx);
@@ -1017,7 +1017,7 @@ fn scrolled_threads_open_by_keyboard_and_return_to_the_visible_opener(cx: &mut T
         workbench.update(cx, |app, cx| {
             app.install(threaded_review(), vec![], cx);
             app.inspector_visible = true;
-            app.overview_width = 280.;
+            app.preferred_widths.overview = 280.;
             app.choose_kind(ContextKind::Comments, window, cx);
         });
         settle(window, cx);
@@ -1086,6 +1086,35 @@ fn resize_keeps_a_wheel_hidden_thread_out_of_view_and_inert(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
+fn growing_comments_do_not_pull_a_wheel_hidden_opener_back_into_view(cx: &mut TestAppContext) {
+    let (app, visual) = narrow_comments(threaded_review(), cx);
+    let list = "overview-scroll-comments";
+    let opener = ("overview-thread", 6usize);
+    visual.update(|w, cx| {
+        for _ in 0..18 {
+            w.press("tab", cx);
+        }
+        assert_visible_focus(w, list, opener);
+        w.scroll(list, ScrollDelta::Pixels(point(px(0.), px(4000.))), cx);
+        settle(w, cx);
+        let before = w.find(opener).bounds().top();
+        assert!(before > w.find(list).bounds().bottom());
+        app.update(cx, |a, cx| {
+            let active = a.active.as_mut().unwrap();
+            let snapshot = std::sync::Arc::make_mut(&mut active.snapshot);
+            snapshot.comments[0].body = "A longer comment. ".repeat(60);
+            cx.notify();
+        });
+        settle(w, cx);
+        assert!(w.find(opener).bounds().top() > before);
+        assert_eq!(w.find(opener).focused(), Some(true));
+        w.press("enter", cx);
+        assert!(app.read(cx).thread_root.is_none());
+        assert_eq!(w.find(list).focused(), Some(true));
+    });
+}
+
+#[gpui_kit::test]
 fn thread_focus_survives_resize_reflow_and_keyboard_paging(cx: &mut TestAppContext) {
     cx.update(crate::commands::bind);
     let (app, visual) = rooted_workbench(cx);
@@ -1095,7 +1124,7 @@ fn thread_focus_survives_resize_reflow_and_keyboard_paging(cx: &mut TestAppConte
     visual.update(|window, cx| {
         app.update(cx, |a, cx| {
             a.install(threaded_review(), vec![], cx);
-            a.overview_width = 280.;
+            a.preferred_widths.overview = 280.;
             a.inspector_visible = true;
             a.choose_kind(ContextKind::Comments, window, cx);
         });
@@ -1125,7 +1154,7 @@ fn thread_focus_survives_resize_reflow_and_keyboard_paging(cx: &mut TestAppConte
         assert_visible_focus(window, list, card(6));
         for width in [400., 280.] {
             app.update(cx, |a, cx| {
-                a.overview_width = width;
+                a.preferred_widths.overview = width;
                 cx.notify();
             });
             settle(window, cx);
@@ -1169,7 +1198,7 @@ fn narrow_comments(
     visual.update(|w, cx| {
         app.update(cx, |a, cx| {
             a.install(review, vec![], cx);
-            a.overview_width = 280.;
+            a.preferred_widths.overview = 280.;
             a.inspector_visible = true;
             a.choose_kind(ContextKind::Comments, w, cx);
         });
@@ -1360,7 +1389,7 @@ fn narrow_checks(
     visual.update(|window, cx| {
         workbench.update(cx, |app, cx| {
             app.install(review, vec![], cx);
-            app.overview_width = 280.;
+            app.preferred_widths.overview = 280.;
             app.inspector_visible = true;
             app.choose_kind(ContextKind::Checks, window, cx);
         });
