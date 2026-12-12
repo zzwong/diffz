@@ -385,7 +385,7 @@ pub fn parse_github_pr_briefing(
         .and_then(Value::as_str)
         .map_or_else(String::new, |b| {
             truncate_excerpt(
-                &crate::github::description::for_storage(b),
+                &crate::github::description::for_home(b),
                 BRIEFING_EXCERPT_CHARS,
             )
         });

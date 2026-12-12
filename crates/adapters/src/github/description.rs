@@ -1,5 +1,5 @@
 //! Filter new GitHub descriptions before they enter the snapshot or Home excerpt.
-use diffz_core::review_details::description::filter_media;
+use diffz_core::review_details::description::{filter_media, filter_media_excerpt};
 
 // Refuse ambiguous queries at the network boundary without erasing unsigned markup.
 pub(super) fn sensitive_url(raw: &str) -> bool {
@@ -56,6 +56,10 @@ pub(crate) fn for_storage(body: &str) -> String {
     filter_media(body, signed)
 }
 
+pub(crate) fn for_home(body: &str) -> String {
+    filter_media_excerpt(body, signed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -83,6 +87,63 @@ mod tests {
             "An escaped \\![note](data:text/plain,hello) is not an image.",
         ] {
             assert_eq!(for_storage(body), body);
+        }
+    }
+
+    #[test]
+    fn ordinary_links_are_not_media_even_with_signing_parameter_names() {
+        for raw in [
+            "See [comma](https://docs.example.org/grammar?token=comma).",
+            "See [`https://docs.example.org/?token=comma`](https://docs.example.org/?sig=term).",
+            "`https://docs.example.org/grammar?token=comma`",
+            "`<source srcset='https://example.org/a.png?sig=example'>`",
+            "[Grid](https://docs.example.org/?token=grid) ![Grid](https://example.org/a.png)",
+            "See [**comma**][c] or [c].\n\n[c]: https://docs.example.org/grammar?signature=comma",
+            "<a href='https://docs.example.org/?jwt=term'>Read the guide</a>",
+            "<https://docs.example.org/?sig=term> and https://docs.example.org/?token=term",
+            "[c]: https://docs.example.org/grammar?token=comma",
+            "<img alt='![sample](data:image/png,example)' src='good.png'>",
+        ] {
+            assert_eq!(for_storage(raw), raw);
+        }
+    }
+
+    #[test]
+    fn withheld_links_keep_the_author_label_and_never_expose_the_destination() {
+        for link in [
+            "[**Full** view](data:image/png;base64,DEMO)",
+            "[**Full** view](https://example.org/full.jpg?sig=DEMO)",
+            "[**Full** view][ref]\n\n[ref]: data:image/png;base64,DEMO",
+            "[**Full** view][ref] ![thumb][ref]\n\n[ref]: https://example.org/full?token=DEMO",
+            "[**Full** view ![thumb](thumb.png)](https://example.org/full?token=DEMO)",
+            "[**Full** view <img src='thumb.png'>][ref]\n\n[ref]: https://example.org/full?token=DEMO",
+            "<a href='data:image/png,DEMO'>**Full** view</a>",
+        ] {
+            let stored = for_storage(link);
+            assert!(!stored.contains("DEMO"));
+            assert!(stored.contains("**Full** view"));
+            assert!(stored.contains("[Image unavailable]"));
+        }
+    }
+
+    #[test]
+    fn mixed_html_media_is_filtered_without_matching_attributes_as_prose() {
+        for raw in [
+            "<picture>\n  <SOURCE media='(a > b)' SRCSET='day.png 1x, night.png 2x, https://example.org/night?sig=DEMO 3x'>\n  <img src='day.png'>\n</picture>",
+            "<picture><source srcset='data:image/png;base64,DEMO 1x, day.png 2x'></picture>",
+            "<picture>\n <source srcset=https://example.org/full?sig=DEMO>\n</picture>",
+            "<div>\n<img src=https://example.org/full?sig=DEMO />\n</div>",
+            "<a href='https://example.org/full?sig=DEMO'><img src='thumb.png'>",
+            "Before <a title='a > b' href='https://example.org/full?token=DEMO'><img src='small.png'></a> after.",
+            "<p align='center'><a href='https://example.org/full?token=DEMO'>![grid](small.png)</a></p>",
+            "<p align='center'>![grid](data:image/png;base64,DEMO)</p>",
+            "<div>![grid](https://example.org/grid?token=DEMO)</div>",
+            "<div>![grid][ref]</div>\n\n[ref]: https://example.org/full?token=DEMO",
+            "<p><!-- ![grid](data:image/png;base64,DEMO) --></p>",
+        ] {
+            let stored = for_storage(raw);
+            assert!(!stored.contains("DEMO"));
+            assert!(stored.contains("[Image unavailable]"));
         }
     }
 

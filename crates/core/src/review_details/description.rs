@@ -7,13 +7,14 @@ use std::{
     sync::{Arc, Weak},
 };
 
-mod html;
+pub(super) mod html;
 mod links;
 mod markup;
 #[cfg(test)]
 mod tests;
 
-pub use markup::filter_media;
+pub(super) use markup::UNAVAILABLE;
+pub use markup::{filter_media, filter_media_excerpt};
 
 const MAX_BODY: usize = 128 * 1024;
 const MAX_IMAGES: usize = 32;
@@ -214,11 +215,13 @@ pub fn blocks(review: &Arc<Snapshot>) -> Vec<Block> {
     let Some(links) = links::Links::new(body, &root, &comments) else {
         return unavailable();
     };
+    let containers = html::containers(body, &code, &comments);
     let mut candidates = root
         .children()
         .into_iter()
         .flatten()
         .filter_map(|n| picture(review, body, n))
+        .filter(|p| !html::inside(&containers, p.span.start))
         .peekable();
     let mut blocks = Vec::new();
     let text = |blocks: &mut Vec<Block>, s: String| {

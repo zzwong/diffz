@@ -72,7 +72,7 @@ elif endpoint.endswith('/pulls/7'):
     if diff:
         raw = 'diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-old\n+new\n'
     else:
-        data = {'title':'Preview','base':{'sha':base,'repo':{'id':1,'name':'demo','owner':{'login':'acme'}}},
+        data = {'number':7,'title':'Preview','base':{'sha':base,'repo':{'id':1,'name':'demo','owner':{'login':'acme'}}},
                 'head':{'sha':'b'*40},'body':(root/'description').read_text(),'state':'open','changed_files':1}
 elif '/compare/' in endpoint: data = {'merge_base_commit':{'sha':base}}
 elif endpoint.endswith('/files'): data = [{'filename':'f','changes':2}]
@@ -93,10 +93,9 @@ impl Fixture {
         write_executable(&root.join("gh"), GH);
         write_executable(&root.join("dns"), &format!("{TOOL}{RESOLVER}"));
         write_executable(&root.join("curl"), &format!("{TOOL}{CURL}"));
+        services.gh_reader = Some(Arc::new(GithubReader::new(root.join("gh"))));
         services.register(
-            Arc::new(GithubProvider::new(Some(Arc::new(GithubReader::new(
-                root.join("gh"),
-            ))))),
+            Arc::new(GithubProvider::new(services.gh_reader.clone())),
             false,
         );
         services.attachments = Client {
@@ -123,6 +122,14 @@ impl Fixture {
                 .unwrap()
                 .snapshot,
         )
+    }
+    fn briefing(&self) -> String {
+        let home = self
+            .services
+            .home_pr_briefing(&ProviderId::GITHUB, "acme/demo", 7, Cancellation::default())
+            .unwrap();
+        assert_eq!(home.summary.number, 7);
+        home.body_excerpt
     }
     fn expect(&self, hops: &[(&str, usize)]) {
         for (i, (url, mib)) in hops.iter().enumerate() {
@@ -270,6 +277,89 @@ fn validates_every_hop_and_rejects_mixed_resolution_before_connect() {
 }
 
 #[test]
+fn mixed_media_stays_inert_in_home_description_and_inflated_snapshots() {
+    let f = Fixture::new();
+    let prose = "See [comma](https://docs.example.org/grammar?token=comma) and [period][dot].\n\n[dot]: https://docs.example.org/grammar?token=period";
+    let body = format!(
+        "{prose}\n\nWait!![Chart]({FIRST})(before saving).\n\n\
+        <picture><source media='(dark)' srcset='{OUTSIDE}?sig=DEMO_DARK 2x'><img src='light.png'></picture>\n\n\
+        <a href='{OUTSIDE}?token=DEMO_FULL'>Full <img src='thumb.png'></a>\n\n\
+        <p align='center'>![Inline](data:image/png;base64,DEMO_CENTER)</p>\n\nAfter."
+    );
+    let safe = format!(
+        "{prose}\n\nWait! [Image unavailable] (before saving).\n\n\
+        <picture>[Image unavailable]<img src='light.png'></picture>\n\n\
+        <a>Full <img src='thumb.png'></a> [Image unavailable]\n\n\
+        <p align='center'>[Image unavailable]</p>\n\nAfter."
+    );
+    let s = f.open(&body);
+    let home = f.briefing();
+    let db = rusqlite::Connection::open(f.dir.path().join("state/review.sqlite3")).unwrap();
+    let packed: Vec<u8> = db
+        .query_row("SELECT data FROM snapshots", [], |r| r.get(0))
+        .unwrap();
+    let mut json = String::new();
+    flate2::read::ZlibDecoder::new(&packed[..])
+        .read_to_string(&mut json)
+        .unwrap();
+    let stored: Snapshot = serde_json::from_str(&json).unwrap();
+    let resumed = f
+        .services
+        .open(OpenRequest::Resume(s.id.clone()), Cancellation::default())
+        .unwrap()
+        .snapshot;
+    for text in [&home, &json] {
+        assert!(!text.contains("DEMO_") && !text.contains("data:image"));
+    }
+    assert_eq!(home, safe);
+    for snapshot in [s.as_ref(), &stored, &resumed] {
+        assert!(snapshot.verify_identity());
+        assert_eq!(
+            snapshot.overview.description.as_deref(),
+            Some(safe.as_str())
+        );
+    }
+    let preview =
+        diffz_core::review_details::visible_markdown(s.overview.description.as_deref().unwrap());
+    assert_eq!(
+        preview,
+        safe.replace("<img src='light.png'>", "[image]")
+            .replace("<img src='thumb.png'>", "[image]")
+    );
+    let parts = description::blocks(&s);
+    let [Block::Text(text)] = parts.as_slice() else {
+        panic!("unexpected media grant")
+    };
+    assert!(text.contains("Wait! [Image unavailable] (before saving)."));
+    assert!(text.contains("[period](https://docs.example.org/grammar?token=period)"));
+    assert!(f.calls().is_empty());
+}
+
+#[test]
+fn home_keeps_labels_and_never_shows_generated_markdown_escapes() {
+    let f = Fixture::new();
+    let definition = "[Image unavailable]: https://docs.example.org/help";
+    let raw = format!(
+        "Read [**the guide**](data:image/png,DEMO) and [the chart][c].\n\n[c]: {FIRST}\n\n{definition}"
+    );
+    let s = f.open(&raw);
+    assert_eq!(
+        f.briefing(),
+        format!(
+            "Read **the guide** [Image unavailable] and the chart [Image unavailable].\n\n\n\n{definition}"
+        )
+    );
+    let expected = r"Read **the guide** \[Image unavailable\] and the chart \[Image unavailable\].";
+    let description = s.overview.description.as_deref().unwrap();
+    assert_eq!(description, format!("{expected}\n\n\n\n{definition}"));
+    assert_eq!(
+        diffz_core::review_details::visible_markdown(description),
+        description
+    );
+    assert!(sources(&s).is_empty() && f.calls().is_empty());
+}
+
+#[test]
 fn storage_only_contains_stable_markdown_and_legacy_resume_does_not_rewrite() {
     let f = Fixture::new();
     let stable = format!(
@@ -288,9 +378,7 @@ fn storage_only_contains_stable_markdown_and_legacy_resume_does_not_rewrite() {
         First [Image unavailable] and [Image unavailable] Last\n\n\
         Inline [Image unavailable] and [Image unavailable] or [Image unavailable].\n\n\n\nAfter"
     );
-    let pr = serde_json::json!({"number":7,"title":"Preview","body": raw});
-    let home = crate::home::parse_github_pr_briefing(&pr, None, "acme/demo").unwrap();
-    assert_eq!(home.body_excerpt, safe);
+    assert_eq!(f.briefing(), safe);
     assert_eq!(s.overview.description.as_deref(), Some(safe.as_str()));
     assert!(s.verify_identity());
     assert!(f.calls().is_empty());

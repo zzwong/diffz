@@ -41,7 +41,10 @@ impl Links {
                     links.image(range, Some(&i.alt), dest, linked);
                 }
                 Node::Html(_) => {
-                    for image in html::images(&body[range.clone()], range.start) {
+                    for image in html::tags(&body[range.clone()], range.start, &[]) {
+                        if image.kind != html::Kind::Image {
+                            continue;
+                        }
                         let url = match image.sources.as_slice() {
                             [url] => url.as_str(),
                             _ => "",
@@ -50,7 +53,7 @@ impl Links {
                     }
                 }
                 Node::Link(l) if embedded(&l.url, false) => {
-                    links.replace(range, UNAVAILABLE.into())
+                    links.withhold(body, range, &l.children)?;
                 }
                 Node::Definition(d) if doc.embedded_definition(d) => {
                     links.replace(range, String::new())
@@ -60,7 +63,7 @@ impl Links {
                         continue;
                     };
                     if doc.embedded_definition(d) {
-                        links.replace(range, UNAVAILABLE.into());
+                        links.withhold(body, range, &l.children)?;
                     } else if let Some(last) = l.children.last() {
                         // Keep the original label, including formatting and nested images.
                         let end = span(last)?.end;
@@ -86,6 +89,18 @@ impl Links {
             }
         }
         (links.bytes <= MAX_BODY).then_some(links)
+    }
+
+    fn withhold(&mut self, body: &str, range: Range<usize>, children: &[Node]) -> Option<()> {
+        if body[range.clone()].starts_with('[')
+            && let Some(last) = children.last()
+        {
+            self.replace(range.start..range.start + 1, String::new());
+            self.replace(span(last)?.end..range.end, String::new());
+        } else {
+            self.replace(range, UNAVAILABLE.into());
+        }
+        Some(())
     }
 
     fn image(&mut self, range: Range<usize>, alt: Option<&str>, url: &str, linked: bool) {

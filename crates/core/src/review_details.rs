@@ -417,12 +417,18 @@ pub fn visible_markdown(body: &str) -> String {
 fn comment_ranges(body: &str, code: &[Range<usize>]) -> Vec<Range<usize>> {
     let mut comments = vec![];
     let mut end = 0;
-    for (at, _) in body.match_indices("<!--") {
+    for (at, _) in body.match_indices('<') {
         if at < end {
             continue;
         }
         let i = code.partition_point(|r| r.end <= at);
         if code.get(i).is_some_and(|r| r.contains(&at)) {
+            continue;
+        }
+        if !body[at..].starts_with("<!--") {
+            if let Some(len) = description::html::tag_len(&body[at..]) {
+                end = at + len;
+            }
             continue;
         }
         end = body[at + 4..]
@@ -486,16 +492,18 @@ fn visible_with(
                 .get(..4)
                 .is_some_and(|s| s.eq_ignore_ascii_case("<img"))
         {
-            if let Some(i) = rest.find('>') {
+            if let Some(len) = description::html::tag_len(&body[at..]) {
                 visible.push_str("[image]");
                 comment_gap = false;
-                at += i + 1;
+                at += len;
             } else {
                 at = line_end;
             }
         } else {
             separate_code_delimiters(&mut visible, rest, comment_gap);
-            if comment_gap && project.is_some() {
+            if comment_gap && visible.ends_with('!') && rest.starts_with(description::UNAVAILABLE) {
+                visible.push(' ');
+            } else if comment_gap && project.is_some() {
                 // A removed comment must not join the two halves of an image opener.
                 if visible.ends_with('!') && rest.starts_with('[') {
                     visible.push_str("<!---->");

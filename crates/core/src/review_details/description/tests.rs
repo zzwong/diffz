@@ -225,6 +225,75 @@ fn unavailable_occurrences_are_inert_after_ingest_and_projection() {
 }
 
 #[test]
+fn punctuation_stays_prose_through_both_description_projections() {
+    let hidden = filter_media(
+        "Wait!<!-- hidden -->![grid](data:image/png,DEMO)(later)",
+        |_| false,
+    );
+    assert_eq!(
+        super::super::visible_markdown(&hidden),
+        "Wait! [Image unavailable] (later)"
+    );
+    assert!(parsed_links(&hidden).is_empty());
+    for (raw, expected) in [
+        (
+            "Wait!![x](data:image/png,DEMO)(later).",
+            "Wait! [Image unavailable] (later).",
+        ),
+        (
+            "Wait!<img src='data:image/png,DEMO'>[later].",
+            "Wait! [Image unavailable] [later].",
+        ),
+        (
+            "[Note]![x](data:image/png,DEMO).",
+            "[Note] [Image unavailable].",
+        ),
+    ] {
+        let stored = filter_media(raw, |_| false);
+        assert_eq!(stored, expected);
+        assert_eq!(super::super::visible_markdown(&stored), expected);
+        assert!(matches!(&blocks(&review(&stored))[..], [Block::Text(t)] if t == expected));
+        assert!(parsed_links(&stored).is_empty());
+    }
+}
+
+#[test]
+fn mixed_markup_never_grants_reads_or_unhides_comments() {
+    for raw in [
+        "<picture><source srcset='data:image/png,DEMO'><img width='2' height='3' src='https://example.org/thumb'></picture>",
+        "<picture>\n\n<source srcset='data:image/png,DEMO'>\n\n<img width='2' height='3' src='https://example.org/thumb'>\n\n</picture>",
+        "<a href='data:image/png,DEMO'>\n\n![thumb](https://example.org/thumb)\n\n</a>",
+        "<p align='center'>\n\n![thumb](https://example.org/thumb)\n\n</p>",
+        "<a href='data:image/png,DEMO'><img width='2' height='3' src='https://example.org/thumb'></a>",
+        "[![grid](https://example.org/thumb)](data:image/png,DEMO)",
+        "<p>![grid](https://example.org/thumb)</p>",
+        "<img alt='<!--' src='https://example.org/thumb'>\n\n<!-- hidden\n\n![grid](https://example.org/thumb)",
+    ] {
+        let stored = filter_media(raw, |_| false);
+        assert!(!stored.contains("DEMO"));
+        assert!(images(&review(&stored)).is_empty());
+        assert!(!super::super::visible_markdown(&stored).contains("hidden"));
+        parsed_links(&stored);
+    }
+}
+
+#[test]
+fn old_embedded_link_destinations_do_not_erase_labels_in_projected_text() {
+    for raw in [
+        "See [**Guide**](data:image/png,DEMO).",
+        "See [**Guide**][full].\n\n[full]: data:image/png,DEMO",
+    ] {
+        let parts = blocks(&review(raw));
+        let [Block::Text(text)] = parts.as_slice() else {
+            panic!()
+        };
+        assert!(text.contains("**Guide**"));
+        assert!(!text.contains("DEMO"));
+        assert!(parsed_links(raw).is_empty());
+    }
+}
+
+#[test]
 fn repeated_references_cannot_expand_beyond_the_projection_budget() {
     let raw = format!(
         "{}\n\n[g]: https://example.org/{}",

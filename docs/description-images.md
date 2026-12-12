@@ -2,7 +2,9 @@
 
 Opening a review does not request an image. The description still shows links and text. In a new GitHub description, `[Image unavailable]` replaces inline image data and recognized signed destinations before the review is saved. Home filters the same body before taking a text excerpt. Resuming a saved review does not filter or rewrite it. A fresh provider read still updates the snapshot under its existing identity.
 
-The filter uses the original Markdown spans and the first matching reference definition. It replaces a whole sensitive image, including its title or HTML attributes, and removes sensitive definitions. It keeps the bytes around each change, including line endings. A policy parameter alone does not mark an address as signed. Non-image data links and literal Markdown examples stay intact. A signed address pasted alone in backticks still counts as a destination.
+The filter uses original Markdown spans and the first matching reference definition. It replaces a sensitive image or alternate source, including its title or attributes, and removes sensitive definitions. It checks `src`, `srcset`, links around thumbnails and Markdown images inside HTML even when the reader cannot display them. These checks never authorize an image read.
+
+A signing parameter on an ordinary documentation link does not make it an image. The filter checks the image context, known attachment addresses and image file extensions. When it withholds a link destination, it keeps the author’s separate label. It separates unavailable text from punctuation that could turn it into Markdown. Home shows plain brackets even when a reference definition requires escapes in the saved Markdown. Non-image data links and literal Markdown examples stay intact. A standalone URL in backticks with a percent-encoded signing key still counts as a credential destination.
 
 ## Calling the reader
 
