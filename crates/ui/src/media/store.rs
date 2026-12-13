@@ -35,6 +35,8 @@ pub(crate) const MAX_IN_FLIGHT: usize = 2;
 pub(super) struct DecodeSlots {
     permits: Arc<smol::lock::Semaphore>,
     running: Arc<std::sync::RwLock<()>>,
+    // Discovery is cached process-wide. Closing one review must not cancel it for another.
+    pub(super) shutdown: Cancellation,
 }
 
 impl gpui_kit::Global for DecodeSlots {}
@@ -44,6 +46,7 @@ impl Default for DecodeSlots {
         Self {
             permits: Arc::new(smol::lock::Semaphore::new(MAX_IN_FLIGHT)),
             running: Arc::default(),
+            shutdown: Cancellation::default(),
         }
     }
 }

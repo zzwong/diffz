@@ -281,8 +281,11 @@ impl SourceChoices for StoredChoices {
 }
 
 impl WorkbenchServices for Services {
-    fn discover_video_decoder(&self) -> Option<Arc<dyn diffz_core::media::video::Decoder>> {
-        crate::video::discover()?;
+    fn discover_video_decoder(
+        &self,
+        shutdown: &Cancellation,
+    ) -> Option<Arc<dyn diffz_core::media::video::Decoder>> {
+        crate::video::discover_until_shutdown(shutdown)?;
         self.video_decoder()
     }
 
@@ -290,17 +293,8 @@ impl WorkbenchServices for Services {
         crate::video::decoder()
     }
 
-    fn project_video_prompt(
-        &self,
-        current: &Arc<Snapshot>,
-        source: &VideoSource,
-    ) -> Option<VideoPrompt> {
-        let route = attachments::video_route(current, source)?;
-        self.discover_video_decoder()?;
-        Some(VideoPrompt {
-            source: source.clone(),
-            route,
-        })
+    fn needs_video_discovery(&self, current: &Arc<Snapshot>, source: &VideoSource) -> bool {
+        crate::video::discovery_pending() && attachments::video_route(current, source).is_some()
     }
 
     fn video_prompt(&self, current: &Arc<Snapshot>, source: &VideoSource) -> Option<VideoPrompt> {

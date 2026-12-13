@@ -183,8 +183,11 @@ impl From<&str> for ServiceError {
 /// Call synchronous implementations from a bounded worker, never during GPUI update or render.
 pub trait WorkbenchServices: Send + Sync {
     /// Worker only, after video eligibility checks. May block on the first local
-    /// probe. Availability does not grant permission to fetch bytes.
-    fn discover_video_decoder(&self) -> Option<Arc<dyn crate::media::video::Decoder>> {
+    /// probe. Only process shutdown can interrupt the shared discovery.
+    fn discover_video_decoder(
+        &self,
+        _shutdown: &Cancellation,
+    ) -> Option<Arc<dyn crate::media::video::Decoder>> {
         self.video_decoder()
     }
 
@@ -193,14 +196,10 @@ pub trait WorkbenchServices: Send + Sync {
         None
     }
 
-    /// Background description projection only. An eligible literal may trigger
-    /// local decoder discovery, never DNS or a media read.
-    fn project_video_prompt(
-        &self,
-        current: &Arc<Snapshot>,
-        source: &VideoSource,
-    ) -> Option<VideoPrompt> {
-        self.video_prompt(current, source)
+    /// Check the literal and cache without starting or waiting for discovery.
+    /// Only a worker holding a shared media slot may act on a positive result.
+    fn needs_video_discovery(&self, _: &Arc<Snapshot>, _: &VideoSource) -> bool {
+        false
     }
 
     /// Recheck the literal and cached availability without starting or waiting for discovery.

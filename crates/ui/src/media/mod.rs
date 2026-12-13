@@ -533,7 +533,9 @@ impl MediaView {
 
     /// The window can be gone before the app quits. Wait on the shared slots, not the view.
     pub fn drain(cx: &mut App) -> impl Future<Output = ()> + use<> {
-        cx.default_global::<DecodeSlots>().clone().drain()
+        let slots = cx.default_global::<DecodeSlots>().clone();
+        slots.shutdown.cancel();
+        slots.drain()
     }
 
     /// Ends the current review's images: in-flight work is cancelled and its results will

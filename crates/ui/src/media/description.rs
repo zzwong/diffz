@@ -163,24 +163,51 @@ pub(crate) fn projects_description(snapshot: &Snapshot) -> bool {
             .is_some_and(|s| !s.trim().is_empty())
 }
 
-pub(crate) fn project(
+impl MediaView {
+    pub fn project_description(
+        &self,
+        snapshot: Arc<Snapshot>,
+        services: Arc<dyn WorkbenchServices>,
+        cx: &App,
+    ) -> gpui_kit::Task<Vec<Projected>> {
+        let slots = self.slots.clone();
+        cx.background_executor()
+            .spawn(async move { project(&snapshot, &*services, &slots).await })
+    }
+}
+
+async fn project(
     snapshot: &Arc<Snapshot>,
     services: &dyn WorkbenchServices,
+    slots: &DecodeSlots,
 ) -> Vec<Projected> {
-    blocks(snapshot)
-        .into_iter()
-        .map(|block| match block {
+    let mut projected = Vec::new();
+    for block in blocks(snapshot) {
+        projected.push(match block {
             Block::Text(text) => Projected::Prose(vec![Passage::Text(text)], vec![]),
             Block::WithVideos(parts) => {
-                let prompts = parts
-                    .iter()
-                    .filter_map(|part| match part {
-                        Passage::Video { source, .. } => services
-                            .project_video_prompt(snapshot, source)
-                            .filter(|p| p.source == *source),
-                        Passage::Text(_) => None,
-                    })
-                    .collect();
+                let mut prompts = Vec::new();
+                for part in &parts {
+                    let Passage::Video { source, .. } = part else {
+                        continue;
+                    };
+                    // Only discovery needs a slot. Hold it through reap even if
+                    // the window drops the task before publication.
+                    if services.needs_video_discovery(snapshot, source) {
+                        slots
+                            .run(|| {
+                                if !slots.shutdown.cancelled() {
+                                    services.discover_video_decoder(&slots.shutdown);
+                                }
+                            })
+                            .await;
+                    }
+                    if let Some(prompt) = services.video_prompt(snapshot, source)
+                        && prompt.source == *source
+                    {
+                        prompts.push(prompt);
+                    }
+                }
                 Projected::Prose(parts, prompts)
             }
             Block::Image(picture) => {
@@ -209,8 +236,9 @@ pub(crate) fn project(
                     in_evidence,
                 }
             }
-        })
-        .collect()
+        });
+    }
+    projected
 }
 
 impl Description {

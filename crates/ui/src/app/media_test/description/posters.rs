@@ -50,6 +50,30 @@ fn first_load(w: &mut Window, cx: &mut gpui_kit::App) {
 }
 
 #[gpui_kit::test]
+fn quit_stops_queued_poster_discovery_on_open_and_identical_refresh(cx: &mut TestAppContext) {
+    use smol::{block_on, future::poll_once};
+
+    let held = cx.update(crate::media::hold_decode_slots);
+    let blobs = decoder();
+    let (app, v) = open(cx, URL, blobs.clone());
+    refresh_pr(v, &app, &blobs, review(URL).snapshot);
+    assert_eq!(*blobs.projected_videos.lock().unwrap(), [0, 0]);
+    assert_eq!(*blobs.discoveries.lock().unwrap(), 0);
+    assert!(v.update(|_, cx| app.read(cx).loading));
+
+    // Neither projection may start a probe as shutdown frees the slots.
+    let mut drain = Box::pin(v.update(|_, cx| crate::media::MediaView::drain(cx)));
+    assert!(block_on(poll_once(&mut drain)).is_none());
+    drop(held);
+    v.run_until_parked();
+    assert_eq!(block_on(poll_once(&mut drain)), Some(()));
+    v.run_until_parked();
+    assert!(!v.update(|_, cx| app.read(cx).loading));
+    assert_eq!(*blobs.discoveries.lock().unwrap(), 0);
+    assert!(blobs.videos.lock().unwrap().is_empty());
+}
+
+#[gpui_kit::test]
 fn posters_require_fresh_approval_and_retire_on_identical_refresh(cx: &mut TestAppContext) {
     let blobs = decoder();
     let body = format!("{URL}\n\n{URL}");
@@ -116,6 +140,7 @@ fn posters_require_fresh_approval_and_retire_on_identical_refresh(cx: &mut TestA
         *blobs.projected_videos.lock().unwrap(),
         [0, second, 0, second]
     );
+    assert_eq!(*blobs.discoveries.lock().unwrap(), 1);
     v.update(|w, cx| {
         assert!(!w.has_image_atlas_entry(&image));
         assert!(app.read(cx).context_selector.is_focused(w));

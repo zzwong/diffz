@@ -6,7 +6,7 @@ use crate::{
         description_video,
     },
     media::{
-        Description, ImageKey, ImageState, Occurrence, Part, Section, ViewerAt, project,
+        Description, ImageKey, ImageState, Occurrence, Part, Section, ViewerAt,
         projects_description,
     },
     theme::Ground,
@@ -89,18 +89,17 @@ impl Workbench {
         }
         self.media.store_for(&snapshot);
         self.media.description = Some(Description::new());
-        let services = self.services.clone();
+        let projection =
+            self.media
+                .project_description(snapshot.clone(), self.services.clone(), cx);
         let epoch = self.media.description_epoch;
         cx.spawn(async move |this, cx| {
-            let current = snapshot.clone();
-            let parts = cx
-                .background_spawn(async move { project(&snapshot, &*services) })
-                .await;
+            let parts = projection.await;
             let _ = this.update(cx, |app, cx| {
                 if app
                     .active
                     .as_ref()
-                    .is_some_and(|a| Arc::ptr_eq(&a.snapshot, &current))
+                    .is_some_and(|a| Arc::ptr_eq(&a.snapshot, &snapshot))
                     && app.media.description_epoch == epoch
                     && let Some(d) = &mut app.media.description
                 {

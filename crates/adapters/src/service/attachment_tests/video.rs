@@ -98,8 +98,12 @@ print('{listing}')
 
     let refreshed = Arc::new((*s).clone());
     let project = |snapshot: &Arc<Snapshot>, video: &VideoSource| {
-        f.services.project_video_prompt(snapshot, video)
+        if f.services.needs_video_discovery(snapshot, video) {
+            f.services.discover_video_decoder(&Cancellation::default());
+        }
+        f.services.video_prompt(snapshot, video)
     };
+    assert!(f.services.needs_video_discovery(&s, &source));
     assert!(project(&s, &mov).is_none());
     assert!(project(&refreshed, &source).is_none());
     let bin = std::path::PathBuf::from(std::env::var_os("PATH").unwrap());
@@ -109,6 +113,7 @@ print('{listing}')
     let ready = case == "ready";
     let first = std::thread::scope(|scope| scope.spawn(|| project(&s, &source)).join().unwrap());
     assert!(first == ready.then(|| prompt.clone()));
+    assert!(!f.services.needs_video_discovery(&s, &second));
     assert_eq!(marker.exists(), case != "missing");
     if case == "missing" {
         // An installation change must not turn a cached miss into a retry.

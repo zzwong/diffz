@@ -64,8 +64,10 @@ provide a preview here.
 
 ## Input and timing
 
-`WorkbenchServices::project_video_prompt` checks the literal address against
-the current snapshot before it starts or waits for discovery. Rendering uses
+`WorkbenchServices::needs_video_discovery` checks the cache and the literal
+address against the current snapshot. On open and refresh, a worker holds
+one shared media slot while it starts or waits for discovery. Quitting
+cancels the check and waits for the worker to reap the child. Rendering uses
 the projected prompts. Dispatch rechecks the prompt and reads only the cache
 with `WorkbenchServices::video_decoder`. It returns `None` before or during
 discovery and after failure. Discovery grants no permission to fetch media. `poster` takes

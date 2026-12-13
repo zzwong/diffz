@@ -34,6 +34,7 @@ const WEBP: &[u8] = include_bytes!("../../gallery/night.webp");
 struct Blobs {
     animation: Mutex<Option<Vec<u8>>>,
     projected_videos: Mutex<Vec<usize>>,
+    discoveries: Mutex<usize>,
     videos: Mutex<Vec<usize>>,
     with_decoder: bool,
     unavailable: Mutex<Option<String>>,
@@ -63,15 +64,18 @@ impl WorkbenchServices for Blobs {
             view: SavedView::default(),
         })
     }
-    fn project_video_prompt(
-        &self,
-        snapshot: &Arc<Snapshot>,
-        source: &VideoSource,
-    ) -> Option<VideoPrompt> {
+    fn needs_video_discovery(&self, _: &Arc<Snapshot>, source: &VideoSource) -> bool {
         self.projected_videos.lock().unwrap().push(source.offset());
-        self.video_prompt(snapshot, source)
+        self.with_decoder && *self.discoveries.lock().unwrap() == 0
+    }
+    fn discover_video_decoder(&self, _: &Cancellation) -> Option<Arc<dyn film::Decoder>> {
+        *self.discoveries.lock().unwrap() += 1;
+        None
     }
     fn video_prompt(&self, snapshot: &Arc<Snapshot>, source: &VideoSource) -> Option<VideoPrompt> {
+        if *self.discoveries.lock().unwrap() == 0 {
+            return None;
+        }
         (self.with_decoder && source.address(snapshot)?.ends_with(".mp4")).then(|| VideoPrompt {
             source: source.clone(),
             route: VideoRoute {

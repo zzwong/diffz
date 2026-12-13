@@ -1,14 +1,31 @@
 //! The optional decoder is independent of the buffered provider runner.
-use diffz_core::media::video::Decoder;
+use diffz_core::{media::video::Decoder, provider::Cancellation};
 use std::sync::Arc;
 
 /// Blocking probe for `--doctor` or the first eligible video on a worker.
 /// The process caches even a missing tool or an unusable decoder listing.
 pub fn discover() -> Option<(&'static std::path::Path, Option<&'static str>)> {
+    discover_until_shutdown(&Cancellation::default())
+}
+
+pub(crate) fn discover_until_shutdown(
+    shutdown: &Cancellation,
+) -> Option<(&'static std::path::Path, Option<&'static str>)> {
+    if shutdown.cancelled() {
+        return None;
+    }
     #[cfg(target_os = "linux")]
-    return probe::PROBE.discover(&std::env::var_os("PATH").unwrap_or_default());
+    return probe::PROBE.discover(&std::env::var_os("PATH").unwrap_or_default(), shutdown);
     #[cfg(not(target_os = "linux"))]
     None
+}
+
+/// A cached miss is final. Only a first check or an in-flight probe needs a slot.
+pub(crate) fn discovery_pending() -> bool {
+    #[cfg(target_os = "linux")]
+    return probe::PROBE.pending();
+    #[cfg(not(target_os = "linux"))]
+    false
 }
 
 /// A cache read only, even during discovery or when the probe failed.
