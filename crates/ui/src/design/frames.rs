@@ -12,7 +12,7 @@ use super::tokens::{Role as Ty, *};
 use super::type_style::TypeStyle;
 use crate::theme::{Ground, Ink, Skin, Tone};
 use gpui_kit::base::FocusTrapElement as _;
-use gpui_kit::component::{ElementExt, Icon, IconName, Sizable, spinner::Spinner};
+use gpui_kit::component::{ElementExt, Icon, IconName};
 use gpui_kit::{Role, prelude::*, *};
 use std::{cell::Cell, rc::Rc};
 
@@ -920,7 +920,13 @@ impl Overlay {
 
     /// The card, as assistive technology sees it.
     pub fn card(&self) -> Stateful<Div> {
+        self.entering_card(1.)
+    }
+
+    fn entering_card(&self, progress: f32) -> Stateful<Div> {
         let skin = self.skin;
+        let sheet = || super::motion::shadows(sheet_shadow(), progress);
+        let floating = || super::motion::shadows(floating_card_shadow(), progress);
         let base = div()
             .id(self.id.clone())
             .debug_selector(|| self.id.to_string())
@@ -939,16 +945,16 @@ impl Overlay {
                 .max_h_full()
                 .when_some(self.min_height, |d, height| d.min_h(height))
                 .rounded(RADIUS_XL)
-                .shadow(sheet_shadow()),
-            Mode::Floating { .. } => base.rounded(RADIUS_LG).shadow(floating_card_shadow()),
-            Mode::Fill => base.size_full().rounded(RADIUS_XL).shadow(sheet_shadow()),
+                .shadow(sheet()),
+            Mode::Floating { .. } => base.rounded(RADIUS_LG).shadow(floating()),
+            Mode::Fill => base.size_full().rounded(RADIUS_XL).shadow(sheet()),
             Mode::Anchored(_) => base
                 .min_w(ANCHORED_MIN_WIDTH)
                 .max_w(ANCHORED_MAX_WIDTH)
                 .max_h(self.max_height.unwrap_or(ANCHORED_MAX_HEIGHT))
                 .p(SPACE_4)
                 .rounded(RADIUS_LG)
-                .shadow(floating_card_shadow()),
+                .shadow(floating()),
         }
     }
 }
@@ -960,9 +966,13 @@ impl ParentElement for Overlay {
 }
 
 impl RenderOnce for Overlay {
-    fn render(mut self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let dismiss = self.dismiss();
-        let mut card = self.card();
+        let visible = !matches!(&self.mode, Mode::Anchored(anchor) if !self.contained && anchor.bounds().is_none());
+        let progress = super::motion::entry(self.id.clone(), visible, window, cx);
+        let mut dim = backdrop();
+        dim.a *= 0.8 + 0.2 * progress;
+        let mut card = self.entering_card(progress);
         if let Some(focus) = &self.focus {
             card = card.track_focus(focus).tab_group();
         }
@@ -1080,7 +1090,7 @@ impl RenderOnce for Overlay {
                 .absolute()
                 .inset_0()
                 .occlude()
-                .bg(backdrop())
+                .bg(dim)
                 .flex()
                 .items_start()
                 .when(!self.start, |d| d.justify_center())
@@ -1474,15 +1484,44 @@ pub fn empty(
         .child(text)
 }
 
-/// A line that says what is loading, with the Kit spinner before it. The text is a Caption in
-/// Muted, so a screen that waits for data reads as quiet rather than as an error.
+/// One line for live work outside the diff. The label remains readable at rest.
 pub fn loading(
     id: impl Into<ElementId>,
     text: impl Into<SharedString>,
     skin: Skin,
     ground: Ground,
 ) -> Stateful<Div> {
-    let text = text.into();
+    loading_line(
+        id.into(),
+        text.into(),
+        skin,
+        ground,
+        super::controls::activity(skin, ground),
+    )
+}
+
+pub(crate) fn still_loading(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    skin: Skin,
+    ground: Ground,
+) -> Stateful<Div> {
+    loading_line(
+        id.into(),
+        text.into(),
+        skin,
+        ground,
+        super::status_mark("activity", super::Status::Working, skin, ground),
+    )
+}
+
+fn loading_line(
+    id: ElementId,
+    text: SharedString,
+    skin: Skin,
+    ground: Ground,
+    mark: Stateful<Div>,
+) -> Stateful<Div> {
     let ink = skin.ink(Ink::Muted, skin.ground(ground));
     div()
         .id(id)
@@ -1495,7 +1534,7 @@ pub fn loading(
         .gap(SPACE_8)
         .ty(Ty::Caption)
         .text_color(ink)
-        .child(Spinner::new().xsmall().color(ink))
+        .child(mark)
         .child(text)
 }
 

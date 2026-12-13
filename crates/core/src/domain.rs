@@ -788,6 +788,17 @@ pub enum FileIconColor {
     Selected,
 }
 
+/// The saved choice, independent of the desktop's reduced-motion preference.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Motion {
+    Natural,
+    Off,
+    #[default]
+    #[serde(other)]
+    Snappy,
+}
+
 /// Review-wide options for wrapping, text size, layout, and appearance.
 /// The state directory stores these settings once rather than with each snapshot.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -801,6 +812,7 @@ pub struct Settings {
     /// A theme selector: a name inside the theme dirs, a path, or the string `"current"`. `None` means built-in.
     pub theme: Option<String>,
     pub file_icon_color: FileIconColor,
+    pub motion: Motion,
     /// Show Markdown prose in paired rendered blocks, not raw source lines.
     pub rich: bool,
     /// Experimental: flag words that differ inside each changed rich-diff block.
@@ -826,6 +838,7 @@ impl Default for Settings {
             dark: true,
             theme: None,
             file_icon_color: FileIconColor::default(),
+            motion: Motion::default(),
             rich: true,
             rich_inline: false,
             saved_replies: Vec::new(),

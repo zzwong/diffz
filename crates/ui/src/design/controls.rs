@@ -1422,6 +1422,33 @@ impl Status {
 
 const MARK: Pixels = px(14.);
 const MARK_INNER: Pixels = px(12.);
+const DOT: Pixels = px(3.);
+
+/// Live work gets one pass of stronger ink. A saved status is a fact, not
+/// evidence that the application is still doing work.
+pub(super) fn activity(skin: Skin, ground: Ground) -> Stateful<Div> {
+    let ink = skin.ink(Ink::Text, skin.ground(ground));
+    status_mark("activity", Status::Working, skin, ground)
+        .relative()
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, cx| {
+                    let visible = window.content_mask().bounds.intersect(&bounds) == bounds;
+                    if let Some(i) = super::motion::active_dot(visible, window, cx) {
+                        let center =
+                            bounds.center() + point((DOT + SPACE_2) * (i as f32 - 1.), px(0.));
+                        window.paint_quad(
+                            fill(Bounds::centered_at(center, size(DOT, DOT)), ink)
+                                .corner_radii(DOT / 2.),
+                        );
+                    }
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
+}
 
 /// A status as a 14 px shape: dots for working, a ring for waiting, a check for done, a
 /// filled disc with a bar for failed, a half-filled ring for stale and a struck ring for
@@ -1449,8 +1476,8 @@ pub fn status_mark(
         Status::Working => div()
             .flex()
             .items_center()
-            .gap(px(2.))
-            .children((0..3).map(|_| div().size(px(3.)).rounded(RADIUS_FULL).bg(muted)))
+            .gap(SPACE_2)
+            .children((0..3).map(|_| div().size(DOT).rounded(RADIUS_FULL).bg(muted)))
             .into_any_element(),
         Status::Waiting => ring(muted).into_any_element(),
         Status::Done => icon_el(

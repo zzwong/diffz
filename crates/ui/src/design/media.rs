@@ -16,7 +16,7 @@ use super::type_style::TypeStyle;
 use super::{button, chip};
 use crate::theme::{Ground, Ink, Skin, Tone};
 use diffz_core::media::{Decoded, ImageFacts, ImageFormat, PreviewSize};
-use gpui_kit::component::{ElementExt, Sizable, spinner::Spinner};
+use gpui_kit::component::ElementExt;
 use gpui_kit::{RenderImage, Role, prelude::*, *};
 pub(crate) use mat::{Swipe, comparison_mat};
 use std::{rc::Rc, sync::Arc};
@@ -596,11 +596,12 @@ impl RenderOnce for MediaCard {
                 } else {
                     MEDIA_PLACEHOLDER_HEIGHT
                 })
-                .child(
-                    Spinner::new()
-                        .with_size(ICON_SIZE)
-                        .color(skin.ink(Ink::Muted, skin.ground(Ground::Base))),
-                )
+                .child(super::status_mark(
+                    "loading",
+                    super::Status::Working,
+                    skin,
+                    Ground::Base,
+                ))
                 .into_any_element(),
             MediaBody::Notice { text, copy_path } => {
                 let id = Arc::new(self.id.clone());

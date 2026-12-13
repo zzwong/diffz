@@ -4,8 +4,8 @@ use super::*;
 use crate::app::{Panel, Workbench};
 use crate::design::{
     MEDIA_STACK_BELOW, MediaBody, SEGMENT_TRACK_HEIGHT, SPACE_8, SPACE_12, SPACE_16, Segment,
-    SetPercent, Swipe, button, compact_pair_notices, comparison_mat, loading, media_card,
-    media_note, media_pair, note, segmented, slider,
+    SetPercent, Swipe, button, compact_pair_notices, comparison_mat, media_card, media_note,
+    media_pair, note, segmented, slider, still_loading,
 };
 use crate::theme::Ground;
 use diffz_core::domain::Snapshot;
@@ -594,7 +594,7 @@ impl Workbench {
             _ => {
                 let Some(output) = state.output() else {
                     return if state.pending() {
-                        body.child(loading(
+                        body.child(still_loading(
                             "comparing",
                             "Comparing images…",
                             skin,

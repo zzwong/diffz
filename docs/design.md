@@ -198,6 +198,45 @@ atlas and sprite pipeline before a hover or scroll. A visible colour icon
 on the first frame makes that extra draw unnecessary. **Never** uses no
 colour atlas for file icons.
 
+## Motion
+
+**Appearance… → Motion** offers **Snappy**, **Natural** and **Off**.
+A missing or unknown value defaults to **Snappy**. The check shows the saved choice, not a
+system override. Use Up, Down, Home and End to move the cursor, Enter or
+Space to apply, or click any visible part of a row. Tab moves between the
+list and Close. A resize reveals the cursor. A single press applies the live
+choice even after scrolling or before the next paint. Esc restores the
+opener, including when one dialog replaced another.
+Try the same choices on Frames in `diffz --gallery` without saving anything.
+
+`design/motion.rs` takes the system request from GPUI. Reduced motion wins
+without rewriting the choice. Kit reads the following signals:
+
+- Linux: the desktop portal's `org.freedesktop.appearance` `reduced-motion`
+  setting. Base reads it asynchronously, then listens for changes if the read
+  succeeded. Until it answers, or without a supporting portal, the saved
+  choice applies. A failed subscription leaves the last reading in force.
+- macOS: `NSWorkspace.accessibilityDisplayShouldReduceMotion` at startup and
+  on window activation. A change while the window stays active can wait until
+  the next activation. There is no polling.
+
+A menu, dialog or file peek takes its full space and input immediately.
+Only the shadow and, for a modal, the backdrop deepen. A cubic ease-out runs
+once for 120 ms (Snappy) or 180 ms (Natural). Closing takes no frames.
+The peek keeps its edge dwell and leave grace, not a slide or fade. Nothing
+moves on hover. Focus, text, disclosures and hit targets never fade or travel.
+
+For a live read outside the diff, the Working mark gives each dot Text ink
+for one interval, then rests in Muted. The Caption carries the message. A
+saved check or outbox state and the marks inside the diff stay still. A
+covered or clipped wait does not keep drawing. Off, a reduced-motion request
+or an inactive or hidden window settles entries and stops the pass and any
+client-side scroll coast. Otherwise both paces keep the same release velocity
+and decay. Direct scroll deltas still apply, including system momentum on
+macOS. The policy does not time saves, change Kit's cursor blink or control
+explicit media playback. Only the choice goes into reader settings, not
+system readings, frame state or media.
+
 ## Interface font
 
 On macOS the interface uses `.SystemUIFont`. On Linux it uses the first
@@ -358,8 +397,8 @@ state directory and opens no review.
   240 to 360 px wide), `menu`
   and `menu_row`, `path_heading` for a header whose title is a path, `Notice` in
   five tones (Neutral, Accent, Ok, Warning, Danger), `note` (a grey Caption
-  sentence that states a fact), `empty`, `loading` (a Caption beside the Kit
-  spinner), and `panel_empty` and `panel_loading`, the same two on a panel's
+  sentence that states a fact), `empty`, `loading` (a Caption beside the Working
+  mark), and `panel_empty` and `panel_loading`, the same two on a panel's
   text edge.
 - `tooltip.rs`: the tooltip card (Caption on the raised ground with the overlay's
   border and shadow, the key after a " · " in the muted ink) and `with_tooltip`.
@@ -744,7 +783,7 @@ keep focus in. An anchored menu opens below its anchor and flips above it,
 and stays 8 px inside the window. Up and Down move between its rows, and a
 second click on its anchor closes it. An anchored overlay that holds a long
 form takes `max_height` for the room the window has, and scrolls past it.
-The modal backdrop is black at 45%.
+The settled modal backdrop is black at 45%.
 
 A `floating` form keeps the header, scrolling body, footer and focus trap of
 an overlay, with the floating card's radius and shadows and no dimming. The

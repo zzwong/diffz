@@ -40,20 +40,10 @@ const FILES_COLLAPSE_VELOCITY: f32 = -900.;
 /// The pointer crosses a few titlebar pixels that belong to neither region on its way
 /// from the toggle to the panel, so a leave has to wait before it closes the peek.
 const FILES_PEEK_GRACE_MS: u64 = 200;
-const FILES_PEEK_IN_MS: f32 = 180.;
-const FILES_PEEK_OUT_MS: f32 = 120.;
-const FILES_PEEK_SLIDE_PX: f32 = 16.;
-/// A stalled frame must not carry the panel across the whole path in one step.
-const FILES_PEEK_STEP_MS: f32 = 32.;
 const FILES_PEEK_EDGE_PX: f32 = 8.;
 /// Tiled windows put another window immediately left of this edge, so the pointer
 /// crosses the zone on its way out. Only a pointer that rests there means the panel.
 const FILES_PEEK_DWELL_MS: u64 = 100;
-
-fn ease_out_cubic(t: f32) -> f32 {
-    let remaining = 1. - t;
-    1. - remaining * remaining * remaining
-}
 
 fn should_collapse_files(pointer_x: f32, raw_desired_width: f32, velocity_x: f32) -> bool {
     pointer_x <= FILES_EDGE_X
@@ -793,70 +783,15 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn the_peek_enters_over_the_in_duration_and_leaves_over_the_out_duration() {
+    fn the_peek_owns_the_whole_region_only_until_grace_expires() {
         let mut peek = FilesPeek::default();
         peek.hover_button(true, false);
-        assert!(peek.advance(FILES_PEEK_IN_MS / 2.));
-        assert!(!peek.advance(FILES_PEEK_IN_MS / 2.));
-        assert_eq!(peek.visibility, 1.);
-
-        peek.hover_button(false, false);
-        peek.expire();
-        assert!(peek.advance(FILES_PEEK_OUT_MS / 2.));
-        assert!(!peek.advance(FILES_PEEK_OUT_MS / 2.));
-        assert_eq!(peek.visibility, 0.);
-    }
-
-    #[::core::prelude::v1::test]
-    fn the_peek_frame_spans_the_slide_and_the_fade() {
-        let mut peek = FilesPeek::default();
-        assert_eq!(peek.frame(), (-FILES_PEEK_SLIDE_PX, 0.));
-
-        peek.hover_button(true, false);
-        peek.advance(FILES_PEEK_IN_MS);
-        assert_eq!(peek.frame(), (0., 1.));
-    }
-
-    #[::core::prelude::v1::test]
-    fn reversing_mid_flight_continues_from_where_the_peek_stands() {
-        let mut peek = FilesPeek::default();
-        peek.hover_button(true, false);
-        peek.advance(FILES_PEEK_IN_MS / 2.);
-        let caught = peek.visibility;
-
-        peek.hover_button(false, false);
-        peek.expire();
-        assert_eq!(peek.visibility, caught);
-        peek.advance(FILES_PEEK_OUT_MS / 4.);
-        assert_eq!(peek.visibility, caught - 0.25);
-    }
-
-    #[::core::prelude::v1::test]
-    fn catching_the_closing_peek_reopens_it_from_its_current_progress() {
-        let mut peek = FilesPeek::default();
-        peek.hover_button(true, false);
-        peek.advance(FILES_PEEK_IN_MS);
-        peek.hover_button(false, false);
-        peek.expire();
-        peek.advance(FILES_PEEK_OUT_MS / 2.);
-        let caught = peek.visibility;
-
-        assert!(!peek.hover_panel(true));
-        assert!(peek.open);
-        assert_eq!(peek.visibility, caught);
-    }
-
-    #[::core::prelude::v1::test]
-    fn the_peek_stays_on_screen_until_the_exit_finishes() {
-        let mut peek = FilesPeek::default();
-        peek.hover_button(true, false);
-        peek.advance(FILES_PEEK_IN_MS);
-        peek.hover_button(false, false);
-        peek.expire();
-        peek.advance(FILES_PEEK_OUT_MS / 2.);
         assert!(peek.shown());
-
-        peek.advance(FILES_PEEK_OUT_MS / 2.);
+        assert!(peek.hover_button(false, false));
+        assert!(peek.shown());
+        assert!(peek.expire());
+        assert!(!peek.shown());
+        peek.hover_panel(true);
         assert!(!peek.shown());
     }
 
@@ -864,11 +799,8 @@ mod tests {
     fn pinning_or_collapsing_the_panel_snaps_the_peek_away() {
         let mut peek = FilesPeek::default();
         peek.hover_button(true, false);
-        peek.advance(FILES_PEEK_IN_MS / 2.);
         peek.reset();
         assert!(!peek.shown());
-        assert!(!peek.moving());
-        assert_eq!(peek.visibility, 0.);
     }
 
     #[::core::prelude::v1::test]

@@ -13,6 +13,7 @@ pub mod glyphs;
 pub mod markdown;
 mod marker;
 pub mod media;
+pub(crate) mod motion;
 mod playback;
 pub mod rows;
 pub mod slider;
