@@ -179,6 +179,61 @@ fn summary_tooltip_blocks_only_the_covered_shortcut(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn fractional_scroll_keeps_visible_checks_pressable_in_place(cx: &mut TestAppContext) {
+    let mut results = ["failure"; 13];
+    results[12] = "success";
+    let mut review = linked_checks("a.rs", &results);
+    for check in &mut review.snapshot.overview.checks {
+        check.url = None;
+    }
+    // Leave room to scroll the disclosure past the top even while collapsed.
+    review.snapshot.overview.notices =
+        vec![diffz_core::review_details::ReviewNotice::Fact("Saved.".into()); 40];
+    let (_app, visual) = narrow_checks(review, cx);
+    // GPUI snaps scroll offsets to device pixels, not logical pixels.
+    visual.simulate_scale_factor_change(1.2);
+    visual.simulate_resize(size(px(1360.), px(900.)));
+    visual.update(|w, c| {
+        w.press("tab", c);
+        w.press("tab", c);
+        settle(w, c);
+        let scroll_to = |w: &mut Window, c: &mut App, top| {
+            let delta = top - w.find(GROUP).bounds().top();
+            w.scroll(LIST, ScrollDelta::Pixels(point(px(0.), delta)), c);
+            settle(w, c);
+        };
+        let passed = ("check", 12usize);
+        let clip = w.find(LIST).bounds();
+        for edge in [512., 256., 128.] {
+            scroll_to(w, c, px(edge - 16.3));
+            let bounds = w.find(GROUP).bounds();
+            let ring = bounds.dilate(px(4.));
+            assert!(
+                ring.top() < px(edge) && ring.bottom() > px(edge),
+                "{ring:?}"
+            );
+            assert!(ring.top() >= clip.top() && ring.bottom() <= clip.bottom());
+            assert_ne!(clip.intersect(&ring).size.height, ring.size.height);
+            for (key, open) in [("enter", true), ("space", false)] {
+                down(w, c, key, false);
+                settle(w, c);
+                up(w, c, key);
+                settle(w, c);
+                assert_eq!(w.find(GROUP).bounds(), bounds, "{key} at {edge}");
+                assert_eq!(w.try_find(passed).is_some_and(|row| row.visible()), open);
+            }
+        }
+        scroll_to(w, c, clip.top() - px(0.8));
+        assert!(w.find(GROUP).bounds().top() < clip.top());
+        assert!(down(w, c, "space", false));
+        settle(w, c);
+        assert!(up(w, c, "space"));
+        settle(w, c);
+        assert!(w.try_find(passed).is_none());
+    });
+}
+
+#[gpui_kit::test]
 fn hidden_checks_enter_reveals_before_expanding(cx: &mut TestAppContext) {
     check_press(cx, "enter", "home");
 }

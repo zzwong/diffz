@@ -68,16 +68,11 @@ fn effective_resize_velocity(velocity_x: f32, sample_age: std::time::Duration) -
     }
 }
 
-fn cancel_resize_on_unpressed_mouse(
+fn take_interrupted_resize(
     resizing_panel: &mut Option<PanelResizeState>,
     pressed_button: Option<MouseButton>,
-) -> bool {
-    if resizing_panel.is_some() && pressed_button != Some(MouseButton::Left) {
-        *resizing_panel = None;
-        true
-    } else {
-        false
-    }
+) -> Option<PanelResizeState> {
+    resizing_panel.take_if(|_| pressed_button != Some(MouseButton::Left))
 }
 
 fn adjacent_file_index(index: usize, len: usize, forward: bool) -> Option<usize> {
@@ -587,7 +582,7 @@ mod tests {
             velocity_x: 0.,
         });
 
-        assert!(cancel_resize_on_unpressed_mouse(&mut resizing, None));
+        assert!(take_interrupted_resize(&mut resizing, None).is_some());
         assert!(resizing.is_none());
     }
 

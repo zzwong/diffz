@@ -86,11 +86,12 @@ impl Workbench {
             && self.files_width + self.overview_width > f32::from(window.viewport_size().width)
     }
 
-    pub(super) fn resize_panel(&mut self, left: bool, desired: f32, window: &Window) {
+    fn resize_panel(&mut self, left: bool, start: f32, desired: f32, window: &Window) {
         let sizes = self.panel_widths(window, Some((left, desired)));
-        if left {
+        // A step against a limit must not replace a wider preference.
+        if left && sizes.files != start {
             self.preferred_widths.files = sizes.files;
-        } else {
+        } else if !left && sizes.overview != start {
             self.preferred_widths.overview = sizes.overview;
         }
         self.layout_panels(window);
@@ -99,12 +100,18 @@ impl Workbench {
     pub(super) fn move_divider(
         &mut self,
         e: &MouseMoveEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let x = f32::from(e.position.x);
         self.files_peek.clear_edge_block(x);
-        if cancel_resize_on_unpressed_mouse(&mut self.resizing_panel, e.pressed_button) {
+        if let Some(state) = take_interrupted_resize(&mut self.resizing_panel, e.pressed_button) {
+            // A release outside the window or over an overlay can miss us.
+            // Keep the last preview; re-entry is neither a drag nor a collapse.
+            if state.last_x != state.start_x {
+                let desired = state.width_at(state.last_x);
+                self.resize_panel(state.left, state.start_width, desired, window);
+            }
             cx.notify();
             return;
         }
@@ -140,7 +147,7 @@ impl Workbench {
             self.diff_focus.focus(window, cx);
             self.schedule_view_save(cx);
         } else if x != state.start_x {
-            self.resize_panel(state.left, desired, window);
+            self.resize_panel(state.left, state.start_width, desired, window);
         }
         cx.notify();
     }
@@ -279,13 +286,14 @@ impl Workbench {
                 let Some(step) = crate::design::splitter_step(&e.keystroke.key) else {
                     return;
                 };
-                let delta = f32::from(step);
-                let width = if left {
-                    a.files_width + delta
+                let start = if left {
+                    a.files_width
                 } else {
-                    a.overview_width - delta
+                    a.overview_width
                 };
-                a.resize_panel(left, width, w);
+                let delta = f32::from(step);
+                let desired = if left { start + delta } else { start - delta };
+                a.resize_panel(left, start, desired, w);
                 cx.stop_propagation();
                 cx.notify();
             }))
