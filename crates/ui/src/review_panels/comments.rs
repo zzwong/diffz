@@ -28,6 +28,7 @@ fn thread_preview(source: &str) -> String {
     // in the prose pair with a run inside the block.
     let mut rest = source;
     let mut out = String::new();
+    let mut literal_widths = Vec::new();
     while let Some((part, fence)) = preview_part(&mut rest) {
         if part.trim().is_empty() {
             continue;
@@ -42,7 +43,7 @@ fn thread_preview(source: &str) -> String {
         let (mut width, code) = if let Some(width) = fence {
             (width, part.as_ref())
         } else {
-            let (text, cut) = inline_preview(&part, available);
+            let (text, cut) = inline_preview(&part, rest, available, &mut literal_widths);
             if let Some((end, next)) = text.char_indices().nth(available) {
                 // Extra escapes can move the cut between a backslash and its backtick.
                 let split_escape = next == '`' && text[..end].ends_with('\\');
@@ -56,8 +57,11 @@ fn thread_preview(source: &str) -> String {
         };
 
         let body = preview(code, available);
-        // A literal run of the same width would close the inline span early.
-        while backtick_runs(&body).any(|(_, run)| run.len() == width) {
+        // Generated backticks (including for tilde fences) must not pair with
+        // literal runs in either the preceding prose or the code itself.
+        while literal_widths.contains(&width)
+            || backtick_runs(&body).any(|(_, run)| run.len() == width)
+        {
             width += 1;
         }
         let budget = LIMIT.saturating_sub(out.chars().count() + 2 * width + 2);
@@ -215,7 +219,12 @@ fn backtick_runs(text: &str) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
-fn inline_preview(paragraph: &str, limit: usize) -> (String, Option<(usize, &str)>) {
+fn inline_preview<'a>(
+    paragraph: &'a str,
+    rest: &str,
+    limit: usize,
+    literal_widths: &mut Vec<usize>,
+) -> (String, Option<(usize, &'a str)>) {
     let flat = preview(paragraph, limit);
     if !flat.contains('`') {
         return (flat, None);
@@ -235,18 +244,23 @@ fn inline_preview(paragraph: &str, limit: usize) -> (String, Option<(usize, &str
             continue;
         }
         let escaped = (before.len() - before.trim_end_matches('\\').len()) % 2;
+        if shown != run || escaped == run.len() {
+            out.push_str(shown);
+            continue;
+        }
         out.push_str(&shown[..escaped]);
         let ticks = &run[escaped..];
         let after = &paragraph[before.len() + run.len()..];
-        if !ticks.is_empty()
-            && shown == run
-            && let Some((code, _)) = backtick_runs(after).find(|(_, other)| *other == ticks)
-        {
+        if let Some((code, _)) = backtick_runs(after).find(|(_, other)| *other == ticks) {
             open = Some((out.len(), ticks.len(), code));
             out.push_str(ticks);
+        } else if backtick_runs(rest).any(|(_, other)| other == ticks) {
+            // Escapes can show up verbatim in math and links. Only add them
+            // when joining blocks would let this run pair with a later one.
+            out.push_str(&"\\`".repeat(ticks.len()));
         } else {
-            // A stray run could otherwise pair with backticks in the next block.
-            out.push_str(&"\\`".repeat(shown.len() - escaped));
+            literal_widths.push(ticks.len());
+            out.push_str(ticks);
         }
     }
     if let Some((start, width, code)) = open {
@@ -624,15 +638,29 @@ mod tests {
     }
 
     #[test]
+    fn thread_preview_leaves_lone_backticks_in_raw_markdown_unchanged() {
+        for source in [
+            "This costs $5 per run and `cargo test doubles it to $10.",
+            "Docs: <https://example.com/a`b> explain it.",
+            "<span title=\"a`b\">example</span>",
+        ] {
+            assert_eq!(thread_preview(source), source);
+        }
+    }
+
+    #[test]
+    fn thread_preview_keeps_all_180_characters_with_a_lone_backtick() {
+        let source = format!("Don`t {}", "y".repeat(174));
+        assert_eq!(thread_preview(&source), source);
+    }
+
+    #[test]
     fn thread_preview_keeps_an_unmatched_backtick_literal() {
         let source = format!(
             "Don`t merge yet, {}",
             "the totals still drift by one cent. ".repeat(6)
         );
-        assert_eq!(
-            thread_preview(&source),
-            super::preview(&source.replace('`', "\\`"), 180)
-        );
+        assert_eq!(thread_preview(&source), super::preview(&source, 180));
     }
 
     #[test]
@@ -640,14 +668,19 @@ mod tests {
         let source = format!("Run `cargo test and then:\n```\n{}\n```", "x".repeat(200));
         assert_eq!(
             thread_preview(&source),
-            format!("Run \\`cargo test and then: ``` {}… ```", "x".repeat(144))
+            format!("Run `cargo test and then: ``` {}… ```", "x".repeat(145))
         );
     }
 
     #[test]
     fn thread_preview_pairs_inline_runs_only_in_the_same_paragraph() {
         let prose = "More words here. ".repeat(12);
-        for tail in ["\n\nand `bar` too.", "\n~~~\n`bar`\n~~~", "``"] {
+        let different_width = format!("See `foo\n{prose}``");
+        assert_eq!(
+            thread_preview(&different_width),
+            super::preview(&different_width, 180)
+        );
+        for tail in ["\n\nand `bar` too.", "\n~~~\n`bar`\n~~~"] {
             let source = format!("See `foo\n{prose}{tail}");
             assert_eq!(
                 thread_preview(&source),
@@ -721,6 +754,10 @@ mod tests {
         let prefix = "界".repeat(179);
         assert_eq!(
             thread_preview(&format!("{prefix}`more\n\nNext paragraph")),
+            format!("{prefix}`…")
+        );
+        assert_eq!(
+            thread_preview(&format!("{prefix}`more\n\nNext `paragraph`")),
             format!("{prefix}…")
         );
     }
@@ -760,6 +797,10 @@ mod tests {
     fn thread_preview_keeps_block_delimiters_distinct_from_stray_runs() {
         assert_eq!(
             thread_preview("Use ``` here:\n~~~\ncode\n~~~"),
+            "Use ``` here: ```` code ````"
+        );
+        assert_eq!(
+            thread_preview("Use ``` here:\n```\ncode\n```"),
             "Use \\`\\`\\` here: ``` code ```"
         );
     }
@@ -801,10 +842,7 @@ mod tests {
             format!("``` show ```` here {}… ```", "x".repeat(156))
         );
         let inline = format!("```show ```` here\n{}", "x".repeat(200));
-        assert_eq!(
-            thread_preview(&inline),
-            super::preview(&inline.replace('`', "\\`"), 180)
-        );
+        assert_eq!(thread_preview(&inline), super::preview(&inline, 180));
         assert_eq!(
             thread_preview(&format!("{inline}```")),
             thread_preview(&source)
