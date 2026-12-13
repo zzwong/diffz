@@ -1,4 +1,4 @@
-//! Discovery runs at startup, never from a consumer asking what is available.
+//! Only discovery waits for initialization. A cache read can miss an in-flight probe.
 use super::{ffmpeg_in, process, stream::Ffmpeg};
 use diffz_core::media::video::Decoder;
 use std::{

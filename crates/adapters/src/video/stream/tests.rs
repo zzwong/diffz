@@ -97,6 +97,55 @@ fn reaped() {
 }
 
 #[test]
+fn only_worker_discovery_starts_or_waits_for_the_shared_probe() {
+    use crate::service::Services;
+    use diffz_core::provider::WorkbenchServices;
+
+    // Isolate both PATH and the process-wide cache from parallel tests.
+    const BIN: &str = "DIFFZ_TEST_VIDEO_BIN";
+    let Some(bin) = std::env::var_os(BIN) else {
+        let fake = Fake::advertising(
+            "while not os.path.exists(sys.argv[0]+'.release'): time.sleep(0.005)\nprint(' VFS..D h264')",
+            "h264",
+            "sys.exit(42)",
+        );
+        let bin = fake.path.parent().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "video::stream::tests::only_worker_discovery_starts_or_waits_for_the_shared_probe",
+            ])
+            .env(BIN, bin)
+            .env("PATH", bin)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        fake.probed_once();
+        return;
+    };
+    let bin = PathBuf::from(bin);
+    let services = Services::new(&bin.join("first"), false).unwrap();
+    let other = Services::new(&bin.join("second"), false).unwrap();
+    assert!(services.video_decoder().is_none());
+    assert!(!bin.join("ffmpeg.probed").exists());
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| services.discover_video_decoder().unwrap());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !bin.join("ffmpeg.probed").exists() {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
+        // A blocking cache read would prevent release until the probe timed out.
+        assert!(other.video_decoder().is_none());
+        fs::create_dir(bin.join("ffmpeg.release")).unwrap();
+        let decoder = worker.join().unwrap();
+        assert!(Arc::ptr_eq(&decoder, &other.video_decoder().unwrap()));
+        let again = scope.spawn(|| other.discover_video_decoder().unwrap());
+        assert!(Arc::ptr_eq(&decoder, &again.join().unwrap()));
+    });
+}
+
+#[test]
 fn advertised_decoder_is_pinned_across_poster_and_stream() {
     for (listing, codec) in [
         (" V....D libopenh264 OpenH264", "libopenh264"),

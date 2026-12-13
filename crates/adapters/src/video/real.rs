@@ -1,5 +1,5 @@
 //! Opt-in only. Use the installed muxer, not the parser tests' box builder.
-use super::Result;
+use super::{Result, tests::find};
 use diffz_core::{media::video::*, provider::Cancellation};
 use sha2::{Digest, Sha256};
 use std::{
@@ -18,7 +18,7 @@ fn decoder() -> std::sync::Arc<dyn Decoder> {
     super::decoder().unwrap()
 }
 
-fn synthetic(profile: &str, varying: bool, fps: u32) -> Vec<u8> {
+fn synthetic(profile: &str, varying: bool, fps: u32, frames: u32) -> Vec<u8> {
     // The muxer must seek to relocate moov. An anonymous RAM descriptor lets
     // it do so without creating a media file in the filesystem.
     // SAFETY: the name is NUL-terminated; take ownership only on success.
@@ -55,7 +55,7 @@ fn synthetic(profile: &str, varying: bool, fps: u32) -> Vec<u8> {
     let mut generator = command
         .args([
             "-frames:v",
-            &if fps == 10 { 40 } else { fps }.to_string(),
+            &frames.to_string(),
             "-c:v",
             "libx264",
             "-profile:v",
@@ -119,24 +119,57 @@ fn next(reader: &mut dyn Frames) -> Frame {
     reader.receive(Duration::from_secs(4)).unwrap().unwrap()
 }
 
+fn fractional_poster(fps: u32, frames: u32, duration: u32) {
+    let bytes = synthetic("baseline", false, fps, frames);
+    let field = |tag, offset: usize| {
+        let at = find(&bytes, tag) + offset;
+        u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap())
+    };
+    let count = field(b"stsz", 8);
+    assert_eq!(count, frames);
+    if frames != fps {
+        assert!(!count.is_multiple_of(3));
+        assert!((duration - 1) * fps < count * 1000 && count * 1000 < duration * fps);
+    }
+    assert_eq!(field(b"mdhd", 16) * fps, field(b"mdhd", 12) * frames);
+    assert_eq!(field(b"mvhd", 12), 1000);
+    assert_eq!(field(b"mvhd", 16), duration);
+    assert_eq!(field(b"tkhd", 20), duration);
+    eprintln!("{frames} frames at {fps} fps, movie and track {duration}/1000 s");
+    let poster = decoder().poster(bytes, &Cancellation::default()).unwrap();
+    assert!(poster.clip.is_none());
+    assert_eq!(poster.bgra.len(), FRAME_BYTES);
+    let pixels = poster.bgra.as_chunks::<4>().0;
+    assert!(pixels.iter().all(|p| p[3] == 255));
+    // testsrc2's first and fourth bars are red and blue, respectively.
+    let red = pixels[100 * WIDTH + 50];
+    let blue = pixels[100 * WIDTH + 370];
+    assert!(red[2] > red[0] && blue[0] > blue[2]);
+    eprintln!(
+        "BGRA {} bytes {:02x?}",
+        poster.bgra.len(),
+        Sha256::digest(&poster.bgra)
+    );
+}
+
 #[test]
 #[ignore = "needs a local H.264 decoder and a lavfi/libx264 generator"]
 fn fractional_rate_posters_have_pixels_but_no_clip() {
-    let tool = decoder();
     for fps in [30, 60] {
-        let bytes = synthetic("baseline", false, fps);
-        let poster = tool.poster(bytes, &Cancellation::default()).unwrap();
-        assert!(poster.clip.is_none());
-        assert_eq!(poster.bgra.len(), FRAME_BYTES);
-        let pixels = poster.bgra.as_chunks::<4>().0;
-        assert!(pixels.iter().all(|p| p[3] == 255));
-        assert!(pixels.iter().any(|p| p[0] != p[2]));
-        eprintln!(
-            "{fps} fps still, {} bytes {:02x?}",
-            poster.bgra.len(),
-            Sha256::digest(&poster.bgra)
-        );
+        fractional_poster(fps, fps, 1000);
     }
+}
+
+#[test]
+#[ignore = "needs a local H.264 decoder and a lavfi/libx264 generator"]
+fn rounded_movie_end_at_30_fps_allows_only_a_poster() {
+    fractional_poster(30, 100, 3334);
+}
+
+#[test]
+#[ignore = "needs a local H.264 decoder and a lavfi/libx264 generator"]
+fn rounded_movie_end_at_60_fps_allows_only_a_poster() {
+    fractional_poster(60, 101, 1684);
 }
 
 #[test]
@@ -144,7 +177,7 @@ fn fractional_rate_posters_have_pixels_but_no_clip() {
 fn poster_timing_steps_and_restart_hashes() {
     let tool = decoder();
     for (profile, varying) in [("baseline", false), ("main", false), ("high", true)] {
-        let mut bytes = synthetic(profile, varying, 10);
+        let mut bytes = synthetic(profile, varying, 10, 40);
         let start = Instant::now();
         let Poster { bgra, clip } = tool
             .poster(bytes.clone(), &Cancellation::default())
@@ -153,7 +186,7 @@ fn poster_timing_steps_and_restart_hashes() {
         eprintln!("poster {:?}, {} ms", start.elapsed(), clip.duration_ms());
         assert_eq!(clip.duration_ms(), if varying { 3940 } else { 4000 });
         assert_eq!(clip.frame_at(clip.duration_ms()), 39);
-        let at = bytes.windows(4).position(|w| w == b"mdhd").unwrap() + 20;
+        let at = find(&bytes, b"mdhd") + 16;
         bytes[at..at + 4].fill(0);
         let still = tool.poster(bytes, &Cancellation::default()).unwrap();
         assert!(still.clip.is_none());
@@ -233,7 +266,7 @@ impl Drop for Live<'_> {
 #[ignore = "one minute of paced synthetic playback with local ffmpeg"]
 fn paced_residency() {
     let poster = decoder()
-        .poster(synthetic("high", false, 10), &Cancellation::default())
+        .poster(synthetic("high", false, 10, 40), &Cancellation::default())
         .unwrap();
     let mut owner = poster.clip.unwrap().open();
     let live = Cell::new(0);

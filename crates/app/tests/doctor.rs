@@ -124,4 +124,16 @@ fn unrelated_commands_do_not_probe() {
         assert!(result.status.success());
         assert!(!dir.path().join("ffmpeg.ran").exists());
     }
+    // The isolated PATH has no fc-match. Reach desktop font selection without
+    // opening a window, so this startup check also runs on headless builders.
+    #[cfg(all(target_os = "linux", feature = "desktop"))]
+    {
+        let result = app(dir.path(), dir.path())
+            .args(["--foreground", "--fixture", "F01", "--state-dir", "state"])
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("cannot run fc-match"));
+        assert!(!dir.path().join("ffmpeg.ran").exists());
+    }
 }
