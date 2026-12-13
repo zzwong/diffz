@@ -407,7 +407,7 @@ impl Workbench {
         self.horizontal_drag = false;
         self.scrollbar_drag = false;
         self.reset_files_peek();
-        self.media.suspend_panel();
+        self.media.leave_panel();
         if let Some(store) = &mut self.media.store {
             store.suspend_file();
         }

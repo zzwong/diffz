@@ -681,13 +681,11 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         // A hidden window might not paint again. Drain its retired atlas keys
-        // outside the window update, then check the original approval once.
+        // outside the window update, then check the original approval once per tick.
         if let Some(key) = self.media.store.as_mut().and_then(MediaStore::video_check) {
             let epoch = self.media.description_epoch;
             cx.spawn(async move |this, cx| {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(25))
-                    .await;
+                cx.background_executor().timer(RETIRE_INTERVAL).await;
                 let _ = this.update(cx, |app, cx| {
                     if app.media.description_epoch != epoch {
                         return;

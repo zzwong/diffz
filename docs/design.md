@@ -679,21 +679,35 @@ state directory and opens no review.
   All other videos keep the link card. `PosterCard` puts the occurrence
   number in the Video chip and the filename beside it. Caption lines name
   the host and each possible redirect host. A long host wraps between DNS
-  labels without losing letters. The whole card must remain visible from
-  press through release. Tab and Shift-Tab reveal the two Quiet actions.
-  Scroll input interrupts a press even if the card stays in place or
-  returns before the next frame. Resizing or overlapping activation keys
-  also interrupt a press.
+  labels without losing letters. For Load and Open in Browser, the whole
+  card must remain visible from press through release. Tab and Shift-Tab
+  reveal these Quiet actions. Scroll input interrupts a press even if the
+  card stays in place or returns before the next frame. Resizing or
+  overlapping activation keys also interrupt a press.
   Load moves focus to Open in Browser, which still opens only the review.
   Once accepted, the request continues even if you hide the window, open a
   menu or leave the panel. Refreshing or closing the review cancels it.
-  Each Load covers one read of this occurrence. If the preview cannot fit
-  in memory, Load returns when space frees up or the card comes back into
-  view. Only a new press can start another read.
-  The fitted first frame on Base has no action. Only a checked duration
-  appears beside Open in Browser. A refusal replaces the frame with a
-  reason in words. The Media gallery uses a bundled still to show the
-  difference between a preview with and without known timing.
+  An approved read cannot evict the last visible pictures and posters just
+  because a menu covers them or the window hides or loses focus.
+  Each Load covers one read of this occurrence. After a memory refusal,
+  Load returns when the card scrolls back into view or space frees up.
+  When several refused cards share the viewport, restore only as many
+  actions as fit in memory, in reading order. Only a new press can start
+  another read.
+  A checked duration appears beside Open in Browser. Only then does the
+  first frame become an Open Video button. It sits on Base above a Control
+  label on the control fill. A refusal replaces the frame with a reason in
+  words. A preview with no duration stays still. Open Video uses only the
+  loaded clip. Enter or Space opens the focused video on the first press,
+  even after scrolling it out of view.
+- `playback/video.rs`: Open Video shows a fitted, silent viewer. It starts
+  stopped. After the poster paints, Tab reaches Play, Previous Frame, Next
+  Frame and the timeline. The footer uses the animation viewer’s button
+  styles and Caption for the frame number and elapsed and total seconds.
+  The [timeline](video.md) uses the comparison slider’s rail and thumb on
+  Raised. Its label distinguishes a requested time from the painted frame.
+  Esc returns to the same video. In Media, open the second video to try
+  the controls with a bundled still and no running clock.
 - Evidence lists the supported description occurrences and verified changed
   image files. Its selector count includes both pictures in a labelled pair
   but only one entry for a file with two revisions. Each description card

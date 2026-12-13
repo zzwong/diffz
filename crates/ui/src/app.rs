@@ -498,15 +498,16 @@ impl Workbench {
             cx.notify();
         }));
         subscriptions.push(cx.on_app_quit(|app: &mut Self, cx| {
-            app.media.close();
+            app.media.shutdown(None, cx);
             app.flush_on_shutdown(cx)
         }));
-        subscriptions.push(cx.on_release(|app: &mut Self, _| app.media.close()));
+        subscriptions.push(cx.on_release(|app: &mut Self, cx| app.media.shutdown(None, cx)));
         subscriptions.push(cx.observe_window_activation(window, |app, window, cx| {
             crate::design::motion::activated(window, cx);
             if !window.is_window_active() {
                 app.scope.interrupt();
                 app.stop_inertia(cx);
+                app.interrupt_movie(window, cx);
                 app.media.suspend_panel();
             }
             // A key may have been released in another window.
@@ -519,8 +520,9 @@ impl Workbench {
             cx.notify();
         }));
         let weak = cx.entity().downgrade();
-        window.on_window_should_close(cx, move |_, cx| {
-            weak.update(cx, Self::can_close).unwrap_or(true)
+        window.on_window_should_close(cx, move |window, cx| {
+            weak.update(cx, |app, cx| app.can_close(Some(window), cx))
+                .unwrap_or(true)
         });
         let home = crate::home::HomeState::new(&services, window, cx);
         subscriptions.push(cx.subscribe(
@@ -551,6 +553,7 @@ impl Workbench {
             if !visibility.is_visible() {
                 app.scope.interrupt();
                 app.stop_inertia(cx);
+                app.interrupt_movie(window, cx);
                 app.media.suspend_panel();
             }
             if !visibility.is_visible() && app.media.viewer.is_some() {

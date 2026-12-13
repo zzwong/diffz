@@ -23,12 +23,14 @@ pub(super) enum Pair {
     Screenshot,
     Description,
     Evidence,
+    Video,
 }
 
 impl Pair {
     fn select(self, side: MediaSide, pictures: &[Picture; 5]) -> (&'static str, &Picture) {
         let [before, after, gif, webp, tall] = pictures;
         match (self, side) {
+            (Self::Video, _) => ("sunset.mp4", after),
             (Self::Description | Self::Evidence, _) => ("Canvas", before),
             (Self::Settings, MediaSide::Before) => (PATH, before),
             (Self::Settings, MediaSide::After) => (PATH, after),
@@ -128,7 +130,10 @@ impl Gallery {
             return self.reveal_sample(&self.playback_anchor, cx);
         }
         for (actions, anchor) in &self.posters {
-            if actions.load.is_focused(window) || actions.open.is_focused(window) {
+            if actions.load.is_focused(window)
+                || actions.open.is_focused(window)
+                || actions.view.is_focused(window)
+            {
                 return self.reveal_sample(anchor, cx);
             }
         }
@@ -445,6 +450,23 @@ impl Gallery {
         ]
     }
 
+    fn video_sample(&mut self, action: VideoAction) {
+        use VideoAction::*;
+        self.video_time = match action {
+            Toggle => {
+                self.video_playing = !self.video_playing;
+                return;
+            }
+            Previous => self.video_time.saturating_sub(250),
+            Next => self.video_time + 250,
+            Earlier => self.video_time.saturating_sub(100),
+            Later => self.video_time + 100,
+            Drag(_, ms) | Seek(ms) => ms,
+        }
+        .min(4250);
+        self.video_playing = false;
+    }
+
     /// The viewer over the gallery: the window less a margin, the picture fitted inside.
     pub(super) fn media_viewer(
         &self,
@@ -461,6 +483,14 @@ impl Gallery {
         let close = Self::act(cx, |g, _: (), _, _| g.viewer = None);
         let comparison = matches!(pair, Pair::Settings | Pair::Animation);
         let keys = Self::act(cx, move |g, key: String, window, cx| match key.as_str() {
+            _ if pair == Pair::Video => {
+                if let Some(action) = VideoAction::key(&key, g.video_controls[3].is_focused(window))
+                {
+                    g.video_sample(action);
+                } else if key == "space" && g.viewer_focus.is_focused(window) {
+                    g.video_sample(VideoAction::Toggle);
+                }
+            }
             "left" if comparison => g.viewer = Some((pair, MediaSide::Before)),
             "right" if comparison => g.viewer = Some((pair, MediaSide::After)),
             "enter" => {
@@ -471,7 +501,28 @@ impl Gallery {
             }
             _ => {}
         });
-        let overlay = if pair == Pair::Evidence {
+        let overlay = if pair == Pair::Video {
+            let act = Self::act(cx, |g, a, _, _| g.video_sample(a));
+            let frame = (self.video_time / 250).min(16) + 1;
+            let controls = VideoControls {
+                state: if self.video_playing {
+                    Transport::Playing(frame)
+                } else {
+                    Transport::Paused(frame)
+                },
+                elapsed: self.video_time,
+                duration: 4250,
+                requested: None,
+            };
+            video_overlay(
+                path,
+                2,
+                image_fill(picture.image.clone(), picture.preview, skin, None),
+                skin,
+                window,
+            )
+            .footer(controls.draw(&self.video_controls, skin, act))
+        } else if pair == Pair::Evidence {
             picture_pair_overlay(
                 [
                     ("Settings", Ok(pictures[0].description_preview())),
@@ -869,6 +920,36 @@ mod tests {
             assert!(g.still_focus[1].is_focused(w));
             let ring = g.still_anchors[1].bounds().unwrap().dilate(px(3.));
             assert_eq!(g.scroll.bounds().intersect(&ring), ring);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn timed_poster_opens_the_silent_controls_and_restores_focus(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt;
+        let (gallery, v) = media_gallery(cx);
+        v.simulate_resize(size(px(900.), px(620.)));
+        v.run_until_parked();
+        v.update(|w, c| {
+            w.render_frame(c);
+            gallery.read(c).posters[1].0.view.clone().focus(w, c);
+        });
+        v.run_until_parked();
+        v.update(|w, c| {
+            w.render_frame(c);
+            assert!(w.find(("video-view", 2usize)).visible());
+            w.press("enter", c);
+            assert_eq!(
+                gallery.read(c).viewer,
+                Some((Pair::Video, MediaSide::After))
+            );
+            for _ in 0..5 {
+                w.press("tab", c);
+            }
+            assert_eq!(w.find("video-timeline").focused(), Some(true));
+            w.press("end", c);
+            assert_eq!(gallery.read(c).video_time, 4250);
+            w.press("escape", c);
+            assert!(gallery.read(c).posters[1].0.view.is_focused(w));
         });
     }
 

@@ -126,6 +126,9 @@ pub struct Gallery {
     posters: [(PosterActions, AnchorSlot); 3],
     poster_loaded: bool,
     poster_opened: bool,
+    video_controls: [FocusHandle; 4],
+    video_time: u32,
+    video_playing: bool,
     video_press: PromptPress,
     load_press: PromptPress,
     description_anchor: AnchorSlot,
@@ -211,7 +214,7 @@ impl Gallery {
         let copy_focus = std::array::from_fn(|_| cx.focus_handle());
         let posters = std::array::from_fn(|index| {
             let actions = PosterActions::new(cx);
-            for handle in [&actions.open, &actions.load] {
+            for handle in [&actions.open, &actions.load, &actions.view] {
                 cx.on_focus(handle, window, move |g, _, cx| {
                     g.reveal_sample(&g.posters[index].1, cx)
                 })
@@ -336,6 +339,9 @@ impl Gallery {
             posters,
             poster_loaded: false,
             poster_opened: false,
+            video_controls: std::array::from_fn(|_| cx.focus_handle()),
+            video_time: 0,
+            video_playing: false,
             video_press: PromptPress::default(),
             load_press: PromptPress::default(),
             description_loaded: false,
@@ -2346,7 +2352,11 @@ impl Gallery {
                 .iter()
                 .chain(&self.description_focus)
                 .chain([&self.video_focus])
-                .chain(self.posters.iter().flat_map(|(a, _)| [&a.load, &a.open]))
+                .chain(
+                    self.posters
+                        .iter()
+                        .flat_map(|(a, _)| [&a.load, &a.open, &a.view]),
+                )
                 .chain(&self.still_focus)
                 .chain(&self.copy_focus)
                 .chain(&self.playback_focus)

@@ -57,6 +57,14 @@ impl Gallery {
                     match action {
                         PosterAction::Load => g.poster_loaded = true,
                         PosterAction::Open => g.poster_opened = true,
+                        PosterAction::View => {
+                            g.viewer_return = Some(g.posters[index].0.view.clone());
+                            g.viewer = Some((Pair::Video, MediaSide::After));
+                            g.video_time = 0;
+                            g.video_playing = false;
+                            g.viewer_focus.focus(w, cx);
+                            return;
+                        }
                     }
                     g.posters[index].0.open.focus(w, cx);
                 });
@@ -85,7 +93,7 @@ impl Gallery {
             Some(if self.poster_opened {
                 "Action received. No browser opened."
             } else {
-                "Load uses a bundled still. Only the second video has a known duration."
+                "Open the second video to try the controls on a still. The clock stays stopped."
             }),
             skin,
             div().flex().flex_wrap().gap(SPACE_12).children(samples),
