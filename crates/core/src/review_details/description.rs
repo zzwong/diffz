@@ -15,6 +15,7 @@ mod pairs;
 mod tests;
 mod video;
 
+pub(super) use links::shared_references;
 pub(super) use markup::UNAVAILABLE;
 pub use markup::{filter_media, filter_media_excerpt};
 
@@ -248,7 +249,7 @@ pub fn blocks(review: &Arc<Snapshot>) -> Vec<Block> {
         body,
         &code,
         &comments,
-        Some(&mut |at, visible| {
+        super::Projection::Description(&mut |at, visible| {
             while candidates.peek().is_some_and(|p| p.span.start < at) {
                 candidates.next();
             }

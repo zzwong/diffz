@@ -423,13 +423,17 @@ pub fn reviewed_progress<'a>(
 }
 /// Use this field solely for display; retain the unmodified provider body separately for export and identity.
 pub fn visible_markdown(body: &str) -> String {
-    let Some(code) = markdown::to_mdast(body, &markdown::ParseOptions::gfm())
-        .ok()
-        .and_then(|root| code_ranges(&root))
-    else {
+    let Ok(root) = markdown::to_mdast(body, &markdown::ParseOptions::gfm()) else {
         return "Markdown preview unavailable".into();
     };
-    let (visible, kept) = visible_with(body, &code, &comment_ranges(body, &code), None);
+    let Some(code) = code_ranges(&root) else {
+        return "Markdown preview unavailable".into();
+    };
+    let comments = comment_ranges(body, &code);
+    let Some(references) = description::shared_references(body, &root, &comments) else {
+        return "Markdown preview unavailable".into();
+    };
+    let (visible, kept) = visible_with(body, &code, &comments, Projection::Shared(references));
     finish_text(visible, kept)
 }
 
@@ -461,12 +465,18 @@ fn comment_ranges(body: &str, code: &[Range<usize>]) -> Vec<Range<usize>> {
 
 // A structured projection handles images at original, visible positions only.
 type Project<'a> = dyn FnMut(usize, &mut String) -> Option<usize> + 'a;
+enum Projection<'a> {
+    Shared(std::collections::BTreeMap<usize, (usize, String)>),
+    Description(&'a mut Project<'a>),
+}
+
 fn visible_with(
     body: &str,
     code: &[Range<usize>],
     comments: &[Range<usize>],
-    mut project: Option<&mut Project<'_>>,
+    mut project: Projection<'_>,
 ) -> (String, Vec<Range<usize>>) {
+    let shared = matches!(project, Projection::Shared(_));
     let mut visible = String::with_capacity(body.len());
     let mut kept_code = Vec::new();
     let (mut at, mut line_end, mut next_code) = (0, 0, 0);
@@ -490,7 +500,7 @@ fn visible_with(
             separate_code_delimiters(&mut visible, text, comment_gap);
             let start = visible.len();
             visible.push_str(text);
-            if project.is_none() {
+            if shared {
                 kept_code.push(start..visible.len());
             }
             comment_gap = false;
@@ -501,13 +511,7 @@ fn visible_with(
             line_end = body[at..].find('\n').map_or(body.len(), |i| at + i + 1);
         }
         let rest = &body[at..line_end];
-        if let Some(end) = project
-            .as_mut()
-            .and_then(|replace| replace(at, &mut visible))
-        {
-            comment_gap = false;
-            at = end;
-        } else if project.is_none()
+        if shared
             && rest
                 .get(..4)
                 .is_some_and(|s| s.eq_ignore_ascii_case("<img"))
@@ -528,7 +532,7 @@ fn visible_with(
                         && rest.starts_with(['(', '[', ':'])))
             {
                 visible.push(' ');
-            } else if comment_gap && project.is_some() {
+            } else if comment_gap && !shared {
                 // A removed comment must not join the two halves of an image opener.
                 if visible.ends_with('!') && rest.starts_with('[') {
                     visible.push_str("<!---->");
@@ -542,10 +546,22 @@ fn visible_with(
                     visible.replace_range(i..i + 1, "&lt;");
                 }
             }
-            let c = rest.chars().next().unwrap();
-            visible.push(c);
+            // Record link positions only after separating joined delimiters.
+            let replacement = match &mut project {
+                Projection::Description(replace) => replace(at, &mut visible),
+                Projection::Shared(edits) => edits.get(&at).map(|(end, text)| {
+                    visible.push_str(text);
+                    *end
+                }),
+            };
+            if let Some(end) = replacement {
+                at = end;
+            } else {
+                let c = rest.chars().next().unwrap();
+                visible.push(c);
+                at += c.len_utf8();
+            }
             comment_gap = false;
-            at += c.len_utf8();
         }
     }
 

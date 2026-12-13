@@ -142,7 +142,7 @@ pub(super) fn candidates<'a>(
     let mut found = BTreeMap::new();
     for line in body.split(['\r', '\n']) {
         let token = line.trim();
-        let Some((prefix, address)) = line::address(token) else {
+        let Some((prefix, address, _)) = line::address(token) else {
             continue;
         };
         let folded = address.to_ascii_lowercase();
@@ -187,10 +187,50 @@ pub(super) fn candidates<'a>(
     found
 }
 
+// A caption can lose its brackets when its destination is withheld. Escape
+// the scheme before a later parse can turn the line into a card or autolink.
+pub(super) fn caption(
+    body: &str,
+    label: Range<usize>,
+    code: &[Range<usize>],
+) -> Vec<(Range<usize>, &'static str)> {
+    let mut edits = Vec::new();
+    for line in body[label].split(['\r', '\n']) {
+        let token = line.trim();
+        let angle = token.strip_prefix('<').and_then(|s| s.strip_suffix('>'));
+        let raw = angle.unwrap_or(token);
+        let Some((_, url, colon)) = line::address(raw) else {
+            continue;
+        };
+        let start = raw.as_ptr() as usize - body.as_ptr() as usize;
+        if html::inside(code, start)
+            || !recognized(url.trim_end_matches('>'))
+            || url.contains(['@', '?'])
+        {
+            continue;
+        }
+        edits.push((start + colon.start..start + colon.end, "\\:"));
+        // Without the autolink, inline Markdown can consume filename
+        // punctuation (for example, emphasis in `_demo_.mp4`). Character
+        // references already decode as literal text.
+        for (offset, _) in raw.match_indices(['_', '*', '~', '`', '[', ']', '<', '>', '\\']) {
+            let at = start + offset;
+            edits.push((at..at, "\\"));
+        }
+        if angle.is_some() {
+            // Autolink delimiters aren't part of the visible address.
+            let end = start + raw.len();
+            edits.push((start - 1..start, ""));
+            edits.push((end..end + 1, ""));
+        }
+    }
+    edits
+}
+
 #[derive(Default)]
 pub(super) struct Prose {
     parts: Vec<Passage>,
-    pub(super) withheld: Vec<usize>,
+    pub(super) withheld: markup::Withheld,
     continued: bool,
     cards: usize,
 }
@@ -222,9 +262,10 @@ impl Prose {
                 name,
                 paragraph_end,
             } if self.cards < MAX_VIDEOS => (name, paragraph_end),
-            // In older descriptions a reference definition could turn the label into a link.
+            // A saved body can still hold a credentialed upload. A reference
+            // definition must not turn its replacement label into a link.
             Content::Unavailable(Media::Image) => {
-                self.withheld.push(text.len());
+                self.withheld.inserted.push(text.len());
                 text.push_str(markup::ESCAPED_UNAVAILABLE);
                 return video.end;
             }
