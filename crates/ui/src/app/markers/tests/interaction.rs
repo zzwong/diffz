@@ -1,7 +1,7 @@
 use super::*;
 use gpui_kit::{InputEvent, KeyDownEvent, KeyUpEvent, Keystroke};
 
-fn press(w: &mut Window, c: &mut App, key: &'static str, held: bool) -> bool {
+pub(super) fn press(w: &mut Window, c: &mut App, key: &'static str, held: bool) -> bool {
     let event = KeyDownEvent {
         keystroke: Keystroke::parse(key).unwrap(),
         is_held: held,
@@ -12,7 +12,7 @@ fn press(w: &mut Window, c: &mut App, key: &'static str, held: bool) -> bool {
     handled
 }
 
-fn release(w: &mut Window, c: &mut App, key: &'static str) {
+pub(super) fn release(w: &mut Window, c: &mut App, key: &'static str) {
     let event = KeyUpEvent {
         keystroke: Keystroke::parse(key).unwrap(),
     };
@@ -20,7 +20,7 @@ fn release(w: &mut Window, c: &mut App, key: &'static str) {
     w.render_frame(c);
 }
 
-fn saved(opened: &mut Opened, line: u32) {
+pub(super) fn saved(opened: &mut Opened, line: u32) {
     opened.drafts.push(Draft {
         id: DraftId("saved".into()),
         file: opened.snapshot.patch.files[0].id.clone(),
@@ -211,7 +211,12 @@ fn marker_reports_include_overlapping_threads_at_the_moving_end(cx: &mut TestApp
                     )
                 });
                 assert_eq!(menu.choices[0], Target::Thread(1));
-                assert_eq!(menu.choices.len(), if split { 2 } else { 4 });
+                assert_eq!(menu.choices.len(), if split { 3 } else { 6 });
+                assert!(menu.choices.contains(&Target::NewComment(Side::Right, 20)));
+                assert_eq!(
+                    menu.choices.contains(&Target::NewComment(Side::Left, 10)),
+                    !split
+                );
                 assert_eq!(menu.choices.contains(&Target::Thread(3)), !split);
                 w.press("enter", c);
                 let a = app.read(c);
@@ -374,14 +379,16 @@ fn marker_enter_reveals_and_opens_without_repeating_into_the_list(cx: &mut TestA
 #[gpui_kit::test]
 fn marker_release_cannot_choose_from_a_replacement_list(cx: &mut TestAppContext) {
     for repaint in [false, true] {
-        replacement_release(cx, repaint);
+        for choice in [1, 3] {
+            replacement_release(cx, repaint, choice);
+        }
     }
 }
 
-fn replacement_release(cx: &mut TestAppContext, repaint: bool) {
+fn replacement_release(cx: &mut TestAppContext, repaint: bool, choice: usize) {
     let (app, cx) = setup(cx);
     cx.simulate_keystrokes("m enter");
-    let hit = cx.update(|w, _| w.find(("marker-choice", 1usize)).bounds().center());
+    let hit = cx.update(|w, _| w.find(("marker-choice", choice)).bounds().center());
     cx.simulate_mouse_down(hit, MouseButton::Left, Default::default());
     cx.update(|w, c| {
         app.update(c, |a, c| {
@@ -417,7 +424,7 @@ fn marker_choice_uses_the_live_cursor_before_the_first_paint(cx: &mut TestAppCon
             a.files_visible = false;
             a.files_peek.open = true;
             assert!(a.open_marker(w, c));
-            for key in ["end", "space"] {
+            for key in ["end", "up", "space"] {
                 a.handle_keys(
                     &KeyDownEvent {
                         keystroke: Keystroke::parse(key).unwrap(),
@@ -501,6 +508,11 @@ fn marker_fallback_preserves_old_context_and_long_numbers(cx: &mut TestAppContex
         cx.simulate_click(hit, Default::default());
         cx.update(|w, c| {
             w.render_frame(c);
+            let menu = app.read(c).marker_panel.as_ref().unwrap();
+            assert_eq!(menu.choices[0], Target::Report(0));
+            assert_eq!(menu.choices[1], Target::NewComment(Side::Left, 999998));
+            assert_eq!(menu.choices.len(), if split { 2 } else { 3 });
+            w.press("enter", c);
             assert_eq!(app.read(c).marker_panel.as_ref().unwrap().report, Some(0));
             assert!(!app.read(c).status.contains("1 item"));
             w.press("escape", c);

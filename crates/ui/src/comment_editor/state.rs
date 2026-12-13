@@ -43,7 +43,7 @@ pub(crate) struct ComposerState {
     pub reply_controls: Vec<FocusHandle>,
     /// The roots chosen in the gutter, not threads from the opposite split lane.
     pub reading_threads: Vec<u64>,
-    pub from_marker: bool,
+    pub from_gutter: bool,
     pub comment_preview: bool,
     pub comment_slash: Option<SlashMenu>,
     pub comment_slash_range: Option<Range<usize>>,
@@ -82,7 +82,7 @@ impl ComposerState {
             menu_target: None,
             reply_controls: Vec::new(),
             reading_threads: vec![],
-            from_marker: false,
+            from_gutter: false,
             comment_preview: false,
             comment_slash: None,
             comment_slash_range: None,
@@ -203,7 +203,7 @@ impl ComposerState {
         self.menu_target = None;
         self.reply_controls.clear();
         self.reading_threads.clear();
-        self.from_marker = false;
+        self.from_gutter = false;
         self.comment_preview = false;
         self.comment_slash = None;
         self.comment_slash_range = None;

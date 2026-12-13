@@ -37,6 +37,7 @@ pub(super) fn sample(skin: Skin) -> Div {
                 ),
         )
     };
+    let report = |level| row(severity_label(level), false, Some(level), 1, false, false);
     block(
         "markers",
         "Line markers",
@@ -44,10 +45,10 @@ pub(super) fn sample(skin: Skin) -> Div {
         skin,
         vec![
             row("Conversation", true, None, 1, false, false),
-            row("Note", false, Some(Note), 1, false, false),
-            row("Information", false, Some(Info), 1, false, false),
-            row("Warning", false, Some(Warning), 1, false, false),
-            row("Error", false, Some(Error), 1, false, false),
+            report(Note),
+            report(Info),
+            report(Warning),
+            report(Error),
             row("Three items · focus", true, Some(Warning), 3, true, false),
             row("Twelve items · hover", true, Some(Error), 12, false, true),
         ],
