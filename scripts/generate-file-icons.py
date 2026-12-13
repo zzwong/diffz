@@ -163,6 +163,11 @@ def artwork(key, data):
         coords = data.split(b' d="')[1].split(b'"')[0].decode("ascii")
         data = (f'<svg xmlns="{SVG_NS}" viewBox="0 0 24 24">'
                 f'<path fill="{fill}" d="{coords}"/></svg>').encode("ascii")
+    if key == "toml":
+        # One asset serves both skins. Keep the previous T, which is legible
+        # on both, rather than the pale T intended only for dark surfaces.
+        require(data.count(b'fill="#cfd8dc"') == 1, "unexpected TOML artwork")
+        data = data.replace(b'fill="#cfd8dc"', b'fill="#78909c"') + b"\n"
     validate_svg(data)
     return data
 
@@ -237,7 +242,7 @@ def generate(archive):
     source = f"https://github.com/material-extensions/vscode-material-icon-theme/tree/{COMMIT}"
     intro = f"""The file icons in `crates/ui/icons` come from [Material Icon Theme {VERSION}]({source}) under the MIT license.
 Product names and logos belong to their respective owners. Their use identifies files and does not imply endorsement.
-Kotlin and Maven use solid fills instead of gradients.
+Kotlin and Maven use solid fills instead of gradients. TOML uses a blue-grey letter on both skins.
 """
     sources = [
         "# File icon sources", "", intro,

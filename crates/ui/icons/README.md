@@ -35,7 +35,9 @@ cargo test --locked -p diffz-ui --lib -- icons:: design::file_icon::
 The script checks SHA-512 before decompression and reads only the manifest,
 license and selected SVG members. It keeps inert geometry and solid fills.
 For the two originals with gradients it checks their individual digests and
-copies only path coordinates into new solid shapes. The SVG check rejects
+copies only path coordinates into new solid shapes. Both skins share the
+same artwork, so the recipe uses the `pnpm_light` grid and keeps the TOML
+letter blue-grey for visibility on both surfaces. The SVG check rejects
 references, including local ones. Cargo uses the checked-in output directly.
 
 For a new release, check `dist.integrity`, `dist.tarball` and `gitHead` in the

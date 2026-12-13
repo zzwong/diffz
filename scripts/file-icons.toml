@@ -7,6 +7,8 @@ suffixes = "csv tsv d.ts d.mts d.cts wasm wat"
 [aliases]
 archive = "zip"
 github-actions = "github-actions-workflow"
+# The other variant loses half the grid against the light surface.
+pnpm = "pnpm_light"
 react-ts = "react_ts"
 shell = "console"
 visual-basic = "visualstudio"

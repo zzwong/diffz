@@ -13,7 +13,7 @@ each with its own license. `about.toml` and `deny.toml` drive `cargo about` and
 
 The file icons in `crates/ui/icons` come from [Material Icon Theme 5.41.0](https://github.com/material-extensions/vscode-material-icon-theme/tree/fc676cab6b20f7db908c22bebc518a51349bf8e0) under the MIT license.
 Product names and logos belong to their respective owners. Their use identifies files and does not imply endorsement.
-Kotlin and Maven use solid fills instead of gradients.
+Kotlin and Maven use solid fills instead of gradients. TOML uses a blue-grey letter on both skins.
 
 - `file.svg` from `icons/document.svg`
 - `file-archive.svg` from `icons/zip.svg`
@@ -66,7 +66,7 @@ Kotlin and Maven use solid fills instead of gradients.
 - `file-pdf.svg` from `icons/pdf.svg`
 - `file-perl.svg` from `icons/perl.svg`
 - `file-php.svg` from `icons/php.svg`
-- `file-pnpm.svg` from `icons/pnpm.svg`
+- `file-pnpm.svg` from `icons/pnpm_light.svg`
 - `file-prisma.svg` from `icons/prisma.svg`
 - `file-proto.svg` from `icons/proto.svg`
 - `file-python.svg` from `icons/python.svg`

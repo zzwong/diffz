@@ -2,7 +2,7 @@
 
 The file icons in `crates/ui/icons` come from [Material Icon Theme 5.41.0](https://github.com/material-extensions/vscode-material-icon-theme/tree/fc676cab6b20f7db908c22bebc518a51349bf8e0) under the MIT license.
 Product names and logos belong to their respective owners. Their use identifies files and does not imply endorsement.
-Kotlin and Maven use solid fills instead of gradients.
+Kotlin and Maven use solid fills instead of gradients. TOML uses a blue-grey letter on both skins.
 
 [Archive](https://registry.npmjs.org/material-icon-theme/-/material-icon-theme-5.41.0.tgz) · [Registry metadata](https://registry.npmjs.org/material-icon-theme/5.41.0) · [License](LICENSE-Material)
 
@@ -61,7 +61,7 @@ Bundled file | Archive member | License
 `file-pdf.svg` | `package/icons/pdf.svg` | MIT
 `file-perl.svg` | `package/icons/perl.svg` | MIT
 `file-php.svg` | `package/icons/php.svg` | MIT
-`file-pnpm.svg` | `package/icons/pnpm.svg` | MIT
+`file-pnpm.svg` | `package/icons/pnpm_light.svg` | MIT
 `file-prisma.svg` | `package/icons/prisma.svg` | MIT
 `file-proto.svg` | `package/icons/proto.svg` | MIT
 `file-python.svg` | `package/icons/python.svg` | MIT
