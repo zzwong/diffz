@@ -1,12 +1,44 @@
 # Linux
 
-The [release installer](../README.md#installing) selects a matching x86_64
-package or installs the portable archive in your home directory. The archive
-requires glibc 2.43 or newer. Check your system with `ldd --version`.
+Launch Diffz inside a graphical session with a Vulkan driver appropriate for
+your GPU. The desktop backend supports Wayland and X11. Build commands below
+run from the repository root.
 
-Build commands below run from the repository root. Launch Diffz inside a
-graphical session with a Vulkan driver appropriate for your GPU. The desktop
-backend supports Wayland and X11.
+## Release installer and packages
+
+The [release installer](../README.md#installing) verifies the download against
+`SHA256SUMS` before installing the latest release:
+
+- On x86_64 Linux, it uses `dnf` for Fedora, `apt-get` for Debian and Ubuntu,
+  and `pacman` for Arch Linux and derivatives such as Omarchy. It uses `sudo`
+  unless you are root. Debian and Ubuntu derivatives such as Linux Mint get the
+  DEB for their base release when the installer recognizes its codename.
+- On OSTree systems and SteamOS, with `--user`, or when no package or package
+  manager matches, it installs the portable archive without `sudo`. It runs
+  `diffz --version` before copying files to `~/.local/bin` and `~/.local/share`
+  (or `XDG_BIN_HOME` and `XDG_DATA_HOME`). Put the bin directory on your
+  desktop session's `PATH` so the launcher can find `diffz`.
+
+The Linux portable archive is built on Fedora 44 for **current distributions
+with glibc 2.43 or newer** and compatible runtime libraries. Check your system
+with `ldd --version`. On Debian 12, Debian 13, and Ubuntu 24.04, run the
+installer without `--user` to get the matching DEB. If no package matches your
+system, [build from source](#build-from-source).
+
+For manual downloads, get the matching asset and the combined `SHA256SUMS` file
+from the [GitHub Releases page](https://github.com/zzwong/diffz/releases). Each
+release includes an x86_64 RPM, an x86_64 portable `.tar.gz` archive, an x86_64
+Arch Linux package, and distro-specific `amd64` DEBs for Debian 12, Debian 13,
+Ubuntu 24.04 LTS, and Ubuntu 26.04 LTS. Verify the downloaded file before
+installing or unpacking it:
+
+```sh
+sha256sum -c --ignore-missing SHA256SUMS
+```
+
+`--ignore-missing` checks the matching local asset without requiring every
+release asset to be downloaded. See [Installing diffz](install.md) for
+installer flags (`--dry-run`, `--version`, `--user`) and uninstall steps.
 
 ## Build from source
 
@@ -187,14 +219,10 @@ differs. Building the package does not need root. It includes the executable,
 desktop entry, scalable icon, AppStream metadata, license, and package changelog.
 APT installs dependencies automatically; installing the binary alone does not.
 
-For a published release, download the `.deb` built for your exact distribution
-and `amd64` architecture from the [GitHub Releases page](https://github.com/zzwong/diffz/releases),
-together with the combined `SHA256SUMS` file. Verify the downloaded package with
-`sha256sum -c --ignore-missing SHA256SUMS` before installing it. The
-`--ignore-missing` option checks the matching local asset without requiring
-every release asset to be downloaded. The combined manifest covers the Debian
-and Ubuntu packages along with the other Linux release assets; standalone
-workflow artifacts are build outputs, not public release downloads.
+For a published release, download the `.deb` for your exact distribution and
+`amd64` architecture together with the combined `SHA256SUMS` file as described
+under [Release installer and packages](#release-installer-and-packages).
+Standalone workflow artifacts are build outputs, not public release downloads.
 
 The helper derives linked-library requirements with `dpkg-shlibdeps`, including
 minimum ABI versions and distribution-specific names such as `libssl3t64`.
@@ -265,6 +293,7 @@ directory and launcher, see `make run` and `make install-dev` in
 
 Launch Diffz from the application menu or open a patch with `diffz change.patch`.
 Git, GitHub CLI and GitLab CLI enable their corresponding review sources.
+
 ### Code fonts
 
 On Linux, Diffz resolves the system's `monospace` alias with Fontconfig at
