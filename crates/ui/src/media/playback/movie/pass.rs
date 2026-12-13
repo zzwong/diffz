@@ -26,14 +26,23 @@ impl Workbench {
         }));
     }
 
-    // Keep short bursts of forward steps in one pass, but release a paused
-    // child well before its no-credit timeout. Resume starts at the next index.
-    pub(super) fn park_movie(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let movie = self.media.playback.movie.as_ref().unwrap();
-        if movie.reader.is_some() && movie.index != movie.last() {
+    // A picture gets one grace period, starting at its first pause or
+    // missed paint deadline. Only new credit earns another one.
+    pub(in crate::media::playback) fn park_movie(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let player = &self.media.playback;
+        if player.job.is_none()
+            && let Some(movie) = &player.movie
+            && movie.reader.is_some()
+            && !movie.credit
+            && movie.index != movie.last()
+        {
             self.movie_timer(
                 Duration::from_millis(600),
-                |app, _, _| app.media.playback.movie.as_mut().unwrap().cancel_pass(),
+                |app, _, _| app.media.playback.movie.as_mut().unwrap().reader = None,
                 w,
                 cx,
             );
@@ -45,6 +54,9 @@ impl Workbench {
         let movie = player.movie.as_mut().unwrap();
         let Some(index) = movie.target else { return };
         if let Some(reader) = &mut movie.reader {
+            // A parked reader may resume before its expiry. Never let that
+            // timer cancel the next pull or hide a decoder failure.
+            player.job = None;
             if !movie.credit && reader.advance().is_err() {
                 return self.movie_failed(DECODE, w, cx);
             }

@@ -448,6 +448,81 @@ fn movie_throttle_cannot_cross_escape_or_close(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn movie_toggles_cannot_renew_an_idle_reader(cx: &mut TestAppContext) {
+    let (blobs, clip, app, v) = setup_times(cx, &[0, 1000, 2000, 3000, 4000]);
+    key(v, "enter");
+    key(v, ".");
+    let frame = image(&app, v);
+    tick(v, 450);
+    for _ in 0..4 {
+        key(v, "space");
+        tick(v, 150);
+        key(v, "space");
+        tick(v, 400);
+        position(v, "Paused · Frame 2");
+    }
+    assert_eq!(clip.0.lock().unwrap().dropped, 1);
+    assert!(Arc::ptr_eq(&frame, &image(&app, v)));
+    drop(frame);
+    key(v, "space");
+    tick(v, 399);
+    position(v, "Playing · Frame 2");
+    tick(v, 1);
+    position(v, "Playing · Frame 3");
+    tick(v, 1000);
+    position(v, "Playing · Frame 4");
+    tick(v, 1000);
+    position(v, "Ended · Frame 4");
+    let trace = clip.0.lock().unwrap();
+    assert_eq!(trace.opens, 1);
+    assert_eq!(trace.starts, [1, 2]);
+    assert_eq!(trace.credits, [3]);
+    assert_eq!(*blobs.videos.lock().unwrap(), [0]);
+}
+
+#[gpui_kit::test]
+fn movie_idle_expiry_during_resume_keeps_the_next_step(cx: &mut TestAppContext) {
+    let (blobs, clip, _, v) = setup_times(cx, &[0, 1000, 2000, 3000, 4000]);
+    key(v, "enter");
+    key(v, "space");
+    tick(v, 1000);
+    position(v, "Playing · Frame 2");
+    tick(v, 750);
+    key(v, "space");
+    tick(v, 500);
+    key(v, "space");
+    tick(v, 99);
+    assert_eq!(clip.0.lock().unwrap().dropped, 0);
+    tick(v, 1);
+    assert_eq!(clip.0.lock().unwrap().dropped, 1);
+    position(v, "Playing · Frame 2");
+    key(v, ".");
+    tick(v, 150);
+    position(v, "Paused · Frame 3");
+    let trace = clip.0.lock().unwrap();
+    assert_eq!(trace.opens, 1);
+    assert_eq!(trace.starts, [1, 2]);
+    assert!(trace.credits.is_empty());
+    assert_eq!(*blobs.videos.lock().unwrap(), [0]);
+}
+
+#[gpui_kit::test]
+fn movie_unpainted_picture_cannot_keep_a_reader_parked(cx: &mut TestAppContext) {
+    let (_, clip, _, v) = setup(cx);
+    key(v, "enter");
+    key(v, "space");
+    v.simulate_resize(size(px(900.), px(80.)));
+    tick(v, 100);
+    tick(v, 40);
+    tick(v, 600);
+    assert_eq!(clip.0.lock().unwrap().dropped, 1);
+    v.simulate_resize(size(px(900.), px(620.)));
+    settle(v);
+    position(v, "Playing · Frame 3");
+    assert_eq!(clip.0.lock().unwrap().starts, [1, 2]);
+}
+
+#[gpui_kit::test]
 fn movie_slow_steps_outlive_many_parked_passes(cx: &mut TestAppContext) {
     let (blobs, clip, _, v) = setup(cx);
     key(v, "enter");

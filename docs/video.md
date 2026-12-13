@@ -101,9 +101,15 @@ that frame, even in a one-frame clip. Pause keeps the remaining delay.
 If the delay has already expired, resuming requests the next frame without
 waiting again. Motion settings do not change playback timing.
 
-After 600 ms paused, the viewer releases an idle decoder. Resuming or
-stepping forward then needs a new pass. Stepping back, seeking and
-replaying can also start passes. Returning to the poster alone needs none.
+The first pause on a frame starts a 600 ms timer. Stepping to a frame
+counts as a pause. If the frame delay ends before the viewer paints the
+picture, that also starts the timer. Play and Pause on the same frame
+never restart it. When the timer expires, the viewer releases the idle
+decoder but keeps the picture and its remaining delay. The next frame
+needs a new pass.
+
+Stepping back, seeking and replaying can also start passes. Returning to
+the poster alone needs none.
 Each opening allows **16 starts in any one second**, including cancelled
 attempts. During a burst the controls stay available and only the latest
 target waits for a start. Esc cancels the wait. There is no lifetime count
