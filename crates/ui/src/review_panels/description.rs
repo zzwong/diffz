@@ -3,7 +3,8 @@ use crate::{
     app::Workbench,
     design::{DescriptionImage, ImageMat, SPACE_8, Shown, description_text, description_video},
     media::{
-        Description, ImageState, Occurrence, Part, Section, ViewerAt, project, projects_description,
+        Description, ImageKey, ImageState, Occurrence, Part, Section, ViewerAt, project,
+        projects_description,
     },
     theme::Ground,
 };
@@ -304,9 +305,14 @@ impl Workbench {
         }
         // The scroll clip, not the preferred panel width or an estimated row
         // count, determines demand. Query after layout on every scroll frame.
-        // A file switch can release a pressure notice without moving the mat.
-        let mut previous = description.visible.clone();
-        previous.retain(|&i| self.media.image_state(i).is_some());
+        // A comparison can release space without moving a single mat.
+        let previous = description.visible.clone();
+        let retry = self.media.store.as_ref().is_some_and(|store| {
+            previous.iter().any(|&i| {
+                let key = ImageKey::Description(i);
+                store.state(&key).is_none() || store.can_retry(&key)
+            })
+        });
         let this = cx.weak_entity();
         column
             .on_key_down(cx.listener(move |app, event, window, _| {
@@ -323,7 +329,7 @@ impl Workbench {
                     .iter()
                     .filter_map(|(mat, i)| mat.bounds()?.intersects(&clip).then_some(*i))
                     .collect();
-                if previous != visible {
+                if previous != visible || retry {
                     let this = this.clone();
                     window.defer(cx, move |window, cx| {
                         let _ = this.update(cx, |app, cx| {

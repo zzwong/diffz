@@ -595,7 +595,11 @@ impl Workbench {
                     } else {
                         body.child(note(
                             "compare-limit",
-                            "The comparison exceeds the image memory limit.",
+                            if state.memory_limited {
+                                "The comparison exceeds the image memory limit."
+                            } else {
+                                "Comparison unavailable."
+                            },
                             skin,
                             Ground::Base,
                         ))
@@ -616,14 +620,7 @@ impl Workbench {
         };
         if mode == Mode::Onion {
             // Keep the mat and slider still as each replacement arrives.
-            let shown = state.shown_percent();
-            let status = if state.pending() && t != shown {
-                format!("Updating… Showing {shown}% After.")
-            } else if t != shown {
-                "Memory limit reached. Showing Before.".to_string()
-            } else {
-                format!("Showing {shown}% After.")
-            };
+            let status = state.onion_status();
             label.push_str(&format!(". {status}"));
             body = body.child(
                 media_note(Some(status.clone()), skin, Ground::Base)
@@ -705,7 +702,12 @@ impl Workbench {
         else {
             return;
         };
-        let next = store.finish(job.generation, &job.key, outcome);
+        let compare = &mut self.media.compare;
+        let next = store.finish_with_reclaim(job.generation, &job.key, outcome, |store, bytes| {
+            if compare.pending() {
+                compare.make_room(store, bytes);
+            }
+        });
         if let ImageKey::Description(i) = job.key
             && let Some(ImageState::Ready(ready)) = store.state(&job.key)
             && let Some(Part::Image(image)) = self
