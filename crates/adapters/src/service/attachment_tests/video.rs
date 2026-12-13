@@ -34,6 +34,93 @@ fn fetch(
         .fetch_video(s, source, prompt, &Cancellation::default())
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn poster_consumers_only_read_the_startup_probe() {
+    use diffz_core::media::video::Failure::{Unavailable, Unsupported};
+
+    // Discovery lasts for the process. Isolate each installation without
+    // changing PATH or warming the cache for other tests.
+    const CASE: &str = "DIFFZ_TEST_POSTER_PROBE";
+    let Ok(case) = std::env::var(CASE) else {
+        for (case, listing) in [
+            ("missing", ""),
+            ("rejected", " V..... h264_v4l2m2m (codec h264)"),
+            ("ready", " V....D libopenh264"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            // The child fixture writes its own fake provider scripts.
+            for tool in ["cat", "chmod"] {
+                std::os::unix::fs::symlink(resolve_program(tool).unwrap(), dir.path().join(tool))
+                    .unwrap();
+            }
+            if !listing.is_empty() {
+                write_executable(
+                    &dir.path().join("ffmpeg"),
+                    &format!(
+                        r#"#!/usr/bin/python3 -I
+import os, sys
+assert sys.argv[1:] == ['-hide_banner', '-decoders'] and not sys.stdin.buffer.read()
+marker = sys.argv[0]+'.probe'
+os.mkdir(marker+'.again' if os.path.exists(marker) else marker)
+print('{listing}')
+"#
+                    ),
+                );
+            }
+            let status = Command::new(std::env::current_exe().unwrap())
+                .arg("poster_consumers_only_read_the_startup_probe")
+                .env("PATH", dir.path())
+                .env(CASE, case)
+                .status()
+                .unwrap();
+            assert!(status.success(), "{case}");
+            assert_eq!(dir.path().join("ffmpeg.probe").exists(), case != "missing");
+            assert!(!dir.path().join("ffmpeg.probe.again").exists());
+        }
+        return;
+    };
+
+    let f = Fixture::new();
+    let s = f.open(ASSET);
+    let source = cards(&s).remove(0);
+    let prompt = video_prompt(&s, &source).unwrap();
+    let read = || {
+        f.services
+            .read_video_poster(&s, &source, prompt.clone(), Cancellation::default())
+            .err()
+    };
+    assert!(f.services.video_prompt(&s, &source).is_none());
+    assert!(read() == Some(VideoFailure::Preview(Unavailable)));
+    assert!(f.calls().is_empty());
+
+    let ready = case == "ready";
+    let found = crate::video::discover();
+    assert_eq!(found.is_some(), case != "missing");
+    assert_eq!(
+        found.and_then(|(_, name)| name),
+        ready.then_some("libopenh264")
+    );
+    for _ in 0..3 {
+        let current = cards(&s).remove(0);
+        assert!(f.services.video_prompt(&s, &current) == ready.then(|| prompt.clone()));
+    }
+    assert!(f.calls().is_empty());
+    if ready {
+        f.expect(&[(ASSET, 16)]);
+        f.reply(
+            1,
+            "200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 4",
+            b"demo",
+        );
+        assert!(read() == Some(VideoFailure::Preview(Unsupported)));
+        assert_eq!(f.calls(), "dns\ncurl\n");
+    } else {
+        assert!(read() == Some(VideoFailure::Preview(Unavailable)));
+        assert!(f.calls().is_empty());
+    }
+}
+
 #[test]
 fn only_a_disclosed_literal_occurrence_in_this_github_pr_can_start_dns() {
     let f = Fixture::new();

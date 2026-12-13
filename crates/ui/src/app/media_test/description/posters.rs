@@ -4,7 +4,7 @@ use crate::{
     media::{OpenedReviews, RETAINED_BYTES},
 };
 use geometry::{down, up};
-use gpui_kit::{InputEvent, MouseButton, Role, ScrollEvent};
+use gpui_kit::{InputEvent, MouseButton, Role, ScrollEvent, test::TestQueryExt};
 
 const URL: &str = "https://github.com/user-attachments/assets/clip.mp4";
 const PANEL: &str = "overview-scroll-description";
@@ -91,6 +91,9 @@ fn posters_require_fresh_approval_and_retire_on_identical_refresh(cx: &mut TestA
     v.update(|w, cx| {
         assert_eq!(*blobs.videos.lock().unwrap(), [0, second]);
         assert!(w.find(("video-poster", second)).visible());
+        assert!(w.try_find(("video-duration", second)).is_none());
+        assert!(w.try_find_by_label("Play").is_none());
+        assert_eq!(w.find(("video-open", second)).focused(), Some(true));
         let media = &app.read(cx).media;
         let d = media.description.as_ref().unwrap();
         assert!(d.pictures.as_ref().unwrap().is_empty());
