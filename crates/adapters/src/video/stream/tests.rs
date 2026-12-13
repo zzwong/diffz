@@ -1,5 +1,8 @@
 use super::{Ffmpeg, Movie};
-use crate::{fake_cli::write_executable, video::tests::clip};
+use crate::{
+    fake_cli::write_executable,
+    video::{probe::Probe, tests::clip},
+};
 use diffz_core::{
     media::video::{
         Clip, Decoder, FRAME_BYTES,
@@ -22,6 +25,10 @@ struct Fake {
 }
 impl Fake {
     fn new(code: &str) -> Self {
+        Self::advertising("sys.exit(44)", "h264", code)
+    }
+    fn advertising(probe: &str, codec: &str, code: &str) -> Self {
+        let probe = probe.replace('\n', "\n    ");
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ffmpeg");
         let python = crate::process::resolve_program("python3").unwrap();
@@ -35,9 +42,21 @@ assert os.getcwd()=='/' and os.getpgrp()==os.getpid()
 for key, n in [(resource.RLIMIT_AS,768<<20),(resource.RLIMIT_CPU,6),(resource.RLIMIT_FSIZE,0),(resource.RLIMIT_CORE,0)]:
     assert resource.getrlimit(key)==(n,n)
 a=sys.argv[1:]
+if a==['-hide_banner','-decoders']:
+    assert os.readlink('/proc/self/fd/0')=='/dev/null'
+    marker=sys.argv[0]+'.probed'
+    os.mkdir(marker+'.again' if os.path.exists(marker) else marker)
+    {probe}
+    sys.exit(0)
+if os.path.exists(sys.argv[0]+'.decoded'):
+    os.mkdir(sys.argv[0]+'.retry')
+assert '-thread_queue_size' not in a
+assert a.count('-codec_whitelist')==1 and a.count('-c:v')==2
+assert a.index('-codec_whitelist')<a.index('-i') and a.index('-c:v')<a.index('-i')
+assert a[a.index('-c:v', a.index('-i'))+1]=='rawvideo'
 assert a[-1]=='pipe:1' and a[a.index('-i')+1]=='pipe:0'
 assert a.count('-protocol_whitelist')==2 and a.count('pipe')==2
-for flag,value in [('-format_whitelist','mov'),('-codec_whitelist','h264'),('-c:v','h264'),('-enable_drefs','0'),('-use_absolute_path','0'),('-map','0:V:0'),('-max_streams','1'),('-max_pixels','1048576'),('-max_alloc','33554432'),('-filter_buffered_frames','4'),('-fps_mode','passthrough')]:
+for flag,value in [('-format_whitelist','mov'),('-codec_whitelist','{codec}'),('-c:v','{codec}'),('-enable_drefs','0'),('-use_absolute_path','0'),('-map','0:V:0'),('-max_streams','1'),('-max_pixels','1048576'),('-max_alloc','33554432'),('-filter_buffered_frames','4'),('-fps_mode','passthrough')]:
     assert a[a.index(flag)+1]==value
 assert '-report' not in a and '-ss' not in a and '-nostdin' in a
 frame=b'Z'*{FRAME_BYTES}
@@ -48,9 +67,19 @@ frame=b'Z'*{FRAME_BYTES}
         );
         Self { _dir: dir, path }
     }
+    fn probed_once(&self) {
+        assert!(self.path.with_extension("probed").is_dir());
+        assert!(!self.path.with_extension("probed.again").exists());
+    }
+    fn native(&self) -> Ffmpeg {
+        Ffmpeg {
+            path: self.path.clone(),
+            codec: "h264",
+        }
+    }
     fn owner(&self, frames: u32) -> Box<dyn Playback> {
         Arc::new(Movie {
-            program: self.path.clone(),
+            program: self.native(),
             bytes: vec![0; INPUT_LIMIT],
             times: (0..=frames).map(|i| i * 100).collect(),
         })
@@ -68,9 +97,112 @@ fn reaped() {
 }
 
 #[test]
+fn advertised_decoder_is_pinned_across_poster_and_stream() {
+    for (listing, codec) in [
+        (" V....D libopenh264 OpenH264", "libopenh264"),
+        (" V....D libopenh264 OpenH264\\n VFS..D h264 H.264", "h264"),
+    ] {
+        let tool = Fake::advertising(
+            &format!("print('{listing}')"),
+            codec,
+            "sys.stdin.buffer.read()\nos.write(1,frame)\nif '-frames:v' not in a: os.write(1,frame)",
+        );
+        let probe = Probe::default();
+        assert!(probe.decoder().is_none());
+        for _ in 0..2 {
+            assert_eq!(
+                probe.discover(tool.path.parent().unwrap().as_os_str()),
+                Some((tool.path.as_path(), Some(codec)))
+            );
+        }
+        let decoder = probe.decoder().unwrap();
+        let poster = decoder.poster(clip(), &Cancellation::default()).unwrap();
+        assert_eq!(poster.bgra.len(), FRAME_BYTES);
+        let mut owner = poster.clip.unwrap().open();
+        let mut reader = owner.prepare(0).unwrap();
+        thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                let result = owner.run();
+                reaped();
+                result
+            });
+            let first = reader.receive(Duration::from_secs(3)).unwrap().unwrap();
+            assert!(first.bgra == poster.bgra);
+            reader.advance().unwrap();
+            let last = reader.receive(Duration::from_secs(3)).unwrap().unwrap();
+            assert_eq!((last.index, last.start_ms), (1, 40));
+            worker.join().unwrap().unwrap();
+        });
+        tool.probed_once();
+        reaped();
+    }
+}
+
+#[test]
+fn failed_probes_are_final_and_reaped() {
+    for script in [
+        "print(' A....D h264 audio\\n V..... h264_v4l2m2m (codec h264)\\n V..... libopenh264extra')",
+        "print(' V12345 h264 malformed\\n log V..... libopenh264')",
+        "os.write(1,b' V..... h264\\n\\xff')",
+        "print(' V..... h264',flush=True)\nsys.exit(1)",
+        "print(' V..... h264')\nos.write(2,b'private diagnostic')",
+        "os.write(1,b' V..... h264\\n'+b'x'*131073)",
+        "time.sleep(10)",
+        "print(' V..... h264',flush=True)\nos.close(1)\nos.close(2)\ntime.sleep(10)",
+    ] {
+        let tool = Fake::advertising(script, "h264", "sys.exit(42)");
+        let probe = Probe::default();
+        let start = Instant::now();
+        for _ in 0..2 {
+            assert_eq!(
+                probe.discover(tool.path.parent().unwrap().as_os_str()),
+                Some((tool.path.as_path(), None))
+            );
+            assert!(probe.decoder().is_none());
+        }
+        assert!(start.elapsed() < Duration::from_secs(4));
+        tool.probed_once();
+        reaped();
+    }
+}
+
+#[test]
+fn a_failed_decode_does_not_try_another_codec() {
+    let fake = Fake::advertising(
+        "print(' VFS..D h264 H.264\\n V....D libopenh264 OpenH264')",
+        "h264",
+        "os.mkdir(sys.argv[0]+'.decoded')\nsys.exit(1)",
+    );
+    let probe = Probe::default();
+    probe.discover(fake.path.parent().unwrap().as_os_str());
+    let result = probe
+        .decoder()
+        .unwrap()
+        .poster(clip(), &Cancellation::default());
+    assert_eq!(result.err(), Some(Failure::Decoder));
+    assert!(fake.path.with_extension("decoded").is_dir());
+    assert!(!fake.path.with_extension("retry").exists());
+    fake.probed_once();
+    reaped();
+}
+
+#[test]
+fn missing_installation_is_cached() {
+    let dir = tempfile::tempdir().unwrap();
+    let probe = Probe::default();
+    assert_eq!(probe.discover(dir.path().as_os_str()), None);
+    write_executable(
+        &dir.path().join("ffmpeg"),
+        "#!/bin/sh\necho ' V..... h264'\n",
+    );
+    assert_eq!(probe.discover(dir.path().as_os_str()), None);
+    assert!(probe.decoder().is_none());
+}
+
+#[test]
 fn rejects_before_spawn_and_handles_disappearing_tool() {
     let tool = Fake::new("sys.exit(42)");
-    let decoder = Ffmpeg(tool.path.clone());
+    let decoder = tool.native();
     let cancel = Cancellation::default();
     assert_eq!(
         decoder.poster(clip(), &cancel).err(),
@@ -97,7 +229,16 @@ fn unrecognized_executable_never_falls_back_to_a_shell() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("ffmpeg");
     write_executable(&path, ": > \"$0.ran\"\nexit 44\n");
-    let result = Ffmpeg(path).poster(clip(), &Cancellation::default());
+    let probe = Probe::default();
+    assert_eq!(
+        probe.discover(dir.path().as_os_str()),
+        Some((path.as_path(), None))
+    );
+    let result = Ffmpeg {
+        path,
+        codec: "h264",
+    }
+    .poster(clip(), &Cancellation::default());
     reaped();
     assert!(!dir.path().join("ffmpeg.ran").exists());
     assert_eq!(result.err(), Some(Unavailable));
@@ -106,7 +247,7 @@ fn unrecognized_executable_never_falls_back_to_a_shell() {
 #[test]
 fn missing_h264_decoder_fails_without_a_poster() {
     let tool = Fake::new("sys.stderr.write('Unknown decoder: h264\\n')\nsys.exit(234)");
-    let result = Ffmpeg(tool.path).poster(clip(), &Cancellation::default());
+    let result = tool.native().poster(clip(), &Cancellation::default());
     assert_eq!(result.err(), Some(Failure::Decoder));
     reaped();
 }
@@ -115,7 +256,7 @@ fn missing_h264_decoder_fails_without_a_poster() {
 fn only_a_clean_poster_may_close_input_early() {
     let tool = Fake::new("os.close(0)\nos.write(1,frame)");
     let pixels = crate::video::process::decode(
-        &tool.path,
+        &tool.native(),
         &vec![0; INPUT_LIMIT],
         super::Output::Poster(&Cancellation::default()),
     )
@@ -181,10 +322,7 @@ fn cancellation_interrupts_blocked_poster() {
             }
             notify.cancel();
         });
-        assert_eq!(
-            Ffmpeg(tool.path).poster(clip(), &cancel).err(),
-            Some(Cancelled)
-        );
+        assert_eq!(tool.native().poster(clip(), &cancel).err(), Some(Cancelled));
     });
     reaped();
 }

@@ -1,20 +1,36 @@
 # Silent video decoder
 
-`diffz --doctor` reports `ffmpeg (optional): found` on Linux when an absolute
-`PATH` directory contains a regular file named `ffmpeg` that the current user
-has permission to execute. It skips inaccessible entries. It does not run the
-file or check its format, version or codecs. Other platforms report
-`unavailable`. Review cards still
-open the pull request. They do not fetch video or call the decoder.
+On Linux, `diffz --doctor` shows which `ffmpeg` and H.264 decoder diffz
+would use, for example `ffmpeg (optional): /usr/bin/ffmpeg (libopenh264)`.
+If the probe fails or neither decoder appears, the report shows the path
+followed by `(decoder not available)`. A missing tool and other platforms
+report `unavailable`.
+The report escapes control and non-ASCII bytes and shortens the escaped
+path after 512 characters. Review cards still open the pull request. They do
+not fetch video or call the decoder.
+
+Use a trusted `PATH`. Both `--doctor` and the process that opens the desktop
+run `ffmpeg -hide_banner -decoders` once, before any review renders. Only the
+first regular `ffmpeg` the current user can execute in an absolute `PATH`
+directory qualifies. The probe gets no media or standard input. It allows
+one second, 128 KiB of standard output, no diagnostic output and only a
+successful exit. It looks for video decoder names, preferring `h264` over
+`libopenh264`. The process remembers the result, including failure. Restart
+diffz to check again after changing the installation.
+
+A listing does not test the decoder, runtime libraries or required command
+options. A decode can still fail. Neither a failed probe nor a failed decode
+tries another executable, decoder or set of options.
 
 ## Input and timing
 
-`WorkbenchServices::video_decoder` returns an optional `media::video::Decoder`.
-Discovery is not permission to read anything. `poster` takes ownership of one
-already approved `Vec<u8>` with length and capacity at most 16 MiB. It accepts
-neither paths nor addresses. No media goes into saved state or temporary files.
+`WorkbenchServices::video_decoder` reads the cached `media::video::Decoder`
+if available. Discovery is not permission to read anything. `poster` takes
+ownership of one already approved `Vec<u8>` with length and capacity at most
+16 MiB. It accepts neither paths nor addresses. No media goes into saved
+state or temporary files.
 
-The adapter checks a narrow subset before starting a child:
+The adapter checks a narrow subset before starting a decode:
 
 - Fast-start MP4 with at most 64 KiB before the media, one self-contained
   `avc1` video track, contiguous chunks and one final `mdat`. No extra tracks,
@@ -24,18 +40,20 @@ The adapter checks a narrow subset before starting a child:
   parameter set, at most four references, picture order type 2, one IDR or P
   slice per sample. Sync entries must match the IDRs. No in-band parameter
   changes. The reader checks headers, not the compressed macroblocks.
-- At most 300 pictures and 15 seconds. Each sample lasts 20–1000 whole
-  milliseconds. The time-to-sample table must cover the sample sizes exactly.
-  Its total must agree with each known movie, track and media duration after
-  timescale conversion. A zero or all-ones duration permits a poster only;
-  a missing header or disagreement fails admission.
+- At most 300 pictures and 15 seconds. Each sample lasts 20–1000 ms, with
+  one exception for posters: exactly 1/60 second. The time-to-sample table
+  must cover the sample sizes exactly. Its total must agree with each known
+  movie, track and media duration after timescale conversion. A missing
+  header or disagreement rules out even a poster.
 
-This excludes many screen recordings. At a constant 30 fps each picture lasts
-33⅓ ms. The decoder returns `Unsupported` before starting `ffmpeg`, even when
-the total duration is exactly one second. It never rounds frame times. A
-25 fps recording (40 ms per picture) or a variable-rate recording with whole
-millisecond delays can pass the timing check. A microphone track, B-frames,
-an edit list or a 1920 × 1080 picture still rules out a preview.
+A fractional millisecond sample or a zero or all-ones header duration permits
+only a poster. The adapter returns no clip, duration or playback in that case.
+At 30 or 60 fps, each picture lasts 33⅓ or 16⅔ ms. Neither gives a playback
+timeline, even when the recording lasts exactly one second. The adapter never
+rounds frame times. A 25 fps recording (40 ms per picture) or a variable-rate
+recording with whole millisecond delays can pass the playback check. A
+microphone track, B-frames, an edit list or a 1920 × 1080 picture still rules
+out a preview.
 
 `Unsupported` means the decoder cannot use the layout or timing. For example,
 320 × 240 samples with 2:1 pixels can have a 640 × 240 display size. The
@@ -76,14 +94,15 @@ The worker owns the child and reaps it. Never wait for it on the UI thread.
    early. A later decode error can invalidate a pass after earlier pictures
    have been delivered.
 
-The child runs in its own process group with an empty environment and `/` as
-its working directory. Both protocol lists permit only `pipe`. The command
-forces the MOV demuxer and H.264 decoder, turns off external references, maps
-only video and strips metadata and chapters. The worker calls `execve` directly.
-An unrecognized executable returns `Unavailable` without a shell fallback.
-A missing H.264 decoder fails the decode. There is no `ffprobe`, tool download
-or retry with weaker options. The installed executable must be trusted. These
-limits are not a sandbox.
+The probe and decoder each run in their own process group with an empty
+environment and `/` as the working directory. Both use `execve` directly,
+without a shell fallback. Both apply the Linux hard limits below. These
+limits are not a sandbox. There is no `ffprobe` or tool download.
+
+For posters and playback both protocol lists permit only `pipe`. The command
+forces the MOV demuxer, allows only the selected decoder in `-codec_whitelist`
+and names it with `-c:v` before the input. It turns off external references,
+maps only video and strips metadata and chapters.
 
 - One stream, 1 MiB probe, one second of media analysis, 1,048,576 pixel
   decoder ceiling, 32 MiB per allocation, one thread per codec and filter,
@@ -101,15 +120,19 @@ limits are not a sandbox.
 ## Offline checks
 
 The ordinary tests use synthetic headers and fake executables. On Linux with
-`/proc` and a local FFmpeg build with `lavfi`, `libx264` and native H.264,
-run the opt-in tests separately from other measurements:
+`/proc` and a supported `ffmpeg` on `PATH`, run the opt-in tests separately
+from other measurements. To generate samples they need `lavfi` and `libx264`.
+If the selected build lacks them, set `DIFFZ_TEST_FFMPEG_GENERATOR` to the
+absolute path of a trusted local build that has them. Only the tests use
+this setting, and only to generate the input:
 
 ```sh
 cargo test --locked -p diffz-adapters --lib video::real:: -- --ignored --nocapture --test-threads=1
 ```
 
 The generator muxes synthetic pictures into anonymous memory. The tests check
-poster identity, constant and varying timing, suffix hashes after restarts,
-reader shutdown and a minute of paced replacements. RSS samples separate the
-Rust test process from its child. Live counts cover consumer-owned raw buffers,
-not allocator overhead, pipes, textures or a running desktop viewer.
+30 and 60 fps stills, poster identity, constant and varying timing, suffix
+hashes after restarts, reader shutdown and a minute of paced replacements.
+RSS samples separate the Rust test process from its child. Live counts cover
+consumer-owned raw buffers, not allocator overhead, pipes, textures or a
+running desktop viewer.

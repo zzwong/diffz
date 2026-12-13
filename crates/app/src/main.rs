@@ -667,12 +667,21 @@ fn run(activation_token: Option<String>) -> Result<()> {
                     .unwrap_or_else(|e| format!("missing ({e})"))
             ));
         }
-        let video = if diffz_adapters::video::decoder().is_some() {
-            "found"
+        report.push_str("ffmpeg (optional): ");
+        if let Some((path, decoder)) = diffz_adapters::video::discover() {
+            // PATH can contain line breaks, terminal controls and non-UTF-8 bytes.
+            let mut escaped = path.as_os_str().as_encoded_bytes().escape_ascii();
+            report.extend(escaped.by_ref().take(512).map(char::from));
+            if escaped.next().is_some() {
+                report.push('…');
+            }
+            report.push_str(&format!(
+                " ({})\n",
+                decoder.unwrap_or("decoder not available")
+            ));
         } else {
-            "unavailable"
-        };
-        report.push_str(&format!("ffmpeg (optional): {video}\n"));
+            report.push_str("unavailable\n");
+        }
         let registry = diffz_core::registry::Registry::installed();
         report.push_str(&format!(
             "extension contract: {}.{} wasm_feature={}\n",
@@ -776,6 +785,10 @@ fn run(activation_token: Option<String>) -> Result<()> {
         diffz_core::timing::mark("releases");
         return print(&serde_json::to_string_pretty(&snapshot)?);
     }
+    // Only the process that owns the window probes. Rendering reads the result
+    // without starting a child or waiting for discovery.
+    #[cfg(feature = "desktop")]
+    diffz_adapters::video::discover();
     #[cfg(feature = "desktop")]
     let registry = diffz_core::registry::Registry::installed();
     #[cfg(feature = "desktop")]
