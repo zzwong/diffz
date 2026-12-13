@@ -140,6 +140,17 @@ impl Workbench {
             cx.stop_propagation();
             return;
         }
+        // Appearance applies on key-down and immediately restores the opener.
+        // Keep repeats with the picker, but let a fresh press reach its new target.
+        if matches!(key, "enter" | "space") {
+            if event.is_held && (self.panel == Panel::Themes || self.appearance_keys.contains(key))
+            {
+                window.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
+            self.appearance_keys.remove(key);
+        }
         if key == "i" && mods == Modifiers::secondary_key(cx) && !event.prefer_character_input {
             if !event.is_held {
                 self.command(Command::Inspector, window, cx);
@@ -177,7 +188,7 @@ impl Workbench {
         if key == "enter"
             && event.is_held
             && !mods.modified()
-            && (matches!(self.panel, Panel::Open | Panel::Palette | Panel::Themes)
+            && (matches!(self.panel, Panel::Open | Panel::Palette)
                 || self.panel == Panel::None && self.showing_home)
         {
             window.prevent_default();
@@ -321,35 +332,27 @@ impl Workbench {
             cx.stop_propagation();
             return;
         }
-        if self.panel == Panel::Themes && self.panel_focus.contains_focused(window, cx) {
-            let last = self.themes.len() + 1;
+        if self.panel == Panel::Themes
+            && self.panel_focus.contains_focused(window, cx)
+            && !mods.modified()
+        {
+            let last = Self::INSTALLED_START + self.themes.len() - 1;
             match key {
-                "up" => self.theme_index = self.theme_index.saturating_sub(1),
-                "down" => self.theme_index = self.theme_index.saturating_add(1).min(last),
-                "home" => self.theme_index = 0,
-                "end" => self.theme_index = last,
-                "enter" => match self.theme_index {
-                    0 => {
-                        self.set_builtin(true, window, cx);
-                        self.command(Command::Cancel, window, cx);
-                    }
-                    1 => {
-                        self.set_builtin(false, window, cx);
-                        self.command(Command::Cancel, window, cx);
-                    }
-                    index => {
-                        if let Some(reference) = self
-                            .themes
-                            .get(index.saturating_sub(2))
-                            .map(|entry| entry.reference.clone())
-                        {
-                            self.apply_theme(Some(&reference), window, cx);
-                            self.command(Command::Cancel, window, cx);
-                        }
-                    }
-                },
+                "up" => self.appearance_index = self.appearance_index.saturating_sub(1),
+                "down" => self.appearance_index = (self.appearance_index + 1).min(last),
+                "home" => self.appearance_index = 0,
+                "end" => self.appearance_index = last,
+                "enter" | "space" if self.panel_focus.is_focused(window) => {
+                    window.prevent_default();
+                    self.appearance_keys.insert(key.to_owned());
+                    self.choose_appearance(self.appearance_index, window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 _ => return,
             }
+            self.panel_focus.focus(window, cx);
+            self.reveal_appearance();
             cx.stop_propagation();
             cx.notify();
             return;

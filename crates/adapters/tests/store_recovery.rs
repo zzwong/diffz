@@ -95,6 +95,7 @@ fn settings_are_global_and_survive_restart() {
             font_size: 15.0,
             dark: false,
             theme: Some("tokyo-night".into()),
+            file_icon_color: FileIconColor::Never,
             rich: false,
             rich_inline: false,
             saved_replies: Vec::new(),
@@ -109,6 +110,7 @@ fn settings_are_global_and_survive_restart() {
     assert_eq!(s.wrap, Some(false));
     assert_eq!(s.font_size, 15.0);
     assert_eq!(s.theme, Some("tokyo-night".into()));
+    assert_eq!(s.file_icon_color, FileIconColor::Never);
     assert!(s.lenses_off.contains("flagger"));
 }
 

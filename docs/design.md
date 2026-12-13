@@ -173,6 +173,30 @@ reviews, keeps its rows as tab stops. A row nobody can press does not take the
 hover fill. A row that cannot run stays in the list as a disabled row with its
 reason as the detail line, and the cursor skips it.
 
+## File icons
+
+The tree uses `design/file_icon.rs` at the small icon size. Colour identifies
+file types, never review state. **Appearance…** offers **Use Color for File
+Icons**. **Selected** is the default, including for older settings. It shows
+the original artwork on the current and hovered files. The solid keyboard
+cursor takes precedence and uses a mask in `on_accent`. **Always** keeps
+the artwork even there, on a patch of Surface. **Never** keeps the row's
+mask ink throughout. Folders and toolbar glyphs stay masks. Try all three
+in Rows in the gallery.
+
+The file browser resolves `AppIcon::for_path` when it builds the rows. A
+generated mapping can replace that lookup and the asset table together:
+keep a stable asset path for each distinct bundled SVG and expose the same
+bytes to both the mask and colour paths. See `THIRD_PARTY_NOTICES.md` for
+the Material Icon Theme source. GPUI draws the first colour frame at the
+exact device size. One application cache holds up to 256 asset and pixel-size
+pairs, separate from review images. Eviction removes the image from every
+window's atlas. If Selected shows only masks on the first frame, the next
+frame draws one file icon at zero opacity to initialise the window's colour
+atlas and sprite pipeline before a hover or scroll. A visible colour icon
+on the first frame makes that extra draw unnecessary. **Never** uses no
+colour atlas for file icons.
+
 ## Interface font
 
 On macOS the interface uses `.SystemUIFont`. On Linux it uses the first

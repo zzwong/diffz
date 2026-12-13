@@ -5,7 +5,7 @@ use super::*;
 use crate::icons::AppIcon;
 use crate::theme::{Ground, Ink, Skin, Tone, code_font, ui_font};
 use gpui_kit::component::{
-    Icon, IconName,
+    IconName,
     input::{InputState, TextareaState},
 };
 use gpui_kit::{Role as A11yRole, prelude::*, *};
@@ -1053,16 +1053,41 @@ impl Gallery {
         let skin = self.skin();
         let on = Ground::Raised;
         let fill = skin.ground(on);
-        let file_icon = |color: Hsla| {
-            Icon::new(IconName::BookOpen)
-                .size(ICON_SIZE_SMALL)
-                .text_color(color)
+        let icons = |mode| {
+            let mut examples = div().flex().flex_col().flex_1().min_w_0();
+            for (path, current, cursor) in [
+                ("parse.py", true, false),
+                ("lib.rs", false, false),
+                ("index.ts", false, true),
+            ] {
+                let colors = row_colors(cursor, current, true, Role::Body, skin, on);
+                let icon = FileIcon::new(mode, current, cursor);
+                examples = examples.child(
+                    icon.row(
+                        div()
+                            .id(SharedString::from(format!("{mode:?}-{path}")))
+                            .flex()
+                            .items_center()
+                            .h(ROW_HEIGHT)
+                            .gap(SPACE_8)
+                            .px(SPACE_8)
+                            .rounded(RADIUS_MD)
+                            .when_some(colors.fill, |d, fill| d.bg(fill))
+                            .when_some(colors.hover, |d, fill| d.hover(move |s| s.bg(fill)))
+                            .ty(if current { Role::Heading } else { Role::Body })
+                            .mono()
+                            .text_color(colors.title)
+                            .child(icon.draw(AppIcon::for_path(path), colors.detail, skin))
+                            .child(path),
+                    ),
+                );
+            }
+            examples
         };
         let lrow = |id: &'static str, title: &'static str| {
             list_row(id, title, skin).on(on).on_click(|_, _, _| {})
         };
-        let states =
-            vec![
+        let states = vec![
             specimen(
                 "Idle",
                 None,
@@ -1168,13 +1193,30 @@ impl Gallery {
                 ),
             ),
             specimen(
+                "File icons",
+                Some("Always, Selected and Never. Hover over lib.rs in each group."),
+                skin,
+                div().flex().flex_wrap().gap(SPACE_8).w_full().children(
+                    [
+                        diffz_core::domain::FileIconColor::Always,
+                        diffz_core::domain::FileIconColor::Selected,
+                        diffz_core::domain::FileIconColor::Never,
+                    ]
+                    .map(icons),
+                ),
+            ),
+            specimen(
                 "Leading, detail, tail",
                 None,
                 skin,
                 sample_list(
                     skin,
                     [lrow("row-anatomy", "review_panels.rs")
-                        .leading(file_icon(skin.ink(Ink::Muted, fill)))
+                        .leading(FileIcon::Mask.draw(
+                            AppIcon::for_path("review_panels.rs"),
+                            skin.ink(Ink::Muted, fill),
+                            skin,
+                        ))
                         .detail("crates/ui/src · Modified")
                         .tail("+18 −4")],
                 ),
@@ -1195,7 +1237,7 @@ impl Gallery {
                 "Opens a second step",
                 None,
                 skin,
-                sample_list(skin, [lrow("row-opens", "Change theme").pickable().opens()]),
+                sample_list(skin, [lrow("row-opens", "Appearance…").pickable().opens()]),
             ),
             specimen(
                 "With an accessory",
@@ -1220,15 +1262,18 @@ impl Gallery {
                 skin,
                 sample_list(
                     skin,
-                    [lrow("row-commit", "Read the trailer before opening the checkpoint")
-                        .code("7da582c")
-                        .chips([chip("row-commit-chip", "Entire checkpoint", None, skin, on)])
-                        .tooltip("Narrow the file tree to the files this commit touched")
-                        .accessory(
-                            button("row-commit-open", "Open", skin)
-                                .style(ButtonStyle::Quiet)
-                                .on(on),
-                        )],
+                    [lrow(
+                        "row-commit",
+                        "Read the trailer before opening the checkpoint",
+                    )
+                    .code("7da582c")
+                    .chips([chip("row-commit-chip", "Entire checkpoint", None, skin, on)])
+                    .tooltip("Narrow the file tree to the files this commit touched")
+                    .accessory(
+                        button("row-commit-open", "Open", skin)
+                            .style(ButtonStyle::Quiet)
+                            .on(on),
+                    )],
                 ),
             ),
             specimen(
@@ -1238,7 +1283,13 @@ impl Gallery {
                 sample_list(
                     skin,
                     [lrow("row-severity", "Unchecked input reaches the parser")
-                        .leading(chip("row-severity-chip", "Warning", Some(Tone::Warn), skin, on))
+                        .leading(chip(
+                            "row-severity-chip",
+                            "Warning",
+                            Some(Tone::Warn),
+                            skin,
+                            on,
+                        ))
                         .detail("crates/core/src/patch.rs:218 · Entire")],
                 ),
             ),

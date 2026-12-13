@@ -393,7 +393,7 @@ impl Workbench {
                         app.source_choice_index = 0;
                         if app.source_choices.is_some() {
                             app.media.suspend_panel();
-                            app.panel = Panel::Open;
+                            app.replace_panel(Panel::Open);
                             cx.with_window(cx.entity_id(), |window, cx| {
                                 app.panel_focus.focus(window, cx)
                             });
@@ -548,6 +548,17 @@ impl Workbench {
         self.interrupt_acceptance();
         if panel != Panel::None {
             self.media.suspend_panel();
+        }
+        self.replace_panel(panel);
+    }
+
+    /// Keep the shared focus handle in sync even when a handoff replaces the
+    /// panel without cancelling the request that just completed.
+    pub(crate) fn replace_panel(&mut self, panel: Panel) {
+        // Appearance's arrow-driven choices share the card's focus stop. Tab
+        // must be able to come back from Close without visiting each row.
+        if self.panel == Panel::Themes || panel == Panel::Themes {
+            self.panel_focus = self.panel_focus.clone().tab_stop(panel == Panel::Themes);
         }
         self.panel = panel;
     }
@@ -795,7 +806,7 @@ impl Workbench {
         self.focus_diff_after_install = self.showing_home || self.panel != Panel::None;
         self.return_focus = None;
         self.reset_comment_editor();
-        self.panel = Panel::None;
+        self.replace_panel(Panel::None);
         self.showing_home = false;
         if let Some(
             OpenRequest::LocalGit { root, .. }

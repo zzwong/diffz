@@ -6,9 +6,20 @@ widget palette. A `theme.toml` can extend a palette and override any skin
 colour or syntax token. The picker panel shows every available theme, and the
 theme files in use reload as you edit them.
 
+## File icons
+
+Open **Appearance…** from the palette button in the status bar. Under
+**Use Color for File Icons**, choose **Always**, **Selected** or **Never**.
+**Selected** uses colour for the current file and the file under the pointer,
+except on the solid keyboard cursor. New and older settings default to
+**Selected**. Click a choice or move with Up and Down and press Enter or
+Space. Scrolling does not change which choice the keys apply. Esc closes
+the picker without changing the setting. The choice applies to
+all reviews and stays the same when you switch themes.
+
 ## Selecting a palette
 
-Choose **Omarchy current theme** in the theme picker or launch with
+Choose **Omarchy current theme** in **Appearance…** or launch with
 `diffz --theme current change.patch`. This reads
 `~/.local/state/omarchy/current/theme/colors.toml`. The choice is saved;
 Omarchy colors are opt-in, not automatically selected on first launch.

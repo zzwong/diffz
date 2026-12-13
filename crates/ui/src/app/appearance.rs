@@ -1,5 +1,9 @@
 use super::{AppTheme, Panel, ThemeEntry, Workbench};
-use diffz_core::palette::{Mode, Palette, Rgb};
+use crate::commands::Command;
+use diffz_core::{
+    domain::FileIconColor,
+    palette::{Mode, Palette, Rgb},
+};
 use gpui_kit::component::{Theme, ThemeConfig, ThemeConfigColors, ThemeMode, ThemeRegistry};
 use gpui_kit::{prelude::*, *};
 use std::{
@@ -10,6 +14,26 @@ use std::{
 };
 
 impl Workbench {
+    pub(crate) const ICON_CHOICES: [(FileIconColor, &'static str, &'static str); 3] = [
+        (
+            FileIconColor::Always,
+            "Always",
+            "Show every file icon in color.",
+        ),
+        (
+            FileIconColor::Selected,
+            "Selected",
+            "Use color for the current file and the file under the pointer.",
+        ),
+        (
+            FileIconColor::Never,
+            "Never",
+            "Use monochrome icons for every file.",
+        ),
+    ];
+    pub(crate) const BUILTIN_START: usize = Self::ICON_CHOICES.len();
+    pub(crate) const INSTALLED_START: usize = Self::BUILTIN_START + 2;
+
     pub(crate) fn show_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.return_focus = window.focused(cx);
         self.set_panel(Panel::Themes);
@@ -24,7 +48,10 @@ impl Workbench {
                 reference: entry.reference,
             })
             .collect();
-        self.theme_index = self
+        self.appearance_scroll = ScrollHandle::new();
+        self.appearance_layout = None;
+        self.appearance_generation += 1;
+        self.appearance_index = self
             .settings
             .theme
             .as_deref()
@@ -32,10 +59,51 @@ impl Workbench {
                 self.themes
                     .iter()
                     .position(|entry| entry.reference == reference)
-                    .map(|index| index + 2)
+                    .map(|index| index + Self::INSTALLED_START)
             })
-            .unwrap_or(if self.dark { 0 } else { 1 });
+            .unwrap_or(Self::BUILTIN_START + usize::from(!self.dark));
         cx.notify();
+    }
+
+    // Each section heading is a child of the scroll body, but not a choice.
+    fn appearance_item(index: usize) -> usize {
+        index
+            + 1
+            + usize::from(index >= Self::BUILTIN_START)
+            + usize::from(index >= Self::INSTALLED_START)
+    }
+
+    pub(crate) fn reveal_appearance(&self) {
+        let scroll = &self.appearance_scroll;
+        // Start at the setting heading, then let prepaint scroll it away only
+        // if the new viewport is too short to show the first choice as well.
+        if self.appearance_index == 0 {
+            scroll.set_offset(Default::default());
+        }
+        scroll.scroll_to_item(Self::appearance_item(self.appearance_index));
+    }
+
+    pub(crate) fn choose_appearance(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.panel != Panel::Themes || index >= Self::INSTALLED_START + self.themes.len() {
+            return;
+        }
+        self.appearance_index = index;
+        self.reveal_appearance();
+        if let Some(&(mode, _, _)) = Self::ICON_CHOICES.get(index) {
+            self.settings.file_icon_color = mode;
+            self.save_settings(cx);
+        } else if index < Self::INSTALLED_START {
+            self.set_builtin(index == Self::BUILTIN_START, window, cx);
+        } else {
+            let reference = self.themes[index - Self::INSTALLED_START].reference.clone();
+            self.apply_theme(Some(&reference), window, cx);
+        }
+        self.command(Command::Cancel, window, cx);
     }
 
     pub(crate) fn set_builtin(&mut self, dark: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -273,9 +341,314 @@ fn hex(rgb: Rgb) -> Option<gpui_kit::SharedString> {
 
 #[cfg(test)]
 mod tests {
-    use crate::app::rich_ownership_test::offline_workbench;
-    use gpui_kit::{AppContext, TestAppContext};
+    use super::{Command, FileIconColor, Panel, Workbench};
+    use crate::app::rich_ownership_test::{offline_workbench, opened, rooted_workbench};
+    use gpui_kit::{
+        AppContext, InputEvent, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, ScrollDelta,
+        TestAppContext, point, px, size, test::TestWindowExt,
+    };
     use std::{fs, time::Duration};
+
+    #[gpui_kit::test]
+    fn appearance_applies_one_choice_and_escape_restores_the_opener(cx: &mut TestAppContext) {
+        let (view, cx) = rooted_workbench(cx);
+        cx.simulate_resize(size(px(900.), px(620.)));
+        cx.update(|w, c| {
+            view.update(c, |a, c| {
+                a.install(opened("lib.rs", "fn example() {}"), vec![], c);
+                a.browser.focus.focus(w, c);
+                a.command(Command::Themes, w, c);
+            });
+            w.render_frame(c);
+        });
+        cx.simulate_keystrokes("tab");
+        cx.update(|w, c| {
+            let panel = &view.read(c).panel_focus;
+            assert!(panel.contains_focused(w, c) && !panel.is_focused(w));
+        });
+        cx.simulate_keystrokes("shift-tab");
+        cx.update(|w, c| assert!(view.read(c).panel_focus.is_focused(w)));
+        cx.simulate_keystrokes("home escape");
+        cx.update(|w, c| {
+            view.update(c, |a, c| {
+                assert!(a.panel == Panel::None && a.browser.focus.is_focused(w));
+                assert_eq!(a.settings.file_icon_color, FileIconColor::Selected);
+                a.command(Command::Themes, w, c);
+            });
+            w.render_frame(c);
+            w.simulate_next_frame(c);
+        });
+        cx.simulate_keystrokes("home enter");
+        let target = cx.update(|w, c| {
+            view.update(c, |a, c| {
+                assert!(a.panel == Panel::None && a.browser.focus.is_focused(w));
+                assert_eq!(a.settings.file_icon_color, FileIconColor::Always);
+                a.command(Command::Themes, w, c);
+            });
+            w.render_frame(c);
+            w.simulate_next_frame(c);
+            let scroll = &view.read(c).appearance_scroll;
+            scroll
+                .bounds_for_item(Workbench::appearance_item(2))
+                .unwrap()
+                .center()
+                + scroll.offset()
+        });
+        cx.simulate_click(target, Default::default());
+        cx.update(|w, c| {
+            let a = view.read(c);
+            assert!(a.panel == Panel::None && a.browser.focus.is_focused(w));
+            assert_eq!(a.settings.file_icon_color, FileIconColor::Never);
+            assert!(a.dark);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn review_handoff_drops_the_appearance_tab_stop_from_recent_reviews(cx: &mut TestAppContext) {
+        let (view, cx) = rooted_workbench(cx);
+        cx.simulate_resize(size(px(900.), px(620.)));
+        cx.update(|w, c| {
+            let review = opened("lib.rs", "fn example() {}");
+            view.update(c, |a, c| {
+                a.install(review.clone(), vec![], c);
+                a.command(Command::Themes, w, c);
+            });
+            w.render_frame(c);
+            assert!(view.read(c).panel_focus.is_focused(w));
+            view.update(c, |a, c| a.install(review, vec![], c));
+            w.render_frame(c);
+            assert!(view.read(c).diff_focus.is_focused(w));
+            view.update(c, |a, c| {
+                a.command(Command::Recent, w, c);
+                // Keep the installed row rather than the offline service's empty history.
+                a.recent_read = None;
+            });
+            w.render_frame(c);
+        });
+        // Close, Open Another Review, Clear Recent History, the row and Remove.
+        let mut stops = Vec::new();
+        for _ in 0..5 {
+            cx.simulate_keystrokes("tab");
+            let focus = cx.update(|w, c| {
+                let panel = &view.read(c).panel_focus;
+                assert!(panel.contains_focused(w, c) && !panel.is_focused(w));
+                w.focused(c).unwrap()
+            });
+            assert!(!stops.contains(&focus));
+            stops.push(focus);
+        }
+        cx.simulate_keystrokes("tab");
+        cx.update(|w, _| assert!(stops[0].is_focused(w)));
+        for stop in stops.iter().rev() {
+            cx.simulate_keystrokes("shift-tab");
+            cx.update(|w, _| assert!(stop.is_focused(w)));
+        }
+    }
+
+    fn sample_themes(count: usize) -> Vec<super::ThemeEntry> {
+        (1..=count)
+            .map(|n| super::ThemeEntry {
+                name: format!("Example-{n:02}"),
+                reference: format!("example-{n:02}"),
+                theme: None,
+            })
+            .collect()
+    }
+
+    #[gpui_kit::test]
+    fn home_reveals_the_icon_heading_with_the_first_choice(cx: &mut TestAppContext) {
+        let (view, cx) = rooted_workbench(cx);
+        cx.simulate_resize(size(px(780.), px(520.)));
+        cx.update(|w, c| {
+            view.update(c, |a, c| {
+                a.command(Command::Themes, w, c);
+                a.themes = sample_themes(18);
+            });
+            w.render_frame(c);
+        });
+        cx.simulate_keystrokes("end");
+        cx.update(|w, c| {
+            w.simulate_next_frame(c);
+            assert!(view.read(c).appearance_scroll.offset().y < px(0.));
+        });
+        cx.simulate_keystrokes("home");
+        cx.update(|_, c| {
+            let a = view.read(c);
+            assert_eq!(a.panel, Panel::Themes);
+            let scroll = &a.appearance_scroll;
+            assert_eq!(a.appearance_index, 0);
+            assert_eq!(a.settings.file_icon_color, FileIconColor::Selected);
+            let heading = scroll.bounds_for_item(0).unwrap();
+            let first = scroll
+                .bounds_for_item(Workbench::appearance_item(0))
+                .unwrap();
+            assert!(heading.top() + scroll.offset().y >= scroll.bounds().top());
+            assert!(first.bottom() + scroll.offset().y <= scroll.bounds().bottom());
+        });
+    }
+
+    fn down(key: &'static str, is_held: bool) -> KeyDownEvent {
+        KeyDownEvent {
+            keystroke: Keystroke::parse(key).unwrap(),
+            is_held,
+            prefer_character_input: false,
+        }
+    }
+
+    #[gpui_kit::test]
+    fn down_and_enter_apply_the_live_choice_without_a_frame(cx: &mut TestAppContext) {
+        let (view, cx) = rooted_workbench(cx);
+        cx.update(|w, c| {
+            view.update(c, |a, c| {
+                a.command(Command::Themes, w, c);
+                assert_eq!(a.appearance_index, Workbench::BUILTIN_START);
+                a.themes = sample_themes(23);
+            });
+            w.render_frame(c);
+            w.press("end", c);
+            assert!(view.read(c).appearance_scroll.offset().y < px(0.));
+            // Dispatch can redraw a dirty window. Keep the cursor moves and
+            // activation in one update so no layout can run between them.
+            view.update(c, |a, c| {
+                for key in ["home", "down", "down", "enter"] {
+                    a.handle_keys(&down(key, false), w, c);
+                }
+                assert_eq!(a.settings.file_icon_color, FileIconColor::Never);
+                assert_eq!(a.panel, Panel::None);
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn hidden_choice_applies_once_and_its_release_cannot_press_close(cx: &mut TestAppContext) {
+        let (view, cx) = rooted_workbench(cx);
+        cx.simulate_resize(size(px(900.), px(620.)));
+        for (first, second) in [("enter", "space"), ("space", "enter")] {
+            cx.update(|w, c| {
+                view.update(c, |a, c| {
+                    a.install(opened("lib.rs", "fn example() {}"), vec![], c);
+                    a.settings.file_icon_color = FileIconColor::Selected;
+                    a.diff_focus.focus(w, c);
+                    a.command(Command::Themes, w, c);
+                    a.themes = sample_themes(23);
+                });
+                w.render_frame(c);
+                w.press("up", c);
+                w.scroll(
+                    ("appearance", 2usize),
+                    ScrollDelta::Pixels(point(px(0.), px(-400.))),
+                    c,
+                );
+                w.simulate_next_frame(c);
+                let a = view.read(c);
+                assert_eq!(a.appearance_index, 2);
+                let scroll = &a.appearance_scroll;
+                let row = scroll
+                    .bounds_for_item(Workbench::appearance_item(2))
+                    .unwrap();
+                assert!(row.bottom() + scroll.offset().y < scroll.bounds().top());
+                assert_eq!(a.settings.file_icon_color, FileIconColor::Selected);
+                w.dispatch_event(down(first, false).to_platform_input(), c);
+                let a = view.read(c);
+                assert_eq!(a.settings.file_icon_color, FileIconColor::Never);
+                assert_eq!(a.panel, Panel::None);
+                assert!(a.diff_focus.is_focused(w));
+                assert!(
+                    w.dispatch_event(down(first, true).to_platform_input(), c)
+                        .default_prevented
+                );
+                view.update(c, |a, c| a.command(Command::Themes, w, c));
+                w.render_frame(c);
+                w.press("home", c);
+                w.dispatch_event(down(first, true).to_platform_input(), c);
+                w.press("tab", c);
+                w.dispatch_event(down(second, false).to_platform_input(), c);
+                let release = |key| {
+                    KeyUpEvent {
+                        keystroke: Keystroke::parse(key).unwrap(),
+                    }
+                    .to_platform_input()
+                };
+                w.dispatch_event(release(first), c);
+                assert_eq!(view.read(c).panel, Panel::Themes);
+                w.dispatch_event(release(second), c);
+                assert_eq!(view.read(c).panel, Panel::None);
+                assert_eq!(view.read(c).settings.file_icon_color, FileIconColor::Never);
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn clipped_click_applies_but_a_reopened_picker_rejects_the_old_press(cx: &mut TestAppContext) {
+        let (view, cx) = rooted_workbench(cx);
+        cx.simulate_resize(size(px(900.), px(620.)));
+        let open = |w: &mut gpui_kit::Window, c: &mut gpui_kit::App| {
+            view.update(c, |a, c| {
+                a.command(Command::Themes, w, c);
+                a.themes = sample_themes(23);
+            });
+            w.render_frame(c);
+            let scroll = view.read(c).appearance_scroll.clone();
+            let row = scroll
+                .bounds_for_item(Workbench::appearance_item(0))
+                .unwrap();
+            scroll.set_offset(point(px(0.), scroll.bounds().top() - row.center().y));
+            w.render_frame(c);
+            assert!(row.top() + scroll.offset().y < scroll.bounds().top());
+            point(row.center().x, scroll.bounds().top() + px(8.))
+        };
+        let target = cx.update(open);
+        cx.simulate_mouse_down(target, MouseButton::Left, Default::default());
+        cx.update(|w, c| {
+            view.update(c, |a, c| a.command(Command::Cancel, w, c));
+            assert_eq!(open(w, c), target);
+        });
+        cx.simulate_mouse_up(target, MouseButton::Left, Default::default());
+        cx.update(|_, c| {
+            assert_eq!(view.read(c).panel, Panel::Themes);
+            assert_eq!(
+                view.read(c).settings.file_icon_color,
+                FileIconColor::Selected
+            );
+        });
+        cx.simulate_click(target, Default::default());
+        cx.update(|_, c| {
+            assert_eq!(view.read(c).panel, Panel::None);
+            assert_eq!(view.read(c).settings.file_icon_color, FileIconColor::Always);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn appearance_reveals_after_resize_and_enter_applies_a_hidden_theme(cx: &mut TestAppContext) {
+        let (view, cx) = rooted_workbench(cx);
+        cx.simulate_resize(size(px(900.), px(620.)));
+        cx.update(|w, c| {
+            view.update(c, |a, c| a.command(Command::Themes, w, c));
+            w.render_frame(c);
+        });
+        cx.simulate_keystrokes("end");
+        cx.simulate_resize(size(px(900.), px(400.)));
+        cx.update(|w, c| {
+            w.render_frame(c);
+            let a = view.read(c);
+            let scroll = &a.appearance_scroll;
+            assert!(scroll.offset().y < px(0.));
+            let last = scroll
+                .bounds_for_item(Workbench::appearance_item(a.appearance_index))
+                .unwrap();
+            assert!(last.bottom() + scroll.offset().y <= scroll.bounds().bottom());
+            scroll.set_offset(Default::default());
+            w.render_frame(c);
+            w.simulate_next_frame(c);
+        });
+        cx.update(|_, c| assert!(view.read(c).dark));
+        cx.simulate_keystrokes("enter");
+        cx.update(|_, c| {
+            let a = view.read(c);
+            assert!(a.panel == Panel::None && !a.dark);
+            assert_eq!(a.settings.file_icon_color, FileIconColor::Selected);
+        });
+    }
 
     #[gpui_kit::test]
     async fn a_custom_theme_reloads_once_then_leaves_the_scheduler_idle(cx: &mut TestAppContext) {

@@ -1,4 +1,5 @@
 use crate::design::{ROW_HEIGHT, SPACE_2};
+use crate::icons::AppIcon;
 use diffz_core::{
     domain::FileId,
     file_tree::{FileTree, RowGroup, TreeRow, grouped_rows},
@@ -19,7 +20,8 @@ struct CommitTree {
 
 pub(crate) struct FileBrowserState {
     grouped: Option<CommitTree>,
-    pub rows: Arc<Vec<diffz_core::file_tree::TreeRow>>,
+    pub rows: Arc<Vec<TreeRow>>,
+    pub icons: Arc<[Option<AppIcon>]>,
     pub collapsed: HashSet<String>,
     pub hide_reviewed: bool,
     pub cursor: usize,
@@ -38,6 +40,7 @@ impl FileBrowserState {
         Self {
             grouped: None,
             rows: Arc::new(vec![]),
+            icons: Arc::default(),
             collapsed: Default::default(),
             hide_reviewed: false,
             cursor: 0,
@@ -269,6 +272,11 @@ impl FileBrowserState {
 
     fn show(&mut self, visible_files: Vec<FileId>, rows: Vec<TreeRow>) {
         self.visible_files = visible_files;
+        // Resolve paths once per projection, not on every scroll or hover frame.
+        self.icons = rows
+            .iter()
+            .map(|row| row.file.as_ref().map(|_| AppIcon::for_path(&row.path)))
+            .collect();
         self.rows = Arc::new(rows);
         self.cursor = self.cursor.min(self.rows.len().saturating_sub(1));
         self.projection += 1;

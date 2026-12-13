@@ -410,6 +410,12 @@ impl Render for Workbench {
                 if let Some(d) = &mut a.media.description {
                     d.keys.key_up(key, w, d.action_focused(w));
                 }
+                // Either activation key can complete GPUI's pending click.
+                // A release owned by Appearance must not click the next control.
+                if a.appearance_keys.remove(key) {
+                    w.prevent_default();
+                    c.stop_propagation();
+                }
             }))
             .on_action(cx.listener(|a, _: &commands::Home, w, c| a.command(Command::Home, w, c)))
             .on_action(
