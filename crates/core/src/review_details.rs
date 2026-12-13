@@ -7,7 +7,7 @@ use std::{collections::HashMap, ops::Range};
 
 pub mod description;
 mod suggestions;
-pub use suggestions::ThreadPart;
+pub use suggestions::{Replacement, ThreadPart};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Overview {

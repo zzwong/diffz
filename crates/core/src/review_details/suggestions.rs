@@ -1,5 +1,5 @@
 use super::{ThreadIndex, shared_text, visible_markdown};
-use crate::domain::Snapshot;
+use crate::domain::{ProviderId, Snapshot};
 use markdown::mdast::Node;
 use std::{
     collections::{HashMap, HashSet},
@@ -9,8 +9,30 @@ use std::{
 #[derive(Debug, PartialEq, Eq)]
 pub enum ThreadPart {
     Markdown(ThreadProse),
+    Suggestion(Replacement),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Replacement {
     /// Original bytes between the fence lines, including the last line ending.
-    Suggestion(Arc<str>),
+    pub text: Arc<str>,
+    // GitLab measures from the commented line, even on a multiline note.
+    offsets: Option<(u32, u32)>,
+}
+
+impl Replacement {
+    /// The caller verifies the opening comment and looks up this entire range
+    /// on the same hunk side. Never substitute the reply's coordinates.
+    pub fn range(&self, start: u32, anchor: u32) -> Option<(u32, u32)> {
+        if start == 0 || start > anchor {
+            return None;
+        }
+        let Some((above, below)) = self.offsets else {
+            return Some((start, anchor));
+        };
+        let first = anchor.checked_sub(above)?;
+        (first != 0).then_some((first, anchor.checked_add(below)?))
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -62,7 +84,11 @@ impl ThreadIndex {
             if self.group(comment.root_id).is_some_and(|g| g.line_thread)
                 && comment.body.contains("```suggestion")
             {
-                parts(&comment.body)
+                let gitlab = snapshot
+                    .remote
+                    .as_ref()
+                    .is_some_and(|r| r.provider == ProviderId::GITLAB);
+                parts(&comment.body, gitlab)
             } else {
                 vec![ThreadPart::Markdown(visible_markdown(&comment.body).into())]
             }
@@ -70,31 +96,36 @@ impl ThreadIndex {
     }
 }
 
-fn parts(body: &str) -> Vec<ThreadPart> {
+fn parts(body: &str, gitlab: bool) -> Vec<ThreadPart> {
     let Ok(root) = markdown::to_mdast(body, &markdown::ParseOptions::gfm()) else {
         return vec![ThreadPart::Markdown("Markdown preview unavailable".into())];
     };
     // The parser also calls indented, nested and unterminated examples code.
     // Only consider direct children and check the literal delimiters below.
-    let candidates: HashSet<_> = root
-        .children()
-        .into_iter()
-        .flatten()
-        .filter_map(|node| {
+    let blocks = root.children().map(Vec::as_slice).unwrap_or_default();
+    let candidates: HashMap<_, _> = blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(i, node)| {
             let Node::Code(block) = node else { return None };
-            (block.lang.as_deref() == Some("suggestion") && block.meta.is_none())
-                .then_some(node.position()?.start.offset)
+            if !block.lang.as_deref()?.starts_with("suggestion") || block.meta.is_some() {
+                return None;
+            }
+            let dangling = blocks
+                .get(i + 1)
+                .and_then(|next| dangling_fence(next, body));
+            Some((node.position()?.start.offset, dangling))
         })
         .collect();
     let mut parts = Vec::new();
     let Some(tail) = shared_text(body, &root, |at, literal, prose| {
-        if candidates.contains(&at)
-            && let Some(lines) = replacement(literal)
+        if let Some(&dangling) = candidates.get(&at)
+            && let Some(change) = replacement(literal, gitlab, dangling)
         {
             if !prose.is_empty() {
                 parts.push(ThreadPart::Markdown(std::mem::take(prose).into()));
             }
-            parts.push(ThreadPart::Suggestion(lines.into()));
+            parts.push(ThreadPart::Suggestion(change));
         } else {
             prose.push_str(literal);
         }
@@ -192,27 +223,96 @@ fn standalone_definition(literal: &str, def: &markdown::mdast::Definition) -> bo
         if d.identifier == def.identifier && d.url == def.url && d.title == def.title)
 }
 
-fn replacement(literal: &str) -> Option<&str> {
-    let (open, rest) = literal.split_once('\n')?;
-    if open.trim_end_matches([' ', '\t', '\r']) != "```suggestion" {
-        return None;
+fn offsets(info: &str) -> Option<(u32, u32)> {
+    if info == "suggestion" {
+        return Some((0, 0));
     }
-    let (lines, close) = rest.split_at(rest.rfind('\n').map_or(0, |i| i + 1));
-    let indent = close.len() - close.trim_start_matches(' ').len();
-    if indent > 3
-        || close[indent..].trim_end_matches([' ', '\t']) != "```"
-        || lines
-            .lines()
-            .any(|line| line.trim_start().starts_with("```"))
+    let (above, below) = info.strip_prefix("suggestion:-")?.split_once('+')?;
+    if !above
+        .bytes()
+        .chain(below.bytes())
+        .all(|b| b.is_ascii_digit())
     {
         return None;
     }
-    Some(lines)
+    Some((above.parse().ok()?, below.parse().ok()?))
+}
+
+fn bare_fence(line: &str) -> usize {
+    let ticks = line.trim_start_matches(' ');
+    let fence = ticks.trim_end_matches([' ', '\t']);
+    if line.len() - ticks.len() <= 3 && fence.bytes().all(|b| b == b'`') {
+        fence.len()
+    } else {
+        0
+    }
+}
+
+// Blank lines have no node. The next sibling's bare opener can be a stray
+// outer close, but not if that sibling has a matching close of its own.
+fn dangling_fence(next: &Node, body: &str) -> Option<usize> {
+    let Node::Code(code) = next else { return None };
+    let pos = code.position.as_ref()?;
+    if code.lang.is_some() || pos.start.column > 4 {
+        return None;
+    }
+    let mut lines = body.get(pos.start.offset..pos.end.offset)?.lines();
+    let width = bare_fence(lines.next()?);
+    (width >= 3
+        && lines
+            .next_back()
+            .is_none_or(|last| bare_fence(last) < width))
+    .then_some(width)
+}
+
+fn replacement(literal: &str, gitlab: bool, dangling: Option<usize>) -> Option<Replacement> {
+    // The node starts at the first backtick, after Markdown indentation. Its
+    // value, unlike this slice, has already lost indentation and line endings.
+    let (open, rest) = literal.split_once('\n')?;
+    let info = open.trim_start_matches('`');
+    let width = open.len() - info.len();
+    let info = info.trim_end_matches([' ', '\t', '\r']);
+    let offsets = if gitlab {
+        Some(offsets(info)?)
+    } else if info == "suggestion" {
+        None
+    } else {
+        return None;
+    };
+    let (lines, close) = rest.split_at(rest.rfind('\n').map_or(0, |i| i + 1));
+    if width < 3 || bare_fence(close) < width {
+        return None;
+    }
+    // An example wrapped in a fence of the same length ends at its inner
+    // closing delimiter. Don't promote that truncated example to a change.
+    if dangling.is_some_and(|ticks| ticks >= width)
+        && lines.lines().any(|line| {
+            let text = line.trim_start_matches(' ');
+            line.len() - text.len() <= 3 && text.starts_with(&open[..width])
+        })
+    {
+        return None;
+    }
+    Some(Replacement {
+        text: lines.into(),
+        offsets,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::{ThreadPart::*, *};
+
+    fn parts(body: &str) -> Vec<ThreadPart> {
+        super::parts(body, false)
+    }
+
+    fn change(text: &str) -> ThreadPart {
+        Suggestion(Replacement {
+            text: text.into(),
+            offsets: None,
+        })
+    }
 
     #[test]
     fn literal_lines_survive_multiple_blocks_and_visible_prose() {
@@ -221,11 +321,11 @@ mod tests {
             parts(text),
             [
                 Markdown("π **why**\r\n".into()),
-                Suggestion("\t  one  \r\n\r\n<!-- code -->\r\n".into()),
+                change("\t  one  \r\n\r\n<!-- code -->\r\n"),
                 Markdown("\r\n\r\n```rust\n  let x = 1;\n```\n".into()),
-                Suggestion("\n".into()),
+                change("\n"),
                 Markdown("\n".into()),
-                Suggestion("".into()),
+                change(""),
                 Markdown("\nAfter [image: alt](a)".into()),
             ]
         );
@@ -266,7 +366,7 @@ mod tests {
             panic!()
         };
         assert_eq!(first.source, "[Read](#original) [missing]\n\n");
-        assert_eq!(code.as_ref(), "[guide]: #code\n");
+        assert_eq!(code.text.as_ref(), "[guide]: #code\n");
 
         let clean = parts(
             "[**First**][OK] [ok][] [ok]\n\n```suggestion\nx\n```\n\n\
@@ -298,18 +398,122 @@ mod tests {
     }
 
     #[test]
+    fn markdown_delimiters_leave_the_source_between_them_intact() {
+        for (open, source, close) in [
+            ("````", "example\n", "````"),
+            ("```", "example\n", "````"),
+            ("```", "example\n``` trailing text\n", "```"),
+            ("   ```", "    ```\n\t```\n   ```sh\n", " ```"),
+            ("  ````", "```md\r\n\t\r\n  x \r\n```\r\n", "   `````\t"),
+            ("`````", "````suggestion\n```\n````\n", "`````"),
+        ] {
+            let body = format!("π\n{open}suggestion\r\n{source}{close}\r\nAfter");
+            let projected = parts(&body);
+            assert_eq!(projected[1], change(source), "{body:?}");
+            assert_eq!(projected[2], Markdown("\r\nAfter".into()));
+        }
+    }
+
+    #[test]
+    fn a_bare_neighbor_needs_its_own_matching_close() {
+        let block = "```suggestion\n  ```sh\nfoo\n```";
+        for dangling in [
+            "   ```\t",
+            "````\nother code\n```",
+            "```\n    ```",
+            "```\n``` text",
+        ] {
+            let body = format!("{block}\n \t\n\n{dangling}");
+            assert_eq!(parts(&body), [Markdown(body.into())]);
+        }
+        for independent in [
+            "```\n```",
+            "   ````\t\nother code\n  `````",
+            "    ```",
+            "~~~\ncode",
+        ] {
+            let rest = format!("\n{independent}");
+            assert_eq!(
+                parts(&format!("{block}{rest}")),
+                [change("  ```sh\nfoo\n"), Markdown(rest.into())]
+            );
+        }
+    }
+
+    #[test]
+    fn gitlab_offsets_are_strict_and_never_clamp_a_range() {
+        for info in [
+            "suggestion",
+            "suggestion:-0+0",
+            "suggestion:-2+0",
+            "suggestion:-1+2",
+            "suggestion:-0+4294967295",
+        ] {
+            let body = format!("```{info}\n```");
+            let projected = super::parts(&body, true);
+            let [Suggestion(proposal)] = projected.as_slice() else {
+                panic!("{body}")
+            };
+            assert!(proposal.text.is_empty());
+            assert_eq!(
+                proposal.range(1, 3),
+                match info {
+                    "suggestion:-2+0" => Some((1, 3)),
+                    "suggestion:-1+2" => Some((2, 5)),
+                    "suggestion:-0+4294967295" => None,
+                    _ => Some((3, 3)),
+                }
+            );
+            assert_eq!(proposal.range(0, 0), None);
+            if info == "suggestion:-2+0" {
+                assert_eq!(proposal.range(1, 2), None);
+                assert_eq!(proposal.range(1, 1), None);
+            }
+        }
+        for suffix in [
+            "-1+",
+            "-+1",
+            "--1+2",
+            "-1++2",
+            "-1+2x",
+            "-1+2 extra",
+            "-1+2+3",
+            "1+2",
+            "-1",
+            "-1+4294967296",
+            "-4294967296+0",
+            "-1&#43;2",
+        ] {
+            let body = format!("```suggestion:{suffix}\nexample\n```");
+            assert_eq!(super::parts(&body, true), [Markdown(body.into())]);
+        }
+    }
+
+    #[test]
+    fn gitlab_changes_cannot_supply_or_expose_reference_definitions() {
+        let body = "[Go][id] [missing]\n\n   ````suggestion:-0+1\n[id]: #code\n````\n\n<!-- note -->[missing]: #secret\n\n[id]: #original";
+        let projected = super::parts(body, true);
+        let [Markdown(first), Suggestion(_), Markdown(_)] = projected.as_slice() else {
+            panic!()
+        };
+        assert_eq!(first.source.trim(), "[Go](#original) [missing]");
+    }
+
+    #[test]
     fn only_complete_top_level_literal_fences_qualify() {
         for body in [
             "> ```suggestion\n> example\n> ```",
             "- ```suggestion\n  example\n  ```",
             "    ```suggestion\n    example\n    ```",
             "````md\n```suggestion\nexample\n```\n````",
-            "````suggestion\nexample\n````",
+            "````suggestion\nexample\n```",
+            "````suggestion\nexample\n```\n",
+            "  ````suggestion\nexample\n    ````",
+            "   ```suggestion\nexample\n\t```",
+            "~~~md\n  ````suggestion\nexample\n````\n~~~",
             "~~~suggestion\nexample\n~~~",
-            "```suggestion\nexample\n````",
             "```suggestion\n```suggestion\nexample\n```\n```",
             "```suggestion\n```rust\nexample\n```\n```",
-            "```suggestion\nexample\n``` trailing text\n```",
             "```suggestion\nexample\n```\tmore",
             "```suggestion\nexample\n    ```",
             "```suggestion\nexample\n``` not closed",

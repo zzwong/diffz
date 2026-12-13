@@ -57,6 +57,15 @@ impl Excerpt {
         }
     }
 
+    pub fn replacement(&self, change: &diffz_core::review_details::Replacement) -> Option<Self> {
+        let (start, end) = change.range(self.start, self.end)?;
+        Some(Self {
+            start,
+            end,
+            ..self.clone()
+        })
+    }
+
     fn locate(&self) -> Option<Located> {
         // A long range gives up context before it gives up its anchor.
         let first = self.start.saturating_sub(1).max(self.end.saturating_sub(2));
@@ -191,13 +200,39 @@ pub struct ExcerptCache {
     sides: Rc<RefCell<VecDeque<CachedSide>>>,
     spent: Rc<Cell<usize>>,
     jobs: Rc<Cell<usize>>,
+    waiting: Rc<RefCell<HashSet<AnyWeakEntity>>>,
 }
 
 // A cancelled or evicted reader still occupies a slot until its worker returns.
-struct Job(Rc<Cell<usize>>);
+struct Job {
+    jobs: Rc<Cell<usize>>,
+    waiting: Weak<RefCell<HashSet<AnyWeakEntity>>>,
+}
+
+impl Job {
+    // The initiating view can disappear before the worker returns. Wake the
+    // readers directly; prepaint checks demand again before spending work.
+    fn finish(self, cx: &AsyncApp) {
+        let Some(waiting) = self.waiting.upgrade() else {
+            return;
+        };
+        drop(self);
+        if !waiting.borrow().is_empty() {
+            let readers = waiting.take();
+            cx.update(|cx| {
+                for reader in readers {
+                    if reader.is_upgradable() {
+                        cx.notify(reader.entity_id());
+                    }
+                }
+            });
+        }
+    }
+}
+
 impl Drop for Job {
     fn drop(&mut self) {
-        self.0.set(self.0.get() - 1);
+        self.jobs.set(self.jobs.get() - 1);
     }
 }
 
@@ -213,13 +248,22 @@ struct CachedSide {
 }
 
 impl ExcerptCache {
-    fn reserve(&self, cost: usize) -> Option<Job> {
-        if cost > WORK_BUDGET - self.spent.get() || self.jobs.get() >= MAX_JOBS {
+    fn reserve<T: 'static>(&self, cost: usize, cx: &Context<T>) -> Option<Job> {
+        if cost > WORK_BUDGET - self.spent.get() {
+            return None;
+        }
+        if self.jobs.get() >= MAX_JOBS {
+            let mut waiting = self.waiting.borrow_mut();
+            waiting.retain(AnyWeakEntity::is_upgradable);
+            waiting.insert(cx.weak_entity().into());
             return None;
         }
         self.spent.set(self.spent.get() + cost);
         self.jobs.set(self.jobs.get() + 1);
-        Some(Job(self.jobs.clone()))
+        Some(Job {
+            jobs: self.jobs.clone(),
+            waiting: Rc::downgrade(&self.waiting),
+        })
     }
 
     fn request(
@@ -261,7 +305,7 @@ impl ExcerptCache {
                         .map(|row| row.text.len() + 4)
                         .sum()
                 });
-                if let Some(slot) = self.reserve(cost) {
+                if let Some(slot) = self.reserve(cost, cx) {
                     state.load(source, located.key, demand.0.clone(), slot, cx);
                 }
             }
@@ -305,7 +349,6 @@ impl Highlights {
         let snapshot = source.snapshot.clone();
         let registry = source.registry.clone();
         cx.spawn(async move |this, cx| {
-            let _slot = slot;
             // Collect the whole frame's requests before starting the parser.
             let Ok(numbers) = this.update(cx, |state, _| {
                 let requested = std::mem::take(&mut state.pending);
@@ -314,6 +357,7 @@ impl Highlights {
                 }
                 requested
             }) else {
+                slot.finish(cx);
                 return;
             };
             let job = cancel.clone();
@@ -352,6 +396,7 @@ impl Highlights {
                     out
                 })
                 .await;
+            slot.finish(cx);
             let _ = this.update(cx, |state, cx| {
                 state.running = false;
                 if job.load(Ordering::Relaxed) == 0 {
@@ -623,6 +668,47 @@ mod tests {
         drop(cache);
         cx.update(|_| {});
         assert_ne!(cancel.load(Ordering::Relaxed), 0);
+    }
+
+    #[gpui_kit::test]
+    fn evicting_both_holders_before_dispatch_wakes_the_waiting_hunk(cx: &mut TestAppContext) {
+        let patch = diffz_core::patch::parse_patch(
+            b"diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n a\n@@ -3 +3 @@\n b\n@@ -5 +5 @@\n c\n",
+            Default::default(),
+        ).unwrap();
+        let snapshot = Arc::new(Snapshot::new("test".into(), patch, None, vec![]));
+        let cache = ExcerptCache::default();
+        let source = |n| {
+            Excerpt::new(
+                &cache,
+                &snapshot,
+                &Arc::new(Registry::default()),
+                &snapshot.patch.files[0].id,
+                Side::Right,
+                n,
+                n,
+            )
+        };
+        let (waiting, _observe) = cx.update(|cx| {
+            for n in [1, 3] {
+                let src = source(n);
+                cache.request(&src, &src.locate().unwrap(), cx).unwrap();
+            }
+            let src = source(5);
+            let located = src.locate().unwrap();
+            let waiting = cache.request(&src, &located, cx).unwrap();
+            assert!(!waiting.read(cx).running);
+            cache.sides.borrow_mut().drain(..2);
+            assert_eq!(cache.jobs.get(), MAX_JOBS);
+            let observe = cx.observe(&waiting, move |_, cx| {
+                src.cache.request(&src, &located, cx);
+            });
+            (waiting, observe)
+        });
+        cx.run_until_parked();
+        assert!(waiting.read_with(cx, |s, _| !s.running && s.lines.contains_key(&5)));
+        assert_eq!(cache.jobs.get(), 0);
+        assert_eq!(cache.spent.get(), 3 * 5);
     }
 
     #[gpui_kit::test]

@@ -391,11 +391,11 @@ impl Workbench {
                             &text.source,
                             on,
                         )),
-                        ThreadPart::Suggestion(lines) => suggestions.change(
+                        ThreadPart::Suggestion(change) => suggestions.change(
                             format!("thread-change-{index}-{i}"),
-                            target.clone(),
+                            target.as_ref().and_then(|src| src.replacement(change)),
                             &root.path,
-                            lines.clone(),
+                            change.text.clone(),
                         ),
                     });
                     thread = thread.child(
