@@ -18,6 +18,12 @@ fn capture(root: &Path) -> (Services, Snapshot) {
         &git,
         r#"#!/bin/sh
 if test -f "$0.version"; then
+    case "$*" in
+        *--no-lazy-fetch*)
+            if test -n "${GIT_TRACE+x}${GIT_TRACE2_EVENT+x}${GIT_TRACE_FUTURE+x}"; then
+                touch "$0.inherited"
+            fi ;;
+    esac
     version=$(cat "$0.version")
     echo "$*" >> "$0.calls"
     for arg do
@@ -27,17 +33,20 @@ if test -f "$0.version"; then
             2.45.0.blocked:--version|2.45.0.denied:rev-parse) exit 128 ;;
             *:cat-file)
                 case "$version" in
+                    warning) echo 'warning: optional config ignored' >&2 ;;
                     failed) read -r oid; echo "$oid missing"; exit 1 ;;
                     noisy) read -r oid; echo "$oid missing"; echo error >&2; exit 0 ;;
                     wrong) read -r oid; echo "$oid blob"; exit 0 ;;
                     partial) echo missing; exit 0 ;;
                     mismatch) read -r oid; printf '%040d missing\n' 0; exit 0 ;;
                 esac ;;
+            warning:--is-ancestor) echo 'warning: optional config ignored' >&2 ;;
             traversal:--is-ancestor) echo error >&2; exit 1 ;;
             *:--version) echo "git version $version"; exit 0 ;;
         esac
     done
 fi
+# Trace inside the wrapper, after the service has stripped inherited tracing.
 export GIT_TRACE2_EVENT="$0.trace"
 exec git "$@"
 "#,
@@ -54,6 +63,76 @@ exec git "$@"
         .unwrap()
         .snapshot;
     (services, shot)
+}
+
+fn check_local_actions(mode: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (s, first) = capture(root);
+    fs::write(root.join("git.version"), mode).unwrap();
+    let cancel = Cancellation::default;
+    let open = |head: &str| {
+        s.open(
+            OpenRequest::LocalGit {
+                root: root.join("repo"),
+                base: "A".into(),
+                head: head.into(),
+            },
+            cancel(),
+        )
+        .unwrap()
+        .snapshot
+    };
+    let done = |shot: &Snapshot, expected| {
+        s.local_review(shot, LocalAction::Done { expected }, cancel())
+            .unwrap();
+    };
+    done(&first, None);
+    let tip = s.scope_options(&first, cancel()).unwrap().since.unwrap();
+    let next = open("C");
+    s.local_review(&next, LocalAction::Continue(tip.clone()), cancel())
+        .unwrap();
+    assert_eq!(
+        s.scope_options(&next, cancel()).unwrap().since,
+        Ok(tip.clone())
+    );
+    let diff = s
+        .compare_scope(&next, ReviewScope::Since(tip.clone()), cancel())
+        .unwrap()
+        .unwrap();
+    assert_eq!(diff.from, tip.head);
+    assert_eq!(diff.patch.files[0].display_path(), "later");
+    done(&next, Some(tip));
+    // A separate completion must traverse the earlier tip too.
+    done(&open("D"), None);
+    let calls = fs::read_to_string(root.join("git.calls")).unwrap();
+    assert!(calls.contains("cat-file") && calls.contains("--is-ancestor"));
+    assert!(!root.join("git.inherited").exists());
+}
+
+#[test]
+fn local_actions_ignore_git_warnings_on_positive_answers() {
+    check_local_actions("warning");
+}
+
+#[test]
+fn local_actions_strip_inherited_git_tracing() {
+    // Only the child inherits tracing; other tests may be launching Git concurrently.
+    if std::env::var_os("DIFFZ_TRACE_CHILD").is_some() {
+        check_local_actions("trace");
+        return;
+    }
+    let test = "service::scope::tests::local_actions_strip_inherited_git_tracing";
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test])
+        .env("DIFFZ_TRACE_CHILD", "1")
+        .env("GIT_TRACE", "1")
+        .env("GIT_TRACE2_EVENT", "1")
+        .env("GIT_TRACE_FUTURE", "1")
+        .output()
+        .unwrap();
+    assert!(child.status.success());
+    assert!(String::from_utf8_lossy(&child.stdout).contains(test));
 }
 
 #[test]

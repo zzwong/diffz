@@ -40,6 +40,16 @@ impl ScopeState {
             );
         }
     }
+    #[track_caller]
+    pub(in crate::app) fn assert_save_visible(&self) {
+        let picker = &self.picker;
+        assert_eq!(picker.cursor, 1);
+        assert!(
+            picker.visible(picker.cursor),
+            "save group outside the scroll mask"
+        );
+        assert!(picker.press.get().is_none());
+    }
     pub(in crate::app) fn pointer_target(&self) -> Point<Pixels> {
         let bounds = self.picker.painted.get().unwrap();
         point(bounds.center().x, bounds.bottom() - design::SPACE_20)

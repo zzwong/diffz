@@ -748,6 +748,11 @@ impl Workbench {
             return;
         }
         self.interrupt_acceptance();
+        if self.panel == Panel::Scope {
+            // A save can start and finish between frames of a held confirmation.
+            self.scope.interrupt();
+            cx.notify();
+        }
         self.failed_close = false;
         // Read the canvas anchor at execution time; its newest value appears only after the next paint.
         let Some(a) = &mut self.active else { return };
@@ -846,7 +851,7 @@ impl Workbench {
                     // Finishing an unrelated settings write can make Retry Saving
                     // available again for a failed review write.
                     (Ok(()), None) => {
-                        if app.can_retry_saves() {
+                        if app.panel == Panel::Scope || app.can_retry_saves() {
                             cx.notify();
                         }
                         return;
