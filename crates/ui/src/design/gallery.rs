@@ -1923,6 +1923,16 @@ impl Gallery {
                     tooltip_card("tooltip-words", "Return to active review", skin),
                 ),
                 specimen(
+                    "Full label",
+                    None,
+                    skin,
+                    label_tooltip_card(
+                        "tooltip-label",
+                        &"release-engineering-and-continuous-integration-maintainers-team".into(),
+                        skin,
+                    ),
+                ),
+                specimen(
                     "Arrow",
                     Some("An arrow in a name is drawn as the icon."),
                     skin,
