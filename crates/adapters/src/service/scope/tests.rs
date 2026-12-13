@@ -1,0 +1,156 @@
+use super::*;
+use crate::fake_cli::write_executable;
+use std::{fs, process::Command};
+
+// Keep the version override and Git's trace private to this service, not the test process.
+fn capture(root: &Path) -> (Services, Snapshot) {
+    let setup = root.join("setup");
+    write_executable(&setup, include_str!("../../../tests/support/fake_scope.py"));
+    assert!(
+        Command::new(setup)
+            .args(["setup", "sha1"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let git = root.join("git");
+    write_executable(
+        &git,
+        r#"#!/bin/sh
+if test -f "$0.version"; then
+    version=$(cat "$0.version")
+    echo "$*" >> "$0.calls"
+    for arg do
+        case "$version:$arg" in
+            2.39.*:--attr-source=*) exit 129 ;;
+            2.39.*Apple*:--no-lazy-fetch|2.43.0:--no-lazy-fetch|2.44.0:--no-lazy-fetch) exit 129 ;;
+            2.45.0.denied:rev-parse) exit 128 ;;
+            *:--version) echo "git version $version"; exit 0 ;;
+        esac
+    done
+fi
+export GIT_TRACE2_EVENT="$0.trace"
+exec git "$@"
+"#,
+    );
+    let mut services = Services::new(&root.join("state"), false).unwrap();
+    services.git = Some(LocalGit::new(git));
+    let request = OpenRequest::LocalGit {
+        root: root.join("repo"),
+        base: "A".into(),
+        head: "B".into(),
+    };
+    let shot = services
+        .open(request, Cancellation::default())
+        .unwrap()
+        .snapshot;
+    (services, shot)
+}
+
+#[test]
+fn local_scope_checks_the_configured_git_without_limiting_capture() {
+    let dir = tempfile::tempdir().unwrap();
+    let version = dir.path().join("git.version");
+    let calls = dir.path().join("git.calls");
+    let (s, first) = capture(dir.path());
+    let cancel = Cancellation::default;
+    let done = LocalAction::Done { expected: None };
+    s.local_review(&first, done.clone(), cancel()).unwrap();
+    let tip = s.scope_options(&first, cancel()).unwrap().since.unwrap();
+
+    fs::write(&version, "2.44.0").unwrap();
+    let request = OpenRequest::LocalGit {
+        root: dir.path().join("repo"),
+        base: "A".into(),
+        head: "C".into(),
+    };
+    let shot = s.open(request, cancel()).unwrap().snapshot;
+    let act = |action| s.local_review(&shot, action, cancel());
+    let compare = |scope| s.compare_scope(&shot, scope, cancel());
+    let range = ReviewScope::Range {
+        from: tip.head.clone(),
+        to: Oid::parse(shot.local_head.as_deref().unwrap()).unwrap(),
+    };
+    for v in [
+        "2.44.0",
+        "2.43.0",
+        "2.39.5 (Apple Git-154)",
+        "2.39.5.partial",
+    ] {
+        fs::write(&version, v).unwrap();
+        fs::write(&calls, "").unwrap();
+        let error = s.scope_options(&shot, cancel()).unwrap_err();
+        assert_eq!(error, GitVersion, "{v}");
+        assert!(error.to_string().contains("Git 2.45"));
+        assert_eq!(act(done.clone()), Err(error));
+        assert_eq!(act(LocalAction::Continue(tip.clone())), Err(error));
+        assert_eq!(compare(range.clone()).unwrap_err(), error);
+        assert_eq!(compare(ReviewScope::Since(tip.clone())).unwrap_err(), error);
+        assert!(compare(ReviewScope::Everything).unwrap().is_none());
+        assert_eq!(
+            fs::read_to_string(&calls).unwrap(),
+            "--no-lazy-fetch --attr-source=HEAD --version\n".repeat(5)
+        );
+    }
+    fs::write(&version, "2.43.0.backport").unwrap();
+    assert_eq!(
+        s.scope_options(&shot, cancel()).unwrap().since,
+        Err(NoCompletion)
+    );
+    act(LocalAction::Continue(tip.clone())).unwrap();
+    assert!(compare(range).unwrap().is_some());
+    assert!(compare(ReviewScope::Since(tip.clone())).unwrap().is_some());
+    act(LocalAction::Done {
+        expected: Some(tip),
+    })
+    .unwrap();
+}
+
+#[test]
+fn rejected_reads_and_cancellation_are_not_version_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, shot) = capture(dir.path());
+    fs::write(dir.path().join("git.version"), "2.45.0.denied").unwrap();
+    let cancel = Cancellation::default();
+    assert_eq!(s.scope_options(&shot, cancel.clone()).unwrap_err(), Read);
+    cancel.cancel();
+    assert_eq!(s.scope_options(&shot, cancel).unwrap_err(), Cancelled);
+}
+
+#[test]
+fn missing_promised_blob_does_not_start_a_fetch_or_record_completion() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (services, shot) = capture(root);
+    let repo = root.join("repo");
+    let oid = shot.patch.files[0].new_oid.as_deref().unwrap();
+    fs::remove_file(repo.join(format!(".git/objects/{}/{}", &oid[..2], &oid[2..]))).unwrap();
+    for (key, value) in [
+        ("remote.origin.url", "../absent"),
+        ("remote.origin.promisor", "true"),
+        ("remote.origin.partialCloneFilter", "blob:none"),
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(&repo)
+                .args(["config", key, value])
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let cancel = Cancellation::default();
+    let trace = root.join("git.trace");
+    fs::remove_file(&trace).unwrap();
+    assert_eq!(
+        services.local_review(&shot, LocalAction::Done { expected: None }, cancel.clone()),
+        Err(Unverified)
+    );
+    assert_eq!(
+        services.scope_options(&shot, cancel).unwrap().since,
+        Err(NoCompletion)
+    );
+    let events = fs::read_to_string(trace).unwrap();
+    assert!(events.contains("\"diff\""));
+    assert!(!events.contains("\"fetch\""));
+}

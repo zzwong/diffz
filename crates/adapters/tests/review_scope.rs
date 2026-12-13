@@ -8,6 +8,7 @@ use diffz_adapters::{
 use diffz_core::{
     commits::empty_tree,
     domain::*,
+    patch::ContentKind,
     provider::*,
     review::*,
     scope::{Unavailable::*, *},
@@ -689,6 +690,111 @@ fn local_chains_need_an_explicit_link_and_a_current_tip() {
         Err(NotAncestor)
     );
     assert!(s.outbox().unwrap().is_empty());
+}
+
+fn check_capture_settings(
+    prior: &str,
+    head: &str,
+    path: &str,
+    settings: &str,
+    content: ContentKind,
+) {
+    let f = Fixture::new("sha1");
+    let s = f.services(false);
+    let first = f.local(&s, "A", prior);
+    done(&s, &first, None).unwrap();
+    let tip = since(&s, &first);
+    let range = f.range(prior, head);
+    let plain = f.local(&s, "A", head);
+    let expected = s
+        .compare_scope(&plain, range.clone(), cancel())
+        .unwrap()
+        .unwrap()
+        .patch;
+
+    f.set(path, settings);
+    let captured = f.local(&s, "A", head);
+    assert_ne!(plain.id, captured.id);
+    assert!(
+        !captured
+            .patch
+            .files
+            .iter()
+            .any(|file| file.display_path() == "sub")
+    );
+    let later = captured
+        .patch
+        .files
+        .iter()
+        .find(|file| file.display_path() == "later")
+        .unwrap();
+    assert_eq!(later.content, content);
+    drop(s);
+
+    fs::remove_file(f.path(path)).unwrap();
+    let s = f.services(false);
+    let saved = s
+        .open(OpenRequest::Resume(captured.id), cancel())
+        .unwrap()
+        .snapshot;
+    let link = || s.local_review(&saved, LocalAction::Continue(tip.clone()), cancel());
+    assert_eq!(link(), Err(Unverified));
+    assert_eq!(done(&s, &saved, None), Err(Unverified));
+    let local = s.scope_options(&saved, cancel()).unwrap().local.unwrap();
+    assert_eq!(local.linked, None);
+    assert_eq!(local.choices, std::slice::from_ref(&tip));
+
+    f.set(path, settings);
+    link().unwrap();
+    for request in [range, ReviewScope::Since(tip.clone())] {
+        let result = s.compare_scope(&saved, request, cancel()).unwrap().unwrap();
+        assert_eq!(
+            serde_json::to_value(&*result.patch).unwrap(),
+            serde_json::to_value(&*expected).unwrap()
+        );
+    }
+    done(&s, &saved, Some(tip)).unwrap();
+    assert_eq!(since(&s, &saved).head, f.oid(head));
+}
+
+#[test]
+fn continue_and_done_match_submodule_ignore_at_capture() {
+    check_capture_settings(
+        "J",
+        "K",
+        "repo/.gitmodules",
+        "[submodule \"sub\"]\npath = sub\nignore = all\n",
+        ContentKind::Text,
+    );
+}
+
+#[test]
+fn continue_and_done_match_worktree_attributes_at_capture() {
+    check_capture_settings(
+        "B",
+        "T",
+        "repo/.gitattributes",
+        "later -diff\n",
+        ContentKind::Binary,
+    );
+}
+
+#[test]
+fn done_accepts_an_empty_capture_when_only_an_ignored_gitlink_changed() {
+    let f = Fixture::new("sha1");
+    let s = f.services(false);
+    assert!(
+        Command::new("git")
+            .current_dir(f.path("repo"))
+            .args(["config", "diff.ignoreSubmodules", "all"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let shot = f.local(&s, "K", "L");
+    assert!(shot.patch.files.is_empty());
+    done(&s, &shot, None).unwrap();
+    assert_eq!(names(&s, &shot, f.range("K", "L")), ["sub"]);
 }
 
 #[test]

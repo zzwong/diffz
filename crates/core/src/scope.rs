@@ -8,6 +8,10 @@ pub type ScopeResult<T> = Result<T, Unavailable>;
 pub enum Unavailable {
     #[error("This source does not support review scope.")]
     Unsupported,
+    #[error(
+        "Local review history and ranges require --no-lazy-fetch and --attr-source (Git 2.45 or later)."
+    )]
+    GitVersion,
     #[error("The repository or reviewer identity is missing.")]
     MissingIdentity,
     #[error("The repository or revision changed. Refresh the review.")]

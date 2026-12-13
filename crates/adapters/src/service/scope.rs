@@ -224,9 +224,17 @@ impl Services {
                 }
                 _ => return Err(Stale),
             }
-            // Ordinary captures can follow replacement refs. Even after those refs
-            // disappear, only the patch for the raw pins may start or join a chain.
-            if !snapshot.matches_patch(&git.scope_patch(&pins, &pins.base, &pins.head, cancel)?) {
+            // Compare the saved display, not a range: ignored gitlinks can even
+            // leave an empty patch between distinct trees. Keep replacements off.
+            let patch = git
+                .capture_patch(
+                    pins.root,
+                    pins.base.as_str(),
+                    pins.head.as_str(),
+                    cancel.clone(),
+                )
+                .map_err(|_| Unverified)?;
+            if !snapshot.matches_patch(&patch) {
                 return Err(Unverified);
             }
             if self
@@ -241,3 +249,6 @@ impl Services {
         })
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests;
