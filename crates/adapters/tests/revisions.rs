@@ -131,13 +131,9 @@ fn a_compare_reads_both_sides_by_object_and_takes_added_and_deleted_files_from_t
         lens: "test".into(),
         files: s.patch.files.iter().map(|f| f.id.clone()).collect(),
     };
-    let loaded = revisions::load(
-        &s,
-        std::slice::from_ref(&request),
-        |f, side| services.read_file(&s, &f.id, side, Cancellation::default()),
-        &Cancellation::default(),
-    )
-    .unwrap();
+    let loaded = services
+        .load_revisions(&s, std::slice::from_ref(&request), &Cancellation::default())
+        .unwrap();
     use revisions::RevisionFiles;
     let at = |side, path: &str| {
         loaded

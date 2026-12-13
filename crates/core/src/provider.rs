@@ -358,6 +358,21 @@ pub trait WorkbenchServices: Send + Sync {
     ) -> Result<(), ServiceError> {
         Err("This source cannot save revisions.".into())
     }
+    /// Load the files claimed by all lenses for one review.
+    fn load_revisions(
+        &self,
+        snapshot: &Snapshot,
+        requests: &[crate::revisions::Request],
+        cancel: &Cancellation,
+    ) -> Option<crate::revisions::Revisions> {
+        crate::revisions::load(
+            snapshot,
+            requests,
+            |file, side| self.read_file(snapshot, &file.id, side, cancel.clone()),
+            cancel,
+        )
+    }
+
     /// The whole of `file` on `side` of `snapshot`, for lenses that parse files. Blocks on
     /// processes or the network. A read already running when `cancel` fires still finishes.
     fn read_file(

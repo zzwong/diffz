@@ -1,4 +1,5 @@
 //! Git input is read-only. It does not check out files, alter the index, run hooks, textconv, or diff drivers.
+mod batch;
 pub(crate) mod scope;
 use crate::{
     Result,
@@ -425,40 +426,9 @@ impl LocalGit {
         side: Side,
         cancel: Cancellation,
     ) -> FileRead {
-        self.read_object(repo, file, side, cancel)
-            .unwrap_or_else(|e| FileRead::Unavailable(e.to_string()))
-    }
-    fn read_object(
-        &self,
-        repo: &LocalRepository,
-        file: &FileChange,
-        side: Side,
-        cancel: Cancellation,
-    ) -> Result<FileRead> {
-        let root = &repo.root;
-        self.refuse_inside(root)?;
-        let oid = self.object_of(repo, file, side, cancel.clone())?;
-        if side == Side::Right && repo.capture == LocalCapture::WorkingTree {
-            return read_worktree(root, side_path(file, side), &oid);
-        }
-        let size = self.run(
-            root,
-            vec!["cat-file".into(), "-s".into(), oid.clone().into()],
-            cancel.clone(),
-        )?;
-        let size: usize = std::str::from_utf8(&size)
-            .ok()
-            .and_then(|s| s.trim().parse().ok())
-            .ok_or("Git reported an unreadable object size.")?;
-        if size > MAX_FILE_BYTES {
-            return Ok(FileRead::TooLarge);
-        }
-        let bytes = self.run(
-            root,
-            vec!["cat-file".into(), "blob".into(), oid.into()],
-            cancel,
-        )?;
-        Ok(FileRead::from_bytes(bytes))
+        self.read_files(repo, &[(file, side)], &cancel)
+            .pop()
+            .unwrap_or_else(|| FileRead::Unavailable("process cancelled".into()))
     }
     /// The ID of the blob `file` holds on `side`.
     fn object_of(
@@ -529,6 +499,17 @@ impl LocalGit {
         if on_disk {
             return worktree_blob(root, side_path(file, side), &oid, cap);
         }
+        self.objects(root, vec![oid], cap, &cancel)?
+            .pop()
+            .ok_or_else(|| NO_OBJECT.into())
+    }
+    fn legacy_blob(
+        &self,
+        root: &Path,
+        oid: String,
+        cap: u64,
+        cancel: Cancellation,
+    ) -> Result<BlobRead> {
         let size = self.run(
             root,
             vec!["cat-file".into(), "-s".into(), oid.clone().into()],

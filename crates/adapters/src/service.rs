@@ -490,6 +490,34 @@ impl WorkbenchServices for Services {
             .collect())
     }
 
+    fn load_revisions(
+        &self,
+        snapshot: &Snapshot,
+        requests: &[revisions::Request],
+        cancel: &Cancellation,
+    ) -> Option<revisions::Revisions> {
+        let (None, Some(repo), Some(git)) = (&snapshot.remote, &snapshot.local, &self.git) else {
+            return revisions::load(
+                snapshot,
+                requests,
+                |file, side| self.read_file(snapshot, &file.id, side, cancel.clone()),
+                cancel,
+            );
+        };
+        revisions::load_batch(
+            snapshot,
+            requests,
+            |pending| {
+                let _permit = match self.permit(cancel) {
+                    Ok(permit) => permit,
+                    Err(e) => return vec![FileRead::Unavailable(e.to_string()); pending.len()],
+                };
+                git.read_files(repo, pending, cancel)
+            },
+            cancel,
+        )
+    }
+
     fn read_file(
         &self,
         snapshot: &Snapshot,

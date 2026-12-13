@@ -216,3 +216,38 @@ fn the_local_root_round_trips_outside_the_snapshot_identity() {
         assert_eq!(back.local.unwrap().root, root);
     }
 }
+
+#[test]
+fn overlapping_lenses_share_a_batch_and_patch_content_stays_local() {
+    let s = snapshot(
+        &(modified("a.txt")
+            + "diff --git a/new b/new\nnew file mode 100644\n--- /dev/null\n+++ b/new\n@@ -0,0 +1 @@\n+added\n"),
+    );
+    let mut other = every(&s);
+    other.lens = "other".into();
+    let loaded = revisions::load_batch(
+        &s,
+        &[every(&s), other],
+        |pending| {
+            assert_eq!(pending.len(), 2);
+            assert_eq!(pending[0].0.display_path(), "a.txt");
+            assert_eq!(pending[0].1, Side::Left);
+            assert_eq!(pending[1].1, Side::Right);
+            vec![FileRead::TooLarge, FileRead::Text("head".into())]
+        },
+        &Cancellation::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        loaded.file(Side::Left, &path("a.txt")),
+        Some(&FileRead::TooLarge)
+    );
+    assert_eq!(
+        loaded.file(Side::Right, &path("a.txt")).unwrap().text(),
+        Some("head")
+    );
+    assert_eq!(
+        loaded.file(Side::Right, &path("new")).unwrap().text(),
+        Some("added\n")
+    );
+}
