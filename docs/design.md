@@ -333,14 +333,29 @@ state directory and opens no review.
   label visible. For GIF and WebP, both views start with the first canvas
   before disposal, with transparent space around an inset frame. The cards
   never play.
-  The Media gallery opens the viewer from the Changed, Focused and
-  Animation specimens. Tab and Shift-Tab reveal the focused card, and
-  Esc brings the opener back into view.
-  Before decoding WebP, diffz checks a conservative upper bound against a
-  separate 128 MiB working memory limit per decode. The estimate for decoding
-  tables can rule out even small, valid lossless frames or compressed alpha
-  planes. The notice says diffz cannot safely preview the image. It does not
-  claim the image actually needs that much memory.
+  The Media gallery opens the viewer from Changed, Focused, Animation
+  and Reduced. Tab, Shift-Tab and window resize reveal the focused card,
+  including a notice with Copy Path. Esc brings the opener back into view.
+  If scrolling hides the notice, Enter or Space reveals it without copying.
+  Shared scale follows the controls and has no tab stops.
+  Before decoding WebP, diffz bounds simultaneous allocation requests against
+  128 MiB per decode, including 4 MiB of scratch allowance. The 16 MiB input
+  limit is separate. This is not a process memory limit. The decoder holds
+  a rebuilt still, frame output and codec workspace together. Only the frame
+  output survives into expansion to a separate RGBA canvas, if needed.
+  For opaque VP8, a 4000 × 3000 frame fits up to about 10.35 MiB of VP8
+  payload, a 4000 × 4000 frame up to about 7.91 MiB. The bound includes
+  padded YUV blocks, a possible failed 24-bit partition allocation and
+  partition copies. Compressed alpha also needs a lossless decode alongside
+  YUV and the RGBA frame, so it can reach the limit sooner.
+
+  For lossless WebP and compressed alpha, the transform and entropy images
+  determine the table count. The highest red:green index plus one counts
+  even unused groups. Each costs 296 KiB without a colour cache, up to
+  808 KiB with one. Even a tiny image can exceed the limit above 428 or
+  157 groups respectively. Larger frames have less space for tables.
+  These are conservative bounds: refusal does not mean the image actually
+  needs that much memory.
   For a recognized image, the reader explains why the preview is unavailable
   instead of showing the generic binary notice. GitHub pull requests use
   the old path at the comparison base and the new path at the head. The
@@ -364,17 +379,28 @@ state directory and opens no review.
   containing Copy Path. Esc returns to the opener. If the cards stack or
   Before grows as it loads, the focused card stays in view. Scrolling with
   the wheel still lets you move away. If the card is taller than the pane,
-  its heading comes into view. A different file or snapshot
+  its heading comes into view. If scrolling hides the focused picture or
+  clips a notice with Copy Path, Enter or Space reveals the card. Release
+  the key and press again to open the picture or copy the path. A click
+  on a clipped Copy Path also reveals the notice without copying. The
+  whole notice, including the button and room for its focus ring, must
+  stay visible through release.
+  A different file or snapshot
   starts at the top, even when both images are cached.
   If the device cannot draw the padded texture, the card
-  and viewer show a notice instead of a blank mat.
+  and viewer show a notice instead of a blank mat. Evicting a rejected
+  texture keeps the device notice and the file’s dimensions, format and
+  byte count without reading the file again.
 
   A non-interlaced PNG over 8192 px on a side or 16 million pixels can show a
   **Reduced** preview. The card and viewer keep the original dimensions. Fit
   centres the unpadded preview inside a 320 px mat or the viewer without
   stretching or enlarging it. If both edges round to the same device pixel,
   Fit uses one pixel on that axis. Only a full-size preview has original pixels
-  for a 1:1 view. The Media gallery shows a narrow example. The decoder
+  for a 1:1 view. When either of two loaded sides is reduced, both cards
+  use the same scale for original pixels. The larger width and height must
+  fit the mat and neither side can exceed its texture resolution. Stacking
+  keeps that scale. See Shared scale in the Media gallery. The decoder
   samples pixel centres by row, up to 4096 px on a side and 4 million output
   pixels. The 16 MiB file limit still applies. Reduction stops at 64 million
   source pixels, 131072 rows or 256 KiB per row at eight bytes per pixel.
@@ -437,9 +463,11 @@ state directory and opens no review.
 - `media/mat.rs`: changed still images start side by side. Only equal original
   dimensions and two full-resolution textures enable the other modes. The
   segmented choice stays above the scrolling cards and wraps in a narrow pane.
-  Image comparisons reserve room for the controls even when the context panel
-  floats. Tab and Shift-Tab reveal the focused card, including on return from
-  the viewer. Layout changes reveal it again, but wheel scrolling stays put.
+  Image cards reserve room between both panels even when the context panel
+  floats, from loading through a preview or a notice with Copy Path. This
+  space does not depend on which comparison modes are available. Tab and
+  Shift-Tab reveal the focused card, including on return from the viewer.
+  Layout changes reveal it again, but wheel scrolling stays put.
   Switching files from a comparison control or Copy Path returns focus to
   the diff so the next file shortcut still works. Changes to the file mode
   and size stay visible. Swipe, Onion Skin and Difference also show
@@ -455,8 +483,14 @@ state directory and opens no review.
   its endpoints use the originals. Difference marks a pixel white if any
   straight colour or alpha byte differs and black otherwise. Its count and
   percentage exclude the replicated border. Blend and difference run off the
-  interface thread and charge a single padded result to the review's image
-  budget. Switching modes uses the two decoded images without reading the
+  interface thread. Onion Skin shows the last blend and its actual percentage
+  while the next blend runs. It keeps only the latest slider request behind
+  that job. Returning to the percentage on screen cancels the replacement
+  and keeps the displayed texture. The store holds the cancelled job’s
+  reservation until the worker returns. The displayed result and its replacement each cost one padded
+  texture in the review's image budget. While the first blend runs or the
+  budget fits only one result, the mat shows Before instead.
+  Switching modes uses the two decoded images without reading the
   files again. Refreshing an unchanged review replaces the comparison
   result, not the decoded originals. If the listing changes the evidence for
   this file, the reader discards the result and resets to Side by Side.
@@ -529,7 +563,10 @@ state directory and opens no review.
   description projection always retires its old source and mat handles. Listing
   a file does not load either revision or accept the GitHub CLI warning.
   The two panels share one texture and one Load decision per occurrence.
-  Scrolling requests only visible permitted mats. An identical address in
+  Scrolling requests only visible permitted mats. A displaced preview shows
+  a memory notice instead of retrying on each frame. Returning to it after
+  scrolling away, releasing a viewer pin or switching files lets it try again.
+  Read, decode and device failures do not get that retry. An identical address in
   another occurrence or a replacement description grants no permission.
 
   Only adjacent Before and After labels pair: matching heading levels,

@@ -408,6 +408,9 @@ impl MediaView {
     pub fn interrupt_file_press(&mut self) {
         self.file_keys.armed = None;
         self.file_press.interrupt();
+        for press in &self.copy_press {
+            press.interrupt();
+        }
     }
 
     pub fn suspend_description(&mut self) {

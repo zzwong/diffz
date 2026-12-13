@@ -1,4 +1,5 @@
-//! The selected pair owns at most one derived texture or pending reservation.
+//! The selected pair can hold one displayed result and one replacement.
+//! The slider itself holds the latest request, not a queue of full-size jobs.
 use super::{
     pixels::{Operation, Output},
     *,
@@ -92,11 +93,16 @@ impl PairId {
     }
 }
 
-struct Derived {
+struct Running {
     cancel: Cancellation,
     charge: Reservation,
-    output: Option<Output>,
     task: Task<()>,
+}
+
+struct Displayed {
+    op: Operation,
+    output: Output,
+    charge: Reservation,
 }
 
 pub(super) struct Comparison {
@@ -106,7 +112,9 @@ pub(super) struct Comparison {
     pub presentation: crate::design::Presentation,
     pub mode: Mode,
     pub percent: u8,
-    derived: Option<Derived>,
+    serial: usize,
+    running: Option<Running>,
+    displayed: Option<Displayed>,
     pub mode_focus: FocusHandle,
     pub range_focus: FocusHandle,
 }
@@ -119,26 +127,43 @@ impl Comparison {
             presentation: Default::default(),
             mode: Mode::Pair,
             percent: 50,
-            derived: None,
+            serial: 0,
+            running: None,
+            displayed: None,
             mode_focus: cx.focus_handle(),
             range_focus: cx.focus_handle(),
         }
     }
 
     pub fn output(&self) -> Option<&Output> {
-        self.derived.as_ref()?.output.as_ref()
+        Some(&self.displayed.as_ref()?.output)
     }
 
     pub fn pending(&self) -> bool {
-        self.derived.is_some() && self.output().is_none()
+        self.running.is_some()
+    }
+
+    pub fn shown_percent(&self) -> u8 {
+        match self.displayed.as_ref().map(|d| d.op) {
+            Some(Operation::Blend(t)) => t,
+            _ if self.percent == 100 => 100,
+            _ => 0,
+        }
+    }
+
+    fn clear_output(&mut self, store: &mut MediaStore) {
+        if let Some(old) = self.displayed.take() {
+            store.retire_derived(old.charge, Some(old.output.image));
+        }
     }
 
     fn retire(&mut self, store: &mut MediaStore) {
-        if let Some(active) = self.derived.take() {
+        if let Some(active) = self.running.take() {
             active.cancel.cancel();
             drop(active.task);
-            store.retire_derived(active.charge, active.output.map(|o| o.image));
+            store.retire_derived(active.charge, None);
         }
+        self.clear_output(store);
     }
 
     pub fn retire_failed(&mut self, store: &mut MediaStore) {
@@ -166,25 +191,16 @@ impl Comparison {
 }
 
 impl MediaView {
-    /// Panel layout runs before the picker mounts, including on the first decoded frame.
-    pub(crate) fn has_modes(&self, file: &FileId) -> bool {
-        let Some(store) = &self.store else {
-            return false;
-        };
-        let state = |side| {
-            store.state(&ImageKey::File {
-                file: file.clone(),
-                side,
-            })
-        };
-        matches!((state(Side::Left), state(Side::Right)), (Some(a), Some(b)) if eligible(a, b).is_ok())
+    #[cfg(test)]
+    pub(crate) fn comparison_serial(&self) -> usize {
+        self.compare.serial
     }
 
     #[cfg(test)]
     pub(crate) fn comparison_job(&self) -> (usize, Cancellation) {
         (
             self.compare.epoch,
-            self.compare.derived.as_ref().unwrap().cancel.clone(),
+            self.compare.running.as_ref().unwrap().cancel.clone(),
         )
     }
 
@@ -222,32 +238,46 @@ impl Workbench {
         if compare.pair.is_none() || (compare.mode, compare.percent) == (mode, percent) {
             return;
         }
-        if compare.mode != mode {
+        let switching = compare.mode != mode;
+        if switching {
             compare.epoch += 1;
         }
         compare.mode = mode;
         compare.percent = percent;
         self.media.compare_scroll.set_offset(Default::default());
-        self.restart_derivation(cx);
+        self.derive_comparison(switching, cx);
         cx.notify();
     }
 
     /// Preserve the original textures, their device verdict and the current controls.
     pub(crate) fn refresh_comparison(&mut self, cx: &mut Context<Self>) {
         self.media.compare.epoch += 1;
-        self.restart_derivation(cx);
+        self.derive_comparison(true, cx);
     }
 
-    fn restart_derivation(&mut self, cx: &mut Context<Self>) {
+    fn derive_comparison(&mut self, reset: bool, cx: &mut Context<Self>) {
         let Some(store) = self.media.store.as_mut() else {
             return;
         };
         let compare = &mut self.media.compare;
-        compare.retire(store);
-        // A slider endpoint reuses the exact original, including transparent pixels.
-        let Some(op) = compare.mode.operation(compare.percent) else {
+        // Endpoints use the exact originals. A refresh cannot reuse even a
+        // finished result when the new pair happens to have the same IDs.
+        let operation = compare.mode.operation(compare.percent);
+        if reset || operation.is_none() || compare.presentation.failed() {
+            compare.retire(store);
+        }
+        let Some(op) = operation else { return };
+        if compare.displayed.as_ref().is_some_and(|d| d.op == op) {
+            // Keep the reservation until the worker returns, even if the
+            // slider moves away again before it observes cancellation.
+            if let Some(active) = &compare.running {
+                active.cancel.cancel();
+            }
             return;
-        };
+        }
+        if compare.pending() {
+            return;
+        }
         let epoch = compare.epoch;
         let Some(id) = compare.pair.clone() else {
             return;
@@ -266,9 +296,16 @@ impl Workbench {
         let facts = ready(Side::Left).facts;
         let a = ready(Side::Left).image.clone();
         let b = ready(Side::Right).image.clone();
-        let Some(charge) = store.reserve(texture_bytes(facts.width, facts.height)) else {
-            return;
-        };
+        let bytes = texture_bytes(facts.width, facts.height);
+        let charge = store.reserve(bytes).or_else(|| {
+            // Two sources and a single result can fit even when two results
+            // cannot. Use Before until that one texture has been replaced.
+            compare.clear_output(store);
+            store.reserve(bytes)
+        });
+        let Some(charge) = charge else { return };
+        compare.serial += 1;
+        let serial = compare.serial;
         let cancel = Cancellation::default();
         let token = cancel.clone();
         let slots = self.media.slots.clone();
@@ -280,29 +317,46 @@ impl Workbench {
                 )
                 .await;
             let _ = weak.update(cx, |view, cx| {
-                if token.cancelled() {
-                    return;
-                }
                 let Some(store) = view.media.store.as_mut() else {
                     return;
                 };
                 let compare = &mut view.media.compare;
-                if compare.epoch != epoch
+                if compare.serial != serial
+                    || compare.epoch != epoch
                     || compare.pair.as_ref() != Some(&id)
                     || PairId::current(store, &id.file).as_ref() != Some(&id)
                 {
                     return;
                 }
-                if let Some(active) = &mut compare.derived {
-                    active.output = output;
+                let Some(active) = compare.running.take() else {
+                    return;
+                };
+                if token.cancelled() {
+                    // A completed but unpublished blend can race the reversal.
+                    drop(output);
+                    store.retire_derived(active.charge, None);
+                    view.derive_comparison(false, cx);
+                } else if let Some(output) = output.filter(|_| !compare.presentation.failed()) {
+                    compare.clear_output(store);
+                    compare.displayed = Some(Displayed {
+                        op,
+                        output,
+                        charge: active.charge,
+                    });
+                    // Publish progress even during a continuous drag. All intervening
+                    // inputs collapse into the current percentage.
+                    if compare.mode.operation(compare.percent) != Some(op) {
+                        view.derive_comparison(false, cx);
+                    }
+                } else {
+                    store.retire_derived(active.charge, None);
                 }
                 cx.notify();
             });
         });
-        compare.derived = Some(Derived {
+        compare.running = Some(Running {
             cancel,
             charge,
-            output: None,
             task,
         });
     }

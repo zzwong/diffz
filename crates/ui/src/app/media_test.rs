@@ -123,6 +123,14 @@ impl WorkbenchServices for Blobs {
                 return BlobRead::Bytes(vec![]);
             }
         }
+        if path == "wide.jpg" {
+            use image::{ExtendedColorType, ImageEncoder, codecs::jpeg::JpegEncoder};
+            let mut bytes = Vec::new();
+            JpegEncoder::new(&mut bytes)
+                .write_image(&vec![128; 10000 * 1100], 10000, 1100, ExtendedColorType::L8)
+                .unwrap();
+            return BlobRead::Bytes(bytes);
+        }
         if path == "portrait.png" && side == Side::Left {
             use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
             let mut bytes = Vec::new();
@@ -146,6 +154,32 @@ impl WorkbenchServices for Blobs {
             ("oversized", _) if path == "shot-0.png" => {
                 return BlobRead::TooLarge { bytes: cap + 1 };
             }
+            ("webp before", Side::Left) | ("webp after", Side::Right) => {
+                use image::{ExtendedColorType, ImageEncoder, codecs::webp::WebPEncoder};
+                // A tall predictor stream that needs the grouped workspace bound.
+                let pixels: Vec<_> = (0..320 * 1600).map(|i| (i ^ (i / 320)) as u8).collect();
+                let mut bytes = Vec::new();
+                WebPEncoder::new_lossless(&mut bytes)
+                    .write_image(&pixels, 320, 1600, ExtendedColorType::L8)
+                    .unwrap();
+                assert!(bytes.len() > 2048);
+                return BlobRead::Bytes(bytes);
+            }
+            ("webp before" | "webp after", _) => b"RIFF\0\0\0\0WEBP",
+            ("blend", _) => {
+                use image::ImageEncoder;
+                let mut bytes = Vec::new();
+                let gray = if side == Side::Left { 0 } else { 100 };
+                image::codecs::png::PngEncoder::new(&mut bytes)
+                    .write_image(
+                        &vec![gray; 320 * 200],
+                        320,
+                        200,
+                        image::ExtendedColorType::L8,
+                    )
+                    .unwrap();
+                return BlobRead::Bytes(bytes);
+            }
             ("first" | "oversized", _) | ("mode", Side::Left) => PNG,
             ("refused before", Side::Left) | ("refused after", Side::Right) => {
                 &TALL[..TALL.len() - 1]
@@ -166,6 +200,21 @@ impl WorkbenchServices for Blobs {
             }
             ("metadata", Side::Left) => {
                 return BlobRead::Unavailable("GitHub could not return the image.".into());
+            }
+            ("growing" | "shrinking", _) => {
+                use image::ImageEncoder;
+                let full = (s.title == "growing") == (side == Side::Left);
+                let height = if full { 8000 } else { 8400 };
+                let mut bytes = Vec::new();
+                image::codecs::png::PngEncoder::new(&mut bytes)
+                    .write_image(
+                        &vec![128; 1200 * height as usize],
+                        1200,
+                        height,
+                        image::ExtendedColorType::L8,
+                    )
+                    .unwrap();
+                return BlobRead::Bytes(bytes);
             }
             ("tall full size", _) => {
                 use image::ImageEncoder;
@@ -685,7 +734,8 @@ fn the_keyboard_opens_switches_and_closes_the_viewer(cx: &mut TestAppContext) {
     let blobs = Arc::new(Blobs::default());
     let (window, workbench) = workbench(cx, blobs);
     cx.update(crate::commands::bind);
-    cx.update_window(window, |_, _, cx| {
+    cx.update_window(window, |_, window, cx| {
+        window.activate_window();
         workbench.update(cx, |app, cx| {
             app.install(local("first", &names("shot", 1)), vec![], cx)
         });
@@ -884,6 +934,10 @@ fn stacked_notices_reveal_and_activate_copy_path_on_either_side(cx: &mut TestApp
                 let focus = app.media.card_focus(opener).clone();
                 let scroll = app.media.compare_scroll.clone();
                 focus.focus(window, cx);
+                // Paint the focus reveal before pressing the opener.
+                window.render_frame(cx);
+                window.simulate_next_frame(cx);
+                window.render_frame(cx);
                 scroll
             });
             enter(cx);
@@ -1153,6 +1207,7 @@ fn comparison_scroll_belongs_to_the_selected_file_and_snapshot(cx: &mut TestAppC
     // Leave a little more space below After than focus alone would reveal.
     let after = offset(cx) - point(px(0.), px(4.));
     workbench.read_with(cx, |app, _| app.media.compare_scroll.set_offset(after));
+    cx.update(|window, cx| window.render_frame(cx));
     enter(cx);
     assert_eq!(
         workbench.read_with(cx, |app, _| viewer_sides(app).0),
@@ -1389,6 +1444,7 @@ fn pr_with_previous_path(known: bool) -> Snapshot {
 
 fn show_pr(visual: &mut VisualTestContext, view: &Entity<Workbench>, snapshot: Snapshot) {
     visual.update(|window, cx| {
+        window.activate_window();
         view.update(cx, |app, cx| {
             app.install(
                 Opened {
@@ -1660,6 +1716,8 @@ fn floating_context_leaves_the_disclosure_action_caption_and_both_images_visible
         }
         assert_eq!(std::mem::take(&mut *blobs.reads.lock().unwrap()).len(), 2);
         visual.update(|window, cx| window.render_frame(cx));
+        // The cards reserve more room than the disclosure.
+        let panel = visual.debug_bounds("inspector-overlay").unwrap();
         let bytes = visual.debug_bounds("Size change: +3.3 KB").unwrap();
         let before = visual.debug_bounds("media-mat-before").unwrap();
         let after = visual.debug_bounds("media-mat-after").unwrap();
@@ -1695,10 +1753,18 @@ fn compact_reduced_image_facts_wrap_with_the_format_chip(cx: &mut TestAppContext
     });
     click_load(&mut visual);
     visual.update(|window, cx| window.render_frame(cx));
-    let facts = visual.debug_bounds("media-facts-before").unwrap();
-    let card = visual.debug_bounds("media-card-before").unwrap();
-    assert!(facts.size.height >= px(32.), "{facts:?}");
-    assert_eq!(facts.intersect(&card), facts);
+    // At the comparison minimum the chip fits. Exercise wrapping below
+    // the window minimum too, with just 194 px between the panels.
+    for width in [865., 654.] {
+        visual.simulate_resize(size(px(width), px(620.)));
+        visual.update(|window, cx| window.render_frame(cx));
+        let facts = visual.debug_bounds("media-facts-before").unwrap();
+        let card = visual.debug_bounds("media-card-before").unwrap();
+        if width == 654. {
+            assert!(facts.size.height >= px(32.), "{facts:?}");
+        }
+        assert_eq!(facts.intersect(&card), facts);
+    }
 }
 
 #[gpui_kit::test]
@@ -1728,9 +1794,11 @@ fn narrow_failures_leave_room_for_both_explanations_and_keyboard_copy(cx: &mut T
         assert!(load.right() < panel.left() && load.bottom() < panel.bottom());
         let permits = visual.update(|_, cx| crate::media::hold_decode_slots(cx));
         click_load(&mut visual);
+        let panel = visual.debug_bounds("inspector-overlay").unwrap();
+        let tree = visual.update(|_, cx| px(view.read(cx).files_width));
         for selector in ["media-mat-before", "media-mat-after"] {
             let mat = visual.debug_bounds(selector).expect("loading");
-            assert!(mat.left() > px(282.) && mat.right() < panel.left());
+            assert!(mat.left() > tree && mat.right() < panel.left());
             assert!(mat.top() > panel.top() && mat.bottom() < panel.bottom());
         }
         drop(permits);
@@ -1747,7 +1815,7 @@ fn narrow_failures_leave_room_for_both_explanations_and_keyboard_copy(cx: &mut T
             );
             for bounds in [text, button] {
                 assert!(
-                    bounds.left() > px(282.) && bounds.right() < panel.left(),
+                    bounds.left() > tree && bounds.right() < panel.left(),
                     "{bounds:?}"
                 );
                 assert!(

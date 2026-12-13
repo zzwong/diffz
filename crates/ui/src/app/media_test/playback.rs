@@ -83,7 +83,8 @@ fn apng_notes_fit_both_cards_beside_a_floating_inspector(cx: &mut TestAppContext
         let (window, view) = workbench(cx, Arc::new(Blobs::default()));
         let mut cx = VisualTestContext::from_window(window, cx);
         show_pr(&mut cx, &view, local(title, &["loop.png".into()]).snapshot);
-        for (width, files) in [(865., 282.), (900., 326.), (1360., 282.)] {
+        // A host below the window minimum still exercises a wrapped chip.
+        for (width, files) in [(654., 180.), (865., 282.), (900., 326.), (1360., 282.)] {
             let floating = width < 1360.;
             cx.simulate_resize(size(px(width), px(if floating { 620. } else { 900. })));
             let notes = cx.update(|window, cx| {
@@ -111,13 +112,11 @@ fn apng_notes_fit_both_cards_beside_a_floating_inspector(cx: &mut TestAppContext
                 if floating {
                     let panel = cx.debug_bounds("inspector-overlay").unwrap();
                     assert!(bounds.right() < panel.left());
-                    assert!(
-                        bounds.size.height
-                            >= px(crate::design::Role::CaptionStrong.line_height() * 2.)
-                    );
-                } else {
-                    assert_eq!(bounds.size.height, crate::design::KEYCAP_HEIGHT);
                 }
+                let single_line = bounds.size.height == crate::design::KEYCAP_HEIGHT;
+                let wrapped =
+                    bounds.size.height >= px(crate::design::Role::CaptionStrong.line_height() * 2.);
+                assert!((width != 654. && single_line) || (floating && wrapped));
             }
         }
     }
