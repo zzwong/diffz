@@ -272,7 +272,9 @@ impl Workbench {
         }
         // The scroll clip, not the preferred panel width or an estimated row
         // count, determines demand. Query after layout on every scroll frame.
-        let previous = description.visible.clone();
+        // A file switch can release a pressure notice without moving the mat.
+        let mut previous = description.visible.clone();
+        previous.retain(|&i| self.media.image_state(i).is_some());
         let this = cx.weak_entity();
         column
             .on_key_down(cx.listener(move |app, event, window, _| {

@@ -4,8 +4,8 @@ use super::*;
 use crate::app::{Panel, Workbench};
 use crate::design::{
     MEDIA_STACK_BELOW, MediaBody, SEGMENT_TRACK_HEIGHT, SPACE_8, SPACE_12, SPACE_16, Segment,
-    SetPercent, Swipe, button, comparison_mat, loading, media_card, media_note, media_pair, note,
-    segmented, slider,
+    SetPercent, Swipe, button, compact_pair_notices, comparison_mat, loading, media_card,
+    media_note, media_pair, note, segmented, slider,
 };
 use crate::theme::Ground;
 use diffz_core::domain::Snapshot;
@@ -25,6 +25,7 @@ struct PairLayout {
     stacked: bool,
     floating: bool,
     compact: bool,
+    compact_notice: bool,
     inset: Pixels,
 }
 
@@ -75,6 +76,31 @@ impl PairLayout {
 }
 
 impl Workbench {
+    /// Reserve the comparison width before layout, independent of decode results.
+    /// The separate Load Images prompt has its own disclosure minimum.
+    pub(crate) fn shows_image_cards(&self) -> bool {
+        let (Some(active), Some(viewport)) = (&self.active, &self.viewport) else {
+            return false;
+        };
+        let file = &viewport.borrow().file;
+        // Evidence already indexes the snapshot's image candidates by file ID.
+        active.evidence_files.contains_key(file)
+            && (is_local(&active.snapshot)
+                || self
+                    .media
+                    .store
+                    .as_ref()
+                    .is_some_and(|store| store.allowed(file)))
+    }
+
+    fn comparison_foreground(&self) -> bool {
+        self.panel == Panel::None
+            && self.media.viewer.is_none()
+            && !self.showing_home
+            && !self.context_menu
+            && !self.files_peek.shown()
+    }
+
     /// Both stacking and a late decode can move a card without changing focus.
     fn reveal_focused_card(&self, pair: Div, window: &mut Window, cx: &mut App) -> Div {
         let previous = window.use_keyed_state("image-compare-focus", cx, |_, _| Cell::new(None));
@@ -91,7 +117,7 @@ impl Workbench {
             let Some(card) = slot.bounds() else { return };
             // Measure from Before. A wheel scroll moves both slots by the same amount.
             let top = window.pixel_snap(card.top() - slots[0].top());
-            let layout = Some((side, top, card.size.height, scroll.bounds().size.height));
+            let layout = Some((side, top, card.size, scroll.bounds().size));
             if previous.read(cx).replace(layout) != layout {
                 crate::design::reveal_media_bounds(&scroll, card.dilate(SPACE_8), window);
             }
@@ -159,19 +185,12 @@ impl Workbench {
             let measured = visible.clone();
             let tip = crate::design::watch_tip(window, cx);
             let size = window.viewport_size();
-            let foreground = |app: &Self| {
-                app.panel == Panel::None
-                    && app.media.viewer.is_none()
-                    && !app.showing_home
-                    && !app.context_menu
-                    && !app.files_peek.shown()
-            };
-            let painted = foreground(self);
+            let painted = self.comparison_foreground();
             let press = self.media.file_press.clone();
             let cover = tip.clone();
             let disclosed = move |app: &Self, window: &Window| {
                 painted
-                    && foreground(app)
+                    && app.comparison_foreground()
                     && window.viewport_size() == size
                     && visible
                         .get()
@@ -272,14 +291,22 @@ impl Workbench {
         let (before, after) = (state(Side::Left), state(Side::Right));
         let sides = [&before, &after];
         let tight = compact
-            && sides
-                .iter()
-                .any(|state| matches!(state, ImageState::Failed(_) | ImageState::Refused { .. }));
+            && sides.iter().any(|state| {
+                matches!(
+                    state,
+                    ImageState::Failed(_)
+                        | ImageState::Refused { .. }
+                        | ImageState::DeviceRejected { .. }
+                )
+            });
+        let inset = if tight { SPACE_8 } else { SPACE_16 };
+        let stacked = width < MEDIA_STACK_BELOW;
         let layout = PairLayout {
-            stacked: width < MEDIA_STACK_BELOW,
+            stacked,
             floating,
             compact,
-            inset: if tight { SPACE_8 } else { SPACE_16 },
+            compact_notice: !stacked && compact_pair_notices(width - inset * 2.),
+            inset,
         };
         let skin = self.skin();
         let availability = eligible(&before, &after);
@@ -367,6 +394,19 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let skin = self.skin();
+        let painted = self.comparison_foreground();
+        let visit = self.media.compare.epoch;
+        let selected = file.id.clone();
+        let current = move |app: &Self, window: &Window| {
+            painted
+                && window.is_window_active()
+                && app.comparison_foreground()
+                && app.media.compare.epoch == visit
+                && app
+                    .viewport
+                    .as_ref()
+                    .is_some_and(|v| v.borrow().file == selected)
+        };
         let card = |side: Side, state: &ImageState, cx: &mut Context<Self>| {
             let shown = media_side(side);
             let path = side_path(file, side);
@@ -383,29 +423,55 @@ impl Workbench {
                         .then(|| SharedString::from(path.clone())),
                 },
             };
-            let file = file.id.clone();
-            media_card(("image-side", side as usize), shown, body, skin)
-                .when(layout.compact_cards(), |card| card.compact())
+            let copy = matches!(
+                &body,
+                MediaBody::Notice {
+                    copy_path: Some(_),
+                    ..
+                }
+            );
+            let current = current.clone();
+            let card = media_card(("image-side", side as usize), shown, body, skin)
+                .when(
+                    layout.compact_cards() || (copy && layout.compact_notice),
+                    |card| card.compact(),
+                )
                 .a11y_label(a11y_label(shown, &path, state))
                 .focus_handle(self.media.card_focus(side))
                 .measured_by(&self.media.cards[side as usize])
+                .in_scroll(&self.media.compare_scroll)
                 .when_some(facts_line(state), |c, facts| c.facts(facts))
-                .when_some(kind(state), |c, kind| c.kind(kind))
-                .when(matches!(state, ImageState::Ready(_)), |c| {
-                    let presentation =
-                        self.media
-                            .store
-                            .as_ref()
-                            .unwrap()
-                            .presentation(&ImageKey::File {
-                                file: file.clone(),
-                                side,
-                            });
-                    c.presentation(presentation)
-                        .on_open(cx.listener(move |this, _, window, cx| {
+                .when_some(kind(state), |c, kind| c.kind(kind));
+            let press = &self.media.copy_press[side as usize];
+            if !painted || !copy {
+                press.interrupt();
+            }
+            if matches!(state, ImageState::Ready(_)) {
+                let file = file.id.clone();
+                let presentation =
+                    self.media
+                        .store
+                        .as_ref()
+                        .unwrap()
+                        .presentation(&ImageKey::File {
+                            file: file.clone(),
+                            side,
+                        });
+                card.presentation(presentation)
+                    .on_open(cx.listener(move |this, _, window, cx| {
+                        if current(this, window) {
                             this.open_viewer(file.clone(), side, window, cx)
-                        }))
+                        }
+                    }))
+            } else if copy {
+                let view = cx.weak_entity();
+                card.guard_copy(press.clone(), move |window, cx| {
+                    view.upgrade()
+                        .is_some_and(|view| current(view.read(cx), window))
                 })
+            } else {
+                card
+            }
         };
         let pair = media_pair(
             card(Side::Left, before, cx),
@@ -424,8 +490,15 @@ impl Workbench {
             .w_full()
             .overflow_y_scroll()
             .track_scroll(&self.media.compare_scroll)
+            .on_key_down(cx.listener(move |app, event, window, _| {
+                if current(app, window) {
+                    app.media.file_keys.arm(event, window);
+                }
+            }))
             .child(
                 div()
+                    // A new file must not inherit a pending click or Copied label.
+                    .id(("comparison-visit", visit))
                     .flex()
                     .flex_col()
                     .px(layout.inset)
@@ -507,6 +580,9 @@ impl Workbench {
         let image = match (mode, t) {
             (Mode::Swipe, _) | (Mode::Onion, 0) => a.image.clone(),
             (Mode::Onion, 100) => b.image.clone(),
+            (Mode::Onion, _) => state
+                .output()
+                .map_or_else(|| a.image.clone(), |o| o.image.clone()),
             _ => {
                 let Some(output) = state.output() else {
                     return if state.pending() {
@@ -538,6 +614,23 @@ impl Workbench {
                 output.image.clone()
             }
         };
+        if mode == Mode::Onion {
+            // Keep the mat and slider still as each replacement arrives.
+            let shown = state.shown_percent();
+            let status = if state.pending() && t != shown {
+                format!("Updating… Showing {shown}% After.")
+            } else if t != shown {
+                "Memory limit reached. Showing Before.".to_string()
+            } else {
+                format!("Showing {shown}% After.")
+            };
+            label.push_str(&format!(". {status}"));
+            body = body.child(
+                media_note(Some(status.clone()), skin, Ground::Base)
+                    .flex_shrink_0()
+                    .debug_selector(|| status),
+            );
+        }
         body.child(comparison_mat(
             image,
             a.preview,

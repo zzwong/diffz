@@ -120,6 +120,16 @@ fn lossy_webp_can_have_a_separate_alpha_plane() {
     let still = ok(&riff(b"RIFF", &[b"WEBP".as_slice(), &vp8].concat()));
     assert!(!still.animated);
     assert_eq!(still.rgba[3], 255);
+    // Compressed ALPH omits VP8L's five-byte header. Trailing data cannot
+    // imply more groups than the encoded entropy image declares.
+    let mut alpha = vec![1];
+    alpha.extend_from_slice(&webp()[25..]);
+    alpha.resize(4096, 0);
+    let compressed = [riff(b"ALPH", &alpha), vp8.clone()].concat();
+    let frame = ok(&animation(1, 1, &compressed));
+    assert_eq!(&frame.rgba[40..43], &still.rgba[..3]);
+    assert_eq!(frame.rgba[43], 20);
+
     let mut payload = riff(b"ALPH", &[0, 91]);
     payload.extend(vp8);
     let animated = ok(&animation(1, 1, &payload));
@@ -144,19 +154,29 @@ fn a_large_single_group_webp_does_not_pay_for_possible_meta_codes() {
             .encode(&pixels, 64, 64, image_webp::ColorType::Rgba8)
             .unwrap();
         assert!(bytes.len() > 2048);
-        if predictor {
-            // The transform has its own encoded image. The meta flag is no
-            // longer in the prefix, so the conservative estimate applies.
-            assert_eq!(
-                decode(&bytes, &Budget::default(), &Cancellation::default()),
-                Err(MediaError::WebPWorkspace {
-                    facts: facts(&bytes).unwrap()
-                })
-            );
-        } else {
-            assert_eq!(ok(&bytes).rgba, pixels);
-        }
+        assert_eq!(ok(&bytes).rgba, pixels);
     }
+}
+
+#[test]
+fn webp_accepts_a_second_group_and_rejects_truncated_or_invalid_prefixes() {
+    let still = |bits: &[u8]| {
+        let body = [&[0x2f, 0, 0, 0, 0][..], bits].concat();
+        riff(
+            b"RIFF",
+            &[b"WEBP".as_slice(), &riff(b"VP8L", &body)].concat(),
+        )
+    };
+    // One cell selects group 1. Its four literal trees return 1, not
+    // group 0's black pixel. Each single-symbol tree takes four bits.
+    let bits = 4u128 | (0x11119 << 7) | (0x11111 << 27) | (0x19999 << 47);
+    assert_eq!(ok(&still(&bits.to_le_bytes())).rgba, [1; 4]);
+    corrupt(&still(&bits.to_le_bytes()[..2]));
+    corrupt(&still(&[2])); // zero cache bits
+    corrupt(&still(&[0b101101])); // duplicate subtract green
+    let mut invalid = vec![4];
+    invalid.resize(2048, 0);
+    corrupt(&still(&invalid));
 }
 
 #[test]
@@ -170,8 +190,11 @@ fn webp_workspace_is_checked_before_decoding_pixels() {
     };
     // One pixel does not bound the number of Huffman groups. The same lossless
     // stream can be used for alpha, without the five-byte VP8L header.
-    let mut lossless = vec![0x2f, 0, 0, 0, 0, 4];
-    lossless.resize(2048, 0);
+    // No transforms or cache, a one-cell entropy image, five single-symbol
+    // trees. Red and green are both 255, declaring 65536 groups.
+    let mut lossless = vec![0x2f, 0, 0, 0, 0];
+    let bits = 4u64 | (0x7fd << 7) | (0x7fd << 18) | (0x111 << 29);
+    lossless.extend(bits.to_le_bytes());
     refused(&animation(1, 0, &riff(b"VP8L", &lossless)));
     let mut alpha = vec![1];
     alpha.extend(&lossless[5..]);
@@ -180,9 +203,9 @@ fn webp_workspace_is_checked_before_decoding_pixels() {
     refused(&animation(1, 0, &payload));
 
     // An RGB frame within both dimension limits can still exceed the budget
-    // once padded macroblocks, partitions and the RGBA canvas are included.
+    // during partition decoding, even without a separate output canvas.
     let mut vp8 = vec![16, 0, 0, 157, 1, 42, 160, 15, 160, 15];
-    vp8.resize(1024 * 1024, 0);
+    vp8.resize(12 * 1024 * 1024, 0);
     refused(&riff(
         b"RIFF",
         &[b"WEBP".as_slice(), &riff(b"VP8 ", &vp8)].concat(),

@@ -289,6 +289,120 @@ fn a_description_viewer_cannot_authorize_the_underlying_file(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
+fn rejected_files_keep_facts_after_eviction_without_another_read_or_paint(cx: &mut TestAppContext) {
+    use crate::design::{MediaSide, RejectPaint};
+    use crate::media::{a11y_label, facts_line, format_bytes, kind, sentence};
+    let one = texture_bytes(320, 200);
+    let blobs = Arc::new(Blobs::default());
+    let (app, v) = open_review(cx, pair(""), blobs.clone(), 3 * one);
+    click_load(v);
+    settle(v);
+    v.update(|w, cx| {
+        cx.set_global(RejectPaint(Default::default()));
+        w.render_frame(cx);
+        assert_eq!(cx.remove_global::<RejectPaint>().0.into_inner().len(), 1);
+    });
+    v.simulate_keystrokes("]");
+    settle(v);
+    click_load(v);
+    settle(v);
+    // Difference occupies the third slot, so neither rejected texture can survive.
+    v.simulate_keystrokes("tab end");
+    settle(v);
+    v.update(|_, cx| {
+        let m = &app.read(cx).media;
+        assert!(m.comparison_output().is_some());
+        assert_eq!(m.store.as_ref().unwrap().retained(), 3 * one);
+        cx.set_global(RejectPaint(Default::default()));
+    });
+    v.simulate_keystrokes("[");
+    settle(v);
+    v.update(|w, cx| {
+        let a = app.read(cx);
+        let store = a.media.store.as_ref().unwrap();
+        assert_eq!(store.retained(), 2 * one);
+        for (side, shown) in [
+            (Side::Left, MediaSide::Before),
+            (Side::Right, MediaSide::After),
+        ] {
+            let state = store.state(&key(a, side)).unwrap();
+            let bytes = format_bytes(PNG.len() as u64);
+            let facts = format!("320 × 200 · {bytes}");
+            assert_eq!(facts_line(state), Some(facts));
+            assert_eq!(kind(state), Some("PNG"));
+            let reason = sentence(state, shown, "shot-0.png").unwrap();
+            assert!(reason.contains("device"));
+            let label = a11y_label(shown, "shot-0.png", state);
+            assert!(label.contains("320 by 200") && label.contains(&bytes));
+            assert!(label.contains("PNG") && label.contains(&reason));
+            assert_eq!(
+                w.find(("image-side", side as usize)).label(),
+                Some(label.as_str())
+            );
+        }
+        assert!(cx.remove_global::<RejectPaint>().0.into_inner().is_empty());
+    });
+    assert!(v.debug_bounds("Size change: 0 B").is_some());
+    assert_eq!(blobs.reads.lock().unwrap().len(), 4);
+}
+
+#[gpui_kit::test]
+fn rejected_description_stays_failed_after_pressure_and_return(cx: &mut TestAppContext) {
+    use crate::design::RejectPaint;
+    let one = texture_bytes(320, 200);
+    let blobs = Arc::new(Blobs::default());
+    let (app, v) = open_review(cx, pair(CANVAS), blobs.clone(), 3 * one);
+    v.update(|w, cx| {
+        cx.set_global(RejectPaint(Default::default()));
+        w.render_frame(cx);
+        assert_eq!(cx.remove_global::<RejectPaint>().0.into_inner().len(), 1);
+    });
+    click_load(v);
+    settle(v);
+    for keys in ["tab end", "]", "["] {
+        v.simulate_keystrokes(keys);
+        settle(v);
+        let state = app.read_with(v, |a, _| {
+            a.media
+                .store
+                .as_ref()
+                .unwrap()
+                .state(&ImageKey::Description(0))
+                .cloned()
+        });
+        assert!(matches!(state, Some(ImageState::Failed(reason)) if reason.contains("device")));
+    }
+    assert_eq!(blobs.images.lock().unwrap().len(), 1);
+}
+
+#[gpui_kit::test]
+fn onion_falls_back_to_before_when_only_one_result_fits(cx: &mut TestAppContext) {
+    let one = texture_bytes(320, 200);
+    let blobs = Arc::new(Blobs::default());
+    let (app, v) = open_review(cx, pair(CANVAS), blobs.clone(), 3 * one);
+    click_load(v);
+    settle(v);
+    for keys in ["tab right right tab", "right"] {
+        let holds = v.update(|_, cx| crate::media::hold_decode_slots(cx));
+        v.simulate_keystrokes(keys);
+        settle(v);
+        assert!(v.debug_bounds("Updating… Showing 0% After.").is_some());
+        assert!(v.debug_bounds("comparison-mat").is_some());
+        v.update(|w, cx| {
+            let a = app.read(cx);
+            let store = a.media.store.as_ref().unwrap();
+            assert_eq!(store.retained(), 3 * one);
+            assert!(a.media.comparison_output().is_none());
+            assert!(w.has_image_atlas_entry(&store.ready(&key(a, Side::Left)).unwrap().image));
+        });
+        drop(holds);
+        settle(v);
+        assert!(app.read_with(v, |a, _| a.media.comparison_output().is_some()));
+    }
+    assert_eq!(blobs.reads.lock().unwrap().len(), 2);
+}
+
+#[gpui_kit::test]
 fn derived_pressure_retires_only_the_visible_thumbnail_and_does_not_retry(cx: &mut TestAppContext) {
     let one = texture_bytes(320, 200);
     let blobs = Arc::new(Blobs::default());
@@ -323,4 +437,15 @@ fn derived_pressure_retires_only_the_visible_thumbnail_and_does_not_retry(cx: &m
     }
     assert_eq!(blobs.images.lock().unwrap().len(), 1);
     assert_eq!(blobs.reads.lock().unwrap().len(), 2);
+    v.simulate_keystrokes("]");
+    settle(v);
+    v.update(|w, cx| {
+        let a = app.read(cx);
+        let store = a.media.store.as_ref().unwrap();
+        let restored = store.ready(&ImageKey::Description(0)).unwrap();
+        assert!(w.has_image_atlas_entry(&restored.image));
+        assert_eq!(store.in_flight(), 0);
+        assert!(store.retained() <= 3 * one);
+    });
+    assert_eq!(blobs.images.lock().unwrap().len(), 2);
 }

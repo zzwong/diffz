@@ -113,6 +113,8 @@ pub struct Gallery {
     pictures: media::Pictures,
     still_focus: [FocusHandle; 3],
     still_anchors: [AnchorSlot; 3],
+    copy_focus: [FocusHandle; 3],
+    copy_anchors: [AnchorSlot; 3],
     description_focus: [FocusHandle; 2],
     video_focus: FocusHandle,
     video_anchor: AnchorSlot,
@@ -198,17 +200,8 @@ impl Gallery {
             });
         })
         .detach();
-        let still_focus = std::array::from_fn(|index| {
-            let handle = cx.focus_handle();
-            cx.on_focus(&handle, window, move |gallery, window, cx| {
-                if let Some(card) = gallery.still_anchors[index].bounds() {
-                    reveal_media_bounds(&gallery.scroll, card.dilate(SPACE_8), window);
-                    cx.notify();
-                }
-            })
-            .detach();
-            handle
-        });
+        let still_focus = std::array::from_fn(|_| cx.focus_handle());
+        let copy_focus = std::array::from_fn(|_| cx.focus_handle());
         let video_focus = cx.focus_handle();
         cx.on_focus(&video_focus, window, |g, _, cx| {
             g.reveal_sample(&g.video_anchor, cx)
@@ -223,15 +216,15 @@ impl Gallery {
         }
         let animation_focus = [cx.focus_handle(), cx.focus_handle()];
         let reduced_focus = cx.focus_handle();
-        for handle in animation_focus.iter().chain([&reduced_focus]) {
-            cx.on_focus(handle, window, Self::reveal_media).detach();
-        }
         let playback_focus = std::array::from_fn(|_| cx.focus_handle());
-        for handle in &playback_focus {
-            cx.on_focus(handle, window, |g, _, cx| {
-                g.reveal_sample(&g.playback_anchor, cx)
-            })
-            .detach();
+        for handle in animation_focus
+            .iter()
+            .chain([&reduced_focus])
+            .chain(&still_focus)
+            .chain(&copy_focus)
+            .chain(&playback_focus)
+        {
+            cx.on_focus(handle, window, Self::reveal_media).detach();
         }
         let splitter_focus = cx.focus_handle();
         cx.on_focus(&splitter_focus, window, |gallery, _, cx| {
@@ -301,6 +294,8 @@ impl Gallery {
             pictures: media::Pictures::Pending,
             still_focus,
             still_anchors: Default::default(),
+            copy_focus,
+            copy_anchors: Default::default(),
             description_focus,
             description_anchor: AnchorSlot::new(),
             video_focus,
@@ -2158,6 +2153,7 @@ impl Gallery {
                 .chain(&self.description_focus)
                 .chain([&self.video_focus])
                 .chain(&self.still_focus)
+                .chain(&self.copy_focus)
                 .chain(&self.playback_focus)
                 .chain([&self.reduced_focus])
                 .any(|card| card.is_focused(window))
@@ -2433,8 +2429,8 @@ impl Render for Gallery {
             // Read both the anchor and scroll bounds after the new layout. A wheel
             // scroll alone must still be able to move the specimen out of view.
             cx.defer_in(window, |g, window, cx| {
-                if g.page == Page::Media && g.playback_focus.iter().any(|h| h.is_focused(window)) {
-                    g.reveal_sample(&g.playback_anchor, cx);
+                if g.page == Page::Media {
+                    g.reveal_media(window, cx);
                 }
             });
         }

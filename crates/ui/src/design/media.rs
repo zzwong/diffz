@@ -16,7 +16,7 @@ use super::type_style::TypeStyle;
 use super::{button, chip};
 use crate::theme::{Ground, Ink, Skin, Tone};
 use diffz_core::media::{Decoded, ImageFacts, ImageFormat, PreviewSize};
-use gpui_kit::component::{Sizable, spinner::Spinner};
+use gpui_kit::component::{ElementExt, Sizable, spinner::Spinner};
 use gpui_kit::{RenderImage, Role, prelude::*, *};
 pub(crate) use mat::{Swipe, comparison_mat};
 use std::{rc::Rc, sync::Arc};
@@ -88,6 +88,8 @@ pub(crate) struct RejectPaint(pub std::cell::RefCell<Vec<usize>>);
 #[cfg(test)]
 impl Global for RejectPaint {}
 
+pub(crate) const DEVICE_NOTICE: &str = "This device couldn’t display the preview.";
+
 pub(crate) fn paint_notice(skin: Skin) -> Div {
     div()
         .w_full()
@@ -96,7 +98,7 @@ pub(crate) fn paint_notice(skin: Skin) -> Div {
             notice(
                 "image-paint-notice",
                 NoticeTone::Neutral,
-                "This device couldn’t display the preview.",
+                DEVICE_NOTICE,
                 skin,
             )
             .on(Ground::Base),
@@ -112,13 +114,18 @@ pub(crate) struct ImageSurface {
     preview: PreviewSize,
     skin: Skin,
     fill: bool,
+    pair: Option<PairFit>,
     on_paint: Option<PaintResult>,
     checker: bool,
 }
 
 /// Paint the unpadded image fitted and centred in `bounds`.
 fn paint_fitted(surface: ImageSurface, bounds: Bounds<Pixels>, window: &mut Window) -> bool {
-    let Some((dest, whole)) = fitted_bounds(surface.preview, bounds, window) else {
+    let placement = match surface.pair {
+        Some(pair) => placed_bounds(surface.preview, pair.fit(bounds.size), bounds, window),
+        None => fitted_bounds(surface.preview, bounds, window),
+    };
+    let Some((dest, whole)) = placement else {
         return true;
     };
     if surface.checker {
@@ -137,7 +144,16 @@ fn fitted_bounds(
         size(width as f32, height as f32),
         size(f32::from(bounds.size.width), f32::from(bounds.size.height)),
     );
-    if shown.width <= 0. {
+    placed_bounds(PreviewSize { width, height }, shown, bounds, window)
+}
+
+fn placed_bounds(
+    PreviewSize { width, height }: PreviewSize,
+    shown: Size<f32>,
+    bounds: Bounds<Pixels>,
+    window: &Window,
+) -> Option<(Bounds<Pixels>, Bounds<Pixels>)> {
+    if shown.width <= 0. || shown.height <= 0. {
         return None;
     }
     // GPUI snaps both edges independently. If they coincide, centre one device pixel
@@ -282,6 +298,7 @@ pub(crate) fn image_fill(
         preview,
         skin,
         fill: true,
+        pair: None,
         on_paint: None,
         checker: false,
     }
@@ -406,6 +423,8 @@ pub enum MediaBody {
     },
 }
 
+type CopyGuard = Box<dyn Fn(&Window, &App) -> bool>;
+
 /// One version of an image: a heading, the image on a mat in the page's ground colour, and
 /// what is known about the file. A card with an image is a tab stop that opens it.
 #[derive(IntoElement)]
@@ -420,7 +439,10 @@ pub struct MediaCard {
     on_open: Option<ClickHandler>,
     focus: Option<FocusHandle>,
     measure: Option<AnchorSlot>,
+    scroll: Option<ScrollHandle>,
+    copy_guard: Option<(PromptPress, CopyGuard)>,
     compact: bool,
+    pair: Option<PairFit>,
     shown: Shown,
     presentation: Option<Presentation>,
 }
@@ -442,7 +464,10 @@ pub fn media_card(
         on_open: None,
         focus: None,
         measure: None,
+        scroll: None,
+        copy_guard: None,
         compact: false,
+        pair: None,
         shown: Shown::Live,
         presentation: None,
     }
@@ -473,7 +498,7 @@ impl MediaCard {
         self
     }
 
-    /// Runs on a click, or on Enter while the card has focus. Only a card with an image opens.
+    /// Runs on a click, Enter or Space. Only a card with an image opens.
     pub fn on_open(mut self, open: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_open = Some(Rc::new(open));
         self
@@ -488,6 +513,23 @@ impl MediaCard {
         self.measure = Some(slot.clone());
         self
     }
+
+    pub(crate) fn in_scroll(mut self, scroll: &ScrollHandle) -> Self {
+        self.scroll = Some(scroll.clone());
+        self.measure.get_or_insert_default();
+        self
+    }
+
+    /// The reader can interrupt a press even while the card is unmounted.
+    pub(crate) fn guard_copy(
+        mut self,
+        press: PromptPress,
+        active: impl Fn(&Window, &App) -> bool + 'static,
+    ) -> Self {
+        self.copy_guard = Some((press, Box::new(active)));
+        self
+    }
+
     /// Keep the explanation at full width and stack its action in a narrow card.
     pub fn compact(mut self) -> Self {
         self.compact = true;
@@ -501,7 +543,7 @@ impl MediaCard {
 }
 
 impl RenderOnce for MediaCard {
-    fn render(self, _window: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let skin = self.skin;
         let on = Ground::Raised;
         let fill = skin.ground(on);
@@ -526,21 +568,23 @@ impl RenderOnce for MediaCard {
                 .border_1()
                 .border_color(skin.border)
         };
+        let mut copy_prompt = None;
         let body = match self.body {
             MediaBody::Image {
                 image,
                 preview,
                 note,
             } => {
-                let reduced = matches!(note, PreviewNote::Reduced { .. });
+                let fitted = self.pair.is_some() || matches!(note, PreviewNote::Reduced { .. });
                 mat()
-                    .when(reduced, |m| m.h(REDUCED_MAT_HEIGHT))
+                    .when(fitted, |m| m.h(REDUCED_MAT_HEIGHT))
                     .child(ImageSurface {
                         presentation: self.presentation,
                         image,
                         preview,
                         skin,
-                        fill: reduced,
+                        fill: fitted,
+                        pair: self.pair,
                         on_paint: None,
                         checker: !matches!(note, PreviewNote::FirstFrame | PreviewNote::Animation),
                     })
@@ -568,15 +612,49 @@ impl RenderOnce for MediaCard {
                 )
                 .on(on);
                 let copy = copy_path.map(|path| {
-                    button(
-                        ElementId::NamedChild(id, "copy-path".into()),
+                    let copy = button(
+                        ElementId::NamedChild(id.clone(), "copy-path".into()),
                         "Copy Path",
                         skin,
                     )
                     .on(on)
                     .a11y_label(format!("Copy Path for {}: {path}", side.label()))
-                    .when_some(self.focus.as_ref(), |b, focus| b.focus_handle(focus))
-                    .copies(path)
+                    .when_some(self.focus.as_ref(), |b, focus| b.focus_handle(focus));
+                    let Some(scroll) = self.scroll.as_ref() else {
+                        return copy.copies(path).into_any_element();
+                    };
+                    // Gate the write itself, not just the confirmation. The notice
+                    // and button must stay in view from press through release.
+                    let (press, active) = self.copy_guard.unwrap_or_else(|| {
+                        let press = window.use_keyed_state(
+                            ElementId::NamedChild(id.clone(), "copy-press".into()),
+                            cx,
+                            |_, _| PromptPress::default(),
+                        );
+                        (press.read(cx).clone(), Box::new(|_, _| true))
+                    });
+                    let state = window.use_keyed_state(
+                        ElementId::NamedChild(id, "copy-state".into()),
+                        cx,
+                        |_, _| super::controls::CopyFeedback::default(),
+                    );
+                    let prompt =
+                        description::Prompt::new(scroll.clone(), self.focus.as_ref(), press);
+                    let control = copy.control(state.read(cx).showing()).into_enabled();
+                    let action =
+                        prompt
+                            .guard(control)
+                            .on_click(prompt.click(move |_, window, cx| {
+                                if !active(window, cx) {
+                                    return;
+                                }
+                                cx.write_to_clipboard(ClipboardItem::new_string(path.to_string()));
+                                state.update(cx, |feedback, cx| feedback.copied(cx));
+                            }));
+                    let target = AnchorSlot::new();
+                    let action = action.relative().child(target.probe());
+                    copy_prompt = Some((prompt, target));
+                    action.test_support().into_any_element()
                 });
                 match copy {
                     Some(copy) if self.compact => div()
@@ -689,20 +767,63 @@ impl RenderOnce for MediaCard {
             )
             .child(body)
             .children(facts)
-            .when_some(self.measure, |frame, slot| {
+            .when_some(copy_prompt, |frame, (prompt, target)| {
+                frame.on_prepaint(move |bounds, window, cx| {
+                    // A fixed-width button can overflow its card. Include the
+                    // border and focus ring outside the probe's padding box.
+                    let visible = target
+                        .bounds()
+                        .map(|button| bounds.union(&button.dilate(SPACE_4)));
+                    prompt.measure(visible.unwrap_or_default(), window, cx);
+                })
+            })
+            .when_some(self.measure.as_ref(), |frame, slot| {
                 frame.relative().child(slot.probe())
             });
         if let (true, Some(open)) = (opens, self.on_open.clone()) {
             let ring = focus_ring(skin, Ground::Base);
+            let tip = super::watch_tip(window, cx);
+            let target = self.scroll.zip(self.measure);
+            let visible = move |window: &Window| {
+                let Some((scroll, slot)) = &target else {
+                    return true;
+                };
+                let Some(card) = slot.bounds() else {
+                    return false;
+                };
+                let pane = scroll.bounds();
+                // A tall image cannot fit. Require its heading and as much of
+                // the card as a normal focus reveal can bring into view.
+                let height = card.size.height.min(pane.size.height - SPACE_8 * 2.);
+                if height > px(0.)
+                    && card.top() >= pane.top()
+                    && card.top() + height <= pane.bottom()
+                    && card.left() >= pane.left()
+                    && card.right() <= pane.right()
+                {
+                    return !tip.get().is_some_and(|t| t.intersects(&card));
+                }
+                reveal_media_bounds(scroll, card.dilate(SPACE_8), window);
+                false
+            };
+            let pressed = visible.clone();
             frame = tab_stop(frame, self.focus.as_ref())
                 .cursor_pointer()
-                // Enter can still be held when the viewer returns focus here.
-                .capture_key_down(|event, window, _| {
-                    if event.is_held && event.keystroke.key == "enter" {
+                // GPUI arms the click on key down and fires it on release. A
+                // repeat after a reveal or viewer dismissal must not rearm it.
+                .capture_key_down(move |event, window, _| {
+                    if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                        && !event.keystroke.modifiers.modified()
+                        && (event.is_held || !pressed(window))
+                    {
                         window.prevent_default();
                     }
                 })
-                .on_click(move |event, window, cx| open(event, window, cx));
+                .on_click(move |event, window, cx| {
+                    if !matches!(event, ClickEvent::Keyboard(_)) || visible(window) {
+                        open(event, window, cx);
+                    }
+                });
             frame = if self.shown == Shown::Focus {
                 frame.shadow(ring)
             } else {
@@ -710,7 +831,7 @@ impl RenderOnce for MediaCard {
             };
         }
         #[cfg(test)]
-        if opens && self.focus.as_ref().is_some_and(|f| f.is_focused(_window)) {
+        if opens && self.focus.as_ref().is_some_and(|f| f.is_focused(window)) {
             // The test platform builds no accessibility tree. Inspect the actual
             // mounted focus target, not a separate model of its description.
             let mut node = accesskit::Node::new(frame.a11y_role().unwrap());
@@ -743,8 +864,62 @@ pub(crate) fn reveal_media_bounds(scroll: &ScrollHandle, card: Bounds<Pixels>, w
     window.on_next_frame(|window, _| window.refresh());
 }
 
+/// Both slots have the same inner area, even when stacked. Scale original
+/// pixels together; rounding the sampled PNG to whole texels must not change
+/// its proportions. Neither texture can supply more than its unpadded size.
+#[derive(Clone, Copy)]
+struct PairFit {
+    source: Size<f32>,
+    extent: Size<f32>,
+    ceiling: f32,
+}
+
+impl PairFit {
+    fn image(body: &MediaBody) -> Option<(Size<f32>, f32)> {
+        let MediaBody::Image { preview, note, .. } = body else {
+            return None;
+        };
+        let source = match note {
+            PreviewNote::Reduced { facts, .. } => facts.full_size(),
+            _ => *preview,
+        };
+        let source = size(source.width as f32, source.height as f32);
+        let ceiling =
+            (preview.width as f32 / source.width).min(preview.height as f32 / source.height);
+        Some((source, ceiling))
+    }
+
+    fn fit(self, area: Size<Pixels>) -> Size<f32> {
+        let scale = self
+            .ceiling
+            .min(f32::from(area.width) / self.extent.width)
+            .min(f32::from(area.height) / self.extent.height);
+        size(self.source.width * scale, self.source.height * scale)
+    }
+}
+
+/// An inline Copy Path leaves too little room for a long refusal in a
+/// column narrower than the reader's 320 px minimum. Keep the whole card
+/// visible at minimum window height, even with Find open.
+pub(crate) fn compact_pair_notices(pair_width: Pixels) -> bool {
+    let column = (pair_width - SPACE_16) / 2.;
+    column < px(320.)
+}
+
 /// The two cards of a changed image, side by side, or one above the other when `stacked`.
-pub fn media_pair(before: impl IntoElement, after: impl IntoElement, stacked: bool) -> Div {
+pub fn media_pair(mut before: MediaCard, mut after: MediaCard, stacked: bool) -> Div {
+    if let (Some((a, ca)), Some((b, cb))) =
+        (PairFit::image(&before.body), PairFit::image(&after.body))
+        && ca.min(cb) < 1.
+    {
+        let pair = |source| PairFit {
+            source,
+            extent: size(a.width.max(b.width), a.height.max(b.height)),
+            ceiling: ca.min(cb),
+        };
+        before.pair = Some(pair(a));
+        after.pair = Some(pair(b));
+    }
     // Each card sits in a slot that takes half the row, or the whole width when stacked, so
     // the card itself never grows along the column.
     let slot = |card| {
@@ -820,6 +995,26 @@ mod tests {
         assert_eq!(fit(size(800., 600.), size(2000., 300.)), size(400., 300.));
         assert_eq!(fit(size(100., 50.), size(2000., 2000.)), size(100., 50.));
         assert_eq!(fit(size(100., 50.), size(0., 2000.)), size(0., 0.));
+    }
+
+    #[test]
+    fn mixed_fits_use_original_pixels_and_the_lower_texture_ceiling() {
+        let pair = PairFit {
+            source: size(1200., 8000.),
+            extent: size(1200., 8400.),
+            ceiling: 585. / 1200.,
+        };
+        let other = PairFit {
+            source: pair.extent,
+            ..pair
+        };
+        let mat = size(px(254.), px(294.));
+        assert_eq!(pair.fit(mat), size(42., 280.));
+        assert_eq!(other.fit(mat), size(42., 294.));
+        let wide = size(px(5000.), px(5000.));
+        assert_eq!(pair.fit(wide), size(585., 3900.));
+        assert_eq!(other.fit(wide), size(585., 4095.));
+        assert_eq!(pair.fit(size(px(30.), px(294.))), size(30., 200.));
     }
 
     #[gpui_kit::test]
@@ -901,6 +1096,7 @@ mod tests {
                     skin: Skin::new(true),
                     on_paint: None,
                     checker: true,
+                    pair: None,
                     fill: false,
                 };
                 div().w(px(316.)).child(surface.render_with(
@@ -952,6 +1148,7 @@ mod tests {
                     },
                     skin: Skin::new(true),
                     fill: false,
+                    pair: None,
                     on_paint: None,
                     checker: false,
                 }

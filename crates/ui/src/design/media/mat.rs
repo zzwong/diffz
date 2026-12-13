@@ -56,10 +56,12 @@ pub(crate) fn comparison_mat(
         preview,
         skin,
         fill: true,
+        pair: None,
         checker: true,
     };
     div()
         .id("comparison-mat")
+        .debug_selector(|| "comparison-mat".into())
         .role(Role::Image)
         .aria_label(label)
         .flex_1()
