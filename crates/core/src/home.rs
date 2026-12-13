@@ -13,10 +13,11 @@ const SECONDS_PER_DAY: i64 = 86_400;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LaunchBehavior {
-    #[default]
-    AlwaysHome,
     HomeAfter24h,
     ResumeLast,
+    #[default]
+    #[serde(other)]
+    AlwaysHome,
 }
 
 /// A remote repository pinned or saved to the Home sidebar.

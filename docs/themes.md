@@ -9,9 +9,9 @@ theme files in use reload as you edit them.
 ## File icons
 
 Open **Appearance…** from the palette button in the status bar. Under
-**Use Color for File Icons**, choose **Always**, **Selected** or **Never**.
+**Use color for file icons**, choose **Always**, **Selected** or **Never**.
 **Selected** uses colour for the current file and the file under the pointer,
-except on the solid keyboard cursor. New and older settings default to
+except on the solid keyboard cursor. A missing or unknown value defaults to
 **Selected**. Click a choice or move with Up and Down and press Enter or
 Space. Scrolling does not change which choice the keys apply. Esc closes
 the picker without changing the setting. The choice applies to

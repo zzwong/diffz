@@ -109,16 +109,18 @@ impl Workbench {
             Panel::None | Panel::Line | Panel::Markers => None,
         };
         if panel_status(&self.status) {
-            body.push(
-                notice(
-                    "panel-status",
-                    NoticeTone::Neutral,
-                    self.status.clone(),
-                    skin,
-                )
-                .on(ON)
-                .into_any_element(),
-            );
+            let status = notice(
+                "panel-status",
+                NoticeTone::Neutral,
+                self.status.clone(),
+                skin,
+            )
+            .on(ON);
+            body.push(if self.panel == Panel::Themes {
+                div().mt(design::SPACE_6).child(status).into_any_element()
+            } else {
+                status.into_any_element()
+            });
         }
         let width = match self.panel {
             Panel::Palette | Panel::Open | Panel::Recent => Modal::Picker,
@@ -143,7 +145,7 @@ impl Workbench {
             frame = frame.track_scroll(&self.source_choice_scroll);
         }
         if self.panel == Panel::Themes {
-            frame = frame.track_scroll(&self.appearance_scroll);
+            frame = frame.list_body().track_scroll(&self.appearance_scroll);
         }
         if self.panel == Panel::Recent {
             frame = frame.at_start();
@@ -361,8 +363,10 @@ impl Workbench {
                     }
                 }))
         };
+        // Keep the modal's full gap around headings, not between adjacent choices.
         body.push(
-            section_label("file-icon-color", "Use Color for File Icons", skin, ON)
+            section_label("file-icon-color", "Use color for file icons", skin, ON)
+                .mb(design::SPACE_6)
                 .into_any_element(),
         );
         for (index, (mode, label, detail)) in Self::ICON_CHOICES.into_iter().enumerate() {
@@ -372,7 +376,11 @@ impl Workbench {
                     .into_any_element(),
             );
         }
-        body.push(section_label("themes-builtin", "Built-in themes", skin, ON).into_any_element());
+        body.push(
+            section_label("themes-builtin", "Built-in themes", skin, ON)
+                .my(design::SPACE_6)
+                .into_any_element(),
+        );
         for (dark, label) in [(true, "Built-in dark"), (false, "Built-in light")] {
             let active = self.settings.theme.is_none() && self.dark == dark;
             body.push(
@@ -387,7 +395,9 @@ impl Workbench {
             );
         }
         body.push(
-            section_label("themes-installed", "Installed themes", skin, ON).into_any_element(),
+            section_label("themes-installed", "Installed themes", skin, ON)
+                .my(design::SPACE_6)
+                .into_any_element(),
         );
         if self.themes.is_empty() {
             body.push(
