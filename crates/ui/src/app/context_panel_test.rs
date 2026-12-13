@@ -1518,6 +1518,7 @@ fn growing_comments_do_not_pull_a_wheel_hidden_opener_back_into_view(cx: &mut Te
             let active = a.active.as_mut().unwrap();
             let snapshot = std::sync::Arc::make_mut(&mut active.snapshot);
             snapshot.comments[0].body = "A longer comment. ".repeat(60);
+            active.threads = diffz_core::review_details::ThreadIndex::new(snapshot);
             cx.notify();
         });
         settle(w, cx);
@@ -1565,6 +1566,7 @@ fn thread_focus_survives_resize_reflow_and_keyboard_paging(cx: &mut TestAppConte
             for c in &mut snapshot.comments[..6] {
                 c.body = "a longer message that wraps ".repeat(6);
             }
+            active.threads = diffz_core::review_details::ThreadIndex::new(snapshot);
             cx.notify();
         });
         settle(window, cx);
