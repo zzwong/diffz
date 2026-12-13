@@ -130,12 +130,15 @@ fn an_empty_disclosure_offers_a_new_check_not_an_acknowledgment() {
 
 #[test]
 fn endpoint_subjects_escape_controls_without_disguising_literal_escapes() {
-    for mut options in [graph(2), local_graph()] {
+    let padding = " ".repeat(160);
+    for mut options in [graph(4), local_graph()] {
         let commits = options.commits.as_mut().unwrap();
         commits[0].subject =
             "Café e\u{301} 東京 'fix' \u{202e}x\u{202c}\u{2066}y\u{2069}\\u{202e}".into();
         commits[1].subject =
             "\0\t\n\u{7f}\u{85}\u{61c}\u{200b}\u{200e}\u{2028}\u{2060}\u{feff}".into();
+        commits[2].subject = format!("{padding}Keep the heading");
+        commits[3].subject = format!("Update{padding}the\u{2003}file  ");
         let mut picker = Picker::default();
         picker.loaded(Ok(options), false);
         for page in [Page::From, Page::To(oid(1))] {
@@ -148,6 +151,8 @@ fn endpoint_subjects_escape_controls_without_disguising_literal_escapes() {
                 picker.rows[3].label,
                 r"\u{0}\u{9}\u{a}\u{7f}\u{85}\u{61c}\u{200b}\u{200e}\u{2028}\u{2060}\u{feff}"
             );
+            assert_eq!(picker.rows[4].label, "Keep the heading");
+            assert_eq!(picker.rows[5].label, "Update the file");
         }
     }
 }

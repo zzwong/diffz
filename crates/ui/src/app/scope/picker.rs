@@ -185,7 +185,7 @@ fn endpoint_subject(subject: &str) -> String {
             label.push(c);
         }
     }
-    label
+    label.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn everything() -> Row {
