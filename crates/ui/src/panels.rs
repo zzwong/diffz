@@ -386,8 +386,24 @@ impl Workbench {
             );
         }
         body.push(
-            section_label("motion", "Motion", skin, ON)
+            div()
+                .flex()
+                .flex_shrink_0()
+                .items_start()
                 .my(design::SPACE_6)
+                .child(section_label("motion", "Motion", skin, ON))
+                .when(design::motion::system_override(cx), |d| {
+                    d.child(
+                        design::note(
+                            "motion-override",
+                            "The system is reducing motion.",
+                            skin,
+                            ON,
+                        )
+                        .pt(design::SPACE_8)
+                        .debug_selector(|| "motion-override".into()),
+                    )
+                })
                 .into_any_element(),
         );
         for (index, (mode, label)) in design::motion::CHOICES.into_iter().enumerate() {
@@ -397,6 +413,7 @@ impl Workbench {
                     label.into(),
                     self.settings.motion == mode,
                 )
+                .detail(design::motion::detail(mode))
                 .into_any_element(),
             );
         }

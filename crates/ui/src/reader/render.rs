@@ -37,7 +37,7 @@ impl Render for Workbench {
             || self.media.viewer.is_some()
             || self.home.customize_open;
         motion::covered(covered || self.files_peek.shown(), cx);
-        if motion::effective(window, cx) == Motion::Off {
+        if !self.allow_inertia(window, cx) {
             self.stop_inertia(cx);
         }
         // An offer can disappear before the next revision finishes saving.

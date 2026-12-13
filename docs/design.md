@@ -201,12 +201,19 @@ colour atlas for file icons.
 ## Motion
 
 **Appearance… → Motion** offers **Snappy**, **Natural** and **Off**.
-A missing or unknown value defaults to **Snappy**. The check shows the saved choice, not a
-system override. Use Up, Down, Home and End to move the cursor, Enter or
-Space to apply, or click any visible part of a row. Tab moves between the
+A missing or unknown value defaults to **Snappy**. Each row explains the
+pace or what stops. The check stays on the saved choice. A note beside
+Motion appears while the system overrides Snappy or Natural. Off already
+reduces motion, so it shows no override note. Choosing a pace again uses
+the latest system reading, including changes while Off.
+
+Use Up, Down, Home and End to move the cursor, Enter or Space to apply,
+or click any visible part of a row. Tab moves between the
 list and Close. A resize reveals the cursor. A single press applies the live
 choice even after scrolling or before the next paint. Esc restores the
-opener, including when one dialog replaced another.
+opener, including when one dialog replaced another. Clicking Appearance
+leaves the previous keyboard focus as the return target, so diff shortcuts
+work immediately after a mouse pick from the diff.
 Try the same choices on Frames in `diffz --gallery` without saving anything.
 
 `design/motion.rs` takes the system request from GPUI. Reduced motion wins
@@ -230,12 +237,16 @@ For a live read outside the diff, the Working mark gives each dot Text ink
 for one interval, then rests in Muted. The Caption carries the message. A
 saved check or outbox state and the marks inside the diff stay still. A
 covered or clipped wait does not keep drawing. Off, a reduced-motion request
-or an inactive or hidden window settles entries and stops the pass and any
-client-side scroll coast. Otherwise both paces keep the same release velocity
-and decay. Direct scroll deltas still apply, including system momentum on
-macOS. The policy does not time saves, change Kit's cursor blink or control
-explicit media playback. Only the choice goes into reader settings, not
-system readings, frame state or media.
+or an inactive or hidden window settles entries and stops the pass.
+
+A precise scroll in a visible reader can coast after release even when
+another window has keyboard focus. Changing focus does not interrupt it.
+Off, system reduction, hiding the window or covering the reader with a
+modal stops the coast. Both paces keep the same release velocity and
+decay. Direct scroll deltas still apply, including system momentum on
+macOS. Line deltas do not start a coast. The policy does not time saves,
+change Kit's cursor blink or control explicit media playback. Only the
+choice goes into reader settings, not system readings, frame state or media.
 
 ## Interface font
 
