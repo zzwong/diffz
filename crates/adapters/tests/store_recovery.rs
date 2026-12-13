@@ -1,6 +1,7 @@
 use diffz_adapters::store::Store;
 use diffz_core::{
     domain::*,
+    home::{HomeSettings, LaunchBehavior},
     patch::{ParseLimits, parse_patch},
     review_details::{BlameRead, Blamed, releases_key},
 };
@@ -112,6 +113,61 @@ fn settings_are_global_and_survive_restart() {
     assert_eq!(s.theme, Some("tokyo-night".into()));
     assert_eq!(s.file_icon_color, FileIconColor::Never);
     assert!(s.lenses_off.contains("flagger"));
+}
+
+#[test]
+fn missing_or_unknown_choices_default_only_their_own_setting_across_restart() {
+    use FileIconColor::{Always, Never, Selected};
+    use LaunchBehavior::{AlwaysHome, HomeAfter24h, ResumeLast};
+
+    for (color, launch, expected_color, expected_launch) in [
+        (Some("future"), Some("resume_last"), Selected, ResumeLast),
+        (Some("never"), Some("future"), Never, AlwaysHome),
+        (None, Some("home_after24h"), Selected, HomeAfter24h),
+        (Some("always"), None, Always, AlwaysHome),
+    ] {
+        let mut data = serde_json::json!({
+            "theme": "ocean", "rich": false, "home": {"show_gitlab": false}
+        });
+        if let Some(color) = color {
+            data["file_icon_color"] = color.into();
+        }
+        if let Some(launch) = launch {
+            data["home"]["launch"] = launch.into();
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let db = Store::open(dir.path()).unwrap();
+        rusqlite::Connection::open(dir.path().join("review.sqlite3"))
+            .unwrap()
+            .execute(
+                "INSERT INTO settings(key,data) VALUES('reader',?1)",
+                [data.to_string()],
+            )
+            .unwrap();
+        let mut settings = db.settings().unwrap();
+        assert_eq!(
+            settings,
+            Settings {
+                theme: Some("ocean".into()),
+                rich: false,
+                file_icon_color: expected_color,
+                home: HomeSettings {
+                    show_gitlab: false,
+                    launch: expected_launch,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            "{data}"
+        );
+        settings.split = true;
+        db.save_settings(&settings).unwrap();
+        drop(db);
+        assert_eq!(
+            Store::open(dir.path()).unwrap().settings().unwrap(),
+            settings
+        );
+    }
 }
 
 #[test]

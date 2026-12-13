@@ -694,6 +694,7 @@ pub struct Overlay {
     esc: bool,
     header: bool,
     start: bool,
+    modal_gap: Pixels,
     scroll: Option<ScrollHandle>,
     heading: Option<AnyElement>,
     max_height: Option<Pixels>,
@@ -790,6 +791,7 @@ impl Overlay {
             esc: true,
             header: true,
             start: false,
+            modal_gap: SPACE_8,
             scroll: None,
             heading: None,
             max_height: None,
@@ -887,6 +889,12 @@ impl Overlay {
     /// Index the next child will have in the body's scroll handle.
     pub(crate) fn next_body_index(&self) -> usize {
         self.children.len()
+    }
+
+    /// Give direct children list spacing so the modal can scroll to individual rows.
+    pub(crate) fn list_body(mut self) -> Self {
+        self.modal_gap = SPACE_2;
+        self
     }
 
     pub fn track_scroll(mut self, scroll: &ScrollHandle) -> Self {
@@ -1021,7 +1029,7 @@ impl RenderOnce for Overlay {
             .when_some(self.scroll.clone(), |d, scroll| d.track_scroll(&scroll))
             .flex()
             .flex_col()
-            .when(modal, |d| d.p(SPACE_16).gap(SPACE_8))
+            .when(modal, |d| d.p(SPACE_16).gap(self.modal_gap))
             .when(floating, |d| d.px(SPACE_12).py(SPACE_6).gap(SPACE_8))
             .children(children);
         if self.header && (modal || floating) {

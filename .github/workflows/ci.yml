@@ -59,6 +59,7 @@ jobs:
           python3 scripts/tests/test_run_kache.py -v
           python3 scripts/tests/test_cranelift_generators.py -v
           python3 scripts/tests/test_bazel_vendor_boundary.py -v
+          python3 -I -B scripts/tests/test_file_icons.py -v
       - name: Install pinned Rust toolchain
         run: python3 scripts/prepare-ci-rust.py
       - name: Test GPUI activation qualification fixtures

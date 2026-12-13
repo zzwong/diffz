@@ -347,7 +347,7 @@ mod tests {
         AppContext, InputEvent, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, ScrollDelta,
         TestAppContext, point, px, size, test::TestWindowExt,
     };
-    use std::{fs, time::Duration};
+    use std::{fs, sync::Arc, time::Duration};
 
     #[gpui_kit::test]
     fn appearance_applies_one_choice_and_escape_restores_the_opener(cx: &mut TestAppContext) {
@@ -453,6 +453,85 @@ mod tests {
                 theme: None,
             })
             .collect()
+    }
+
+    #[gpui_kit::test]
+    fn appearance_keeps_list_spacing_and_reveals_the_live_choice(cx: &mut TestAppContext) {
+        use diffz_core::{palette::ThemeDirectories, registry::Registry};
+
+        let dir = tempfile::tempdir().unwrap();
+        for n in 1..=26 {
+            let path = dir.path().join(format!("Sample {n:02}"));
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join("theme.toml"), "mode = \"dark\"").unwrap();
+        }
+        let mut registry = Registry::default();
+        registry.add_theme_source(Arc::new(ThemeDirectories(vec![dir.path().into()])));
+        let (view, cx) = rooted_workbench(cx);
+        cx.update(|_, c| view.update(c, |a, _| a.registry = Arc::new(registry)));
+        let last = Workbench::INSTALLED_START + 25;
+        for (width, height) in [(1360., 900.), (900., 620.)] {
+            cx.simulate_resize(size(px(width), px(height)));
+            cx.update(|w, c| {
+                view.update(c, |a, c| {
+                    a.diff_focus.focus(w, c);
+                    a.command(Command::Themes, w, c);
+                });
+                w.render_frame(c);
+                w.press("home", c);
+                let scroll = &view.read(c).appearance_scroll;
+                let item = |i| scroll.bounds_for_item(i).unwrap() + scroll.offset();
+                assert!(item(0).top() >= scroll.bounds().top());
+                for i in 0..=last {
+                    let row = w.find(("appearance", i)).bounds();
+                    let index = Workbench::appearance_item(i);
+                    assert_eq!(item(index), row);
+                    let first =
+                        matches!(i, 0 | Workbench::BUILTIN_START | Workbench::INSTALLED_START);
+                    let gap = row.top() - item(index - 1).bottom();
+                    assert_eq!(gap, if first { px(8.) } else { px(2.) }, "row {i}");
+                    if first && i != 0 {
+                        assert_eq!(item(index - 1).top() - item(index - 2).bottom(), px(8.));
+                    }
+                }
+            });
+            for (key, index) in [("end", last), ("up", last - 1)] {
+                cx.simulate_keystrokes(key);
+                cx.update(|w, c| {
+                    let a = view.read(c);
+                    assert_eq!(a.appearance_index, index);
+                    let row = w.find(("appearance", index));
+                    assert_eq!(row.selected(), Some(true));
+                    assert_eq!(
+                        row.bounds().intersect(&a.appearance_scroll.bounds()),
+                        row.bounds()
+                    );
+                    if key == "end" {
+                        // Move the list away so Up must reveal its own target.
+                        a.appearance_scroll.set_offset(Default::default());
+                        w.render_frame(c);
+                        assert!(!w.find(("appearance", last - 1)).visible());
+                    }
+                });
+            }
+            cx.simulate_keystrokes("enter");
+            let target = cx.update(|w, c| {
+                view.update(c, |a, c| {
+                    assert_eq!(a.settings.theme.as_deref(), Some("Sample 25"));
+                    assert!(a.diff_focus.is_focused(w));
+                    a.command(Command::Themes, w, c);
+                });
+                w.render_frame(c);
+                w.press("end", c);
+                w.find(("appearance", last)).bounds().center()
+            });
+            cx.simulate_click(target, Default::default());
+            cx.update(|w, c| {
+                let a = view.read(c);
+                assert_eq!(a.settings.theme.as_deref(), Some("Sample 26"));
+                assert!(a.diff_focus.is_focused(w));
+            });
+        }
     }
 
     #[gpui_kit::test]

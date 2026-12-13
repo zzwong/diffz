@@ -176,13 +176,13 @@ reason as the detail line, and the cursor skips it.
 ## File icons
 
 The tree uses `design/file_icon.rs` at the small icon size. Colour identifies
-file types, never review state. **Appearance…** offers **Use Color for File
-Icons**. **Selected** is the default, including for older settings. It shows
-the original artwork on the current and hovered files. The solid keyboard
-cursor takes precedence and uses a mask in `on_accent`. **Always** keeps
-the artwork even there, on a patch of Surface. **Never** keeps the row's
-mask ink throughout. Folders and toolbar glyphs stay masks. Try all three
-in Rows in the gallery.
+file types, never review state. **Appearance…** offers
+**Use color for file icons**. A missing or unknown value defaults to
+**Selected**. This mode shows the original artwork on the current and
+hovered files. The solid keyboard cursor takes precedence and uses a mask
+in `on_accent`. **Always** keeps the artwork even there, on a patch of
+Surface. **Never** keeps the row's mask ink throughout. Folders and
+toolbar glyphs stay masks. Try all three in Rows in the gallery.
 
 The file browser resolves `AppIcon::for_path` when it builds the rows.
 The [built-in mapping](../crates/ui/icons/README.md) gives each file icon a
