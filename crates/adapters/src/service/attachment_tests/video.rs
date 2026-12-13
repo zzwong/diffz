@@ -36,7 +36,7 @@ fn fetch(
 
 #[cfg(target_os = "linux")]
 #[test]
-fn poster_consumers_only_read_the_startup_probe() {
+fn only_eligible_poster_projection_can_start_the_cached_probe() {
     use diffz_core::media::video::Failure::{Unavailable, Unsupported};
 
     // Discovery lasts for the process. Isolate each installation without
@@ -69,7 +69,7 @@ print('{listing}')
                 );
             }
             let status = Command::new(std::env::current_exe().unwrap())
-                .arg("poster_consumers_only_read_the_startup_probe")
+                .arg("only_eligible_poster_projection_can_start_the_cached_probe")
                 .env("PATH", dir.path())
                 .env(CASE, case)
                 .status()
@@ -82,8 +82,10 @@ print('{listing}')
     };
 
     let f = Fixture::new();
-    let s = f.open(ASSET);
-    let source = cards(&s).remove(0);
+    let s = f.open(&format!("{ASSET}\n\n{DIRECT}\n\n{ASSET}.mov"));
+    let Ok([source, second, mov]) = <[_; 3]>::try_from(cards(&s)) else {
+        panic!("expected three video cards");
+    };
     let prompt = video_prompt(&s, &source).unwrap();
     let read = || {
         f.services
@@ -94,16 +96,30 @@ print('{listing}')
     assert!(read() == Some(VideoFailure::Preview(Unavailable)));
     assert!(f.calls().is_empty());
 
+    let refreshed = Arc::new((*s).clone());
+    let project = |snapshot: &Arc<Snapshot>, video: &VideoSource| {
+        f.services.project_video_prompt(snapshot, video)
+    };
+    assert!(project(&s, &mov).is_none());
+    assert!(project(&refreshed, &source).is_none());
+    let bin = std::path::PathBuf::from(std::env::var_os("PATH").unwrap());
+    let marker = bin.join("ffmpeg.probe");
+    assert!(!marker.exists());
+
     let ready = case == "ready";
-    let found = crate::video::discover();
-    assert_eq!(found.is_some(), case != "missing");
-    assert_eq!(
-        found.and_then(|(_, name)| name),
-        ready.then_some("libopenh264")
-    );
-    for _ in 0..3 {
-        let current = cards(&s).remove(0);
-        assert!(f.services.video_prompt(&s, &current) == ready.then(|| prompt.clone()));
+    let first = std::thread::scope(|scope| scope.spawn(|| project(&s, &source)).join().unwrap());
+    assert!(first == ready.then(|| prompt.clone()));
+    assert_eq!(marker.exists(), case != "missing");
+    if case == "missing" {
+        // An installation change must not turn a cached miss into a retry.
+        write_executable(&bin.join("ffmpeg"), "#!/bin/sh\necho ' V..... h264'\n");
+    }
+    assert_eq!(project(&s, &second).is_some(), ready);
+    for snapshot in [&s, &refreshed] {
+        let current = cards(snapshot).remove(0);
+        let expected = video_prompt(snapshot, &current).filter(|_| ready);
+        assert!(project(snapshot, &current) == expected);
+        assert!(f.services.video_prompt(snapshot, &current) == expected);
     }
     assert!(f.calls().is_empty());
     if ready {

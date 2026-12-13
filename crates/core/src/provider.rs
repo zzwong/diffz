@@ -193,7 +193,17 @@ pub trait WorkbenchServices: Send + Sync {
         None
     }
 
-    /// Discover the tool and classify this literal without DNS.
+    /// Background description projection only. An eligible literal may trigger
+    /// local decoder discovery, never DNS or a media read.
+    fn project_video_prompt(
+        &self,
+        current: &Arc<Snapshot>,
+        source: &VideoSource,
+    ) -> Option<VideoPrompt> {
+        self.video_prompt(current, source)
+    }
+
+    /// Recheck the literal and cached availability without starting or waiting for discovery.
     fn video_prompt(&self, _: &Arc<Snapshot>, _: &VideoSource) -> Option<VideoPrompt> {
         None
     }

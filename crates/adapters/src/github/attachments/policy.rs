@@ -97,7 +97,7 @@ fn github_pr(current: &Snapshot) -> bool {
 
 /// VideoSource already requires a named literal upload or a numeric-ID download.
 /// Intersect that grammar with the transport's ASCII policy, never image consent.
-pub(crate) fn video_prompt(current: &Arc<Snapshot>, source: &VideoSource) -> Option<VideoPrompt> {
+pub(crate) fn video_route(current: &Arc<Snapshot>, source: &VideoSource) -> Option<VideoRoute> {
     let raw = source.address(current)?;
     if !github_pr(current)
         || !raw.to_ascii_lowercase().ends_with(".mp4")
@@ -105,7 +105,7 @@ pub(crate) fn video_prompt(current: &Arc<Snapshot>, source: &VideoSource) -> Opt
     {
         return None;
     }
-    let route = match host(raw)? {
+    Some(match host(raw)? {
         "github.com" => VideoRoute {
             host: "github.com",
             redirects: &DOWNLOAD,
@@ -114,10 +114,13 @@ pub(crate) fn video_prompt(current: &Arc<Snapshot>, source: &VideoSource) -> Opt
             host: DOWNLOAD.into_iter().find(|s| *s == name)?,
             redirects: &[],
         },
-    };
+    })
+}
+
+pub(crate) fn video_prompt(current: &Arc<Snapshot>, source: &VideoSource) -> Option<VideoPrompt> {
     Some(VideoPrompt {
+        route: video_route(current, source)?,
         source: source.clone(),
-        route,
     })
 }
 

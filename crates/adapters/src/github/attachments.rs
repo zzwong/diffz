@@ -12,7 +12,7 @@ use diffz_core::{
     provider::Cancellation,
     review_details::description::{Access, Failure, Source, VideoPrompt, VideoSource},
 };
-pub(crate) use policy::{access, video_prompt};
+pub(crate) use policy::{access, video_prompt, video_route};
 use response::Kind;
 use std::{
     net::IpAddr,

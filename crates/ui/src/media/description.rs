@@ -176,7 +176,7 @@ pub(crate) fn project(
                     .iter()
                     .filter_map(|part| match part {
                         Passage::Video { source, .. } => services
-                            .video_prompt(snapshot, source)
+                            .project_video_prompt(snapshot, source)
                             .filter(|p| p.source == *source),
                         Passage::Text(_) => None,
                     })

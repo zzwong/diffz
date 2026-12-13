@@ -10,9 +10,11 @@ path after 512 characters. Without a listed decoder, Description keeps the
 link card and never fetches video.
 
 Use a trusted `PATH`. `--doctor` runs `ffmpeg -hide_banner -decoders` explicitly.
-Desktop startup does not look for `ffmpeg` or schedule a probe. Only the first
-regular `ffmpeg` the current user can execute in an absolute `PATH` directory
-qualifies. The probe gets no media or standard input. It allows
+Desktop startup does not look for `ffmpeg` or schedule a probe. A background
+worker runs the same check when it first finds an eligible MP4 address in a
+pull request description. The check does not contact the host or load the video.
+Only the first regular `ffmpeg` the current user can execute in an absolute
+`PATH` directory qualifies. The probe gets no media or standard input. It allows
 one second, 128 KiB of standard output, no diagnostic output and only a
 successful exit. It looks for video decoder names, preferring `h264` over
 `libopenh264`. The process remembers the result, including failure. Restart
@@ -62,11 +64,11 @@ provide a preview here.
 
 ## Input and timing
 
-Call `WorkbenchServices::discover_video_decoder` on a worker only after a
-video qualifies for a preview. It can start the probe or wait for another
-worker to finish it. For rendering and dispatch, read only the cache with
-`WorkbenchServices::video_decoder`. It returns `None` before or during discovery
-and after failure. Discovery grants no permission to fetch media. `poster` takes
+`WorkbenchServices::project_video_prompt` checks the literal address against
+the current snapshot before it starts or waits for discovery. Rendering uses
+the projected prompts. Dispatch rechecks the prompt and reads only the cache
+with `WorkbenchServices::video_decoder`. It returns `None` before or during
+discovery and after failure. Discovery grants no permission to fetch media. `poster` takes
 ownership of one already approved `Vec<u8>` with length and capacity at most
 16 MiB. It accepts neither paths nor addresses. No media goes into saved
 state or temporary files.

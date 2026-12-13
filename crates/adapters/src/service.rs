@@ -290,6 +290,19 @@ impl WorkbenchServices for Services {
         crate::video::decoder()
     }
 
+    fn project_video_prompt(
+        &self,
+        current: &Arc<Snapshot>,
+        source: &VideoSource,
+    ) -> Option<VideoPrompt> {
+        let route = attachments::video_route(current, source)?;
+        self.discover_video_decoder()?;
+        Some(VideoPrompt {
+            source: source.clone(),
+            route,
+        })
+    }
+
     fn video_prompt(&self, current: &Arc<Snapshot>, source: &VideoSource) -> Option<VideoPrompt> {
         let prompt = attachments::video_prompt(current, source)?;
         self.video_decoder()?;

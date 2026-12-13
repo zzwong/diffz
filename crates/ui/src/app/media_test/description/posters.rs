@@ -55,6 +55,7 @@ fn posters_require_fresh_approval_and_retire_on_identical_refresh(cx: &mut TestA
     let body = format!("{URL}\n\n{URL}");
     let second = URL.len() + 2;
     let (app, v) = open(cx, &body, blobs.clone());
+    assert_eq!(*blobs.projected_videos.lock().unwrap(), [0, second]);
     v.update(|w, cx| {
         first_load(w, cx);
         w.press("tab", cx);
@@ -107,8 +108,14 @@ fn posters_require_fresh_approval_and_retire_on_identical_refresh(cx: &mut TestA
             crate::design::PosterMat::Ready { duration: None, .. }
         ));
     });
+    // Repaint and dispatch must not enter the discovery path again.
+    assert_eq!(*blobs.projected_videos.lock().unwrap(), [0, second]);
     refresh_pr(v, &app, &blobs, review(&body).snapshot);
     settle(v);
+    assert_eq!(
+        *blobs.projected_videos.lock().unwrap(),
+        [0, second, 0, second]
+    );
     v.update(|w, cx| {
         assert!(!w.has_image_atlas_entry(&image));
         assert!(app.read(cx).context_selector.is_focused(w));
