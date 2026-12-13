@@ -1239,6 +1239,8 @@ fn suggested_code_copies_the_source_in_both_directions(cx: &mut TestAppContext) 
         let change = window.within("thread-change-0-0");
         let old = change.find("removed").bounds();
         let new = change.find("added").bounds();
+        // Three single-line Caption rows including the same insets as the excerpt.
+        assert_eq!(old.size.height, window.find("thread-code-1").bounds().size.height);
         let removed = "\told\r\n\n  end ";
         for (first, last, expected) in [
             (new, new, added.clone()),
@@ -1263,6 +1265,118 @@ fn suggested_code_copies_the_source_in_both_directions(cx: &mut TestAppContext) 
         window.press("escape", cx);
         settle(window, cx);
         assert!(app.read(cx).thread_root.is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn suggestion_ranges_use_the_verified_side_and_not_the_reply(cx: &mut TestAppContext) {
+    use diffz_core::domain::{GitlabRefs, ProviderId, Side};
+    cx.update(crate::commands::bind);
+    let (app, visual) = rooted_workbench(cx);
+    visual.simulate_resize(size(px(1360.), px(900.)));
+    for (side, middle) in [(Side::Left, "old"), (Side::Right, "new")] {
+        for gitlab in [true, false] {
+            visual.update(|window, cx| {
+                let mut review = threaded_review();
+                review.snapshot.patch = diffz_core::patch::parse_patch(
+                    b"diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,3 +1,3 @@\n first\n-old\n+new\n last\n",
+                    Default::default(),
+                ).unwrap();
+                let mut remote = entire_review().snapshot.remote.unwrap();
+                remote.provider = if gitlab { ProviderId::GITLAB } else { ProviderId::GITHUB };
+                let comments = &mut review.snapshot.comments;
+                comments.truncate(2);
+                let root = &mut comments[0];
+                root.commit_id = remote.head.clone();
+                root.side = Some(side);
+                root.line = Some(2);
+                root.start_line = Some(1);
+                root.start_side = Some(side);
+                root.gitlab_refs = gitlab.then(|| GitlabRefs {
+                    base_sha: remote.comparison_base.clone(),
+                    start_sha: remote.target_tip.clone(),
+                    ..Default::default()
+                });
+                review.snapshot.remote = Some(remote);
+                root.body = if gitlab {
+                    "```suggestion:-1+1\n```\n```suggestion:-0+0\nx\n```\n```suggestion:-0+2\ny\n```"
+                } else {
+                    "````suggestion\n````"
+                }.into();
+                comments[1].root_id = 1;
+                comments[1].line = Some(3);
+                comments[1].body = "```suggestion\nz\n```".into();
+                app.update(cx, |a, cx| {
+                    a.install(review, vec![], cx);
+                    a.show_thread(1, window, cx);
+                });
+                settle(window, cx);
+                let first = window.within("thread-change-0-0");
+                assert!(first.try_find("added").is_none());
+                let start = first.find("removed").bounds();
+                if gitlab {
+                    let missing = window.within("thread-change-0-4");
+                    assert!(missing.try_find("removed").is_none());
+                    assert!(missing.try_find("added").is_some());
+                }
+                let end = window.within("thread-change-1-0").find("added").bounds();
+                window.drag(point(start.left()+px(10.),start.top()+px(10.)), end.center(),cx);
+                settle(window, cx);
+                window.press(if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-c" }, cx);
+                let expected = if gitlab {
+                    format!("first\n{middle}\nlast\n{middle}\nx\ny\n{middle}\nz")
+                } else {
+                    format!("first\n{middle}\nfirst\n{middle}\nz")
+                };
+                assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), expected);
+                window.press("escape", cx);
+            });
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn indented_suggestion_copies_fences_as_source_across_a_reply(cx: &mut TestAppContext) {
+    cx.update(crate::commands::bind);
+    let (app, visual) = rooted_workbench(cx);
+    let code = format!("  ```sh\r\n\t{}  \r\n\r\n   ```\r\n", "echo x; ".repeat(22));
+    visual.update(|window, cx| {
+        let mut review = threaded_review();
+        review.snapshot.comments.truncate(2);
+        review.snapshot.comments[0].commit_id = "stale".into();
+        review.snapshot.comments[0].body =
+            format!("Try **this**.\n  ````suggestion\r\n{code}   `````");
+        review.snapshot.comments[1].root_id = 1;
+        review.snapshot.comments[1].body = "Or this.\n```suggestion\n    ```\n```\nDone.".into();
+        app.update(cx, |a, cx| {
+            a.install(review, vec![], cx);
+            a.show_thread(1, window, cx);
+        });
+        settle(window, cx);
+    });
+    visual.run_until_parked();
+    visual.update(|window, cx| {
+        settle(window, cx);
+        let a = window.find("thread-change-0-1").bounds();
+        let b = window.find("thread-change-1-1").bounds();
+        window.drag(
+            point(a.left(), a.top() - px(14.)),
+            point(b.center().x, b.bottom() + px(14.)),
+            cx,
+        );
+        settle(window, cx);
+        window.press(
+            if cfg!(target_os = "macos") {
+                "cmd-c"
+            } else {
+                "ctrl-c"
+            },
+            cx,
+        );
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().unwrap(),
+            format!("Try this.\n{code}Or this.\n    ```\nDone.")
+        );
     });
 }
 

@@ -679,6 +679,42 @@ fn comment(id: u64, root_id: u64, path: &str) -> diffz_core::domain::ThreadComme
 }
 
 #[test]
+fn suggestion_counts_and_previews_follow_the_provider_across_replies() {
+    use diffz_core::domain::ProviderId;
+    let mut snapshot = hosted_snapshot();
+    let mut root = comment(1, 1, "a.rs");
+    root.line = Some(3);
+    root.body = concat!(
+        "   ````suggestion\r\n```rust\r\n\tfn main() {}\r\n```\r\n  `````\t\r\n",
+        "```suggestion:-0+0\nx\n```\n```suggestion:-1+0\n```\n",
+        "[Read][ref]\n\n<!-- hidden -->\n\n[ref]: #visible"
+    )
+    .into();
+    let mut reply = comment(2, 1, "a.rs");
+    reply.body = "```suggestion:-1+2\nnew\n```".into();
+    snapshot.comments = vec![root, reply];
+    for (provider, expected) in [(ProviderId::GITLAB, 4), (ProviderId::GITHUB, 1)] {
+        snapshot.remote.as_mut().unwrap().provider = provider;
+        let index = ThreadIndex::new(&snapshot);
+        assert_eq!(
+            index.suggestion_count(&snapshot, index.group(1).unwrap()),
+            expected
+        );
+        let prose: String = index
+            .message(&snapshot, 0)
+            .iter()
+            .filter_map(|part| match part {
+                ThreadPart::Markdown(text) => Some(text.source.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(!prose.contains("hidden") && !prose.contains("fn main"));
+        assert_eq!(prose.contains(":-0+0"), expected == 1);
+        assert!(prose.contains("[Read](#visible)"));
+    }
+}
+
+#[test]
 fn only_line_threads_project_suggestions_and_reloading_the_same_patch_replaces_them() {
     let mut snapshot = hosted_snapshot();
     let mut root = comment(1, 1, "a.rs");
@@ -695,7 +731,7 @@ fn only_line_threads_project_suggestions_and_reloading_the_same_patch_replaces_t
     let [ThreadPart::Suggestion(code)] = index.message(&snapshot, 0) else {
         panic!()
     };
-    assert_eq!(&**code, format!("{}\t \n", "é".repeat(1024)));
+    assert_eq!(&*code.text, format!("{}\t \n", "é".repeat(1024)));
     snapshot.comments[1].file_level = Some(true);
     let files = ThreadIndex::new(&snapshot);
     assert_eq!(

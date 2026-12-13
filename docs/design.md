@@ -304,17 +304,32 @@ state directory and opens no review.
   for both sides and the unavailable state.
 
   A **Suggested change** in a line thread uses the same signs, fills and
-  syntax inks under a CaptionStrong heading. Show the thread root's entire
-  verified range as removals, then the proposed lines as additions. Wrap
-  instead of clamping. A reply cannot move that range. Without a unique,
-  verified root, explain why only additions appear. An empty block proposes
-  deletion; one blank line gets a plus sign. Count suggestions in Comments
-  and keep each one between the surrounding paragraphs in the reader.
-  Recognize only complete, top-level triple-backtick `suggestion` blocks in
-  the original message. Never offer to apply them. In the Comments reader,
-  copy rendered paragraphs and suggested changes in reading order, including
-  across replies. Take one source range per suggestion. Keep tabs, indentation,
-  blank lines and line endings, not the signs or the visual line wraps. Solve
+  syntax inks as the excerpt. Set both sides in monospace Caption under a
+  CaptionStrong heading. Wrap instead of clamping. Show the original lines
+  as removals, then the proposed lines as additions. An empty block proposes
+  deletion; one blank line gets a plus sign. Never offer to apply a change.
+
+  Keep the excerpt on the opening comment. On GitHub, `suggestion` replaces
+  that comment’s whole verified range. On GitLab, `suggestion` and
+  `suggestion:-0+0` replace just the commented line, even on a multiline note.
+  Only GitLab takes `suggestion:-N+M`: include N lines above that line and M
+  below it. Each block has its own range. Replies use the opening anchor, not
+  their own coordinates. Require a unique verified root and the entire range
+  on one side of one loaded hunk. Otherwise explain why the original lines
+  are unavailable. Never shorten a range to fit.
+
+  Count complete top-level backtick fences in the original message, including
+  replies, and keep each change between its surrounding paragraphs. The literal
+  suggestion label follows at least three backticks. Allow up to three spaces
+  before either delimiter and at least as many closing ticks as opening ticks.
+  Four backticks can enclose triple fences. Leave ambiguous same-length nested
+  examples as Markdown. Exclude the delimiter lines but never subtract the
+  opening fence’s indentation from the source lines.
+
+  In the Comments reader, copy rendered paragraphs and suggested changes in
+  reading order, including across replies. Take one source range per suggestion.
+  Keep tabs, indentation, blank lines and line endings, not the signs or the
+  visual line wraps. Solve
   each selected token against the selection fill, even for part of a token.
 
   Separate prose blocks share the first visible definition for a reference.
@@ -323,6 +338,8 @@ state directory and opens no review.
   without its definition can appear as literal text. Never load images here.
 
   Request syntax only for a visible side, sharing the excerpt work budget.
+  When both syntax slots are busy, wake waiting readers on completion even
+  if the card that started the work has gone away. Recheck visibility first.
   Keep spans for the first 96 proposed lines. Removals use the shared cache
   of up to 96 lines per hunk side, with up to 512 spans per line starting
   before byte 512. These limits affect colour, not the text.
