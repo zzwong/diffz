@@ -75,7 +75,11 @@ pub(super) fn check(meta: &Value, bytes: &[u8]) -> ScopeResult<PatchReport> {
     if patch.files.len() != listing.len() || bytes.is_empty() != listing.is_empty() {
         return Err(Unverified);
     }
-    let entries = blob::unique_entries(&patch.files, listing);
+    let joined = blob::unique_entries(&patch.files, listing);
+    if !joined.blob_conflicts.is_empty() {
+        return Err(Unverified);
+    }
+    let entries = joined.entries;
     let mut raw = std::str::from_utf8(bytes).map_err(|_| Unverified)?;
     for file in &patch.files {
         let path = file.path().utf8().map_err(|_| Unverified)?;
