@@ -37,8 +37,8 @@ DRM_CLIENT_ID_RE = re.compile(r"^drm-client-id:\s*(\d+)\s*$", re.M)
 DRM_UNIT_BYTES = {"KiB": 1024, "MiB": 1024 * 1024, "B": 1, "": 1}
 
 
-def command(*args):
-    return subprocess.run(args, cwd=ROOT, text=True, stdout=subprocess.PIPE,
+def command(*args, env=None):
+    return subprocess.run(args, cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, check=True).stdout.strip()
 
 
@@ -252,7 +252,8 @@ def settle_evidence(stages):
     }
 
 
-def run_one(bin_path, spec, run, out, temp, idle_seconds, sample_seconds, malloc_trim):
+def run_one(bin_path, spec, run, out, temp, idle_seconds, sample_seconds, malloc_trim, session_env):
+    from benchmark_wayland import gpu_activity
     name, _, source, steps, after = spec
     directory = out / "raw" / f"{name}-run{run}"
     directory.mkdir(parents=True)
@@ -262,7 +263,7 @@ def run_one(bin_path, spec, run, out, temp, idle_seconds, sample_seconds, malloc
     log = directory / "app.log"
     heap = directory / "heap.jsonl"
     settle_stages = {}
-    env = dict(os.environ, DIFFZ_PROFILE_STEPS=str(steps), DIFFZ_PROFILE_HEAP=str(heap))
+    env = dict(session_env, DIFFZ_PROFILE_STEPS=str(steps), DIFFZ_PROFILE_HEAP=str(heap))
     if malloc_trim:
         env["DIFFZ_PROFILE_MALLOC_TRIM"] = "1"
     with log.open("w") as writer:
@@ -296,6 +297,7 @@ def run_one(bin_path, spec, run, out, temp, idle_seconds, sample_seconds, malloc
             ticks = os.sysconf("SC_CLK_TCK")
             h = heap_sample(heap)
             result = {
+                "gpu": gpu_activity(proc.pid),
                 "pss_bytes": end["pss_bytes"], "private_dirty_bytes": end["private_dirty_bytes"],
                 "gpu_memory_bytes": end["gpu_memory_bytes"], "drm_memory_bytes": end["drm_memory_bytes"],
                 "gpu_memory_estimated": end["gpu_memory_estimated"],
@@ -352,6 +354,10 @@ def summarize(out, env):
             scenarios[name]["flags"].append(
                 f"{count} run{'s' if count != 1 else ''} use conservative DRM identity fallback"
             )
+    devices = [r["gpu"] for row in scenarios.values() for r in row["runs"] if "gpu" in r]
+    if devices:
+        env["gpu"] = devices[0]["device"]
+        env["driver"] = devices[0]["driver"]
     summary = {"env": env, "scenarios": scenarios}
     (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     lines = [f"# diffz Linux profile: {env['label']}", "", f"Commit `{env['git_sha'][:12]}`, {env['session_type']} on {env['desktop']}, {env['gpu']}, {env['driver']}; {env['repeat']} runs.", "", "MB are decimal; medians with min–max.", "", "| Scenario | PSS MB | Private dirty MB | GPU resident MB | Allocator in-use MB | glibc arena + mmap MB | CPU % | voluntary csw/s | runs |", "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
@@ -419,8 +425,8 @@ def main():
         return
     if args.to or args.repeat < 1 or args.idle_seconds < 0 or args.sample_seconds < 1 or args.wait < 0:
         parser.error("invalid option combination or duration")
-    if platform.system() != "Linux" or not (os.getenv("WAYLAND_DISPLAY") or os.getenv("DISPLAY")):
-        parser.error("run in a Linux desktop session")
+    if platform.system() != "Linux":
+        parser.error("run on Linux")
     selected = set(args.scenarios.split(",")) if args.scenarios else {s[0] for s in SCENARIOS}
     unknown = selected - {s[0] for s in SCENARIOS}
     if unknown:
@@ -449,43 +455,33 @@ def main():
         parser.error(f"output exists: {out}; choose another label")
     out.mkdir(parents=True)
     (out / "raw").mkdir()
-    try:
-        gpu = subprocess.run(["lspci"], text=True, capture_output=True).stdout
-    except OSError:
-        gpu = ""
-    gpu = next((x.split(": ", 1)[-1] for x in gpu.splitlines() if "Display controller:" in x or "VGA compatible controller:" in x), "unknown")
-    try:
-        driver = subprocess.run(["glxinfo", "-B"], text=True, capture_output=True).stdout
-    except OSError:
-        driver = ""
-    driver_output = driver
-    driver = next((x.split(":", 1)[-1].strip() for x in driver_output.splitlines() if x.startswith("OpenGL renderer string:")), "unknown")
-    driver_version = next((x.split(":", 1)[-1].strip() for x in driver_output.splitlines() if x.startswith("OpenGL core profile version string:")), "unknown")
+    from benchmark_wayland import session, MONITOR
     env = {"label": label, "git_sha": sha, "git_dirty": dirty, "binary": str(bin_path),
-           "binary_bytes": bin_path.stat().st_size, "binary_version": command(str(bin_path), "--version"),
-           "linux": platform.platform(), "session_type": os.getenv("XDG_SESSION_TYPE", "unknown"),
-           "desktop": os.getenv("XDG_CURRENT_DESKTOP", "unknown"), "gpu": gpu, "driver": driver,
-           "driver_version": driver_version,
-           "wayland_display": os.getenv("WAYLAND_DISPLAY"), "x11_display": os.getenv("DISPLAY"),
-           "client_backend": "wayland" if os.getenv("WAYLAND_DISPLAY") else "x11",
+           "binary_bytes": bin_path.stat().st_size,
+           "linux": platform.platform(), "session_type": "wayland",
+           "gpu": "unknown", "driver": "unknown",
+           "desktop": "headless-mutter", "monitor": MONITOR, "client_backend": "wayland",
            "window_points": "1360x900", "repeat": args.repeat, "idle_seconds": args.idle_seconds,
            "sample_seconds": args.sample_seconds, "offline": args.offline, "forced": bool(failures),
            "malloc_trim": args.malloc_trim,
            "max_load": float(os.getenv("PROFILE_MAX_LOAD", os.cpu_count() / 3)),
            "min_free_percent": float(os.getenv("PROFILE_MIN_FREE_PERCENT", "25")),
            "gate_failures": failures, "scenario_table": "\n".join(scenario_line(s) for s in specs)}
-    (out / "raw" / "env.json").write_text(json.dumps(env, indent=2) + "\n")
-    with tempfile.TemporaryDirectory(prefix="dzp.", dir="/tmp") as root:
+    with session() as session_env, tempfile.TemporaryDirectory(prefix="dzp.") as root:
+        env["binary_version"] = command(str(bin_path), "--version", env=session_env)
         temp = Path(root)
         make_patch(temp / "large.patch")
         for run in range(1, args.repeat + 1):
             print(f"run {run} of {args.repeat}", flush=True)
             for spec in specs:
-                run_one(bin_path, spec, run, out, temp, args.idle_seconds, args.sample_seconds, args.malloc_trim)
+                run_one(bin_path, spec, run, out, temp, args.idle_seconds, args.sample_seconds, args.malloc_trim, session_env)
     summary = summarize(out, env)
+    (out / "raw" / "env.json").write_text(json.dumps(env, indent=2) + "\n")
     if args.compare:
         compare(json.loads(args.compare.read_text()), summary)
     print(f"Results are in {out}")
+    if any(row["failed_runs"] for row in summary["scenarios"].values()):
+        raise SystemExit("profile contains failed measurements")
 
 
 if __name__ == "__main__":
