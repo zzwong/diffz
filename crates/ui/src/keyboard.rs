@@ -63,6 +63,16 @@ impl Workbench {
                 .is_some_and(|v| v.borrow().selection.is_some())
         };
         match command {
+            Command::NextMarker | Command::PreviousMarker
+                if self.showing_home
+                    || self.rich_active()
+                    || self
+                        .viewport
+                        .as_ref()
+                        .is_none_or(|v| v.borrow().rows.is_empty()) =>
+            {
+                Some("Open a source diff first.")
+            }
             Command::NextFile
             | Command::PreviousFile
             | Command::NextHunk
@@ -124,6 +134,12 @@ impl Workbench {
     ) {
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
+        // Opening a marker can move focus into a draft. Repeats still
+        // belong to the control that handled the original press.
+        if event.is_held && self.marker_keys_down.contains(key) {
+            cx.stop_propagation();
+            return;
+        }
         if key == "i" && mods == Modifiers::secondary_key(cx) && !event.prefer_character_input {
             if !event.is_held {
                 self.command(Command::Inspector, window, cx);
@@ -290,6 +306,19 @@ impl Workbench {
             self.palette_scroll.scroll_to_item(self.palette_index);
             cx.stop_propagation();
             cx.notify();
+            return;
+        }
+        if self.panel == Panel::Markers
+            && self.panel_focus.contains_focused(window, cx)
+            && (self.panel_focus.is_focused(window) || !matches!(key, "space" | "enter"))
+            && !mods.modified()
+            && ((event.is_held && matches!(key, "enter" | "space"))
+                || self.marker_key(key, window, cx))
+        {
+            if let Some(button) = ["enter", "space"].into_iter().find(|&k| k == key) {
+                self.marker_keys_down.insert(button);
+            }
+            cx.stop_propagation();
             return;
         }
         if self.panel == Panel::Themes && self.panel_focus.contains_focused(window, cx) {
@@ -539,18 +568,11 @@ impl Workbench {
             }
             if key == "enter"
                 && !mods.modified()
-                && let Some(active) = &self.active
-                && let Some(selection) = self
-                    .viewport
-                    .as_ref()
-                    .and_then(|v| v.borrow().draft_selection())
-                && !active
-                    .threads
-                    .roots_at(&active.snapshot, &selection.end)
-                    .is_empty()
+                && !self.context_menu
+                && !self.rich_active()
+                && (event.is_held || self.open_marker(window, cx))
             {
-                // Keyboard and pointer must resume the same draft or reader.
-                self.open_marker(window, cx);
+                self.marker_keys_down.insert("enter");
                 cx.stop_propagation();
                 return;
             }

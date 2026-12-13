@@ -73,6 +73,7 @@ impl Workbench {
     pub fn panel_view(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let skin = self.skin();
         let title = match self.panel {
+            Panel::Markers => return self.marker_panel_view(window, cx),
             Panel::Keys => "Keyboard shortcuts",
             Panel::Open => "Open source",
             Panel::Recent => "Recent reviews",
@@ -97,7 +98,7 @@ impl Workbench {
             Panel::Export => self.export_panel(&mut body, skin, cx),
             Panel::Outbox => self.outbox_panel(&mut body, skin, cx),
             Panel::Keys => self.keys_panel(&mut body, window, skin, cx),
-            Panel::None | Panel::Line => None,
+            Panel::None | Panel::Line | Panel::Markers => None,
         };
         if panel_status(&self.status) {
             body.push(

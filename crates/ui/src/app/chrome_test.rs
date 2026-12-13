@@ -248,7 +248,7 @@ fn byline_review(cx: &mut TestAppContext) -> (Entity<Workbench>, &mut VisualTest
             app.install(review, vec![], cx);
             app.showing_home = false;
             app.inspector_visible = true;
-            app.overview_width = 280.;
+            app.preferred_widths.overview = 280.;
             app.diff_focus.focus(window, cx);
         });
         window.render_frame(cx);
@@ -514,14 +514,44 @@ fn selected_review(app: &mut Workbench, cx: &mut gpui_kit::Context<Workbench>) {
     assert_ne!(selection.start, selection.end);
 }
 
+// With no source gutter, both floating dividers can reach their independent limits.
+fn rich_review(app: &mut Workbench, cx: &mut gpui_kit::Context<Workbench>) {
+    app.install(opened("demo.md", "new"), vec![], cx);
+    app.files_visible = true;
+    app.inspector_visible = true;
+    assert!(app.rich_active());
+}
+
 #[gpui_kit::test]
 fn focused_dividers_follow_the_window_across_the_docking_boundary(cx: &mut TestAppContext) {
+    check_dividers(cx, false);
+}
+
+#[gpui_kit::test]
+fn focused_dividers_do_not_reserve_a_marker_lane_for_rich_text(cx: &mut TestAppContext) {
+    check_dividers(cx, true);
+}
+
+fn check_dividers(cx: &mut TestAppContext, rich: bool) {
     let (view, cx) = rooted_workbench(cx);
+    let reserve = |app: &Workbench, window: &mut gpui_kit::Window| {
+        if rich {
+            return 0.;
+        }
+        let v = app.viewport.as_ref().unwrap().borrow();
+        let lane = v.minimum_lane_width(true, window);
+        assert!(v.last.as_ref().unwrap().bounds.size.width >= px(lane));
+        lane
+    };
     for files in [true, false] {
         cx.simulate_resize(size(px(1360.), px(900.)));
         let focus = cx.update(|window, cx| {
             let focus = view.update(cx, |app, cx| {
-                selected_review(app, cx);
+                if rich {
+                    rich_review(app, cx);
+                } else {
+                    selected_review(app, cx);
+                }
                 app.preferred_widths.files = 180.;
                 app.preferred_widths.overview = 280.;
                 let focus = if files {
@@ -540,8 +570,13 @@ fn focused_dividers_follow_the_window_across_the_docking_boundary(cx: &mut TestA
             cx.simulate_resize(size(px(width), px(height)));
             cx.update(|window, cx| {
                 window.render_frame(cx);
+                let lane = reserve(view.read(cx), window);
                 let check = |app: &Workbench| {
-                    let expected = if files { (limit, 280.) } else { (180., limit) };
+                    let expected = if files {
+                        (f32::min(limit, width - lane - 280.), 280.)
+                    } else {
+                        (180., f32::min(limit, width - lane - 180.))
+                    };
                     assert_eq!((app.files_width, app.overview_width), expected);
                 };
                 if width == 900. {
@@ -562,19 +597,28 @@ fn focused_dividers_follow_the_window_across_the_docking_boundary(cx: &mut TestA
             );
         }
     }
-    // Both floating widths fit individually, but docking must leave room for the diff.
-    cx.update(|window, cx| {
+    // The floating panels can both reach their individual limits only when
+    // there is no source gutter between them.
+    let files = cx.update(|window, cx| {
         view.update(cx, |app, cx| app.files_resize_focus.focus(window, cx));
         for _ in 0..16 {
             window.press("right", cx);
         }
         let app = view.read(cx);
-        assert_eq!((app.files_width, app.overview_width), (405., 405.));
+        let lane = reserve(app, window);
+        assert_eq!(
+            (app.files_width, app.overview_width),
+            (405_f32.min(900. - 405. - lane), 405.)
+        );
+        assert_eq!(app.preferred_widths.files, app.files_width);
+        assert_eq!(app.preferred_widths.overview, 612.);
+        app.files_width
     });
     cx.simulate_resize(size(px(1100.), px(620.)));
     cx.update(|window, cx| {
         window.render_frame(cx);
         let app = view.read(cx);
+        assert_eq!(app.files_width, files);
         assert_eq!(app.files_width + app.overview_width, 1100. - 332.);
         assert!(app.files_resize_focus.is_focused(window));
     });

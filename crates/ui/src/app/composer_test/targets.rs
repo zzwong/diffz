@@ -90,7 +90,7 @@ fn marker_at(a: &Workbench, line: u32) -> gpui_kit::Point<Pixels> {
                 .any(|cell| cell.side == Side::Right && cell.cell.number == line)
         })
         .unwrap();
-    frame.bounds.origin + point(px(target.row.cells[0].gutter - 12.), px(target.y + 5.))
+    frame.bounds.origin + point(px(target.row.cells[0].gutter - 40.), px(target.y + 5.))
 }
 
 fn row(a: &Workbench, line: u32) -> Bounds<Pixels> {
@@ -149,6 +149,7 @@ fn composer_marker_resumes_the_stored_side_and_range_without_a_second_draft(
                     saved_version: 5,
                     published: false,
                 });
+                a.refresh_markers();
                 c.notify();
             });
             w.render_frame(c);
@@ -171,6 +172,12 @@ fn composer_marker_resumes_the_stored_side_and_range_without_a_second_draft(
             let drafts = &app.read(c).active.as_ref().unwrap().drafts;
             assert_eq!(drafts.len(), if visible == 3 { 1 } else { 2 });
             assert_eq!(drafts.last().unwrap().version, 6);
+            let view = app.read(c).viewport.as_ref().unwrap().borrow();
+            let range = view.selection.as_ref().unwrap();
+            assert_eq!(
+                (range.start.side, range.start.line, range.end.line),
+                (side, start, end)
+            );
         });
     }
 }
@@ -215,16 +222,29 @@ fn composer_pending_discard_blocks_marker_list_thread_and_keyboard_until_complet
                 saved_version: 11,
                 published: false,
             });
+            a.refresh_markers();
             c.notify();
         });
         w.render_frame(c);
         marker_at(app.read(c), 5)
     });
     cx.simulate_click(marker, Default::default());
+    cx.update(|w, c| {
+        w.render_frame(c);
+        assert!(app.read(c).panel == Panel::Markers);
+        assert!(app.read(c).panel_focus.is_focused(w));
+        assert!(w.find(("marker-choice", 0usize)).visible());
+    });
+    cx.simulate_keystrokes("enter");
     for success in [false, true] {
         let target = cx.update(|w, c| {
             app.update(c, |a, c| {
-                assert_eq!(a.selected_draft.as_ref(), Some(&draft(a).id));
+                assert_eq!(
+                    a.selected_draft.as_ref(),
+                    Some(&draft(a).id),
+                    "pass {success}, panel {:?}",
+                    a.panel
+                );
                 assert_eq!(
                     a.composer.draft_input.read(c).value().as_ref(),
                     "Discard me."

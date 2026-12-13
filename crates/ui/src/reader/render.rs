@@ -26,6 +26,9 @@ impl Render for Workbench {
         self.browser
             .restore_focus(&mut self.return_focus, window, cx);
         self.sync_description_commits(window, cx);
+        if self.panel == Panel::Markers && self.marker_panel.is_none() {
+            self.command(Command::Cancel, window, cx);
+        }
         // An offer can disappear before the next revision finishes saving.
         if (std::mem::take(&mut self.focus_diff_after_install)
             || (self.offered.is_none() && self.revision_focus.is_focused(window)))
@@ -38,6 +41,7 @@ impl Render for Workbench {
             .restore_diff_focus(&self.diff_focus, &mut self.return_focus, window, cx);
         // The description prompt must use the same panel geometry as this frame.
         let inspector_floats = !self.showing_home && self.layout_panels(window);
+        self.check_marker_hint(window);
         self.prepare_description(window, cx);
         for image in self.media.take_retired() {
             cx.drop_image(image, Some(window));
@@ -334,7 +338,10 @@ impl Render for Workbench {
             .ty(Ty::Body)
             .capture_action(
                 cx.listener(|a, action: &gpui_kit::component::input::Enter, w, c| {
-                    if a.panel == Panel::Line && !action.secondary && a.activate_comment_menu(w, c)
+                    // Input binds Enter as an action before raw key listeners run.
+                    let opening = a.composer.from_marker && a.marker_keys_down.contains("enter");
+                    if a.panel == Panel::Line
+                        && (opening || (!action.secondary && a.activate_comment_menu(w, c)))
                     {
                         c.stop_propagation();
                     } else if a.panel == Panel::Line && action.secondary {
@@ -396,6 +403,7 @@ impl Render for Workbench {
             .capture_key_up(cx.listener(|a, event: &KeyUpEvent, w, c| {
                 let key = &event.keystroke.key;
                 a.track_byline_press(Some(key), false, c);
+                a.marker_keys_down.remove(key.as_str());
                 a.media
                     .file_keys
                     .key_up(key, w, a.media.file_action_focused(w));

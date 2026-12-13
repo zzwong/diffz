@@ -28,15 +28,9 @@ impl Active {
         &mut self,
         snapshot: Arc<Snapshot>,
         blame: diffz_core::review_details::BlameRead,
-        viewport: Option<&RefCell<Viewport>>,
     ) {
         // The same patch can return with different comments on refresh.
         self.threads = diffz_core::review_details::ThreadIndex::new(&snapshot);
-        if let Some(viewport) = viewport {
-            let mut view = viewport.borrow_mut();
-            view.comment_lines = self.threads.markers(&view.file);
-            view.snapshot = snapshot.clone();
-        }
         self.snapshot = snapshot;
         self.blame = blame;
     }
@@ -513,7 +507,8 @@ impl Workbench {
             });
         }
         self.media.description = replacement;
-        a.replace_snapshot(snapshot, blame, self.viewport.as_deref());
+        a.replace_snapshot(snapshot, blame);
+        self.refresh_markers();
         // Discussions can reopen without a new patch or head.
         if reread {
             self.load_conversation(cx);
@@ -1109,7 +1104,7 @@ impl Workbench {
             .unwrap_or_else(|| presentation::default_wrap(&file.display_path()));
         let anchor = a.view.anchors.get(&id.0).cloned();
         a.view.selected_file = Some(id.clone());
-        let mut viewport = Viewport::new(
+        let viewport = Viewport::new(
             a.snapshot.clone(),
             id.clone(),
             self.settings.split,
@@ -1118,10 +1113,9 @@ impl Workbench {
             self.font_family.clone(),
             anchor,
         );
-        viewport.comment_lines = a.threads.markers(&id);
         self.viewport = Some(Rc::new(RefCell::new(viewport)));
         self.drag_start = None;
-        self.mark_annotations();
+        self.refresh_markers();
         self.mark_releases();
         self.highlight(id, cx);
         cx.notify();
@@ -1233,7 +1227,8 @@ impl Workbench {
                         let blame = std::mem::take(&mut snapshot.overview.blame);
                         let snapshot = Arc::new(snapshot);
                         if let Some(a) = &mut app.active {
-                            a.replace_snapshot(snapshot, blame, app.viewport.as_deref());
+                            a.replace_snapshot(snapshot, blame);
+                            app.refresh_markers();
                         }
                         // Attribution needs the releases, so it starts once they are here.
                         app.mark_releases();
@@ -1419,42 +1414,28 @@ impl Workbench {
             .iter()
             .filter(|r| !off.contains(r.spec.id))
             .flat_map(|r| r.flags().cloned());
-        self.annotations = Arc::new(
-            self.annotator_results
-                .iter()
-                .cloned()
-                .chain(flags)
-                .chain(self.conversation.annotations())
-                .collect(),
-        );
-        self.mark_annotations();
-    }
-    fn mark_annotations(&mut self) {
-        let (Some(a), Some(v)) = (&self.active, &self.viewport) else {
-            return;
-        };
-        let mut v = v.borrow_mut();
-        let path = a
-            .snapshot
-            .file(&v.file)
-            .map(|f| f.display_path())
-            .unwrap_or_default();
-        v.annotations.clear();
-        for n in self.annotations.iter() {
-            if let diffz_core::annotation::Anchor::Lines {
-                path: p,
-                side,
-                start,
-                end,
-            } = &n.anchor
-                && *p == path
-            {
-                for line in *start..=*end {
-                    let slot = v.annotations.entry((*side, line)).or_insert(n.severity);
-                    *slot = (*slot).max(n.severity);
-                }
-            }
+        let annotations: Vec<_> = self
+            .annotator_results
+            .iter()
+            .cloned()
+            .chain(flags)
+            .chain(self.conversation.annotations())
+            .collect();
+        if *self.annotations != annotations {
+            self.annotations = Arc::new(annotations);
+            self.refresh_markers();
         }
+    }
+    pub(crate) fn refresh_markers(&mut self) {
+        self.clear_marker_hint();
+        if let (Some(a), Some(v)) = (&self.active, &self.viewport) {
+            let mut v = v.borrow_mut();
+            // Thread groups index the comment vector of this exact load.
+            v.snapshot = a.snapshot.clone();
+            v.update_markers(&a.threads, &a.drafts, &self.annotations);
+        }
+        // A late result may reuse a choice's index for another report.
+        self.marker_panel = None;
     }
 }
 /// Match the provider mode used to load the step's file list.

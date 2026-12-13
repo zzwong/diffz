@@ -461,7 +461,10 @@ impl RenderOnce for PanelHeader {
                 .tooltip(tip)
                 .on_click(move |_, window, cx| close(window, cx))
         });
-        self.bar().child(title).children(actions).children(close)
+        self.bar()
+            .child(title.test_support())
+            .children(actions)
+            .children(close)
     }
 }
 

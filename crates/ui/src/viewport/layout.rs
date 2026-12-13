@@ -1,6 +1,73 @@
 use super::*;
 
 impl Viewport {
+    fn gutter_width(&self, unified: bool, window: &mut Window) -> f32 {
+        // Include the separating space in the measured number columns at every zoom.
+        let columns = if unified {
+            self.digits * 2 + 1
+        } else {
+            self.digits
+        };
+        label_width(&"9".repeat(columns), self.font_size, &self.family, window)
+            + NUMBER_INSET
+            + 4.
+            + crate::design::MARKER_WIDTH
+            + 24.
+    }
+
+    pub(crate) fn minimum_lane_width(&self, unified: bool, window: &mut Window) -> f32 {
+        // Keep at least two four-column tab stops of source beyond the gutter.
+        (self.gutter_width(unified, window)
+            + label_width("00000000", self.font_size, &self.family, window)
+            + BAR)
+            .ceil()
+    }
+
+    // A narrower window changes columns, not which context the reader loaded.
+    // Restore the fetched rows before reindexing the new projection once.
+    pub(super) fn restore_context(&self, rows: &mut Vec<DisplayRow>, split: bool) {
+        let headers = hunk_rows(rows);
+        let mut source = std::mem::take(rows).into_iter();
+        let mut copied = 0;
+        for (h, &header) in headers.iter().enumerate() {
+            let Some(&(before, after)) = self.expanded.get(&h) else {
+                continue;
+            };
+            let end = headers.get(h + 1).copied().unwrap_or(source.len() + copied);
+            let old_end = self
+                .hunk_rows
+                .get(h + 1)
+                .copied()
+                .unwrap_or(self.rows.len());
+            for (at, start, count) in [
+                (header + 1, self.hunk_rows[h] + 1, before),
+                (end, old_end - after as usize, after),
+            ] {
+                rows.extend(source.by_ref().take(at - copied));
+                copied = at;
+                for row in &self.rows[start..start + count as usize] {
+                    if let DisplayRow::Line {
+                        old_number: Some(old),
+                        right: Some(new),
+                        ..
+                    } = row
+                    {
+                        rows.push(DisplayRow::Line {
+                            left: split.then(|| Cell {
+                                number: *old,
+                                ..new.clone()
+                            }),
+                            right: Some(new.clone()),
+                            old_number: Some(*old),
+                            unified: !split,
+                        });
+                    }
+                }
+            }
+        }
+        rows.extend(source);
+    }
+
     fn measure(&mut self, index: usize, window: &mut Window) -> Arc<MeasuredRow> {
         if let Some(row) = self.cache.get(&index) {
             return row.clone();
@@ -46,20 +113,19 @@ impl Viewport {
                 unified,
                 old_number,
             } => {
-                let gutter = label_width(
-                    &"9".repeat(self.digits),
-                    self.font_size,
-                    &self.family,
-                    window,
-                ) * if unified { 2.0 } else { 1.0 }
-                    + 44.0;
                 let col = if unified {
                     self.width
                 } else {
                     (self.width - 1.0) / 2.0
                 };
+                let gutter = self.gutter;
                 let mut cells = vec![];
-                let mut height = lh;
+                let mut height = if self.stacked_numbers && old_number.is_some() && right.is_some()
+                {
+                    2. * lh
+                } else {
+                    lh
+                };
                 for (side, cell) in [(Side::Left, left), (Side::Right, right)] {
                     if let Some(cell) = cell {
                         let note = (cell.ending == LineEnding::None).then(|| {
@@ -73,7 +139,7 @@ impl Viewport {
                         // Wrapping is decided by the text alone, so a line ends where its
                         // neighbours do. The note rides after the last row and clips at the
                         // column edge like any long line when it does not fit.
-                        let avail = col - gutter - 12.0;
+                        let avail = col - gutter - BAR;
                         let native = NativeLine::shape(
                             &cell.text,
                             avail.max(1.0),
@@ -181,7 +247,10 @@ impl Viewport {
         let (mut side, mut number) = (anchor.point.side, anchor.point.line);
         // Unified context paints one cell. LEFT coordinates map to the row's RIGHT
         // coordinates, while saved drafts and selections keep their original values.
-        if !self.split
+        let indexed = self.indexed_source(side, number);
+        if let Some((_, displayed)) = indexed {
+            side = displayed;
+        } else if !self.split
             && side == Side::Left
             && let Some(row) = self
                 .snapshot
@@ -193,15 +262,20 @@ impl Viewport {
             side = Side::Right;
             number = new;
         }
-        if let Some(index) = DisplayRow::find_source(&self.rows, side, number) {
+        if let Some(index) = indexed
+            .map(|(i, _)| i)
+            .or_else(|| DisplayRow::find_source(&self.rows, side, number))
+        {
             let row = self.measure(index, window);
             if let Some(cell) = row.cells.iter().find(|c| c.side == side)
                 && let Ok(line) = &cell.native
             {
                 let f = line.fragment_for_source(anchor.point.byte_column);
+                // A shorter pane may no longer reach the opener's old position.
+                let last_top = (self.height - line.line_height - PAD - BAR).max(0.);
                 self.cursor = Cursor {
                     row: index,
-                    offset: PAD + f as f32 * line.line_height - anchor.viewport_y,
+                    offset: PAD + f as f32 * line.line_height - anchor.viewport_y.min(last_top),
                 };
                 self.horizontal = anchor.horizontal.max(0.0);
                 if let Some(focus) = self.focus.take()
@@ -229,8 +303,26 @@ impl Viewport {
     }
     pub fn frame(&mut self, bounds: Bounds<Pixels>, window: &mut Window) -> Frame {
         let width = f32::from(bounds.size.width).max(1.0);
+        if self
+            .last
+            .as_ref()
+            .is_some_and(|f| f.bounds.size != bounds.size)
+        {
+            self.anchor_visible_selection();
+        }
         self.height = f32::from(bounds.size.height);
         let geometry_changed = self.prepare_geometry(width);
+        if geometry_changed {
+            // Keep the marker and the first tab stop clear. Every row uses the
+            // same number layout, even if only one side has a line there.
+            self.gutter = self.gutter_width(!self.split, window);
+            self.stacked_numbers = !self.split
+                && width
+                    < self.gutter + BAR + label_width("0000", self.font_size, &self.family, window);
+            if self.stacked_numbers {
+                self.gutter = self.gutter_width(false, window);
+            }
+        }
         if geometry_changed || self.pending_anchor {
             self.restore_anchor(window);
             self.pending_anchor = false;
@@ -320,7 +412,8 @@ impl Viewport {
             point(bounds.left() + px(hx), bounds.bottom() - px(BAR - 2.0)),
             size(px(hwidth), px(BAR - 4.0)),
         );
-        let frame = Frame {
+        let mut frame = Frame {
+            markers: vec![],
             horizontal_track,
             horizontal_thumb,
             bounds,
@@ -332,6 +425,7 @@ impl Viewport {
             ),
             context_controls,
         };
+        frame.markers = self.marker_hits(&frame);
         self.last = Some(frame.clone());
         frame
     }
