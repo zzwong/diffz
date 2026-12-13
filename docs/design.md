@@ -711,16 +711,20 @@ would crowd out the marker or the first tab stop, the old number sits above
 the new one. Each still selects its own side. Changing the layout keeps the
 selection on its source side, including the byte columns at both ends.
 
-A ranged conversation adds a stop only at its end, but joins other items on
-a marked line inside the range. The reader opens beside that line and names
-the chosen conversation’s side and range. Read Conversations Together labels
-each excerpt separately. M and Shift+M step through the displayed lines of
-this file and wrap at either end. Enter
-opens the marker at the moving end of the selection. Clicking the same
-marker opens the same item or list. Use the arrow keys to pick an item
-and Esc to reveal the opening line again. Release Enter or Space before
-choosing another item or typing in a resumed draft. A report opens for reading, never for
-editing. C still comments on the selected range.
+A ranged conversation or report adds a stop only at its end, but joins
+other items on a marked line inside the range. M and Shift+M step through
+marked lines in this file and wrap at either end. Enter opens the marker at
+the moving end of the selection. Clicking the marker opens the same item
+or list. A lone conversation or draft opens directly. The reader opens
+beside that line and names the conversation’s side and range. Read
+Conversations Together labels each excerpt separately. Esc returns to the
+opening line without scrolling if it is still visible.
+
+On an unmarked line, click + to start a draft. A marker list offers New
+Comment… for each eligible side, even for a single report. These actions
+do not count as markers. Use the arrow keys to pick a row and Enter or
+Space to open it. Release the key before choosing again or typing in the
+editor. Reports are read-only. C still comments on the selected range.
 
 ## Lists in a panel
 

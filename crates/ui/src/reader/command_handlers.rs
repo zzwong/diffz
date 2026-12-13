@@ -287,14 +287,7 @@ impl Workbench {
                         || (self.panel == Panel::Line && self.composer.from_marker))
                         && let Some(v) = &self.viewport
                     {
-                        let mut v = v.borrow_mut();
-                        if !v.marker_visible()
-                            && let Some(selection) = &v.selection
-                        {
-                            let mut p = selection.end.clone();
-                            p.byte_column = 0;
-                            v.reveal(p);
-                        }
+                        v.borrow_mut().reveal_marker_opener();
                     }
                     self.marker_panel = None;
                     self.set_panel(Panel::None);

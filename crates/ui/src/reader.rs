@@ -367,6 +367,10 @@ impl Workbench {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    if this.panel != Panel::None || this.context_menu || this.media.viewer.is_some()
+                    {
+                        return;
+                    }
                     this.clear_marker_hint();
                     this.diff_focus.focus(window, cx);
                     let expansion = this
@@ -377,7 +381,6 @@ impl Workbench {
                         this.expand_context(request, cx);
                         return;
                     }
-                    let mut comment = false;
                     if let Some(v) = &this.viewport {
                         let mut v = v.borrow_mut();
                         if let Some(point) = v.comment_hit(event.position) {
@@ -387,7 +390,14 @@ impl Workbench {
                                     end: point,
                                 });
                             }
-                            comment = true;
+                            // The plus is a draft action even inside a conversation range.
+                            let marker = v.selected_marker();
+                            drop(v);
+                            if marker {
+                                this.open_marker(window, cx);
+                            } else {
+                                this.new_draft(window, cx);
+                            }
                         } else if let Some(point) = v.line_number_hit(event.position, window) {
                             v.select_source_line(point);
                             this.drag_start = None;
@@ -400,9 +410,6 @@ impl Workbench {
                         } else {
                             this.drag_start = v.select_at(event.position);
                         }
-                    }
-                    if comment && !this.open_marker(window, cx) {
-                        this.new_draft(window, cx);
                     }
                     cx.notify();
                 }),

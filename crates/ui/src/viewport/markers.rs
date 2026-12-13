@@ -1,7 +1,7 @@
 //! Project attachments onto the cells the file actually displays. Source sides
 //! stay separate until a unified context row explicitly joins two coordinates.
 use super::*;
-use crate::design::{MARKER_WIDTH, Marker};
+use crate::design::{MARKER_WIDTH, Marker, severity_label};
 use diffz_core::{
     annotation::{Anchor, Annotation, Severity},
     plural::count,
@@ -18,6 +18,7 @@ pub(crate) enum Target {
     Together(Vec<u64>),
     Draft(DraftId),
     Report(usize),
+    NewComment(Side, u32),
 }
 
 struct Attachment {
@@ -70,9 +71,6 @@ impl Tally {
         }
         self
     }
-    fn has_report_or_draft(self) -> bool {
-        self.drafts + self.findings + self.annotations > 0
-    }
     fn marker(self) -> Marker {
         use Severity::*;
         Marker {
@@ -96,7 +94,7 @@ impl Tally {
             }
         }
         if let Some(level) = self.marker().severity {
-            parts.push(format!("{level:?}"));
+            parts.push(severity_label(level).into());
         }
         parts.join(", ")
     }
@@ -162,14 +160,10 @@ impl MarkerIndex {
         if self.items.is_empty() {
             return;
         }
-        // A thread contributes to any marker inside its verified range, but
-        // only its endpoint creates a navigation stop of its own.
-        let ends: std::collections::HashSet<_> = self
-            .items
-            .iter()
-            .filter(|a| matches!(a.kind, Kind::Thread))
-            .map(|a| (a.side, a.end))
-            .collect();
+        // Only endpoints create stops. At a stop count every range covering
+        // either displayed coordinate, including ranges that end elsewhere.
+        let ends: std::collections::HashSet<_> =
+            self.items.iter().map(|a| (a.side, a.end)).collect();
         let left = self.totals(Side::Left);
         let right = self.totals(Side::Right);
         let at = |(side, n)| {
@@ -199,27 +193,22 @@ impl MarkerIndex {
                 } else {
                     None
                 };
-                let mut tally = at(source);
                 self.positions.insert(source, position);
-                let here = tally.has_report_or_draft() || ends.contains(&source);
-                let (source, other) = if let Some(old) = other {
+                if let Some(old) = other {
                     self.positions.insert(old, position);
-                    let left = at(old);
-                    tally = tally.combine(left);
-                    // Anchor navigation and clicks to a side with a stop of its own.
-                    // A range interior alone would disappear on returning to split.
-                    if here {
-                        (source, Some(old))
-                    } else if left.has_report_or_draft() || ends.contains(&old) {
-                        (old, Some(source))
-                    } else {
-                        continue;
-                    }
-                } else if here {
-                    (source, None)
+                }
+                // Use a side that still has a stop when returning to split.
+                let (source, other) = if ends.contains(&source) {
+                    (source, other)
+                } else if let Some(old) = other.filter(|old| ends.contains(old)) {
+                    (old, Some(source))
                 } else {
                     continue;
                 };
+                let mut tally = at(source);
+                if let Some(other) = other {
+                    tally = tally.combine(at(other));
+                }
                 self.stops.push(Stop {
                     position,
                     source,
@@ -367,32 +356,70 @@ impl Viewport {
     pub(crate) fn marker_label(&self) -> Option<String> {
         Some(self.markers.get(self.selected_position()?)?.label())
     }
+    fn marker_line(&self, side: Side) -> Option<u32> {
+        let (index, right) = self.selected_position()?;
+        if self.split && right != (side == Side::Right) {
+            return None;
+        }
+        match (&self.rows[index], side) {
+            (
+                DisplayRow::Line {
+                    unified: true,
+                    old_number,
+                    ..
+                },
+                Side::Left,
+            ) => *old_number,
+            (row, _) => Some(row.cell(side)?.number),
+        }
+    }
     pub(crate) fn marker_targets(&self) -> Vec<Target> {
-        let Some((index, right)) = self.selected_position() else {
-            return vec![];
-        };
-        let row = &self.rows[index];
+        let left = self.marker_line(Side::Left);
+        let right = self.marker_line(Side::Right);
+        let marked = self.selected_marker();
         self.markers
             .items
             .iter()
             .filter_map(|a| {
-                if self.split && right != (a.side == Side::Right) {
+                // Enter can still read a conversation from an unmarked interior.
+                if !marked && matches!(a.kind, Kind::Report(..)) {
                     return None;
                 }
-                let n = match (row, a.side) {
-                    (
-                        DisplayRow::Line {
-                            unified: true,
-                            old_number,
-                            ..
-                        },
-                        Side::Left,
-                    ) => (*old_number)?,
-                    _ => row.cell(a.side)?.number,
-                };
+                let n = if a.side == Side::Left { left } else { right }?;
                 (a.start..=a.end).contains(&n).then(|| a.target.clone())
             })
             .collect()
+    }
+    pub(crate) fn comment_choices(&self) -> impl Iterator<Item = Target> + '_ {
+        [Side::Left, Side::Right].into_iter().filter_map(|side| {
+            let line = self.marker_line(side)?;
+            self.snapshot
+                .file(&self.file)?
+                .eligible(side, line, line)
+                .then_some(Target::NewComment(side, line))
+        })
+    }
+    pub(crate) fn reveal_marker_opener(&mut self) {
+        let Some(selection) = &self.selection else {
+            return;
+        };
+        let point = &selection.end;
+        let visible = if self.selected_marker() {
+            self.marker_visible()
+        } else {
+            self.last.as_ref().is_some_and(|frame| {
+                self.source_row_bounds(frame, point).is_some_and(|row| {
+                    row.top() >= frame.bounds.top()
+                        && row.top() + px(self.font_size * 1.4) <= frame.bounds.bottom()
+                })
+            })
+        };
+        if !visible {
+            self.reveal(SourcePoint {
+                byte_column: 0,
+                ..point.clone()
+            });
+        }
     }
     fn point_at(&self, (side, line): Source) -> SourcePoint {
         SourcePoint {

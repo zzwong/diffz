@@ -159,6 +159,54 @@ fn marker_reflow_keeps_source_carets_and_extended_drafts_on_their_own_side(
 }
 
 #[gpui_kit::test]
+fn marker_new_comment_uses_the_named_side_after_the_row_splits(cx: &mut TestAppContext) {
+    let (app, cx) = setup(cx);
+    for (side, line, key) in [(Left, 12, "down"), (Right, 23, "end")] {
+        resize(cx, false);
+        install(&app, cx, context(&[], None));
+        cx.update(|w, c| {
+            app.update(c, |a, c| {
+                a.annotator_results = vec![finding(Left, 11, 12, Severity::Info)];
+                a.merge_annotations();
+                a.command(Command::Wrap, w, c);
+            });
+            w.press("m", c);
+            w.press("enter", c);
+            w.press(key, c);
+            let menu = app.read(c).marker_panel.as_ref().unwrap();
+            assert_eq!(menu.choices[menu.cursor], Target::NewComment(side, line));
+        });
+        resize(cx, true);
+        cx.simulate_keystrokes("space x");
+        cx.update(|w, c| {
+            let a = app.read(c);
+            let selection = a.line_context.as_ref().unwrap();
+            assert_eq!(
+                (
+                    selection.start.side,
+                    selection.start.line,
+                    selection.end.line
+                ),
+                (side, line, line)
+            );
+            let draft = &a.active.as_ref().unwrap().drafts[0];
+            assert_eq!(
+                (draft.side, draft.start_line, draft.line),
+                (side, line, line)
+            );
+            assert_eq!(draft.body, "x");
+            w.press("escape", c);
+            let a = app.read(c);
+            let v = a.viewport.as_ref().unwrap().borrow();
+            assert!(v.split && v.wrap && v.marker_visible());
+            assert!(a.diff_focus.is_focused(w));
+            let end = &v.selection.as_ref().unwrap().end;
+            assert_eq!((end.side, end.line), (side, line));
+        });
+    }
+}
+
+#[gpui_kit::test]
 fn marker_reflow_resuming_the_selected_draft_keeps_both_byte_columns(cx: &mut TestAppContext) {
     let (app, cx) = setup(cx);
     for side in [Left, Right] {
