@@ -602,6 +602,7 @@ fn assert_save_notice(
     assert_eq!(picker.intersect(&notice), notice);
     cx.update(|w, c| {
         assert_eq!(app.read(c).scope_save_blocker().unwrap().1, reason);
+        app.read(c).scope.assert_save_visible();
         let row = w.find_by_label(action);
         assert!(row.visible() && row.bounds().bottom() <= notice.top());
     });
@@ -654,7 +655,7 @@ fn a_view_save_during_the_last_acknowledgment_requires_a_fresh_press(cx: &mut Te
     assert_eq!(completions(), 2);
 }
 
-fn failed_view_save(cx: &mut TestAppContext, pointer: bool) {
+fn failed_view_save(cx: &mut TestAppContext, pointer: bool, constrained: bool) {
     let h = History::new();
     if pointer {
         fs::write(
@@ -663,7 +664,20 @@ fn failed_view_save(cx: &mut TestAppContext, pointer: bool) {
         )
         .unwrap();
     }
-    let (app, cx) = install(cx, &h, h.local("K"));
+    let mut request = h.local("K");
+    if constrained && let OpenRequest::LocalGit { root, .. } = &mut request {
+        // Wrap the source until the selected group reaches the bottom of the scroll mask.
+        let folder = format!("{}project/", "workspace ".repeat(14));
+        let parent = h.dir.path().join(folder.repeat(6));
+        fs::create_dir_all(&parent).unwrap();
+        let nested = parent.join("repo");
+        fs::rename(&*root, &nested).unwrap();
+        *root = nested;
+    }
+    let (app, cx) = install(cx, &h, request);
+    if constrained {
+        cx.simulate_resize(size(px(780.), px(520.)));
+    }
     let (path, action) = if pointer {
         (
             "s end enter down enter end enter down",
@@ -684,7 +698,14 @@ fn failed_view_save(cx: &mut TestAppContext, pointer: bool) {
         "CREATE TRIGGER fail_view BEFORE INSERT ON views BEGIN SELECT RAISE(ABORT, 'full'); END;",
     )
     .unwrap();
-    cx.update(|_, c| app.update(c, |a, c| a.schedule_view_save(c)));
+    cx.update(|w, c| {
+        app.read(c).scope.assert_save_visible();
+        w.key_down("enter", false, c);
+        app.update(c, |a, c| a.schedule_view_save(c));
+        w.key_up("enter", c);
+        w.render_frame(c);
+        app.read(c).scope.assert_save_visible();
+    });
     assert_save_notice(cx, &app, PENDING_SAVE, action);
     let target = cx.update(|w, _| w.find_by_label(action).bounds().center());
     cx.simulate_click(target, Default::default());
@@ -695,6 +716,7 @@ fn failed_view_save(cx: &mut TestAppContext, pointer: bool) {
         settle(cx);
     };
     flush(cx);
+    assert_save_notice(cx, &app, FAILED_SAVE, action);
     cx.simulate_resize(size(px(900.), px(620.)));
     keys(cx, "enter");
     assert_save_notice(cx, &app, FAILED_SAVE, action);
@@ -739,12 +761,22 @@ fn failed_view_save(cx: &mut TestAppContext, pointer: bool) {
 
 #[gpui_kit::test]
 fn failed_view_save_on_confirm_can_be_retried(cx: &mut TestAppContext) {
-    failed_view_save(cx, false);
+    failed_view_save(cx, false, false);
 }
 
 #[gpui_kit::test]
 fn failed_view_save_on_acknowledgment_can_be_retried(cx: &mut TestAppContext) {
-    failed_view_save(cx, true);
+    failed_view_save(cx, true, false);
+}
+
+#[gpui_kit::test]
+fn save_notice_keeps_confirm_visible_at_minimum_size(cx: &mut TestAppContext) {
+    failed_view_save(cx, false, true);
+}
+
+#[gpui_kit::test]
+fn save_notice_keeps_acknowledgment_visible_at_minimum_size(cx: &mut TestAppContext) {
+    failed_view_save(cx, true, true);
 }
 
 #[gpui_kit::test]

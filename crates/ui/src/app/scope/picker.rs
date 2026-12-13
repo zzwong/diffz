@@ -84,6 +84,7 @@ pub(super) struct Picker {
     cursor: usize,
     scroll: ScrollHandle,
     size: Option<Size<Pixels>>,
+    showing_notice: bool,
 }
 
 // Path bytes cannot safely enter a label verbatim: line breaks, bidi controls
@@ -538,7 +539,13 @@ impl Workbench {
         {
             picker.press.set(None);
         }
-        if picker.size.replace(window.viewport_size()) != Some(window.viewport_size()) {
+        // The notice takes more room than the key hints. Keep a visible group in
+        // view on that transition without undoing a deliberate wheel scroll.
+        let notice_appeared = blocker.is_some() && !picker.showing_notice;
+        picker.showing_notice = blocker.is_some();
+        if picker.size.replace(window.viewport_size()) != Some(window.viewport_size())
+            || (notice_appeared && picker.visible(picker.cursor))
+        {
             picker.press.set(None);
             picker.reveal();
         }
@@ -767,7 +774,7 @@ impl Workbench {
         )
         .absolute()
         .inset_0();
-        // Keep the reason in view without replacing or scrolling the disclosure.
+        // Keep the reason in view even when the disclosure scrolls.
         let frame = match blocker {
             Some((tone, reason)) => {
                 frame.footer(design::notice("scope-blocker", tone, reason, skin).on(ground))
