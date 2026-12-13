@@ -231,6 +231,9 @@ impl Render for Workbench {
                         .h_flex()
                         // Without this a click on the panel also reaches the diff beneath.
                         .occlude()
+                        // The floating panel also occludes the root's drag listeners.
+                        .on_mouse_move(cx.listener(Self::move_divider))
+                        .on_mouse_up(MouseButton::Left, cx.listener(Self::release_divider))
                         .child(self.inspector(window, cx))
                         .child(self.panel_divider(false, cx)),
                 );
@@ -311,62 +314,8 @@ impl Render for Workbench {
             .on_mouse_exit(cx.listener(|a, _: &MouseExitEvent, window, cx| {
                 a.files_peek_left(window, cx);
             }))
-            .on_mouse_move(cx.listener(|a, e: &MouseMoveEvent, window, cx| {
-                a.files_peek.clear_edge_block(f32::from(e.position.x));
-                if cancel_resize_on_unpressed_mouse(&mut a.resizing_panel, e.pressed_button) {
-                    cx.notify();
-                    return;
-                }
-                if let Some(state) = a.resizing_panel.as_mut() {
-                    let x = f32::from(e.position.x);
-                    let now = std::time::Instant::now();
-                    let elapsed = now.saturating_duration_since(state.last_sample);
-                    if elapsed.is_zero() {
-                        state.velocity_x = 0.;
-                    } else {
-                        state.velocity_x = (x - state.last_x) / elapsed.as_secs_f32();
-                    }
-                    state.last_x = x;
-                    state.last_sample = now;
-                    let left = state.left;
-                    let desired = state.start_width
-                        + if left {
-                            x - state.start_x
-                        } else {
-                            state.start_x - x
-                        };
-                    a.resize_panel(left, desired, window);
-                    cx.notify();
-                }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|a, e: &MouseUpEvent, window, cx| {
-                    let Some(state) = a.resizing_panel.take() else {
-                        return;
-                    };
-                    let x = f32::from(e.position.x);
-                    let desired = state.start_width
-                        + if state.left {
-                            x - state.start_x
-                        } else {
-                            state.start_x - x
-                        };
-                    let velocity_x = effective_resize_velocity(
-                        state.velocity_x,
-                        std::time::Instant::now().saturating_duration_since(state.last_sample),
-                    );
-                    a.resize_panel(state.left, desired, window);
-                    if state.left && should_collapse_files(x, desired, velocity_x) {
-                        a.files_width = state.start_width;
-                        a.files_visible = false;
-                        a.reset_files_peek();
-                        a.diff_focus.focus(window, cx);
-                        a.schedule_view_save(cx);
-                    }
-                    cx.notify();
-                }),
-            )
+            .on_mouse_move(cx.listener(Self::move_divider))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::release_divider))
             .track_focus(&self.root_focus)
             .key_context("Workbench")
             .relative()

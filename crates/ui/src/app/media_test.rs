@@ -532,7 +532,7 @@ fn image_cards_use_the_clamped_tree_width_on_the_first_resized_frame(cx: &mut Te
             app.install(local("changed", &names("shot", 1)), vec![], cx);
             app.files_visible = true;
             app.inspector_visible = false;
-            app.files_width = 612.;
+            app.preferred_widths.files = 612.;
         });
         window.render_frame(cx);
     });
@@ -817,7 +817,7 @@ fn stacked_cards_show_the_focused_opener_on_tab_and_escape(cx: &mut TestAppConte
         window.activate_window();
         workbench.update(cx, |app, cx| {
             app.install(local("tall", &names("shot", 1)), vec![], cx);
-            app.files_width = 405.;
+            app.preferred_widths.files = 405.;
         });
         window.render_frame(cx);
     });
@@ -923,7 +923,7 @@ fn stacked_notices_reveal_and_activate_copy_path_on_either_side(cx: &mut TestApp
                 window.activate_window();
                 workbench.update(cx, |app, cx| {
                     app.install(local(title, std::slice::from_ref(&path)), vec![], cx);
-                    app.files_width = 405.;
+                    app.preferred_widths.files = 405.;
                 });
                 window.render_frame(cx);
             });
@@ -1008,9 +1008,9 @@ fn a_narrow_pr_keeps_the_mode_and_gives_the_size_change_its_own_line(cx: &mut Te
                     cx,
                 );
                 app.files_visible = true;
-                app.files_width = 368.;
+                app.preferred_widths.files = 368.;
                 app.inspector_visible = true;
-                app.overview_width = 400.;
+                app.preferred_widths.overview = 400.;
             });
             window.render_frame(cx);
         });
@@ -1185,7 +1185,7 @@ fn comparison_scroll_belongs_to_the_selected_file_and_snapshot(cx: &mut TestAppC
         window.activate_window();
         workbench.update(cx, |app, cx| {
             app.install(review, vec![], cx);
-            app.files_width = 405.;
+            app.preferred_widths.files = 405.;
         });
         window.render_frame(cx);
     });
@@ -1357,9 +1357,9 @@ fn github_waits_for_a_visible_load_action_per_file_and_open_review(cx: &mut Test
     visual.update(|window, cx| {
         workbench.update(cx, |app, _| {
             app.files_visible = true;
-            app.files_width = 368.;
+            app.preferred_widths.files = 368.;
             app.inspector_visible = true;
-            app.overview_width = 400.;
+            app.preferred_widths.overview = 400.;
         });
         window.render_frame(cx);
     });
@@ -1692,7 +1692,7 @@ fn floating_context_leaves_the_disclosure_action_caption_and_both_images_visible
             view.update(cx, |app, _| {
                 app.files_visible = true;
                 app.inspector_visible = true;
-                app.overview_width = width;
+                app.preferred_widths.overview = width;
             });
             window.render_frame(cx);
         });
@@ -1859,9 +1859,9 @@ fn a_load_action_cannot_be_pressed_under_a_panel(cx: &mut TestAppContext) {
         assert!(view.read(cx).media.load_focus.is_focused(window));
         view.update(cx, |app, _| {
             app.files_visible = true;
-            app.files_width = 405.;
+            app.preferred_widths.files = 405.;
             app.inspector_visible = true;
-            app.overview_width = 405.;
+            app.preferred_widths.overview = 405.;
         });
         window.render_frame(cx);
     });

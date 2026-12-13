@@ -1,18 +1,83 @@
 use super::*;
 
 const DOCK_WIDTH: f32 = 1100.;
+const MIN_FILES: f32 = 180.;
+const MIN_OVERVIEW: f32 = 280.;
+
+impl PanelResizeState {
+    pub(super) fn width_at(&self, x: f32) -> f32 {
+        let delta = x - self.start_x;
+        self.start_width + if self.left { delta } else { -delta }
+    }
+}
 
 impl Workbench {
-    /// Reconcile before placing the dividers. A resize or a newly docked panel
-    /// can change the available space without a drag or a key press.
-    pub(super) fn layout_panels(&mut self, window: &Window) -> bool {
-        if self.inspector_visible {
-            self.resize_panel(false, self.overview_width, window);
-        }
-        if self.files_visible || self.files_peek.shown() {
-            self.resize_panel(true, self.files_width, window);
-        }
+    /// Resolve both panels before placing the diff, even on the first frame
+    /// with comparison controls. A peek fits around the inspector, not vice versa.
+    pub(crate) fn layout_panels(&mut self, window: &Window) -> bool {
+        let drag = self
+            .resizing_panel
+            .as_ref()
+            .map(|s| (s.left, s.width_at(s.last_x)));
+        let sizes = self.panel_widths(window, drag);
+        self.files_width = sizes.files;
+        self.overview_width = sizes.overview;
         self.inspector_visible && f32::from(window.viewport_size().width) < DOCK_WIDTH
+    }
+
+    fn panel_widths(
+        &self,
+        window: &Window,
+        adjustment: Option<(bool, f32)>,
+    ) -> crate::app::PanelWidths {
+        let width = f32::from(window.viewport_size().width);
+        let reserve_both = width >= DOCK_WIDTH || self.shows_image_cards();
+        let fit = |desired: f32, minimum: f32, other: Option<f32>| {
+            let reserved = other.filter(|_| reserve_both).map_or(0., |w| w + 6.);
+            let limit = (width - reserved - 326.).min(width * 0.45).max(minimum);
+            desired.clamp(minimum, limit)
+        };
+        let mut sizes = self.preferred_widths;
+        // Reserve the inspector minimum first, then give it what's left of
+        // the shared space. Neither limit depends on the previous frame.
+        if self.files_visible {
+            sizes.files = fit(
+                sizes.files,
+                MIN_FILES,
+                self.inspector_visible.then_some(MIN_OVERVIEW),
+            );
+        }
+        if self.inspector_visible {
+            sizes.overview = fit(
+                sizes.overview,
+                MIN_OVERVIEW,
+                self.files_visible.then_some(sizes.files),
+            );
+        }
+        if !self.files_visible && self.files_peek.shown() {
+            sizes.files = fit(
+                sizes.files,
+                MIN_FILES,
+                self.inspector_visible.then_some(sizes.overview),
+            );
+        }
+        // A divider must stop at the other panel, even if it could shrink further.
+        if let Some((left, desired)) = adjustment {
+            if left {
+                sizes.files = fit(
+                    desired,
+                    MIN_FILES,
+                    self.inspector_visible.then_some(sizes.overview),
+                );
+            } else {
+                sizes.overview = fit(
+                    desired,
+                    MIN_OVERVIEW,
+                    self.files_visible.then_some(sizes.files),
+                );
+            }
+        }
+        sizes
     }
 
     pub(crate) fn files_cover_overview(&self, window: &Window) -> bool {
@@ -22,23 +87,64 @@ impl Workbench {
     }
 
     pub(super) fn resize_panel(&mut self, left: bool, desired: f32, window: &Window) {
-        let width = f32::from(window.viewport_size().width);
-        let reserve_both = width >= DOCK_WIDTH || self.shows_image_cards();
-        let other = if left && self.inspector_visible && reserve_both {
-            self.overview_width + 6.
-        } else if !left && self.files_visible && reserve_both {
-            self.files_width + 6.
-        } else {
-            0.
-        };
-        let minimum = if left { 180. } else { 280. };
-        let limit = (width - other - 326.).min(width * 0.45).max(minimum);
+        let sizes = self.panel_widths(window, Some((left, desired)));
         if left {
-            self.files_width = desired.clamp(minimum, limit);
+            self.preferred_widths.files = sizes.files;
         } else {
-            self.overview_width = desired.clamp(minimum, limit);
+            self.preferred_widths.overview = sizes.overview;
+        }
+        self.layout_panels(window);
+    }
+
+    pub(super) fn move_divider(
+        &mut self,
+        e: &MouseMoveEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let x = f32::from(e.position.x);
+        self.files_peek.clear_edge_block(x);
+        if cancel_resize_on_unpressed_mouse(&mut self.resizing_panel, e.pressed_button) {
+            cx.notify();
+            return;
+        }
+        if let Some(state) = self.resizing_panel.as_mut() {
+            let now = std::time::Instant::now();
+            let elapsed = now.saturating_duration_since(state.last_sample);
+            state.velocity_x = if elapsed.is_zero() {
+                0.
+            } else {
+                (x - state.last_x) / elapsed.as_secs_f32()
+            };
+            state.last_x = x;
+            state.last_sample = now;
+            cx.notify();
         }
     }
+
+    pub(super) fn release_divider(
+        &mut self,
+        e: &MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = self.resizing_panel.take() else {
+            return;
+        };
+        let x = f32::from(e.position.x);
+        let desired = state.width_at(x);
+        let velocity_x = effective_resize_velocity(state.velocity_x, state.last_sample.elapsed());
+        if state.left && should_collapse_files(x, desired, velocity_x) {
+            self.files_visible = false;
+            self.reset_files_peek();
+            self.diff_focus.focus(window, cx);
+            self.schedule_view_save(cx);
+        } else if x != state.start_x {
+            self.resize_panel(state.left, desired, window);
+        }
+        cx.notify();
+    }
+
     /// The pointer entered or left the left-edge zone.
     pub(super) fn files_peek_edge(
         &mut self,

@@ -7,7 +7,7 @@ impl Gallery {
         let action = description_video(
             0,
             "sunset.mp4",
-            &self.video_focus,
+            (&self.video_focus, Shown::Live),
             &self.scroll,
             skin,
             self.video_press.clone(),
@@ -73,6 +73,7 @@ impl Gallery {
                 host: (index == 4).then_some("images.example.org"),
                 mat,
                 focus,
+                shown: Shown::Live,
                 on: Ground::Raised,
             };
             let open = Self::act(cx, move |g, _: (), window, cx| {

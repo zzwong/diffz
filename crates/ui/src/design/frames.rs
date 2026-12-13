@@ -12,7 +12,7 @@ use super::tokens::{Role as Ty, *};
 use super::type_style::TypeStyle;
 use crate::theme::{Ground, Ink, Skin, Tone};
 use gpui_kit::base::FocusTrapElement as _;
-use gpui_kit::component::{Icon, IconName, Sizable, spinner::Spinner};
+use gpui_kit::component::{ElementExt, Icon, IconName, Sizable, spinner::Spinner};
 use gpui_kit::{Role, prelude::*, *};
 use std::{cell::Cell, rc::Rc};
 
@@ -54,6 +54,7 @@ pub fn panel_summary(
     status: &'static str,
     sentence: impl Into<SharedString>,
     cells: impl IntoIterator<Item = Stateful<Div>>,
+    scroll: &ScrollHandle,
     skin: Skin,
     ground: Ground,
 ) -> Div {
@@ -75,13 +76,135 @@ pub fn panel_summary(
                 .child(status),
         )
         .child(note("summary-detail", sentence, skin, ground))
-        .child(
-            div()
-                .flex()
-                .mt(SPACE_6)
-                .gap(SPACE_6)
-                .children(cells.into_iter().map(|cell| cell.test_support())),
-        )
+        .child(SummaryShortcuts {
+            cells: cells.into_iter().collect(),
+            scroll: scroll.clone(),
+        })
+}
+
+#[derive(IntoElement)]
+struct SummaryShortcuts {
+    cells: Vec<Stateful<Div>>,
+    scroll: ScrollHandle,
+}
+
+// GPUI remembers focus across a press, but scrolling can hide the row and
+// bring it back without moving focus. A cancelled key stays held until up.
+#[derive(Default)]
+pub(crate) struct PanelPress {
+    held: Cell<Option<KeyboardButton>>,
+    armed: Cell<bool>,
+    layout: std::cell::RefCell<Option<PressLayout>>,
+}
+
+struct PressLayout {
+    bounds: Bounds<Pixels>,
+    offset: Point<Pixels>,
+    tip: Rc<super::TipBounds>,
+}
+
+impl PressLayout {
+    fn covered(&self) -> bool {
+        self.tip
+            .get()
+            .is_some_and(|tip| tip.intersects(&self.bounds))
+    }
+}
+
+impl PanelPress {
+    pub(crate) fn observe(
+        state: &Entity<Self>,
+        control: Bounds<Pixels>,
+        scroll: &ScrollHandle,
+        window: &Window,
+        cx: &mut App,
+    ) {
+        let bounds = control.dilate(SPACE_4);
+        let tip = super::watch_tip(window, cx);
+        let press = state.read(cx);
+        let previous = press.layout.replace(Some(PressLayout {
+            bounds,
+            offset: scroll.offset(),
+            tip,
+        }));
+        // The tooltip paints after the controls. Check the previous frame
+        // before replacing it, even if the tip disappears before key-up.
+        if scroll.bounds().intersect(&bounds) != bounds || previous.is_some_and(|p| p.covered()) {
+            press.armed.set(false);
+        }
+    }
+
+    fn visible(&self, scroll: &ScrollHandle, window: &mut Window) -> bool {
+        let layout = self.layout.borrow();
+        let Some(layout) = layout.as_ref() else {
+            return false;
+        };
+        let PressLayout { bounds, offset, .. } = *layout;
+        if scroll.offset() == offset && scroll.bounds().intersect(&bounds) == bounds {
+            return !layout.covered();
+        }
+        scroll.set_offset(offset + point(px(0.), scroll.bounds().top() - bounds.top() + SPACE_8));
+        window.refresh();
+        false
+    }
+
+    pub(crate) fn guard<E: InteractiveElement>(
+        row: E,
+        scroll: &ScrollHandle,
+        state: &Entity<Self>,
+    ) -> E {
+        let down = state.clone();
+        let up = state.clone();
+        let down_scroll = scroll.clone();
+        let up_scroll = scroll.clone();
+        let button = |key: &str| match key {
+            "enter" => Some(KeyboardButton::Enter),
+            "space" => Some(KeyboardButton::Space),
+            _ => None,
+        };
+        row.capture_key_down(move |event, window, cx| {
+            let press = down.read(cx);
+            let key = button(&event.keystroke.key);
+            if key.is_none() || event.keystroke.modifiers.modified() {
+                press.armed.set(false);
+                press.held.set(None);
+            } else if event.is_held || press.held.replace(key) == key {
+                window.prevent_default();
+            } else {
+                press
+                    .armed
+                    .set(!window.default_prevented() && press.visible(&down_scroll, window));
+                if !press.armed.get() {
+                    window.prevent_default();
+                }
+            }
+        })
+        .capture_key_up(move |event, window, cx| {
+            let press = up.read(cx);
+            let key = button(&event.keystroke.key);
+            let accepted = press.held.take() == key && press.armed.take();
+            if key.is_some() && (!press.visible(&up_scroll, window) || !accepted) {
+                window.prevent_default();
+            }
+        })
+    }
+}
+
+impl RenderOnce for SummaryShortcuts {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // A header tooltip can cover one shortcut without hiding its neighbours.
+        let cells = self.cells.into_iter().enumerate().map(|(index, cell)| {
+            let state =
+                window.use_keyed_state(("summary-press", index), cx, |_, _| PanelPress::default());
+            let scroll = self.scroll.clone();
+            PanelPress::guard(cell, &scroll, &state)
+                .test_support()
+                .on_prepaint(move |bounds, window, cx| {
+                    PanelPress::observe(&state, bounds, &scroll, window, cx);
+                })
+        });
+        div().flex().mt(SPACE_6).gap(SPACE_6).children(cells)
+    }
 }
 
 struct SummaryColors {

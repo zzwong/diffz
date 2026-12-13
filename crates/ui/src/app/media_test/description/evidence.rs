@@ -396,6 +396,86 @@ fn evidence_file_links_reveal_filtered_collapsed_sources_without_consent(cx: &mu
 }
 
 #[gpui_kit::test]
+fn evidence_from_comparison_by_mouse_uses_the_destination_widths(cx: &mut TestAppContext) {
+    from_comparison(cx, true);
+}
+
+#[gpui_kit::test]
+fn evidence_from_comparison_by_keyboard_uses_the_destination_widths(cx: &mut TestAppContext) {
+    from_comparison(cx, false);
+}
+
+fn from_comparison(cx: &mut TestAppContext, mouse: bool) {
+    for (files, room) in [(400., false), (300., true)] {
+        let blobs = Arc::new(Blobs::default());
+        let mut opened = review("");
+        opened.snapshot = crate::media::tests::hosted(&["scene.png", "second.png"]);
+        opened.snapshot.title = "first".into();
+        let second = opened.snapshot.patch.files[1].id.clone();
+        let (app, v) = open_review(cx, opened, blobs.clone(), crate::media::RETAINED_BYTES);
+        v.simulate_resize(size(px(1360.), px(900.)));
+        v.update(|w, c| {
+            app.update(c, |a, c| {
+                a.files_visible = true;
+                a.preferred_widths.files = files;
+                a.preferred_widths.overview = 400.;
+                c.notify();
+            });
+            w.render_frame(c);
+        });
+        click_load(v);
+        settle(v);
+        v.update(|w, c| app.update(c, |a, c| a.choose_kind(ContextKind::Evidence, w, c)));
+        v.simulate_resize(size(px(900.), px(620.)));
+        settle(v);
+        v.update(|w, c| {
+            let a = app.read(c);
+            assert_eq!((a.files_width, a.overview_width), (288., 280.));
+            let link = ("evidence-file", 1usize);
+            if mouse {
+                w.click(link, c);
+            } else {
+                for _ in 0..3 {
+                    w.press("tab", c);
+                }
+                assert_eq!(w.find(link).focused(), Some(true));
+                w.press("enter", c);
+            }
+        });
+        settle(v);
+        v.update(|w, c| {
+            let a = app.read(c);
+            assert_eq!(selected_file(a), second);
+            assert_eq!(a.inspector_visible, room);
+            assert_eq!(a.files_width, files);
+            assert!(w.find("image-consent").visible());
+            w.press("tab", c);
+            assert!(app.read(c).media.load_focus.is_focused(w));
+        });
+        let right = px(if room { 500. } else { 900. });
+        for selector in ["image-redirects", "load-images"] {
+            let bounds = v.debug_bounds(selector).unwrap();
+            assert!(bounds.left() >= px(files) && bounds.right() <= right);
+            assert!(bounds.top() >= px(0.) && bounds.bottom() <= px(620.));
+        }
+        assert_eq!(blobs.reads.lock().unwrap().len(), 2);
+        v.update(|w, c| w.press("enter", c));
+        settle(v);
+        assert_eq!(blobs.reads.lock().unwrap().len(), 4);
+        v.simulate_resize(size(px(1360.), px(900.)));
+        v.update(|w, c| {
+            app.update(c, |a, c| {
+                a.inspector_visible = true;
+                c.notify();
+            });
+            w.render_frame(c);
+            let a = app.read(c);
+            assert_eq!((a.files_width, a.overview_width), (files, 400.));
+        });
+    }
+}
+
+#[gpui_kit::test]
 fn evidence_makes_room_for_the_file_disclosure(cx: &mut TestAppContext) {
     let blobs = Arc::new(Blobs::default());
     let (app, v) = open(cx, "", blobs.clone());
@@ -403,8 +483,8 @@ fn evidence_makes_room_for_the_file_disclosure(cx: &mut TestAppContext) {
     v.update(|w, cx| {
         app.update(cx, |a, cx| {
             a.files_visible = true;
-            a.files_width = 400.;
-            a.overview_width = 400.;
+            a.preferred_widths.files = 400.;
+            a.preferred_widths.overview = 400.;
             cx.notify();
         });
         w.render_frame(cx);
