@@ -224,8 +224,8 @@ impl Services {
                 }
                 _ => return Err(Stale),
             }
-            // Compare the saved display, not a range: ignored gitlinks can even
-            // leave an empty patch between distinct trees. Keep replacements off.
+            // An ordinary capture may have followed replace refs. Only the original
+            // objects can establish history, with the same display options as before.
             let patch = git
                 .capture_patch(
                     pins.root,
@@ -235,7 +235,11 @@ impl Services {
                 )
                 .map_err(|_| Unverified)?;
             if !snapshot.matches_patch(&patch) {
-                return Err(Unverified);
+                return Err(ComparisonMismatch);
+            }
+            drop(patch);
+            if let LocalAction::Done { expected } = &action {
+                git.check_gitlinks(&pins, snapshot, expected.as_ref().map(|c| &c.head), cancel)?;
             }
             if self
                 .store

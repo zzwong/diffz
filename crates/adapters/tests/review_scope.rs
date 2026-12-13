@@ -79,6 +79,16 @@ impl Fixture {
         .unwrap()
         .snapshot
     }
+    fn git(&self, args: &[&str]) {
+        assert!(
+            Command::new("git")
+                .current_dir(self.path("repo"))
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
     fn db(&self) -> Connection {
         Connection::open(self.path("state/review.sqlite3")).unwrap()
     }
@@ -698,6 +708,7 @@ fn check_capture_settings(
     path: &str,
     settings: &str,
     content: ContentKind,
+    completion: ScopeResult<()>,
 ) {
     let f = Fixture::new("sha1");
     let s = f.services(false);
@@ -738,8 +749,8 @@ fn check_capture_settings(
         .unwrap()
         .snapshot;
     let link = || s.local_review(&saved, LocalAction::Continue(tip.clone()), cancel());
-    assert_eq!(link(), Err(Unverified));
-    assert_eq!(done(&s, &saved, None), Err(Unverified));
+    assert_eq!(link(), Err(ComparisonMismatch));
+    assert_eq!(done(&s, &saved, None), Err(ComparisonMismatch));
     let local = s.scope_options(&saved, cancel()).unwrap().local.unwrap();
     assert_eq!(local.linked, None);
     assert_eq!(local.choices, std::slice::from_ref(&tip));
@@ -753,18 +764,31 @@ fn check_capture_settings(
             serde_json::to_value(&*expected).unwrap()
         );
     }
-    done(&s, &saved, Some(tip)).unwrap();
-    assert_eq!(since(&s, &saved).head, f.oid(head));
+    assert_eq!(done(&s, &saved, Some(tip.clone())), completion);
+    drop(s);
+    let s = f.services(false);
+    if completion.is_ok() {
+        assert_eq!(since(&s, &saved).head, f.oid(head));
+    } else {
+        assert_eq!(since(&s, &saved), tip);
+        fs::remove_file(f.path(path)).unwrap();
+        assert_eq!(done(&s, &saved, Some(tip.clone())), Err(ComparisonMismatch));
+        let visible = f.local(&s, "A", head);
+        assert_eq!(since(&s, &visible), tip);
+        done(&s, &visible, Some(tip)).unwrap();
+        assert_eq!(since(&s, &visible).head, f.oid(head));
+    }
 }
 
 #[test]
-fn continue_and_done_match_submodule_ignore_at_capture() {
+fn continue_links_but_done_cannot_advance_over_an_ignored_submodule() {
     check_capture_settings(
         "J",
         "K",
         "repo/.gitmodules",
         "[submodule \"sub\"]\npath = sub\nignore = all\n",
         ContentKind::Text,
+        Err(HiddenSubmodule),
     );
 }
 
@@ -776,25 +800,100 @@ fn continue_and_done_match_worktree_attributes_at_capture() {
         "repo/.gitattributes",
         "later -diff\n",
         ContentKind::Binary,
+        Ok(()),
     );
 }
 
 #[test]
-fn done_accepts_an_empty_capture_when_only_an_ignored_gitlink_changed() {
+fn done_refuses_hidden_added_modified_and_deleted_gitlinks() {
     let f = Fixture::new("sha1");
-    let s = f.services(false);
-    assert!(
-        Command::new("git")
-            .current_dir(f.path("repo"))
-            .args(["config", "diff.ignoreSubmodules", "all"])
-            .status()
+    f.git(&["config", "diff.ignoreSubmodules", "all"]);
+    for (base, head, visible) in [("K", "L", 0), ("A", "J", 1), ("L", "N", 0)] {
+        let s = f.services(false);
+        let shot = f.local(&s, base, head);
+        assert_eq!(shot.patch.files.len(), visible);
+        let range = names(&s, &shot, f.range(base, head));
+        assert_eq!(range.len(), visible + 1);
+        assert_eq!(range[visible], "sub");
+        assert_eq!(done(&s, &shot, None), Err(HiddenSubmodule));
+        drop(s);
+        let s = f.services(false);
+        let saved = s.open(OpenRequest::Resume(shot.id), cancel()).unwrap();
+        let local = s
+            .scope_options(&saved.snapshot, cancel())
             .unwrap()
-            .success()
+            .local
+            .unwrap();
+        assert!(local.linked.is_none() && local.choices.is_empty());
+    }
+    let s = f.services(false);
+    done(&s, &f.local(&s, "B", "C"), None).unwrap();
+}
+
+#[test]
+fn one_visible_gitlink_does_not_cover_a_hidden_change_to_the_same_object() {
+    let f = Fixture::new("sha256");
+    let s = f.services(false);
+    f.set(
+        "repo/.gitmodules",
+        "[submodule \"sub\"]\npath = sub\nignore = all\n",
     );
-    let shot = f.local(&s, "K", "L");
-    assert!(shot.patch.files.is_empty());
-    done(&s, &shot, None).unwrap();
-    assert_eq!(names(&s, &shot, f.range("K", "L")), ["sub"]);
+    let shot = f.local(&s, "J", "P");
+    assert_eq!(shot.patch.files.len(), 2);
+    assert_eq!(shot.patch.files[1].display_path(), "other");
+    assert_eq!(shot.patch.files[1].content, ContentKind::Submodule);
+    assert_eq!(done(&s, &shot, None), Err(HiddenSubmodule));
+    fs::remove_file(f.path("repo/.gitmodules")).unwrap();
+    let visible = f.local(&s, "J", "P");
+    done(&s, &visible, None).unwrap();
+}
+
+#[test]
+fn done_cannot_skip_a_link_removed_since_the_last_completion() {
+    let f = Fixture::new("sha1");
+    // The link exists only at the prior head. In W a regular file moves to its path.
+    for (base, prior, head) in [("A", "L", "N"), ("N", "V", "W")] {
+        let s = f.services(false);
+        let first = f.local(&s, base, prior);
+        done(&s, &first, None).unwrap();
+        let tip = since(&s, &first);
+        let next = f.local(&s, base, head);
+        s.local_review(&next, LocalAction::Continue(tip.clone()), cancel())
+            .unwrap();
+        let delta = s
+            .compare_scope(&next, ReviewScope::Since(tip.clone()), cancel())
+            .unwrap()
+            .unwrap();
+        assert!(
+            delta
+                .patch
+                .files
+                .iter()
+                .any(|file| file.content == ContentKind::Submodule)
+        );
+        assert_eq!(done(&s, &next, Some(tip.clone())), Err(HiddenSubmodule));
+        drop(s);
+        assert_eq!(since(&f.services(false), &next), tip);
+    }
+}
+
+#[test]
+fn a_checkout_that_changes_attributes_requires_restoring_or_reopening() {
+    let f = Fixture::new("sha1");
+    f.git(&["switch", "-qf", "T"]);
+    let s = f.services(false);
+    let shot = f.local(&s, "A", "T");
+    f.git(&["switch", "-qf", "U"]);
+    assert_eq!(done(&s, &shot, None), Err(ComparisonMismatch));
+    drop(s);
+    let s = f.services(false);
+    let saved = s.open(OpenRequest::Resume(shot.id), cancel()).unwrap();
+    assert_eq!(
+        s.scope_options(&saved.snapshot, cancel()).unwrap().since,
+        Err(NoCompletion)
+    );
+    f.git(&["switch", "-qf", "T"]);
+    done(&s, &saved.snapshot, None).unwrap();
 }
 
 #[test]
@@ -838,21 +937,11 @@ fn worktree_attributes_and_submodule_settings_do_not_change_range_or_since() {
 fn a_replaced_capture_cannot_complete_or_link_even_after_resume() {
     let f = Fixture::new("sha1");
     let s = f.services(false);
-    let git = |args: &[&str]| {
-        assert!(
-            Command::new("git")
-                .current_dir(f.path("repo"))
-                .args(args)
-                .status()
-                .unwrap()
-                .success()
-        );
-    };
-    git(&["replace", "B", "X"]);
+    f.git(&["replace", "B", "X"]);
     let b = f.local(&s, "A", "B");
     assert_eq!(b.patch.files[0].display_path(), "side");
     let before = done(&s, &b, None);
-    git(&["replace", "-d", "B"]);
+    f.git(&["replace", "-d", "B"]);
     drop(s);
     let s = f.services(false);
     let mut saved = s
@@ -861,16 +950,19 @@ fn a_replaced_capture_cannot_complete_or_link_even_after_resume() {
         .snapshot;
     saved.local_head = None;
     let after = done(&s, &saved, None);
-    assert_eq!((before, after), (Err(Unverified), Err(Unverified)));
+    assert_eq!(
+        (before, after),
+        (Err(ComparisonMismatch), Err(ComparisonMismatch))
+    );
     let honest = f.local(&s, "A", "B");
     done(&s, &honest, None).unwrap();
     let tip = since(&s, &honest);
-    git(&["replace", "C", "X"]);
+    f.git(&["replace", "C", "X"]);
     let c = f.local(&s, "A", "C");
-    git(&["replace", "-d", "C"]);
+    f.git(&["replace", "-d", "C"]);
     assert_eq!(
         s.local_review(&c, LocalAction::Continue(tip), cancel()),
-        Err(Unverified)
+        Err(ComparisonMismatch)
     );
     assert_eq!(
         s.scope_options(&c, cancel()).unwrap().since,

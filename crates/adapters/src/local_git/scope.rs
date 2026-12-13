@@ -210,6 +210,59 @@ impl LocalGit {
             .collect()
     }
 
+    pub(crate) fn check_gitlinks(
+        &self,
+        pins: &LocalPins<'_>,
+        snapshot: &Snapshot,
+        prior: Option<&Oid>,
+        cancel: &Cancellation,
+    ) -> ScopeResult<()> {
+        // A range would also change the attribute source. Only expose ignored
+        // submodules so a visible binary change still matches the saved patch.
+        let with_links = |from: &Oid, renames: bool| {
+            let mut args = vec!["--ignore-submodules=none".into()];
+            if !renames {
+                args.push("--no-renames".into());
+            }
+            args.extend([from.as_str().into(), pins.head.as_str().into(), "--".into()]);
+            self.patch(pins.root, args, None, cancel.clone())
+                .map_err(|_| Unverified)
+        };
+        if !snapshot.matches_patch(&with_links(&pins.base, true)?) {
+            return Err(HiddenSubmodule);
+        }
+        // A link can return to its original value or disappear since the prior
+        // completion, leaving no trace in the full base-to-head comparison.
+        if let Some(from) = prior.filter(|oid| *oid != &pins.base && *oid != &pins.head) {
+            // The two comparisons share a destination, not necessarily an old
+            // pointer. A pure rename omits both modes and IDs, so expand moves.
+            fn links(patch: &PatchReport) -> impl Iterator<Item = (&RepoPath, Option<&str>)> {
+                patch
+                    .files
+                    .iter()
+                    .filter(|f| f.content == ContentKind::Submodule)
+                    .map(|f| (f.path(), f.new_oid.as_deref()))
+            }
+            let expanded;
+            let full = if snapshot
+                .patch
+                .files
+                .iter()
+                .any(|f| f.kind == ChangeKind::Renamed)
+            {
+                expanded = with_links(&pins.base, false)?;
+                &expanded
+            } else {
+                &snapshot.patch
+            };
+            let shown: std::collections::HashSet<_> = links(full).collect();
+            if links(&with_links(from, false)?).any(|link| !shown.contains(&link)) {
+                return Err(HiddenSubmodule);
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn scope_patch(
         &self,
         pins: &LocalPins<'_>,
