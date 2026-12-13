@@ -349,13 +349,23 @@ state directory and opens no review.
   deletion; one blank line gets a plus sign. Never offer to apply a change.
 
   Keep the excerpt on the opening comment. On GitHub, `suggestion` replaces
-  that comment’s whole verified range. On GitLab, `suggestion` and
-  `suggestion:-0+0` replace just the commented line, even on a multiline note.
-  Only GitLab takes `suggestion:-N+M`: include N lines above that line and M
-  below it. Each block has its own range. Replies use the opening anchor, not
-  their own coordinates. Require a unique verified root and the entire range
-  on one side of one loaded hunk. Otherwise explain why the original lines
-  are unavailable. Never shorten a range to fit.
+  that comment’s whole verified range. GitLab measures from the opening
+  position’s `new_line`, even when a range starts on a removal and ends on
+  context. Keep that thread on the left. Use the new number only when both
+  coordinates identify the same loaded context row. A range end alone or
+  an older save that cannot distinguish it from the opening position does
+  not establish the new number for a left-side note. On a verified removal
+  without a new endpoint, show ordinary fenced Markdown in the thread and
+  its preview, and count no suggestions.
+
+  On GitLab, `suggestion` and `suggestion:-0+0` replace just the anchor line.
+  `suggestion:-N+M` includes N lines above it and M below. `suggestion:-N`
+  and `suggestion:+M` leave the other offset at zero. For malformed suffixes,
+  diffz keeps the block as Markdown rather than following GitLab’s fallback
+  to a one-line change. Each block has its own range. Replies use the opening
+  anchor, not their own coordinates. Require a unique verified root and the
+  entire range on one side of one loaded hunk. Otherwise explain why the
+  original lines are unavailable. Never shorten a range to fit.
 
   Count complete top-level backtick fences in the original message, including
   replies, and keep each change between its surrounding paragraphs. The literal

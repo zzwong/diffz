@@ -57,6 +57,19 @@ impl From<&str> for ThreadProse {
     }
 }
 
+impl super::ThreadGroup {
+    /// Only a verified deletion rules out suggestions for the whole discussion.
+    /// Stale or incomplete positions still show proposals.
+    pub fn gitlab_removal(&self, snapshot: &Snapshot) -> bool {
+        self.unique_root
+            && self.end_kind == Some(crate::patch::RowKind::Removed)
+            && snapshot
+                .remote
+                .as_ref()
+                .is_some_and(|r| r.provider == ProviderId::GITLAB)
+    }
+}
+
 impl ThreadIndex {
     /// The card previews only the root, but a reply can propose a change too.
     /// Skip parsing unrelated replies until the reader opens.
@@ -81,8 +94,10 @@ impl ThreadIndex {
     pub fn message(&self, snapshot: &Snapshot, index: usize) -> &[ThreadPart] {
         self.bodies[index].get_or_init(|| {
             let comment = &snapshot.comments[index];
-            if self.group(comment.root_id).is_some_and(|g| g.line_thread)
+            if let Some(group) = self.group(comment.root_id)
+                && group.line_thread
                 && comment.body.contains("```suggestion")
+                && !group.gitlab_removal(snapshot)
             {
                 let gitlab = snapshot
                     .remote
@@ -227,7 +242,12 @@ fn offsets(info: &str) -> Option<(u32, u32)> {
     if info == "suggestion" {
         return Some((0, 0));
     }
-    let (above, below) = info.strip_prefix("suggestion:-")?.split_once('+')?;
+    let suffix = info.strip_prefix("suggestion:")?;
+    let (above, below) = if let Some(rest) = suffix.strip_prefix('-') {
+        rest.split_once('+').unwrap_or((rest, "0"))
+    } else {
+        ("0", suffix.strip_prefix('+')?)
+    };
     if !above
         .bytes()
         .chain(below.bytes())
@@ -446,6 +466,8 @@ mod tests {
             "suggestion",
             "suggestion:-0+0",
             "suggestion:-2+0",
+            "suggestion:-2",
+            "suggestion:+1",
             "suggestion:-1+2",
             "suggestion:-0+4294967295",
         ] {
@@ -458,7 +480,8 @@ mod tests {
             assert_eq!(
                 proposal.range(1, 3),
                 match info {
-                    "suggestion:-2+0" => Some((1, 3)),
+                    "suggestion:-2+0" | "suggestion:-2" => Some((1, 3)),
+                    "suggestion:+1" => Some((3, 4)),
                     "suggestion:-1+2" => Some((2, 5)),
                     "suggestion:-0+4294967295" => None,
                     _ => Some((3, 3)),
@@ -479,7 +502,12 @@ mod tests {
             "-1+2 extra",
             "-1+2+3",
             "1+2",
-            "-1",
+            "",
+            "-",
+            "+",
+            "++1",
+            "-4294967296",
+            "+4294967296",
             "-1+4294967296",
             "-4294967296+0",
             "-1&#43;2",

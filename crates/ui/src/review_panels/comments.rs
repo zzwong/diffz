@@ -37,19 +37,39 @@ fn comment_counts(drafts: usize, threads: usize, conversation: usize) -> String 
 }
 
 impl Workbench {
-    pub(super) fn thread_source(&self, group: &ThreadGroup) -> Option<Excerpt> {
+    pub(super) fn thread_source(&self, group: &ThreadGroup, suggestion: bool) -> Option<Excerpt> {
         let active = self.active.as_ref()?;
         let comment = &active.snapshot.comments[group.root];
         match active.threads.location(comment.root_id) {
             ThreadLocation::Line(p) if group.line_thread && group.unique_root => {
+                use diffz_core::domain::{ProviderId, Side};
+                let (side, start, end) = if suggestion
+                    && p.side == Side::Left
+                    && active
+                        .snapshot
+                        .remote
+                        .as_ref()
+                        .is_some_and(|r| r.provider == ProviderId::GITLAB)
+                {
+                    // Resolution verified both coordinates on the same context
+                    // row. GitLab offsets start at new_line, not the left span.
+                    let refs = comment.gitlab_refs.as_ref()?;
+                    if !refs.position_has_new_line {
+                        return None;
+                    }
+                    let new_line = refs.other_line?;
+                    (Side::Right, new_line, new_line)
+                } else {
+                    (p.side, comment.start_line.unwrap_or(p.line), p.line)
+                };
                 Some(Excerpt::new(
                     &active.excerpts,
                     &active.snapshot,
                     &self.registry,
                     &p.file,
-                    p.side,
-                    comment.start_line.unwrap_or(p.line),
-                    p.line,
+                    side,
+                    start,
+                    end,
                 ))
             }
             _ => None,
@@ -61,7 +81,7 @@ impl Workbench {
         group.line_thread.then(|| {
             excerpt(
                 format!("thread-code-{}", comment.root_id),
-                self.thread_source(group),
+                self.thread_source(group, false),
                 self.skin(),
             )
         })
@@ -220,9 +240,21 @@ impl Workbench {
                                 return (!plain.trim().is_empty())
                                     .then(|| Body::Plain(preview(plain, 180)));
                             }
+                            // Flattening a fence turns its language into inline code.
+                            let source = if group.gitlab_removal(&active.snapshot)
+                                && text.source.contains("```suggestion")
+                            {
+                                let mut excerpt: String = text.source.chars().take(180).collect();
+                                if excerpt.len() < text.source.len() {
+                                    excerpt.push('…');
+                                }
+                                excerpt
+                            } else {
+                                preview(&text.source, 180)
+                            };
                             Some(Body::Markdown {
                                 id: format!("thread-preview-{index}").into(),
-                                source: preview(&text.source, 180),
+                                source,
                                 selectable: false,
                             })
                         }
