@@ -475,11 +475,19 @@ impl Workbench {
                 "up" => self.browser.cursor = self.browser.cursor.saturating_sub(1),
                 "home" => self.browser.cursor = 0,
                 "end" => self.browser.cursor = self.browser.rows.len().saturating_sub(1),
+                "enter" | "space" if event.is_held => {
+                    cx.stop_propagation();
+                    return;
+                }
+                // The first press on a clipped row only brings it back into view.
+                "enter" | "space" if !self.browser.cursor_visible(window) => {}
                 "enter" => self.activate_tree(self.browser.cursor, window, cx, true),
                 "right" | "left" => {
                     if let Some(row) = self.browser.rows.get(self.browser.cursor).cloned() {
                         if row.file.is_none() && row.expanded == (key == "left") {
-                            self.activate_tree(self.browser.cursor, window, cx, false);
+                            if self.browser.cursor_visible(window) {
+                                self.activate_tree(self.browser.cursor, window, cx, false);
+                            }
                         } else if key == "left" && row.depth > 0 {
                             if let Some(i) = (0..self.browser.cursor)
                                 .rev()
@@ -506,9 +514,7 @@ impl Workbench {
                 }
                 _ => return,
             }
-            if !self.browser.rows.is_empty() {
-                self.browser.list.scroll_to_reveal_item(self.browser.cursor);
-            }
+            self.browser.reveal_cursor();
             cx.stop_propagation();
             cx.notify();
             return;

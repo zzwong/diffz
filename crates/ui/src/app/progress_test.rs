@@ -89,6 +89,255 @@ fn tree_space_wraps_skips_marks_and_keeps_focus_when_the_last_row_disappears(
     });
 }
 
+fn grouped_tree(
+    cx: &mut TestAppContext,
+) -> (
+    gpui_kit::Entity<Workbench>,
+    &mut gpui_kit::VisualTestContext,
+) {
+    use diffz_core::file_tree::RowGroup;
+    use gpui_kit::{px, size};
+
+    let (view, cx) = rooted_workbench(cx);
+    cx.simulate_resize(size(px(1360.), px(900.)));
+    cx.update(|window, cx| {
+        view.update(cx, |app, cx| {
+            install(app, cx);
+            let files = &app.browser.visible_files;
+            let groups = (0..9)
+                .map(|i| RowGroup {
+                    key: format!("\0{i}"),
+                    label: format!("Edit {i}"),
+                    commit: None,
+                    files: vec![if i == 2 || i == 8 {
+                        (files[1].clone(), "b.rs".into())
+                    } else {
+                        (files[0].clone(), "a.rs".into())
+                    }],
+                })
+                .collect();
+            app.browser
+                .rebuild_grouped(groups, Default::default(), "", Default::default());
+            app.browser.focus.focus(window, cx);
+        });
+        window.render_frame(cx);
+        window.press("end", cx);
+        window.render_frame(cx);
+    });
+    (view, cx)
+}
+
+fn last_visible(app: &Workbench) -> bool {
+    let tree = &app.browser;
+    assert_eq!(tree.cursor, 17);
+    let viewport = tree.list.viewport_bounds();
+    tree.list
+        .bounds_for_item(tree.cursor)
+        .is_some_and(|row| row.top() >= viewport.top() && row.bottom() <= viewport.bottom())
+}
+
+#[gpui_kit::test]
+fn tree_resize_reveals_the_same_occurrence(cx: &mut TestAppContext) {
+    use gpui_kit::{px, size};
+    let (view, cx) = grouped_tree(cx);
+    cx.update(|_, cx| assert!(last_visible(view.read(cx))));
+    cx.simulate_resize(size(px(900.), px(620.)));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let app = view.read(cx);
+        assert!(last_visible(app));
+        assert_eq!(selected(app), "a.rs");
+    });
+}
+
+#[gpui_kit::test]
+fn tree_palette_resize_restores_the_same_occurrence(cx: &mut TestAppContext) {
+    tree_dialog_return(cx, Command::Palette);
+}
+
+#[gpui_kit::test]
+fn tree_shortcuts_resize_restores_the_same_occurrence(cx: &mut TestAppContext) {
+    tree_dialog_return(cx, Command::Keys);
+}
+
+#[gpui_kit::test]
+fn tree_open_source_resize_restores_the_same_occurrence(cx: &mut TestAppContext) {
+    tree_dialog_return(cx, Command::Open);
+}
+
+fn tree_dialog_return(cx: &mut TestAppContext, command: Command) {
+    use gpui_kit::{px, size};
+    cx.update(commands::bind);
+    let (view, cx) = grouped_tree(cx);
+    cx.update(|window, cx| {
+        assert!(last_visible(view.read(cx)));
+        view.update(cx, |app, cx| app.command(command, window, cx));
+        window.render_frame(cx);
+        assert!(!view.read(cx).browser.focus.is_focused(window));
+    });
+    cx.simulate_resize(size(px(900.), px(620.)));
+    cx.simulate_keystrokes("escape");
+    cx.update(|window, cx| {
+        let app = view.read(cx);
+        assert!(app.browser.focus.is_focused(window));
+        assert!(last_visible(app));
+        assert_eq!(selected(app), "a.rs");
+        assert_eq!(app.active.as_ref().unwrap().progress, (0, 4));
+        window.press("enter", cx);
+        assert_eq!(selected(view.read(cx)), "b.rs");
+    });
+}
+
+#[gpui_kit::test]
+fn tree_dialog_return_leaves_a_manual_scroll_alone(cx: &mut TestAppContext) {
+    use gpui_kit::{px, size};
+    cx.update(commands::bind);
+    let (view, cx) = grouped_tree(cx);
+    cx.simulate_resize(size(px(900.), px(620.)));
+    cx.update(|window, cx| {
+        view.read(cx).browser.list.scroll_to(Default::default());
+        window.render_frame(cx);
+        assert!(!last_visible(view.read(cx)));
+    });
+    cx.simulate_keystrokes("f1");
+    cx.simulate_resize(size(px(900.), px(600.)));
+    cx.simulate_keystrokes("escape");
+    cx.update(|window, cx| {
+        let app = view.read(cx);
+        assert!(app.browser.focus.is_focused(window));
+        assert_eq!(app.browser.list.logical_scroll_top().item_ix, 0);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(last_visible(view.read(cx)));
+        assert_eq!(selected(view.read(cx)), "a.rs");
+        window.press("enter", cx);
+        assert_eq!(selected(view.read(cx)), "b.rs");
+    });
+}
+
+#[gpui_kit::test]
+fn tree_resize_leaves_a_manual_scroll_alone(cx: &mut TestAppContext) {
+    use gpui_kit::{px, size};
+    let (view, cx) = grouped_tree(cx);
+    cx.simulate_resize(size(px(900.), px(620.)));
+    cx.update(|window, cx| {
+        view.read(cx).browser.list.scroll_to(Default::default());
+        window.render_frame(cx);
+        assert!(!last_visible(view.read(cx)));
+    });
+    cx.simulate_resize(size(px(900.), px(600.)));
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(!last_visible(view.read(cx)));
+        window.press("space", cx);
+        window.render_frame(cx);
+        assert!(last_visible(view.read(cx)));
+        assert_eq!(view.read(cx).active.as_ref().unwrap().progress, (0, 4));
+    });
+}
+
+#[gpui_kit::test]
+fn tree_pointer_entry_does_not_scroll_away_from_the_pressed_file(cx: &mut TestAppContext) {
+    use gpui_kit::{px, size};
+    let (view, cx) = grouped_tree(cx);
+    cx.simulate_resize(size(px(900.), px(620.)));
+    cx.simulate_keystrokes("tab");
+    let point = cx.update(|window, cx| {
+        let list = view.read(cx).browser.list.clone();
+        list.scroll_to(Default::default());
+        window.render_frame(cx);
+        assert!(!last_visible(view.read(cx)));
+        list.bounds_for_item(5).unwrap().center()
+    });
+    cx.simulate_click(point, Default::default());
+    cx.update(|_, cx| assert_eq!(selected(view.read(cx)), "b.rs"));
+}
+
+#[gpui_kit::test]
+fn tree_click_reveals_a_clipped_row_before_opening(cx: &mut TestAppContext) {
+    use gpui_kit::{px, size};
+    let (view, cx) = grouped_tree(cx);
+    cx.simulate_resize(size(px(900.), px(620.)));
+    let point = cx.update(|window, cx| {
+        window.render_frame(cx);
+        let tree = &view.read(cx).browser;
+        tree.list.scroll_by(px(-1.));
+        window.render_frame(cx);
+        let tree = &view.read(cx).browser;
+        assert!(!last_visible(view.read(cx)));
+        tree.list.bounds_for_item(tree.cursor).unwrap().center()
+    });
+    cx.simulate_click(point, Default::default());
+    cx.update(|_, cx| {
+        assert_eq!(selected(view.read(cx)), "a.rs");
+        assert!(last_visible(view.read(cx)));
+    });
+    cx.simulate_click(point, Default::default());
+    cx.update(|_, cx| assert_eq!(selected(view.read(cx)), "b.rs"));
+}
+
+#[gpui_kit::test]
+fn tree_enter_reveals_a_clipped_row_before_opening(cx: &mut TestAppContext) {
+    clipped_activation(cx, "enter");
+}
+
+#[gpui_kit::test]
+fn tree_space_reveals_a_clipped_row_before_marking(cx: &mut TestAppContext) {
+    clipped_activation(cx, "space");
+}
+
+fn clipped_activation(cx: &mut TestAppContext, key: &'static str) {
+    use gpui_kit::{InputEvent, KeyDownEvent, Keystroke, px, size};
+    let (view, cx) = grouped_tree(cx);
+    cx.simulate_resize(size(px(900.), px(620.)));
+    cx.update(|window, cx| {
+        window.press("end", cx);
+        window.render_frame(cx);
+        let tree = &view.read(cx).browser;
+        assert!(last_visible(view.read(cx)));
+        tree.list.scroll_by(px(-1.));
+        window.render_frame(cx);
+        assert!(!last_visible(view.read(cx)));
+        window.press(key, cx);
+        window.render_frame(cx);
+        assert_eq!(selected(view.read(cx)), "a.rs");
+        assert_eq!(view.read(cx).active.as_ref().unwrap().progress, (0, 4));
+        let repeat = || {
+            KeyDownEvent {
+                keystroke: Keystroke::parse(key).unwrap(),
+                is_held: true,
+                prefer_character_input: false,
+            }
+            .to_platform_input()
+        };
+        window.dispatch_event(repeat(), cx);
+        window.render_frame(cx);
+        let app = view.read(cx);
+        assert_eq!(app.active.as_ref().unwrap().progress, (0, 4));
+        assert_eq!(selected(app), "a.rs");
+        assert!(app.browser.focus.is_focused(window));
+        assert!(last_visible(app));
+        window.press(key, cx);
+        window.render_frame(cx);
+        window.dispatch_event(repeat(), cx);
+        let app = view.read(cx);
+        let active = app.active.as_ref().unwrap();
+        if key == "space" {
+            assert_eq!(active.progress, (1, 4));
+            assert!(
+                active
+                    .view
+                    .preferences
+                    .reviewed(&app.browser.visible_files[1])
+            );
+        } else {
+            assert_eq!(selected(app), "b.rs");
+            assert_eq!(active.progress, (0, 4));
+        }
+    });
+}
+
 #[gpui_kit::test]
 fn hiding_the_selected_file_keeps_navigation_and_filter_focus(cx: &mut TestAppContext) {
     cx.update(commands::bind);

@@ -105,6 +105,8 @@ actions!(
         RichInline,
         NextFile,
         PreviousFile,
+        NextTreeCommit,
+        PreviousTreeCommit,
         NextHunk,
         PreviousHunk,
         CopySource,
@@ -329,6 +331,8 @@ fn bindings() -> impl IntoIterator<Item = KeyBinding> {
         KeyBinding::new(primary!("="), ZoomIn, Some("WorkbenchDiff")),
         KeyBinding::new(primary!("+"), ZoomIn, Some("WorkbenchDiff")),
         KeyBinding::new(primary!("-"), ZoomOut, Some("WorkbenchDiff")),
+        KeyBinding::new("tab", NextTreeCommit, Some("TreeCommit")),
+        KeyBinding::new("shift-tab", PreviousTreeCommit, Some("TreeCommit")),
         KeyBinding::new("escape", Cancel, Some("Workbench")),
         KeyBinding::new(primary!("q"), Quit, None),
     ]

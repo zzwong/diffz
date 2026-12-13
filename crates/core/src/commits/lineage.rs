@@ -71,13 +71,14 @@ impl<'a> Paths<'a> {
 }
 
 #[derive(Default)]
-struct Links {
+struct Links<'a> {
     first: Option<usize>,
     sides: Vec<usize>,
+    unlisted_side: Option<&'a str>,
     children: Vec<usize>,
 }
 
-fn graph(commits: &[CommitInfo]) -> Vec<Links> {
+fn graph(commits: &[CommitInfo]) -> Vec<Links<'_>> {
     let by_sha: HashMap<_, _> = commits
         .iter()
         .enumerate()
@@ -86,11 +87,19 @@ fn graph(commits: &[CommitInfo]) -> Vec<Links> {
     let mut graph: Vec<_> = commits.iter().map(|_| Links::default()).collect();
     for (i, c) in commits.iter().enumerate() {
         let first = c.parent.as_ref().and_then(|sha| by_sha.get(sha)).copied();
-        let sides: Vec<_> = c
-            .other_parents
-            .iter()
-            .filter_map(|sha| by_sha.get(sha).copied())
-            .collect();
+        let mut sides = Vec::new();
+        let mut missing = None;
+        for sha in &c.other_parents {
+            if let Some(&p) = by_sha.get(sha) {
+                sides.push(p);
+            } else {
+                missing = Some(sha.as_str());
+            }
+        }
+        // A first-parent diff cannot distinguish multiple missing sources.
+        if c.other_parents.len() == sides.len() + 1 {
+            graph[i].unlisted_side = missing;
+        }
         for p in first.iter().chain(&sides) {
             graph[*p].children.push(i);
         }
@@ -139,11 +148,22 @@ pub fn commits_by_path(
     commits: &[CommitInfo],
     files: &[(FileId, String, ChangeKind)],
 ) -> HashMap<FileId, Vec<usize>> {
+    commits_by_path_at_base(commits, files, None)
+}
+
+pub(super) fn commits_by_path_at_base(
+    commits: &[CommitInfo],
+    files: &[(FileId, String, ChangeKind)],
+    range_base: Option<&str>,
+) -> HashMap<FileId, Vec<usize>> {
     let graph = graph(commits);
     let mut states: Vec<_> = commits.iter().map(|_| Paths::default()).collect();
     let mut touches: HashMap<Origin, Vec<usize>> = HashMap::new();
     let mut tips = Vec::new();
     let mut bases = HashSet::new();
+    // Parallel merges can import the same base file into separate lineages.
+    // Keep their origins separate for head files and for later path reuse.
+    let mut imports: HashMap<Origin, HashSet<Origin>> = HashMap::new();
     for i in parent_first(&graph) {
         let c = &commits[i];
         let links = &graph[i];
@@ -163,6 +183,12 @@ pub fn commits_by_path(
                 }
             }
         };
+        // Truncation also hides parents. Only an exact base edge identifies
+        // the revision whose names the range deletions use. If the first
+        // parent already descends from that base, a new addition is a reuse.
+        let base_side = links
+            .unlisted_side
+            .filter(|&sha| Some(sha) == range_base && sha != paths.base);
         let mut shared = HashSet::new();
         if !links.sides.is_empty() && !c.files.is_empty() {
             shared = ancestors(links.first, &graph);
@@ -193,6 +219,18 @@ pub fn commits_by_path(
                 dest.dedup();
             }
             let origin = paths.apply(f, i, &c.sha, incoming, &states);
+            // The base names a rename by its destination. The original
+            // lineage still carries edits made under the earlier name.
+            if let Some(revision) = base_side
+                && incoming.is_none()
+                && (f.added || f.previous.is_some())
+            {
+                let base_file = Origin {
+                    revision,
+                    name: &f.path,
+                };
+                imports.entry(base_file).or_default().insert(origin);
+            }
             let indexes = touches.entry(origin).or_default();
             if indexes.last() != Some(&i) {
                 indexes.push(i);
@@ -211,18 +249,33 @@ pub fn commits_by_path(
     for (file, (id, name, kind)) in files.iter().enumerate() {
         let mut indexes = Vec::new();
         let mut include = |origin| {
-            if let Some(touched) = touches.get(&origin) {
-                for &i in touched {
-                    if seen[i] != Some(file) {
-                        seen[i] = Some(file);
-                        indexes.push(i);
-                    }
+            let Some(touched) = touches.get(&origin) else {
+                return false;
+            };
+            for &i in touched {
+                if seen[i] != Some(file) {
+                    seen[i] = Some(file);
+                    indexes.push(i);
                 }
             }
+            true
         };
         if *kind == ChangeKind::Deleted {
+            // A sibling can edit the same base file directly. Only a match
+            // at a different boundary competes with the imported lineage.
+            let mut conflict = false;
             for &revision in &bases {
-                include(Origin { revision, name });
+                if include(Origin { revision, name }) && Some(revision) != range_base {
+                    conflict = true;
+                }
+            }
+            if !conflict
+                && let Some(revision) = range_base
+                && let Some(origins) = imports.get(&Origin { revision, name })
+            {
+                for &origin in origins {
+                    include(origin);
+                }
             }
         } else {
             for &i in &tips {
