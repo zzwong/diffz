@@ -174,8 +174,12 @@ main() {
         case $data in /*) ;; *) die 'Use an absolute path for XDG_DATA_HOME.' ;; esac
         run tar -xzf "$asset" || die 'Check tar and available disk space, then retry.'
         run mkdir -p "$bin" "$data" || die "Check write access to $bin and $data."
-        # Replace existing file entries rather than writing through a desktop entry symlink.
-        run cp -R --remove-destination usr/share/. "$data/" || die "Check write access to $data."
+        # BSD cp unlinks with -f. GNU cp needs --remove-destination to replace symlinks.
+        case $(cp --help 2>&1) in
+            *--remove-destination*) set -- cp -R --remove-destination ;;
+            *) set -- cp -Rf ;;
+        esac
+        run "$@" usr/share/. "$data/" || die "Check write access to $data."
         run mv -f usr/bin/diffz "$bin/" || die "Check write access to $bin."
         if [ -f "$data/applications/mimeinfo.cache" ] && command -v update-desktop-database >/dev/null; then
             run update-desktop-database "$data/applications" || printf 'Could not refresh the desktop cache.\n'
@@ -191,8 +195,6 @@ main() {
     }
 
     install_mac() {
-        apps=/Applications
-        if [ "$user" = 1 ] || [ ! -w "$apps" ]; then apps=$HOME/Applications; fi
         app=$apps/Diffz.app
         run mkdir -p "$apps" "$tmp/mount" || die 'Check directory permissions and retry.'
         run hdiutil attach -readonly -nobrowse -mountpoint "$tmp/mount" "$asset" || die "Open the DMG manually from $releases."
@@ -214,7 +216,6 @@ main() {
             hdiutil detach "$tmp/mount" || die "Eject $tmp/mount before removing $tmp."
         fi
         if [ "$installed" = 0 ] && { [ -e "$tmp/previous.app" ] || [ -L "$tmp/previous.app" ]; }; then
-            # A move across volumes can leave a partial destination. Never discard the backup.
             if [ -e "$app" ] || ! mv "$tmp/previous.app" "$app"; then
                 die "Restore the old app from $tmp/previous.app."
             fi
@@ -223,8 +224,18 @@ main() {
     }
 
     mounted=0 installed=0
-    case ${TMPDIR:-/tmp} in /*) ;; *) die 'Use an absolute path for TMPDIR.' ;; esac
-    tmp=$(mktemp -d "${TMPDIR:-/tmp}/diffz.XXXXXXXX") || die 'Check TMPDIR and available disk space.'
+    parent=${TMPDIR:-/tmp}
+    if [ "$platform" = Darwin-arm64 ]; then
+        apps=/Applications
+        if [ "$user" = 1 ] || [ ! -w "$apps" ]; then apps=$HOME/Applications; fi
+        # Keep the staged bundle on the destination volume so replacement is a rename.
+        if [ "$dry" = 0 ]; then
+            parent=$apps
+            if [ ! -d "$apps" ]; then parent=$HOME; fi
+        fi
+    fi
+    case $parent in /*) ;; *) die 'Use an absolute path for TMPDIR and HOME.' ;; esac
+    tmp=$(mktemp -d "$parent/.diffz.XXXXXXXX") || die "Check write access and space in $parent."
     trap cleanup EXIT
     trap 'exit 1' HUP INT TERM
     if [ "$dry" = 1 ]; then show cd "$tmp"; fi
