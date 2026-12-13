@@ -8,7 +8,7 @@ use std::{
     os::unix::net::UnixStream,
     path::PathBuf,
     sync::{Arc, mpsc},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[cfg(test)]
@@ -54,17 +54,14 @@ impl Clip for Movie {
         &self.times
     }
     fn open(self: Arc<Self>) -> Box<dyn Playback> {
-        Box::new(Opening {
-            movie: self,
-            serial: 0,
-            pending: None,
-        })
+        Box::new(Opening::new(self))
     }
 }
 
 struct Opening {
     movie: Arc<Movie>,
     serial: u64,
+    starts: [Option<Instant>; 16],
     pending: Option<Pass>,
 }
 
@@ -75,13 +72,25 @@ pub(super) struct Pass {
     tx: mpsc::SyncSender<Frame>,
 }
 
-impl Playback for Opening {
-    fn prepare(&mut self, index: usize) -> Result<Box<dyn Frames>> {
+impl Opening {
+    fn new(movie: Arc<Movie>) -> Self {
+        Self {
+            movie,
+            serial: 0,
+            starts: [None; 16],
+            pending: None,
+        }
+    }
+
+    fn prepare_at(&mut self, index: usize, now: Instant) -> Result<Box<dyn Frames>> {
         if index >= self.movie.times.len() - 1 || self.pending.is_some() {
             return Err(InvalidRequest);
         }
-        if self.serial >= 16 {
-            return Err(Limit);
+        if let Some(oldest) = self.starts[0] {
+            let next = oldest + Duration::from_secs(1);
+            if now < next {
+                return Err(Throttled(next - now));
+            }
         }
         // The socket makes both a new credit and reader destruction visible to
         // poll, including while stdin blocks or no output is requested.
@@ -102,8 +111,19 @@ impl Playback for Opening {
             received: false,
         }))
     }
+}
+
+impl Playback for Opening {
+    fn prepare(&mut self, index: usize) -> Result<Box<dyn Frames>> {
+        self.prepare_at(index, Instant::now())
+    }
+
     fn run(&mut self) -> Result<()> {
         let mut pass = self.pending.take().ok_or(InvalidRequest)?;
+        // A queued pass can wait for a permit. Count it at launch, even if
+        // already cancelled. No replacement can prepare until we return.
+        self.starts.rotate_left(1);
+        *self.starts.last_mut().unwrap() = Some(Instant::now());
         let times = &self.movie.times;
         let last = process::decode(
             &self.movie.program,

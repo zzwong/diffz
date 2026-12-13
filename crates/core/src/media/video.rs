@@ -17,6 +17,8 @@ pub enum Failure {
     Timeout,
     Cancelled,
     InvalidRequest,
+    /// No pass reserved. The same opening can prepare again after this wait.
+    Throttled(Duration),
 }
 
 pub trait Decoder: Send + Sync {
@@ -56,6 +58,8 @@ impl dyn Clip {
 
 pub trait Playback: Send {
     /// Schedule one pass with credit for its first frame. No process starts here.
+    /// At 16 starts in the last second (including cancellations), return
+    /// [`Failure::Throttled`] without advancing the serial.
     fn prepare(&mut self, index: usize) -> Result<Box<dyn Frames>, Failure>;
     /// Run on a worker under the decode permit. Only success means clean end of stream.
     /// Drop the reader to cancel. Reuse this owner only after return (including reap).

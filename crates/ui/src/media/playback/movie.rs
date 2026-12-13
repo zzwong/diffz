@@ -424,7 +424,7 @@ impl Workbench {
                     Drag(ScrubPhase::Abort, _) => movie.requested = None,
                     Drag(ScrubPhase::Start | ScrubPhase::Move, _) => movie.dragging = true,
                     Drag(ScrubPhase::Finish, _) => self.commit_seek(w, cx),
-                    _ => self.movie_timer(120, Self::commit_seek, w, cx),
+                    _ => self.movie_timer(Duration::from_millis(120), Self::commit_seek, w, cx),
                 }
             }
         }
