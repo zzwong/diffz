@@ -71,9 +71,11 @@ provide a preview here.
 ## Watch a silent preview
 
 When the card shows a duration, click **Open Video** or focus the poster
-and press Enter or Space. The viewer starts on the first frame. Playback
-uses the bytes already loaded for that card. Opening, replaying, stepping
-and seeking never request them again. There is no audio or automatic loop.
+and press Enter or Space. After Load, focus moves to **Open in Browser**.
+Press Shift-Tab to reach **Open Video**. The viewer starts on the first frame.
+Playback uses the bytes already loaded for that card. Opening, replaying,
+stepping and seeking never request them again. There is no audio or
+automatic loop.
 
 - Press Space with the viewer or timeline focused to play or pause.
   Tab and Shift-Tab move between Close, Play or Pause, Previous Frame,
@@ -87,8 +89,9 @@ and seeking never request them again. There is no audio or automatic loop.
   Right and Up add 100 ms, and Home and End go to the boundaries. The
   viewer waits for 120 ms of quiet after a keyboard adjustment. Each seek
   shows the frame containing that time, including the last frame at the end.
-- Play from the end starts again. Esc returns to the same card. Hiding or
-  deactivating the window closes the viewer. Refresh discards the preview.
+- Play from the end starts again. Esc returns focus to **Open Video** on
+  the same card. Hiding or deactivating the window closes the viewer.
+  Refresh discards the preview.
 
 A pass can run slower than the recording. The viewer waits for a successful
 paint and the frame delay before it requests another frame. It never skips
@@ -96,8 +99,9 @@ pictures to catch up. A pause keeps the remaining delay. After a short
 pause (600 ms) the viewer releases an idle decoder. Resuming can then
 require a new pass. Each opening allows **16 starts**, including seeks,
 replays and cancelled starts. Returning to the poster alone needs no pass.
-If playback fails or reaches the limit, the viewer shows the poster and a
-reason. Close the viewer to return to the pull request link.
+If playback fails or another start would exceed the limit, the viewer
+shows the poster and a reason. Close the viewer to return to the pull
+request link.
 
 ## Input and timing
 

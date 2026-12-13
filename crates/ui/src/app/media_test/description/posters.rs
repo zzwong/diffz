@@ -119,6 +119,7 @@ fn posters_require_fresh_approval_and_retire_on_identical_refresh(cx: &mut TestA
         assert_eq!(*blobs.videos.lock().unwrap(), [0, second]);
         assert!(w.find(("video-poster", second)).visible());
         assert!(w.try_find(("video-duration", second)).is_none());
+        assert!(w.try_find(("video-view", second)).is_none());
         assert!(w.try_find_by_label("Play").is_none());
         assert_eq!(w.find(("video-open", second)).focused(), Some(true));
         let media = &app.read(cx).media;

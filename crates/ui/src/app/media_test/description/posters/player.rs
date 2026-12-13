@@ -136,6 +136,93 @@ fn image(app: &Entity<Workbench>, v: &mut VisualTestContext) -> Arc<RenderImage>
 }
 
 #[gpui_kit::test]
+fn ready_press_opens_only_the_second_local_clip_even_before_repaint(cx: &mut TestAppContext) {
+    use gpui_kit::{KeyDownEvent, Keystroke};
+    let clip = Arc::new(Clip::default());
+    let blobs = Arc::new(Blobs {
+        with_decoder: true,
+        clip: Some(clip.clone()),
+        ..Default::default()
+    });
+    let offset = URL.len() + 2;
+    let body = format!("{URL}\n\n{URL}\n\n{}", "More.\n\n".repeat(50));
+    let (app, v) = open(cx, &body, blobs.clone());
+    let opener = ("video-view", offset);
+    v.update(|w, c| {
+        first_load(w, c);
+        w.press("tab", c);
+        w.press("tab", c);
+        prompt(w, offset);
+        w.press("enter", c);
+    });
+    settle(v);
+    let local = |v: &VisualTestContext| {
+        app.read_with(v, |a, _| {
+            let media = &a.media;
+            let key = ImageKey::Video(media.description_epoch, offset);
+            let Some(ImageState::Poster(p)) = media.store.as_ref().unwrap().state(&key) else {
+                panic!()
+            };
+            assert!(Arc::ptr_eq(
+                p.clip.as_ref().unwrap(),
+                blobs.clip.as_ref().unwrap()
+            ));
+            p.image.id
+        })
+    };
+    let original = local(v);
+    v.update(|w, c| {
+        w.press("shift-tab", c);
+        w.scroll(PANEL, ScrollDelta::Pixels(point(px(0.), px(-1500.))), c);
+    });
+    settle(v);
+    v.update(|w, c| {
+        assert!(!w.find(opener).visible());
+        assert_eq!(w.find(opener).focused(), Some(true));
+        w.press("enter", c);
+        assert!(app.read(c).media.viewer_focus.is_focused(w));
+    });
+    settle(v);
+    v.update(|w, c| {
+        // Dispatch the next press while the viewer is still in the last frame.
+        app.update(c, |a, c| a.close_viewer(w, c));
+        w.dispatch_event(
+            KeyDownEvent {
+                keystroke: Keystroke::parse("space").unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            }
+            .to_platform_input(),
+            c,
+        );
+        assert!(app.read(c).media.viewer_focus.is_focused(w));
+        down(w, c, "space", true);
+        down(w, c, "space", false);
+        up(w, c, "space");
+    });
+    tick(v, 500);
+    position(v, "Frame 1");
+    assert!(clip.0.lock().unwrap().starts.is_empty());
+    key(v, ".");
+    position(v, "Paused · Frame 2");
+    key(v, "escape");
+    v.simulate_resize(size(px(1360.), px(900.)));
+    settle(v);
+    v.update(|w, c| {
+        let ring = w.find(opener).bounds().dilate(px(3.));
+        assert_eq!(w.find(PANEL).bounds().intersect(&ring), ring);
+        assert_eq!(w.find(opener).focused(), Some(true));
+        assert!(w.try_find(LOAD).is_some());
+        assert!(w.try_find(VIEW).is_none());
+        assert!(c.global::<OpenedReviews>().0.borrow().is_empty());
+    });
+    assert_eq!(original, local(v));
+    assert_eq!(clip.0.lock().unwrap().opens, 2);
+    assert_eq!(*blobs.projected_videos.lock().unwrap(), [0, offset]);
+    assert_eq!(*blobs.videos.lock().unwrap(), [offset]);
+}
+
+#[gpui_kit::test]
 fn movie_one_picture_waits_for_one_delay_and_never_advances(cx: &mut TestAppContext) {
     let clip = Arc::new(Clip(Default::default(), true));
     let blobs = Arc::new(Blobs {
@@ -337,6 +424,43 @@ fn movie_timeline_drag_abort_release_outside_and_keyboard_bounds(cx: &mut TestAp
     position(v, "Paused · Frame 1");
     assert_eq!(clip.0.lock().unwrap().starts, [3, 2, 1, 3]);
     assert_eq!(*blobs.videos.lock().unwrap(), [0]);
+}
+
+#[gpui_kit::test]
+fn movie_exact_end_replays_from_the_poster_and_steps_wrap_without_a_read(cx: &mut TestAppContext) {
+    let (blobs, clip, _, v) = setup(cx);
+    v.update(|w, c| w.click(VIEW, c));
+    settle(v);
+    for _ in 0..5 {
+        key(v, "tab");
+    }
+    key(v, "end");
+    tick(v, 120);
+    position(v, "Paused · Frame 4 · 0.400 s");
+    key(v, "space");
+    position(v, "Playing · Frame 1 · 0.000 s");
+    tick(v, 99);
+    assert_eq!(clip.0.lock().unwrap().starts, [3]);
+    tick(v, 1);
+    position(v, "Playing · Frame 2 · 0.100 s");
+    tick(v, 40);
+    tick(v, 160);
+    tick(v, 100);
+    position(v, "Ended · Frame 4 · 0.400 s");
+    key(v, ".");
+    key(v, ",");
+    position(v, "Paused · Frame 1 · 0.000 s");
+    key(v, "escape");
+    v.update(|w, c| {
+        assert_eq!(w.find(VIEW).focused(), Some(true));
+        assert!(c.global::<OpenedReviews>().0.borrow().is_empty());
+    });
+    let trace = clip.0.lock().unwrap();
+    assert_eq!(trace.starts, [3, 1]);
+    assert_eq!(trace.credits, [2, 3]);
+    assert_eq!(trace.opens, 1);
+    assert_eq!(*blobs.videos.lock().unwrap(), [0]);
+    assert_eq!(*blobs.projected_videos.lock().unwrap(), [0]);
 }
 
 #[gpui_kit::test]

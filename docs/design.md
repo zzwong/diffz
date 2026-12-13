@@ -679,11 +679,11 @@ state directory and opens no review.
   All other videos keep the link card. `PosterCard` puts the occurrence
   number in the Video chip and the filename beside it. Caption lines name
   the host and each possible redirect host. A long host wraps between DNS
-  labels without losing letters. The whole card must remain visible from
-  press through release. Tab and Shift-Tab reveal the two Quiet actions.
-  Scroll input interrupts a press even if the card stays in place or
-  returns before the next frame. Resizing or overlapping activation keys
-  also interrupt a press.
+  labels without losing letters. For Load and Open in Browser, the whole
+  card must remain visible from press through release. Tab and Shift-Tab
+  reveal these Quiet actions. Scroll input interrupts a press even if the
+  card stays in place or returns before the next frame. Resizing or
+  overlapping activation keys also interrupt a press.
   Load moves focus to Open in Browser, which still opens only the review.
   Once accepted, the request continues even if you hide the window, open a
   menu or leave the panel. Refreshing or closing the review cancels it.
@@ -693,7 +693,9 @@ state directory and opens no review.
   A checked duration appears beside Open in Browser. Only then does the
   first frame become an Open Video button. It sits on Base above a Control
   label on the control fill. A refusal replaces the frame with a reason in
-  words. A preview with no duration stays still.
+  words. A preview with no duration stays still. Open Video uses only the
+  loaded clip. Enter or Space opens the focused video on the first press,
+  even after scrolling it out of view.
 - `playback/video.rs`: Open Video shows a fitted, silent viewer. It starts
   stopped. After the poster paints, Tab reaches Play, Previous Frame, Next
   Frame and the timeline. The footer uses the animation viewer’s button

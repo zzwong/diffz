@@ -258,6 +258,41 @@ fn a_visible_poster_is_not_collateral_and_refresh_ends_the_retirement_wait() {
 }
 
 #[test]
+fn a_suspended_pin_is_not_space_for_another_load_or_still_retry() {
+    let prompts = demands();
+    let mut store = MediaStore::new(SnapshotId("review".into()), 1, 2 * JOB_BYTES);
+    let (pin, c) = start(&mut store, 1, &prompts[0]);
+    store.finish(1, &pin.key, result(c));
+    let (cold, c) = start(&mut store, 1, &prompts[1]);
+    store.finish(1, &cold.key, result(c));
+    store.pin_video(Some(pin.key.clone()));
+    store.suspend_panel();
+    let free = store.spare();
+    store.limit -= free - JOB_BYTES + 1;
+    assert_eq!(store.spare(), JOB_BYTES - 1);
+    // The poster transfer can wait for the cold texture too. Even then,
+    // one byte is missing unless it wrongly counts the viewer pin.
+    let pixels = texture_bytes(640, 360);
+    store.limit -= pixels;
+    assert!(
+        store
+            .approve_video(1, &prompts[2].source, prompts[2].clone())
+            .is_empty()
+    );
+    assert_eq!(store.live(), 2);
+    assert!(store.video_check().is_none());
+    store.limit += pixels + 1;
+    let (next, c) = start(&mut store, 1, &prompts[3]);
+    assert_eq!(store.used(), store.limit);
+    assert!(matches!(store.state(&pin.key), Some(ImageState::Poster(_))));
+    assert!(store.state(&cold.key).is_none());
+    store.finish(1, &next.key, result(c));
+    store.request(cold.key);
+    assert!(store.show_description(vec![]).is_empty());
+    assert!(matches!(store.poster(1, &prompts[1]), PosterMat::Load(_)));
+}
+
+#[test]
 fn player_pin_and_lease_survive_pressure_cancellation_and_review_replacement() {
     let prompts = demands();
     let mut store = MediaStore::new(SnapshotId("review".into()), 1, JOB_BYTES);
