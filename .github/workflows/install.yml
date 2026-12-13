@@ -1,0 +1,58 @@
+name: Release installer
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/install.sh'
+      - 'scripts/tests/test-release-install.sh'
+      - 'packaging/site/**'
+      - '.github/workflows/install.yml'
+      - '.github/workflows/pages.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'scripts/install.sh'
+      - 'scripts/tests/test-release-install.sh'
+      - 'packaging/site/**'
+      - '.github/workflows/install.yml'
+      - '.github/workflows/pages.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-installer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  shellcheck:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          dash -n scripts/install.sh
+          dash -n scripts/tests/test-release-install.sh
+          docker run --rm -i koalaman/shellcheck:v0.11.0 -s sh - < scripts/install.sh
+          docker run --rm -i koalaman/shellcheck:v0.11.0 -s sh - < scripts/tests/test-release-install.sh
+
+  install:
+    needs: shellcheck
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['fedora:44', 'debian:12', 'debian:13', 'ubuntu:24.04', 'ubuntu:26.04', 'archlinux:latest']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check release installs in the container
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          docker run --rm -i -e DIFFZ_DISPOSABLE_INSTALL_TEST_CONTAINER=1 \
+            -v "$PWD/scripts/install.sh:/install.sh:ro" "$IMAGE" sh -se < scripts/tests/test-release-install.sh

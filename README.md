@@ -34,6 +34,63 @@ inside a local Git repository. The implementation is Rust, on top of
 
 ## Installing
 
+```sh
+curl -fsSL https://zzwong.github.io/diffz/install.sh | sh
+```
+
+[Read the installer first](https://zzwong.github.io/diffz/install.sh).
+It checks the download against `SHA256SUMS` before installing the latest release.
+
+- On x86_64 Linux, it uses `dnf` for Fedora, `apt-get` for Debian and Ubuntu,
+  and `pacman` for Arch Linux and derivatives such as Omarchy. It uses `sudo`
+  unless you are root. Debian and Ubuntu derivatives such as Linux Mint get
+  the DEB for their base release when the installer recognizes its codename.
+- On OSTree systems and SteamOS, with `--user`, or when no package or manager
+  matches, it uses the portable archive without `sudo`. It runs `diffz --version`
+  before copying files to `~/.local/bin` and `~/.local/share`. Put the bin
+  directory on your desktop session's `PATH` so the launcher can find `diffz`.
+- On Apple Silicon with macOS 15 or newer, it copies `Diffz.app` from the DMG
+  to `/Applications`, or to `~/Applications` with `--user` or if you cannot
+  write to `/Applications`.
+
+The Linux archive is built on Fedora 44 for **current distributions with
+glibc 2.43 or newer** and compatible [runtime libraries](docs/linux.md).
+Check with `ldd --version`. On Debian 12, Debian 13 and Ubuntu 24.04, run
+the installer without `--user` to get the matching DEB. If there is no
+matching package, [build from source](#build-from-source).
+
+`--dry-run` downloads only `SHA256SUMS` and prints the asset, URLs, checksum
+and commands. Pin a release with `--version` to allow a package downgrade.
+These two previews are equivalent:
+
+```sh
+curl -fsSL https://zzwong.github.io/diffz/install.sh | sh -s -- --user --version 0.4.2 --dry-run
+curl -fsSL https://zzwong.github.io/diffz/install.sh | DIFFZ_USER=1 DIFFZ_VERSION=0.4.2 DIFFZ_DRY_RUN=1 sh
+```
+
+**Limits:** `SHA256SUMS` comes from the same release. It detects a corrupted
+download but cannot protect against a compromised release. The macOS app is
+ad-hoc signed and not notarized.
+
+### Uninstalling
+
+Run `sudo dnf remove diffz`, `sudo apt-get remove diffz` or `sudo pacman -R diffz`
+for a package install. On macOS, move `Diffz.app` to the Trash.
+
+For a Linux user install, remove the files below. Use the same `XDG_BIN_HOME`
+and `XDG_DATA_HOME` values you used to install.
+
+```sh
+data=${XDG_DATA_HOME:-$HOME/.local/share}
+rm -f "${XDG_BIN_HOME:-$HOME/.local/bin}/diffz" \
+  "$data/applications/io.github.zzwong.Diffz.desktop" \
+  "$data/icons/hicolor/scalable/apps/io.github.zzwong.Diffz.svg" \
+  "$data/metainfo/io.github.zzwong.Diffz.metainfo.xml" \
+  "$data/licenses/diffz/LICENSE" \
+  "$data/doc/diffz/THIRD_PARTY_NOTICES.md"
+rmdir "$data/doc/diffz" "$data/licenses/diffz" 2>/dev/null || :
+```
+
 ### Linux packages
 
 For each published release, download Linux packages from the [GitHub Releases
