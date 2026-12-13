@@ -4,650 +4,97 @@ use gpui_kit::component::Icon;
 use gpui_kit::{AssetSource, Result, SharedString};
 use std::borrow::Cow;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AppIcon {
-    WrapText,
-    Columns2,
-    Rows2,
-    MessageSquare,
-    ArrowUp,
-    ArrowDown,
-    ArrowLeft,
-    ArrowRight,
-    CornerDownLeft,
-    File,
-    FileRust,
-    FileJavascript,
-    FileReact,
-    FileTypescript,
-    FileReactTs,
-    FileJson,
-    FilePython,
-    FileGo,
-    FileC,
-    FileCpp,
-    FileJava,
-    FileRuby,
-    FileShell,
-    FileToml,
-    FileYaml,
-    FileHtml,
-    FileCss,
-    FileElixir,
-    FileGleam,
-    FileMarkdown,
-    FileHandlebars,
-    FileImage,
-    FileDiff,
-    FileDatabase,
-    FilePdf,
-    FileXml,
-    FileArchive,
-    FileAudio,
-    FileVideo,
-    FileFont,
-    FileLicense,
-    FileMakefile,
-    FileDocker,
-    FileGit,
-    FileGithubActions,
-    FileNpm,
-    FileSettings,
-    FileLock,
-    FileCsharp,
-    FileFsharp,
-    FileVisualBasic,
-    FileVisualStudio,
-    FileObjectiveC,
-    FileSwift,
-    FileKotlin,
-    FileScala,
-    FilePhp,
-    FileLua,
-    FilePerl,
-    FileR,
-    FileDart,
-    FileHaskell,
-    FileZig,
-    FileNim,
-    FileOcaml,
-    FileErlang,
-    FileClojure,
-    FileVue,
-    FileSvelte,
-    FileAstro,
-    FileGraphql,
-    FileProto,
-    FileTerraform,
-    FileHcl,
-    FilePrisma,
-    FileJupyter,
-    FileGradle,
-    FileMaven,
-    FileCmake,
-    FileMeson,
-    FileNix,
-    FileAsciidoc,
+// Generate both sides of the asset lookup from one list. Masks and colour
+// tiles must address the same bytes, regardless of the selected file name.
+macro_rules! app_icons {
+    ($($icon:ident => $stem:literal,)+) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum AppIcon { $($icon,)+ }
+
+        impl AppIcon {
+            #[cfg(test)]
+            pub const ALL: &[Self] = &[$(Self::$icon,)+];
+
+            pub fn path(self) -> &'static str {
+                match self {
+                    $(Self::$icon => concat!("icons/diffz/", $stem, ".svg"),)+
+                }
+            }
+
+            pub(crate) fn bytes(path: &str) -> Option<&'static [u8]> {
+                match path {
+                    $(concat!("icons/diffz/", $stem, ".svg") =>
+                        Some(include_bytes!(concat!("../icons/", $stem, ".svg"))),)+
+                    _ => None,
+                }
+            }
+        }
+    };
 }
+
+macro_rules! file_icons {
+    ($($files:tt)*) => {
+        app_icons! {
+            WrapText => "wrap-text",
+            Columns2 => "columns-2",
+            Rows2 => "rows-2",
+            MessageSquare => "message-square",
+            ArrowUp => "arrow-up",
+            ArrowDown => "arrow-down",
+            ArrowLeft => "arrow-left",
+            ArrowRight => "arrow-right",
+            CornerDownLeft => "corner-down-left",
+            $($files)*
+        }
+    };
+}
+
+include!("../icons/file-icons.rs");
+
+fn lookup(table: &[(&str, AppIcon)], key: &str) -> Option<AppIcon> {
+    let i = table.binary_search_by_key(&key, |&(name, _)| name).ok()?;
+    Some(table[i].1)
+}
+
 impl AppIcon {
-    pub const ALL: [AppIcon; 82] = [
-        AppIcon::WrapText,
-        AppIcon::Columns2,
-        AppIcon::Rows2,
-        AppIcon::MessageSquare,
-        AppIcon::ArrowUp,
-        AppIcon::ArrowDown,
-        AppIcon::ArrowLeft,
-        AppIcon::ArrowRight,
-        AppIcon::CornerDownLeft,
-        AppIcon::File,
-        AppIcon::FileRust,
-        AppIcon::FileJavascript,
-        AppIcon::FileReact,
-        AppIcon::FileTypescript,
-        AppIcon::FileReactTs,
-        AppIcon::FileJson,
-        AppIcon::FilePython,
-        AppIcon::FileGo,
-        AppIcon::FileC,
-        AppIcon::FileCpp,
-        AppIcon::FileJava,
-        AppIcon::FileRuby,
-        AppIcon::FileShell,
-        AppIcon::FileToml,
-        AppIcon::FileYaml,
-        AppIcon::FileHtml,
-        AppIcon::FileCss,
-        AppIcon::FileElixir,
-        AppIcon::FileGleam,
-        AppIcon::FileMarkdown,
-        AppIcon::FileHandlebars,
-        AppIcon::FileImage,
-        AppIcon::FileDiff,
-        AppIcon::FileDatabase,
-        AppIcon::FilePdf,
-        AppIcon::FileXml,
-        AppIcon::FileArchive,
-        AppIcon::FileAudio,
-        AppIcon::FileVideo,
-        AppIcon::FileFont,
-        AppIcon::FileLicense,
-        AppIcon::FileMakefile,
-        AppIcon::FileDocker,
-        AppIcon::FileGit,
-        AppIcon::FileGithubActions,
-        AppIcon::FileNpm,
-        AppIcon::FileSettings,
-        AppIcon::FileLock,
-        AppIcon::FileCsharp,
-        AppIcon::FileFsharp,
-        AppIcon::FileVisualBasic,
-        AppIcon::FileVisualStudio,
-        AppIcon::FileObjectiveC,
-        AppIcon::FileSwift,
-        AppIcon::FileKotlin,
-        AppIcon::FileScala,
-        AppIcon::FilePhp,
-        AppIcon::FileLua,
-        AppIcon::FilePerl,
-        AppIcon::FileR,
-        AppIcon::FileDart,
-        AppIcon::FileHaskell,
-        AppIcon::FileZig,
-        AppIcon::FileNim,
-        AppIcon::FileOcaml,
-        AppIcon::FileErlang,
-        AppIcon::FileClojure,
-        AppIcon::FileVue,
-        AppIcon::FileSvelte,
-        AppIcon::FileAstro,
-        AppIcon::FileGraphql,
-        AppIcon::FileProto,
-        AppIcon::FileTerraform,
-        AppIcon::FileHcl,
-        AppIcon::FilePrisma,
-        AppIcon::FileJupyter,
-        AppIcon::FileGradle,
-        AppIcon::FileMaven,
-        AppIcon::FileCmake,
-        AppIcon::FileMeson,
-        AppIcon::FileNix,
-        AppIcon::FileAsciidoc,
-    ];
     pub fn for_path(path: &str) -> Self {
-        let lower_path = path.to_ascii_lowercase().replace('\\', "/");
-        let basename = lower_path.rsplit('/').next().unwrap_or(&lower_path);
-        let extension = basename.rsplit_once('.').map(|(_, extension)| extension);
-        let is_name_variant = |name: &str| {
-            basename == name
-                || basename
-                    .strip_prefix(name)
-                    .is_some_and(|suffix| suffix.starts_with('.') || suffix.starts_with('-'))
-        };
-
-        if is_name_variant("readme") {
-            return Self::FileMarkdown;
-        }
-        if is_name_variant("license")
-            || is_name_variant("licence")
-            || is_name_variant("copying")
-            || is_name_variant("copyright")
-        {
-            return Self::FileLicense;
-        }
-        if is_name_variant("makefile") || is_name_variant("gnumakefile") {
-            return Self::FileMakefile;
-        }
-        if is_name_variant("dockerfile") || is_name_variant("containerfile") {
-            return Self::FileDocker;
-        }
-        if (lower_path.starts_with(".github/workflows/")
-            || lower_path.contains("/.github/workflows/"))
-            && matches!(extension, Some("yml" | "yaml"))
-        {
-            return Self::FileGithubActions;
-        }
-        if matches!(basename, "cargo.toml" | "cargo.lock") {
-            return Self::FileRust;
-        }
-        if matches!(
-            basename,
-            "package.json" | "package-lock.json" | "npm-shrinkwrap.json" | ".npmrc" | ".npmignore"
-        ) {
-            return Self::FileNpm;
-        }
-        if basename.starts_with("tsconfig") && extension == Some("json") {
-            return Self::FileTypescript;
-        }
-        if matches!(basename, "go.mod" | "go.sum" | "go.work" | "go.work.sum") {
-            return Self::FileGo;
-        }
-        let is_requirements_variant = basename
-            .strip_prefix("requirements-")
-            .or_else(|| basename.strip_prefix("requirements."))
-            .is_some_and(|suffix| {
-                suffix
-                    .strip_suffix(".txt")
-                    .or_else(|| suffix.strip_suffix(".in"))
-                    .is_some_and(|name| !name.is_empty())
-            });
-        if matches!(
-            basename,
-            "pyproject.toml"
-                | "pipfile"
-                | "pipfile.lock"
-                | "poetry.lock"
-                | "requirements"
-                | "requirements.txt"
-                | "requirements.in"
-        ) || is_requirements_variant
-        {
-            return Self::FilePython;
-        }
-        if is_name_variant("gemfile") || is_name_variant("rakefile") {
-            return Self::FileRuby;
-        }
-        if matches!(basename, "mix.exs" | "mix.lock") {
-            return Self::FileElixir;
-        }
-        if matches!(basename, "rebar.config" | "rebar.lock") {
-            return Self::FileErlang;
-        }
-        if basename.ends_with(".rproj") {
-            return Self::FileR;
-        }
-        if matches!(basename, "pubspec.yaml" | "pubspec.lock") {
-            return Self::FileDart;
-        }
-        if matches!(basename, "mvnw" | "mvnw.cmd") {
-            return Self::FileMaven;
-        }
-        if matches!(
-            basename,
-            "cabal.project" | "stack.yaml" | "package.yaml" | "flake.lock"
-        ) || basename.starts_with("cabal.project.")
-            || basename.starts_with("stack.yaml.")
-        {
-            return if basename == "flake.lock" {
-                Self::FileNix
-            } else {
-                Self::FileHaskell
-            };
-        }
-        if basename == ".terraform.lock.hcl"
-            || basename.ends_with(".tf.json")
-            || basename.ends_with(".tfvars.json")
-            || basename.ends_with(".tfstate.backup")
-        {
-            return Self::FileTerraform;
-        }
-        if basename.ends_with(".csproj") {
-            return Self::FileCsharp;
-        }
-        if basename.ends_with(".sln") || basename.ends_with(".slnf") || basename.ends_with(".slnx")
-        {
-            return Self::FileVisualStudio;
-        }
-        if basename.ends_with(".fsproj") {
-            return Self::FileFsharp;
-        }
-        if basename.ends_with(".vbproj") {
-            return Self::FileVisualBasic;
-        }
-        if basename.ends_with(".vcxproj") {
-            return Self::FileCpp;
-        }
-        if basename == "gleam.toml" {
-            return Self::FileGleam;
-        }
-        if matches!(
-            basename,
-            "build.gradle"
-                | "build.gradle.kts"
-                | "settings.gradle"
-                | "settings.gradle.kts"
-                | "gradle.properties"
-                | "gradlew"
-                | "gradlew.bat"
-                | "gradle-wrapper.properties"
-        ) {
-            return Self::FileGradle;
-        }
-        if matches!(basename, "pom.xml" | "maven.config" | "jvm.config") {
-            return Self::FileMaven;
-        }
-        if matches!(
-            basename,
-            "cmakelists.txt" | "cmakecache.txt" | "cmakepresets.json"
-        ) {
-            return Self::FileCmake;
-        }
-        if matches!(
-            basename,
-            "meson.build" | "meson_options.txt" | "meson.options"
-        ) {
-            return Self::FileMeson;
-        }
-        if matches!(
-            basename,
-            ".graphqlconfig" | "prisma.yml" | "prisma.config.ts"
-        ) {
-            return if basename == ".graphqlconfig" {
-                Self::FileGraphql
-            } else {
-                Self::FilePrisma
-            };
-        }
-        if basename == "pkgbuild" {
-            return Self::FileShell;
-        }
-        if basename.starts_with(".env") || basename == ".editorconfig" {
-            return Self::FileSettings;
-        }
-
-        match extension {
-            Some("rs") => Self::FileRust,
-            Some("cs" | "csx" | "csharp") => Self::FileCsharp,
-            Some("fs" | "fsx" | "fsi" | "fsscript") => Self::FileFsharp,
-            Some("vb" | "vbs" | "vbproj" | "bas" | "vba") => Self::FileVisualBasic,
-            Some("m" | "mm") => Self::FileObjectiveC,
-            Some("swift" | "xcplayground") => Self::FileSwift,
-            Some("kt" | "kts") => Self::FileKotlin,
-            Some("scala" | "sc") => Self::FileScala,
-            Some("php" | "php4" | "php5" | "phtml" | "ctp") => Self::FilePhp,
-            Some("lua") => Self::FileLua,
-            Some("pl" | "pm" | "raku" | "pod" | "psgi" | "t") => Self::FilePerl,
-            Some("r" | "rmd" | "rhistory" | "rprofile" | "rt") => Self::FileR,
-            Some("dart") => Self::FileDart,
-            Some("hs" | "lhs") => Self::FileHaskell,
-            Some("cabal") => Self::FileHaskell,
-            Some("zig" | "zon") => Self::FileZig,
-            Some("nim" | "nimble") => Self::FileNim,
-            Some("ml" | "mli" | "cmx") => Self::FileOcaml,
-            Some("erl" | "hrl") => Self::FileErlang,
-            Some("clj" | "cljs" | "cljc" | "cljx" | "clojure" | "edn") => Self::FileClojure,
-            Some("js" | "mjs" | "cjs" | "es6" | "esx" | "pac") => Self::FileJavascript,
-            Some("jsx") => Self::FileReact,
-            Some("ts" | "mts" | "cts") => Self::FileTypescript,
-            Some("tsx") => Self::FileReactTs,
-            Some(
-                "json" | "jsonc" | "json5" | "jsonl" | "ndjson" | "geojson" | "har" | "jsonld"
-                | "webmanifest" | "tsbuildinfo",
-            ) => Self::FileJson,
-            Some("py" | "cpy" | "gyp" | "gypi" | "ipy" | "pyi" | "pyt" | "pyw" | "rpy") => {
-                Self::FilePython
+        // Tree rows carry RepoPath::display strings. Only '/' separates Git
+        // path segments; backslashes can be literals or escaped bytes.
+        let path = path.to_ascii_lowercase();
+        let (parent, name) = path.rsplit_once('/').unwrap_or(("", &path));
+        if let Some((_, ext)) = name.rsplit_once('.') {
+            for &(dir, suffix, icon) in PATHS {
+                if suffix == ext
+                    && parent
+                        .strip_suffix(dir)
+                        .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('/'))
+                {
+                    return icon;
+                }
             }
-            Some("go") => Self::FileGo,
-            Some("c" | "h" | "i" | "mi") => Self::FileC,
-            Some(
-                "cc" | "cpp" | "cxx" | "c++" | "cp" | "mii" | "ii" | "cppm" | "c++m" | "ccm"
-                | "cxxm" | "hpp" | "hh" | "hxx" | "h++" | "hp" | "ipp" | "ixx" | "tpp" | "txx",
-            ) => Self::FileCpp,
-            Some("java" | "jsp" | "jav") => Self::FileJava,
-            Some(
-                "rb" | "erb" | "rbs" | "gemspec" | "podspec" | "rake" | "rbi" | "rbx" | "rjs"
-                | "ru",
-            ) => Self::FileRuby,
-            Some(
-                "sh" | "ksh" | "csh" | "tcsh" | "zsh" | "bash" | "bat" | "cmd" | "awk" | "fish"
-                | "exp" | "nu" | "xsh" | "ps1" | "psm1" | "psd1",
-            ) => Self::FileShell,
-            Some("toml") => Self::FileToml,
-            Some("yaml" | "yml" | "eyaml" | "eyml") => Self::FileYaml,
-            Some("html" | "htm" | "xhtml" | "xht" | "shtml" | "aspx" | "asp" | "rhtml") => {
-                Self::FileHtml
-            }
-            Some("css" | "scss" | "sass" | "less") => Self::FileCss,
-            Some("ex" | "exs" | "eex" | "leex" | "heex") => Self::FileElixir,
-            Some("gleam") => Self::FileGleam,
-            Some("vue") => Self::FileVue,
-            Some("svelte") => Self::FileSvelte,
-            Some("astro") => Self::FileAstro,
-            Some(
-                "md" | "markdown" | "mdx" | "rst" | "copilotmd" | "litcoffee" | "markdn" | "mdown"
-                | "mdtext" | "mdtxt" | "mdwn" | "mkd" | "mkdn" | "ronn" | "workbook" | "txt",
-            ) => Self::FileMarkdown,
-            Some("hbs" | "mustache" | "handlebars" | "hjs") => Self::FileHandlebars,
-            Some(
-                "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "ico" | "tif" | "tiff" | "avif"
-                | "bmp" | "heif" | "heic" | "jxl" | "raw" | "tga" | "xcf" | "icns",
-            ) => Self::FileImage,
-            Some("diff" | "patch" | "rej") => Self::FileDiff,
-            Some("graphql" | "gql") => Self::FileGraphql,
-            Some("proto") => Self::FileProto,
-            Some("tf" | "tfvars" | "tfstate" | "tfbackend") => Self::FileTerraform,
-            Some("hcl") => Self::FileHcl,
-            Some("prisma") => Self::FilePrisma,
-            Some("ipynb") => Self::FileJupyter,
-            Some(
-                "sql" | "pks" | "pkb" | "accdb" | "mdb" | "sqlite" | "sqlite3" | "pgsql"
-                | "postgres" | "plpgsql" | "psql" | "db" | "db3" | "dblite" | "dblite3" | "odb"
-                | "dbf" | "fdb" | "gdb" | "ibd" | "mdf" | "myd" | "myi" | "ndf" | "orc" | "parquet"
-                | "sdf" | "ldf" | "frm" | "dsql",
-            ) => Self::FileDatabase,
-            Some("pdf") => Self::FilePdf,
-            Some(
-                "xml" | "plist" | "xsd" | "dtd" | "xsl" | "xslt" | "resx" | "iml" | "xquery"
-                | "manifest" | "project" | "xaml" | "axaml" | "axml" | "fxml" | "rss" | "atom"
-                | "wsdl" | "xlf",
-            ) => Self::FileXml,
-            Some(
-                "zip" | "z" | "tar" | "gz" | "xz" | "lz" | "lzma" | "lz4" | "lz5" | "lzh" | "lha"
-                | "br" | "bz2" | "bzip2" | "gzip" | "brotli" | "7z" | "rar" | "tz" | "taz" | "tlz"
-                | "txz" | "tgz" | "tpz" | "tbz" | "tbz2" | "zst" | "zstd" | "tzst" | "tzstd"
-                | "cab" | "cpio" | "rpm" | "deb" | "arj" | "wim" | "swm" | "esd" | "xar"
-                | "squashfs" | "apfs",
-            ) => Self::FileArchive,
-            Some(
-                "mp3" | "wav" | "ogg" | "flac" | "aac" | "m4a" | "opus" | "wma" | "aiff" | "ape"
-                | "mid" | "midi",
-            ) => Self::FileAudio,
-            Some(
-                "mp4" | "webm" | "mov" | "avi" | "mkv" | "flv" | "wmv" | "m4v" | "mpeg" | "mpg"
-                | "ogv" | "3gp",
-            ) => Self::FileVideo,
-            Some("woff" | "woff2" | "ttf" | "eot" | "otf" | "fnt" | "ttc" | "font" | "fonts") => {
-                Self::FileFont
-            }
-            Some("mk") => Self::FileMakefile,
-            Some("gradle") => Self::FileGradle,
-            Some("cmake") => Self::FileCmake,
-            Some("wrap") => Self::FileMeson,
-            Some("nix") => Self::FileNix,
-            Some("ad" | "adoc" | "asciidoc") => Self::FileAsciidoc,
-            Some("dockerignore" | "containerignore" | "dockerfile" | "containerfile") => {
-                Self::FileDocker
-            }
-            Some(
-                "ini" | "dlc" | "config" | "conf" | "properties" | "prop" | "settings" | "option"
-                | "props" | "prefs" | "cfg" | "cnf" | "tool-versions" | "directory" | "mak"
-                | "repo" | "editorconfig",
-            ) => Self::FileSettings,
-            Some("gitignore" | "gitattributes" | "gitmodules") => Self::FileGit,
-            Some("lock") => Self::FileLock,
-            _ => Self::File,
         }
-    }
-    pub fn path(self) -> &'static str {
-        match self {
-            AppIcon::WrapText => "icons/diffz/wrap-text.svg",
-            AppIcon::Columns2 => "icons/diffz/columns-2.svg",
-            AppIcon::Rows2 => "icons/diffz/rows-2.svg",
-            AppIcon::MessageSquare => "icons/diffz/message-square.svg",
-            AppIcon::ArrowUp => "icons/diffz/arrow-up.svg",
-            AppIcon::ArrowDown => "icons/diffz/arrow-down.svg",
-            AppIcon::ArrowLeft => "icons/diffz/arrow-left.svg",
-            AppIcon::ArrowRight => "icons/diffz/arrow-right.svg",
-            AppIcon::CornerDownLeft => "icons/diffz/corner-down-left.svg",
-            AppIcon::File => "icons/diffz/file.svg",
-            AppIcon::FileRust => "icons/diffz/file-rust.svg",
-            AppIcon::FileJavascript => "icons/diffz/file-javascript.svg",
-            AppIcon::FileReact => "icons/diffz/file-react.svg",
-            AppIcon::FileTypescript => "icons/diffz/file-typescript.svg",
-            AppIcon::FileReactTs => "icons/diffz/file-react-ts.svg",
-            AppIcon::FileJson => "icons/diffz/file-json.svg",
-            AppIcon::FilePython => "icons/diffz/file-python.svg",
-            AppIcon::FileGo => "icons/diffz/file-go.svg",
-            AppIcon::FileC => "icons/diffz/file-c.svg",
-            AppIcon::FileCpp => "icons/diffz/file-cpp.svg",
-            AppIcon::FileJava => "icons/diffz/file-java.svg",
-            AppIcon::FileRuby => "icons/diffz/file-ruby.svg",
-            AppIcon::FileShell => "icons/diffz/file-shell.svg",
-            AppIcon::FileToml => "icons/diffz/file-toml.svg",
-            AppIcon::FileYaml => "icons/diffz/file-yaml.svg",
-            AppIcon::FileHtml => "icons/diffz/file-html.svg",
-            AppIcon::FileCss => "icons/diffz/file-css.svg",
-            AppIcon::FileElixir => "icons/diffz/file-elixir.svg",
-            AppIcon::FileGleam => "icons/diffz/file-gleam.svg",
-            AppIcon::FileMarkdown => "icons/diffz/file-markdown.svg",
-            AppIcon::FileHandlebars => "icons/diffz/file-handlebars.svg",
-            AppIcon::FileImage => "icons/diffz/file-image.svg",
-            AppIcon::FileDiff => "icons/diffz/file-diff.svg",
-            AppIcon::FileDatabase => "icons/diffz/file-database.svg",
-            AppIcon::FilePdf => "icons/diffz/file-pdf.svg",
-            AppIcon::FileXml => "icons/diffz/file-xml.svg",
-            AppIcon::FileArchive => "icons/diffz/file-archive.svg",
-            AppIcon::FileAudio => "icons/diffz/file-audio.svg",
-            AppIcon::FileVideo => "icons/diffz/file-video.svg",
-            AppIcon::FileFont => "icons/diffz/file-font.svg",
-            AppIcon::FileLicense => "icons/diffz/file-license.svg",
-            AppIcon::FileMakefile => "icons/diffz/file-makefile.svg",
-            AppIcon::FileDocker => "icons/diffz/file-docker.svg",
-            AppIcon::FileGit => "icons/diffz/file-git.svg",
-            AppIcon::FileGithubActions => "icons/diffz/file-github-actions.svg",
-            AppIcon::FileNpm => "icons/diffz/file-npm.svg",
-            AppIcon::FileSettings => "icons/diffz/file-settings.svg",
-            AppIcon::FileLock => "icons/diffz/file-lock.svg",
-            AppIcon::FileCsharp => "icons/diffz/file-csharp.svg",
-            AppIcon::FileFsharp => "icons/diffz/file-fsharp.svg",
-            AppIcon::FileVisualBasic => "icons/diffz/file-visual-basic.svg",
-            AppIcon::FileVisualStudio => "icons/diffz/file-visual-studio.svg",
-            AppIcon::FileObjectiveC => "icons/diffz/file-objective-c.svg",
-            AppIcon::FileSwift => "icons/diffz/file-swift.svg",
-            AppIcon::FileKotlin => "icons/diffz/file-kotlin.svg",
-            AppIcon::FileScala => "icons/diffz/file-scala.svg",
-            AppIcon::FilePhp => "icons/diffz/file-php.svg",
-            AppIcon::FileLua => "icons/diffz/file-lua.svg",
-            AppIcon::FilePerl => "icons/diffz/file-perl.svg",
-            AppIcon::FileR => "icons/diffz/file-r.svg",
-            AppIcon::FileDart => "icons/diffz/file-dart.svg",
-            AppIcon::FileHaskell => "icons/diffz/file-haskell.svg",
-            AppIcon::FileZig => "icons/diffz/file-zig.svg",
-            AppIcon::FileNim => "icons/diffz/file-nim.svg",
-            AppIcon::FileOcaml => "icons/diffz/file-ocaml.svg",
-            AppIcon::FileErlang => "icons/diffz/file-erlang.svg",
-            AppIcon::FileClojure => "icons/diffz/file-clojure.svg",
-            AppIcon::FileVue => "icons/diffz/file-vue.svg",
-            AppIcon::FileSvelte => "icons/diffz/file-svelte.svg",
-            AppIcon::FileAstro => "icons/diffz/file-astro.svg",
-            AppIcon::FileGraphql => "icons/diffz/file-graphql.svg",
-            AppIcon::FileProto => "icons/diffz/file-proto.svg",
-            AppIcon::FileTerraform => "icons/diffz/file-terraform.svg",
-            AppIcon::FileHcl => "icons/diffz/file-hcl.svg",
-            AppIcon::FilePrisma => "icons/diffz/file-prisma.svg",
-            AppIcon::FileJupyter => "icons/diffz/file-jupyter.svg",
-            AppIcon::FileGradle => "icons/diffz/file-gradle.svg",
-            AppIcon::FileMaven => "icons/diffz/file-maven.svg",
-            AppIcon::FileCmake => "icons/diffz/file-cmake.svg",
-            AppIcon::FileMeson => "icons/diffz/file-meson.svg",
-            AppIcon::FileNix => "icons/diffz/file-nix.svg",
-            AppIcon::FileAsciidoc => "icons/diffz/file-asciidoc.svg",
+        if let Some(icon) = lookup(FILE_STEMS, name) {
+            return icon;
         }
-    }
-    pub(crate) fn bytes(path: &str) -> Option<&'static [u8]> {
-        Some(match path {
-            "icons/diffz/wrap-text.svg" => include_bytes!("../icons/wrap-text.svg"),
-            "icons/diffz/columns-2.svg" => include_bytes!("../icons/columns-2.svg"),
-            "icons/diffz/rows-2.svg" => include_bytes!("../icons/rows-2.svg"),
-            "icons/diffz/message-square.svg" => include_bytes!("../icons/message-square.svg"),
-            "icons/diffz/arrow-up.svg" => include_bytes!("../icons/arrow-up.svg"),
-            "icons/diffz/arrow-down.svg" => include_bytes!("../icons/arrow-down.svg"),
-            "icons/diffz/arrow-left.svg" => include_bytes!("../icons/arrow-left.svg"),
-            "icons/diffz/arrow-right.svg" => include_bytes!("../icons/arrow-right.svg"),
-            "icons/diffz/corner-down-left.svg" => include_bytes!("../icons/corner-down-left.svg"),
-            "icons/diffz/file.svg" => include_bytes!("../icons/file.svg"),
-            "icons/diffz/file-rust.svg" => include_bytes!("../icons/file-rust.svg"),
-            "icons/diffz/file-javascript.svg" => include_bytes!("../icons/file-javascript.svg"),
-            "icons/diffz/file-react.svg" => include_bytes!("../icons/file-react.svg"),
-            "icons/diffz/file-typescript.svg" => include_bytes!("../icons/file-typescript.svg"),
-            "icons/diffz/file-react-ts.svg" => include_bytes!("../icons/file-react-ts.svg"),
-            "icons/diffz/file-json.svg" => include_bytes!("../icons/file-json.svg"),
-            "icons/diffz/file-python.svg" => include_bytes!("../icons/file-python.svg"),
-            "icons/diffz/file-go.svg" => include_bytes!("../icons/file-go.svg"),
-            "icons/diffz/file-c.svg" => include_bytes!("../icons/file-c.svg"),
-            "icons/diffz/file-cpp.svg" => include_bytes!("../icons/file-cpp.svg"),
-            "icons/diffz/file-java.svg" => include_bytes!("../icons/file-java.svg"),
-            "icons/diffz/file-ruby.svg" => include_bytes!("../icons/file-ruby.svg"),
-            "icons/diffz/file-shell.svg" => include_bytes!("../icons/file-shell.svg"),
-            "icons/diffz/file-toml.svg" => include_bytes!("../icons/file-toml.svg"),
-            "icons/diffz/file-yaml.svg" => include_bytes!("../icons/file-yaml.svg"),
-            "icons/diffz/file-html.svg" => include_bytes!("../icons/file-html.svg"),
-            "icons/diffz/file-css.svg" => include_bytes!("../icons/file-css.svg"),
-            "icons/diffz/file-elixir.svg" => include_bytes!("../icons/file-elixir.svg"),
-            "icons/diffz/file-gleam.svg" => include_bytes!("../icons/file-gleam.svg"),
-            "icons/diffz/file-markdown.svg" => include_bytes!("../icons/file-markdown.svg"),
-            "icons/diffz/file-handlebars.svg" => include_bytes!("../icons/file-handlebars.svg"),
-            "icons/diffz/file-image.svg" => include_bytes!("../icons/file-image.svg"),
-            "icons/diffz/file-diff.svg" => include_bytes!("../icons/file-diff.svg"),
-            "icons/diffz/file-database.svg" => include_bytes!("../icons/file-database.svg"),
-            "icons/diffz/file-pdf.svg" => include_bytes!("../icons/file-pdf.svg"),
-            "icons/diffz/file-xml.svg" => include_bytes!("../icons/file-xml.svg"),
-            "icons/diffz/file-archive.svg" => include_bytes!("../icons/file-archive.svg"),
-            "icons/diffz/file-audio.svg" => include_bytes!("../icons/file-audio.svg"),
-            "icons/diffz/file-video.svg" => include_bytes!("../icons/file-video.svg"),
-            "icons/diffz/file-font.svg" => include_bytes!("../icons/file-font.svg"),
-            "icons/diffz/file-license.svg" => include_bytes!("../icons/file-license.svg"),
-            "icons/diffz/file-makefile.svg" => include_bytes!("../icons/file-makefile.svg"),
-            "icons/diffz/file-docker.svg" => include_bytes!("../icons/file-docker.svg"),
-            "icons/diffz/file-git.svg" => include_bytes!("../icons/file-git.svg"),
-            "icons/diffz/file-github-actions.svg" => {
-                include_bytes!("../icons/file-github-actions.svg")
+        for &(prefix, suffix, nonempty, icon) in PATTERNS {
+            if let Some(span) = name
+                .strip_prefix(prefix)
+                .and_then(|rest| rest.strip_suffix(suffix))
+                && (!nonempty || !span.is_empty())
+            {
+                return icon;
             }
-            "icons/diffz/file-npm.svg" => include_bytes!("../icons/file-npm.svg"),
-            "icons/diffz/file-settings.svg" => include_bytes!("../icons/file-settings.svg"),
-            "icons/diffz/file-lock.svg" => include_bytes!("../icons/file-lock.svg"),
-            "icons/diffz/file-csharp.svg" => include_bytes!("../icons/file-csharp.svg"),
-            "icons/diffz/file-fsharp.svg" => include_bytes!("../icons/file-fsharp.svg"),
-            "icons/diffz/file-visual-basic.svg" => {
-                include_bytes!("../icons/file-visual-basic.svg")
-            }
-            "icons/diffz/file-visual-studio.svg" => {
-                include_bytes!("../icons/file-visual-studio.svg")
-            }
-            "icons/diffz/file-objective-c.svg" => include_bytes!("../icons/file-objective-c.svg"),
-            "icons/diffz/file-swift.svg" => include_bytes!("../icons/file-swift.svg"),
-            "icons/diffz/file-kotlin.svg" => include_bytes!("../icons/file-kotlin.svg"),
-            "icons/diffz/file-scala.svg" => include_bytes!("../icons/file-scala.svg"),
-            "icons/diffz/file-php.svg" => include_bytes!("../icons/file-php.svg"),
-            "icons/diffz/file-lua.svg" => include_bytes!("../icons/file-lua.svg"),
-            "icons/diffz/file-perl.svg" => include_bytes!("../icons/file-perl.svg"),
-            "icons/diffz/file-r.svg" => include_bytes!("../icons/file-r.svg"),
-            "icons/diffz/file-dart.svg" => include_bytes!("../icons/file-dart.svg"),
-            "icons/diffz/file-haskell.svg" => include_bytes!("../icons/file-haskell.svg"),
-            "icons/diffz/file-zig.svg" => include_bytes!("../icons/file-zig.svg"),
-            "icons/diffz/file-nim.svg" => include_bytes!("../icons/file-nim.svg"),
-            "icons/diffz/file-ocaml.svg" => include_bytes!("../icons/file-ocaml.svg"),
-            "icons/diffz/file-erlang.svg" => include_bytes!("../icons/file-erlang.svg"),
-            "icons/diffz/file-clojure.svg" => include_bytes!("../icons/file-clojure.svg"),
-            "icons/diffz/file-vue.svg" => include_bytes!("../icons/file-vue.svg"),
-            "icons/diffz/file-svelte.svg" => include_bytes!("../icons/file-svelte.svg"),
-            "icons/diffz/file-astro.svg" => include_bytes!("../icons/file-astro.svg"),
-            "icons/diffz/file-graphql.svg" => include_bytes!("../icons/file-graphql.svg"),
-            "icons/diffz/file-proto.svg" => include_bytes!("../icons/file-proto.svg"),
-            "icons/diffz/file-terraform.svg" => include_bytes!("../icons/file-terraform.svg"),
-            "icons/diffz/file-hcl.svg" => include_bytes!("../icons/file-hcl.svg"),
-            "icons/diffz/file-prisma.svg" => include_bytes!("../icons/file-prisma.svg"),
-            "icons/diffz/file-jupyter.svg" => include_bytes!("../icons/file-jupyter.svg"),
-            "icons/diffz/file-gradle.svg" => include_bytes!("../icons/file-gradle.svg"),
-            "icons/diffz/file-maven.svg" => include_bytes!("../icons/file-maven.svg"),
-            "icons/diffz/file-cmake.svg" => include_bytes!("../icons/file-cmake.svg"),
-            "icons/diffz/file-meson.svg" => include_bytes!("../icons/file-meson.svg"),
-            "icons/diffz/file-nix.svg" => include_bytes!("../icons/file-nix.svg"),
-            "icons/diffz/file-asciidoc.svg" => include_bytes!("../icons/file-asciidoc.svg"),
-            _ => return None,
-        })
+        }
+        // Walking back from the end makes the last hit the longest suffix.
+        // Include the dot of hidden files but never search every dot in a long name.
+        name.rmatch_indices('.')
+            .take(SUFFIX_DEPTH)
+            .filter_map(|(dot, _)| lookup(FILE_SUFFIXES, &name[dot + 1..]))
+            .last()
+            .unwrap_or(FALLBACK)
     }
 }
+
 impl From<AppIcon> for Icon {
     fn from(icon: AppIcon) -> Icon {
         Icon::default().path(icon.path())
@@ -728,6 +175,105 @@ mod tests {
         ] {
             let path = format!("icons/diffz/comment-{name}.svg");
             assert!(Assets.load(&path).unwrap().is_some(), "{path}");
+        }
+    }
+
+    #[test]
+    fn generated_tables_resolve_and_cover_the_notices() {
+        for table in [FILE_STEMS, FILE_SUFFIXES] {
+            assert!(table.windows(2).all(|w| w[0].0 < w[1].0));
+        }
+        for &(name, expected) in FILE_STEMS {
+            assert_eq!(AppIcon::for_path(name), expected, "{name}");
+        }
+        for &(suffix, expected) in FILE_SUFFIXES {
+            assert_eq!(
+                AppIcon::for_path(&format!("a.{suffix}")),
+                expected,
+                "{suffix}"
+            );
+        }
+        let sources = include_str!("../icons/SOURCES.md");
+        for icon in AppIcon::ALL {
+            let name = icon.path().strip_prefix("icons/diffz/").unwrap();
+            if name.starts_with("file") {
+                let row = format!("`{name}` | `package/icons/");
+                assert_eq!(
+                    sources
+                        .lines()
+                        .filter(|line| line.starts_with(&row) && line.ends_with(" | MIT"))
+                        .count(),
+                    1,
+                    "{name}"
+                );
+                assert_eq!(
+                    Assets.load(icon.path()).unwrap().unwrap().as_ref(),
+                    AppIcon::bytes(icon.path()).unwrap()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn paths_beat_names_and_variants_beat_suffixes() {
+        for (name, expected) in [
+            (".github/workflows/README.yml", FileGithubActions),
+            ("sub/.GitHub/Workflows/compose.YAML", FileGithubActions),
+            (".github/workflows/.gitlab-ci.yml", FileGithubActions),
+            ("not.github/workflows/ci.yaml", FileYaml),
+            (".github/workflows/nested/ci.yml", FileYaml),
+            (".github/workflows-copy/ci.yml", FileYaml),
+            (".github/workflows/ci.json", FileJson),
+            (r".github\workflows\ci.yml", FileYaml),
+            (r"dir\Cargo.toml", FileToml),
+            ("docs/CoMpOsE.yMl", FileDocker),
+            ("compose.yaml", FileDocker),
+            ("docker-compose.yml", FileDocker),
+            ("docker-compose.yaml", FileDocker),
+            (".gitlab-ci.yml", FileGitlab),
+            ("other.gitlab-ci.yml", FileYaml),
+            ("pnpm-lock.yaml", FilePnpm),
+            ("YARN.lock", FileYarn),
+            ("docs/data.csv", FileTable),
+            ("data.TSV", FileTable),
+            ("foo.wasm", FileWebassembly),
+            ("foo.wat", FileWebassembly),
+            ("foo.bar.d.TS", FileTypescriptDef),
+            ("foo.d.mts", FileTypescriptDef),
+            (".d.cts", FileTypescriptDef),
+            ("d.ts", FileTypescript),
+            ("readme.d.ts", FileMarkdown),
+            (".env.tf.json", FileTerraform),
+            (".env.csv", FileSettings),
+            (".Rs", FileRust),
+            (".gitignore", FileGit),
+            ("requirements-.txt", FileMarkdown),
+            ("requirements.ñ.in", FilePython),
+            ("Cargο.toml", FileToml), // Greek omicron is not ASCII o.
+            ("a.ts.", File),
+            ("wasm", File),
+            (".unknown", File),
+            ("", File),
+        ] {
+            assert_eq!(AppIcon::for_path(name), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn display_escapes_do_not_create_path_segments() {
+        use diffz_core::domain::RepoPath;
+        for (bytes, expected) in [
+            (
+                b"\xff/.github/workflows/build.YML".as_slice(),
+                FileGithubActions,
+            ),
+            (b"\xff.github/workflows/build.yaml", FileYaml),
+            (b"dir/\xff.d.TS", FileTypescriptDef),
+            (b"\tCargo.toml", FileToml),
+            (b"file.\xff", File),
+        ] {
+            let path = RepoPath::new(bytes.to_vec()).unwrap();
+            assert_eq!(AppIcon::for_path(&path.display()), expected);
         }
     }
 
