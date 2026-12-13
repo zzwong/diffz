@@ -499,8 +499,8 @@ impl MediaView {
         })
     }
 
-    /// Withdraw demand immediately, before a slot or a completed read can
-    /// advance the queue. Keep the projection and any pinned viewer intact.
+    /// Interrupt presses and withdraw viewport-driven picture demand before
+    /// the queue advances. Approved posters and pinned viewers are independent.
     pub fn suspend_panel(&mut self) {
         self.interrupt_file_press();
         self.suspend_description();

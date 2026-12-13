@@ -186,7 +186,7 @@ pub(crate) struct MediaStore {
     limit: u64,
     reserved: u64,
     entries: HashMap<ImageKey, Entry>,
-    /// Padded bytes of displaced stills. Read and device failures never enter here.
+    /// Bytes needed to retry a still or offer a fresh poster Load. Never a grant.
     pressure: HashMap<ImageKey, u64>,
     pub(super) video_budget: VideoBudget,
     video_loads: HashMap<ImageKey, VideoLoad>,
@@ -337,16 +337,16 @@ impl MediaStore {
                 self.entries.remove(&key);
             }
         }
+        // An accepted poster belongs to the description, not its viewport.
         for key in std::mem::take(&mut self.waiting) {
-            if self.needed(&key) {
+            if self.video_loads.contains_key(&key) || self.needed(&key) {
                 self.waiting.push_back(key);
             } else {
                 self.entries.remove(&key);
-                self.video_loads.remove(&key);
             }
         }
         for (key, cancel) in &self.in_flight {
-            if !matches!(key, ImageKey::File { .. }) && !self.needed(key) {
+            if matches!(key, ImageKey::Description(_)) && !self.needed(key) {
                 cancel.cancel();
             }
         }
@@ -356,6 +356,9 @@ impl MediaStore {
     /// Wait for the new file pair and any earlier retry to settle: their
     /// texture sizes aren't known until decode finishes.
     pub fn can_retry(&self, key: &ImageKey) -> bool {
+        if matches!(key, ImageKey::Video(..)) {
+            return false;
+        }
         self.pressure.get(key).is_some_and(|&bytes| {
             !self
                 .entries
@@ -422,6 +425,12 @@ impl MediaStore {
     }
 
     pub(super) fn clear_description(&mut self) {
+        self.video_loads.clear();
+        for (key, token) in &self.in_flight {
+            if matches!(key, ImageKey::Video(..)) {
+                token.cancel();
+            }
+        }
         self.pin(None);
         self.suspend_panel();
         let pictures: Vec<_> = self
@@ -457,7 +466,13 @@ impl MediaStore {
             };
             let (cancel, selection) = match key {
                 ImageKey::File { .. } => (self.cancel.clone(), self.selection.clone()),
-                ImageKey::Video(..) if !self.reserve_video(&key) => continue,
+                ImageKey::Video(..) if !self.reserve_video(&key) => {
+                    if self.video_loads.contains_key(&key) {
+                        self.waiting.push_front(key);
+                        break;
+                    }
+                    continue;
+                }
                 ImageKey::Description(_) | ImageKey::Video(..) => {
                     let token = Cancellation::default();
                     (token.clone(), token)
@@ -563,7 +578,7 @@ impl MediaStore {
                 entry.presentation = presentation;
                 if let ImageState::Ready(old) = std::mem::replace(&mut entry.state, state) {
                     self.retained -= held(&old.image);
-                    self.retired.push(old.image);
+                    self.retire_still(old.image);
                 }
             }
             None => {
@@ -661,42 +676,46 @@ impl MediaStore {
                         std::cmp::Reverse(position),
                     )
                 });
-            let Some((key, entry)) = oldest else {
+            let Some((key, _)) = oldest else {
                 break;
             };
-            let key = key.clone();
-            let ImageState::Ready(ready) = &entry.state else {
-                // Eviction restores Load, never a retryable pressure notice.
-                self.retire(&key);
-                continue;
-            };
-            let bytes = held(&ready.image);
-            let rejection = entry.presentation.failed().then(|| match key {
-                ImageKey::File { .. } => ImageState::DeviceRejected {
-                    facts: ready.facts,
-                    bytes: ready.bytes,
-                },
-                ImageKey::Description(_) => ImageState::Failed(crate::design::DEVICE_NOTICE.into()),
-                ImageKey::Video(..) => unreachable!("video is not a still"),
-            });
-            self.retire(&key);
-            let state = if let Some(failure) = rejection {
-                failure
-            } else if self.needed(&key) {
-                self.pressure.insert(key.clone(), bytes);
-                ImageState::Failed("The image preview would exceed the memory limit.".into())
-            } else {
-                continue;
-            };
-            self.entries.insert(
-                key,
-                Entry {
-                    shown: self.clock,
-                    presentation: Default::default(),
-                    state,
-                },
-            );
+            self.evict(key.clone());
         }
+    }
+
+    fn evict(&mut self, key: ImageKey) {
+        let entry = &self.entries[&key];
+        let ImageState::Ready(ready) = &entry.state else {
+            // Eviction restores Load, never a retryable pressure notice.
+            self.retire(&key);
+            return;
+        };
+        let bytes = held(&ready.image);
+        let rejection = entry.presentation.failed().then(|| match key {
+            ImageKey::File { .. } => ImageState::DeviceRejected {
+                facts: ready.facts,
+                bytes: ready.bytes,
+            },
+            ImageKey::Description(_) => ImageState::Failed(crate::design::DEVICE_NOTICE.into()),
+            ImageKey::Video(..) => unreachable!("video is not a still"),
+        });
+        self.retire(&key);
+        let state = if let Some(failure) = rejection {
+            failure
+        } else if self.needed(&key) {
+            self.pressure.insert(key.clone(), bytes);
+            ImageState::Failed("The image preview would exceed the memory limit.".into())
+        } else {
+            return;
+        };
+        self.entries.insert(
+            key,
+            Entry {
+                shown: self.clock,
+                presentation: Default::default(),
+                state,
+            },
+        );
     }
 
     fn retire(&mut self, key: &ImageKey) {
@@ -704,15 +723,20 @@ impl MediaStore {
         match self.entries.remove(key).map(|entry| entry.state) {
             Some(ImageState::Ready(ready)) => {
                 self.retained -= held(&ready.image);
-                self.retired.push(ready.image);
+                self.retire_still(ready.image);
             }
             Some(ImageState::Poster(p)) => {
                 self.retained -= p.bytes;
-                self.video_budget.retiring(&p.image);
+                self.video_budget.retiring(&p.image, true);
                 self.retired.push(p.image);
             }
             _ => (),
         }
+    }
+
+    fn retire_still(&mut self, image: Arc<RenderImage>) {
+        self.video_budget.retiring(&image, false);
+        self.retired.push(image);
     }
 
     pub(super) fn reserve(&mut self, bytes: u64) -> Option<Reservation> {
@@ -739,7 +763,7 @@ impl MediaStore {
         self.retained -= reservation.0;
         if let Some(image) = image {
             debug_assert_eq!(held(&image), reservation.0);
-            self.retired.push(image);
+            self.retire_still(image);
         }
     }
 
@@ -802,9 +826,12 @@ impl MediaStore {
         let mut out = std::mem::take(&mut self.retired);
         for (_, entry) in self.entries.drain() {
             match entry.state {
-                ImageState::Ready(ready) => out.push(ready.image),
+                ImageState::Ready(ready) => {
+                    self.video_budget.retiring(&ready.image, false);
+                    out.push(ready.image);
+                }
                 ImageState::Poster(p) => {
-                    self.video_budget.retiring(&p.image);
+                    self.video_budget.retiring(&p.image, true);
                     out.push(p.image);
                 }
                 _ => (),

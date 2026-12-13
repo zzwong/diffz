@@ -1,3 +1,4 @@
+mod demand;
 use super::*;
 use crate::{
     commands::Command,
@@ -302,7 +303,7 @@ fn poster_presses_do_not_survive_scroll_resize_deactivation_or_dialog(cx: &mut T
         }
     });
     for button in [LOAD, OPEN] {
-        for change in 0..4 {
+        for change in 0..5 {
             let center = v.update(|w, cx| {
                 assert_eq!(w.find(button).focused(), Some(true));
                 down(w, cx, "enter", false);
@@ -328,6 +329,10 @@ fn poster_presses_do_not_survive_scroll_resize_deactivation_or_dialog(cx: &mut T
                     v.deactivate_window();
                     settle(v);
                     v.update(|w, _| w.activate_window());
+                }
+                3 => {
+                    v.simulate_visibility_change(gpui_kit::WindowVisibility::Hidden);
+                    v.simulate_visibility_change(gpui_kit::WindowVisibility::Visible);
                 }
                 _ => v.update(|w, cx| {
                     app.update(cx, |a, cx| a.command(Command::Palette, w, cx));
@@ -461,7 +466,7 @@ fn device_refusal_is_local_to_one_poster_and_never_retries(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
-fn hidden_poster_waiting_for_a_shared_permit_never_fetches(cx: &mut TestAppContext) {
+fn a_poster_waiting_for_a_shared_permit_finishes_in_another_panel(cx: &mut TestAppContext) {
     let blobs = decoder();
     let (app, v) = open(cx, URL, blobs.clone());
     let permits = v.update(|w, cx| {
@@ -479,6 +484,6 @@ fn hidden_poster_waiting_for_a_shared_permit_never_fetches(cx: &mut TestAppConte
     settle(v);
     v.update(|w, cx| app.update(cx, |a, cx| a.choose_kind(ContextKind::Description, w, cx)));
     settle(v);
-    v.update(|w, _| prompt(w, 0));
-    assert!(blobs.videos.lock().unwrap().is_empty());
+    v.update(|w, _| assert!(w.find(("video-poster", 0usize)).visible()));
+    assert_eq!(*blobs.videos.lock().unwrap(), [0]);
 }
