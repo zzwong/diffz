@@ -5,12 +5,23 @@ use diffz_core::{
 
 pub(super) enum Reply {
     Redirect(String),
-    Image(Vec<u8>),
+    Body(Vec<u8>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Image,
+    Video,
+}
+
+#[cfg(test)]
+pub(super) fn parse(headers: &[u8], body: Vec<u8>) -> Result<Reply, Failure> {
+    parse_for(Kind::Image, headers, body)
 }
 
 // Accept a single HTTP/1.1 header section. No interim blocks, folded lines,
 // conflicting framing, partial content, trailers or transformed representations.
-pub(super) fn parse(headers: &[u8], body: Vec<u8>) -> Result<Reply, Failure> {
+pub(super) fn parse_for(kind: Kind, headers: &[u8], body: Vec<u8>) -> Result<Reply, Failure> {
     use Failure::Invalid;
     let head = std::str::from_utf8(headers)
         .ok()
@@ -56,6 +67,15 @@ pub(super) fn parse(headers: &[u8], body: Vec<u8>) -> Result<Reply, Failure> {
             Ok(Reply::Redirect(url.into()))
         }
         "200" if location.is_none() && length.is_some() => {
+            if kind == Kind::Video {
+                if !mime.is_some_and(|v| v.eq_ignore_ascii_case("video/mp4"))
+                    || body.capacity() > media::video::INPUT_LIMIT
+                {
+                    return Err(Invalid);
+                }
+                // Only the decoder can validate the complete MP4 layout.
+                return Ok(Reply::Body(body));
+            }
             let facts = media::facts(&body).map_err(|_| Invalid)?;
             let expected = match facts.format {
                 ImageFormat::Png => "image/png",
@@ -70,7 +90,7 @@ pub(super) fn parse(headers: &[u8], body: Vec<u8>) -> Result<Reply, Failure> {
             {
                 return Err(Invalid);
             }
-            Ok(Reply::Image(body))
+            Ok(Reply::Body(body))
         }
         _ => Err(Failure::Unavailable),
     }

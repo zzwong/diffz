@@ -4,7 +4,10 @@ use super::{
     Result,
     stream::{Ffmpeg, Output},
 };
-use diffz_core::media::video::{FRAME_BYTES, Failure::*, HEIGHT, WIDTH};
+use diffz_core::{
+    media::video::{FRAME_BYTES, Failure::*, HEIGHT, WIDTH},
+    provider::Cancellation,
+};
 use std::{
     ffi::CString,
     io::{self, Read, Write},
@@ -20,11 +23,14 @@ use std::{
 const STDERR_LIMIT: usize = 32 * 1024;
 const STALL: Duration = Duration::from_millis(2500);
 
-pub(super) fn decoders(program: &Path) -> Result<Vec<u8>> {
+pub(super) fn decoders(program: &Path, shutdown: &Cancellation) -> Result<Vec<u8>> {
     const LIMIT: usize = 128 * 1024;
     let end = Instant::now() + Duration::from_secs(1);
     let mut cmd = Command::new(program);
     cmd.args(["-hide_banner", "-decoders"]).stdin(Stdio::null());
+    if shutdown.cancelled() {
+        return Err(Cancelled);
+    }
     let mut owner = launch(cmd).map_err(|_| Unavailable)?;
     let mut out = owner.child.stdout.take().ok_or(Unavailable)?;
     let mut err = owner.child.stderr.take().ok_or(Unavailable)?;
@@ -32,16 +38,20 @@ pub(super) fn decoders(program: &Path) -> Result<Vec<u8>> {
     let mut stderr = pipe(&err)?;
     let mut list = Vec::new();
     loop {
-        let mut wait = end.checked_duration_since(Instant::now()).ok_or(Timeout)?;
-        if stdout < 0 && stderr < 0 {
-            if let Some(status) = owner.child.try_wait().map_err(|_| Decoder)? {
-                owner.reaped = true;
-                return status.success().then_some(list).ok_or(Decoder);
-            }
-            wait = wait.min(Duration::from_millis(5));
+        if shutdown.cancelled() {
+            return Err(Cancelled);
+        }
+        let wait = end.checked_duration_since(Instant::now()).ok_or(Timeout)?;
+        if stdout < 0
+            && stderr < 0
+            && let Some(status) = owner.child.try_wait().map_err(|_| Decoder)?
+        {
+            owner.reaped = true;
+            return status.success().then_some(list).ok_or(Decoder);
         }
         let mut fds = [watch(stdout, libc::POLLIN), watch(stderr, libc::POLLIN)];
-        poll(&mut fds, wait)?;
+        // A silent child cannot wake the poll when the application quits.
+        poll(&mut fds, wait.min(Duration::from_millis(5)))?;
         if fds[1].revents != 0 {
             match err.read(&mut [0]) {
                 Ok(0) => stderr = -1,

@@ -1,8 +1,8 @@
 //! A projection lives only as long as the exact review that supplied its sources.
 use super::*;
-use crate::design::PromptPress;
+use crate::design::{PosterActions, PromptPress};
 use diffz_core::review_details::description::{
-    Access, Block, Failure, Passage, Picture, Source, blocks,
+    Access, Block, Failure, Passage, Picture, Source, VideoPrompt, blocks,
 };
 use gpui_kit::{ClickEvent, KeyDownEvent, KeyboardButton, SharedString, Window};
 
@@ -17,6 +17,7 @@ pub(crate) struct Description {
     /// None until projection finishes. Values are part indices, not URLs.
     pub pictures: Option<Vec<usize>>,
     pub visible: Vec<usize>,
+    pub visible_videos: Vec<ImageKey>,
     pub keys: PictureKeys,
     pointer_down: Option<FocusHandle>,
     /// A measurement or press must not survive even a brief interruption.
@@ -77,7 +78,13 @@ pub(crate) enum Section {
         name: String,
         focus: FocusHandle,
         press: PromptPress,
+        poster: Option<Box<PosterOffer>>,
     },
+}
+
+pub(crate) struct PosterOffer {
+    pub actions: PosterActions,
+    pub prompt: VideoPrompt,
 }
 
 pub(crate) struct Occurrence {
@@ -132,7 +139,7 @@ impl Occurrence {
 }
 
 pub(crate) enum Projected {
-    Prose(Vec<Passage>),
+    Prose(Vec<Passage>, Vec<VideoPrompt>),
     Image {
         picture: Picture,
         access: Access,
@@ -156,15 +163,53 @@ pub(crate) fn projects_description(snapshot: &Snapshot) -> bool {
             .is_some_and(|s| !s.trim().is_empty())
 }
 
-pub(crate) fn project(
+impl MediaView {
+    pub fn project_description(
+        &self,
+        snapshot: Arc<Snapshot>,
+        services: Arc<dyn WorkbenchServices>,
+        cx: &App,
+    ) -> gpui_kit::Task<Vec<Projected>> {
+        let slots = self.slots.clone();
+        cx.background_executor()
+            .spawn(async move { project(&snapshot, &*services, &slots).await })
+    }
+}
+
+async fn project(
     snapshot: &Arc<Snapshot>,
     services: &dyn WorkbenchServices,
+    slots: &DecodeSlots,
 ) -> Vec<Projected> {
-    blocks(snapshot)
-        .into_iter()
-        .map(|block| match block {
-            Block::Text(text) => Projected::Prose(vec![Passage::Text(text)]),
-            Block::WithVideos(parts) => Projected::Prose(parts),
+    let mut projected = Vec::new();
+    for block in blocks(snapshot) {
+        projected.push(match block {
+            Block::Text(text) => Projected::Prose(vec![Passage::Text(text)], vec![]),
+            Block::WithVideos(parts) => {
+                let mut prompts = Vec::new();
+                for part in &parts {
+                    let Passage::Video { source, .. } = part else {
+                        continue;
+                    };
+                    // Only discovery needs a slot. Hold it through reap even if
+                    // the window drops the task before publication.
+                    if services.needs_video_discovery(snapshot, source) {
+                        slots
+                            .run(|| {
+                                if !slots.shutdown.cancelled() {
+                                    services.discover_video_decoder(&slots.shutdown);
+                                }
+                            })
+                            .await;
+                    }
+                    if let Some(prompt) = services.video_prompt(snapshot, source)
+                        && prompt.source == *source
+                    {
+                        prompts.push(prompt);
+                    }
+                }
+                Projected::Prose(parts, prompts)
+            }
             Block::Image(picture) => {
                 let access = services.description_access(snapshot, &picture.source);
                 // Keep extensionless attachments, but not explicit movie links
@@ -191,8 +236,9 @@ pub(crate) fn project(
                     in_evidence,
                 }
             }
-        })
-        .collect()
+        });
+    }
+    projected
 }
 
 impl Description {
@@ -201,6 +247,7 @@ impl Description {
             parts: Vec::new(),
             pictures: None,
             visible: Vec::new(),
+            visible_videos: Vec::new(),
             keys: PictureKeys::default(),
             pointer_down: None,
             exposure: 0,
@@ -217,8 +264,15 @@ impl Description {
         matches!(event, ClickEvent::Keyboard(_)) || self.pointer_down.take().as_ref() == Some(focus)
     }
 
+    pub fn interrupt_posters(&self) {
+        for offer in self.posters() {
+            offer.actions.interrupt();
+        }
+    }
+
     pub(super) fn interrupt(&mut self) {
         self.keys.armed = None;
+        self.interrupt_posters();
         self.pointer_down = None;
         self.exposure += 1;
     }
@@ -254,16 +308,53 @@ impl PictureKeys {
 }
 
 impl Description {
+    pub fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window) {
+        self.keys
+            .key_down(event, window, self.action_focused(window));
+        // Loading changes the actions on the very same card. Don't let an
+        // overlapping key turn either pending press into a different action.
+        if self.keys.enter
+            && self.keys.space
+            && self.posters().any(|offer| {
+                offer.actions.load.is_focused(window) || offer.actions.open.is_focused(window)
+            })
+        {
+            self.keys.armed = None;
+            window.prevent_default();
+            self.interrupt_posters();
+        }
+    }
+
     pub fn action_focused(&self, window: &Window) -> bool {
         self.any_action(|focus| focus.is_focused(window))
+    }
+
+    pub fn posters(&self) -> impl Iterator<Item = &PosterOffer> {
+        self.parts
+            .iter()
+            .flat_map(|part| match part {
+                Part::Prose(sections) => sections.as_slice(),
+                Part::Image(_) => &[],
+            })
+            .filter_map(|section| match section {
+                Section::Video {
+                    poster: Some(offer),
+                    ..
+                } => Some(offer.as_ref()),
+                _ => None,
+            })
     }
 
     fn any_action(&self, matches: impl Fn(&FocusHandle) -> bool) -> bool {
         self.parts.iter().any(|part| match part {
             Part::Image(p) => matches(&p.focus),
-            Part::Prose(sections) => sections
-                .iter()
-                .any(|s| matches!(s, Section::Video { focus, .. } if matches(focus))),
+            Part::Prose(sections) => sections.iter().any(|s| match s {
+                Section::Video {
+                    poster: Some(p), ..
+                } => matches(&p.actions.open) || matches(&p.actions.load),
+                Section::Video { focus, .. } => matches(focus),
+                Section::Text(_) => false,
+            }),
         })
     }
 
@@ -308,12 +399,22 @@ impl Description {
         self.parts = parts
             .into_iter()
             .map(|part| match part {
-                Projected::Prose(parts) => Part::Prose(
+                Projected::Prose(parts, prompts) => Part::Prose(
                     parts
                         .into_iter()
                         .map(|s| match s {
                             Passage::Text(text) => Section::Text(text.into()),
-                            Passage::Video { offset, name } => Section::Video {
+                            Passage::Video {
+                                offset,
+                                name,
+                                source,
+                            } => Section::Video {
+                                poster: prompts.iter().find(|p| p.source == source).map(|p| {
+                                    Box::new(PosterOffer {
+                                        actions: PosterActions::new(cx),
+                                        prompt: p.clone(),
+                                    })
+                                }),
                                 offset,
                                 name,
                                 focus: cx.focus_handle(),
@@ -406,6 +507,7 @@ impl MediaView {
     }
 
     pub fn interrupt_file_press(&mut self) {
+        self.file_exposure += 1;
         self.file_keys.armed = None;
         self.file_press.interrupt();
         for press in &self.copy_press {
@@ -418,8 +520,9 @@ impl MediaView {
             return;
         };
         description.interrupt();
-        if !description.visible.is_empty() {
+        if !description.visible.is_empty() || !description.visible_videos.is_empty() {
             description.visible.clear();
+            description.visible_videos.clear();
             if let Some(store) = &mut self.store {
                 store.suspend_panel();
             }

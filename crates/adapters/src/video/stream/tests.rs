@@ -97,6 +97,43 @@ fn reaped() {
 }
 
 #[test]
+fn shutdown_reaps_a_blocked_decoder_listing_before_return() {
+    let fake = Fake::advertising(
+        "os.mkdir(marker+'/'+str(os.getpid()))\ntime.sleep(8)",
+        "h264",
+        "sys.exit(42)",
+    );
+    let marker = fake.path.with_extension("probed");
+    let shutdown = Cancellation::default();
+    thread::scope(|scope| {
+        let signal = scope.spawn(|| {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                if let Ok(mut entries) = fs::read_dir(&marker)
+                    && let Some(Ok(entry)) = entries.next()
+                {
+                    let child = PathBuf::from("/proc").join(entry.file_name());
+                    assert!(child.exists());
+                    shutdown.cancel();
+                    return child;
+                }
+                assert!(Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let result = crate::video::process::decoders(&fake.path, &shutdown);
+        assert!(!signal.join().unwrap().exists());
+        reaped();
+        assert_eq!(result, Err(Cancelled));
+    });
+    assert_eq!(
+        crate::video::process::decoders(&fake.path, &shutdown),
+        Err(Cancelled)
+    );
+    fake.probed_once();
+}
+
+#[test]
 fn only_worker_discovery_starts_or_waits_for_the_shared_probe() {
     use crate::service::Services;
     use diffz_core::provider::WorkbenchServices;
@@ -128,8 +165,9 @@ fn only_worker_discovery_starts_or_waits_for_the_shared_probe() {
     let other = Services::new(&bin.join("second"), false).unwrap();
     assert!(services.video_decoder().is_none());
     assert!(!bin.join("ffmpeg.probed").exists());
+    let shutdown = Cancellation::default();
     thread::scope(|scope| {
-        let worker = scope.spawn(|| services.discover_video_decoder().unwrap());
+        let worker = scope.spawn(|| services.discover_video_decoder(&shutdown).unwrap());
         let deadline = Instant::now() + Duration::from_secs(2);
         while !bin.join("ffmpeg.probed").exists() {
             assert!(Instant::now() < deadline);
@@ -140,7 +178,7 @@ fn only_worker_discovery_starts_or_waits_for_the_shared_probe() {
         fs::create_dir(bin.join("ffmpeg.release")).unwrap();
         let decoder = worker.join().unwrap();
         assert!(Arc::ptr_eq(&decoder, &other.video_decoder().unwrap()));
-        let again = scope.spawn(|| other.discover_video_decoder().unwrap());
+        let again = scope.spawn(|| other.discover_video_decoder(&shutdown).unwrap());
         assert!(Arc::ptr_eq(&decoder, &again.join().unwrap()));
     });
 }
@@ -160,7 +198,10 @@ fn advertised_decoder_is_pinned_across_poster_and_stream() {
         assert!(probe.decoder().is_none());
         for _ in 0..2 {
             assert_eq!(
-                probe.discover(tool.path.parent().unwrap().as_os_str()),
+                probe.discover(
+                    tool.path.parent().unwrap().as_os_str(),
+                    &Cancellation::default()
+                ),
                 Some((tool.path.as_path(), Some(codec)))
             );
         }
@@ -204,7 +245,10 @@ fn failed_probes_are_final_and_reaped() {
         let start = Instant::now();
         for _ in 0..2 {
             assert_eq!(
-                probe.discover(tool.path.parent().unwrap().as_os_str()),
+                probe.discover(
+                    tool.path.parent().unwrap().as_os_str(),
+                    &Cancellation::default()
+                ),
                 Some((tool.path.as_path(), None))
             );
             assert!(probe.decoder().is_none());
@@ -223,7 +267,10 @@ fn a_failed_decode_does_not_try_another_codec() {
         "os.mkdir(sys.argv[0]+'.decoded')\nsys.exit(1)",
     );
     let probe = Probe::default();
-    probe.discover(fake.path.parent().unwrap().as_os_str());
+    probe.discover(
+        fake.path.parent().unwrap().as_os_str(),
+        &Cancellation::default(),
+    );
     let result = probe
         .decoder()
         .unwrap()
@@ -239,12 +286,13 @@ fn a_failed_decode_does_not_try_another_codec() {
 fn missing_installation_is_cached() {
     let dir = tempfile::tempdir().unwrap();
     let probe = Probe::default();
-    assert_eq!(probe.discover(dir.path().as_os_str()), None);
+    let shutdown = Cancellation::default();
+    assert_eq!(probe.discover(dir.path().as_os_str(), &shutdown), None);
     write_executable(
         &dir.path().join("ffmpeg"),
         "#!/bin/sh\necho ' V..... h264'\n",
     );
-    assert_eq!(probe.discover(dir.path().as_os_str()), None);
+    assert_eq!(probe.discover(dir.path().as_os_str(), &shutdown), None);
     assert!(probe.decoder().is_none());
 }
 
@@ -280,7 +328,7 @@ fn unrecognized_executable_never_falls_back_to_a_shell() {
     write_executable(&path, ": > \"$0.ran\"\nexit 44\n");
     let probe = Probe::default();
     assert_eq!(
-        probe.discover(dir.path().as_os_str()),
+        probe.discover(dir.path().as_os_str(), &Cancellation::default()),
         Some((path.as_path(), None))
     );
     let result = Ffmpeg {

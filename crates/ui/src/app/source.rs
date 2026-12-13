@@ -431,13 +431,12 @@ impl Workbench {
                 .is_some_and(|a| a.snapshot.overview.description == snapshot.overview.description)
             && media::projects_description(&snapshot)
         {
-            let services = self.services.clone();
+            let projection =
+                self.media
+                    .project_description(snapshot.clone(), self.services.clone(), cx);
             let generation = self.open_generation;
             cx.spawn(async move |this, cx| {
-                let review = snapshot.clone();
-                let parts = cx
-                    .background_spawn(async move { media::project(&review, &*services) })
-                    .await;
+                let parts = projection.await;
                 let _ = this.update(cx, |app, cx| {
                     if app.open_generation == generation {
                         app.finish_refresh(snapshot, blame, Some(parts), cx);

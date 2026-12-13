@@ -127,6 +127,11 @@ impl Gallery {
         if self.playback_focus.iter().any(|h| h.is_focused(window)) {
             return self.reveal_sample(&self.playback_anchor, cx);
         }
+        for (actions, anchor) in &self.posters {
+            if actions.load.is_focused(window) || actions.open.is_focused(window) {
+                return self.reveal_sample(anchor, cx);
+            }
+        }
         let bounds = if self.reduced_focus.is_focused(window) {
             self.reduced_pane.bounds()
         } else if self.animation_focus.iter().any(|h| h.is_focused(window)) {
@@ -432,6 +437,7 @@ impl Gallery {
                     ),
                 ),
             ),
+            self.poster_specimen(&after, cx),
         ];
         vec![
             self.range_sample(cx),
@@ -717,6 +723,37 @@ mod tests {
         paint(cx);
         cx.simulate_keystrokes("tab");
         paint(cx);
+    }
+
+    #[gpui_kit::test]
+    fn poster_actions_reveal_across_resize_and_use_only_the_sample(cx: &mut TestAppContext) {
+        let (gallery, cx) = media_gallery(cx);
+        cx.simulate_resize(size(px(1360.), px(900.)));
+        paint(cx);
+        cx.update(|w, c| gallery.read(c).posters[0].0.load.clone().focus(w, c));
+        paint(cx);
+        for viewport in [size(px(900.), px(620.)), size(px(1360.), px(900.))] {
+            cx.simulate_resize(viewport);
+            paint(cx);
+            cx.update(|w, c| {
+                let g = gallery.read(c);
+                let card = g.posters[0].1.bounds().unwrap();
+                assert_eq!(g.scroll.bounds().intersect(&card), card);
+                assert!(g.posters[0].0.load.is_focused(w));
+                w.press("tab", c);
+                assert!(gallery.read(c).posters[0].0.open.is_focused(w));
+                w.press("shift-tab", c);
+            });
+        }
+        cx.update(|w, c| w.press("enter", c));
+        paint(cx);
+        cx.update(|w, c| {
+            let g = gallery.read(c);
+            assert!(g.poster_loaded && !g.poster_opened);
+            assert!(g.posters[0].0.open.is_focused(w));
+            w.press("space", c);
+            assert!(gallery.read(c).poster_opened);
+        });
     }
 
     #[gpui_kit::test]

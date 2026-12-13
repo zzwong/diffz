@@ -608,6 +608,26 @@ fn pressure_keeps_the_same_pictures_across_image_and_text_steps(cx: &mut TestApp
         );
         assert!(!log.contains(&d.image(4).unwrap().picture.source));
     });
+
+    // Returning to the loaded file pins both sides. Leaving it for text
+    // makes those two textures available to the displaced pictures again.
+    for _ in 0..2 {
+        v.simulate_keystrokes("shift-k");
+        settle(v);
+    }
+    let pair_reads = || blobs.reads.lock().unwrap().len();
+    for _ in 0..3 {
+        let (pictures, sides) = (reads(), pair_reads());
+        assert_eq!(winners(v).len(), 1);
+        v.simulate_keystrokes("shift-j");
+        settle(v);
+        assert_eq!(winners(v).len(), 3);
+        assert_eq!((reads() - pictures, pair_reads() - sides), (2, 0));
+        v.simulate_keystrokes("shift-k");
+        settle(v);
+        assert_eq!(winners(v).len(), 1);
+        assert_eq!((reads() - pictures, pair_reads() - sides), (2, 2));
+    }
 }
 
 #[gpui_kit::test]

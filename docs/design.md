@@ -439,10 +439,11 @@ state directory and opens no review.
   containing Copy Path. Esc returns to the opener. If the cards stack or
   Before grows as it loads, the focused card stays in view. Scrolling with
   the wheel still lets you move away. If the card is taller than the pane,
-  its heading comes into view. If scrolling hides the focused picture or
-  clips a notice with Copy Path, Enter or Space reveals the card. Release
-  the key and press again to open the picture or copy the path. A click
-  on a clipped Copy Path also reveals the notice without copying. The
+  its heading comes into view. Enter or Space opens the focused picture
+  from memory even after scrolling it out of view. Clicking the visible
+  part of a picture also opens it. If scrolling clips a notice with Copy
+  Path, Enter or Space reveals it. Release the key and press again to copy
+  the path. A click on a clipped Copy Path also reveals it without copying. The
   whole notice, including the button and room for its focus ring, must
   stay visible through release.
   A different file or snapshot
@@ -578,9 +579,10 @@ state directory and opens no review.
   panel change or inactive window interrupts the press. Activating a clipped
   prompt only focuses it and brings it into view. Holding Enter or Space
   continues an accepted press without counting as another one. Each action has its own focus stop. Resizing or reflow reveals the
-  focused item without reversing ordinary scrolling. Enter or a click on a
-  picture opens the fitted viewer without comparison controls. Esc reveals the
-  same picture again. A caption inside the reserved mat and in the viewer
+  focused item without reversing ordinary scrolling. In Description, click a
+  ready picture or press Enter or Space to open it from memory, even after
+  scrolling the focused picture out of view. The viewer has no comparison
+  controls. Esc reveals the same picture again. A caption inside the reserved mat and in the viewer
   identifies an animation’s first frame or APNG default image. A reduced
   preview keeps its original dimensions in the viewer. A device refusal
   follows that occurrence between the mat and viewer, not other pictures
@@ -607,11 +609,27 @@ state directory and opens no review.
   addresses split by Markdown or surrounded by Unicode whitespace or
   character references. A space written as a character reference inside a
   query does not split the address. Code and
-  ordinary HTML examples do not become cards. A card contains no download
-  address or player and starts no read. Each description shows at most 32
+  ordinary HTML examples do not become cards. A card contains no player
+  and starts no read on its own. Each description shows at most 32
   video cards. Later uploads say “Video unavailable” in the surrounding prose
   without adding controls. The video limit is separate from the picture limit.
   Pictures keep their occurrence indices and independent Load choices.
+
+- `media/description/poster.rs`: With an optional Linux decoder, Description
+  offers Load for named MP4 uploads on the [supported routes](video.md).
+  All other videos keep the link card. `PosterCard` puts the occurrence
+  number in the Video chip and the filename beside it. Caption lines name
+  the host and each possible redirect host. A long host wraps between DNS
+  labels without losing letters. The whole card must remain visible from
+  press through release. Tab and Shift-Tab reveal the two Quiet actions.
+  Scroll input interrupts a press even if the card stays in place or
+  returns before the next frame. Resizing or overlapping activation keys
+  also interrupt a press.
+  Load moves focus to Open in Browser, which still opens only the review.
+  The fitted first frame on Base has no action. Only a checked duration
+  appears beside Open in Browser. A refusal replaces the frame with a
+  reason in words. The Media gallery uses a bundled still to show the
+  difference between a preview with and without known timing.
 - Evidence lists the supported description occurrences and verified changed
   image files. Its selector count includes both pictures in a labelled pair
   but only one entry for a file with two revisions. Each description card
@@ -628,21 +646,26 @@ state directory and opens no review.
   description projection always retires its old source and mat handles. Listing
   a file does not load either revision or accept the GitHub CLI warning.
   The two panels share one texture and one Load decision per occurrence.
-  Scrolling requests only visible permitted mats. A displaced picture
-  retries when it returns to view or when its last texture fits without
-  displacing another visible image. Switching files alone does not trigger
-  a retry. The store waits for pending reads to settle and counts both
-  retained textures and reservations. It can reuse space from offscreen
-  images and retired comparison results. Read, decode and device failures
-  do not get this retry. An identical address in another occurrence or a
-  replacement description grants no permission. This rule covers still
-  previews only. An evicted video would need fresh approval.
+  Scrolling requests only visible permitted mats. A displaced picture can
+  retry when it returns to view or when space frees up and its last texture
+  fits without displacing another visible image. The store waits for pending
+  reads to settle and counts retained textures and reservations. Leaving a
+  loaded image file for text makes its pair reclaimable. Under pressure,
+  that step can fetch approved pictures over the network again and evict
+  the pair. Returning to the image can read both sides again. Each round
+  trip can repeat those reads. Approval still covers only that occurrence,
+  not another copy of its address or a replacement description. Read, decode
+  and device failures do not get this retry. An evicted video always needs
+  a fresh Load.
 
   Only adjacent Before and After labels pair: matching heading levels,
   standalone labels or the two image labels. Neither filenames nor order
   alone are labels. A lone caption still names its image. Competing labels
   and pictures in the original Markdown count even inside links and lists
   or beyond the 32-image limit. These checks never authorize a read.
+  Enter or Space opens a ready, unpaired picture from memory even after
+  scrolling it out of view. Esc reveals the same mat. A paired picture
+  still requires a visible opener because it can request its partner.
   A blocked or failed partner removes the comparison hint and leaves the
   usable picture to open alone. Otherwise an approved image opens alone
   until its partner has permission too. Then either opens `picture_pair_overlay`: two equal-width

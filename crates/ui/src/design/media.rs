@@ -783,30 +783,14 @@ impl RenderOnce for MediaCard {
         if let (true, Some(open)) = (opens, self.on_open.clone()) {
             let ring = focus_ring(skin, Ground::Base);
             let tip = super::watch_tip(window, cx);
+            let slot = self.measure.clone();
             let target = self.scroll.zip(self.measure);
-            let visible = move |window: &Window| {
-                let Some((scroll, slot)) = &target else {
-                    return true;
-                };
-                let Some(card) = slot.bounds() else {
-                    return false;
-                };
-                let pane = scroll.bounds();
-                // A tall image cannot fit. Require its heading and as much of
-                // the card as a normal focus reveal can bring into view.
-                let height = card.size.height.min(pane.size.height - SPACE_8 * 2.);
-                if height > px(0.)
-                    && card.top() >= pane.top()
-                    && card.top() + height <= pane.bottom()
-                    && card.left() >= pane.left()
-                    && card.right() <= pane.right()
-                {
-                    return !tip.get().is_some_and(|t| t.intersects(&card));
-                }
-                reveal_media_bounds(scroll, card.dilate(SPACE_8), window);
-                false
+            let covered = move || {
+                slot.as_ref()
+                    .and_then(AnchorSlot::bounds)
+                    .is_some_and(|card| tip.get().is_some_and(|t| t.intersects(&card)))
             };
-            let pressed = visible.clone();
+            let pressed = covered.clone();
             frame = tab_stop(frame, self.focus.as_ref())
                 .cursor_pointer()
                 // GPUI arms the click on key down and fires it on release. A
@@ -814,15 +798,23 @@ impl RenderOnce for MediaCard {
                 .capture_key_down(move |event, window, _| {
                     if matches!(event.keystroke.key.as_str(), "enter" | "space")
                         && !event.keystroke.modifiers.modified()
-                        && (event.is_held || !pressed(window))
+                        && (event.is_held || pressed())
                     {
                         window.prevent_default();
                     }
                 })
                 .on_click(move |event, window, cx| {
-                    if !matches!(event, ClickEvent::Keyboard(_)) || visible(window) {
-                        open(event, window, cx);
+                    if matches!(event, ClickEvent::Keyboard(_)) && covered() {
+                        return;
                     }
+                    // A ready image opens from memory. Reveal its opener without
+                    // waiting for another paint or a second press.
+                    if let Some((scroll, slot)) = &target
+                        && let Some(card) = slot.bounds()
+                    {
+                        reveal_media_bounds(scroll, card.dilate(SPACE_8), window);
+                    }
+                    open(event, window, cx);
                 });
             frame = if self.shown == Shown::Focus {
                 frame.shadow(ring)

@@ -1,5 +1,5 @@
 //! The GUI receives typed services instead of subprocesses or SQL handles.
-use crate::review_details::description::{Access, Failure, Source};
+use crate::review_details::description::{Access, Failure, Source, VideoPrompt, VideoSource};
 use crate::scope::{
     LocalAction, ReviewScope, ScopeOptions, ScopeResult, ScopedComparison, Unavailable,
 };
@@ -183,14 +183,39 @@ impl From<&str> for ServiceError {
 /// Call synchronous implementations from a bounded worker, never during GPUI update or render.
 pub trait WorkbenchServices: Send + Sync {
     /// Worker only, after video eligibility checks. May block on the first local
-    /// probe. Availability does not grant permission to fetch bytes.
-    fn discover_video_decoder(&self) -> Option<Arc<dyn crate::media::video::Decoder>> {
+    /// probe. Only process shutdown can interrupt the shared discovery.
+    fn discover_video_decoder(
+        &self,
+        _shutdown: &Cancellation,
+    ) -> Option<Arc<dyn crate::media::video::Decoder>> {
         self.video_decoder()
     }
 
     /// Cache only for rendering and dispatch. Never start or wait for a probe.
     fn video_decoder(&self) -> Option<Arc<dyn crate::media::video::Decoder>> {
         None
+    }
+
+    /// Check the literal and cache without starting or waiting for discovery.
+    /// Only a worker holding a shared media slot may act on a positive result.
+    fn needs_video_discovery(&self, _: &Arc<Snapshot>, _: &VideoSource) -> bool {
+        false
+    }
+
+    /// Recheck the literal and cached availability without starting or waiting for discovery.
+    fn video_prompt(&self, _: &Arc<Snapshot>, _: &VideoSource) -> Option<VideoPrompt> {
+        None
+    }
+
+    /// A response is not a preview until the byte decoder admits it.
+    fn read_video_poster(
+        &self,
+        _: &Arc<Snapshot>,
+        _: &VideoSource,
+        _: VideoPrompt,
+        _: Cancellation,
+    ) -> Result<crate::media::video::Poster, crate::review_details::description::VideoFailure> {
+        Err(crate::review_details::description::VideoFailure::Request)
     }
 
     /// Classify without DNS. Show the exact host in `Access::Load` before requesting consent.

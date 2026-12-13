@@ -1,5 +1,7 @@
 use super::*;
 use gpui_kit::component::ElementExt;
+mod poster;
+pub(crate) use poster::*;
 
 /// The action opens the review. Neither the card nor its callback takes a media URL.
 pub(crate) fn description_video(
@@ -47,7 +49,7 @@ pub(crate) fn description_video(
                 .child(chip(("video-chip", id), "Video", None, skin, on).test_support())
                 .child(action),
         )
-        .on_prepaint(move |bounds, window, cx| prompt.measure(bounds, window, cx))
+        .on_prepaint(move |bounds, window, cx| prompt.measure_video(bounds, window, cx))
 }
 
 pub(crate) enum ImageMat {
@@ -138,10 +140,13 @@ impl PromptLayout {
 #[derive(Clone, Default)]
 pub(crate) struct PromptPress(Rc<Exposure>);
 
+type VideoGeometry = (Bounds<Pixels>, Bounds<Pixels>, Size<Pixels>, Point<Pixels>);
+
 #[derive(Default)]
 struct Exposure {
     pointer: std::cell::Cell<bool>,
     keyboard: std::cell::Cell<bool>,
+    video_layout: std::cell::Cell<Option<VideoGeometry>>,
 }
 
 impl PromptPress {
@@ -189,6 +194,22 @@ impl Prompt {
             focus: focus.cloned(),
             press,
         }
+    }
+
+    fn measure_video(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        let geometry = (
+            bounds,
+            self.scroll.bounds(),
+            window.viewport_size(),
+            self.scroll.offset(),
+        );
+        if self.press.0.video_layout.replace(Some(geometry)) != Some(geometry)
+            || !window.is_window_active()
+            || !window.is_visible()
+        {
+            self.press.interrupt();
+        }
+        self.measure(bounds, window, cx);
     }
 
     pub(super) fn measure(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {

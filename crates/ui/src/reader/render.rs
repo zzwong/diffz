@@ -396,7 +396,7 @@ impl Render for Workbench {
                     .file_keys
                     .key_down(event, w, a.media.file_action_focused(w));
                 if let Some(d) = &mut a.media.description {
-                    d.keys.key_down(event, w, d.action_focused(w));
+                    d.key_down(event, w);
                 }
                 a.handle_keys(event, w, c);
             }))

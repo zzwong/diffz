@@ -33,7 +33,51 @@ pub enum Block {
 
 pub enum Passage {
     Text(String),
-    Video { offset: usize, name: String },
+    Video {
+        offset: usize,
+        name: String,
+        source: VideoSource,
+    },
+}
+
+/// Only an admitted literal card can supply a video address. Never convert a
+/// display name, image source or saved permission to a video request.
+#[derive(Clone, PartialEq, Eq)]
+pub struct VideoSource {
+    literal: Source,
+    number: usize,
+}
+
+impl VideoSource {
+    pub fn number(&self) -> usize {
+        self.number
+    }
+
+    pub fn address<'a>(&self, current: &'a Arc<Snapshot>) -> Option<&'a str> {
+        self.literal.address(current)
+    }
+
+    pub fn offset(&self) -> usize {
+        self.literal.address.start
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct VideoRoute {
+    pub host: &'static str,
+    pub redirects: &'static [&'static str],
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct VideoPrompt {
+    pub source: VideoSource,
+    pub route: VideoRoute,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum VideoFailure {
+    Request,
+    Preview(crate::media::video::Failure),
 }
 
 pub struct Picture {
@@ -263,7 +307,7 @@ pub fn blocks(review: &Arc<Snapshot>) -> Vec<Block> {
                 return Some(end);
             }
             if let Some(video) = videos.remove(&at) {
-                return Some(prose.video(body, visible, at, video));
+                return Some(prose.video(review, body, visible, at, video));
             }
             links.write(at, visible, &mut prose.withheld)
         }),
