@@ -1288,3 +1288,56 @@ fn review_saved_before_the_commit_list_keeps_its_id() {
     assert_eq!(reopened.snapshot.id, legacy.id);
     assert_eq!(reopened.snapshot.overview.commits, current.overview.commits);
 }
+
+#[cfg(unix)]
+#[test]
+fn staged_double_capture_compares_parsed_changes_when_git_bytes_differ() {
+    let repo = repository();
+    let bin = tempfile::tempdir().unwrap();
+    let program = bin.path().join("git");
+    for change in [false, true] {
+        let count = bin.path().join("reads");
+        std::fs::write(&count, "").unwrap();
+        // A varying preamble is ignored by the parser. A varying row must
+        // exhaust all three retries even when HEAD stays the same.
+        fake_cli::write_executable(
+            &program,
+            &format!(
+                r#"#!/bin/sh
+set -eu
+for arg in "$@"; do
+    if [ "$arg" = diff ]; then
+        reads="$(dirname "$0")/reads"
+        echo x >> "$reads"
+        n=$(wc -l < "$reads")
+        printf 'preamble %s\ndiff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+%s\n' "$n" "{row}"
+        exit 0
+    fi
+done
+exec git "$@"
+"#,
+                row = if change { "$n" } else { "stable" },
+            ),
+        );
+        let result = LocalGit::new(program.clone()).snapshot(
+            repo.path(),
+            LocalMode::Staged,
+            Cancellation::default(),
+        );
+        if change {
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("changed during capture")
+            );
+        } else {
+            let s = result.unwrap();
+            assert_eq!(&*s.patch.files[0].hunks[0].rows[1].text, "stable");
+        }
+        assert_eq!(
+            std::fs::read_to_string(count).unwrap().lines().count(),
+            if change { 6 } else { 2 }
+        );
+    }
+}

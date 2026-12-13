@@ -138,6 +138,16 @@ impl LocalGit {
         attr_source: Option<&str>,
         cancel: Cancellation,
     ) -> Result<PatchReport> {
+        let raw = self.patch_bytes(root, extra, attr_source, cancel)?;
+        Ok(parse_patch(&raw, ParseLimits::default())?)
+    }
+    fn patch_bytes(
+        &self,
+        root: &Path,
+        extra: Vec<OsString>,
+        attr_source: Option<&str>,
+        cancel: Cancellation,
+    ) -> Result<Vec<u8>> {
         let mut args: Vec<OsString> = [
             // The counted patch parser requires a prefix even on blank context rows.
             "-c",
@@ -173,10 +183,7 @@ impl LocalGit {
             args.push("--ignore-submodules=none".into());
         }
         args.extend(extra);
-        Ok(parse_patch(
-            &Self::run_request(request, args, cancel)?,
-            ParseLimits::default(),
-        )?)
+        Self::run_request(request, args, cancel)
     }
     /// Reproduce the ordinary comparison, including worktree attributes and ignored gitlinks.
     pub(crate) fn capture_patch(
@@ -298,36 +305,42 @@ impl LocalGit {
                         .then(|| self.resolve(&root, "HEAD", cancel).ok())
                         .flatten()
                 };
+                let read = || {
+                    let args = if staged {
+                        vec!["--cached".into(), "--".into()]
+                    } else {
+                        vec!["--".into()]
+                    };
+                    self.patch_bytes(&root, args, None, cancel.clone())
+                };
+                let extras = |patch: &PatchReport| {
+                    if staged {
+                        Ok(Vec::new())
+                    } else {
+                        self.untracked(&root, patch, cancel.clone())
+                    }
+                };
                 for _ in 0..3 {
                     let before = base(cancel.clone());
-                    let mut a = self.patch(
-                        &root,
-                        if staged {
-                            vec!["--cached".into(), "--".into()]
+                    let first = read()?;
+                    let mut a = parse_patch(&first, ParseLimits::default())?;
+                    let untracked = extras(&a)?;
+                    // Equal Git bytes parse identically. On a mismatch, preserve the
+                    // parsed comparison for differences such as ignored preambles.
+                    let stable = {
+                        let second = read()?;
+                        if first == second {
+                            untracked == extras(&a)?
                         } else {
-                            vec!["--".into()]
-                        },
-                        None,
-                        cancel.clone(),
-                    )?;
-                    if !staged {
-                        self.untracked(&root, &mut a, cancel.clone())?;
-                    }
-                    let mut b = self.patch(
-                        &root,
-                        if staged {
-                            vec!["--cached".into(), "--".into()]
-                        } else {
-                            vec!["--".into()]
-                        },
-                        None,
-                        cancel.clone(),
-                    )?;
-                    if !staged {
-                        self.untracked(&root, &mut b, cancel.clone())?;
-                    }
+                            let b = parse_patch(&second, ParseLimits::default())?;
+                            let other = extras(&b)?;
+                            a == b && untracked == other
+                        }
+                    };
+                    drop(first);
                     let after = base(cancel.clone());
-                    if before == after && serde_json::to_vec(&a)? == serde_json::to_vec(&b)? {
+                    if before == after && stable {
+                        a.files.extend(untracked);
                         let s = Snapshot::with_origin(
                             format!(
                                 "{} · {} (double-captured)",
@@ -551,7 +564,13 @@ impl LocalGit {
             cancel,
         )?)
     }
-    fn untracked(&self, root: &Path, patch: &mut PatchReport, cancel: Cancellation) -> Result<()> {
+    fn untracked(
+        &self,
+        root: &Path,
+        patch: &PatchReport,
+        cancel: Cancellation,
+    ) -> Result<Vec<FileChange>> {
+        let mut files = Vec::new();
         let names = self.run(
             root,
             vec![
@@ -686,9 +705,9 @@ impl LocalGit {
                     digest(&[b"untracked-binary-v1", &bytes])
                 ));
             }
-            patch.files.push(f);
+            files.push(f);
         }
-        Ok(())
+        Ok(files)
     }
 }
 /// Reads `git log -z --name-status` in the format `commits` asks for, newest commit first.
