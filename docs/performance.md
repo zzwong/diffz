@@ -104,7 +104,8 @@ window uses FIFO. The wgpu surface configuration requests maximum frame latency
 observation, as recorded in the Wayland baseline below.
 
 On Linux/glibc, diffz schedules glibc `malloc_trim(0)` on a background thread
-three seconds after an active snapshot is replaced. A later replacement cancels
+three seconds after the first snapshot is installed or an active snapshot is
+replaced. A later replacement cancels
 the pending trim. Starting another accepted source load also cancels it to avoid
 allocator contention; a failed load or an offered revision reschedules against
 the active snapshot. The delay lets snapshot readers finish and release old data

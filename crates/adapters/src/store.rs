@@ -24,7 +24,8 @@ fn encode_snapshot(s: &Snapshot) -> Result<Vec<u8>> {
     }
     // Opening a review waits for this write before the first content frame.
     // Batch serde's small writes without keeping a second, uncompressed snapshot.
-    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    // Level 2 keeps match searching, which matters for repeated row fields.
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(2));
     let mut buffered = std::io::BufWriter::with_capacity(64 * 1024, &mut encoder);
     serde_json::to_writer(&mut buffered, s)?;
     // Drain the buffer without forcing a zlib sync flush before finish.
