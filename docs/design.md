@@ -299,8 +299,37 @@ state directory and opens no review.
   on the same hunk side. Request decoration only where the excerpt meets
   the visible pane. Cancel work when its last visible reader leaves. Charge
   repeated parses and different hunks to one budget for the open review;
-  once spent, keep the verified lines readable without decoration. See Rows for both sides and
-  the unavailable state.
+  once spent, keep the verified lines readable without decoration. See Rows
+  for both sides and the unavailable state.
+
+  A **Suggested change** in a line thread uses the same signs, fills and
+  syntax inks under a CaptionStrong heading. Show the thread root's entire
+  verified range as removals, then the proposed lines as additions. Wrap
+  instead of clamping. A reply cannot move that range. Without a unique,
+  verified root, explain why only additions appear. An empty block proposes
+  deletion; one blank line gets a plus sign. Count suggestions in Comments
+  and keep each one between the surrounding paragraphs in the reader.
+  Recognize only complete, top-level triple-backtick `suggestion` blocks in
+  the original message. Never offer to apply them. In the Comments reader,
+  copy rendered paragraphs and suggested changes in reading order, including
+  across replies. Take one source range per suggestion. Keep tabs, indentation,
+  blank lines and line endings, not the signs or the visual line wraps. Solve
+  each selected token against the selection fill, even for part of a token.
+
+  Separate prose blocks share the first visible definition for a reference.
+  Reuse only definitions that still parse on their own, once per block that
+  uses them. Limit the added Markdown to 128 KiB per message. A reference
+  without its definition can appear as literal text. Never load images here.
+
+  Request syntax only for a visible side, sharing the excerpt work budget.
+  Keep spans for the first 96 proposed lines. Removals use the shared cache
+  of up to 96 lines per hunk side, with up to 512 spans per line starting
+  before byte 512. These limits affect colour, not the text.
+  A short suggestion can repeat a large range, so the reader also limits
+  layout to 128 suggestions and a 2 MiB allowance for their source text,
+  counting an extra 128 bytes per line. Show a notice rather than a partial
+  change when a limit is reached. The Rows page shows single and multiple
+  lines, deletion and an unavailable original.
 - `frames.rs`: `PanelHeader`, `TitleSelector` (a panel's title as a control
   that opens a menu of the panel's kinds), `panel_summary` with `summary_cell`
   buttons, `Overlay` (a centred modal, Picker

@@ -10,6 +10,7 @@ use std::{
 pub(super) mod html;
 mod links;
 mod markup;
+pub(super) use markup::Document;
 mod pairs;
 #[cfg(test)]
 mod tests;
