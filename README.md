@@ -41,20 +41,26 @@ curl -fsSL https://zzwong.github.io/diffz/install.sh | sh
 [Read the installer first](https://zzwong.github.io/diffz/install.sh).
 It checks the download against `SHA256SUMS` before installing the latest release.
 
-- On x86_64 Linux, it uses `dnf` for a matching Fedora RPM, `apt-get` for a
-  matching Debian or Ubuntu DEB, and `pacman` for Arch Linux and derivatives
-  such as Omarchy. It uses `sudo` unless you are root.
-- If no package or package manager matches, or you pass `--user`, it unpacks
-  the Linux tarball into `~/.local/bin` and `~/.local/share` without `sudo`.
-  The tarball needs [runtime libraries](docs/linux.md) compatible with the
-  Fedora build. Put the bin directory on your desktop session's `PATH` so
-  the launcher can find `diffz`.
+- On x86_64 Linux, it uses `dnf` for Fedora, `apt-get` for Debian and Ubuntu,
+  and `pacman` for Arch Linux and derivatives such as Omarchy. It uses `sudo`
+  unless you are root. Debian and Ubuntu derivatives such as Linux Mint get
+  the DEB for their base release when the installer recognizes its codename.
+- On OSTree systems and SteamOS, with `--user`, or when no package or manager
+  matches, it uses the portable archive without `sudo`. It runs `diffz --version`
+  before copying files to `~/.local/bin` and `~/.local/share`. Put the bin
+  directory on your desktop session's `PATH` so the launcher can find `diffz`.
 - On Apple Silicon with macOS 15 or newer, it copies `Diffz.app` from the DMG
   to `/Applications`, or to `~/Applications` with `--user` or if you cannot
   write to `/Applications`.
 
+**The Linux portable archive requires glibc 2.43 or newer** and compatible
+[runtime libraries](docs/linux.md). Check with `ldd --version`. On Debian 12,
+Debian 13 and Ubuntu 24.04, use the matching DEB without `--user` or
+[build from source](#build-from-source). Their system glibc is too old.
+
 `--dry-run` downloads only `SHA256SUMS` and prints the asset, URLs, checksum
-and commands. Use `--version` to pin a release. These two previews are equivalent:
+and commands. Pin a release with `--version` to allow a package downgrade.
+These two previews are equivalent:
 
 ```sh
 curl -fsSL https://zzwong.github.io/diffz/install.sh | sh -s -- --user --version 0.4.2 --dry-run
@@ -81,6 +87,7 @@ rm -f "${XDG_BIN_HOME:-$HOME/.local/bin}/diffz" \
   "$data/metainfo/io.github.zzwong.Diffz.metainfo.xml" \
   "$data/licenses/diffz/LICENSE" \
   "$data/doc/diffz/THIRD_PARTY_NOTICES.md"
+rmdir "$data/doc/diffz" "$data/licenses/diffz" 2>/dev/null || :
 ```
 
 ### Linux packages

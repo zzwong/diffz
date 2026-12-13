@@ -18,7 +18,8 @@ main() {
         printf '%s\n' 'Usage: sh install.sh [--user] [--version V] [--dry-run] [--help]' \
             '  --user       Install in your home directory (DIFFZ_USER=1).' \
             '  --version V  Choose a release such as 0.4.2 (DIFFZ_VERSION=V).' \
-            '  --dry-run    Download only SHA256SUMS and show commands (DIFFZ_DRY_RUN=1).'
+            '  --dry-run    Download only SHA256SUMS and show commands (DIFFZ_DRY_RUN=1).' \
+            '  -h, --help   Show this help.'
     }
 
     while [ "$#" -gt 0 ]; do
@@ -29,7 +30,7 @@ main() {
                 [ -n "${2:-}" ] || die 'Give a version, for example --version 0.4.2.'
                 version=$2
                 shift ;;
-            --help) usage; exit 0 ;;
+            -h|--help) usage; exit 0 ;;
             *) die "Unknown option: $1. See --help." ;;
         esac
         shift
@@ -38,6 +39,7 @@ main() {
         [01]:[01]) ;;
         *) die 'Set DIFFZ_USER and DIFFZ_DRY_RUN to 0 or 1.' ;;
     esac
+    case $version in v?*) version=${version#v} ;; esac
     case $version in
         '') base=$releases/latest/download ;;
         *[!0-9.]*|.*|*.|*..*|*.*.*.*) die 'Use a version such as 0.4.2.' ;;
@@ -46,25 +48,57 @@ main() {
     esac
 
     linux_package() {
-        [ "$user" = 0 ] && [ -r /etc/os-release ] || return 0
-        ID='' ID_LIKE='' VERSION_ID=''
+        if [ -e /run/ostree-booted ]; then
+            reason='This is an image-based ostree system.'
+            return
+        fi
+        os_release=/etc/os-release
+        if [ ! -r "$os_release" ]; then os_release=/usr/lib/os-release; fi
+        [ -r "$os_release" ] || return 0
+        ID='' ID_LIKE='' VERSION_ID='' UBUNTU_CODENAME='' VERSION_CODENAME=''
         # shellcheck source=/dev/null
-        . /etc/os-release
+        . "$os_release"
+        if [ "$ID" = steamos ]; then
+            reason='SteamOS uses a read-only system image.'
+            return
+        fi
+        [ "$user" = 0 ] || return 0
+
+        # A derivative's own VERSION_ID does not identify its base distribution.
+        deb=''
         case "$ID $ID_LIKE " in
             'fedora '*) manager=dnf; suffix=.fc$VERSION_ID.x86_64.rpm ;;
-            'debian '*|'ubuntu '*) manager=apt-get; suffix=.$ID${VERSION_ID}_amd64.deb ;;
+            'debian '*|'ubuntu '*) deb=$ID$VERSION_ID ;;
             'arch '*|*' arch '*) manager=pacman; suffix=-x86_64.pkg.tar.zst ;;
+            *' ubuntu '*)
+                case $UBUNTU_CODENAME in
+                    noble) deb=ubuntu24.04 ;;
+                    resolute) deb=ubuntu26.04 ;;
+                esac ;;
+            *' debian '*)
+                case $VERSION_CODENAME in
+                    bookworm) deb=debian12 ;;
+                    trixie) deb=debian13 ;;
+                esac ;;
         esac
+        if [ -n "$deb" ]; then manager=apt-get; suffix=.${deb}_amd64.deb; fi
         if [ -n "$manager" ] && ! command -v "$manager" >/dev/null; then
+            reason="Could not find $manager."
             manager=''
         fi
     }
 
     platform=$(uname -s)-$(uname -m)
-    manager=''
+    manager='' reason=''
+    if [ "$platform" = Darwin-x86_64 ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then
+        platform=Darwin-arm64
+    fi
     case $platform in
         Linux-x86_64) portable=-linux-x86_64.tar.gz; linux_package ;;
-        Darwin-arm64) portable=-macos-arm64.dmg ;;
+        Darwin-arm64)
+            macos=$(sw_vers -productVersion)
+            [ "${macos%%.*}" -ge 15 ] || die 'Update to macOS 15 or newer to install diffz.'
+            portable=-macos-arm64.dmg ;;
         *) die "No build for $platform. See $releases or build from source: https://github.com/zzwong/diffz#build-from-source" ;;
     esac
 
@@ -97,9 +131,9 @@ main() {
     download() {
         file=$1
         if command -v curl >/dev/null; then
-            set -- curl -qfsSL -o "$file" "$base/$file"
+            set -- curl -qfsSL --proto '=https' --tlsv1.2 -o "$file" "$base/$file"
         elif command -v wget >/dev/null; then
-            # Keep wget's HSTS file private without requiring GNU-only options.
+            # A private HOME confines wget's HSTS file. Use proxy variables instead of ~/.wgetrc.
             set -- env HOME="$tmp" wget -q -O "$file" "$base/$file"
         else
             die 'Install curl or wget and try again.'
@@ -138,9 +172,19 @@ main() {
             asset=$fallback
             expected=$fallback_sum
             manager=''
+            if [ "$platform" = Linux-x86_64 ]; then
+                if [ "$user" = 0 ] || [ -n "$reason" ]; then
+                    printf '%s Using the portable user install.\n' "${reason:-No package matches this system.}"
+                fi
+                if [ "$(id -u)" = 0 ]; then printf 'Running as root. The user install uses %s.\n' "$HOME"; fi
+            fi
         fi
         case $expected in *[!0-9a-f]*) die "Invalid checksum. Check $releases." ;; esac
         [ "${#expected}" = 64 ] || die "Invalid checksum. Check $releases."
+        # A new latest release can appear between the two requests.
+        release=${asset#diffz?}
+        release=${release%%-*}
+        base=$releases/download/v$release
         printf '%s\nSHA256: %s\n' "$asset" "$expected"
     }
 
@@ -157,22 +201,58 @@ main() {
         [ "${actual%% *}" = "$expected" ] || die "Checksum mismatch for $asset. Retry or check $releases."
     }
 
-    install_package() {
+    # DNF and pacman accept older local packages without asking for an explicit downgrade.
+    is_downgrade() {
         case $manager in
-            dnf) set -- dnf install -y --setopt=install_weak_deps=False "./$asset" ;;
-            apt-get) set -- apt-get install -y --no-install-recommends "./$asset" ;;
-            pacman) set -- pacman -U --noconfirm "./$asset" ;;
+            dnf)
+                current=$(rpm -q --qf '%{EPOCHNUM}:%{VERSION}-%{RELEASE}' diffz 2>/dev/null) || return 1
+                target=${asset#diffz-}
+                target=0:${target%.x86_64.rpm}
+                # RPM compares epoch, version and release. Keep macro syntax out of its operands.
+                case $current$target in *[!a-zA-Z0-9.:_+~^-]*) die 'Check the installed diffz RPM version.' ;; esac
+                newer=$(rpm --eval "%{expr:v\"$current\" > v\"$target\"}") || die 'Check the installed diffz RPM version.'
+                [ "$newer" = 1 ] ;;
+            apt-get)
+                current=$(dpkg-query -W -f='${db:Status-Status} ${Version}' diffz 2>/dev/null) || return 1
+                case $current in 'installed '*) current=${current#installed } ;; *) return 1 ;; esac
+                # Release filenames substitute a dot for Debian's revision separator.
+                target=${asset#diffz_}
+                dpkg --compare-versions "$current" gt "${target%"$suffix"}~$deb" ;;
+            pacman)
+                current=$(pacman -Q diffz 2>/dev/null) || return 1
+                target=${asset#diffz-}
+                order=$(vercmp "${current#diffz }" "${target%"$suffix"}") || die 'Check that vercmp is installed and retry.'
+                [ "$order" -gt 0 ] ;;
         esac
-        if [ "$(id -u)" != 0 ]; then set -- sudo "$@"; fi
-        run "$@" || die 'Check your package manager and permissions, or try --user.'
     }
 
-    # Recursive cp can write through a destination symlink, even with -f.
+    install_package() {
+        hint='Check your package manager and permissions, then retry.'
+        case $manager in
+            dnf) set -- dnf install -y --setopt=install_weak_deps=False ;;
+            apt-get)
+                set -- apt-get install -y --no-install-recommends
+                hint='Refresh package lists with sudo apt-get update and retry.' ;;
+            pacman) set -- pacman -U --noconfirm ;;
+        esac
+        if is_downgrade; then
+            [ -n "$version" ] || die "A newer package is installed. Use --version $release to downgrade."
+            printf 'Requested downgrade to diffz %s.\n' "$version"
+            if [ "$manager" = apt-get ]; then set -- "$@" --allow-downgrades; fi
+        fi
+        if [ "$(id -u)" != 0 ]; then set -- sudo "$@"; fi
+        run "$@" "./$asset" || die "$hint"
+    }
+
+    # Check every destination before the first write. Directory links are intentional.
     check_share_paths() {
         for source in "$1"/*; do
-            dest=$data/${source#usr/share/}
-            [ ! -L "$dest" ] || die "Move the symbolic link at $dest and retry."
-            if [ -d "$source" ]; then check_share_paths "$source"; fi
+            dest=$data/${source#unpack/usr/share/}
+            if [ -d "$source" ]; then
+                check_share_paths "$source"
+            elif [ -L "$dest" ]; then
+                die "Move the symbolic link at $dest and retry."
+            fi
         done
     }
 
@@ -181,11 +261,32 @@ main() {
         data=${XDG_DATA_HOME:-$HOME/.local/share}
         case $bin in /*) ;; *) die 'Use an absolute path for XDG_BIN_HOME.' ;; esac
         case $data in /*) ;; *) die 'Use an absolute path for XDG_DATA_HOME.' ;; esac
-        run tar -xzf "$asset" || die 'Check tar and available disk space, then retry.'
-        if [ "$dry" = 0 ]; then check_share_paths usr/share; fi
+        # The archive's ./ entry must not change the private directory's permissions.
+        run mkdir unpack
+        run tar -xzf "$asset" -C unpack || die 'Check tar and available disk space, then retry.'
+        run ./unpack/usr/bin/diffz --version || {
+            if [ "$?" = 126 ]; then die 'Set TMPDIR to a directory that allows execution and retry.'; fi
+            die 'The portable build needs glibc 2.43 or newer and compatible system libraries.
+Check with ldd --version. Use a distro package or build from source: https://github.com/zzwong/diffz#installing'
+        }
+        if [ "$dry" = 0 ]; then check_share_paths unpack/usr/share; fi
         run mkdir -p "$bin" "$data" || die "Check write access to $bin and $data."
-        run cp -R usr/share/. "$data/" || die "Check write access to $data."
-        run mv -f usr/bin/diffz "$bin/" || die "Check write access to $bin."
+        # Recursive cp can reject linked directories. Pass the same loop to the preview.
+        # shellcheck disable=SC2016
+        run sh -ec '
+            copy_tree() {
+                mkdir -p "$2"
+                for path in "$1"/*; do
+                    if [ -d "$path" ]; then
+                        copy_tree "$path" "$2/${path##*/}"
+                    else
+                        cp "$path" "$2/"
+                    fi
+                done
+            }
+            copy_tree unpack/usr/share "$1"
+        ' sh "$data" || die "Check write access to $data."
+        run mv -f unpack/usr/bin/diffz "$bin/" || die "Check write access to $bin."
         if [ -f "$data/applications/mimeinfo.cache" ] && command -v update-desktop-database >/dev/null; then
             run update-desktop-database "$data/applications" || printf 'Could not refresh the desktop cache.\n'
         fi
@@ -234,10 +335,8 @@ main() {
         apps=/Applications
         if [ "$user" = 1 ] || [ ! -w "$apps" ]; then apps=$HOME/Applications; fi
         # Keep the staged bundle on the destination volume so replacement is a rename.
-        if [ "$dry" = 0 ]; then
-            parent=$apps
-            if [ ! -d "$apps" ]; then parent=$HOME; fi
-        fi
+        parent=$apps
+        if [ ! -d "$apps" ]; then parent=$HOME; fi
     fi
     case $parent in /*) ;; *) die 'Use an absolute path for TMPDIR and HOME.' ;; esac
     tmp=$(mktemp -d "$parent/.diffz.XXXXXXXX") || die "Check write access and space in $parent."
@@ -247,6 +346,9 @@ main() {
     cd "$tmp"
     download SHA256SUMS
     select_asset
+    if [ -n "$manager" ] && [ "$dry" = 0 ] && [ "$(id -u)" != 0 ] && ! command -v sudo >/dev/null; then
+        die 'Install sudo or run the package install as root.'
+    fi
     download "$asset"
     verify
     if [ -n "$manager" ]; then
