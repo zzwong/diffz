@@ -1,6 +1,7 @@
 //! Pinned reads use local objects without replace refs, grafts or lazy fetching.
 use super::*;
 use diffz_core::scope::{Oid, ScopeCommit, ScopeResult, Unavailable::*};
+use std::collections::HashMap;
 
 pub(crate) struct LocalPins<'a> {
     pub snapshot: &'a SnapshotId,
@@ -217,48 +218,47 @@ impl LocalGit {
         prior: Option<&Oid>,
         cancel: &Cancellation,
     ) -> ScopeResult<()> {
-        // A range would also change the attribute source. Only expose ignored
-        // submodules so a visible binary change still matches the saved patch.
-        let with_links = |from: &Oid, renames: bool| {
-            let mut args = vec!["--ignore-submodules=none".into()];
-            if !renames {
-                args.push("--no-renames".into());
-            }
-            args.extend([from.as_str().into(), pins.head.as_str().into(), "--".into()]);
-            self.patch(pins.root, args, None, cancel.clone())
-                .map_err(|_| Unverified)
+        // Inspect tree entries, not a second text patch: expanding an unchanged
+        // rename can make unrelated blob contents exceed the patch parser's limits.
+        let covered = |from: &Oid| {
+            let raw = self
+                .run(
+                    pins.root,
+                    [
+                        "diff",
+                        "--raw",
+                        "-z",
+                        "--no-abbrev",
+                        "--no-renames",
+                        "--no-relative",
+                        "--no-ext-diff",
+                        "--no-textconv",
+                        "--submodule=short",
+                        "--ignore-submodules=none",
+                        from.as_str(),
+                        pins.head.as_str(),
+                        "--",
+                    ]
+                    .map(Into::into)
+                    .into(),
+                    cancel.clone(),
+                )
+                .map_err(|_| Unverified)?;
+            gitlinks_shown(
+                &raw,
+                pins.head.as_str().len(),
+                &snapshot.patch,
+                from == &pins.base,
+            )
         };
-        if !snapshot.matches_patch(&with_links(&pins.base, true)?) {
+        if !covered(&pins.base)? {
             return Err(HiddenSubmodule);
         }
-        // A link can return to its original value or disappear since the prior
-        // completion, leaving no trace in the full base-to-head comparison.
-        if let Some(from) = prior.filter(|oid| *oid != &pins.base && *oid != &pins.head) {
-            // The two comparisons share a destination, not necessarily an old
-            // pointer. A pure rename omits both modes and IDs, so expand moves.
-            fn links(patch: &PatchReport) -> impl Iterator<Item = (&RepoPath, Option<&str>)> {
-                patch
-                    .files
-                    .iter()
-                    .filter(|f| f.content == ContentKind::Submodule)
-                    .map(|f| (f.path(), f.new_oid.as_deref()))
-            }
-            let expanded;
-            let full = if snapshot
-                .patch
-                .files
-                .iter()
-                .any(|f| f.kind == ChangeKind::Renamed)
-            {
-                expanded = with_links(&pins.base, false)?;
-                &expanded
-            } else {
-                &snapshot.patch
-            };
-            let shown: std::collections::HashSet<_> = links(full).collect();
-            if links(&with_links(from, false)?).any(|link| !shown.contains(&link)) {
-                return Err(HiddenSubmodule);
-            }
+        // A change since the previous completion may cancel out against the base.
+        if let Some(from) = prior.filter(|oid| *oid != &pins.base && *oid != &pins.head)
+            && !covered(from)?
+        {
+            return Err(HiddenSinceCompletion);
         }
         Ok(())
     }
@@ -299,5 +299,143 @@ impl LocalGit {
             return Err(Unverified);
         }
         Ok(patch)
+    }
+}
+
+struct GitlinkChange<'a> {
+    before: Option<&'a str>,
+    after: Option<&'a str>,
+}
+
+// Without rename detection each raw record has one path, even for a type change.
+// Keep the path as bytes: quoting or lossily decoding it can join different files.
+fn raw_gitlinks(raw: &[u8], width: usize) -> ScopeResult<HashMap<&[u8], GitlinkChange<'_>>> {
+    let mut links = HashMap::new();
+    let mut fields = raw.split_inclusive(|b| *b == 0);
+    while let Some(header) = fields.next() {
+        let header = std::str::from_utf8(header).map_err(|_| Unverified)?;
+        let mut parts = header.strip_prefix(':').ok_or(Unverified)?.split(' ');
+        let old = parts.next().ok_or(Unverified)?;
+        let new = parts.next().ok_or(Unverified)?;
+        let old_id = parts.next().ok_or(Unverified)?;
+        let new_id = parts.next().ok_or(Unverified)?;
+        let status = match (old, new) {
+            ("000000", "000000") => return Err(Unverified),
+            ("000000", _) => "A\0",
+            (_, "000000") => "D\0",
+            _ if old.starts_with("100") && new.starts_with("100") || old == new => "M\0",
+            _ => "T\0",
+        };
+        if parts.next() != Some(status) || parts.next().is_some() {
+            return Err(Unverified);
+        }
+        for (mode, id) in [(old, old_id), (new, new_id)] {
+            if !matches!(mode, "000000" | "100644" | "100755" | "120000" | "160000")
+                || id.len() != width
+                || !id.bytes().all(|b| b.is_ascii_hexdigit())
+                || (mode == "000000") != id.bytes().all(|b| b == b'0')
+            {
+                return Err(Unverified);
+            }
+        }
+        let path = fields
+            .next()
+            .and_then(|p| p.strip_suffix(&[0]))
+            .filter(|p| !p.is_empty())
+            .ok_or(Unverified)?;
+        if old == "160000" || new == "160000" {
+            // A single displayed move can account for at most two raw paths.
+            if links.len() >= 2 * ParseLimits::default().max_files {
+                return Err(Limit);
+            }
+            let change = GitlinkChange {
+                before: (old == "160000").then_some(old_id),
+                after: (new == "160000").then_some(new_id),
+            };
+            if links.insert(path, change).is_some() {
+                return Err(Unverified);
+            }
+        }
+    }
+    Ok(links)
+}
+
+fn gitlinks_shown(
+    raw: &[u8],
+    width: usize,
+    patch: &PatchReport,
+    from_base: bool,
+) -> ScopeResult<bool> {
+    let mut pending = raw_gitlinks(raw, width)?;
+    for file in &patch.files {
+        let path = file.path().bytes();
+        if file.content == ContentKind::Submodule {
+            // The two comparisons share a destination, not necessarily the old
+            // pointer: A to C shows C even if the previous review saw A to B.
+            let before = file
+                .old_oid
+                .as_deref()
+                .filter(|_| file.old_mode.as_deref() == Some("160000"));
+            let after = file
+                .new_oid
+                .as_deref()
+                .filter(|_| file.new_mode.as_deref() == Some("160000"));
+            if let Some(change) = pending.get(path)
+                && change.after == after
+                && (!from_base || change.before == before)
+            {
+                pending.remove(path);
+            }
+        } else if file.kind == ChangeKind::Renamed
+            && let Some(old) = &file.old_path
+        {
+            // A rename has no pointer row. It proves only an unchanged move,
+            // never an update at a destination that already held another link.
+            if let Some(src) = pending.get(old.bytes())
+                && let Some(dst) = pending.get(path)
+                && src.after.is_none()
+                && dst.before.is_none()
+                && src.before == dst.after
+            {
+                pending.remove(old.bytes());
+                pending.remove(path);
+            }
+        }
+    }
+    Ok(pending.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn raw_gitlinks_keep_path_bytes_and_only_the_link_side_of_a_type_change() {
+        let a = "a".repeat(40);
+        let b = "b".repeat(40);
+        let mut raw = format!(":160000 100644 {a} {b} T\0").into_bytes();
+        raw.extend_from_slice(b"x\t\n\xff\0");
+        raw.extend_from_slice(format!(":100644 160000 {a} {b} T\0x\t\n\u{fffd}\0").as_bytes());
+        let links = raw_gitlinks(&raw, 40).unwrap();
+        let removed = &links[b"x\t\n\xff".as_slice()];
+        let added = &links["x\t\n\u{fffd}".as_bytes()];
+        assert_eq!((removed.before, removed.after), (Some(a.as_str()), None));
+        assert_eq!((added.before, added.after), (None, Some(b.as_str())));
+    }
+
+    #[test]
+    fn raw_gitlinks_require_complete_unambiguous_records() {
+        let id = "a".repeat(40);
+        let zero = "0".repeat(40);
+        let row = format!(":000000 160000 {zero} {id} A\0sub\0");
+        for raw in [
+            row.trim_end_matches('\0').to_owned(),
+            row.replace(&id, &id[..7]),
+            row.replace(&id, &zero),
+            row.replace(" A", " M"),
+            row.repeat(2),
+        ] {
+            assert!(matches!(raw_gitlinks(raw.as_bytes(), 40), Err(Unverified)));
+        }
     }
 }

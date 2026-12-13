@@ -57,6 +57,16 @@ def setup(fmt):
     commit('P', 'J', link='C', other='C', **c)
     commit('T', 'B', **c, **{'.gitattributes': b'later diff\n'})
     commit('U', 'T', **c, **{'.gitattributes': b'later -diff\n'})
+    if 'renames' in sys.argv:
+        commit('Both', 'J', link='B', other='C', **b)
+        commit('Masked', ['Both'], other='B', **b)
+        commit('Still', 'J', link='B', **c)
+        commit('Moved', ['Still'], other='B', **c)
+        commit('Reverted', 'K', link='B', **b)
+        for name, body in [('Latin', b'caf\xe9\n'), ('Long', b'x' * 1048577 + b'\n')]:
+            commit(name, 'A', old=body)
+            commit(name + 'Prior', [name], old=body, **b)
+            commit(name + 'Moved', [name + 'Prior'], new=body, **b)
     git('symbolic-ref', 'HEAD', 'refs/heads/D')
     (root / 'ids').write_text(json.dumps(ids))
     (root / 'reviews').write_text('[]')

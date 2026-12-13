@@ -22,12 +22,16 @@ struct Fixture {
 }
 impl Fixture {
     fn new(fmt: &str) -> Self {
+        Self::setup(fmt, &[])
+    }
+    fn setup(fmt: &str, options: &[&str]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let gh = dir.path().join("gh");
         fake_cli::write_executable(&gh, include_str!("support/fake_scope.py"));
         assert!(
             Command::new(gh)
                 .args(["setup", fmt])
+                .args(options)
                 .status()
                 .unwrap()
                 .success()
@@ -782,6 +786,11 @@ fn check_capture_settings(
 
 #[test]
 fn continue_links_but_done_cannot_advance_over_an_ignored_submodule() {
+    assert!(
+        HiddenSubmodule
+            .to_string()
+            .contains("Show submodule changes and reopen")
+    );
     check_capture_settings(
         "J",
         "K",
@@ -871,10 +880,79 @@ fn done_cannot_skip_a_link_removed_since_the_last_completion() {
                 .iter()
                 .any(|file| file.content == ContentKind::Submodule)
         );
-        assert_eq!(done(&s, &next, Some(tip.clone())), Err(HiddenSubmodule));
+        assert_eq!(
+            done(&s, &next, Some(tip.clone())),
+            Err(HiddenSinceCompletion)
+        );
         drop(s);
         assert_eq!(since(&f.services(false), &next), tip);
     }
+}
+
+fn linked_completion(base: &str, prior: &str, head: &str, remaining: &[&str]) -> Snapshot {
+    let f = Fixture::setup("sha256", &["renames"]);
+    let s = f.services(false);
+    let first = f.local(&s, base, prior);
+    done(&s, &first, None).unwrap();
+    let tip = since(&s, &first);
+    let next = f.local(&s, base, head);
+    s.local_review(&next, LocalAction::Continue(tip.clone()), cancel())
+        .unwrap();
+    let result = done(&s, &next, Some(tip.clone()));
+    drop(s);
+    let s = f.services(false);
+    let saved = s
+        .open(OpenRequest::Resume(next.id), cancel())
+        .unwrap()
+        .snapshot;
+    let persisted = since(&s, &saved);
+    if remaining.is_empty() {
+        result.unwrap();
+        assert_eq!(persisted.head, f.oid(head));
+        assert!(persisted.sequence > tip.sequence);
+    } else {
+        assert_eq!(persisted, tip);
+        let error = result.unwrap_err();
+        assert_eq!(error, HiddenSinceCompletion);
+        let reason = error.to_string();
+        assert!(
+            reason.contains("submodule pointer change")
+                && reason.contains("previous completed head"),
+            "{reason}"
+        );
+    }
+    assert_eq!(names(&s, &saved, ReviewScope::Since(persisted)), remaining);
+    saved
+}
+
+#[test]
+fn a_rename_does_not_show_a_pointer_update_at_its_destination() {
+    let saved = linked_completion("J", "Both", "Masked", &["other", "sub"]);
+    assert_eq!(saved.patch.files.len(), 1);
+    let file = &saved.patch.files[0];
+    assert_eq!(file.kind, diffz_core::patch::ChangeKind::Renamed);
+    assert_eq!(file.new_oid, None);
+}
+
+#[test]
+fn a_reverted_pointer_needs_a_comparison_from_the_previous_head() {
+    linked_completion("J", "K", "Reverted", &["later", "sub"]);
+}
+
+#[test]
+fn a_visible_pointer_update_or_unchanged_move_can_complete() {
+    linked_completion("J", "K", "L", &[]);
+    linked_completion("J", "Still", "Moved", &[]);
+}
+
+#[test]
+fn a_rename_does_not_require_decoding_unchanged_text() {
+    linked_completion("Latin", "LatinPrior", "LatinMoved", &[]);
+}
+
+#[test]
+fn a_rename_does_not_require_parsing_an_unchanged_long_line() {
+    linked_completion("Long", "LongPrior", "LongMoved", &[]);
 }
 
 #[test]
