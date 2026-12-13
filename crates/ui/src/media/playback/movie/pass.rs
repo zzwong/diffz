@@ -7,13 +7,13 @@ const MEMORY: &str = "Not enough memory for playback.";
 impl Workbench {
     pub(super) fn movie_timer(
         &mut self,
-        ms: u64,
+        delay: Duration,
         fire: fn(&mut Self, &mut Window, &mut Context<Self>),
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let player = &mut self.media.playback;
-        let wait = cx.background_executor().timer(Duration::from_millis(ms));
+        let wait = cx.background_executor().timer(delay);
         let cancel = player.cancel.clone();
         player.job = Some(cx.spawn_in(w, async move |this, cx| {
             wait.await;
@@ -26,14 +26,23 @@ impl Workbench {
         }));
     }
 
-    // Keep short bursts of forward steps in one pass, but release a paused
-    // child well before its no-credit timeout. Resume starts at the next index.
-    pub(super) fn park_movie(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let movie = self.media.playback.movie.as_ref().unwrap();
-        if movie.reader.is_some() && movie.index != movie.last() {
+    // A picture gets one grace period, starting at its first pause or
+    // missed paint deadline. Only new credit earns another one.
+    pub(in crate::media::playback) fn park_movie(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let player = &self.media.playback;
+        if player.job.is_none()
+            && let Some(movie) = &player.movie
+            && movie.reader.is_some()
+            && !movie.credit
+            && movie.index != movie.last()
+        {
             self.movie_timer(
-                600,
-                |app, _, _| app.media.playback.movie.as_mut().unwrap().cancel_pass(),
+                Duration::from_millis(600),
+                |app, _, _| app.media.playback.movie.as_mut().unwrap().reader = None,
                 w,
                 cx,
             );
@@ -45,6 +54,9 @@ impl Workbench {
         let movie = player.movie.as_mut().unwrap();
         let Some(index) = movie.target else { return };
         if let Some(reader) = &mut movie.reader {
+            // A parked reader may resume before its expiry. Never let that
+            // timer cancel the next pull or hide a decoder failure.
+            player.job = None;
             if !movie.credit && reader.advance().is_err() {
                 return self.movie_failed(DECODE, w, cx);
             }
@@ -61,9 +73,16 @@ impl Workbench {
             };
             let reader = match owner.prepare(index) {
                 Ok(r) => r,
-                Err(Failure::Limit) => {
-                    return self.movie_failed(
-                        "This opening reached the limit of 16 playback starts.",
+                Err(Failure::Throttled(delay)) => {
+                    // Keep only the live target. Input replaces this job and
+                    // closing the viewer drops it, just like a pending seek.
+                    movie.owner = Some(owner);
+                    if player.image.is_none() {
+                        movie.lease = None;
+                    }
+                    return self.movie_timer(
+                        delay.max(Duration::from_millis(1)),
+                        Self::drive_movie,
                         w,
                         cx,
                     );
@@ -132,7 +151,7 @@ impl Workbench {
         let frame = match reader.receive(Duration::ZERO) {
             Ok(Some(f)) => f,
             Ok(None) if movie.owner.is_none() => {
-                return self.movie_timer(4, Self::receive_movie, w, cx);
+                return self.movie_timer(Duration::from_millis(4), Self::receive_movie, w, cx);
             }
             Err(_) if movie.owner.is_none() => return, // run reports the terminal error
             _ => return self.movie_failed(DECODE, w, cx),

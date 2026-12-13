@@ -101,12 +101,19 @@ that frame, even in a one-frame clip. Pause keeps the remaining delay.
 If the delay has already expired, resuming requests the next frame without
 waiting again. Motion settings do not change playback timing.
 
-After a short pause (600 ms) the viewer releases an idle decoder. Resuming can then
-require a new pass. Each opening allows **16 starts**, including seeks,
-replays and cancelled starts. Returning to the poster alone needs no pass.
-If playback fails or another start would exceed the limit, the viewer
-shows the poster and a reason. Close the viewer to return to the pull
-request link.
+The first pause on a frame starts a 600 ms timer. Stepping to a frame
+counts as a pause. If the frame delay ends before the viewer paints the
+picture, that also starts the timer. Play and Pause on the same frame
+never restart it. When the timer expires, the viewer releases the idle
+decoder but keeps the picture and its remaining delay. The next frame
+needs a new pass.
+
+Stepping back, seeking and replaying can also start passes. Returning to
+the poster alone needs none.
+Each opening allows **16 starts in any one second**, including cancelled
+attempts. During a burst the controls stay available and only the latest
+target waits for a start. Esc cancels the wait. There is no lifetime count
+limit. If decoding fails, the viewer shows the poster and a reason.
 
 ## Input and timing
 
@@ -171,8 +178,12 @@ retention reservation and shutdown barrier through return, even on cancellation.
 The worker owns the child and reaps it. Never wait for it on the UI thread.
 
 1. Call `Clip::open` once per opening. `prepare(index)` reserves a pass and
-   returns a `Frames` reader with credit for its first picture. Each opening
-   permits 16 passes, including restarts, seeks and cancelled attempts.
+   returns a `Frames` reader with credit for its first picture. The opening
+   tracks the last 16 calls to `run` on a monotonic clock, including passes
+   cancelled while waiting for a permit. If all fall within the past second,
+   `prepare` returns `Throttled` with the remaining wait instead. It reserves
+   no pass or serial. One timer wakes the viewer to prepare the current
+   target on the same owner. No decode slot is held for this wait.
 2. Run the owner on a worker. Every pass starts at byte zero, trims by decoded
    frame index and uses passthrough timing, not frame-rate conversion. Reaching
    a later picture costs the prefix decode. There is no range or time seek.
@@ -204,10 +215,13 @@ maps only video and strips metadata and chapters.
   four buffered filter frames. FFmpeg also uses internal helper threads.
 - Linux hard limits: 768 MiB address space, six CPU seconds, zero regular-file
   and core size. A failed limit or unsupported option fails the decode.
-- Wall limits: three seconds for a poster, duration plus three seconds for a
-  pass, 2.5 seconds to the first or next picture including withheld credit.
-  The clock starts before spawn. A blocked OS spawn or reap cannot itself be
-  interrupted by the pipe loop.
+- A poster gets three seconds. A pass gets the clip duration plus three
+  seconds of cumulative work from before spawn through final drain and exit.
+  Only time in `poll` without frame credit stops that clock. Waiting for
+  decoder output with credit, feeding input and draining pipes count.
+  A separate 2.5-second wall limit applies to the first picture, each next
+  picture (including time waiting for credit) and final cleanup. The pipe
+  loop cannot interrupt a blocked OS spawn or reap.
 - One poster or the remaining pictures of a pass, 921,600 bytes each. Stderr
   is discarded, never interpreted or logged. Any error output prevents success;
   a byte beyond 32 KiB stops the child immediately.
@@ -262,8 +276,8 @@ cargo test --locked -p diffz-adapters --lib video::real:: -- --ignored --nocaptu
 
 The generator muxes synthetic pictures into anonymous memory. The tests check
 30 and 60 fps stills with exact and rounded movie ends, poster identity,
-constant and varying timing, suffix hashes after restarts, reader shutdown
-and a minute of paced replacements.
+constant and varying timing, suffix hashes after restarts, slow steps through
+clean EOF, reader shutdown and a minute of paced replacements.
 RSS samples separate the Rust test process from its child. Live counts cover
 consumer-owned raw buffers, not allocator overhead, pipes, textures or a
 running desktop viewer.

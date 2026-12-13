@@ -15,6 +15,7 @@ struct Trace {
     credits: Vec<usize>,
     partial: bool,
     stale: bool,
+    throttle: Option<Duration>,
 }
 struct Clip(Mutex<Trace>, &'static [u32]);
 impl Default for Clip {
@@ -38,8 +39,8 @@ impl film::Clip for Clip {
 }
 impl film::Playback for Owner {
     fn prepare(&mut self, index: usize) -> Result<Box<dyn film::Frames>, film::Failure> {
-        if self.1 >= 16 {
-            return Err(film::Failure::Limit);
+        if let Some(delay) = self.0.0.lock().unwrap().throttle.take() {
+            return Err(film::Failure::Throttled(delay));
         }
         self.1 += 1;
         self.0.0.lock().unwrap().starts.push(index);
@@ -380,8 +381,8 @@ fn movie_rejects_pressure_before_prepare_and_keeps_the_opener(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
-fn movie_controls_keep_identity_and_cannot_reset_the_start_limit(cx: &mut TestAppContext) {
-    let (blobs, clip, app, v) = setup(cx);
+fn movie_controls_keep_identity_and_resume_at_the_latest_throttled_target(cx: &mut TestAppContext) {
+    let (blobs, clip, _, v) = setup(cx);
     key(v, "enter");
     key(v, "tab");
     key(v, "tab");
@@ -405,13 +406,144 @@ fn movie_controls_keep_identity_and_cannot_reset_the_start_limit(cx: &mut TestAp
         key(v, ".");
         key(v, ",");
     }
+    let previous = v.update(|w, c| w.focused(c).unwrap());
+    clip.0.lock().unwrap().throttle = Some(Duration::from_millis(500));
     key(v, ".");
-    v.update(|w, c| {
-        assert!(w.find("movie-error").label().unwrap().contains("16"));
-        assert!(app.read(c).media.viewer_focus.is_focused(w));
-    });
-    assert_eq!(clip.0.lock().unwrap().opens, 1);
+    tick(v, 300);
+    clip.0.lock().unwrap().throttle = Some(Duration::from_millis(200));
+    key(v, ".");
+    tick(v, 199);
+    position(v, "Paused · Frame 1");
     assert_eq!(clip.0.lock().unwrap().starts.len(), 16);
+    v.update(|w, _| assert!(previous.is_focused(w)));
+    tick(v, 1);
+    position(v, "Paused · Frame 3");
+    key(v, "space");
+    position(v, "Paused · Frame 2");
+    let trace = clip.0.lock().unwrap();
+    assert_eq!(trace.opens, 1);
+    assert_eq!(&trace.starts[16..], [2, 1]);
+    assert_eq!(trace.finished, 18);
+    assert_eq!(*blobs.videos.lock().unwrap(), [0]);
+}
+
+#[gpui_kit::test]
+fn movie_throttle_cannot_cross_escape_or_close(cx: &mut TestAppContext) {
+    let (blobs, clip, _, v) = setup(cx);
+    key(v, "enter");
+    clip.0.lock().unwrap().throttle = Some(Duration::from_secs(1));
+    key(v, ".");
+    key(v, "escape");
+    v.update(|w, _| assert_eq!(w.find(VIEW).focused(), Some(true)));
+    key(v, "enter");
+    tick(v, 1200);
+    position(v, "Frame 1");
+    clip.0.lock().unwrap().throttle = Some(Duration::from_secs(1));
+    key(v, ".");
+    assert!(v.simulate_close());
+    v.executor().advance_clock(Duration::from_secs(2));
+    v.run_until_parked();
+    assert!(clip.0.lock().unwrap().starts.is_empty());
+    assert_eq!(*blobs.videos.lock().unwrap(), [0]);
+}
+
+#[gpui_kit::test]
+fn movie_toggles_cannot_renew_an_idle_reader(cx: &mut TestAppContext) {
+    let (blobs, clip, app, v) = setup_times(cx, &[0, 1000, 2000, 3000, 4000]);
+    key(v, "enter");
+    key(v, ".");
+    let frame = image(&app, v);
+    tick(v, 450);
+    for _ in 0..4 {
+        key(v, "space");
+        tick(v, 150);
+        key(v, "space");
+        tick(v, 400);
+        position(v, "Paused · Frame 2");
+    }
+    assert_eq!(clip.0.lock().unwrap().dropped, 1);
+    assert!(Arc::ptr_eq(&frame, &image(&app, v)));
+    drop(frame);
+    key(v, "space");
+    tick(v, 399);
+    position(v, "Playing · Frame 2");
+    tick(v, 1);
+    position(v, "Playing · Frame 3");
+    tick(v, 1000);
+    position(v, "Playing · Frame 4");
+    tick(v, 1000);
+    position(v, "Ended · Frame 4");
+    let trace = clip.0.lock().unwrap();
+    assert_eq!(trace.opens, 1);
+    assert_eq!(trace.starts, [1, 2]);
+    assert_eq!(trace.credits, [3]);
+    assert_eq!(*blobs.videos.lock().unwrap(), [0]);
+}
+
+#[gpui_kit::test]
+fn movie_idle_expiry_during_resume_keeps_the_next_step(cx: &mut TestAppContext) {
+    let (blobs, clip, _, v) = setup_times(cx, &[0, 1000, 2000, 3000, 4000]);
+    key(v, "enter");
+    key(v, "space");
+    tick(v, 1000);
+    position(v, "Playing · Frame 2");
+    tick(v, 750);
+    key(v, "space");
+    tick(v, 500);
+    key(v, "space");
+    tick(v, 99);
+    assert_eq!(clip.0.lock().unwrap().dropped, 0);
+    tick(v, 1);
+    assert_eq!(clip.0.lock().unwrap().dropped, 1);
+    position(v, "Playing · Frame 2");
+    key(v, ".");
+    tick(v, 150);
+    position(v, "Paused · Frame 3");
+    let trace = clip.0.lock().unwrap();
+    assert_eq!(trace.opens, 1);
+    assert_eq!(trace.starts, [1, 2]);
+    assert!(trace.credits.is_empty());
+    assert_eq!(*blobs.videos.lock().unwrap(), [0]);
+}
+
+#[gpui_kit::test]
+fn movie_unpainted_picture_cannot_keep_a_reader_parked(cx: &mut TestAppContext) {
+    let (_, clip, _, v) = setup(cx);
+    key(v, "enter");
+    key(v, "space");
+    v.simulate_resize(size(px(900.), px(80.)));
+    tick(v, 100);
+    tick(v, 40);
+    tick(v, 600);
+    assert_eq!(clip.0.lock().unwrap().dropped, 1);
+    v.simulate_resize(size(px(900.), px(620.)));
+    settle(v);
+    position(v, "Playing · Frame 3");
+    assert_eq!(clip.0.lock().unwrap().starts, [1, 2]);
+}
+
+#[gpui_kit::test]
+fn movie_slow_steps_outlive_many_parked_passes(cx: &mut TestAppContext) {
+    let (blobs, clip, _, v) = setup(cx);
+    key(v, "enter");
+    for _ in 0..10 {
+        for label in [
+            "Paused · Frame 2",
+            "Paused · Frame 3",
+            "Paused · Frame 4",
+            "Paused · Frame 1",
+        ] {
+            key(v, ".");
+            position(v, label);
+            tick(v, 700);
+        }
+    }
+    let trace = clip.0.lock().unwrap();
+    assert_eq!(trace.opens, 1);
+    assert_eq!(trace.starts, [1, 2, 3].repeat(10));
+    assert_eq!(trace.finished, 30);
+    assert_eq!(trace.dropped, 30);
+    assert!(trace.credits.is_empty());
     assert_eq!(*blobs.videos.lock().unwrap(), [0]);
 }
 

@@ -284,6 +284,84 @@ fn control(output: &mut Output, credit: &mut bool) -> Result<()> {
     }
 }
 
+struct Budget {
+    active_end: Instant,
+    stall: Instant,
+}
+
+impl Budget {
+    fn new(start: Instant, duration: Duration) -> Self {
+        Self {
+            active_end: start + duration + Duration::from_secs(3),
+            stall: start + STALL,
+        }
+    }
+
+    fn check(&self, now: Instant) -> Result<()> {
+        if now >= self.active_end || now >= self.stall {
+            return Err(Timeout);
+        }
+        Ok(())
+    }
+
+    fn wait(&self, now: Instant, credit: bool) -> Result<Duration> {
+        self.check(now)?;
+        let end = if credit {
+            self.stall.min(self.active_end)
+        } else {
+            self.stall
+        };
+        Ok(end - now)
+    }
+
+    fn polled(&mut self, before: Instant, now: Instant, credit: bool) -> Result<()> {
+        // Only the sleep without stdout credit belongs to the presenter.
+        // Charge pipe work even then, and never extend the per-frame stall.
+        if !credit {
+            self.active_end += now - before;
+        }
+        self.check(now)
+    }
+
+    fn picture(&mut self, now: Instant) -> Result<()> {
+        self.check(now)?;
+        self.stall = now + STALL;
+        Ok(())
+    }
+}
+
+#[test]
+fn credit_wait_stops_only_the_cumulative_clock() {
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let mut budget = Budget::new(start, Duration::from_secs(1));
+    // Spawn, active reads and writes between polls all spend the same budget.
+    budget.picture(at(2000)).unwrap();
+    budget.polled(at(2100), at(4000), false).unwrap();
+    assert_eq!(budget.wait(at(4000), true), Ok(Duration::from_millis(500)));
+    budget.picture(at(4400)).unwrap();
+    budget.polled(at(4400), at(6400), false).unwrap();
+    budget.picture(at(6800)).unwrap();
+    // Even with only 1100 ms of active work left, credit can take 2000 ms.
+    assert_eq!(budget.wait(at(6800), false), Ok(STALL));
+    budget.polled(at(6800), at(8800), false).unwrap();
+    assert_eq!(budget.wait(at(8800), true), Ok(Duration::from_millis(500)));
+    budget.picture(at(9000)).unwrap();
+    // The final drain still counts. No picture or late wake can revive it.
+    assert_eq!(budget.wait(at(9000), true), Ok(Duration::from_millis(900)));
+    assert_eq!(budget.polled(at(9000), at(9900), true), Err(Timeout));
+    assert_eq!(budget.picture(at(9900)), Err(Timeout));
+    assert_eq!(budget.wait(at(9900), false), Err(Timeout));
+}
+
+#[test]
+fn neither_startup_nor_a_late_credit_can_bypass_a_stall() {
+    let start = Instant::now();
+    let mut budget = Budget::new(start, Duration::ZERO);
+    assert_eq!(budget.wait(start + STALL, true), Err(Timeout));
+    assert_eq!(budget.polled(start, start + STALL, false), Err(Timeout));
+}
+
 pub(super) fn decode(program: &Ffmpeg, bytes: &[u8], output: Output) -> Result<Box<[u8]>> {
     let start = Instant::now();
     let mut bytes = bytes;
@@ -298,8 +376,8 @@ pub(super) fn decode(program: &Ffmpeg, bytes: &[u8], output: Output) -> Result<B
             pass.control.as_raw_fd(),
         ),
     };
-    let end = start + duration + Duration::from_secs(3);
-    let mut deadline = start + STALL;
+    let mut budget = Budget::new(start, duration);
+    budget.check(Instant::now())?;
     let mut owner = spawn(program, first).map_err(|_| Unavailable)?;
     #[cfg(test)]
     eprintln!("decoder pid {}", owner.child.id());
@@ -314,26 +392,19 @@ pub(super) fn decode(program: &Ffmpeg, bytes: &[u8], output: Output) -> Result<B
     let mut filled = 0;
     loop {
         control(&mut output, &mut credit)?;
-        let now = Instant::now();
-        let Some(mut wait) = end.min(deadline).checked_duration_since(now) else {
-            return Err(Timeout);
-        };
+        budget.check(Instant::now())?;
         if bytes.is_empty() {
             input.take();
             stdin = -1;
         }
-        if stdin < 0 && stdout < 0 && stderr < 0 {
-            if let Some(status) = owner.child.try_wait().map_err(|_| Decoder)? {
-                owner.reaped = true;
-                if !status.success() || noise != 0 {
-                    return Err(Decoder);
-                }
-                return Ok(pixels);
+        let draining = stdin < 0 && stdout < 0 && stderr < 0;
+        if draining && let Some(status) = owner.child.try_wait().map_err(|_| Decoder)? {
+            owner.reaped = true;
+            budget.check(Instant::now())?;
+            if !status.success() || noise != 0 {
+                return Err(Decoder);
             }
-            wait = wait.min(Duration::from_millis(5));
-        } else if control_fd < 0 {
-            // The existing poster cancellation token has no wake descriptor.
-            wait = wait.min(Duration::from_millis(25));
+            return Ok(pixels);
         }
         let mut fds = [
             watch(stdin, libc::POLLOUT),
@@ -341,12 +412,19 @@ pub(super) fn decode(program: &Ffmpeg, bytes: &[u8], output: Output) -> Result<B
             watch(stderr, libc::POLLIN),
             watch(control_fd, libc::POLLIN),
         ];
+        let before = Instant::now();
+        let mut wait = budget.wait(before, credit)?;
+        if draining {
+            wait = wait.min(Duration::from_millis(5));
+        } else if control_fd < 0 {
+            // The poster cancellation token has no wake descriptor.
+            wait = wait.min(Duration::from_millis(25));
+        }
         poll(&mut fds, wait)?;
+        // Account for the old credit before consuming a wakeup on control.
+        budget.polled(before, Instant::now(), credit)?;
         if fds[3].revents != 0 {
             continue;
-        }
-        if Instant::now() >= end.min(deadline) {
-            return Err(Timeout);
         }
         if fds[2].revents != 0 {
             let mut discard = [0; 4096];
@@ -400,7 +478,7 @@ pub(super) fn decode(program: &Ffmpeg, bytes: &[u8], output: Output) -> Result<B
             _ => return Err(Decoder),
         }
         if filled == FRAME_BYTES {
-            deadline = Instant::now() + STALL;
+            budget.picture(Instant::now())?;
             if let Output::Stream(pass, times) = &mut output
                 && pass.index + 2 < times.len()
             {

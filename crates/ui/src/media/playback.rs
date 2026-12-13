@@ -266,6 +266,7 @@ impl Workbench {
 
     fn request_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Presentation::AwaitingPaint(_) = self.media.playback.presentation {
+            self.park_movie(window, cx);
             return;
         }
         if self.media.playback.movie.is_some() {
