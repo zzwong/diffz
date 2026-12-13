@@ -1,4 +1,5 @@
 //! A pull belongs to one viewer opening. A displayed frame waits without a decode slot.
+mod movie;
 use super::*;
 use crate::{
     app::Workbench,
@@ -13,10 +14,12 @@ use diffz_core::{
 use gpui_kit::{AppContext, Context, ImageId, Task, Window};
 use std::time::{Duration, Instant};
 
-// No delay while opening or pulling: a completed pull is already due.
 enum Delay {
     Running { deadline: Instant, _timer: Task<()> },
     Paused(Duration),
+    // A movie can cancel a blocked pull on pause. Its previous frame has
+    // already waited, unlike a poster that has never started playing.
+    Elapsed,
 }
 
 #[derive(Default)]
@@ -33,6 +36,7 @@ pub(super) struct Playback {
     pub refusal: Option<String>,
     pub painted_still: Option<ImageId>,
     presentation: Presentation,
+    movie: Option<movie::Movie>,
     stream: Option<Box<Animation>>,
     cancel: Cancellation,
     delay: Option<Delay>,
@@ -55,6 +59,7 @@ impl MediaView {
         }
         self.playback = Playback::default();
         if let Some(store) = &mut self.store {
+            store.pin_video(None);
             store.reserve_playback(0);
         }
     }
@@ -263,6 +268,10 @@ impl Workbench {
         if let Presentation::AwaitingPaint(_) = self.media.playback.presentation {
             return;
         }
+        if self.media.playback.movie.is_some() {
+            self.movie_due(window, cx);
+            return;
+        }
         let Some(ViewerAt::File { file, side, from }) = self.media.viewer.clone() else {
             return;
         };
@@ -401,7 +410,8 @@ impl Workbench {
             let _ = this.update_in(cx, |app, window, cx| {
                 if !cancel.cancelled() && matches!(app.media.playback.state, Transport::Playing(_))
                 {
-                    app.media.playback.delay = None;
+                    let player = &mut app.media.playback;
+                    player.delay = player.movie.as_ref().map(|_| Delay::Elapsed);
                     app.request_frame(window, cx);
                 }
             });

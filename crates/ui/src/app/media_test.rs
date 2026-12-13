@@ -37,6 +37,7 @@ struct Blobs {
     discoveries: Mutex<usize>,
     videos: Mutex<Vec<usize>>,
     video_gate: Mutex<Option<VideoGate>>,
+    clip: Option<Arc<dyn film::Clip>>,
     with_decoder: bool,
     unavailable: Mutex<Option<String>>,
     images: Mutex<Vec<Source>>,
@@ -134,7 +135,10 @@ impl WorkbenchServices for Blobs {
             "long.mp4" => Timed(1, &[0; 302]),
             _ => Timed(film::INPUT_LIMIT, &[0, 250]),
         };
-        let clip = (source.number() == 1).then(|| Arc::new(timed) as Arc<dyn film::Clip>);
+        let clip = self
+            .clip
+            .clone()
+            .or_else(|| (source.number() == 1).then(|| Arc::new(timed) as Arc<dyn film::Clip>));
         Ok(film::Poster {
             clip,
             bgra: vec![255; film::FRAME_BYTES - usize::from(name == "pixels.mp4")]

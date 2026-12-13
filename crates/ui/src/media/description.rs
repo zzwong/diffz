@@ -83,6 +83,7 @@ pub(crate) enum Section {
 }
 
 pub(crate) struct PosterOffer {
+    pub name: String,
     pub actions: PosterActions,
     pub prompt: VideoPrompt,
 }
@@ -308,15 +309,20 @@ impl PictureKeys {
 }
 
 impl Description {
-    pub fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window) {
+    pub fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, movie: bool) {
         self.keys
-            .key_down(event, window, self.action_focused(window));
+            .key_down(event, window, movie || self.action_focused(window));
+        if movie && self.keys.enter && self.keys.space {
+            window.prevent_default();
+        }
         // Loading changes the actions on the very same card. Don't let an
         // overlapping key turn either pending press into a different action.
         if self.keys.enter
             && self.keys.space
             && self.posters().any(|offer| {
-                offer.actions.load.is_focused(window) || offer.actions.open.is_focused(window)
+                offer.actions.load.is_focused(window)
+                    || offer.actions.open.is_focused(window)
+                    || offer.actions.view.is_focused(window)
             })
         {
             self.keys.armed = None;
@@ -351,7 +357,9 @@ impl Description {
             Part::Prose(sections) => sections.iter().any(|s| match s {
                 Section::Video {
                     poster: Some(p), ..
-                } => matches(&p.actions.open) || matches(&p.actions.load),
+                } => {
+                    matches(&p.actions.open) || matches(&p.actions.load) || matches(&p.actions.view)
+                }
                 Section::Video { focus, .. } => matches(focus),
                 Section::Text(_) => false,
             }),
@@ -411,6 +419,7 @@ impl Description {
                             } => Section::Video {
                                 poster: prompts.iter().find(|p| p.source == source).map(|p| {
                                     Box::new(PosterOffer {
+                                        name: name.clone(),
                                         actions: PosterActions::new(cx),
                                         prompt: p.clone(),
                                     })
@@ -500,10 +509,18 @@ impl MediaView {
     }
 
     /// Interrupt presses and withdraw viewport-driven picture demand before
-    /// the queue advances. Approved posters and pinned viewers are independent.
+    /// the queue advances. Keep approved posters and viewer pins.
     pub fn suspend_panel(&mut self) {
         self.interrupt_file_press();
         self.suspend_description();
+    }
+
+    /// A different panel replaces the old contents rather than covering them.
+    pub fn leave_panel(&mut self) {
+        self.suspend_panel();
+        if let Some(store) = &mut self.store {
+            store.forget_panel();
+        }
     }
 
     pub fn interrupt_file_press(&mut self) {

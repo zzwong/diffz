@@ -23,6 +23,7 @@ use std::{
 const JOB_BYTES: u64 = 26 << 20;
 const BOOKKEEPING: u64 = 4096;
 const RETIRE_CHECKS: u8 = 4;
+pub(crate) const RETIRE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
 const PRESSURE: &str = "The video preview would exceed the memory limit.";
 const DEVICE: &str = "This device couldn’t display the preview.";
 
@@ -32,29 +33,69 @@ struct Retired {
     poster: bool,
 }
 
+type RetiredClips = Rc<RefCell<Vec<(Weak<dyn Clip>, u64)>>>;
+
+const PLAYER_BYTES: u64 = 3 << 20;
+
+// Neither a cancelled worker nor a renderer reference can outlive its charge.
+#[derive(Clone, Default)]
+pub(crate) struct PlayerLease {
+    pub worker: Arc<()>,
+    frames: Rc<RefCell<Vec<Weak<RenderImage>>>>,
+}
+
+impl PlayerLease {
+    pub fn texture(&self, raw: &[u8]) -> Option<Arc<RenderImage>> {
+        let mut frames = self.frames.borrow_mut();
+        frames.retain(|f| f.strong_count() != 0);
+        if frames.len() >= 2 {
+            return None;
+        }
+        let image = crate::design::video_texture(raw)?;
+        frames.push(Arc::downgrade(&image));
+        Some(image)
+    }
+
+    fn live(&self) -> bool {
+        Arc::strong_count(&self.worker) > 1
+            || self.frames.borrow().iter().any(|f| f.strong_count() != 0)
+    }
+}
+
 /// A replacement review can start before the old worker returns or the
 /// renderer lets go of its last reference. Both still count against the limit.
 #[derive(Clone, Default)]
 pub(crate) struct VideoBudget {
     busy: Arc<AtomicU64>,
     retired: Rc<RefCell<Vec<Retired>>>,
+    clips: RetiredClips,
+    players: Rc<RefCell<Vec<PlayerLease>>>,
 }
 
 impl VideoBudget {
     pub(super) fn outstanding(&self) -> u64 {
         // Still replacements can reuse the outgoing still's space. A new
-        // poster transfer must wait for all outgoing textures instead.
-        self.busy.load(Ordering::Acquire) + self.retired_bytes(true)
+        // video transfer or pass must count all outgoing textures instead.
+        self.active_bytes() + self.retired_bytes(true)
+    }
+
+    fn active_bytes(&self) -> u64 {
+        let mut players = self.players.borrow_mut();
+        players.retain(PlayerLease::live);
+        self.busy.load(Ordering::Acquire) + players.len() as u64 * PLAYER_BYTES
     }
 
     fn retired_bytes(&self, posters_only: bool) -> u64 {
         let mut retired = self.retired.borrow_mut();
         retired.retain(|r| r.image.strong_count() != 0);
+        let mut clips = self.clips.borrow_mut();
+        clips.retain(|(clip, _)| clip.strong_count() != 0);
         retired
             .iter()
             .filter(|r| !posters_only || r.poster)
             .map(|r| r.bytes)
-            .sum()
+            .sum::<u64>()
+            + clips.iter().map(|(_, bytes)| bytes).sum::<u64>()
     }
 
     pub(super) fn retiring(&self, image: &Arc<RenderImage>, poster: bool) {
@@ -63,6 +104,16 @@ impl VideoBudget {
             bytes: held(image),
             poster,
         });
+    }
+
+    pub(super) fn retire_poster(&self, poster: &StoredPoster) {
+        let image = &poster.image;
+        if let Some(clip) = &poster.clip {
+            self.clips
+                .borrow_mut()
+                .push((Arc::downgrade(clip), poster.bytes - held(image)));
+        }
+        self.retiring(image, true);
     }
 }
 
@@ -147,7 +198,7 @@ pub(crate) struct VideoResult {
 #[derive(Clone)]
 pub(crate) struct StoredPoster {
     pub(crate) image: Arc<RenderImage>,
-    clip: Option<Arc<dyn Clip>>,
+    pub(crate) clip: Option<Arc<dyn Clip>>,
     pub(super) bytes: u64,
 }
 
@@ -164,11 +215,19 @@ impl std::fmt::Debug for StoredPoster {
     }
 }
 
-const CANVAS: PreviewSize = PreviewSize {
+pub(crate) const CANVAS: PreviewSize = PreviewSize {
     width: video::WIDTH as u32,
     height: video::HEIGHT as u32,
 };
 impl StoredPoster {
+    pub(super) fn reclaimable(&self) -> u64 {
+        if self.clip.as_ref().is_some_and(|c| Arc::strong_count(c) > 1) {
+            0
+        } else {
+            self.bytes - held(&self.image)
+        }
+    }
+
     fn new(video::Poster { bgra, clip }: video::Poster) -> Option<Self> {
         let mut bytes = texture_bytes(CANVAS.width, CANVAS.height) + BOOKKEEPING;
         if let Some(clip) = &clip {
@@ -184,6 +243,20 @@ impl StoredPoster {
 }
 
 impl MediaStore {
+    pub fn pin_video(&mut self, key: Option<ImageKey>) {
+        self.video_pin = key;
+    }
+
+    pub fn reserve_player(&mut self) -> Option<PlayerLease> {
+        if self.closed || self.video_pin.is_none() || self.video_used() + PLAYER_BYTES > self.limit
+        {
+            return None;
+        }
+        let lease = PlayerLease::default();
+        self.video_budget.players.borrow_mut().push(lease.clone());
+        Some(lease)
+    }
+
     pub fn poster(&self, epoch: u64, prompt: &VideoPrompt) -> PosterMat {
         let key = ImageKey::Video(epoch, prompt.source.offset());
         match self.state(&key) {
@@ -214,6 +287,7 @@ impl MediaStore {
         {
             return vec![];
         }
+        self.pressure.remove(&key);
         self.clock += 1;
         self.video_loads.insert(
             key.clone(),
@@ -238,22 +312,29 @@ impl MediaStore {
                 ImageState::Ready(r) => held(&r.image),
                 _ => return None,
             };
-            (!self.needed(key)).then_some((key, e.shown, bytes))
+            (!self.protected(key)).then_some((key, e.shown, bytes))
         })
     }
 
     // Plan with the bytes that retirement can release, but never start a
     // transfer on that estimate. Atlas owners can outlive the store entry.
     fn video_demand(&self) -> u64 {
-        self.retained + self.reserved + self.video_budget.busy.load(Ordering::Acquire) + JOB_BYTES
+        self.retained + self.reserved + self.video_budget.active_bytes() + JOB_BYTES
     }
 
     fn fits_after_retirement(&self) -> bool {
         self.video_demand() <= self.limit
     }
 
+    fn video_used(&self) -> u64 {
+        self.retained
+            + self.reserved
+            + self.video_budget.active_bytes()
+            + self.video_budget.retired_bytes(false)
+    }
+
     fn video_fits(&self, reclaimable: u64) -> bool {
-        self.video_demand() + self.video_budget.retired_bytes(false) <= self.limit + reclaimable
+        self.video_used() + JOB_BYTES <= self.limit + reclaimable
     }
 
     pub(super) fn reserve_video(&mut self, key: &ImageKey) -> bool {
@@ -284,7 +365,7 @@ impl MediaStore {
                 return false;
             }
             self.video_loads.remove(key);
-            if self.needed(key) {
+            if self.protected(key) {
                 self.pressure.insert(key.clone(), JOB_BYTES);
                 self.entries.get_mut(key).unwrap().state = ImageState::Failed(PRESSURE.into());
             } else {
@@ -319,19 +400,34 @@ impl MediaStore {
     }
 
     pub fn reoffer_videos(&mut self) {
-        if self
-            .pressure
-            .keys()
-            .any(|key| matches!(key, ImageKey::Video(..)))
-            && self.video_fits(self.cold_media().map(|(_, _, bytes)| bytes).sum())
-        {
-            self.pressure.retain(|key, _| {
-                if matches!(key, ImageKey::Video(..)) {
-                    self.entries.remove(key);
-                    return false;
-                }
-                true
-            });
+        let cards = self
+            .video_visible
+            .iter()
+            .filter(|key| self.pressure.contains_key(*key));
+        if !cards.clone().any(|key| self.entries.contains_key(key)) {
+            return;
+        }
+        // Keep the pressure marker until Load or scroll-away. Otherwise every
+        // repaint would spend the same room again on a different card.
+        let offered = cards
+            .clone()
+            .filter(|key| !self.entries.contains_key(*key))
+            .count();
+        let queued = self
+            .video_loads
+            .values()
+            .filter(|load| load.charge.is_none())
+            .count();
+        let cold = self.cold_media().map(|(_, _, bytes)| bytes).sum::<u64>();
+        let slots = (self.limit + cold).saturating_sub(self.video_used()) / JOB_BYTES;
+        let mut remaining = (slots as usize).saturating_sub(offered + queued);
+        for key in cards {
+            if remaining == 0 {
+                break;
+            }
+            if self.entries.remove(key).is_some() {
+                remaining -= 1;
+            }
         }
     }
 
@@ -351,7 +447,7 @@ impl MediaStore {
                 && entry.presentation.failed()
             {
                 self.retained -= p.bytes;
-                self.video_budget.retiring(&p.image, true);
+                self.video_budget.retire_poster(p);
                 self.retired.push(p.image.clone());
                 entry.state = ImageState::Failed(DEVICE.into());
             }
@@ -359,6 +455,7 @@ impl MediaStore {
     }
 
     pub fn visible_videos(&mut self, keys: Vec<ImageKey>) {
+        self.suspended.clear();
         self.video_visible = keys;
         self.clock += 1;
         for key in &self.video_visible {

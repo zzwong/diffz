@@ -11,9 +11,17 @@ impl Workbench {
     pub(super) fn bind_quit(view: &Entity<Self>, cx: &mut App) {
         let weak = view.downgrade();
         cx.on_action(move |_: &commands::Quit, cx| {
-            if weak.update(cx, Self::can_close).unwrap_or(true) {
-                cx.quit();
-            }
+            // During key dispatch the current window is outside App.windows.
+            // Drain the atlas once it is back, before asking the platform to quit.
+            let weak = weak.clone();
+            cx.defer(move |cx| {
+                if weak
+                    .update(cx, |app, cx| app.can_close(None, cx))
+                    .unwrap_or(true)
+                {
+                    cx.quit();
+                }
+            });
         });
     }
 
@@ -49,7 +57,11 @@ impl Workbench {
         self.save_state() == SaveState::Failed
     }
 
-    pub(crate) fn can_close(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn can_close(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let state = self.save_state();
         if state == SaveState::Pending {
             self.failed_close = false;
@@ -66,18 +78,18 @@ impl Workbench {
         }
         self.clear_scope();
         self.open_cancel.cancel();
-        self.media.close();
+        self.media.shutdown(window, cx);
         true
     }
 
     pub(crate) fn close_without_saving(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.failed_close && self.can_retry_saves() {
             self.open_cancel.cancel();
-            self.media.close();
+            self.media.shutdown(Some(window), cx);
             self.discarding_on_exit = true;
             window.remove_window();
         } else {
-            self.can_close(cx);
+            self.can_close(Some(window), cx);
         }
     }
 

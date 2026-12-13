@@ -29,6 +29,15 @@ fn leave(change: Away, app: &Entity<Workbench>, v: &mut VisualTestContext) {
     }
     settle(v);
     v.update(|_, cx| {
+        assert_eq!(
+            app.read(cx)
+                .media
+                .store
+                .as_ref()
+                .unwrap()
+                .has_suspended_media(),
+            matches!(change, Inactive | Hidden | Menu | Dialog)
+        );
         assert!(
             app.read(cx)
                 .media
@@ -68,7 +77,17 @@ fn return_to_poster(
         }
     }
     settle(v);
-    v.update(|w, _| assert!(w.find(("video-poster", 0usize)).visible()));
+    v.update(|w, cx| {
+        assert!(w.find(("video-poster", 0usize)).visible());
+        assert!(
+            !app.read(cx)
+                .media
+                .store
+                .as_ref()
+                .unwrap()
+                .has_suspended_media()
+        );
+    });
     assert_eq!(*blobs.videos.lock().unwrap(), [0]);
 }
 
@@ -281,6 +300,54 @@ fn pressure_restores_load_without_a_read(cx: &mut TestAppContext) {
     v.update(|w, cx| w.click(LOAD, cx));
     settle(v);
     assert_eq!(*blobs.videos.lock().unwrap(), [0]);
+}
+
+#[gpui_kit::test]
+fn only_one_refused_card_returns_to_load_when_one_transfer_fits(cx: &mut TestAppContext) {
+    let blobs = decoder();
+    let (app, v) = open(cx, &format!("{URL}\n\n{URL}"), blobs.clone());
+    let second = URL.len() + 2;
+    let reserve = |v: &mut VisualTestContext, bytes| {
+        v.update(|_, cx| {
+            app.update(cx, |a, cx| {
+                assert!(a.media.store.as_mut().unwrap().reserve_playback(bytes));
+                cx.notify();
+            })
+        });
+        settle(v);
+    };
+    reserve(v, RETAINED_BYTES);
+    for offset in [0, second] {
+        v.update(|w, c| {
+            prompt(w, offset);
+            w.click(("video-load", offset), c);
+        });
+        settle(v);
+        v.update(|w, _| assert!(w.find(("video-error", offset)).visible()));
+    }
+    reserve(v, RETAINED_BYTES - (26 << 20));
+    v.deactivate_window();
+    settle(v);
+    v.update(|w, _| w.activate_window());
+    settle(v);
+    v.update(|w, c| {
+        prompt(w, 0);
+        assert!(w.find(("video-error", second)).visible());
+        assert!(w.try_find(("video-load", second)).is_none());
+        assert!(blobs.videos.lock().unwrap().is_empty());
+        w.click(LOAD, c);
+    });
+    settle(v);
+    v.update(|w, _| assert!(w.find(("video-error", second)).visible()));
+    reserve(v, 0);
+    v.update(|w, c| {
+        w.press("tab", c);
+        prompt(w, second);
+        assert_eq!(*blobs.videos.lock().unwrap(), [0]);
+        w.click(("video-load", second), c);
+    });
+    settle(v);
+    assert_eq!(*blobs.videos.lock().unwrap(), [0, second]);
 }
 
 #[gpui_kit::test]

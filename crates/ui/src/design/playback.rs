@@ -1,8 +1,10 @@
 //! The viewer fits the picture above a fixed playback footer.
+mod video;
 use super::{ButtonStyle, Role as Ty, SPACE_8, SPACE_12, TypeStyle, button};
 use crate::theme::{Ground, Ink, Skin};
 use gpui_kit::{Role, prelude::*, *};
 use std::rc::Rc;
+pub(crate) use video::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PlaybackAction {

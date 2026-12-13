@@ -24,6 +24,8 @@ pub(crate) fn video_texture(bgra: &[u8]) -> Option<Arc<RenderImage>> {
 pub(crate) struct PosterActions {
     pub load: FocusHandle,
     pub open: FocusHandle,
+    pub view: FocusHandle,
+    view_press: PromptPress,
     load_press: PromptPress,
     open_press: PromptPress,
 }
@@ -33,6 +35,8 @@ impl PosterActions {
         Self {
             load: cx.focus_handle(),
             open: cx.focus_handle(),
+            view: cx.focus_handle(),
+            view_press: Default::default(),
             load_press: Default::default(),
             open_press: Default::default(),
         }
@@ -41,6 +45,7 @@ impl PosterActions {
     pub fn interrupt(&self) {
         self.load_press.interrupt();
         self.open_press.interrupt();
+        self.view_press.interrupt();
     }
 }
 
@@ -68,6 +73,7 @@ pub(crate) struct PosterCard<'a> {
 pub(crate) enum PosterAction {
     Load,
     Open,
+    View,
 }
 
 fn duration_label(ms: u32) -> String {
@@ -215,27 +221,75 @@ impl PosterCard<'_> {
                 presentation,
                 duration,
             } => {
-                card = card.child(
-                    div()
-                        .id(("video-poster", id))
-                        .role(Role::Image)
-                        .aria_label(format!("First frame of {title}"))
-                        .w_full()
-                        .aspect_ratio(16. / 9.)
-                        .max_h(ROW_HEIGHT_TWO_LINE * 4.)
-                        .flex()
-                        .bg(skin.base)
-                        .child(image_fill(image, preview, skin, Some(presentation)))
-                        .test_support(),
-                );
+                let mat = div()
+                    .id(("video-poster", id))
+                    .role(Role::Image)
+                    .aria_label(format!("First frame of {title}"))
+                    .w_full()
+                    .aspect_ratio(16. / 9.)
+                    .max_h(ROW_HEIGHT_TWO_LINE * 4.)
+                    .flex()
+                    .bg(skin.base)
+                    .child(image_fill(image, preview, skin, Some(presentation)))
+                    .test_support();
                 if let Some(ms) = duration {
                     let label = duration_label(ms);
+                    let handle = self.actions.view.clone();
+                    let press = press.clone();
+                    let activate = activate.clone();
+                    let down = self.actions.view_press.clone();
+                    let keys = down.clone();
+                    let click = down.clone();
+                    let fill = skin.control(on);
+                    card = card.child(
+                        div()
+                            .id(("video-view", id))
+                            .role(Role::Button)
+                            .aria_label(format!("Open Video: {title}, {label}"))
+                            .cursor_pointer()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .flex_shrink_0()
+                            .rounded(RADIUS_MD)
+                            .bg(fill)
+                            .focus_visible(move |s| s.shadow(focus_ring(skin, on)))
+                            .child(mat)
+                            .child(
+                                div()
+                                    .h(CONTROL_HEIGHT)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .ty(Ty::Control)
+                                    .text_color(skin.ink(Ink::Text, fill))
+                                    .child("Open Video"),
+                            )
+                            .on_mouse_down(MouseButton::Left, move |_, w, c| {
+                                down.pointer_down();
+                                press(&handle, w, c);
+                            })
+                            .capture_key_down(move |event, w, _| {
+                                if !w.default_prevented() {
+                                    keys.key_down(event);
+                                }
+                            })
+                            .on_click(move |event, w, c| {
+                                if click.accepts(event) {
+                                    activate(PosterAction::View, event, w, c);
+                                }
+                            })
+                            .test_support()
+                            .track_focus(&self.actions.view.clone().tab_stop(true)),
+                    );
                     row = row.child(
                         note(label.clone())
                             .id(("video-duration", id))
                             .aria_label(label)
                             .test_support(),
                     );
+                } else {
+                    card = card.child(mat);
                 }
             }
         }
