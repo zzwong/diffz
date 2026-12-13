@@ -62,7 +62,6 @@ main() {
             reason='SteamOS uses a read-only system image.'
             return
         fi
-        [ "$user" = 0 ] || return 0
 
         # A derivative's own VERSION_ID does not identify its base distribution.
         deb=''
@@ -145,7 +144,7 @@ main() {
     }
 
     select_asset() {
-        asset='' fallback=''
+        package='' fallback=''
         while read -r sum name || [ -n "$name" ]; do
             case $name in
                 *[!a-zA-Z0-9._-]*) continue ;;
@@ -162,12 +161,15 @@ main() {
                     fallback_sum=$sum ;;
                 "diffz-$release-"[0-9]*"${suffix:-}"|"diffz_$release-"[0-9]*"${suffix:-}")
                     [ -n "$manager" ] || continue
-                    [ -z "$asset" ] || die "Ambiguous package in SHA256SUMS. Check $releases."
-                    asset=$name
+                    [ -z "$package" ] || die "Ambiguous package in SHA256SUMS. Check $releases."
+                    package=$name
                     expected=$sum ;;
             esac
         done < SHA256SUMS
-        if [ -z "$asset" ]; then
+        # Keep the package name for --user recovery advice, but never install it implicitly.
+        if [ -n "$package" ] && [ "$user" = 0 ]; then
+            asset=$package
+        else
             [ -n "$fallback" ] || die "No matching entry in SHA256SUMS. Check $releases."
             asset=$fallback
             expected=$fallback_sum
@@ -266,8 +268,12 @@ main() {
         run tar -xzf "$asset" -C unpack || die 'Check tar and available disk space, then retry.'
         run ./unpack/usr/bin/diffz --version || {
             if [ "$?" = 126 ]; then die 'Set TMPDIR to a directory that allows execution and retry.'; fi
-            die 'The portable build needs glibc 2.43 or newer and compatible system libraries.
-Check with ldd --version. Use a distro package or build from source: https://github.com/zzwong/diffz#installing'
+            hint='Build from source: https://github.com/zzwong/diffz#build-from-source'
+            if [ -n "$package" ]; then
+                hint="Run the installer without --user (unset DIFFZ_USER) to install $package."
+            fi
+            die "The portable build needs glibc 2.43 or newer and compatible system libraries. Check with ldd --version.
+$hint"
         }
         if [ "$dry" = 0 ]; then check_share_paths unpack/usr/share; fi
         run mkdir -p "$bin" "$data" || die "Check write access to $bin and $data."

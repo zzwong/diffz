@@ -46,6 +46,20 @@ check_downgrade() {
     [ "$installed" = 'diffz 0.4.1' ] || fail "Expected diffz 0.4.1 after downgrade, got $installed."
 }
 
+check_glibc_failure() {
+    # The DEB supplies the runtime dependencies, but the system glibc is too old.
+    data=$HOME/diffz-user-data
+    bin=$HOME/diffz-user-bin
+    assert_absent "$data" "$bin"
+    if output=$(XDG_DATA_HOME="$data" XDG_BIN_HOME="$bin" sh -s -- --user < /install.sh 2>&1); then
+        fail "Expected --user to fail on $ID $VERSION_ID: $output"
+    fi
+    printf '%s\n' "$output" | grep -F 'GLIBC_2.43' || fail "$output"
+    printf '%s\n' "$output" | grep -F 'glibc 2.43' || fail "$output"
+    printf '%s\n' "$output" | grep -F 'without --user' | grep -F ".${ID}${VERSION_ID}_amd64.deb" || fail "$output"
+    assert_absent "$data" "$bin"
+}
+
 check_fedora_user_install() {
     # The tarball uses the Fedora runtime libraries installed with the RPM.
     useradd -m tester
@@ -109,19 +123,12 @@ case "$ID:${VERSION_ID:-}" in
         check_portable_preview
         assert_absent "$HOME/.local/bin/diffz" ;;
     debian:12|debian:13)
+        check_glibc_failure
         if [ "$VERSION_ID" = 13 ]; then check_downgrade; fi
         fake_os_release ID=debian-derivative ID_LIKE=debian "VERSION_CODENAME=$VERSION_CODENAME"
         check_preview "diffz_[0-9].*\.debian${VERSION_ID}_amd64\.deb" ;;
     ubuntu:24.04)
-        # The DEB has installed the runtime dependencies, but Ubuntu's glibc is too old.
-        export XDG_DATA_HOME="$HOME/diffz-user-data" XDG_BIN_HOME="$HOME/diffz-user-bin"
-        assert_absent "$XDG_DATA_HOME" "$XDG_BIN_HOME"
-        if output=$(sh -s -- --user < /install.sh 2>&1); then
-            fail "Expected --user to fail on Ubuntu 24.04: $output"
-        fi
-        printf '%s\n' "$output" | grep -F 'GLIBC_2.43' || fail "$output"
-        printf '%s\n' "$output" | grep -F 'glibc 2.43' || fail "$output"
-        assert_absent "$XDG_DATA_HOME" "$XDG_BIN_HOME"
+        check_glibc_failure
         fake_os_release ID=linuxmint VERSION_ID=22 'ID_LIKE="ubuntu debian"' VERSION_CODENAME=wilma UBUNTU_CODENAME=noble
         check_preview 'diffz_[0-9].*\.ubuntu24\.04_amd64\.deb' ;;
     ubuntu:26.04)

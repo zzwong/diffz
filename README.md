@@ -53,10 +53,11 @@ It checks the download against `SHA256SUMS` before installing the latest release
   to `/Applications`, or to `~/Applications` with `--user` or if you cannot
   write to `/Applications`.
 
-**The Linux portable archive requires glibc 2.43 or newer** and compatible
-[runtime libraries](docs/linux.md). Check with `ldd --version`. On Debian 12,
-Debian 13 and Ubuntu 24.04, use the matching DEB without `--user` or
-[build from source](#build-from-source). Their system glibc is too old.
+The Linux archive is built on Fedora 44 for **current distributions with
+glibc 2.43 or newer** and compatible [runtime libraries](docs/linux.md).
+Check with `ldd --version`. On Debian 12, Debian 13 and Ubuntu 24.04, run
+the installer without `--user` to get the matching DEB. If there is no
+matching package, [build from source](#build-from-source).
 
 `--dry-run` downloads only `SHA256SUMS` and prints the asset, URLs, checksum
 and commands. Pin a release with `--version` to allow a package downgrade.
