@@ -20,14 +20,15 @@ def setup(fmt):
     git('config', 'user.email', 'demo@example.com')
     ids = {}
 
-    def commit(label, parents, link=None, executable=None, **files):
+    def commit(label, parents, link=None, other=None, executable=None, **files):
         tree = []
         for name, body in sorted({'seed': b'first\n', **files}.items()):
             blob = git('hash-object', '-w', '--stdin', data=body)
             mode = '100755' if name == executable else '100644'
             tree.append(f'{mode} blob {blob}\t{name}\n')
-        if link:
-            tree.append(f'160000 commit {ids[link]}\tsub\n')
+        for path, target in [('sub', link), ('other', other)]:
+            if target:
+                tree.append(f'160000 commit {ids[target]}\t{path}\n')
         tree = git('mktree', data=''.join(tree).encode())
         edges = [arg for parent in parents for arg in ('-p', ids[parent])]
         ids[label] = git('commit-tree', tree, '-m', label, *edges)
@@ -50,7 +51,22 @@ def setup(fmt):
     commit('J', 'A', link='B', **b)
     commit('K', 'J', link='C', **c)
     commit('L', 'K', link='D', **c)
+    commit('N', 'L', **c)
+    commit('V', 'N', link='C', **c)
+    commit('W', 'V', sub=c['later'], **b)
+    commit('P', 'J', link='C', other='C', **c)
     commit('T', 'B', **c, **{'.gitattributes': b'later diff\n'})
+    commit('U', 'T', **c, **{'.gitattributes': b'later -diff\n'})
+    if 'renames' in sys.argv:
+        commit('Both', 'J', link='B', other='C', **b)
+        commit('Masked', ['Both'], other='B', **b)
+        commit('Still', 'J', link='B', **c)
+        commit('Moved', ['Still'], other='B', **c)
+        commit('Reverted', 'K', link='B', **b)
+        for name, body in [('Latin', b'caf\xe9\n'), ('Long', b'x' * 1048577 + b'\n')]:
+            commit(name, 'A', old=body)
+            commit(name + 'Prior', [name], old=body, **b)
+            commit(name + 'Moved', [name + 'Prior'], new=body, **b)
     git('symbolic-ref', 'HEAD', 'refs/heads/D')
     (root / 'ids').write_text(json.dumps(ids))
     (root / 'reviews').write_text('[]')

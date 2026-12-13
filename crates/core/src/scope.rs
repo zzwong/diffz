@@ -24,6 +24,18 @@ pub enum Unavailable {
     NotAncestor,
     #[error("The comparison could not be verified.")]
     Unverified,
+    #[error(
+        "The saved comparison no longer matches. Check the branch, Git attributes or submodule settings. Restore them or reopen the comparison."
+    )]
+    ComparisonMismatch,
+    #[error(
+        "The comparison hides a submodule pointer change. Show submodule changes and reopen the comparison."
+    )]
+    HiddenSubmodule,
+    #[error(
+        "This comparison does not show a submodule pointer change since the previous completed head. Open a separate comparison from that head."
+    )]
+    HiddenSinceCompletion,
     #[error("The review history changed. Choose the range again.")]
     Stale,
     #[error("The repository or revision could not be read.")]
