@@ -161,12 +161,11 @@ impl Runner {
         Self::execute(request, cancel, true, true)?.ok_or_else(|| OUTPUT_LIMIT.into())
     }
 
-    fn execute(
-        request: ProcessRequest,
-        cancel: Cancellation,
+    fn spawn(
+        request: &ProcessRequest,
+        cancel: &Cancellation,
         isolated: bool,
-        video: bool,
-    ) -> Result<Option<ProcessOutput>> {
+    ) -> Result<ChildGuard> {
         if cancel.cancelled() {
             return Err("process cancelled".into());
         }
@@ -202,10 +201,79 @@ impl Runner {
             use std::os::unix::process::CommandExt;
             cmd.process_group(0);
         }
-        let mut drains = video.then(VideoDrains::default);
-        let mut child = ChildGuard(cmd.spawn().map_err(|e| {
+        cmd.spawn().map(ChildGuard).map_err(|e| {
             AdapterError::Message(format!("configured executable could not start: {e}"))
-        })?);
+        })
+    }
+
+    /// Run a bounded request/response protocol. The worker owns both pipes so
+    /// cancellation and deadlines also cover a blocked write or partial reply.
+    /// The caller bounds each frame and the number of exchanges.
+    pub(crate) fn exchange<T: Send + 'static>(
+        request: ProcessRequest,
+        cancel: Cancellation,
+        protocol: impl FnOnce(std::process::ChildStdin, std::process::ChildStdout) -> Result<T>
+        + Send
+        + 'static,
+    ) -> Result<(ExitStatus, Result<T>)> {
+        let mut child = Self::spawn(&request, &cancel, false)?;
+        let overflow = Arc::new(AtomicBool::new(false));
+        let stderr = drain(
+            child.0.stderr.take().ok_or("stderr pipe unavailable")?,
+            request.stderr_limit,
+            overflow.clone(),
+            None,
+        );
+        let stdin = child.0.stdin.take().ok_or("stdin pipe unavailable")?;
+        let stdout = child.0.stdout.take().ok_or("stdout pipe unavailable")?;
+        let (tx, rx) = mpsc::sync_channel(1);
+        thread::spawn(move || {
+            let reply = protocol(stdin, stdout);
+            let _ = tx.send((reply, stderr.recv()));
+        });
+        let start = Instant::now();
+        let mut reply = None;
+        loop {
+            if cancel.cancelled() {
+                child.terminate();
+                return Err("process cancelled".into());
+            }
+            if start.elapsed() >= request.deadline {
+                child.terminate();
+                return Err("process deadline exceeded; child group terminated".into());
+            }
+            if overflow.load(Ordering::SeqCst) {
+                child.terminate();
+                return Err(OUTPUT_LIMIT.into());
+            }
+            if let Some(result) = reply.take() {
+                if let Some(status) = child.0.try_wait()? {
+                    return Ok((status, result));
+                }
+                // Both streams closed just before exit. Never block on wait().
+                reply = Some(result);
+                thread::sleep(Duration::from_micros(100));
+            } else {
+                match rx.recv_timeout(Duration::from_millis(5)) {
+                    Ok((result, stderr)) => {
+                        stderr.map_err(|_| "stderr pipe unavailable")??;
+                        reply = Some(result);
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(_) => return Err("process protocol interrupted".into()),
+                }
+            }
+        }
+    }
+
+    fn execute(
+        request: ProcessRequest,
+        cancel: Cancellation,
+        isolated: bool,
+        video: bool,
+    ) -> Result<Option<ProcessOutput>> {
+        let mut drains = video.then(VideoDrains::default);
+        let mut child = Self::spawn(&request, &cancel, isolated)?;
         let stdout_overflow = Arc::new(AtomicBool::new(false));
         let stderr_overflow = Arc::new(AtomicBool::new(false));
         let stdout = drain(

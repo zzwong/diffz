@@ -313,7 +313,30 @@ pub fn load(
     mut read: impl FnMut(&FileChange, Side) -> FileRead,
     cancel: &Cancellation,
 ) -> Option<Revisions> {
+    load_batch(
+        snapshot,
+        requests,
+        |pending| {
+            pending
+                .iter()
+                .take_while(|_| !cancel.cancelled())
+                .map(|&(file, side)| read(file, side))
+                .collect()
+        },
+        cancel,
+    )
+}
+
+/// Collect only sides the patch cannot supply. The reader returns one result per
+/// side in request order, checking cancellation between reads.
+pub fn load_batch(
+    snapshot: &Snapshot,
+    requests: &[Request],
+    read: impl FnOnce(&[(&FileChange, Side)]) -> Vec<FileRead>,
+    cancel: &Cancellation,
+) -> Option<Revisions> {
     let mut out = Revisions::default();
+    let mut pending = Vec::new();
     for request in requests {
         if request.files.len() > MAX_FILES_PER_LENS {
             out.limited
@@ -333,9 +356,23 @@ pub fn load(
                 if cancel.cancelled() {
                     return None;
                 }
-                let found = from_patch(file, side).unwrap_or_else(|| read(file, side));
+                let found = from_patch(file, side).unwrap_or_else(|| {
+                    pending.push((file, side));
+                    // Reserve the path so overlapping claims read it only once.
+                    FileRead::Absent
+                });
                 out.side_mut(side).insert(path.clone(), found);
             }
+        }
+    }
+    if !pending.is_empty() && !cancel.cancelled() {
+        let results = read(&pending);
+        if results.len() != pending.len() {
+            return None;
+        }
+        for ((file, side), found) in pending.into_iter().zip(results) {
+            out.side_mut(side)
+                .insert(side_path(file, side).clone(), found);
         }
     }
     (!cancel.cancelled()).then_some(out)
