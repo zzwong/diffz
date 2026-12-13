@@ -7,7 +7,7 @@ use diffz_core::{
     plural::count,
     review_details::{ThreadIndex, ThreadLocation},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 type Source = (Side, u32);
 type Position = (usize, bool); // row, then left before right
@@ -134,6 +134,20 @@ pub(crate) struct MarkerIndex {
     stops: Vec<Stop>,
 }
 
+fn source_line(row: &DisplayRow, side: Side) -> Option<u32> {
+    match (row, side) {
+        (
+            DisplayRow::Line {
+                unified: true,
+                old_number,
+                ..
+            },
+            Side::Left,
+        ) => *old_number,
+        _ => Some(row.cell(side)?.number),
+    }
+}
+
 impl MarkerIndex {
     // Store two events per range, not one copy per covered line. A provider
     // range can span a large unloaded gap or overlap many other ranges.
@@ -154,16 +168,47 @@ impl MarkerIndex {
         }
         totals
     }
+    fn stop_sources(&self, rows: &[DisplayRow]) -> HashSet<Source> {
+        let (mut left, mut right) = (None, None);
+        let mut stops = HashSet::new();
+        for a in &self.items {
+            if !matches!(a.kind, Kind::Report(..)) || a.start == a.end {
+                stops.insert((a.side, a.end));
+                continue;
+            }
+            // A report can cross several unloaded gaps. Index each needed side
+            // once and move only the stop, never the range used for counts or Enter.
+            let side = if a.side == Side::Left {
+                &mut left
+            } else {
+                &mut right
+            };
+            let lines = side.get_or_insert_with(|| {
+                let mut lines: Vec<_> = rows
+                    .iter()
+                    .filter_map(|row| source_line(row, a.side))
+                    .collect();
+                lines.sort_unstable();
+                lines
+            });
+            let end = lines.partition_point(|&n| n <= a.end);
+            if let Some(&line) = lines[..end].last()
+                && line >= a.start
+            {
+                stops.insert((a.side, line));
+            }
+        }
+        stops
+    }
     pub(super) fn project(&mut self, rows: &[DisplayRow]) {
         self.stops.clear();
         self.positions.clear();
         if self.items.is_empty() {
             return;
         }
-        // Only endpoints create stops. At a stop count every range covering
-        // either displayed coordinate, including ranges that end elsewhere.
-        let ends: std::collections::HashSet<_> =
-            self.items.iter().map(|a| (a.side, a.end)).collect();
+        // At a stop count every range covering either displayed coordinate,
+        // including ranges that end elsewhere.
+        let ends = self.stop_sources(rows);
         let left = self.totals(Side::Left);
         let right = self.totals(Side::Right);
         let at = |(side, n)| {
@@ -361,30 +406,15 @@ impl Viewport {
         if self.split && right != (side == Side::Right) {
             return None;
         }
-        match (&self.rows[index], side) {
-            (
-                DisplayRow::Line {
-                    unified: true,
-                    old_number,
-                    ..
-                },
-                Side::Left,
-            ) => *old_number,
-            (row, _) => Some(row.cell(side)?.number),
-        }
+        source_line(&self.rows[index], side)
     }
     pub(crate) fn marker_targets(&self) -> Vec<Target> {
         let left = self.marker_line(Side::Left);
         let right = self.marker_line(Side::Right);
-        let marked = self.selected_marker();
         self.markers
             .items
             .iter()
             .filter_map(|a| {
-                // Enter can still read a conversation from an unmarked interior.
-                if !marked && matches!(a.kind, Kind::Report(..)) {
-                    return None;
-                }
                 let n = if a.side == Side::Left { left } else { right }?;
                 (a.start..=a.end).contains(&n).then(|| a.target.clone())
             })
@@ -399,9 +429,9 @@ impl Viewport {
                 .then_some(Target::NewComment(side, line))
         })
     }
-    pub(crate) fn reveal_marker_opener(&mut self) {
+    pub(crate) fn reveal_marker_opener(&mut self) -> bool {
         let Some(selection) = &self.selection else {
-            return;
+            return false;
         };
         let point = &selection.end;
         let visible = if self.selected_marker() {
@@ -420,6 +450,7 @@ impl Viewport {
                 ..point.clone()
             });
         }
+        !visible
     }
     fn point_at(&self, (side, line): Source) -> SourcePoint {
         SourcePoint {
