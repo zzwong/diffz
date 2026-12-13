@@ -51,7 +51,7 @@ pub enum RowKind {
     Added,
     Removed,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PatchRow {
     pub old_line: Option<u32>,
     pub new_line: Option<u32>,
@@ -67,7 +67,7 @@ impl PatchRow {
         }
     }
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hunk {
     pub old_start: u32,
     pub old_count: u32,
@@ -240,7 +240,7 @@ impl Hunk {
 /// Ends the header line a hosted patch writes for a file whose lines the provider left out. Such a
 /// file has `---`/`+++` headers and no hunks, which otherwise reads as an empty file.
 pub const OMITTED_TEXT: &str = "omitted its text";
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileChange {
     pub id: FileId,
     pub old_path: Option<RepoPath>,
@@ -621,7 +621,7 @@ impl FileChange {
         (old != new).then(|| MoveLabel::new(&old, &new))
     }
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PatchReport {
     pub files: Vec<FileChange>,
 }
