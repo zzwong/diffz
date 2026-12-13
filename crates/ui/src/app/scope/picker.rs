@@ -822,14 +822,8 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let key = event.keystroke.key.as_str();
-        if matches!(
-            self.scope.picker.page,
-            Page::Pointer { .. } | Page::Confirm(_)
-        ) || !event.is_held
-            || !matches!(key, "enter" | "space")
-        {
-            self.scope.picker.interrupt();
-        }
+        // A repeat must not leave a hosted read or a local save armed for key-up.
+        self.scope.picker.interrupt();
         if event.keystroke.modifiers.modified() || event.prefer_character_input {
             return;
         }

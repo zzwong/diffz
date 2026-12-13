@@ -306,6 +306,49 @@ fn two_confirmations_narrow_to_the_latest_head_without_touching_the_saved_review
 }
 
 #[gpui_kit::test]
+fn scoped_gutter_selects_only_the_comparison_and_everything_restores_the_plus(
+    cx: &mut TestAppContext,
+) {
+    let h = History::new();
+    let (app, cx) = install(cx, &h, h.local("D"));
+    let gutter = |cx: &mut VisualTestContext| {
+        cx.update(|w, c| {
+            w.render_frame(c);
+            let view = app.read(c).displayed_viewport().unwrap();
+            let v = view.borrow();
+            let frame = v.last.as_ref().unwrap();
+            let (row, cell) = frame
+                .rows
+                .iter()
+                .find_map(|row| row.row.cells.first().map(|cell| (row, cell)))
+                .unwrap();
+            frame.bounds.origin + point(px(cell.x + cell.gutter - 14.), px(row.y + 10.))
+        })
+    };
+    keys(cx, "s down enter down down enter enter");
+    let plus = gutter(cx);
+    cx.simulate_click(plus, Default::default());
+    cx.update(|_, c| {
+        let a = app.read(c);
+        assert!(a.scoped() && a.panel == Panel::None);
+        assert!(a.viewport.as_ref().unwrap().borrow().selection.is_none());
+        let view = a.displayed_viewport().unwrap();
+        let v = view.borrow();
+        assert_eq!(v.selection.as_ref().unwrap().end.snapshot, v.snapshot.id);
+    });
+    keys(cx, "escape");
+    let plus = gutter(cx);
+    cx.simulate_click(plus, Default::default());
+    cx.update(|_, c| {
+        let a = app.read(c);
+        assert!(a.panel == Panel::Line && a.composer.from_gutter);
+        assert_eq!(a.line_context.as_ref().unwrap().end.line, 1);
+    });
+    keys(cx, "escape");
+    cx.update(|w, c| assert!(app.read(c).diff_focus.is_focused(w)));
+}
+
+#[gpui_kit::test]
 fn local_done_and_continue_are_explicit_and_refresh_leaves_scope(cx: &mut TestAppContext) {
     let h = History::new();
     let (app, cx) = install(cx, &h, h.local("B"));
@@ -674,6 +717,15 @@ fn github_options_need_a_fresh_press_on_the_visible_prompt(cx: &mut TestAppConte
     });
     settle(cx);
     assert_eq!(calls(), before);
+    for key in ["enter", "space"] {
+        cx.update(|w, c| {
+            w.key_down(key, false, c);
+            w.key_down(key, true, c);
+            w.key_up(key, c);
+        });
+        settle(cx);
+        assert_eq!(calls(), before);
+    }
     let target = cx.update(|w, c| {
         let target = w
             .try_find_by_label("Check GitHub")
