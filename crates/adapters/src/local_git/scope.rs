@@ -1,4 +1,4 @@
-//! Pinned reads never use the working copy, replace refs or a promisor remote.
+//! Pinned reads use local objects without replace refs, grafts or lazy fetching.
 use super::*;
 use diffz_core::scope::{Oid, ScopeCommit, ScopeResult, Unavailable::*};
 
@@ -18,17 +18,9 @@ impl LocalGit {
     }
 
     pub(super) fn restrict(request: &mut ProcessRequest) {
-        request.args.extend(
-            [
-                "--no-replace-objects",
-                "--no-lazy-fetch",
-                "-c",
-                "diff.relative=false",
-                "-c",
-                "diff.ignoreSubmodules=none",
-            ]
-            .map(OsString::from),
-        );
+        request
+            .args
+            .extend(["--no-replace-objects", "--no-lazy-fetch"].map(OsString::from));
         for key in [
             "GIT_COMMON_DIR",
             "GIT_SHALLOW_FILE",
@@ -42,6 +34,30 @@ impl LocalGit {
             "GIT_GRAFT_FILE".into(),
             (if cfg!(windows) { "NUL" } else { "/dev/null" }).into(),
         );
+    }
+
+    // A config check for promisor remotes can go stale between Git processes.
+    // Require the switch on every object read, even for an apparently full clone.
+    fn check_version(&self, cancel: &Cancellation) -> ScopeResult<()> {
+        let mut request = ProcessRequest::new(self.program.clone()).args(["--version"]);
+        request.deadline = Duration::from_secs(5);
+        request.stdout_limit = 1024;
+        let output = Runner::run(request, cancel.clone()).map_err(|_| Read)?;
+        let version = std::str::from_utf8(&output.stdout)
+            .ok()
+            .and_then(|s| s.strip_prefix("git version "))
+            .and_then(|s| s.split_whitespace().next())
+            .and_then(|s| {
+                let mut parts = s.split('.');
+                Some((
+                    parts.next()?.parse::<u32>().ok()?,
+                    parts.next()?.parse::<u32>().ok()?,
+                ))
+            });
+        if !output.status.success() || version < Some((2, 44)) {
+            return Err(GitVersion);
+        }
+        Ok(())
     }
 
     pub(crate) fn pins<'a>(
@@ -69,6 +85,7 @@ impl LocalGit {
             return Err(Changed);
         }
         self.refuse_inside(root).map_err(|_| Changed)?;
+        self.check_version(cancel)?;
         let raw = self
             .run(
                 root,

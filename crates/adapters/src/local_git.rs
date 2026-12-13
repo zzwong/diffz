@@ -146,8 +146,9 @@ impl LocalGit {
         .map(Into::into)
         .collect();
         if let Some(oid) = attr_source {
-            // A worktree .gitmodules can override diff.ignoreSubmodules, but not this flag.
             args.insert(0, format!("--attr-source={oid}").into());
+            args.push("--no-relative".into());
+            // A worktree .gitmodules can override diff.ignoreSubmodules, but not this flag.
             args.push("--ignore-submodules=none".into());
         }
         args.extend(extra);
@@ -155,6 +156,21 @@ impl LocalGit {
             &self.run(root, args, cancel)?,
             ParseLimits::default(),
         )?)
+    }
+    /// Reproduce the ordinary comparison, including worktree attributes and ignored gitlinks.
+    pub(crate) fn capture_patch(
+        &self,
+        root: &Path,
+        base: &str,
+        head: &str,
+        cancel: Cancellation,
+    ) -> Result<PatchReport> {
+        self.patch(
+            root,
+            vec![base.into(), head.into(), "--".into()],
+            None,
+            cancel,
+        )
     }
     pub fn snapshot(&self, path: &Path, mode: LocalMode, cancel: Cancellation) -> Result<Snapshot> {
         let inside = path.canonicalize()?;
@@ -230,12 +246,7 @@ impl LocalGit {
                         .ok_or("the empty tree given as the base uses another object format")?
                         .to_owned(),
                 };
-                let patch = self.patch(
-                    &root,
-                    vec![common.clone().into(), head_oid.clone().into(), "--".into()],
-                    None,
-                    cancel.clone(),
-                )?;
+                let patch = self.capture_patch(&root, &common, &head_oid, cancel.clone())?;
                 let mut s = Snapshot::with_origin(
                     format!("{} · {base}…{head}", root.display()),
                     patch,

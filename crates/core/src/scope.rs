@@ -8,6 +8,10 @@ pub type ScopeResult<T> = Result<T, Unavailable>;
 pub enum Unavailable {
     #[error("This source does not support review scope.")]
     Unsupported,
+    #[error(
+        "Local review history and ranges require Git 2.44 or later to prevent automatic downloads."
+    )]
+    GitVersion,
     #[error("The repository or reviewer identity is missing.")]
     MissingIdentity,
     #[error("The repository or revision changed. Refresh the review.")]
