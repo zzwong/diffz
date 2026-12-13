@@ -9,6 +9,7 @@ use crate::{
     design::{
         BAR_HEIGHT, ButtonStyle, ICON_SIZE, ReviewTitle, Role as Ty, SPACE_4, SPACE_8, SPACE_12,
         TypeStyle, arrow, button, chip, icon_button, key_hint, review_title,
+        with_title_bar_tooltip,
     },
     theme::{Ground, Ink, Skin, Tone},
 };
@@ -59,6 +60,58 @@ fn snapshot_title(snapshot: &Snapshot) -> ReviewTitle<'_> {
         };
     }
     ReviewTitle::Text(text)
+}
+
+// A control can keep a press while the pointer moves to the byline. Moving
+// the pointer also hides keyboard rings, so input modality alone is not enough.
+#[derive(Default)]
+pub(crate) struct BylinePress {
+    enter: bool,
+    space: bool,
+    pointer: bool,
+}
+
+fn review_heading(
+    title: ReviewTitle<'_>,
+    author: Option<SharedString>,
+    skin: Skin,
+    toolbar_height: Pixels,
+    tip_context: u64,
+    allow_tip: bool,
+) -> impl IntoElement {
+    let fill = skin.ground(Ground::Surface);
+    // Only the space left after badges, counts and actions is shared. A short
+    // byline takes its natural width; a long one leaves most of it to the title.
+    div()
+        .id(("review-heading", tip_context))
+        .h_flex()
+        .flex_1()
+        .min_w_0()
+        .gap(SPACE_8)
+        .child(
+            review_title("review-title", title, skin.ink(Ink::Text, fill))
+                .test_support()
+                .flex_1(),
+        )
+        .when_some(author, |row, author| {
+            let label = SharedString::from(format!("by {author}"));
+            row.child(
+                div()
+                    .id("review-author")
+                    .role(Role::Label)
+                    .aria_label(label.clone())
+                    .min_w_0()
+                    .max_w(relative(0.4))
+                    .truncate()
+                    .ty(Ty::Caption)
+                    .text_color(skin.ink(Ink::Muted, fill))
+                    .child(label)
+                    .when(allow_tip, |el| {
+                        with_title_bar_tooltip(el, author, skin, toolbar_height)
+                    })
+                    .test_support(),
+            )
+        })
 }
 
 fn titlebar_left_inset(is_macos: bool, is_fullscreen: bool) -> Option<f32> {
@@ -201,10 +254,49 @@ pub(crate) fn footer_hints(ctx: HintContext) -> &'static [Hint] {
 }
 
 impl Workbench {
-    pub(crate) fn topbar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn track_byline_press(
+        &mut self,
+        key: Option<&str>,
+        down: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let held = match key {
+            Some("enter") => &mut self.byline_press.enter,
+            Some("space") => &mut self.byline_press.space,
+            Some(_) => return,
+            None => &mut self.byline_press.pointer,
+        };
+        if std::mem::replace(held, down) != down
+            && !self.showing_home
+            && self
+                .active
+                .as_ref()
+                .is_some_and(|a| a.snapshot.overview.author.is_some())
+        {
+            cx.notify();
+        }
+    }
+
+    fn allow_byline_tip(&self, window: &Window, cx: &App) -> bool {
+        window.is_window_active()
+            && self.panel == Panel::None
+            && !self.context_menu
+            && !self.byline_press.enter
+            && !self.byline_press.space
+            && !self.byline_press.pointer
+            && (self.diff_focus.is_focused(window)
+                || self.root_focus.is_focused(window)
+                || window.focused(cx).is_none())
+    }
+
+    pub(crate) fn topbar(
+        &self,
+        window: &Window,
+        toolbar_height: Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let skin = self.skin();
         let bar = Ground::Surface;
-        let ink = |ink: Ink| skin.ink(ink, skin.ground(bar));
         let title = self
             .active
             .as_ref()
@@ -218,7 +310,8 @@ impl Workbench {
         let author = self
             .active
             .as_ref()
-            .and_then(|a| a.snapshot.overview.author.clone());
+            .and_then(|a| a.snapshot.overview.author.clone())
+            .map(SharedString::from);
         let decision = self
             .active
             .as_ref()
@@ -239,6 +332,16 @@ impl Workbench {
                     .sum::<usize>(),
             )
         });
+        // GPUI retains the hover timer and the positioned card by element ID.
+        // A new layout or review must not reuse either one.
+        let tip_context = gpui_kit::hash(&(
+            self.active.as_ref().map(|a| &a.snapshot.id),
+            &author,
+            window.viewport_size(),
+            toolbar_height,
+            self.inspector_visible,
+            self.dark,
+        ));
         let mut titlebar = TitleBar::new();
         if let Some(inset) = titlebar_left_inset(cfg!(target_os = "macos"), window.is_fullscreen())
         {
@@ -368,42 +471,35 @@ impl Workbench {
                                         ),
                                     ),
                             )
-                            .child(chip("source-chip", source, None, skin, bar))
+                            .child(chip("source-chip", source, None, skin, bar).test_support())
                             .when_some(state, |d, (label, tone)| {
-                                d.child(chip("state-chip", label, tone, skin, bar))
+                                d.child(chip("state-chip", label, tone, skin, bar).test_support())
                             })
-                            .child(review_title("review-title", title, ink(Ink::Text)).flex_1())
-                            .when_some(author, |d, author| {
-                                let label = SharedString::from(format!("by {author}"));
-                                d.child(
-                                    div()
-                                        .id("review-author")
-                                        .role(Role::Label)
-                                        .aria_label(label.clone())
-                                        .test_support()
-                                        .min_w_0()
-                                        .truncate()
-                                        .ty(Ty::Caption)
-                                        .text_color(ink(Ink::Muted))
-                                        .child(label),
-                                )
-                            })
+                            .child(review_heading(
+                                title,
+                                author,
+                                skin,
+                                toolbar_height,
+                                tip_context,
+                                self.allow_byline_tip(window, cx),
+                            ))
                             .when_some(decision, |d, decision| {
                                 use diffz_core::review_details::ReviewDecision;
                                 let tone = match decision {
                                     ReviewDecision::Approved => Tone::Ok,
                                     ReviewDecision::ChangesRequested => Tone::Danger,
                                 };
-                                d.child(chip(
-                                    "decision-chip",
-                                    decision.label(),
-                                    Some(tone),
-                                    skin,
-                                    bar,
-                                ))
+                                d.child(
+                                    chip("decision-chip", decision.label(), Some(tone), skin, bar)
+                                        .test_support(),
+                                )
                             })
                             .when_some(totals, |d, (adds, dels)| {
-                                d.child(line_counts(adds, dels, skin, bar))
+                                d.child(
+                                    line_counts(adds, dels, skin, bar)
+                                        .id("review-counts")
+                                        .test_support(),
+                                )
                             })
                             .child(
                                 bar_button("open", "Open", skin, bar)

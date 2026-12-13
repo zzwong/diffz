@@ -40,13 +40,13 @@ impl Render for Workbench {
             cx.drop_image(image, Some(window));
         }
         let skin = self.skin();
-        let titlebar = self.topbar(window, cx);
         // A floating inspector covers the image cards but starts below the toolbar.
         let mut toolbar_width = f32::from(self.diff_pane_width(window));
         if inspector_floats {
             toolbar_width += self.overview_width;
         }
         let (toolbar, toolbar_height) = self.toolbar(toolbar_width, cx);
+        let titlebar = self.topbar(window, toolbar_height, cx);
         let mut source = div().v_flex().flex_1().min_w_0().min_h_0().child(toolbar);
         let page = Ground::Base;
         if self.find_visible {
@@ -311,10 +311,15 @@ impl Render for Workbench {
         let footer = self.footer(window, cx);
         let mut root = div()
             .id("workbench")
+            .capture_any_mouse_down(cx.listener(|a, _, _, cx| a.track_byline_press(None, true, cx)))
+            .capture_any_mouse_up(cx.listener(|a, _, _, cx| a.track_byline_press(None, false, cx)))
             .on_mouse_exit(cx.listener(|a, _: &MouseExitEvent, window, cx| {
                 a.files_peek_left(window, cx);
             }))
-            .on_mouse_move(cx.listener(Self::move_divider))
+            .on_mouse_move(cx.listener(|a, e: &MouseMoveEvent, window, cx| {
+                a.track_byline_press(None, e.pressed_button.is_some(), cx);
+                a.move_divider(e, window, cx);
+            }))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release_divider))
             .track_focus(&self.root_focus)
             .key_context("Workbench")
@@ -376,6 +381,7 @@ impl Render for Workbench {
                 }),
             )
             .capture_key_down(cx.listener(|a, event: &KeyDownEvent, w, c| {
+                a.track_byline_press(Some(&event.keystroke.key), true, c);
                 a.media
                     .file_keys
                     .key_down(event, w, a.media.file_action_focused(w));
@@ -384,8 +390,9 @@ impl Render for Workbench {
                 }
                 a.handle_keys(event, w, c);
             }))
-            .capture_key_up(cx.listener(|a, event: &KeyUpEvent, w, _| {
+            .capture_key_up(cx.listener(|a, event: &KeyUpEvent, w, c| {
                 let key = &event.keystroke.key;
+                a.track_byline_press(Some(key), false, c);
                 a.media
                     .file_keys
                     .key_up(key, w, a.media.file_action_focused(w));
