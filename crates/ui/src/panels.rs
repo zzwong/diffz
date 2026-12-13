@@ -74,6 +74,7 @@ impl Workbench {
         let skin = self.skin();
         let title = match self.panel {
             Panel::Markers => return self.marker_panel_view(window, cx),
+            Panel::Scope => unreachable!("scope owns its picker"),
             Panel::Keys => "Keyboard shortcuts",
             Panel::Open => "Open source",
             Panel::Recent => "Recent reviews",
@@ -86,6 +87,7 @@ impl Workbench {
             Panel::Line => "Line comment",
         };
         let mut body: Vec<AnyElement> = Vec::new();
+        let mut shortcuts = None;
         let footer = match self.panel {
             Panel::Recent => self.recent_panel(&mut body, skin, cx),
             Panel::Themes => {
@@ -105,8 +107,13 @@ impl Workbench {
             Panel::Preview => self.preview_panel(&mut body, window, skin, cx),
             Panel::Export => self.export_panel(&mut body, skin, cx),
             Panel::Outbox => self.outbox_panel(&mut body, skin, cx),
-            Panel::Keys => self.keys_panel(&mut body, window, skin, cx),
-            Panel::None | Panel::Line | Panel::Markers => None,
+            Panel::Keys => {
+                let state =
+                    window.use_keyed_state("shortcut-scroll", cx, |_, _| ScrollHandle::new());
+                let scroll = shortcuts.insert(state.read(cx).clone());
+                self.keys_panel(&mut body, scroll, window, skin, cx)
+            }
+            Panel::Scope | Panel::None | Panel::Line | Panel::Markers => None,
         };
         if panel_status(&self.status) {
             let status = notice(
@@ -141,7 +148,9 @@ impl Workbench {
             .on_dismiss(move |window, cx| {
                 let _ = this.update(cx, |a, cx| a.command(Command::Cancel, window, cx));
             });
-        if self.panel == Panel::Open && self.source_choices.is_some() {
+        if let Some(scroll) = shortcuts {
+            frame = frame.track_scroll(&scroll);
+        } else if self.panel == Panel::Open && self.source_choices.is_some() {
             frame = frame.track_scroll(&self.source_choice_scroll);
         }
         if self.panel == Panel::Themes {
@@ -738,7 +747,8 @@ impl Workbench {
     fn keys_panel(
         &self,
         body: &mut Vec<AnyElement>,
-        window: &Window,
+        scroll: &ScrollHandle,
+        window: &mut Window,
         skin: Skin,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -764,27 +774,62 @@ impl Workbench {
                 }
                 next_group += 1;
                 let mut rows = div().flex().flex_col().gap(design::SPACE_2);
-                for row in group.rows {
+                for (index, row) in group.rows.iter().enumerate() {
                     let keys = crate::commands::sheet_keys(row);
                     let ix = next_row;
                     next_row += 1;
                     let line = list_row(("sheet-row", ix), row.label, skin)
                         .on(ON)
                         .keys(keys);
-                    rows = rows.child(match row.keys {
+                    let line = match row.keys {
                         SheetKeys::Run(commands) => {
                             let command = commands[0];
-                            line.on_click(cx.listener(move |a, _, w, c| {
-                                a.return_focus
-                                    .take()
-                                    .unwrap_or_else(|| a.diff_focus.clone())
-                                    .focus(w, c);
-                                a.set_panel(Panel::None);
-                                a.command(command, w, c);
-                            }))
+                            if (self.scoped() || command == Command::Scope)
+                                && let Some(reason) = self.command_blocked(command)
+                            {
+                                rows = rows.child(line.disabled(reason));
+                                continue;
+                            }
+                            // Follow Tab and reflow without undoing wheel scrolling.
+                            let state =
+                                window.use_keyed_state(("shortcut-focus", ix), cx, |_, cx| {
+                                    (cx.focus_handle(), std::cell::Cell::new(None))
+                                });
+                            let (focus, previous) = state.read(cx);
+                            if focus.is_focused(window) {
+                                let scroll = scroll.clone();
+                                let state = state.clone();
+                                rows = rows.on_children_prepainted(move |bounds, w, c| {
+                                    let row = bounds[index];
+                                    let layout =
+                                        Some((scroll.bounds().size, row.top() - scroll.offset().y));
+                                    if state.read(c).1.replace(layout) != layout {
+                                        design::reveal_media_bounds(
+                                            &scroll,
+                                            row.dilate(design::SPACE_4),
+                                            w,
+                                        );
+                                    }
+                                });
+                            } else {
+                                previous.set(None);
+                            }
+                            line.focus_handle(focus)
+                                .on_click(cx.listener(move |a, _, w, c| {
+                                    a.return_focus
+                                        .take()
+                                        .unwrap_or_else(|| a.diff_focus.clone())
+                                        .focus(w, c);
+                                    a.set_panel(Panel::None);
+                                    a.command(command, w, c);
+                                }))
+                        }
+                        SheetKeys::Fixed(_) if self.scoped() && row.full_only => {
+                            line.disabled("Return to Everything first.")
                         }
                         SheetKeys::Fixed(_) => line,
-                    });
+                    };
+                    rows = rows.child(line);
                 }
                 column = column.child(heading).child(rows);
             }

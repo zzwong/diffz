@@ -18,6 +18,9 @@ use gpui_kit::{prelude::*, *};
 
 impl Workbench {
     fn thread_target(&self, root: u64) -> Option<(ThreadComment, ThreadLocation)> {
+        if self.scoped() {
+            return None;
+        }
         let a = self.active.as_ref()?;
         let comment = a.snapshot.comments[a.threads.group(root)?.root].clone();
         let location = a.threads.location(root);
@@ -82,6 +85,9 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.scoped() {
+            return;
+        }
         let Some(n) = self.annotations.get(index).cloned() else {
             return;
         };

@@ -4,7 +4,7 @@ use super::{
     rich_ownership_test::{offline_workbench, opened, rooted_workbench},
 };
 use crate::{chrome::footer_hints, commands::Command};
-use diffz_core::domain::{LocalCapture, LocalRepository, Side, SourcePoint};
+use diffz_core::domain::{LocalCapture, LocalRepository, ProviderId, Side, SourcePoint};
 use gpui_kit::{
     AppContext, Element, Entity, Focusable, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, Role,
     TestAppContext, VisualTestContext, accesskit, px, size, test::TestWindowExt,
@@ -69,6 +69,10 @@ fn only_compare_snapshots_reserve_the_revision_pair(cx: &mut TestAppContext) {
                 });
                 window.render_frame(cx);
             });
+            assert_eq!(
+                cx.debug_bounds("review-scope").is_some(),
+                capture == Some(LocalCapture::Compare)
+            );
             let pair = cx.debug_bounds("review-revisions");
             if reserve {
                 let pair = pair.expect("the comparison still has its revision pair");
@@ -88,7 +92,25 @@ fn only_compare_snapshots_reserve_the_revision_pair(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_long_author_keeps_header_actions_and_their_focus_rings_in_view(cx: &mut TestAppContext) {
-    use diffz_core::{domain::ProviderId, review_details::ReviewDecision};
+    check_long_author(cx, ProviderId::GITLAB);
+}
+
+#[gpui_kit::test]
+fn a_long_author_keeps_github_scope_and_the_heading_in_view(cx: &mut TestAppContext) {
+    check_long_author(cx, ProviderId::GITHUB);
+}
+
+pub(super) const NARROW_HEADERS: &[(f32, f32)] = &[
+    (780., 520.),
+    // Kit reserves 80 px for the traffic lights instead of 12 px on Linux.
+    #[cfg(target_os = "linux")]
+    (780. - (80. - 12.), 520.),
+];
+
+fn check_long_author(cx: &mut TestAppContext, provider: ProviderId) {
+    use diffz_core::review_details::ReviewDecision;
+
+    let github = provider.is_github();
 
     let (view, cx) = rooted_workbench(cx);
     let author = "W".repeat(96);
@@ -104,7 +126,7 @@ fn a_long_author_keeps_header_actions_and_their_focus_rings_in_view(cx: &mut Tes
                 view.update(cx, |app, cx| {
                     let mut review = super::conversation::workbench_tests::entire_review();
                     let remote = review.snapshot.remote.as_mut().unwrap();
-                    remote.provider = ProviderId::GITLAB;
+                    remote.provider = provider.clone();
                     remote.draft = draft;
                     if draft {
                         let rows = &mut review.snapshot.patch.files[0].hunks[0].rows;
@@ -120,13 +142,16 @@ fn a_long_author_keeps_header_actions_and_their_focus_rings_in_view(cx: &mut Tes
                     app.dark = dark;
                 });
             });
-            for (width, height) in [(900., 620.), (1360., 900.), (780., 520.)] {
+            for &(width, height) in [(900., 620.), (1360., 900.)].iter().chain(NARROW_HEADERS) {
                 cx.simulate_resize(size(px(width), px(height)));
                 cx.update(|window, cx| {
                     window.render_frame(cx);
                     let title = window.find("review-title");
                     let byline = window.find("review-author");
                     assert_eq!(byline.label(), Some(label.as_str()));
+                    assert_eq!(window.try_find("review-scope").is_some(), github);
+                    // Keep a usable hover target even when the title also truncates.
+                    assert!(byline.bounds().size.width >= crate::design::CONTROL_HEIGHT);
                     assert!(
                         title.visible() && title.bounds().size.width >= byline.bounds().size.width,
                         "{width} with {decision:?}: {:?} beside {:?}",
@@ -137,6 +162,7 @@ fn a_long_author_keeps_header_actions_and_their_focus_rings_in_view(cx: &mut Tes
                     for id in [
                         Some("reader-home"),
                         Some("files"),
+                        github.then_some("review-scope"),
                         Some("source-chip"),
                         draft.then_some("state-chip"),
                         Some("review-title"),
@@ -151,7 +177,7 @@ fn a_long_author_keeps_header_actions_and_their_focus_rings_in_view(cx: &mut Tes
                     {
                         let item = window.find(id);
                         let bounds = match id {
-                            "reader-home" | "files" | "open" | "preview" => {
+                            "reader-home" | "files" | "review-scope" | "open" | "preview" => {
                                 item.bounds().dilate(px(3.))
                             }
                             _ => item.bounds(),

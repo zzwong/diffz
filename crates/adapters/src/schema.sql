@@ -93,4 +93,5 @@ CREATE TABLE IF NOT EXISTS local_links (
  chain INTEGER NOT NULL REFERENCES local_completions(sequence),
  PRIMARY KEY(root,base,head)
 );
+CREATE INDEX IF NOT EXISTS local_roots ON local_links(root,base,chain);
 PRAGMA user_version = 1;

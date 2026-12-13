@@ -29,7 +29,12 @@ def setup(fmt):
         for path, target in [('sub', link), ('other', other)]:
             if target:
                 tree.append(f'160000 commit {ids[target]}\t{path}\n')
-        tree = git('mktree', data=''.join(tree).encode())
+        if label == 'Odd':
+            path = b'prefix-' + b'x' * 172 + b'\t\n\\\xff'
+            entry = f'160000 commit {ids["C"]}\t'.encode() + path + b'\0'
+            tree = git('mktree', '-z', data=''.join(tree).replace('\n', '\0').encode() + entry)
+        else:
+            tree = git('mktree', data=''.join(tree).encode())
         edges = [arg for parent in parents for arg in ('-p', ids[parent])]
         ids[label] = git('commit-tree', tree, '-m', label, *edges)
         git('update-ref', 'refs/heads/' + label, ids[label])
@@ -57,7 +62,11 @@ def setup(fmt):
     commit('P', 'J', link='C', other='C', **c)
     commit('T', 'B', **c, **{'.gitattributes': b'later diff\n'})
     commit('U', 'T', **c, **{'.gitattributes': b'later -diff\n'})
+    if 'branches' in sys.argv:
+        for n in range(50):
+            commit('Sibling' + str(n), 'J', link='B', **c)
     if 'renames' in sys.argv:
+        commit('Odd', 'J', link='C', **b)
         commit('Both', 'J', link='B', other='C', **b)
         commit('Masked', ['Both'], other='B', **b)
         commit('Still', 'J', link='B', **c)
@@ -117,6 +126,9 @@ def comparison(left, right):
         if fault == 'wrong addition': raw = raw.replace('+two', '+other')
         if fault == 'early eof':
             raw = raw.replace('+two', '+two\n\\ No newline at end of file\n+three').replace('+1 @@', '+1,2 @@')
+    if left == ids['J'] and right == ids['K']:
+        if fault == 'old gitlink': raw = raw.replace('-Subproject commit ' + ids['B'], '-Subproject commit ' + ids['X'])
+        if fault == 'new gitlink': raw = raw.replace('+Subproject commit ' + ids['C'], '+Subproject commit ' + ids['X'])
     if left == ids['G'] and right == ids['H']:
         if fault == 'wrong deletion': raw = raw.replace('-gone', '-other')
         if fault == 'early new eof': raw = raw.replace('+new\r\n', '+new\r\n\\ No newline at end of file\n')

@@ -727,6 +727,17 @@ fn check_capture_settings(
         .unwrap()
         .patch;
 
+    if path == "attributes" {
+        assert!(
+            Command::new("git")
+                .current_dir(f.path("repo"))
+                .args(["config", "core.attributesFile"])
+                .arg(f.path(path))
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
     f.set(path, settings);
     let captured = f.local(&s, "A", head);
     assert_ne!(plain.id, captured.id);
@@ -786,11 +797,14 @@ fn check_capture_settings(
 
 #[test]
 fn continue_links_but_done_cannot_advance_over_an_ignored_submodule() {
-    assert!(
-        HiddenSubmodule
-            .to_string()
-            .contains("Show submodule changes and reopen")
-    );
+    let advice = HiddenSubmodule.to_string();
+    for setting in [
+        "diff.ignoreSubmodules",
+        "submodule.<name>.ignore",
+        "Done Anyway…",
+    ] {
+        assert!(advice.contains(setting));
+    }
     check_capture_settings(
         "J",
         "K",
@@ -807,6 +821,18 @@ fn continue_and_done_match_worktree_attributes_at_capture() {
         "B",
         "T",
         "repo/.gitattributes",
+        "later -diff\n",
+        ContentKind::Binary,
+        Ok(()),
+    );
+}
+
+#[test]
+fn configured_attributes_apply_to_continue_and_done_but_not_range_or_since() {
+    check_capture_settings(
+        "B",
+        "C",
+        "attributes",
         "later -diff\n",
         ContentKind::Binary,
         Ok(()),
@@ -887,6 +913,244 @@ fn done_cannot_skip_a_link_removed_since_the_last_completion() {
         drop(s);
         assert_eq!(since(&f.services(false), &next), tip);
     }
+}
+
+fn refused(s: &Services, shot: &Snapshot, expected: Option<Completion>) -> Arc<LocalDisclosure> {
+    match s
+        .try_local_review(shot, LocalAction::Done { expected }, cancel())
+        .unwrap()
+    {
+        LocalOutcome::Refused(evidence) => evidence,
+        LocalOutcome::Saved => panic!("advanced over a hidden pointer"),
+    }
+}
+
+#[test]
+fn reviewing_a_reversion_or_masked_update_advances_only_the_chosen_chain_once() {
+    for (prior, head, count) in [("K", "Reverted", 1), ("Both", "Masked", 2)] {
+        for linked in [false, true] {
+            let f = Fixture::setup("sha256", &["renames"]);
+            let s = f.services(false);
+            let first = f.local(&s, "J", prior);
+            done(&s, &first, None).unwrap();
+            let tip = since(&s, &first);
+            let next = f.local(&s, "J", head);
+            assert_eq!(done(&s, &next, None), Err(HiddenSinceCompletion));
+            let unlinked = refused(&s, &next, None);
+            if linked {
+                s.local_review(&next, LocalAction::Continue(tip.clone()), cancel())
+                    .unwrap();
+                assert_eq!(
+                    s.local_review(&next, LocalAction::Acknowledge(unlinked), cancel()),
+                    Err(Stale)
+                );
+            }
+            let seen = refused(&s, &next, linked.then_some(tip.clone()));
+            assert_eq!(seen.changes.len(), count);
+            let row = &seen.changes[0];
+            assert_eq!(
+                row.path,
+                if count == 1 {
+                    b"sub".as_slice()
+                } else {
+                    b"other"
+                }
+            );
+            assert_eq!(row.prior.as_ref(), Some(&tip));
+            assert_eq!(row.before, Some(f.oid("C")));
+            assert_eq!(row.after, Some(f.oid("B")));
+            if count == 2 {
+                assert_eq!(seen.changes[1].path, b"sub");
+                assert!(seen.changes[1].after.is_none());
+            }
+            let mut partial = seen.clone();
+            Arc::make_mut(&mut partial).changes.pop();
+            assert_eq!(
+                s.local_review(&next, LocalAction::Acknowledge(partial), cancel()),
+                Err(Stale)
+            );
+            let ack = LocalAction::Acknowledge(seen);
+            let stopped = cancel();
+            stopped.cancel();
+            assert_eq!(s.local_review(&next, ack.clone(), stopped), Err(Cancelled));
+            assert_eq!(
+                s.scope_options(&next, cancel()).unwrap().since.ok(),
+                linked.then_some(tip)
+            );
+            s.local_review(&next, ack.clone(), cancel()).unwrap();
+            assert_eq!(s.local_review(&next, ack, cancel()), Err(Stale));
+            drop(s);
+            let s = f.services(false);
+            let saved = s
+                .open(OpenRequest::Resume(next.id), cancel())
+                .unwrap()
+                .snapshot;
+            let now = since(&s, &saved);
+            assert_eq!(now.head, f.oid(head));
+            assert!(names(&s, &saved, ReviewScope::Since(now)).is_empty());
+            let (events,chains):(i64,i64)=f.db().query_row("SELECT count(*), count(distinct coalesce(chain,sequence)) FROM local_completions",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+            assert_eq!((events, chains), (2, if linked { 1 } else { 2 }));
+        }
+    }
+}
+
+#[test]
+fn a_linked_acknowledgment_cannot_follow_a_concurrent_advance() {
+    let f = Fixture::new("sha1");
+    let s = f.services(false);
+    let first = f.local(&s, "A", "K");
+    let middle = f.local(&s, "A", "L");
+    let next = f.local(&s, "A", "N");
+    done(&s, &first, None).unwrap();
+    let tip = since(&s, &first);
+    for shot in [&middle, &next] {
+        s.local_review(shot, LocalAction::Continue(tip.clone()), cancel())
+            .unwrap();
+    }
+    let seen = refused(&s, &next, Some(tip.clone()));
+    done(&s, &middle, Some(tip)).unwrap();
+    assert_eq!(
+        s.local_review(&next, LocalAction::Acknowledge(seen), cancel()),
+        Err(Stale)
+    );
+    drop(s);
+    let s = f.services(false);
+    let prior = since(&s, &next);
+    assert_eq!(prior.head, f.oid("L"));
+    let fresh = refused(&s, &next, Some(prior));
+    assert_eq!(fresh.changes[0].before, Some(f.oid("D")));
+    s.local_review(&next, LocalAction::Acknowledge(fresh), cancel())
+        .unwrap();
+    drop(s);
+    assert_eq!(since(&f.services(false), &next).head, f.oid("N"));
+}
+
+#[test]
+fn skipped_continue_checks_all_ancestors_even_behind_a_newer_sibling() {
+    let f = Fixture::new("sha1");
+    let s = f.services(false);
+    let next = f.local(&s, "A", "N");
+    let k = f.local(&s, "A", "K");
+    done(&s, &k, None).unwrap();
+    let one = refused(&s, &next, None);
+    for head in ["L", "P"] {
+        done(&s, &f.local(&s, "A", head), None).unwrap();
+    }
+    assert_eq!(
+        s.local_review(&next, LocalAction::Acknowledge(one), cancel()),
+        Err(Stale)
+    );
+    let both = refused(&s, &next, None);
+    assert_eq!(both.tips.len(), 3);
+    assert_eq!(both.changes.len(), 2);
+    for (row, prior) in both.changes.iter().zip(["K", "L"]) {
+        assert_eq!(row.prior.as_ref().unwrap().head, f.oid(prior));
+        assert_eq!(row.path, b"sub");
+        assert!(row.after.is_none());
+    }
+    // A sibling with no shared review tip still starts its own review.
+    done(&s, &f.local(&s, "A", "X"), None).unwrap();
+    assert_eq!(
+        s.local_review(&next, LocalAction::Acknowledge(both), cancel()),
+        Err(Stale)
+    );
+    let current = refused(&s, &next, None);
+    s.local_review(&next, LocalAction::Acknowledge(current), cancel())
+        .unwrap();
+    drop(s);
+    assert_eq!(since(&f.services(false), &next).head, f.oid("N"));
+}
+
+#[test]
+fn the_picker_cutoff_cannot_hide_an_ancestor_or_a_missing_prior_object() {
+    let f = Fixture::setup("sha1", &["branches", "renames"]);
+    let s = f.services(false);
+    let k = f.local(&s, "J", "K");
+    done(&s, &k, None).unwrap();
+    let db = f.db();
+    let root = f.path("repo").canonicalize().unwrap();
+    for n in 0..50 {
+        let head = f.oid(&format!("Sibling{n}"));
+        db.execute(
+            "INSERT INTO local_completions(head) VALUES(?)",
+            [head.as_str()],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO local_links(root,base,head,chain) VALUES(?,?,?,?)",
+            rusqlite::params![
+                root.as_os_str().as_encoded_bytes(),
+                f.oid("J").as_str(),
+                head.as_str(),
+                db.last_insert_rowid()
+            ],
+        )
+        .unwrap();
+    }
+    let next = f.local(&s, "J", "Reverted");
+    let options = s.scope_options(&next, cancel()).unwrap().local.unwrap();
+    assert_eq!(options.choices.len(), 50);
+    assert!(!options.choices.contains(&since(&s, &k)));
+    let all = refused(&s, &next, None);
+    assert_eq!(all.tips.len(), 51);
+    assert_eq!(all.changes.len(), 1);
+    let oid = f.oid("Sibling0");
+    let sha = oid.as_str();
+    fs::remove_file(f.path(&format!("repo/.git/objects/{}/{}", &sha[..2], &sha[2..]))).unwrap();
+    assert!(
+        s.local_review(&next, LocalAction::Acknowledge(all), cancel())
+            .is_err()
+    );
+    assert_eq!(
+        s.scope_options(&next, cancel()).unwrap().since,
+        Err(NoCompletion)
+    );
+    // The 129th tip must stop selection before any partial object checks.
+    for n in 52..=129 {
+        let head = format!("{n:040x}");
+        db.execute("INSERT INTO local_completions(head) VALUES(?)", [&head])
+            .unwrap();
+        db.execute(
+            "INSERT INTO local_links(root,base,head,chain) VALUES(?,?,?,?)",
+            rusqlite::params![
+                root.as_os_str().as_encoded_bytes(),
+                f.oid("J").as_str(),
+                head,
+                db.last_insert_rowid()
+            ],
+        )
+        .unwrap();
+    }
+    assert_eq!(done(&s, &next, None), Err(Limit));
+}
+
+#[test]
+fn ignored_changes_need_current_settings_exact_pins_and_every_path() {
+    let f = Fixture::new("sha1");
+    f.git(&["config", "diff.ignoreSubmodules", "all"]);
+    let s = f.services(false);
+    for (base, head) in [("J", "P"), ("L", "N"), ("K", "L")] {
+        let shot = f.local(&s, base, head);
+        let seen = refused(&s, &shot, None);
+        assert_eq!(seen.reason(), HiddenSubmodule);
+        assert_eq!(seen.changes.len(), if head == "P" { 2 } else { 1 });
+        let ack = LocalAction::Acknowledge(seen);
+        f.git(&["config", "diff.ignoreSubmodules", "none"]);
+        assert_eq!(
+            s.local_review(&shot, ack.clone(), cancel()),
+            Err(ComparisonMismatch)
+        );
+        f.git(&["config", "diff.ignoreSubmodules", "all"]);
+        assert_eq!(
+            s.local_review(&f.local(&s, "A", "B"), ack.clone(), cancel()),
+            Err(Stale)
+        );
+        s.local_review(&shot, ack, cancel()).unwrap();
+        assert_eq!(since(&s, &shot).head, f.oid(head));
+    }
+    drop(s);
+    let s = f.services(false);
+    assert_eq!(since(&s, &f.local(&s, "J", "P")).head, f.oid("P"));
 }
 
 fn linked_completion(base: &str, prior: &str, head: &str, remaining: &[&str]) -> Snapshot {
@@ -972,6 +1236,43 @@ fn a_checkout_that_changes_attributes_requires_restoring_or_reopening() {
     );
     f.git(&["switch", "-qf", "T"]);
     done(&s, &saved.snapshot, None).unwrap();
+}
+
+#[test]
+fn modified_gitlink_hunks_must_match_the_index_and_listing() {
+    let f = Fixture::new("sha1");
+    let s = f.services(false);
+    let k = f.pr(&s, "K");
+    assert_eq!(names(&s, &k, f.range("J", "K")), ["later", "sub"]);
+    for fault in ["old gitlink", "new gitlink"] {
+        f.set("fault", fault);
+        assert_eq!(
+            s.compare_scope(&k, f.range("J", "K"), cancel())
+                .unwrap_err(),
+            Unverified
+        );
+    }
+}
+
+#[test]
+fn repository_overrides_cannot_hide_text_in_range_or_since() {
+    let f = Fixture::new("sha1");
+    let s = f.services(false);
+    let b = f.local(&s, "A", "B");
+    done(&s, &b, None).unwrap();
+    let tip = since(&s, &b);
+    let c = f.local(&s, "A", "C");
+    s.local_review(&c, LocalAction::Continue(tip.clone()), cancel())
+        .unwrap();
+    for request in [f.range("B", "C"), ReviewScope::Since(tip)] {
+        let read = || s.compare_scope(&c, request.clone(), cancel());
+        let check = || assert_eq!(read().unwrap().unwrap().patch.files[0].additions(), 1);
+        check();
+        f.set("repo/.git/info/attributes", "later -diff\n");
+        assert_eq!(read().unwrap_err(), Unverified);
+        fs::remove_file(f.path("repo/.git/info/attributes")).unwrap();
+        check();
+    }
 }
 
 #[test]

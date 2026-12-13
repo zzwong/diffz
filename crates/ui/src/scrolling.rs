@@ -85,7 +85,9 @@ impl Workbench {
         if self.panel != Panel::None && !floating {
             return;
         }
-        let font = self.viewport.as_ref().map_or(14., |v| v.borrow().font_size);
+        let font = self
+            .displayed_viewport()
+            .map_or(14., |v| v.borrow().font_size);
         let (x, y, precise) = match event.delta {
             ScrollDelta::Pixels(p) => (f32::from(p.x), f32::from(p.y), true),
             ScrollDelta::Lines(p) => (p.x * font * 1.4, p.y * font * 1.4, false),
@@ -131,8 +133,7 @@ impl Workbench {
         } else if y.abs() > x.abs() && y.abs() > 0.1 {
             let edge = match &target {
                 ScrollTarget::Source => self
-                    .viewport
-                    .as_ref()
+                    .displayed_viewport()
                     .map_or(0, |v| v.borrow().boundary(-y)),
                 ScrollTarget::Rich(list) => {
                     let (start, end) = rich_edges(list);
@@ -141,13 +142,13 @@ impl Workbench {
             };
             turn = self.gesture.boundary.update(edge, -y, fresh);
             if edge != 0 {
-                self.status = edge_status(edge, self.gesture.boundary.progress()).into();
+                self.reader_status(edge_status(edge, self.gesture.boundary.progress()).into());
             }
         }
         match target {
             ScrollTarget::Source => {
                 if turn.is_none()
-                    && let Some(v) = &self.viewport
+                    && let Some(v) = self.displayed_viewport()
                 {
                     v.borrow_mut().scroll(-x, -y);
                 }
@@ -192,6 +193,10 @@ impl Workbench {
         cx.on_next_frame(window, |this, window, cx| this.coast_tick(window, cx));
     }
     fn coast_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.gesture.kinetic.coasting() {
+            self.gesture.coast_ticking = false;
+            return;
+        }
         let now_ms = self.gesture.now_ms();
         if let Some(step) = self.gesture.kinetic.tick(now_ms)
             && step != 0.
@@ -223,7 +228,7 @@ impl Workbench {
             list.scroll_by(px(step));
             true
         } else {
-            let Some(v) = &self.viewport else {
+            let Some(v) = self.displayed_viewport() else {
                 return false;
             };
             let mut v = v.borrow_mut();
@@ -247,7 +252,7 @@ impl Workbench {
                         if this.scrollbar_drag || this.horizontal_drag || this.gesture.active {
                             return false;
                         }
-                        if let Some(v) = &this.viewport {
+                        if let Some(v) = this.displayed_viewport() {
                             v.borrow_mut().scrollbars_visible = false;
                         }
                         cx.notify();
@@ -261,7 +266,7 @@ impl Workbench {
         }));
     }
     fn show_scrollbars(&mut self, cx: &mut Context<Self>) {
-        if let Some(v) = &self.viewport {
+        if let Some(v) = self.displayed_viewport() {
             let mut v = v.borrow_mut();
             if !v.scrollbars_visible {
                 v.scrollbars_visible = true;

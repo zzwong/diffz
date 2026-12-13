@@ -25,15 +25,15 @@ pub enum Unavailable {
     #[error("The comparison could not be verified.")]
     Unverified,
     #[error(
-        "The saved comparison no longer matches. Check the branch, Git attributes or submodule settings. Restore them or reopen the comparison."
+        "The saved comparison no longer matches. Restore the branch, attributes and submodule settings or reopen without replace refs or Git overrides."
     )]
     ComparisonMismatch,
     #[error(
-        "The comparison hides a submodule pointer change. Show submodule changes and reopen the comparison."
+        "Git hid a submodule pointer change. Choose Done Anyway… to review it, or check diff.ignoreSubmodules and submodule.<name>.ignore and reopen."
     )]
     HiddenSubmodule,
     #[error(
-        "This comparison does not show a submodule pointer change since the previous completed head. Open a separate comparison from that head."
+        "A reversion or move can hide a submodule pointer change since a previous completed head. Choose Done Anyway… to review hidden changes."
     )]
     HiddenSinceCompletion,
     #[error("The review history changed. Choose the range again.")]
@@ -124,6 +124,45 @@ impl ScopeOptions {
 pub enum LocalAction {
     Continue(Completion),
     Done { expected: Option<Completion> },
+    Acknowledge(Arc<LocalDisclosure>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HiddenPointer {
+    /// None means the comparison base, not an inferred previous review.
+    pub prior: Option<Completion>,
+    pub path: Vec<u8>,
+    pub before: Option<Oid>,
+    pub after: Option<Oid>,
+}
+
+/// Transient evidence for a refused completion. No permission survives a new request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalDisclosure {
+    pub source: SnapshotId,
+    pub root: PathBuf,
+    pub base: Oid,
+    pub head: Oid,
+    pub expected: Option<Completion>,
+    /// Includes siblings so a concurrent change in ancestry cannot escape the write check.
+    pub tips: Vec<Completion>,
+    pub changes: Vec<HiddenPointer>,
+}
+
+#[derive(Debug)]
+pub enum LocalOutcome {
+    Saved,
+    Refused(Arc<LocalDisclosure>),
+}
+
+impl LocalDisclosure {
+    pub fn reason(&self) -> Unavailable {
+        if self.changes.first().is_some_and(|c| c.prior.is_none()) {
+            Unavailable::HiddenSubmodule
+        } else {
+            Unavailable::HiddenSinceCompletion
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

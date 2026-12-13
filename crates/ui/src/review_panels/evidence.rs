@@ -203,6 +203,9 @@ impl Workbench {
     }
 
     fn show_evidence_file(&mut self, id: FileId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.scoped() {
+            return;
+        }
         if !self.browser.visible_files.contains(&id) {
             self.browser.hide_reviewed = false;
             self.release_filter = None;

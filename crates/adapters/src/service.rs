@@ -20,7 +20,7 @@ use diffz_core::{
         Access, Failure, Source, VideoFailure, VideoPrompt, VideoSource,
     },
     revisions::{self, BlobRead, FileRead},
-    scope::{LocalAction, ReviewScope, ScopeOptions, ScopeResult, ScopedComparison},
+    scope::{LocalAction, LocalOutcome, ReviewScope, ScopeOptions, ScopeResult, ScopedComparison},
 };
 use std::{
     collections::HashMap,
@@ -697,12 +697,12 @@ impl WorkbenchServices for Services {
     ) -> ScopeResult<Option<ScopedComparison>> {
         self.compare(snapshot, scope, &cancel)
     }
-    fn local_review(
+    fn try_local_review(
         &self,
         snapshot: &Snapshot,
         action: LocalAction,
         cancel: Cancellation,
-    ) -> ScopeResult<()> {
+    ) -> ScopeResult<LocalOutcome> {
         self.local_action(snapshot, action, &cancel)
     }
     fn save_refresh(

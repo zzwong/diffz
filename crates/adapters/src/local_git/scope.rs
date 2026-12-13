@@ -1,6 +1,6 @@
 //! Pinned reads use local objects without replace refs, grafts or lazy fetching.
 use super::*;
-use diffz_core::scope::{Oid, ScopeCommit, ScopeResult, Unavailable::*};
+use diffz_core::scope::{Completion, HiddenPointer, Oid, ScopeCommit, ScopeResult, Unavailable::*};
 use std::collections::HashMap;
 
 pub(crate) struct LocalPins<'a> {
@@ -48,10 +48,13 @@ impl LocalGit {
         request.deadline = Duration::from_secs(5);
         request.stdout_limit = 1024;
         let output = Runner::run(request, cancel.clone()).map_err(|_| Read)?;
-        if !output.status.success() {
-            return Err(GitVersion);
+        // Git reports an unknown option as a usage error. A wrapper can
+        // refuse the probe without telling us which options Git supports.
+        match output.status.code() {
+            Some(0) => Ok(()),
+            Some(129) => Err(GitVersion),
+            _ => Err(Read),
         }
-        Ok(())
     }
 
     pub(crate) fn pins<'a>(
@@ -211,56 +214,98 @@ impl LocalGit {
             .collect()
     }
 
-    pub(crate) fn check_gitlinks(
+    pub(crate) fn deadline(&self) -> std::time::Instant {
+        self.pinned_since.expect("pinned comparison") + Duration::from_secs(60)
+    }
+
+    // Only a clean negative answer means sibling. A missing object or a failed
+    // traversal must not turn an unlinked completion into a fresh start.
+    fn ancestor(
+        &self,
+        pins: &LocalPins<'_>,
+        tip: &Oid,
+        cancel: &Cancellation,
+    ) -> ScopeResult<bool> {
+        self.prove(pins, &pins.base, tip, cancel)?;
+        let mut request = self.request(pins.root).map_err(|_| Read)?;
+        request.args.extend(
+            [
+                // GIT_GRAFT_FILE points at the null device, not a graft file.
+                "-c",
+                "advice.graftFileDeprecated=false",
+                "merge-base",
+                "--is-ancestor",
+                tip.as_str(),
+                pins.head.as_str(),
+            ]
+            .map(OsString::from),
+        );
+        let output = Runner::run(request, cancel.clone()).map_err(|_| Read)?;
+        match output.status.code() {
+            Some(0) => Ok(true),
+            Some(1) if output.stderr.is_empty() && output.stdout.is_empty() => Ok(false),
+            _ => Err(Unverified),
+        }
+    }
+
+    pub(crate) fn missing_gitlinks(
         &self,
         pins: &LocalPins<'_>,
         snapshot: &Snapshot,
-        prior: Option<&Oid>,
+        linked: Option<&Completion>,
+        unlinked: &[Completion],
         cancel: &Cancellation,
-    ) -> ScopeResult<()> {
+    ) -> ScopeResult<Vec<HiddenPointer>> {
         // Inspect tree entries, not a second text patch: expanding an unchanged
         // rename can make unrelated blob contents exceed the patch parser's limits.
-        let covered = |from: &Oid| {
-            let raw = self
-                .run(
-                    pins.root,
-                    [
-                        "diff",
-                        "--raw",
-                        "-z",
-                        "--no-abbrev",
-                        "--no-renames",
-                        "--no-relative",
-                        "--no-ext-diff",
-                        "--no-textconv",
-                        "--submodule=short",
-                        "--ignore-submodules=none",
-                        from.as_str(),
-                        pins.head.as_str(),
-                        "--",
-                    ]
-                    .map(Into::into)
-                    .into(),
-                    cancel.clone(),
-                )
-                .map_err(|_| Unverified)?;
-            gitlinks_shown(
+        let mut missing = Vec::new();
+        let mut remaining = ParseLimits::default().max_bytes;
+        let mut check = |prior: Option<&Completion>| {
+            let from = prior.map_or(&pins.base, |p| &p.head);
+            let mut request = self.request(pins.root).map_err(|_| Read)?;
+            request.stdout_limit = remaining;
+            let raw = Self::run_request(
+                request,
+                [
+                    "diff",
+                    "--raw",
+                    "-z",
+                    "--no-abbrev",
+                    "--no-renames",
+                    "--no-relative",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--submodule=short",
+                    "--ignore-submodules=none",
+                    from.as_str(),
+                    pins.head.as_str(),
+                    "--",
+                ]
+                .map(Into::into)
+                .into(),
+                cancel.clone(),
+            )
+            .map_err(|_| Unverified)?;
+            remaining = remaining.checked_sub(raw.len()).ok_or(Limit)?;
+            collect_missing(
                 &raw,
                 pins.head.as_str().len(),
                 &snapshot.patch,
-                from == &pins.base,
+                prior,
+                &mut missing,
             )
         };
-        if !covered(&pins.base)? {
-            return Err(HiddenSubmodule);
+        check(None)?;
+        // A change since a previous completion may cancel out against the base.
+        for tip in linked.into_iter().chain(unlinked) {
+            if tip.head != pins.base
+                && tip.head != pins.head
+                && (linked.is_some() || self.ancestor(pins, &tip.head, cancel)?)
+            {
+                check(Some(tip))?;
+            }
         }
-        // A change since the previous completion may cancel out against the base.
-        if let Some(from) = prior.filter(|oid| *oid != &pins.base && *oid != &pins.head)
-            && !covered(from)?
-        {
-            return Err(HiddenSinceCompletion);
-        }
-        Ok(())
+        Ok(missing)
     }
 
     pub(crate) fn scope_patch(
@@ -287,6 +332,34 @@ impl LocalGit {
             object_id(&raw).map_err(|_| Changed)
         };
         let equal = tree(from)? == tree(to)?;
+        // --attr-source pins .gitattributes but not the higher-priority local
+        // overrides. Ask Git for the shared path, including in linked worktrees.
+        let path = self
+            .run(
+                pins.root,
+                [
+                    "rev-parse",
+                    "--path-format=absolute",
+                    "--git-path",
+                    "info/attributes",
+                ]
+                .map(Into::into)
+                .into(),
+                cancel.clone(),
+            )
+            .map_err(|_| Unverified)?;
+        let path = path.strip_suffix(b"\n").ok_or(Unverified)?;
+        #[cfg(unix)]
+        let path = <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(path);
+        #[cfg(not(unix))]
+        let path = std::str::from_utf8(path).map_err(|_| Unverified)?;
+        let no_override = || {
+            Path::new(path).is_absolute()
+                && matches!(std::fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        };
+        if !no_override() {
+            return Err(Unverified);
+        }
         let patch = self
             .patch(
                 pins.root,
@@ -295,7 +368,7 @@ impl LocalGit {
                 cancel.clone(),
             )
             .map_err(|_| Unverified)?;
-        if patch.files.is_empty() != equal {
+        if !no_override() || patch.files.is_empty() != equal {
             return Err(Unverified);
         }
         Ok(patch)
@@ -360,12 +433,13 @@ fn raw_gitlinks(raw: &[u8], width: usize) -> ScopeResult<HashMap<&[u8], GitlinkC
     Ok(links)
 }
 
-fn gitlinks_shown(
+fn collect_missing(
     raw: &[u8],
     width: usize,
     patch: &PatchReport,
-    from_base: bool,
-) -> ScopeResult<bool> {
+    prior: Option<&Completion>,
+    missing: &mut Vec<HiddenPointer>,
+) -> ScopeResult<()> {
     let mut pending = raw_gitlinks(raw, width)?;
     for file in &patch.files {
         let path = file.path().bytes();
@@ -382,7 +456,7 @@ fn gitlinks_shown(
                 .filter(|_| file.new_mode.as_deref() == Some("160000"));
             if let Some(change) = pending.get(path)
                 && change.after == after
-                && (!from_base || change.before == before)
+                && (prior.is_some() || change.before == before)
             {
                 pending.remove(path);
             }
@@ -402,7 +476,21 @@ fn gitlinks_shown(
             }
         }
     }
-    Ok(pending.is_empty())
+    if pending.len() + missing.len() > 2 * ParseLimits::default().max_files {
+        return Err(Limit);
+    }
+    let start = missing.len();
+    for (path, change) in pending {
+        missing.push(HiddenPointer {
+            prior: prior.cloned(),
+            path: path.to_vec(),
+            before: change.before.map(Oid::parse).transpose()?,
+            after: change.after.map(Oid::parse).transpose()?,
+        });
+    }
+    // Hash iteration order cannot be part of the user's confirmation.
+    missing[start..].sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    Ok(())
 }
 
 #[cfg(test)]

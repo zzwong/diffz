@@ -29,7 +29,8 @@ pub struct RichCache {
 impl Workbench {
     /// Set when the open file is prose and the rich setting is enabled.
     pub(crate) fn rich_active(&self) -> bool {
-        self.settings.rich
+        !self.scoped()
+            && self.settings.rich
             && self.viewport.as_ref().is_some_and(|v| {
                 let v = v.borrow();
                 v.snapshot

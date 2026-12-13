@@ -267,6 +267,9 @@ impl Viewport {
         row: usize,
         request: ContextRequest,
     ) -> Option<(usize, u32, u32, u32)> {
+        if self.scoped {
+            return None;
+        }
         let used = self.expanded.values().map(|(a, b)| a + b).sum::<u32>();
         if used >= CONTEXT_BUDGET {
             return None;
@@ -384,6 +387,9 @@ impl Viewport {
         index > self.hunk_rows[h] + before as usize && index < end - after as usize
     }
     pub fn comment_hit(&self, position: Point<Pixels>) -> Option<SourcePoint> {
+        if self.scoped {
+            return None;
+        }
         let point = self.hit(position)?;
         if self.marked(point.side, point.line) {
             return self.marker_hit(position);

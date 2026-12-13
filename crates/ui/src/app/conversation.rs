@@ -313,6 +313,9 @@ impl Workbench {
         ))
     }
     pub(crate) fn load_conversation(&mut self, cx: &mut Context<Self>) {
+        if self.scoped() {
+            return;
+        }
         let Some(a) = &self.active else { return };
         let Some(target) = a
             .snapshot
@@ -359,11 +362,17 @@ impl Workbench {
     /// Shows or hides placed findings on the diff. Marks are drawn in the gutter,
     /// so rows keep their places either way.
     pub(crate) fn toggle_finding_marks(&mut self, cx: &mut Context<Self>) {
+        if self.scoped() {
+            return;
+        }
         self.conversation.marks_hidden = !self.conversation.marks_hidden;
         self.merge_annotations();
         cx.notify();
     }
     pub(crate) fn select_conversation(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.scoped() {
+            return;
+        }
         let Some((snapshot, head)) = self.shown_source() else {
             return;
         };

@@ -11,6 +11,9 @@ pub(super) struct DraftSave {
 
 impl Workbench {
     pub fn new_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.scoped() {
+            return;
+        }
         let Some(v) = self.viewport.clone() else {
             self.status = "Open a file before adding a comment.".into();
             return;
@@ -45,6 +48,9 @@ impl Workbench {
     }
     /// Attach the comment to the entire open file, not to one line.
     pub fn new_draft_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.scoped() {
+            return;
+        }
         let Some(a) = &mut self.active else { return };
         let id = self
             .viewport
@@ -80,6 +86,9 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.scoped() {
+            return;
+        }
         let (start_line, line) = (
             selection.start.line.min(selection.end.line),
             selection.start.line.max(selection.end.line),
@@ -177,6 +186,9 @@ impl Workbench {
         cx.notify();
     }
     pub fn select_draft(&mut self, id: DraftId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.scoped() {
+            return;
+        }
         let Some(d) = self
             .active
             .as_ref()
@@ -221,6 +233,9 @@ impl Workbench {
         cx.notify();
     }
     pub(super) fn edit_draft(&mut self, body: String, cx: &mut Context<Self>) {
+        if self.scoped() {
+            return;
+        }
         if self.selected_draft.is_none()
             && !body.trim().is_empty()
             && let (Some(selection), Some(a)) = (&self.line_context, &mut self.active)
@@ -285,6 +300,9 @@ impl Workbench {
         cx.notify();
     }
     pub fn save_draft(&mut self, draft: Draft, cx: &mut Context<Self>) {
+        if self.scoped() {
+            return;
+        }
         self.failed_close = false;
         self.interrupt_acceptance();
         let id = draft.id.clone();
@@ -397,6 +415,9 @@ impl Workbench {
     }
 
     pub(super) fn begin_discard(&mut self, cx: &mut Context<Self>) -> Option<Draft> {
+        if self.scoped() {
+            return None;
+        }
         let id = self.selected_draft.as_ref()?;
         let d = self.active.as_ref()?.drafts.iter().find(|d| &d.id == id)?;
         if self.busy || d.published || !d.is_saved() {
@@ -469,6 +490,9 @@ impl Workbench {
     }
 
     pub fn retry_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.scoped() {
+            return;
+        }
         let Some(draft) = self
             .active
             .as_ref()
@@ -497,6 +521,9 @@ impl Workbench {
         cx.notify();
     }
     pub fn prepare(&mut self, cx: &mut Context<Self>) {
+        if self.scoped() {
+            return;
+        }
         if self.busy {
             return;
         }
@@ -548,6 +575,9 @@ impl Workbench {
         }
     }
     pub fn publish(&mut self, cx: &mut Context<Self>) {
+        if self.scoped() {
+            return;
+        }
         if self.busy {
             return;
         }
@@ -583,6 +613,9 @@ impl Workbench {
         cx.notify();
     }
     pub fn reconcile(&mut self, id: OperationId, cx: &mut Context<Self>) {
+        if self.scoped() {
+            return;
+        }
         if self.busy {
             return;
         }

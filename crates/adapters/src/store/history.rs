@@ -67,7 +67,51 @@ fn completion(sequence: i64, head: String) -> Result<Completion> {
     })
 }
 
+// Seek past each chain, not through every head ever linked to it. The picker
+// shows only recent choices; it cannot establish absence of an older ancestor.
+const MAX_CHAINS: usize = 128;
+fn tips(db: &Connection, pins: &LocalPins<'_>) -> Result<Vec<Completion>> {
+    let root = pins.root.as_os_str().as_encoded_bytes();
+    let base = pins.base.as_str();
+    let mut next = db.prepare(
+        "SELECT chain FROM local_links WHERE root=? AND base=? AND chain>? ORDER BY chain LIMIT 1",
+    )?;
+    let mut latest = db.prepare(
+        "SELECT sequence,head FROM local_completions WHERE coalesce(chain,sequence)=? ORDER BY sequence DESC LIMIT 1",
+    )?;
+    let mut chain: i64 = 0;
+    let mut result = Vec::new();
+    while let Some(id) = next
+        .query_row(params![root, base, chain], |r| r.get(0))
+        .optional()?
+    {
+        chain = id;
+        let (seq, head) = latest.query_row([chain], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        result.push(completion(seq, head)?);
+        if result.len() > MAX_CHAINS {
+            break;
+        }
+    }
+    Ok(result)
+}
+
 impl Store {
+    pub(crate) fn unlinked_tips(
+        &self,
+        pins: &LocalPins<'_>,
+    ) -> diffz_core::scope::ScopeResult<Vec<Completion>> {
+        use diffz_core::scope::Unavailable::*;
+        let db = self.db().map_err(|_| Storage)?;
+        if local_link(&db, pins).map_err(|_| Storage)?.is_some() {
+            return Err(Stale);
+        }
+        let all = tips(&db, pins).map_err(|_| Storage)?;
+        if all.len() > MAX_CHAINS {
+            return Err(Limit);
+        }
+        Ok(all)
+    }
+
     pub(crate) fn github_completion(&self, key: &GithubKey) -> Result<Option<Completion>> {
         let row: Option<(i64, Option<String>)> = self.db()?.query_row(
             "SELECT sequence,head FROM github_sends LEFT JOIN github_completions USING(sequence)
@@ -111,6 +155,8 @@ impl Store {
         &self,
         pins: &LocalPins<'_>,
         action: &LocalAction,
+        checked: &[Completion],
+        deadline: std::time::Instant,
         cancel: &Cancellation,
     ) -> Result<bool> {
         let mut db = self.db()?;
@@ -137,6 +183,9 @@ impl Store {
                 Some(chain)
             }
             (None, LocalAction::Done { expected: None }) => {
+                if tips(&tx, pins)? != checked {
+                    return Ok(false);
+                }
                 tx.execute("INSERT INTO local_completions(head) VALUES(?)", [head])?;
                 Some(tx.last_insert_rowid())
             }
@@ -162,7 +211,7 @@ impl Store {
                 params![root, base, head, id],
             )?;
         }
-        if cancel.cancelled() {
+        if cancel.cancelled() || std::time::Instant::now() >= deadline {
             return Ok(false);
         }
         tx.commit()?;
