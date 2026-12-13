@@ -55,9 +55,9 @@ pub(crate) enum ScrollTarget {
 }
 
 impl Workbench {
-    fn allow_inertia(&self, window: &Window, cx: &App) -> bool {
+    pub(crate) fn allow_inertia(&self, window: &Window, cx: &App) -> bool {
         CLIENT_INERTIA
-            && motion::effective(window, cx) != Motion::Off
+            && motion::for_input(window, cx) != Motion::Off
             && !self.showing_home
             && self.media.viewer.is_none()
             && (self.panel == Panel::None
