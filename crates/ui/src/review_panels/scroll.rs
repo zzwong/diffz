@@ -433,7 +433,8 @@ impl RenderOnce for PanelItem {
             })
             .id(self.id)
             .when_some(navigation, |row, scroll| {
-                crate::design::navigation_row(row, &scroll)
+                let row = crate::design::navigation_row(row, &scroll);
+                crate::design::match_navigation_key(row, window, cx)
             })
             .test_support()
             .track_focus(&scope)

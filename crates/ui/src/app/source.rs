@@ -43,6 +43,35 @@ impl Active {
 }
 
 impl Workbench {
+    /// A new snapshot retires pending presses, even when a commit keeps focus.
+    /// Resolve dropped stops while the old dispatch tree still owns them.
+    pub(crate) fn sync_description_commits(&mut self, window: &mut Window, cx: &mut App) {
+        let Some(active) = &self.active else { return };
+        let actions = &mut self.description_commits;
+        let snapshot = Arc::downgrade(&active.snapshot);
+        if actions.snapshot.ptr_eq(&snapshot) {
+            return;
+        }
+        actions.snapshot = snapshot;
+        actions.projection += 1;
+        let mut old = std::mem::take(&mut actions.stops);
+        if let Some(list) = &active.snapshot.overview.commits {
+            for (i, commit) in list.commits.iter().enumerate() {
+                if list.open_request(i).is_some() {
+                    let focus = old.remove(&commit.sha).unwrap_or_else(|| cx.focus_handle());
+                    actions.stops.insert(commit.sha.clone(), focus);
+                }
+            }
+        }
+        let gone = |f: &FocusHandle| old.values().any(|h| h == f);
+        if self.return_focus.as_ref().is_some_and(gone) {
+            self.return_focus = Some(self.diff_focus.clone());
+        }
+        if window.focused(cx).as_ref().is_some_and(gone) {
+            self.diff_focus.focus(window, cx);
+        }
+    }
+
     pub fn open(&mut self, request: OpenRequest, refresh: bool, cx: &mut Context<Self>) {
         self.open_pending(request, refresh, None, cx);
     }

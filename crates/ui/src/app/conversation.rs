@@ -682,6 +682,59 @@ pub(super) mod workbench_tests {
     }
 
     #[gpui_kit::test]
+    fn hidden_finding_expands_only_without_a_discussion_read(cx: &mut TestAppContext) {
+        use crate::app::{
+            context_panel_test::assert_visible_focus, rich_ownership_test::rooted_workbench,
+        };
+        use gpui_kit::{ScrollDelta, point, px, size};
+        cx.update(crate::commands::bind);
+        for local in [true, false] {
+            let (app, v) = rooted_workbench(cx);
+            v.simulate_resize(size(px(900.), px(620.)));
+            v.update(|w, c| {
+                let mut entries = loaded();
+                if local {
+                    entries.rows[0].discussion_id = None;
+                }
+                entries.rows.extend(discussions(12).rows);
+                app.update(c, |a, c| {
+                    a.install(entire_review(), vec![], c);
+                    a.inspector_visible = true;
+                    a.conversation.list = Load::Loaded(entries);
+                    a.choose_kind(crate::review_panels::ContextKind::Comments, w, c);
+                });
+                w.render_frame(c);
+                let list = "overview-scroll-comments";
+                let row = ("entire-conversation-row", 0usize);
+                for _ in 0..5 {
+                    w.press("tab", c);
+                }
+                assert_visible_focus(w, list, row);
+                w.scroll(list, ScrollDelta::Pixels(point(px(0.), px(-800.))), c);
+                w.render_frame(c);
+                assert!(!w.find(row).visible());
+                w.press("enter", c);
+                w.render_frame(c);
+                let detail = ("entire-detail", 0usize);
+                assert_eq!(w.try_find(detail).is_some(), local);
+                assert!(matches!(app.read(c).conversation.thread, Load::NotLoaded));
+                if local {
+                    assert_visible_focus(w, list, row);
+                    w.press("f1", c);
+                    assert_eq!(app.read(c).panel, crate::app::Panel::Keys);
+                    w.press("escape", c);
+                    assert_visible_focus(w, list, row);
+                    w.press("space", c);
+                    assert!(w.try_find(detail).is_none());
+                    assert_visible_focus(w, list, row);
+                } else {
+                    assert_eq!(w.find(list).focused(), Some(true));
+                }
+            });
+        }
+    }
+
+    #[gpui_kit::test]
     fn resolved_discussions_reveal_focus_and_keep_panel_navigation(cx: &mut TestAppContext) {
         use crate::{
             app::{

@@ -25,6 +25,7 @@ impl Render for Workbench {
         diffz_core::timing::mark_once("first render");
         self.browser
             .restore_focus(&mut self.return_focus, window, cx);
+        self.sync_description_commits(window, cx);
         // An offer can disappear before the next revision finishes saving.
         if (std::mem::take(&mut self.focus_diff_after_install)
             || (self.offered.is_none() && self.revision_focus.is_focused(window)))

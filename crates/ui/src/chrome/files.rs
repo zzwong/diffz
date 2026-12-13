@@ -360,7 +360,7 @@ pub(super) fn file_row(
         .child(main)
         .children(open);
     match focus {
-        Some(_) => row.key_context("TreeCommit").into_any_element(),
+        Some(_) => crate::design::NavigationKeys(row.key_context("TreeCommit")).into_any_element(),
         None => row.into_any_element(),
     }
 }

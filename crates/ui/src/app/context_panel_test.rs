@@ -572,10 +572,8 @@ fn sessions_reveal_each_copy_action_after_keys_and_wheel_scrolling(cx: &mut Test
     });
 }
 
-#[gpui_kit::test]
-fn description_reveals_commit_actions_in_a_long_range(cx: &mut TestAppContext) {
+fn commit_range() -> Opened {
     use diffz_core::commits::{CommitInfo, CommitList};
-    cx.update(crate::commands::bind);
     let mut review = opened("greeting.txt", "Hello");
     review.snapshot.overview.commits = Some(CommitList {
         root: Some("demo".into()),
@@ -591,7 +589,13 @@ fn description_reveals_commit_actions_in_a_long_range(cx: &mut TestAppContext) {
             })
             .collect(),
     });
-    let (app, visual) = description(review, cx);
+    review
+}
+
+#[gpui_kit::test]
+fn description_reveals_commit_actions_in_a_long_range(cx: &mut TestAppContext) {
+    cx.update(crate::commands::bind);
+    let (app, visual) = description(commit_range(), cx);
     visual.update(|window, cx| {
         for key in ["down", "down", "tab", "tab"] {
             window.press(key, cx);

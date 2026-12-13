@@ -417,6 +417,7 @@ impl Workbench {
                 .as_ref()
                 .filter(|id| !id.is_empty())
                 .map(|id| discussion_key(&active.snapshot.id.0, row, id).into());
+            entry.navigation = row.discussion_id.is_none();
             entry.press = Some(press(cx, move |a, _, c| a.select_conversation(index, c)));
         }
         item(entry, skin, budget, &active.comments_list)

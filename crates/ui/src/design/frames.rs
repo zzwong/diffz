@@ -80,7 +80,7 @@ pub fn panel_summary(
             div().flex().mt(SPACE_6).gap(SPACE_6).children(
                 cells
                     .into_iter()
-                    .map(|cell| navigation_row(cell, scroll).test_support()),
+                    .map(|cell| NavigationKeys(navigation_row(cell, scroll))),
             ),
         )
 }
@@ -105,6 +105,14 @@ impl PressLayout {
         self.tip
             .get()
             .is_some_and(|tip| tip.intersects(&self.bounds))
+    }
+}
+
+fn activation_key(key: &str) -> Option<KeyboardButton> {
+    match key {
+        "enter" => Some(KeyboardButton::Enter),
+        "space" => Some(KeyboardButton::Space),
+        _ => None,
     }
 }
 
@@ -162,14 +170,9 @@ impl PanelPress {
         let up = state.clone();
         let down_scroll = scroll.clone();
         let up_scroll = scroll.clone();
-        let button = |key: &str| match key {
-            "enter" => Some(KeyboardButton::Enter),
-            "space" => Some(KeyboardButton::Space),
-            _ => None,
-        };
         row.capture_key_down(move |event, window, cx| {
             let press = down.read(cx);
-            let key = button(&event.keystroke.key);
+            let key = activation_key(&event.keystroke.key);
             if key.is_none() || event.keystroke.modifiers.modified() {
                 press.armed.set(false);
                 press.held.set(None);
@@ -186,13 +189,52 @@ impl PanelPress {
         })
         .capture_key_up(move |event, window, cx| {
             let press = up.read(cx);
-            let key = button(&event.keystroke.key);
+            let key = activation_key(&event.keystroke.key);
             let accepted = press.held.take() == key && press.armed.take();
             if key.is_some() && (!press.visible(&up_scroll, window) || !accepted) {
                 window.prevent_default();
             }
         })
     }
+}
+
+#[derive(IntoElement)]
+pub(crate) struct NavigationKeys(pub Stateful<Div>);
+
+impl RenderOnce for NavigationKeys {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        match_navigation_key(self.0, window, cx).test_support()
+    }
+}
+
+/// GPUI checks focus generation, but either activation key can complete
+/// the other one's press. Keep the key with the row across redraws.
+pub(crate) fn match_navigation_key(
+    row: Stateful<Div>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    let id = Element::id(&row).expect("navigation rows have an id");
+    let state = window.use_keyed_state(id, cx, |_, _| Cell::new(None));
+    let down = state.clone();
+    row.capture_key_down(move |event, window, cx| {
+        let key = activation_key(&event.keystroke.key);
+        if event.is_held && key.is_some() {
+            window.prevent_default();
+        } else {
+            down.read(cx).set(
+                key.filter(|_| {
+                    !event.keystroke.modifiers.modified() && !window.default_prevented()
+                }),
+            );
+        }
+    })
+    .capture_key_up(move |event, window, cx| {
+        let key = activation_key(&event.keystroke.key);
+        if state.read(cx).take() != key && key.is_some() {
+            window.prevent_default();
+        }
+    })
 }
 
 /// Local navigation follows focus. Geometry helps scroll the target into
@@ -216,12 +258,9 @@ pub(crate) fn navigation_row(row: Stateful<Div>, scroll: &ScrollHandle) -> State
         .capture_key_down(move |event, window, _| {
             if matches!(event.keystroke.key.as_str(), "enter" | "space")
                 && !event.keystroke.modifiers.modified()
+                && !event.is_held
             {
-                if event.is_held {
-                    window.prevent_default();
-                } else {
-                    down(window);
-                }
+                down(window);
             }
         })
         .on_click(move |_, window, _| reveal(window))

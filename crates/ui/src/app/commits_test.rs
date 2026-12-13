@@ -37,7 +37,9 @@ fn workbench(cx: &mut TestAppContext, state: &Path) -> (AnyWindowHandle, Entity<
     })
 }
 
-fn open_buttons(cx: &mut TestAppContext) -> (Entity<Workbench>, &mut gpui_kit::VisualTestContext) {
+pub(super) fn open_buttons(
+    cx: &mut TestAppContext,
+) -> (Entity<Workbench>, &mut gpui_kit::VisualTestContext) {
     grouped_buttons(cx, 1)
 }
 
