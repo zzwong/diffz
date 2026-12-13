@@ -34,6 +34,55 @@ inside a local Git repository. The implementation is Rust, on top of
 
 ## Installing
 
+```sh
+curl -fsSL https://zzwong.github.io/diffz/install.sh | sh
+```
+
+[Read the installer first](https://zzwong.github.io/diffz/install.sh).
+It checks the download against `SHA256SUMS` before installing the latest release.
+
+- On x86_64 Linux, it uses `dnf` for a matching Fedora RPM, `apt-get` for a
+  matching Debian or Ubuntu DEB, and `pacman` for Arch Linux and derivatives
+  such as Omarchy. It uses `sudo` unless you are root.
+- If no package or package manager matches, or you pass `--user`, it unpacks
+  the Linux tarball into `~/.local/bin` and `~/.local/share` without `sudo`.
+  The tarball needs [runtime libraries](docs/linux.md) compatible with the
+  Fedora build. Put the bin directory on your desktop session's `PATH` so
+  the launcher can find `diffz`.
+- On Apple Silicon with macOS 15 or newer, it copies `Diffz.app` from the DMG
+  to `/Applications`, or to `~/Applications` with `--user` or if you cannot
+  write to `/Applications`.
+
+`--dry-run` downloads only `SHA256SUMS` and prints the asset, URLs, checksum
+and commands. Use `--version` to pin a release. These two previews are equivalent:
+
+```sh
+curl -fsSL https://zzwong.github.io/diffz/install.sh | sh -s -- --user --version 0.4.2 --dry-run
+curl -fsSL https://zzwong.github.io/diffz/install.sh | DIFFZ_USER=1 DIFFZ_VERSION=0.4.2 DIFFZ_DRY_RUN=1 sh
+```
+
+**Limits:** `SHA256SUMS` comes from the same release. It detects a corrupted
+download but cannot protect against a compromised release. The macOS app is
+ad-hoc signed and not notarized.
+
+### Uninstalling
+
+Run `sudo dnf remove diffz`, `sudo apt-get remove diffz` or `sudo pacman -R diffz`
+for a package install. On macOS, move `Diffz.app` to the Trash.
+
+For a Linux user install, remove the files below. Use the same `XDG_BIN_HOME`
+and `XDG_DATA_HOME` values you used to install.
+
+```sh
+data=${XDG_DATA_HOME:-$HOME/.local/share}
+rm -f "${XDG_BIN_HOME:-$HOME/.local/bin}/diffz" \
+  "$data/applications/io.github.zzwong.Diffz.desktop" \
+  "$data/icons/hicolor/scalable/apps/io.github.zzwong.Diffz.svg" \
+  "$data/metainfo/io.github.zzwong.Diffz.metainfo.xml" \
+  "$data/licenses/diffz/LICENSE" \
+  "$data/doc/diffz/THIRD_PARTY_NOTICES.md"
+```
+
 ### Linux packages
 
 For each published release, download Linux packages from the [GitHub Releases
