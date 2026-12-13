@@ -867,7 +867,10 @@ repository and pull request before it reads history. Opening or dismissing
 the picker does not start that read. A GitHub read or a confirmation that
 saves local history requires the whole row and its disclosure to stay
 visible through release. Scrolling cancels the press. A clipped row
-reveals itself without starting that action.
+reveals itself without starting that action. A double-click can open the
+next page, but its second click cannot confirm a change or start a GitHub
+read there. Reopening a range keeps the checks on its applied endpoints
+while the cursor starts at the base or installed head.
 
 A comparison keeps the source, scope name, short revisions, Read-only label
 and Everything action in view. The file and line totals describe the entire
@@ -883,8 +886,9 @@ records the installed head locally. It sends nothing and changes no file
 marks. To continue a local review on a new head, choose its earlier tip at
 the same root and base. Nothing links reviews just because their paths match.
 
-An empty local comparison keeps diff focus and the scope shortcut. A refused
-completion can offer Done Anyway… in the picker. It opens a sheet with Back
+Local comparisons and GitHub pull requests with no changed files keep diff
+focus and the scope shortcut. A refused completion can offer Done Anyway…
+in the picker. It opens a sheet with Back
 selected. Each hidden submodule change has its own page, with full commit
 IDs, old and new pointers and the exact path in code-font notes. Show path
 bytes in order, escaping spaces, backslashes and non-printing or non-ASCII

@@ -691,6 +691,136 @@ fn long_hidden_paths_require_every_part_and_a_fresh_press_after_replacement(
     assert!(since().is_ok());
 }
 
+// Dispatch both halves after the replacement row paints. A stale release
+// alone exercises page identity, not the second click of the same gesture.
+fn second_click(cx: &mut VisualTestContext, label: &str) {
+    let position = cx.update(|w, _| w.try_find_by_label(label).unwrap().bounds().center());
+    cx.simulate_event(MouseDownEvent {
+        position,
+        button: MouseButton::Left,
+        click_count: 2,
+        ..Default::default()
+    });
+    cx.simulate_event(MouseUpEvent {
+        position,
+        button: MouseButton::Left,
+        click_count: 2,
+        ..Default::default()
+    });
+    settle(cx);
+}
+
+#[gpui_kit::test]
+fn double_click_cannot_save_local_history(cx: &mut TestAppContext) {
+    let h = History::new();
+    let (app, cx) = install(cx, &h, h.local("B"));
+    let db = rusqlite::Connection::open(h.dir.path().join("state/review.sqlite3")).unwrap();
+    let counts = || {
+        db.query_row(
+            "SELECT (SELECT count(*) FROM local_links), count(*) FROM local_completions",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        )
+        .unwrap()
+    };
+    keys(cx, "s end enter");
+    second_click(cx, "Mark Review Done");
+    assert_eq!(counts(), (0, 0));
+    keys(cx, "down enter escape");
+    assert_eq!(counts(), (1, 1));
+    let label = cx.update(|_, c| {
+        let snapshot = &app.read(c).active.as_ref().unwrap().snapshot;
+        format!(
+            "Continue From {}…",
+            &snapshot.local_head.as_ref().unwrap()[..10]
+        )
+    });
+    cx.update(|_, c| app.update(c, |a, c| a.open(h.local("C"), false, c)));
+    settle(cx);
+    keys(cx, "s down down enter");
+    let target = cx.update(|w, _| w.try_find_by_label(&label).unwrap().bounds().center());
+    cx.simulate_click(target, Default::default());
+    settle(cx);
+    second_click(cx, "Continue Local Review");
+    assert_eq!(counts(), (1, 1));
+    keys(cx, "down enter");
+    assert_eq!(counts(), (2, 1));
+}
+
+#[gpui_kit::test]
+fn double_click_cannot_start_hosted_reads(cx: &mut TestAppContext) {
+    let h = History::new();
+    h.confirm("B");
+    let id = h.pr("D").snapshot.id;
+    let (app, cx) = install(cx, &h, OpenRequest::Resume(id));
+    let calls = || fs::read_to_string(h.dir.path().join("calls")).unwrap();
+    let before = calls();
+    keys(cx, "s down");
+    second_click(cx, "Check GitHub");
+    assert_eq!(calls(), before);
+    keys(cx, "enter");
+    let checked = calls();
+    assert_ne!(checked, before);
+    second_click(cx, "Since Last Review");
+    assert_eq!(calls(), checked);
+    keys(cx, "end enter");
+    let target = cx.update(|w, _| {
+        w.try_find_by_label("Comparison base, in use")
+            .unwrap()
+            .bounds()
+            .center()
+    });
+    cx.simulate_click(target, Default::default());
+    settle(cx);
+    second_click(cx, "Comparison base");
+    assert_eq!(calls(), checked);
+    keys(cx, "enter");
+    assert_eq!(calls()[checked.len()..].matches(" diff").count(), 1);
+    cx.update(|_, c| assert!(app.read(c).scoped()));
+}
+
+#[gpui_kit::test]
+fn reopening_a_range_marks_the_applied_endpoints_not_the_cursor(cx: &mut TestAppContext) {
+    let h = History::new();
+    let (app, cx) = install(cx, &h, h.local("D"));
+    keys(cx, "s down enter down enter up enter");
+    let choice = cx.update(|_, c| app.read(c).scope.display.as_ref().unwrap().choice.clone());
+    keys(cx, "s down enter end");
+    cx.update(|w, _| {
+        assert!(w.try_find_by_label("B, in use").unwrap().visible());
+        assert!(w.try_find_by_label("Comparison base, in use").is_none());
+    });
+    keys(cx, "home down down enter home");
+    cx.update(|w, _| {
+        assert!(w.try_find_by_label("C, in use").unwrap().visible());
+        assert!(w.try_find_by_label("D, in use").is_none());
+    });
+    keys(cx, "escape");
+    cx.update(|w, c| {
+        let a = app.read(c);
+        assert_eq!(a.scope.display.as_ref().unwrap().choice, choice);
+        assert!(a.diff_focus.is_focused(w));
+    });
+}
+
+#[gpui_kit::test]
+fn empty_pull_request_opens_scope_without_reading_history(cx: &mut TestAppContext) {
+    let h = History::new();
+    let id = h.pr("A").snapshot.id;
+    let (app, cx) = install(cx, &h, OpenRequest::Resume(id));
+    let calls = || fs::read_to_string(h.dir.path().join("calls")).unwrap();
+    let before = calls();
+    cx.update(|_, c| assert!(app.read(c).viewport.is_none()));
+    keys(cx, "s");
+    cx.update(|w, c| {
+        assert!(app.read(c).panel == Panel::Scope);
+        assert!(w.try_find_by_label("Check GitHub").unwrap().visible());
+    });
+    keys(cx, "escape");
+    cx.update(|w, c| assert!(app.read(c).diff_focus.is_focused(w)));
+    assert_eq!(calls(), before);
+}
+
 #[gpui_kit::test]
 fn github_options_need_a_fresh_press_on_the_visible_prompt(cx: &mut TestAppContext) {
     let h = History::new();

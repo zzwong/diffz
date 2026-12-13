@@ -34,7 +34,7 @@ struct Row {
     detail: String,
     pick: Option<Pick>,
     oid: Option<Oid>,
-    checked: bool,
+    default_endpoint: bool,
 }
 
 impl Row {
@@ -44,7 +44,7 @@ impl Row {
             detail: detail.into(),
             pick: Some(pick),
             oid: None,
-            checked: false,
+            default_endpoint: false,
         }
     }
 
@@ -54,7 +54,7 @@ impl Row {
             detail: reason.to_string(),
             pick: None,
             oid: None,
-            checked: false,
+            default_endpoint: false,
         }
     }
 }
@@ -326,11 +326,11 @@ impl Picker {
                         }),
                         _ => Pick::Page(Page::To(oid.clone())),
                     };
-                    let checked = match &page {
+                    let default_endpoint = match &page {
                         Page::To(_) => oid == &opts.head,
                         _ => oid == &opts.base,
                     };
-                    if checked {
+                    if default_endpoint {
                         self.cursor = rows.len();
                     }
                     rows.push(Row {
@@ -347,7 +347,7 @@ impl Picker {
                         .into(),
                         oid: Some(oid.clone()),
                         pick: Some(pick),
-                        checked,
+                        default_endpoint,
                     });
                 }
             }
@@ -543,15 +543,16 @@ impl Workbench {
             format!("scope-choice-{}-{}", self.scope.generation, picker.page_id).into();
         for (i, choice) in picker.rows.iter().enumerate() {
             let guarded = picker.guarded(i);
-            let current = choice.checked
-                || (picker.page == Page::Main
-                    && match &choice.pick {
-                        Some(Pick::Compare(scope)) => scope == applied,
-                        Some(Pick::Page(Page::From)) => {
-                            matches!(applied, ReviewScope::Range { .. })
-                        }
-                        _ => false,
-                    });
+            let current = match (&picker.page, applied) {
+                (Page::From, ReviewScope::Range { from, .. }) => choice.oid.as_ref() == Some(from),
+                (Page::To(_), ReviewScope::Range { to, .. }) => choice.oid.as_ref() == Some(to),
+                (Page::Main, _) => match &choice.pick {
+                    Some(Pick::Compare(scope)) => scope == applied,
+                    Some(Pick::Page(Page::From)) => matches!(applied, ReviewScope::Range { .. }),
+                    _ => false,
+                },
+                _ => choice.default_endpoint,
+            };
             let mut row = design::list_row((page.clone(), i), choice.label.clone(), skin)
                 .on(ground)
                 .pickable()
@@ -590,7 +591,7 @@ impl Workbench {
                                 || !p.can_press(i, w)
                                 || !a.panel_focus.is_focused(w)
                                 || event.modifiers().modified()
-                                || (p.pointer.is_some() && event.click_count() > 1))
+                                || event.click_count() > 1)
                         {
                             return;
                         }
@@ -649,6 +650,8 @@ impl Workbench {
                                 if a.panel != Panel::Scope
                                     || generation != a.scope.generation
                                     || page_id != p.page_id
+                                    // The first click can put a new action under the pointer.
+                                    || event.click_count > 1
                                     || event.modifiers.modified()
                                 {
                                     return;

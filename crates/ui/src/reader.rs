@@ -317,18 +317,21 @@ impl Workbench {
                 Some(_) => Some(
                     "These trees have the same contents. Choose another range or return to Everything.",
                 ),
-                // An empty Git patch can still hide a pointer change. Keep the
-                // diff focus and scope shortcut without claiming equal trees.
-                None if self.open_failure.is_none()
-                    && self.active.as_ref().is_some_and(|a| {
-                        a.snapshot.patch.files.is_empty()
-                            && a.snapshot.local.as_ref().is_some_and(|l| {
-                                l.capture == diffz_core::domain::LocalCapture::Compare
-                            })
-                    }) =>
-                {
-                    Some("Git showed no changed files. Open Review Scope to check local history.")
-                }
+                // An empty patch does not establish equal trees or an empty history.
+                None if self.open_failure.is_none() => self.active.as_ref().and_then(|a| {
+                    let snapshot = &a.snapshot;
+                    if !snapshot.patch.files.is_empty() {
+                        None
+                    } else if crate::app::scope::github_pr(snapshot) {
+                        Some("This pull request shows no changed files. Open Review Scope to check its history.")
+                    } else if snapshot.local.as_ref().is_some_and(|l| {
+                        l.capture == diffz_core::domain::LocalCapture::Compare
+                    }) {
+                        Some("Git showed no changed files. Open Review Scope to check local history.")
+                    } else {
+                        None
+                    }
+                }),
                 None => None,
             };
             if let Some(text) = empty {

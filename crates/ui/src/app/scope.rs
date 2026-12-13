@@ -91,6 +91,13 @@ pub(crate) fn short(oid: &Oid) -> &str {
     &oid.as_str()[..10]
 }
 
+pub(crate) fn github_pr(snapshot: &Snapshot) -> bool {
+    snapshot
+        .remote
+        .as_ref()
+        .is_some_and(|t| t.provider.is_github() && t.compare.is_none() && t.entire.is_none())
+}
+
 pub(crate) fn source(snapshot: &Snapshot) -> String {
     if let Some(r) = &snapshot.remote {
         let repo = &r.repository;
@@ -295,11 +302,7 @@ impl Workbench {
         // Opening the picker, or returning from a failed comparison, is not
         // permission to contact the host for another history read.
         let snapshot = &self.active.as_ref().unwrap().snapshot;
-        if snapshot
-            .remote
-            .as_ref()
-            .is_some_and(|t| t.provider.is_github() && t.compare.is_none() && t.entire.is_none())
-        {
+        if github_pr(snapshot) {
             self.scope.dismiss();
             self.scope.picker.offer_github(source(snapshot));
             cx.notify();
