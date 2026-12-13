@@ -339,7 +339,7 @@ impl Render for Workbench {
             .capture_action(
                 cx.listener(|a, action: &gpui_kit::component::input::Enter, w, c| {
                     // Input binds Enter as an action before raw key listeners run.
-                    let opening = a.composer.from_marker && a.marker_keys_down.contains("enter");
+                    let opening = a.composer.from_gutter && a.marker_keys_down.contains("enter");
                     if a.panel == Panel::Line
                         && (opening || (!action.secondary && a.activate_comment_menu(w, c)))
                     {

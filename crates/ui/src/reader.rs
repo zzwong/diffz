@@ -397,6 +397,11 @@ impl Workbench {
                                 this.open_marker(window, cx);
                             } else {
                                 this.new_draft(window, cx);
+                                // Esc returns to the clicked line even before typing
+                                // creates a draft marker.
+                                if this.panel == Panel::Line {
+                                    this.composer.from_gutter = true;
+                                }
                             }
                         } else if let Some(point) = v.line_number_hit(event.position, window) {
                             v.select_source_line(point);

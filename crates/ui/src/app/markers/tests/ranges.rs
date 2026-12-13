@@ -98,6 +98,24 @@ fn marker_information_names_the_report_and_the_stop(cx: &mut TestAppContext) {
     });
 }
 
+fn click_plus_on_line_25(app: &Entity<Workbench>, cx: &mut VisualTestContext) {
+    let plus = cx.update(|w, c| {
+        let view = app.read(c).viewport.as_ref().unwrap().clone();
+        view.borrow_mut().scroll(0., 390.);
+        w.render_frame(c);
+        let v = view.borrow();
+        let f = v.last.as_ref().unwrap();
+        let row = f
+            .rows
+            .iter()
+            .find(|r| r.row.cells.iter().any(|cell| cell.cell.number == 25))
+            .unwrap();
+        let cell = &row.row.cells[0];
+        f.bounds.origin + point(px(cell.x + cell.gutter - 14.), px(row.y + 10.))
+    });
+    cx.simulate_click(plus, Default::default());
+}
+
 #[gpui_kit::test]
 fn marker_range_plus_opens_a_draft_even_inside_a_conversation(cx: &mut TestAppContext) {
     let (app, cx) = setup(cx);
@@ -109,21 +127,7 @@ fn marker_range_plus_opens_a_draft_even_inside_a_conversation(cx: &mut TestAppCo
             vec![finding(Right, 10, 80, Severity::Info)],
         );
 
-        let plus = cx.update(|w, c| {
-            let view = app.read(c).viewport.as_ref().unwrap().clone();
-            view.borrow_mut().scroll(0., 390.);
-            w.render_frame(c);
-            let v = view.borrow();
-            let f = v.last.as_ref().unwrap();
-            let row = f
-                .rows
-                .iter()
-                .find(|r| r.row.cells.iter().any(|cell| cell.cell.number == 25))
-                .unwrap();
-            let cell = &row.row.cells[0];
-            f.bounds.origin + point(px(cell.x + cell.gutter - 14.), px(row.y + 10.))
-        });
-        cx.simulate_click(plus, Default::default());
+        click_plus_on_line_25(&app, cx);
         cx.update(|w, c| {
             let a = app.read(c);
             assert_eq!(a.panel, Panel::Line);
@@ -133,6 +137,59 @@ fn marker_range_plus_opens_a_draft_even_inside_a_conversation(cx: &mut TestAppCo
             assert_eq!((s.start.side, s.start.line, s.end.line), (Right, 25, 25));
             w.press("escape", c);
         });
+    }
+}
+
+fn opener_position(v: &Viewport, start: u32) -> ((usize, f32), bool) {
+    let f = v.last.as_ref().unwrap();
+    let s = v.selection.as_ref().unwrap();
+    assert_eq!((s.start.side, s.start.line), (Right, start));
+    assert_eq!((s.end.side, s.end.line), (Right, 25));
+    let visible = v
+        .source_row_bounds(f, &s.end)
+        .is_some_and(|row| row.intersect(&f.bounds) == row);
+    ((f.rows[0].index, f.rows[0].y), visible)
+}
+
+#[gpui_kit::test]
+fn marker_range_plus_escape_reveals_only_a_hidden_opener(cx: &mut TestAppContext) {
+    for typed in [false, true] {
+        for away in [false, true] {
+            let (app, cx) = setup(cx);
+            install(
+                &app,
+                cx,
+                long_review(false),
+                vec![finding(Right, 10, 80, Severity::Info)],
+            );
+            click_plus_on_line_25(&app, cx);
+            if typed {
+                cx.simulate_keystrokes("x");
+            }
+            cx.update(|w, c| {
+                let a = app.read(c);
+                assert!(a.composer.draft_input.read(c).focus_handle(c).is_focused(w));
+                let view = a.viewport.as_ref().unwrap().clone();
+                let position = || opener_position(&view.borrow(), 25);
+                view.borrow_mut().scroll(0., if away { 800. } else { -45. });
+                w.render_frame(c);
+                let before = position();
+                assert_eq!(before.1, !away);
+                w.press("escape", c);
+                let after = position();
+                assert!(after.1, "opener hidden after Esc (typed: {typed})");
+                assert_eq!(before.0 != after.0, away);
+                let a = app.read(c);
+                assert!(a.diff_focus.is_focused(w));
+                let drafts = &a.active.as_ref().unwrap().drafts;
+                assert_eq!(drafts.len(), usize::from(typed));
+                if typed {
+                    let d = &drafts[0];
+                    assert_eq!((d.side, d.start_line, d.line), (Right, 25, 25));
+                    assert_eq!(d.body, "x");
+                }
+            });
+        }
     }
 }
 
@@ -202,17 +259,7 @@ fn marker_range_escape_preserves_visible_scroll_and_reveals_a_hidden_opener(
         for _ in 0..5 {
             w.press("shift-up", c);
         }
-        let position = || {
-            let v = view.borrow();
-            let f = v.last.as_ref().unwrap();
-            let first = &f.rows[0];
-            let s = v.selection.as_ref().unwrap();
-            assert_eq!((s.start.line, s.end.line), (30, 25));
-            let visible = v
-                .source_row_bounds(f, &s.end)
-                .is_some_and(|row| row.intersect(&f.bounds) == row);
-            ((first.index, first.y), visible)
-        };
+        let position = || opener_position(&view.borrow(), 30);
         let before = position();
         let ((first_row, _), visible) = before;
         assert!(visible && first_row > 0);

@@ -284,7 +284,7 @@ impl Workbench {
                 } else if self.panel != Panel::None {
                     // Reflow behind a reader can carry its opener off screen.
                     if (self.panel == Panel::Markers
-                        || (self.panel == Panel::Line && self.composer.from_marker))
+                        || (self.panel == Panel::Line && self.composer.from_gutter))
                         && let Some(v) = &self.viewport
                     {
                         v.borrow_mut().reveal_marker_opener();
