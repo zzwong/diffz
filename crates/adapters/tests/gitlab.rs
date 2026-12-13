@@ -75,6 +75,51 @@ fn snapshot_with(responses: serde_json::Value) -> Snapshot {
 
 #[test]
 #[cfg(unix)]
+fn review_started_and_unknown_states_do_not_override_the_approval_read() {
+    use diffz_core::review_details::ReviewDecision;
+    use serde_json::json;
+
+    for state in ["review_started", "unknown"] {
+        for approved in [true, false] {
+            let overview = snapshot_with(json!({
+                "approvals":[200, {"approved":approved, "approvals_left":0,
+                    "approved_by":[{"user":{"username":"sam"}}]}],
+                "reviewers":[200, [{"state":state}]]
+            }))
+            .overview;
+            assert_eq!(
+                overview.decision,
+                approved.then_some(ReviewDecision::Approved)
+            );
+            assert!(overview.notices.is_empty());
+        }
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn community_edition_approval_needs_the_flag_and_a_vote_but_no_remaining_count() {
+    use diffz_core::review_details::ReviewDecision;
+    use serde_json::json;
+
+    let vote = json!([{"user":{"username":"sam"}}]);
+    for (approved, votes, decision) in [
+        (true, vote.clone(), Some(ReviewDecision::Approved)),
+        (false, vote, None),
+        (true, json!([]), None),
+        (false, json!([]), None),
+    ] {
+        let overview = snapshot_with(json!({
+            "approvals":[200, {"approved":approved, "approved_by":votes}]
+        }))
+        .overview;
+        assert_eq!(overview.decision, decision);
+        assert!(overview.notices.is_empty());
+    }
+}
+
+#[test]
+#[cfg(unix)]
 fn an_individual_vote_or_incomplete_reviewer_data_cannot_confirm_approval() {
     use diffz_core::review_details::{ReviewDecision, ReviewNotice};
     use serde_json::json;
@@ -106,24 +151,58 @@ fn an_individual_vote_or_incomplete_reviewer_data_cannot_confirm_approval() {
     assert_eq!(snapshot.overview.decision, Some(ReviewDecision::Approved));
     assert!(snapshot.overview.notices.is_empty());
 
-    for reviewers in [json!([{}]), json!([{"state":"unknown"}])] {
+    for reviewers in [
+        json!([{}]),
+        json!([{"state":null}]),
+        json!([{"state":1}]),
+        json!([{"state":""}]),
+        json!([{"state":"review_started"}, {"state":" "}]),
+    ] {
         let snapshot =
             snapshot_with(json!({"approvals":[200, confirmed], "reviewers":[200, reviewers]}));
         assert_eq!(snapshot.overview.decision, None);
-        assert!(matches!(
-            snapshot.overview.notices.as_slice(),
-            [ReviewNotice::Error(_)]
-        ));
-    }
-    for approvals in [json!([200, confirmed]), json!([503, {}])] {
-        let snapshot = snapshot_with(
-            json!({"approvals": approvals, "reviewers":[200, [{"state":"requested_changes"}]]}),
-        );
         assert_eq!(
-            snapshot.overview.decision,
-            Some(ReviewDecision::ChangesRequested)
+            snapshot.overview.notices,
+            [ReviewNotice::Error(
+                "Some GitLab reviewer states could not be read.".into()
+            )]
         );
     }
+}
+
+#[test]
+#[cfg(unix)]
+fn requested_changes_wins_without_hiding_source_errors() {
+    use diffz_core::review_details::{ReviewDecision, ReviewNotice};
+    use serde_json::json;
+
+    let vote = json!([{"user":{"username":"sam"}}]);
+    let requested = json!({"state":"requested_changes"});
+    for approvals in [
+        json!({"approved":true,"approvals_left":0,"approved_by":vote}),
+        json!({"approved":true,"approved_by":vote}),
+    ] {
+        let overview = snapshot_with(json!({
+            "approvals":[200, approvals],
+            "reviewers":[200, [{"state":"review_started"}, requested, {"state":"unknown"}]]
+        }))
+        .overview;
+        assert_eq!(overview.decision, Some(ReviewDecision::ChangesRequested));
+        assert!(overview.notices.is_empty());
+    }
+
+    let overview = snapshot_with(json!({
+        "approvals":[503, {}], "reviewers":[200, [{}, requested]]
+    }))
+    .overview;
+    assert_eq!(overview.decision, Some(ReviewDecision::ChangesRequested));
+    assert_eq!(
+        overview.notices,
+        [
+            ReviewNotice::Error("Approvals unavailable: GitLab read returned HTTP 503.".into()),
+            ReviewNotice::Error("Some GitLab reviewer states could not be read.".into()),
+        ]
+    );
 }
 
 #[test]
@@ -132,9 +211,17 @@ fn malformed_approvals_keep_the_checks_and_report_a_bounded_error() {
     use diffz_core::review_details::ReviewNotice;
     use serde_json::json;
 
+    let vote = json!([{"user":{"username":"sam"}}]);
     for approvals in [
         json!([]),
         json!({"approved_by":[]}),
+        json!({"approved":null,"approved_by":vote}),
+        json!({"approved":true}),
+        json!({"approved":true,"approved_by":null}),
+        json!({"approved":true,"approved_by":{}}),
+        json!({"approved":true,"approved_by":[vote[0], {"user":{"username":" "}}]}),
+        json!({"approved":true,"approved_by":vote,"approvals_left":null}),
+        json!({"approved":true,"approved_by":vote,"approvals_left":"0"}),
         json!({"approved":"false","approvals_left":1,"approved_by":[]}),
         json!({"approved":false,"approvals_left":null,"approved_by":[]}),
         json!({"approved":true,"approvals_left":0,"approved_by":[{"private":"x".repeat(1024)}]}),

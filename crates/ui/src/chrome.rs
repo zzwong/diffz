@@ -374,12 +374,18 @@ impl Workbench {
                             })
                             .child(review_title("review-title", title, ink(Ink::Text)).flex_1())
                             .when_some(author, |d, author| {
+                                let label = SharedString::from(format!("by {author}"));
                                 d.child(
                                     div()
-                                        .flex_shrink_0()
+                                        .id("review-author")
+                                        .role(Role::Label)
+                                        .aria_label(label.clone())
+                                        .test_support()
+                                        .min_w_0()
+                                        .truncate()
                                         .ty(Ty::Caption)
                                         .text_color(ink(Ink::Muted))
-                                        .child(format!("by {author}")),
+                                        .child(label),
                                 )
                             })
                             .when_some(decision, |d, decision| {
