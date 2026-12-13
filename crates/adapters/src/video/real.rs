@@ -1,0 +1,271 @@
+//! Opt-in only. Use the installed muxer, not the parser tests' box builder.
+use super::{Result, decoder};
+use diffz_core::{media::video::*, provider::Cancellation};
+use sha2::{Digest, Sha256};
+use std::{
+    cell::Cell,
+    fs::{self, File},
+    io::Read,
+    os::fd::{AsRawFd, FromRawFd},
+    process::Command,
+    thread,
+    time::{Duration, Instant},
+};
+
+fn synthetic(profile: &str, varying: bool) -> Vec<u8> {
+    // The muxer must seek to relocate moov. An anonymous RAM descriptor lets
+    // it do so without creating a media file in the filesystem.
+    // SAFETY: the name is NUL-terminated; take ownership only on success.
+    let fd = unsafe { libc::memfd_create(c"synthetic".as_ptr(), libc::MFD_CLOEXEC) };
+    assert!(fd >= 0);
+    // SAFETY: fd is fresh and exclusively owned by this File.
+    let file = unsafe { File::from_raw_fd(fd) };
+    let mut command = Command::new(super::ffmpeg_in(&std::env::var_os("PATH").unwrap()).unwrap());
+    command.env_clear().args([
+        "-v",
+        "error",
+        "-nostdin",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=1280x720:rate=10",
+    ]);
+    if varying {
+        command.args([
+            "-vf",
+            r"settb=1/1000,setpts=100*N-60*mod(N\,2)",
+            "-fps_mode",
+            "passthrough",
+            "-enc_time_base",
+            "1:1000",
+        ]);
+    }
+    let mut generator = command
+        .args([
+            "-frames:v",
+            "40",
+            "-c:v",
+            "libx264",
+            "-profile:v",
+            profile,
+            "-threads",
+            "1",
+            "-bf",
+            "0",
+            "-g",
+            "15",
+            "-movflags",
+            "+faststart",
+            "-use_editlist",
+            "0",
+            "-f",
+            "mp4",
+            "-y",
+        ])
+        .arg(format!(
+            "/proc/{}/fd/{}",
+            std::process::id(),
+            file.as_raw_fd()
+        ))
+        .spawn()
+        .unwrap();
+    eprintln!("generator pid {}", generator.id());
+    assert!(generator.wait().unwrap().success());
+    let mut bytes = Vec::new();
+    file.take((INPUT_LIMIT + 1) as u64)
+        .read_to_end(&mut bytes)
+        .unwrap();
+    eprintln!(
+        "{profile} varying={varying} {} bytes {:02x?}",
+        bytes.len(),
+        Sha256::digest(&bytes)
+    );
+    bytes
+}
+
+fn pass(
+    owner: &mut dyn Playback,
+    index: usize,
+    visit: impl FnOnce(&mut dyn Frames, &str),
+) -> Result<()> {
+    let mut reader = owner.prepare(index)?;
+    thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let worker = scope.spawn(move || {
+            tx.send(fs::canonicalize("/proc/thread-self").unwrap())
+                .unwrap();
+            owner.run()
+        });
+        let path = rx.recv().unwrap();
+        visit(&mut *reader, path.to_str().unwrap());
+        drop(reader);
+        worker.join().unwrap()
+    })
+}
+
+fn next(reader: &mut dyn Frames) -> Frame {
+    reader.receive(Duration::from_secs(4)).unwrap().unwrap()
+}
+
+#[test]
+#[ignore = "needs ffmpeg with libx264, lavfi and the native h264 decoder"]
+fn poster_timing_steps_and_restart_hashes() {
+    let tool = decoder().unwrap();
+    for (profile, varying) in [("baseline", false), ("main", false), ("high", true)] {
+        let mut bytes = synthetic(profile, varying);
+        let start = Instant::now();
+        let Poster { bgra, clip } = tool
+            .poster(bytes.clone(), &Cancellation::default())
+            .unwrap();
+        let clip = clip.unwrap();
+        eprintln!("poster {:?}, {} ms", start.elapsed(), clip.duration_ms());
+        assert_eq!(clip.duration_ms(), if varying { 3940 } else { 4000 });
+        assert_eq!(clip.frame_at(clip.duration_ms()), 39);
+        let at = bytes.windows(4).position(|w| w == b"mdhd").unwrap() + 20;
+        bytes[at..at + 4].fill(0);
+        let still = tool.poster(bytes, &Cancellation::default()).unwrap();
+        assert!(still.clip.is_none());
+        assert!(still.bgra == bgra);
+        let mut owner = clip.clone().open();
+        let mut hashes = Vec::new();
+        for (serial, index) in [0, 1, 19, 39, 19].into_iter().enumerate() {
+            pass(&mut *owner, index, |reader, _| {
+                for i in index..40 {
+                    let frame = next(reader);
+                    assert_eq!((frame.index, frame.serial), (i, serial as u64 + 1));
+                    let start = i as u32 * 100 - if varying && i % 2 == 1 { 60 } else { 0 };
+                    assert_eq!(frame.start_ms, start);
+                    assert_eq!(clip.frame_at(start + frame.delay_ms - 1), i);
+                    let hash = Sha256::digest(&frame.bgra);
+                    if i == 0 {
+                        assert!(frame.bgra == bgra);
+                    }
+                    if index == 0 {
+                        hashes.push(hash);
+                    } else {
+                        assert_eq!(hashes[i], hash);
+                    }
+                    drop(frame);
+                    if i != 39 {
+                        reader.advance().unwrap();
+                    }
+                }
+            })
+            .unwrap();
+            eprintln!(
+                "start={index} matched through 39; first hash {:02x?}",
+                hashes[index]
+            );
+        }
+        assert_eq!(
+            pass(&mut *owner, 2, |reader, _| {
+                drop(next(reader));
+            }),
+            Err(Failure::Cancelled)
+        );
+    }
+}
+
+fn rss(pid: &str) -> Option<u64> {
+    let info = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    info.lines()
+        .find_map(|s| s.strip_prefix("VmRSS:"))?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
+// Track ownership across replacement rather than inferring live frames from RSS.
+struct Live<'a> {
+    _pixels: Box<[u8]>,
+    count: &'a Cell<usize>,
+}
+impl<'a> Live<'a> {
+    fn new(pixels: Box<[u8]>, count: &'a Cell<usize>) -> Self {
+        assert_eq!(pixels.len(), FRAME_BYTES);
+        count.set(count.get() + 1);
+        Self {
+            _pixels: pixels,
+            count,
+        }
+    }
+}
+impl Drop for Live<'_> {
+    fn drop(&mut self) {
+        self.count.set(self.count.get() - 1);
+    }
+}
+
+#[test]
+#[ignore = "one minute of paced synthetic playback with local ffmpeg"]
+fn paced_residency() {
+    let poster = decoder()
+        .unwrap()
+        .poster(synthetic("high", false), &Cancellation::default())
+        .unwrap();
+    let mut owner = poster.clip.unwrap().open();
+    let live = Cell::new(0);
+    let poster = Live::new(poster.bgra, &live);
+    let start = Instant::now();
+    let mut current = None;
+    let mut count = 0;
+    let mut peak_child = 0;
+    let mut peak_buffers = 0;
+    let mut peak_tasks = 0;
+    while start.elapsed() < Duration::from_secs(60) {
+        let mut interrupted = false;
+        let result = pass(&mut *owner, 0, |reader, task| {
+            for index in 0..40 {
+                let frame = next(reader);
+                assert_eq!(frame.index, index);
+                let incoming = Live::new(frame.bgra, &live);
+                peak_buffers = peak_buffers.max(live.get());
+                current = Some(incoming);
+                count += 1;
+                if count % 10 == 1 {
+                    let children =
+                        fs::read_to_string(format!("{task}/children")).unwrap_or_default();
+                    for pid in children.split_whitespace() {
+                        peak_child = peak_child.max(rss(pid).unwrap_or_default());
+                        if let Ok(tasks) = fs::read_dir(format!("/proc/{pid}/task")) {
+                            peak_tasks = peak_tasks.max(tasks.count());
+                        }
+                    }
+                    eprintln!(
+                        "ms={} frames={count} rss_kib={} consumer_buffers={}",
+                        start.elapsed().as_millis(),
+                        rss("self").unwrap(),
+                        live.get()
+                    );
+                }
+                thread::sleep(Duration::from_millis(100));
+                if index == 39 {
+                    break;
+                }
+                if start.elapsed() >= Duration::from_secs(60) {
+                    interrupted = true;
+                    break;
+                }
+                reader.advance().unwrap();
+            }
+        });
+        assert_eq!(
+            result,
+            if interrupted {
+                Err(Failure::Cancelled)
+            } else {
+                Ok(())
+            }
+        );
+    }
+    drop((current, poster, owner));
+    eprintln!(
+        "ms={} frames={count} final_rss_kib={} sampled_child_peak_kib={peak_child} sampled_tasks={peak_tasks} consumer_peak={peak_buffers} consumer_after_drop={}",
+        start.elapsed().as_millis(),
+        rss("self").unwrap(),
+        live.get()
+    );
+    assert_eq!(peak_buffers, 3);
+    assert_eq!(live.get(), 0);
+}

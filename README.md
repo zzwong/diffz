@@ -156,7 +156,9 @@ as diffz serializes it, or `null` when none was named; `message` comes only
 with `error`. The exit status is 0 exactly when `status` is not `error`.
 
 The complete option list is `diffz --help`; `diffz --doctor` reports which
-external tools the machine has.
+external tools the machine has. On Linux it looks for optional `ffmpeg` on
+`PATH` without running it. The [video decoder](docs/video.md) accepts only
+in-memory bytes. Review cards still link to the pull request.
 
 diffz treats repository contents as read-only. It never checks out, stages, or
 writes to them. Network requests run through external tools: `gh` and `glab`
