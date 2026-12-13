@@ -12,7 +12,6 @@ macro_rules! app_icons {
         pub enum AppIcon { $($icon,)+ }
 
         impl AppIcon {
-            #[cfg(test)]
             pub const ALL: &[Self] = &[$(Self::$icon,)+];
 
             pub fn path(self) -> &'static str {
