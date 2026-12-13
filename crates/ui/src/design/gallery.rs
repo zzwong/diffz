@@ -1612,7 +1612,13 @@ impl Gallery {
                 ),
             ],
         );
-        vec![marker::sample(skin), rows, containers, excerpts, suggestions]
+        vec![
+            marker::sample(skin),
+            rows,
+            containers,
+            excerpts,
+            suggestions,
+        ]
     }
 
     fn reveal_sample(&self, anchor: &AnchorSlot, cx: &mut Context<Self>) {
