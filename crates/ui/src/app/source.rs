@@ -1,7 +1,7 @@
 use super::{shutdown::SaveState, *};
 use crate::media;
 use diffz_core::{
-    commits::group_by_commit, file_tree::RowGroup, lens::Report, review_details::Release,
+    commits::group_by_commit_at_base, file_tree::RowGroup, lens::Report, review_details::Release,
 };
 
 impl Active {
@@ -485,7 +485,7 @@ impl Workbench {
         }
         self.release_filter = None;
         self.release_notes.clear();
-        self.filter_files(cx);
+        self.rebuild_source_files(true, cx);
         self.load_releases(cx);
         self.mark_releases();
         self.fetch_blame(cx);
@@ -769,7 +769,7 @@ impl Workbench {
         self.annotator_results = vec![];
         self.merge_annotations();
         self.sync_recent_progress();
-        self.filter_files(cx);
+        self.rebuild_source_files(false, cx);
         if let Some(id) = selected {
             // Restoring a selection must not increment or rewrite the saved view.
             self.show_file(id.clone(), cx);
@@ -863,6 +863,38 @@ impl Workbench {
             cx,
         );
     }
+
+    fn rebuild_source_files(&mut self, refresh: bool, cx: &mut Context<Self>) {
+        let rows = self.browser.rows.clone();
+        let stops = self.browser.commit_stops.clone();
+        self.filter_files(cx);
+        if stops.is_empty() {
+            return;
+        }
+
+        // Fresh handles cancel any unfinished press. Only a refresh can keep
+        // the same Open target, identified by its full commit key, not its row.
+        let successor = |focus: &FocusHandle| {
+            let (&old, _) = stops.iter().find(|(_, f)| *f == focus)?;
+            if refresh {
+                for (&i, handle) in self.browser.commit_stops.iter() {
+                    if self.browser.rows[i].path == rows[old].path {
+                        return Some(handle);
+                    }
+                }
+            }
+            Some(&self.diff_focus)
+        };
+        if let Some(target) = self.return_focus.as_ref().and_then(successor) {
+            self.return_focus = Some(target.clone());
+        }
+        cx.with_window(cx.entity_id(), |window, cx| {
+            if let Some(target) = window.focused(cx).as_ref().and_then(successor) {
+                target.focus(window, cx);
+            }
+        });
+    }
+
     pub fn filter_files(&mut self, cx: &mut Context<Self>) {
         let query = self.filter_input.read(cx).value().to_lowercase();
         let old_paths = self.active.as_ref().map_or_else(Default::default, |a| {
@@ -891,11 +923,15 @@ impl Workbench {
         let commits = self
             .active
             .as_ref()
-            .and_then(|a| a.snapshot.overview.commits.as_ref())
-            .filter(|_| self.group_by_commit);
+            .filter(|_| self.group_by_commit)
+            .and_then(|a| {
+                let list = a.snapshot.overview.commits.as_ref()?;
+                let base = a.snapshot.local.as_ref().and_then(|r| r.base.as_deref());
+                Some((list, base))
+            });
         match commits {
-            Some(list) => {
-                let groups = group_by_commit(&list.commits, &entries)
+            Some((list, base)) => {
+                let groups = group_by_commit_at_base(&list.commits, &entries, base)
                     .into_iter()
                     .map(|(index, files)| match index.map(|i| &list.commits[i]) {
                         Some(c) => RowGroup {
@@ -912,7 +948,11 @@ impl Workbench {
                         },
                     })
                     .collect();
-                self.browser.rebuild_grouped(groups, old_paths, &query);
+                let open = (0..list.commits.len())
+                    .filter_map(|i| list.open_request(i).map(|_| (i, cx.focus_handle())))
+                    .collect();
+                self.browser
+                    .rebuild_grouped(groups, old_paths, &query, open);
             }
             None => self.browser.rebuild(
                 entries
