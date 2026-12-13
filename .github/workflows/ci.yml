@@ -110,8 +110,13 @@ jobs:
       # Same libraries as the Debian and Ubuntu build in docs/linux.md.
       - name: Install GPUI build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          # Skip translations, AppStream and command-not-found indexes on CI.
+          sudo apt-get update \
+            -o Acquire::Languages=none \
+            -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false \
+            -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false
+          # This disposable VM can skip dpkg's per-file syncs during unpack.
+          sudo apt-get install -y --no-install-recommends -o Dpkg::Options::=--force-unsafe-io \
             build-essential clang cmake pkg-config \
             libfontconfig-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libx11-dev libx11-xcb-dev libxcursor-dev libxi-dev libxcb1-dev \
