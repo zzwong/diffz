@@ -19,22 +19,82 @@ const PAGE: usize = 20;
 fn thread_preview(source: &str) -> String {
     const LIMIT: usize = 180;
     let flat = preview(source, LIMIT);
-    if !flat.starts_with("```") || flat.chars().count() <= LIMIT {
+    if flat.chars().count() <= LIMIT {
         return flat;
     }
+    let Some((prefix, fence, code)) = cut_span(source, &flat) else {
+        return flat;
+    };
 
-    // Without matching backticks, Markdown reads the first word as a language
-    // instead of showing the code. Reserve room to close the inline span.
-    let code = flat.trim_start_matches('`');
-    let fence = &flat[..flat.len() - code.len()];
-    if code.contains(fence) {
-        return flat;
+    // Dropping a long language label can bring the original closer back into view.
+    let body = preview(code, LIMIT);
+    let code = delimiter_runs(&body)
+        .find_map(|(prefix, run)| (run == fence).then_some(prefix.trim_end()))
+        .unwrap_or(&body);
+
+    // Only backticks can close an inline span, even for a tilde fence.
+    let width = if fence.starts_with('~') {
+        let longest = code.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+        fence.len().max(longest + 1)
+    } else {
+        fence.len()
+    };
+    let budget = LIMIT.saturating_sub(prefix.chars().count() + 2 * width + 3);
+    if budget == 0 || code.is_empty() {
+        return format!("{}…", prefix.trim_end());
     }
-    let budget = LIMIT.saturating_sub(2 * fence.len() + 3);
-    if budget == 0 {
-        return "…".into();
+    let ticks = "`".repeat(width);
+    let mut code: String = code.chars().take(budget).collect();
+    // The shorter cut must not turn part of a longer run into a closing delimiter.
+    if code.len() - code.trim_end_matches('`').len() == width {
+        code.pop();
     }
-    format!("{fence} {} {fence}", preview(code, budget))
+    format!("{prefix}{ticks} {code}… {ticks}")
+}
+
+fn delimiter_runs(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        let start = &rest[rest.find(['`', '~'])?..];
+        rest = start.trim_start_matches(start.chars().next()?);
+        let prefix = &text[..text.len() - start.len()];
+        Some((prefix, &start[..start.len() - rest.len()]))
+    })
+}
+
+fn cut_span<'a>(mut source: &'a str, flat: &'a str) -> Option<(&'a str, &'a str, &'a str)> {
+    let mut open = None;
+    for (prefix, fence) in delimiter_runs(flat) {
+        let marker = fence.chars().next()?;
+        // Flattening preserves the runs but loses the line breaks around a language label.
+        let (before, after) = source.split_once(fence)?;
+        source = after;
+        if let Some((_, opening, _)) = open {
+            // A longer run, even one cut to the opening width, is still code.
+            if fence == opening && !after.starts_with(marker) {
+                open = None;
+            }
+            continue;
+        }
+        if (before.len() - before.trim_end_matches('\\').len()) % 2 == 1 {
+            continue;
+        }
+        let starts_line = prefix.is_empty() || before.trim_end_matches([' ', '\t']).ends_with('\n');
+        let block = starts_line && fence.len() >= 3;
+        if marker == '~' && !block {
+            continue;
+        }
+        let code = if block
+            && let Some((info, body)) = after.split_once('\n')
+            && (marker == '~' || !info.contains('`'))
+        {
+            body
+        } else {
+            after
+        };
+        open = Some((prefix, fence, code));
+    }
+    open
 }
 
 /// `1 message`, `3 messages`.
@@ -369,7 +429,94 @@ pub(super) fn press(
 
 #[cfg(test)]
 mod tests {
-    use super::{comment_counts, messages};
+    use super::{comment_counts, messages, thread_preview};
+
+    #[test]
+    fn thread_preview_closes_a_cut_fence_after_prose() {
+        let code = "return safe_total(0);\n".repeat(10);
+        let source = format!("Maybe this instead:\n```\n{code}```");
+        let flat = code.replace('\n', " ");
+        assert_eq!(
+            thread_preview(&source),
+            format!("Maybe this instead: ``` {}… ```", &flat[..151])
+        );
+    }
+
+    #[test]
+    fn thread_preview_omits_the_language_of_a_cut_fence() {
+        for fence in ["```rust", "~~~ rust"] {
+            let source = format!("{fence}\nfn main() {{ {}", "x".repeat(200));
+            assert_eq!(
+                thread_preview(&source),
+                format!("``` fn main() {{ {}… ```", "x".repeat(159))
+            );
+        }
+    }
+
+    #[test]
+    fn thread_preview_budgets_code_after_the_info_line() {
+        let prose = "x".repeat(158);
+        let source = format!("{prose}\n```typescript title=example\nreturn total();\n```");
+        assert_eq!(
+            thread_preview(&source),
+            format!("{prose} ``` return total… ```")
+        );
+    }
+
+    #[test]
+    fn thread_preview_ignores_escaped_backticks_in_prose() {
+        let source = format!("Use \\` literally. {}", "x".repeat(200));
+        assert_eq!(thread_preview(&source), super::preview(&source, 180));
+    }
+
+    #[test]
+    fn thread_preview_keeps_longer_runs_inside_code() {
+        let source = format!("```\nshow ```` here {}\n```", "x".repeat(200));
+        assert_eq!(
+            thread_preview(&source),
+            format!("``` show ```` here {}… ```", "x".repeat(156))
+        );
+        let inline = format!("```show ```` here\n{}", "x".repeat(200));
+        assert_eq!(thread_preview(&inline), thread_preview(&source));
+        let code = "x".repeat(168);
+        assert_eq!(
+            thread_preview(&format!("```\n{code}```` more code\n```")),
+            format!("``` {code}``… ```")
+        );
+    }
+
+    #[test]
+    fn thread_preview_counts_characters_across_prose_and_code() {
+        let source = format!("Try `é`:\n```\n{}\n```", "界".repeat(200));
+        assert_eq!(
+            thread_preview(&source),
+            format!("Try `é`: ``` {}… ```", "界".repeat(162))
+        );
+    }
+
+    #[test]
+    fn thread_preview_keeps_closed_spans_before_the_cut() {
+        let source = format!("Try `x` then ``` y ``` and `{}`", "z".repeat(200));
+        assert_eq!(
+            thread_preview(&source),
+            format!("Try `x` then ``` y ``` and ` {}… `", "z".repeat(148))
+        );
+    }
+
+    #[test]
+    fn thread_preview_keeps_prose_when_the_delimiters_wont_fit() {
+        let prose = "é".repeat(175);
+        let source = format!("{prose}\n```\nexample\n```");
+        assert_eq!(thread_preview(&source), format!("{prose}…"));
+    }
+
+    #[test]
+    fn thread_preview_leaves_short_markdown_alone() {
+        assert_eq!(
+            thread_preview("Try this:\n```rust\nlet x = 1;\n```"),
+            "Try this: ```rust let x = 1; ```"
+        );
+    }
 
     #[test]
     fn a_thread_counts_its_messages_in_the_right_number() {
