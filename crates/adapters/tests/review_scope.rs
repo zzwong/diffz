@@ -349,6 +349,102 @@ fn since_rejects_conflicting_trees_without_requiring_a_complete_picker() {
 }
 
 #[test]
+fn since_checks_readable_facts_even_when_the_picker_is_incomplete() {
+    let f = Fixture::new("sha1");
+    let s = f.services(true);
+    let b = f.pr(&s, "B");
+    assert_eq!(
+        publish(&s, &b, Verdict::Approve).state,
+        OutboxState::Confirmed
+    );
+    let c = f.pr(&s, "C");
+    let m = f.pr(&s, "M");
+    let first = since(&s, &c);
+    let request = ReviewScope::Since(first.clone());
+    for fault in ["tail", "tail page", "absent"] {
+        f.set("fault", fault);
+        let options = s.scope_options(&c, cancel()).unwrap();
+        assert_eq!(options.commits, Err(Incomplete));
+        assert_eq!(options.since, Ok(first.clone()));
+        assert_eq!(names(&s, &c, request.clone()), ["later"]);
+    }
+    f.set("fault", "tail");
+    assert_eq!(names(&s, &m, request.clone()), ["last", "later", "side"]);
+    let mut failures = vec![];
+    for (shot, fault) in [
+        (&c, "tail false empty"),
+        (&c, "tail page false empty"),
+        (&c, "tail tree only"),
+        (&c, "tail parents only"),
+        (&m, "tail reversed parents"),
+    ] {
+        f.set("fault", fault);
+        f.set("calls", "");
+        let options = s.scope_options(shot, cancel()).unwrap();
+        assert_eq!(options.commits, Err(Incomplete));
+        let result = s.compare_scope(shot, request.clone(), cancel());
+        if options.since != Err(Changed)
+            || !matches!(result, Err(Changed))
+            || f.calls().contains(" diff")
+        {
+            failures.push((fault, options.since, result.err(), f.calls()));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[test]
+fn exact_range_checks_the_diff_against_the_original_listing() {
+    let f = Fixture::new("sha1");
+    let s = f.services(false);
+    let c = f.pr(&s, "C");
+    let request = f.range("A", "C");
+    f.set("calls", "");
+    assert_eq!(names(&s, &c, request.clone()), ["already", "later"]);
+    assert_eq!(f.calls().matches("/compare/").count(), 2);
+    let mut failures = vec![];
+    for fault in ["drop later", "drop first"] {
+        f.set("fault", fault);
+        f.set("calls", "");
+        let result = s.compare_scope(&c, request.clone(), cancel());
+        if !matches!(result, Err(Unverified)) || f.calls().matches("/compare/").count() != 2 {
+            failures.push((
+                fault,
+                result.map(|p| p.unwrap().patch.files.len()),
+                f.calls(),
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[test]
+fn since_and_picker_share_one_response_for_identical_endpoints() {
+    let f = Fixture::new("sha1");
+    let s = f.services(true);
+    let a = f.pr(&s, "A");
+    assert_eq!(
+        publish(&s, &a, Verdict::Approve).state,
+        OutboxState::Confirmed
+    );
+    let c = f.pr(&s, "C");
+    f.set("calls", "");
+    let options = s.scope_options(&c, cancel()).unwrap();
+    assert_eq!(options.commits.unwrap().len(), 2);
+    assert_eq!(f.calls().matches("/compare/").count(), 1);
+    let request = ReviewScope::Since(options.since.unwrap());
+    f.set("calls", "");
+    assert_eq!(names(&s, &c, request.clone()), ["already", "later"]);
+    assert_eq!(f.calls().matches("/compare/").count(), 2);
+    f.set("fault", "drop later");
+    f.set("calls", "");
+    assert_eq!(
+        s.compare_scope(&c, request, cancel()).unwrap_err(),
+        Unverified
+    );
+}
+
+#[test]
 fn scoped_text_checks_modes_line_endings_and_complete_blob_contents() {
     for fmt in ["sha1", "sha256"] {
         let f = Fixture::new(fmt);

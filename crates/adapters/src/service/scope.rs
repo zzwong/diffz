@@ -26,17 +26,12 @@ impl Source<'_> {
                     .map_err(|_| Storage)?
                     .ok_or(NoCompletion)
                     .and_then(|c| {
-                        let (_, pair) = gh.prove(&c.head, &head)?;
+                        let pair = gh.prove(&c.head, &head)?;
                         Ok((c, pair))
                     });
-                let history = gh.commits();
-                let since = since.and_then(|(c, pair)| {
-                    if let Ok(graph) = &history {
-                        pair.check_overlap(graph)?;
-                    }
-                    Ok(c)
-                });
-                let commits = history.map(|graph| graph.commits);
+                let (commits, overlap) =
+                    gh.history(since.as_ref().ok().map(|(c, pair)| (&c.head, pair)));
+                let since = since.and_then(|(c, _)| overlap.map(|()| c));
                 gh.verify()?;
                 Ok(ScopeOptions {
                     head,
@@ -108,7 +103,7 @@ impl Source<'_> {
             }
         };
         let patch = match self {
-            Self::Github(gh, _) => gh.patch(&from, &to, graph.as_ref())?,
+            Self::Github(gh, _) => gh.patch(&from, &to, graph)?,
             Self::Local(git, pins) => git.scope_patch(pins, &from, &to, cancel)?,
         };
         if let Some(c) = &completion

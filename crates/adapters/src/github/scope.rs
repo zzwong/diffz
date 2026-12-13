@@ -77,7 +77,12 @@ impl GithubScope<'_> {
         }
         Ok(())
     }
-    fn get(&self, path: &str, accept: &str) -> ScopeResult<Vec<u8>> {
+    fn get<T>(
+        &self,
+        path: &str,
+        accept: &str,
+        decode: impl FnOnce(Vec<u8>) -> ScopeResult<T>,
+    ) -> ScopeResult<T> {
         let mut request = self
             .reader
             .api_command(&self.target.repository.host, path, "GET", accept)
@@ -96,22 +101,31 @@ impl GithubScope<'_> {
         if !output.status.success() || response.status != 200 {
             return Err(Read);
         }
+        let mut more = false;
         for line in response.headers.lines().skip(1) {
             let Some((name, value)) = line.split_once(':') else {
                 return Err(Unverified);
             };
-            if (name.eq_ignore_ascii_case("link") && value.contains("rel=\"next\""))
-                || (name.eq_ignore_ascii_case("content-length")
-                    && value.trim().parse::<usize>().ok() != Some(response.body.len()))
+            more |= name.eq_ignore_ascii_case("link") && value.contains("rel=\"next\"");
+            if name.eq_ignore_ascii_case("content-length")
+                && value.trim().parse::<usize>().ok() != Some(response.body.len())
             {
                 return Err(Incomplete);
             }
         }
-        Ok(response.body)
+        // A complete HTTP page can contradict a pin even when more pages follow.
+        let decoded = decode(response.body)?;
+        if more { Err(Incomplete) } else { Ok(decoded) }
     }
     fn json(&self, path: &str) -> ScopeResult<Value> {
-        serde_json::from_slice(&self.get(path, "Accept: application/vnd.github+json")?)
-            .map_err(|_| Unverified)
+        self.read_json(path, |_| {})
+    }
+    fn read_json(&self, path: &str, observe: impl FnOnce(&Value)) -> ScopeResult<Value> {
+        self.get(path, "Accept: application/vnd.github+json", |bytes| {
+            let meta = serde_json::from_slice(&bytes).map_err(|_| Unverified)?;
+            observe(&meta);
+            Ok(meta)
+        })
     }
     fn endpoint(&self, left: &Oid, right: &Oid) -> String {
         let r = &self.target.repository;
@@ -124,15 +138,24 @@ impl GithubScope<'_> {
         )
     }
     pub fn commits(&self) -> ScopeResult<Graph> {
+        self.read_history(|_| {})
+    }
+    fn read_history(&self, observe: impl FnMut(&Value)) -> ScopeResult<Graph> {
         let tip = Oid::parse(&self.target.target_tip)?;
         let head = Oid::parse(&self.target.head)?;
         let base = Oid::parse(&self.target.comparison_base)?;
-        let meta = self.json(&self.endpoint(&tip, &head))?;
-        self.checked_graph(&meta, &tip, &base, &head)
+        self.checked_graph(&tip, &base, &head, observe)
     }
-    fn checked_graph(&self, meta: &Value, tip: &Oid, base: &Oid, head: &Oid) -> ScopeResult<Graph> {
+    fn checked_graph(
+        &self,
+        tip: &Oid,
+        base: &Oid,
+        head: &Oid,
+        mut observe: impl FnMut(&Value),
+    ) -> ScopeResult<Graph> {
+        let meta = self.read_json(&self.endpoint(tip, head), &mut observe)?;
         let mut facts = Facts::default();
-        let commits = graph(meta, tip, base, head, &mut facts)?;
+        let commits = graph(&meta, tip, base, head, &mut facts)?;
         // A side branch can fork before the selected base. Distinguish a real
         // excluded ancestor from a missing node, without walking arbitrary history.
         let included: HashSet<_> = commits.iter().map(|c| &c.oid).collect();
@@ -145,38 +168,79 @@ impl GithubScope<'_> {
             return Err(Incomplete);
         }
         for parent in excluded {
-            let proof = self.json(&self.endpoint(parent, base))?;
+            let proof = self.read_json(&self.endpoint(parent, base), &mut observe)?;
             graph(&proof, parent, parent, base, &mut facts).map_err(|_| Incomplete)?;
         }
-        Ok(Graph { commits, facts })
+        Ok(Graph {
+            commits,
+            facts,
+            meta,
+        })
     }
-    pub fn prove(&self, from: &Oid, to: &Oid) -> ScopeResult<(Value, Graph)> {
+    pub fn prove(&self, from: &Oid, to: &Oid) -> ScopeResult<Graph> {
         if from.as_str().len() != to.as_str().len() || to.as_str().len() != self.target.head.len() {
             return Err(Changed);
         }
-        let meta = self.json(&self.endpoint(from, to))?;
-        let pair = self.checked_graph(&meta, from, from, to)?;
-        files::listing(&meta, from, to)?;
-        Ok((meta, pair))
+        let pair = self.checked_graph(from, from, to, |_| {})?;
+        files::listing(&pair.meta, from, to)?;
+        Ok(pair)
     }
-    pub fn patch(&self, from: &Oid, to: &Oid, full: Option<&Graph>) -> ScopeResult<PatchReport> {
-        let (meta, pair) = self.prove(from, to)?;
-        if let Some(full) = full {
-            let choices: HashSet<_> = full.commits.iter().map(|c| &c.oid).collect();
-            if pair.commits.iter().any(|c| !choices.contains(&c.oid)) {
-                return Err(Changed);
-            }
-            pair.check_overlap(full)?;
-        } else if from != to
-            && let Ok(history) = self.commits()
+    // The picker and Since have independent proofs. Check shared pins before
+    // the picker can reject a page for missing rows or an incomplete graph.
+    pub fn history(
+        &self,
+        since: Option<(&Oid, &Graph)>,
+    ) -> (ScopeResult<Vec<ScopeCommit>>, ScopeResult<()>) {
+        if let Some((from, pair)) = since
+            && from.as_str() == self.target.target_tip
         {
-            // Since has its own ancestry proof. The completed head need not be
-            // selectable, but a verified history cannot disagree about it.
-            pair.check_overlap(&history)?;
+            if self.target.target_tip != self.target.comparison_base {
+                return (Err(NotAncestor), Err(Changed));
+            }
+            return (Ok(pair.commits.clone()), Ok(()));
         }
+        let mut overlap = Ok(());
+        let graph = self.read_history(|meta| {
+            if let Some((_, pair)) = since
+                && overlap.is_ok()
+            {
+                overlap = pair.check_rows(meta, self.target.head.len());
+            }
+        });
+        (graph.map(|g| g.commits), overlap)
+    }
+    pub fn patch(&self, from: &Oid, to: &Oid, full: Option<Graph>) -> ScopeResult<PatchReport> {
+        let pair = match full {
+            // Reuse the exact listing that proved membership, not a second
+            // response that could silently drop files before the diff arrives.
+            Some(full)
+                if from.as_str() == self.target.target_tip && to.as_str() == self.target.head =>
+            {
+                if from.as_str() != self.target.comparison_base {
+                    return Err(NotAncestor);
+                }
+                files::listing(&full.meta, from, to)?;
+                full
+            }
+            Some(full) => {
+                let pair = self.prove(from, to)?;
+                let choices: HashSet<_> = full.commits.iter().map(|c| &c.oid).collect();
+                if pair.commits.iter().any(|c| !choices.contains(&c.oid)) {
+                    return Err(Changed);
+                }
+                pair.check_overlap(&full)?;
+                pair
+            }
+            None => {
+                let pair = self.prove(from, to)?;
+                let (_, overlap) = self.history(Some((from, &pair)));
+                overlap?;
+                pair
+            }
+        };
         self.verify()?;
-        let bytes = self.get(&self.endpoint(from, to), ACCEPT_DIFF)?;
-        let patch = files::check(&meta, &bytes)?;
+        let bytes = self.get(&self.endpoint(from, to), ACCEPT_DIFF, Ok)?;
+        let patch = files::check(&pair.meta, &bytes)?;
         self.verify()?;
         Ok(patch)
     }
@@ -196,9 +260,25 @@ fn pin(row: &Value, width: usize) -> ScopeResult<Oid> {
 pub(crate) struct Graph {
     pub commits: Vec<ScopeCommit>,
     facts: Facts,
+    meta: Value,
 }
 impl Graph {
-    pub fn check_overlap(&self, other: &Self) -> ScopeResult<()> {
+    fn check_rows(&self, meta: &Value, width: usize) -> ScopeResult<()> {
+        let endpoints = ["base_commit", "merge_base_commit", "head_commit"].map(|key| &meta[key]);
+        let rows = meta["commits"].as_array().into_iter().flatten();
+        for row in endpoints.into_iter().chain(rows) {
+            let Some(known) = pin(row, width).ok().and_then(|oid| self.facts.get(&oid)) else {
+                continue;
+            };
+            if pin(&row["commit"]["tree"], width).is_ok_and(|tree| tree != known.tree)
+                || parents(row, width).is_ok_and(|p| p != known.parents)
+            {
+                return Err(Changed);
+            }
+        }
+        Ok(())
+    }
+    fn check_overlap(&self, other: &Self) -> ScopeResult<()> {
         if self
             .facts
             .iter()
@@ -216,15 +296,19 @@ struct Node {
     parents: Vec<Oid>,
 }
 
-fn record(facts: &mut Facts, row: &Value, width: usize) -> ScopeResult<Oid> {
-    let oid = pin(row, width)?;
-    let parents = row["parents"]
+fn parents(row: &Value, width: usize) -> ScopeResult<Vec<Oid>> {
+    row["parents"]
         .as_array()
         .filter(|p| p.len() <= 32)
         .ok_or(Incomplete)?
         .iter()
         .map(|p| pin(p, width))
-        .collect::<ScopeResult<Vec<_>>>()?;
+        .collect()
+}
+
+fn record(facts: &mut Facts, row: &Value, width: usize) -> ScopeResult<Oid> {
+    let oid = pin(row, width)?;
+    let parents = parents(row, width)?;
     if parents.contains(&oid) || parents.iter().collect::<HashSet<_>>().len() != parents.len() {
         return Err(Incomplete);
     }

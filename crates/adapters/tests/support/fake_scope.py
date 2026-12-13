@@ -72,7 +72,9 @@ with (root / 'calls').open('a') as calls:
 
 
 def send(body, status=200):
-    print('HTTP/2', status, 'OK\r\n\r', flush=True)
+    page = fault.startswith('tail page') and endpoint.endswith(ids['A'] + '...' + ids['C'])
+    link = 'Link: <next>; rel="next"\r\n' if page else ''
+    print(f'HTTP/2 {status} OK\r\n{link}\r', flush=True)
     sys.stdout.write(body if isinstance(body, str) else json.dumps(body))
     sys.exit()
 
@@ -86,8 +88,12 @@ def node(oid):
 def comparison(left, right):
     base = git('merge-base', left, right)
     raw = git('diff', '--full-index', '-M', base, right, '--')
+    if left == ids['A'] and right == ids['C'] and fault in ('drop first', 'drop later'):
+        first = (root / 'calls').read_text().count(endpoint) == 1
+        if first == (fault == 'drop first'):
+            raw = raw.split('\ndiff --git a/later')[0]
     if left == ids['B'] and right == ids['C']:
-        if fault == 'false empty' and diff: send('')
+        if fault.endswith('false empty') and diff: send('')
         if fault == 'wrong mode':
             raw = raw.replace('new file mode 100644', 'new file mode 100755').replace('\n--- /dev/null', ' 100644\n--- /dev/null')
         if fault == 'wrong addition': raw = raw.replace('+two', '+other')
@@ -128,10 +134,22 @@ def comparison(left, right):
                 total_commits=len(nodes), ahead_by=len(nodes), behind_by=behind, status=status, files=files)
     if left == ids['A'] and fault == 'partial':
         meta['total_commits'] += 1
+    if left == ids['A'] and fault == 'absent':
+        del meta['commits']
+    if left == ids['A'] and fault.startswith('tail'):
+        meta['commits'] = nodes[-1:]
+        if fault == 'tail reversed parents':
+            nodes[-1]['parents'].reverse()
+        if fault == 'tail parents only':
+            del nodes[-1]['commit']['tree']
+            nodes[-1]['parents'] = [dict(sha=ids['X'])]
+        if fault == 'tail tree only':
+            del nodes[-1]['parents']
+            nodes[-1]['commit']['tree'] = node(left)['commit']['tree']
     if left == ids['E'] and right == ids['F'] and fault == 'rename':
         del next(row for row in files if row['status'] == 'renamed')['previous_filename']
     if left == ids['B'] and right == ids['C']:
-        if fault == 'false empty':
+        if fault.endswith('false empty'):
             nodes[-1]['commit']['tree'] = node(left)['commit']['tree']
             files.clear()
         if fault == 'head tree':
