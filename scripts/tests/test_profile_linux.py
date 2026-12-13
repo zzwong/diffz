@@ -1,6 +1,7 @@
 import importlib.util
 from contextlib import redirect_stdout
 import io
+import sys
 import json
 from pathlib import Path
 import tempfile
@@ -211,7 +212,9 @@ class LinuxSettleEvidenceTests(unittest.TestCase):
         handoff_result = PROFILE.subprocess.CompletedProcess(
             [], 0, '{"status":"handed_off"}\n', ""
         )
-        with (mock.patch.object(PROFILE.subprocess, "Popen", side_effect=started) as launch,
+        gpu = mock.Mock(return_value={"driver": "fixture", "device": "test"})
+        with (mock.patch.dict(sys.modules, {"benchmark_wayland": mock.Mock(gpu_activity=gpu)}),
+              mock.patch.object(PROFILE.subprocess, "Popen", side_effect=started) as launch,
               mock.patch.object(PROFILE.subprocess, "run", return_value=handoff_result,
                                 side_effect=handoff_error) as send,
               mock.patch.object(PROFILE, "settle", side_effect=outcomes) as settle,
@@ -224,9 +227,12 @@ class LinuxSettleEvidenceTests(unittest.TestCase):
               mock.patch.object(PROFILE, "stop_state_processes") as cleanup,
               redirect_stdout(io.StringIO())):
             result = PROFILE.run_one(
-                self.root / "never-executed-diffz", spec, 1, out, temp, 0, 1, False
+                self.root / "never-executed-diffz", spec, 1, out, temp, 0, 1, False, {"WAYLAND_DISPLAY": "/private/bench"}
             )
         launch.assert_called_once()
+        for call in [launch.call_args, *send.call_args_list]:
+            self.assertNotIn("DISPLAY", call.kwargs["env"])
+            self.assertEqual(call.kwargs["env"]["WAYLAND_DISPLAY"], "/private/bench")
         self.assertEqual(send.call_count, int(handoff))
         stop.assert_called_once_with(process)
         cleanup.assert_called_once_with(temp / f"s1-{name}", process.pid)

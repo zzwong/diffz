@@ -37,7 +37,14 @@ while True:
 ''')
             binary.chmod(0o755)
             output = root / "report"
-            command = [sys.executable, str(SCRIPT), "--binary", str(binary),
+            # Only replace the native session and GPU in this process-lifetime fixture.
+            harness = root / "benchmark-startup.py"
+            harness.write_text(SCRIPT.read_text())
+            (root / "benchmark_wayland.py").write_text(
+                "from contextlib import nullcontext\nMONITOR = 'fake'\n"
+                "def session(): return nullcontext({'WAYLAND_DISPLAY': '/private/bench'})\n"
+                "def gpu_activity(pid): return {'engine_ns': 1}\n")
+            command = [sys.executable, str(harness), "--binary", str(binary),
                        "--output", str(output), "--runs", "1", "--settle", "0",
                        "--timeout", "2", "--idle-seconds", "0.01", "--", "--fixture", "F01"]
             # Bound the whole fixture process group, including a fake app left

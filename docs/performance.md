@@ -2,20 +2,33 @@
 
 ## Linux profiling
 
-`scripts/profile-linux.sh` runs the same nine scenarios and writes the same
-top-level `summary.json` layout (`env`, `scenarios`, per-scenario `metrics` and
-`runs`) as the macOS harness. Linux metric names differ because `/proc` and DRM
-account for memory differently. Run it in an unlocked, hardware-backed Wayland
-or Xorg session. Record separate baselines for each display server on the same
-GPU, driver, viewport and binary. Xwayland under a Wayland compositor tests an
-X11 client path but is not an Xorg session baseline.
+Run Linux desktop benchmarks only through `scripts/benchmark-startup.py` or
+`scripts/profile-linux.sh`. Both create a private headless Mutter compositor
+with a 1920×1080 virtual monitor at 60 Hz, its own Wayland socket, runtime
+directory and session bus. Neither launcher inherits the interactive display
+or enables Xwayland. There is no fallback to your desktop, even with `--force`.
+The compositor starts outside the launch timing. Use an ordinary Linux user
+with access to a hardware render node, Mutter with headless support and
+`dbus-daemon`. No unlocked desktop is needed.
+
+Each measurement requires a positive graphics engine time counter in the
+diffz process's DRM fdinfo. Unsupported drivers or missing counters fail the
+measurement. The `gpu` record includes the device, driver, engine and cumulative
+nanoseconds for that client engine. It excludes the compositor's work. First
+content paint measures the application's paint callback. These results do
+not measure physical scanout or input-to-display latency. Compare only like
+virtual displays and driver versions. Earlier desktop results below are
+historical and should be rebaselined.
 
 ```sh
-bash scripts/profile-linux.sh --bin /path/to/diffz --label wayland-main
-bash scripts/profile-linux.sh --bin /path/to/diffz --label xorg-main
+python3 scripts/benchmark-startup.py --binary target/release/diffz --output target/perf -- --fixture F01
+bash scripts/profile-linux.sh --bin /path/to/diffz --label isolated-main
 bash scripts/profile-linux.sh --offline --repeat 1 --scenarios f01,large-patch
-bash scripts/profile-linux.sh --compare target/profile/wayland-main/summary.json --to target/profile/wayland-fix/summary.json
+bash scripts/profile-linux.sh --compare target/profile/isolated-main/summary.json --to target/profile/isolated-fix/summary.json
 ```
+
+The profile covers the same nine scenarios as the macOS harness and writes
+a `summary.json` with environment, scenarios, metrics and runs.
 
 Omit `--bin` to build the normal release binary first. The script checks one
 minute load, available memory, other builds and other profiles before any
@@ -25,7 +38,7 @@ the override in `env.gate_failures`. Set `PROFILE_MAX_LOAD` or
 and disclose the setting. A forced run is not a reliable CPU baseline.
 
 Each scenario gets a fresh process and empty `--state-dir` under the script's
-private `/tmp/dzp.*` directory. `DIFFZ_PROFILE_STEPS` saturates the frame pool
+private `dzp.*` directory under the system scratch directory. `DIFFZ_PROFILE_STEPS` saturates the frame pool
 and steps files through the same hook as the macOS run. The script waits at
 least eight seconds, then for an unchanged SQLite WAL and PSS within 1 MB for
 six seconds, with a 180-second timeout. It records 30 one-second `/proc`
@@ -114,8 +127,8 @@ first. The profile script's `--malloc-trim` option sets
 handoff diagnostic; it does not enable or disable the production behavior.
 
 For an A/B run, build both binaries before profiling, run main then branch in
-the same session, and use `--compare`. The table marks changes inside the old
-run's min–max spread with `≈`. Keep Wayland and Xorg comparisons separate.
+matching isolated sessions, and use `--compare`. The table marks changes inside the old
+run's min–max spread with `≈`. Keep isolated and historical interactive comparisons separate.
 
 ### Linux baselines
 
@@ -181,8 +194,7 @@ instrumentation was kept outside this repository and excluded from the baseline
 binary. Issues #69 and #71–#73 remain open at this baseline, so their proposed
 shared-code fixes have no before/after Linux result yet.
 
-There is no Xorg session on this host. An Xwayland diagnostic can test the X11
-client path, but the required real Xorg baseline remains open. For that
+The earlier Xwayland diagnostic used the X11 client path. In that
 diagnostic, `WAYLAND_DISPLAY=` forced GPUI's X11 backend while GNOME Wayland
 continued as compositor. The offline Open panel, F01 and large patch scenarios
 used 90.5–90.8 MB GPU-resident memory, about 32 MB more than Wayland. The Vulkan
