@@ -9,6 +9,7 @@ use crate::{
     design::{
         BAR_HEIGHT, ButtonStyle, ICON_SIZE, ReviewTitle, Role as Ty, SPACE_4, SPACE_8, SPACE_12,
         TypeStyle, arrow, button, chip, icon_button, key_hint, review_title,
+        with_title_bar_tooltip,
     },
     theme::{Ground, Ink, Skin, Tone},
 };
@@ -59,6 +60,51 @@ fn snapshot_title(snapshot: &Snapshot) -> ReviewTitle<'_> {
         };
     }
     ReviewTitle::Text(text)
+}
+
+fn review_heading(
+    title: ReviewTitle<'_>,
+    author: Option<SharedString>,
+    skin: Skin,
+    toolbar_height: Pixels,
+    active: bool,
+) -> impl IntoElement {
+    let fill = skin.ground(Ground::Surface);
+    // Only the space left after badges, counts and actions is shared. A short
+    // byline takes its natural width; a long one leaves most of it to the title.
+    div()
+        .id((
+            ElementId::from("review-heading"),
+            author.clone().unwrap_or_default(),
+        ))
+        .h_flex()
+        .flex_1()
+        .min_w_0()
+        .gap(SPACE_8)
+        .child(
+            review_title("review-title", title, skin.ink(Ink::Text, fill))
+                .test_support()
+                .flex_1(),
+        )
+        .when_some(author, |row, author| {
+            let label = SharedString::from(format!("by {author}"));
+            row.child(
+                div()
+                    .id("review-author")
+                    .role(Role::Label)
+                    .aria_label(label.clone())
+                    .min_w_0()
+                    .max_w(relative(0.4))
+                    .truncate()
+                    .ty(Ty::Caption)
+                    .text_color(skin.ink(Ink::Muted, fill))
+                    .child(label)
+                    .when(active, |el| {
+                        with_title_bar_tooltip(el, author, skin, toolbar_height)
+                    })
+                    .test_support(),
+            )
+        })
 }
 
 fn titlebar_left_inset(is_macos: bool, is_fullscreen: bool) -> Option<f32> {
@@ -201,10 +247,14 @@ pub(crate) fn footer_hints(ctx: HintContext) -> &'static [Hint] {
 }
 
 impl Workbench {
-    pub(crate) fn topbar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn topbar(
+        &self,
+        window: &Window,
+        toolbar_height: Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let skin = self.skin();
         let bar = Ground::Surface;
-        let ink = |ink: Ink| skin.ink(ink, skin.ground(bar));
         let title = self
             .active
             .as_ref()
@@ -218,7 +268,8 @@ impl Workbench {
         let author = self
             .active
             .as_ref()
-            .and_then(|a| a.snapshot.overview.author.clone());
+            .and_then(|a| a.snapshot.overview.author.clone())
+            .map(SharedString::from);
         let decision = self
             .active
             .as_ref()
@@ -368,42 +419,34 @@ impl Workbench {
                                         ),
                                     ),
                             )
-                            .child(chip("source-chip", source, None, skin, bar))
+                            .child(chip("source-chip", source, None, skin, bar).test_support())
                             .when_some(state, |d, (label, tone)| {
-                                d.child(chip("state-chip", label, tone, skin, bar))
+                                d.child(chip("state-chip", label, tone, skin, bar).test_support())
                             })
-                            .child(review_title("review-title", title, ink(Ink::Text)).flex_1())
-                            .when_some(author, |d, author| {
-                                let label = SharedString::from(format!("by {author}"));
-                                d.child(
-                                    div()
-                                        .id("review-author")
-                                        .role(Role::Label)
-                                        .aria_label(label.clone())
-                                        .test_support()
-                                        .min_w_0()
-                                        .truncate()
-                                        .ty(Ty::Caption)
-                                        .text_color(ink(Ink::Muted))
-                                        .child(label),
-                                )
-                            })
+                            .child(review_heading(
+                                title,
+                                author,
+                                skin,
+                                toolbar_height,
+                                window.is_window_active(),
+                            ))
                             .when_some(decision, |d, decision| {
                                 use diffz_core::review_details::ReviewDecision;
                                 let tone = match decision {
                                     ReviewDecision::Approved => Tone::Ok,
                                     ReviewDecision::ChangesRequested => Tone::Danger,
                                 };
-                                d.child(chip(
-                                    "decision-chip",
-                                    decision.label(),
-                                    Some(tone),
-                                    skin,
-                                    bar,
-                                ))
+                                d.child(
+                                    chip("decision-chip", decision.label(), Some(tone), skin, bar)
+                                        .test_support(),
+                                )
                             })
                             .when_some(totals, |d, (adds, dels)| {
-                                d.child(line_counts(adds, dels, skin, bar))
+                                d.child(
+                                    line_counts(adds, dels, skin, bar)
+                                        .id("review-counts")
+                                        .test_support(),
+                                )
                             })
                             .child(
                                 bar_button("open", "Open", skin, bar)

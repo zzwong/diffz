@@ -93,15 +93,25 @@ fn a_long_author_keeps_header_actions_and_their_focus_rings_in_view(cx: &mut Tes
     let author = "W".repeat(96);
     let label = format!("by {author}");
     for dark in [true, false] {
-        for decision in [
-            Some(ReviewDecision::Approved),
-            Some(ReviewDecision::ChangesRequested),
-            None,
+        for (decision, draft) in [
+            (Some(ReviewDecision::Approved), false),
+            (Some(ReviewDecision::ChangesRequested), false),
+            (None, false),
+            (Some(ReviewDecision::ChangesRequested), true),
         ] {
             cx.update(|_, cx| {
                 view.update(cx, |app, cx| {
                     let mut review = super::conversation::workbench_tests::entire_review();
-                    review.snapshot.remote.as_mut().unwrap().provider = ProviderId::GITLAB;
+                    let remote = review.snapshot.remote.as_mut().unwrap();
+                    remote.provider = ProviderId::GITLAB;
+                    remote.draft = draft;
+                    if draft {
+                        let rows = &mut review.snapshot.patch.files[0].hunks[0].rows;
+                        let change = rows.clone();
+                        for _ in 1..100 {
+                            rows.extend_from_slice(&change);
+                        }
+                    }
                     review.snapshot.overview.author = Some(author.clone());
                     review.snapshot.overview.decision = decision;
                     app.install(review, vec![], cx);
@@ -113,22 +123,124 @@ fn a_long_author_keeps_header_actions_and_their_focus_rings_in_view(cx: &mut Tes
                 cx.simulate_resize(size(px(width), px(height)));
                 cx.update(|window, cx| {
                     window.render_frame(cx);
-                    let mut edge = px(0.);
-                    for id in ["reader-home", "files", "open", "preview"] {
-                        let ring = window.find(id).bounds().dilate(px(3.));
-                        assert!(
-                            ring.left() >= edge && ring.right() <= px(width),
-                            "{id} at {width} with {decision:?}: {ring:?}"
-                        );
-                        edge = ring.right();
-                    }
+                    let title = window.find("review-title");
                     let byline = window.find("review-author");
                     assert_eq!(byline.label(), Some(label.as_str()));
-                    assert!(byline.visible());
-                    assert!(byline.bounds().right() < window.find("open").bounds().left());
+                    assert!(
+                        title.visible() && title.bounds().size.width >= byline.bounds().size.width,
+                        "{width} with {decision:?}: {:?} beside {:?}",
+                        title.bounds(),
+                        byline.bounds()
+                    );
+                    let mut edge = px(0.);
+                    for id in [
+                        Some("reader-home"),
+                        Some("files"),
+                        Some("source-chip"),
+                        draft.then_some("state-chip"),
+                        Some("review-title"),
+                        Some("review-author"),
+                        decision.map(|_| "decision-chip"),
+                        Some("review-counts"),
+                        Some("open"),
+                        Some("preview"),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        let item = window.find(id);
+                        let bounds = match id {
+                            "reader-home" | "files" | "open" | "preview" => {
+                                item.bounds().dilate(px(3.))
+                            }
+                            _ => item.bounds(),
+                        };
+                        assert!(
+                            item.visible() && bounds.left() >= edge && bounds.right() <= px(width),
+                            "{id} at {width} with {decision:?}: {bounds:?}"
+                        );
+                        edge = bounds.right();
+                    }
                 });
             }
         }
+    }
+}
+
+#[gpui_kit::test]
+fn a_short_byline_keeps_its_width_and_no_byline_leaves_no_gap(cx: &mut TestAppContext) {
+    let (view, cx) = rooted_workbench(cx);
+    let mut natural = None;
+    for (width, height) in [(1360., 900.), (900., 620.), (780., 520.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        for author in [Some("Ada"), None] {
+            cx.update(|window, cx| {
+                view.update(cx, |app, cx| {
+                    let mut review = opened("demo.rs", "new");
+                    review.snapshot.title = "A long review title ".repeat(12);
+                    review.snapshot.overview.author = author.map(str::to_owned);
+                    app.install(review, vec![], cx);
+                    app.showing_home = false;
+                });
+                window.render_frame(cx);
+                let title = window.find("review-title").bounds();
+                let end = window.find("review-counts").bounds().left() - crate::design::SPACE_8;
+                if author.is_some() {
+                    let byline = window.find("review-author");
+                    assert_eq!(byline.label(), Some("by Ada"));
+                    assert_eq!(
+                        byline.bounds().size.width,
+                        *natural.get_or_insert(byline.bounds().size.width)
+                    );
+                    assert!(title.right() < byline.bounds().left());
+                    assert_eq!(byline.bounds().right(), end);
+                } else {
+                    assert!(window.try_find("review-author").is_none());
+                    assert_eq!(title.right(), end);
+                }
+            });
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn the_author_tooltip_wraps_the_complete_name_until_deactivation(cx: &mut TestAppContext) {
+    let (view, cx) = rooted_workbench(cx);
+    let author = "W".repeat(96);
+    cx.simulate_resize(size(px(780.), px(520.)));
+    cx.update(|window, _| window.activate_window());
+    let pointer = cx.update(|window, cx| {
+        view.update(cx, |app, cx| {
+            let mut review = super::conversation::workbench_tests::entire_review();
+            review.snapshot.overview.author = Some(author.clone());
+            app.install(review, vec![], cx);
+            app.showing_home = false;
+        });
+        window.render_frame(cx);
+        window.find("review-author").bounds().center()
+    });
+    cx.run_until_parked();
+    cx.simulate_mouse_move(pointer, None, Default::default());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    let toolbar = cx.debug_bounds("toolbar").unwrap();
+    for active in [true, false] {
+        if !active {
+            cx.deactivate_window();
+        }
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let painted = gpui_kit::base::test_support::texts(window);
+            let text = painted.iter().find(|t| t.visible() && t.text() == author);
+            assert_eq!(text.is_some(), active);
+            if let Some(text) = text {
+                let bounds = text.bounds();
+                assert!(bounds.top() > toolbar.bottom() && bounds.bottom() <= px(520.));
+                assert!(bounds.left() >= px(0.) && bounds.right() <= px(780.));
+                assert!(bounds.size.height > px(crate::design::Role::Caption.line_height()));
+            }
+        });
     }
 }
 

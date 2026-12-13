@@ -1,15 +1,16 @@
 //! The tooltip: a small card on the raised ground with the overlay frame's border and shadow,
-//! one line of Caption text and, after a " · ", the key or hint in the muted ink.
+//! Caption text and, after a " · ", the key or hint in the muted ink. A full label wraps instead.
 //!
 //! GPUI places a tooltip at the pointer and flips it to the pointer's other side at a window
 //! edge, so on a bar of neighbouring buttons it lands on the next button. A tooltip for a
 //! control therefore moves itself to sit under the control, or above it at the bottom of the
 //! window. A tooltip for a row of a list stays beside the pointer, which clears the cursor and
 //! costs the row no element to measure it.
-use super::glyphs::with_arrows;
+use super::glyphs::{with_arrows, wrapping_arrows};
 use super::tokens::{Role as Ty, *};
 use super::type_style::TypeStyle;
 use crate::theme::{Ground, Ink, Skin};
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::ElementExt;
 use gpui_kit::{Role, prelude::*, *};
 use std::{cell::Cell, rc::Rc};
@@ -60,20 +61,11 @@ fn split_hint(text: &str) -> (&str, Option<&str>) {
     }
 }
 
-/// The tooltip card, as the gallery draws it and as a trigger shows it.
-pub fn tooltip_card(id: impl Into<ElementId>, text: &str, skin: Skin) -> Stateful<Div> {
+fn tooltip_frame(id: impl Into<ElementId>, skin: Skin) -> Stateful<Div> {
     let fill = skin.ground(Ground::Raised);
-    let text_ink = skin.ink(Ink::Text, fill);
-    let muted = skin.ink(Ink::Muted, fill);
-    let (words, hint) = split_hint(text);
     div()
         .id(id)
         .role(Role::Tooltip)
-        .debug_selector(|| format!("tooltip-{words}"))
-        .flex()
-        .items_center()
-        .gap(SPACE_8)
-        .h(TIP_HEIGHT)
         .px(SPACE_8)
         .bg(fill)
         .border_1()
@@ -81,8 +73,36 @@ pub fn tooltip_card(id: impl Into<ElementId>, text: &str, skin: Skin) -> Statefu
         .rounded(RADIUS_LG)
         .shadow(floating_card_shadow())
         .ty(Ty::Caption)
+        .text_color(skin.ink(Ink::Text, fill))
+}
+
+/// A name can contain the hint separator or have no word breaks at all.
+pub(super) fn label_tooltip_card(
+    id: impl Into<ElementId>,
+    text: &SharedString,
+    skin: Skin,
+) -> Stateful<Div> {
+    let ink = skin.ink(Ink::Text, skin.ground(Ground::Raised));
+    tooltip_frame(id, skin)
+        .max_w(ANCHORED_MAX_WIDTH)
+        .py(SPACE_4)
+        .whitespace_normal()
+        .child(wrapping_arrows(text, ink).test_text(text.clone()))
+}
+
+/// The tooltip card, as the gallery draws it and as a trigger shows it.
+pub fn tooltip_card(id: impl Into<ElementId>, text: &str, skin: Skin) -> Stateful<Div> {
+    let fill = skin.ground(Ground::Raised);
+    let text_ink = skin.ink(Ink::Text, fill);
+    let muted = skin.ink(Ink::Muted, fill);
+    let (words, hint) = split_hint(text);
+    tooltip_frame(id, skin)
+        .debug_selector(|| format!("tooltip-{words}"))
+        .flex()
+        .items_center()
+        .gap(SPACE_8)
+        .h(TIP_HEIGHT)
         .whitespace_nowrap()
-        .text_color(text_ink)
         .child(with_arrows(words, text_ink))
         .when_some(hint, |d, hint| {
             d.child(div().text_color(muted).child(hint.to_owned()))
@@ -114,18 +134,27 @@ pub(crate) fn watch_tip(window: &Window, cx: &mut App) -> Rc<TipBounds> {
     bounds
 }
 
+#[derive(Clone)]
+enum TipText {
+    Hint(SharedString),
+    Label(SharedString),
+}
+
 struct Tip {
-    text: SharedString,
+    text: TipText,
     skin: Skin,
     shift: Pixels,
 }
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let card = match &self.text {
+            TipText::Hint(text) => tooltip_card("tooltip", text, self.skin),
+            TipText::Label(text) => label_tooltip_card("tooltip", text, self.skin),
+        };
         // The wrapper keeps the size GPUI measures; the card moves inside it.
         div().child(
-            tooltip_card("tooltip", &self.text, self.skin)
-                .relative()
+            card.relative()
                 .top(self.shift)
                 .on_prepaint(|bounds, window, cx| {
                     if let Some(observer) = cx
@@ -169,6 +198,22 @@ pub(super) fn with_tooltip_clearance<E>(
 where
     E: StatefulInteractiveElement + ParentElement + Sized,
 {
+    anchored_tip(el, TipText::Hint(text), skin, clearance)
+}
+
+/// Full text for a caption in the title bar, clear of the toolbar even when it stacks.
+pub fn with_title_bar_tooltip<E>(el: E, text: SharedString, skin: Skin, toolbar: Pixels) -> E
+where
+    E: StatefulInteractiveElement + ParentElement,
+{
+    let clearance = (BAR_HEIGHT - px(Ty::Caption.line_height())) / 2. + toolbar;
+    anchored_tip(el, TipText::Label(text), skin, clearance)
+}
+
+fn anchored_tip<E>(el: E, text: TipText, skin: Skin, clearance: Pixels) -> E
+where
+    E: StatefulInteractiveElement + ParentElement,
+{
     let bounds = Rc::new(Cell::new(None));
     let seen = bounds.clone();
     el.on_prepaint(move |b, _, _| seen.set(Some(anchor(b, clearance))))
@@ -180,11 +225,11 @@ pub fn with_pointer_tooltip<E>(el: E, text: SharedString, skin: Skin) -> E
 where
     E: StatefulInteractiveElement,
 {
-    el.tooltip(move |window, cx| tip_view(text.clone(), skin, None, window, cx))
+    el.tooltip(move |window, cx| tip_view(TipText::Hint(text.clone()), skin, None, window, cx))
 }
 
 fn tip_view(
-    text: SharedString,
+    text: TipText,
     skin: Skin,
     trigger: Option<Bounds<Pixels>>,
     window: &mut Window,

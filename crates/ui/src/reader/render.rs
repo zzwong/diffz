@@ -40,13 +40,13 @@ impl Render for Workbench {
             cx.drop_image(image, Some(window));
         }
         let skin = self.skin();
-        let titlebar = self.topbar(window, cx);
         // A floating inspector covers the image cards but starts below the toolbar.
         let mut toolbar_width = f32::from(self.diff_pane_width(window));
         if inspector_floats {
             toolbar_width += self.overview_width;
         }
         let (toolbar, toolbar_height) = self.toolbar(toolbar_width, cx);
+        let titlebar = self.topbar(window, toolbar_height, cx);
         let mut source = div().v_flex().flex_1().min_w_0().min_h_0().child(toolbar);
         let page = Ground::Base;
         if self.find_visible {
