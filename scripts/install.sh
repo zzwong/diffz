@@ -167,19 +167,24 @@ main() {
         run "$@" || die 'Check your package manager and permissions, or try --user.'
     }
 
+    # Recursive cp can write through a destination symlink, even with -f.
+    check_share_paths() {
+        for source in "$1"/*; do
+            dest=$data/${source#usr/share/}
+            [ ! -L "$dest" ] || die "Move the symbolic link at $dest and retry."
+            if [ -d "$source" ]; then check_share_paths "$source"; fi
+        done
+    }
+
     install_portable() {
         bin=${XDG_BIN_HOME:-$HOME/.local/bin}
         data=${XDG_DATA_HOME:-$HOME/.local/share}
         case $bin in /*) ;; *) die 'Use an absolute path for XDG_BIN_HOME.' ;; esac
         case $data in /*) ;; *) die 'Use an absolute path for XDG_DATA_HOME.' ;; esac
         run tar -xzf "$asset" || die 'Check tar and available disk space, then retry.'
+        if [ "$dry" = 0 ]; then check_share_paths usr/share; fi
         run mkdir -p "$bin" "$data" || die "Check write access to $bin and $data."
-        # BSD cp unlinks with -f. GNU cp needs --remove-destination to replace symlinks.
-        case $(cp --help 2>&1) in
-            *--remove-destination*) set -- cp -R --remove-destination ;;
-            *) set -- cp -Rf ;;
-        esac
-        run "$@" usr/share/. "$data/" || die "Check write access to $data."
+        run cp -R usr/share/. "$data/" || die "Check write access to $data."
         run mv -f usr/bin/diffz "$bin/" || die "Check write access to $bin."
         if [ -f "$data/applications/mimeinfo.cache" ] && command -v update-desktop-database >/dev/null; then
             run update-desktop-database "$data/applications" || printf 'Could not refresh the desktop cache.\n'
