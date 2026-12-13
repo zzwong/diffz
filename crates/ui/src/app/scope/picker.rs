@@ -15,6 +15,7 @@ enum Page {
     Link,
     Confirm(LocalAction),
     Pointer {
+        evidence: Arc<LocalDisclosure>,
         index: usize,
         offset: usize,
     },
@@ -93,7 +94,7 @@ struct PointerPart {
 }
 
 impl PointerPart {
-    fn new(evidence: &LocalDisclosure, index: usize, offset: usize) -> Self {
+    fn new(evidence: &Arc<LocalDisclosure>, index: usize, offset: usize) -> Self {
         let change = &evidence.changes[index];
         let path = &change.path;
         let mut end = offset;
@@ -143,9 +144,14 @@ impl PointerPart {
             change.after.as_ref().map_or("None (deletion)", Oid::as_str)
         ));
         let next = if end < path.len() {
-            Some(Page::Pointer { index, offset: end })
+            Some(Page::Pointer {
+                evidence: evidence.clone(),
+                index,
+                offset: end,
+            })
         } else if index + 1 < evidence.changes.len() {
             Some(Page::Pointer {
+                evidence: evidence.clone(),
                 index: index + 1,
                 offset: 0,
             })
@@ -154,6 +160,32 @@ impl PointerPart {
         };
         Self { lines, next }
     }
+}
+
+// Escape controls, Unicode format characters (Cf), line separators and the
+// invisible grapheme joiner, not ordinary letters or combining accents.
+// Literal backslashes must not impersonate those escapes.
+fn endpoint_subject(subject: &str) -> String {
+    let mut label = String::with_capacity(subject.len());
+    for c in subject.chars() {
+        if c == '\\' {
+            label.push_str(r"\\");
+        } else if c.is_control()
+            || matches!(c,
+                '\u{ad}' | '\u{34f}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' |
+                '\u{70f}' | '\u{890}'..='\u{891}' | '\u{8e2}' | '\u{180e}' |
+                '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' |
+                '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{110bd}' | '\u{110cd}' |
+                '\u{13430}'..='\u{1343f}' | '\u{1bca0}'..='\u{1bca3}' |
+                '\u{1d173}'..='\u{1d17a}' | '\u{e0001}' | '\u{e0020}'..='\u{e007f}'
+            )
+        {
+            label.extend(c.escape_unicode());
+        } else {
+            label.push(c);
+        }
+    }
+    label
 }
 
 fn everything() -> Row {
@@ -194,8 +226,13 @@ impl Picker {
     }
 
     pub(super) fn refused(&mut self, evidence: Arc<LocalDisclosure>, options: ScopeOptions) {
-        self.failed(evidence.reason());
-        self.evidence = Some(evidence);
+        if evidence.changes.is_empty() {
+            self.failed(Unavailable::Unverified);
+            self.evidence = None;
+        } else {
+            self.failed(evidence.reason());
+            self.evidence = Some(evidence);
+        }
         self.loaded(Ok(options), false);
     }
 
@@ -302,11 +339,12 @@ impl Picker {
                             })),
                         ),
                     });
-                    if self.evidence.is_some() {
+                    if let Some(evidence) = &self.evidence {
                         rows.push(Row::new(
                             "Done Anyway…",
                             "Review each hidden submodule change before saving locally.",
                             Pick::Page(Page::Pointer {
+                                evidence: evidence.clone(),
                                 index: 0,
                                 offset: 0,
                             }),
@@ -334,7 +372,7 @@ impl Picker {
                         self.cursor = rows.len();
                     }
                     rows.push(Row {
-                        label: subject.split_whitespace().collect::<Vec<_>>().join(" "),
+                        label: endpoint_subject(subject),
                         detail: match (
                             oid == &opts.head,
                             matches!(page, Page::To(_)) && opts.local.is_none(),
@@ -364,10 +402,11 @@ impl Picker {
                     )
                 }));
             }
-            Page::Pointer { index, offset } => {
-                let Some(evidence) = &self.evidence else {
-                    return;
-                };
+            Page::Pointer {
+                evidence,
+                index,
+                offset,
+            } => {
                 let part = PointerPart::new(evidence, *index, *offset);
                 let (label, detail) = match part.next {
                     Some(Page::Pointer { offset: 0, .. }) => (
@@ -482,10 +521,12 @@ impl Workbench {
             Page::To(from) => format!("To · include this tree after {}", short(from)),
             Page::Link => "Continue local review".to_owned(),
             Page::Confirm(_) => "Save local review".to_owned(),
-            Page::Pointer { index, .. } => format!(
+            Page::Pointer {
+                index, evidence, ..
+            } => format!(
                 "Hidden submodule change {} of {}",
                 index + 1,
-                picker.evidence.as_ref().unwrap().changes.len()
+                evidence.changes.len()
             ),
         };
         let mut info = div().flex().flex_col().flex_shrink_0().gap(design::SPACE_4);
@@ -758,15 +799,19 @@ impl Workbench {
                 picker.page(page);
             }
             Pick::AcceptPointer => {
-                let Some(part) = &picker.pointer else { return };
+                let (Page::Pointer { evidence, .. }, Some(part)) = (&picker.page, &picker.pointer)
+                else {
+                    picker.page(Page::Main);
+                    picker.failed(Unavailable::Unverified);
+                    cx.notify();
+                    return;
+                };
                 if let Some(next) = part.next.clone() {
                     picker.page(next);
-                } else if let Some(evidence) = picker.evidence.take() {
-                    self.scope_request(
-                        Request::Local(LocalAction::Acknowledge(evidence)),
-                        window,
-                        cx,
-                    );
+                } else {
+                    // A pending save can refuse the request before it dismisses this page.
+                    let action = LocalAction::Acknowledge(evidence.clone());
+                    self.scope_request(Request::Local(action), window, cx);
                 }
             }
             Pick::Save(action) => self.scope_request(Request::Local(action), window, cx),

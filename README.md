@@ -261,10 +261,13 @@ Done records review of the full comparison, not every intervening text edit.
 It also checks for hidden submodule pointers. It checks the base and, if you
 linked the review, the current completed head of that chain. Without a link
 it checks every chain tip that is an ancestor of the open head at the same
-canonical repository root and base. It skips unrelated siblings and starts a
-separate chain. Continue offers the latest 50 tips; the unlinked check reads
-up to 128 tips and refuses to save if there are more. All raw comparisons
-share a 32 MiB limit and the request has 60 seconds.
+canonical repository root and base. It starts a separate chain, skipping
+siblings and earlier tips that Git explicitly reports as missing locally.
+Other read failures stop the check. Missing tips stay in history and count
+toward both limits: Continue offers the latest 50 tips, and the unlinked
+check refuses to save above 128 tips. Restore a missing commit locally to
+continue its chain, compare from it or advance a linked review.
+Raw pointer comparisons share a 32 MiB limit. The request has 60 seconds.
 
 If Git hid a pointer, check `diff.ignoreSubmodules` and
 `submodule.<name>.ignore` in Git configuration and `ignore` in `.gitmodules`,

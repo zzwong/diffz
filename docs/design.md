@@ -864,7 +864,9 @@ the choices are unavailable.
 The picker uses the same modal and arrow-driven rows as the command
 palette. Everything stays available. A disabled row explains why the other
 choices cannot run. From excludes its tree. To includes its tree and starts
-at the installed head. The picker checks the endpoint in use separately from
+at the installed head. Both lists show controls and invisible formatting in
+commit subjects as `\u{hex}` and literal backslashes as `\\`.
+The picker checks the endpoint in use separately from
 the keyboard cursor. It never treats adjacent rows as parent and child.
 Local choices act on the first press, including keys typed while the
 commit list loads. For a GitHub pull request, Check GitHub names the
@@ -901,6 +903,8 @@ bytes as `\xHH`. Split a long name between bytes, never inside an escape.
 Keep each part and the action together in the scroll area. A fresh press
 must see the entire group. Every page starts on Back. Going back or closing
 the picker discards progress. Only the last acknowledgment can save.
+If a pending save blocks that press, the page stays open. Saving requires
+a fresh press once the review is ready.
 
 ## Where the pieces came from
 

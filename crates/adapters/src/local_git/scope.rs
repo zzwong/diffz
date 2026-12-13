@@ -137,13 +137,11 @@ impl LocalGit {
             if is_empty_tree(oid.as_str()) && oid == &pins.base && oid != &pins.head {
                 continue;
             }
-            if self
-                .resolve(pins.root, oid.as_str(), cancel.clone())
-                .as_deref()
-                .ok()
-                != Some(oid.as_str())
-            {
-                return Err(Changed);
+            match self.resolve(pins.root, oid.as_str(), cancel.clone()) {
+                Ok(id) if id == oid.as_str() => {}
+                // Refreshing the installed pins cannot repair an unreadable earlier commit.
+                Err(_) if oid != &pins.base && oid != &pins.head => return Err(Read),
+                _ => return Err(Changed),
             }
         }
         if from == to || is_empty_tree(from.as_str()) {
@@ -218,8 +216,43 @@ impl LocalGit {
         self.pinned_since.expect("pinned comparison") + Duration::from_secs(60)
     }
 
-    // Only a clean negative answer means sibling. A missing object or a failed
-    // traversal must not turn an unlinked completion into a fresh start.
+    // rev-parse cannot distinguish a pruned commit from a failed read. Only
+    // accept Git's exact batch response for this full, repository-width ID.
+    pub(crate) fn require_completion(
+        &self,
+        pins: &LocalPins<'_>,
+        tip: &Oid,
+        cancel: &Cancellation,
+    ) -> ScopeResult<()> {
+        let oid = tip.as_str();
+        if oid.len() != pins.head.as_str().len() {
+            return Err(Unverified);
+        }
+        let mut request = self.request(pins.root).map_err(|_| Read)?;
+        request.args.extend(
+            [
+                "-c",
+                "advice.graftFileDeprecated=false",
+                "cat-file",
+                "--batch-check=%(objectname) %(objecttype)",
+            ]
+            .map(OsString::from),
+        );
+        request.stdin = format!("{oid}\n").into_bytes();
+        request.stdout_limit = oid.len() + " missing\n".len();
+        let output = Runner::run(request, cancel.clone()).map_err(|_| Read)?;
+        if !output.status.success() || !output.stderr.is_empty() {
+            return Err(Read);
+        }
+        match output.stdout.strip_prefix(oid.as_bytes()) {
+            Some(b" commit\n") => Ok(()),
+            Some(b" missing\n") => Err(MissingCompletion),
+            _ => Err(Unverified),
+        }
+    }
+
+    // Only a clean negative answer means sibling. A failed traversal must
+    // not turn an unlinked completion into a fresh start.
     fn ancestor(
         &self,
         pins: &LocalPins<'_>,
@@ -241,9 +274,12 @@ impl LocalGit {
             .map(OsString::from),
         );
         let output = Runner::run(request, cancel.clone()).map_err(|_| Read)?;
+        if !output.stderr.is_empty() || !output.stdout.is_empty() {
+            return Err(Unverified);
+        }
         match output.status.code() {
             Some(0) => Ok(true),
-            Some(1) if output.stderr.is_empty() && output.stdout.is_empty() => Ok(false),
+            Some(1) => Ok(false),
             _ => Err(Unverified),
         }
     }
@@ -255,7 +291,7 @@ impl LocalGit {
         linked: Option<&Completion>,
         unlinked: &[Completion],
         cancel: &Cancellation,
-    ) -> ScopeResult<Vec<HiddenPointer>> {
+    ) -> ScopeResult<(Vec<HiddenPointer>, Vec<i64>)> {
         // Inspect tree entries, not a second text patch: expanding an unchanged
         // rename can make unrelated blob contents exceed the patch parser's limits.
         let mut missing = Vec::new();
@@ -297,15 +333,28 @@ impl LocalGit {
         };
         check(None)?;
         // A change since a previous completion may cancel out against the base.
+        let mut missing_tips = Vec::new();
         for tip in linked.into_iter().chain(unlinked) {
-            if tip.head != pins.base
-                && tip.head != pins.head
-                && (linked.is_some() || self.ancestor(pins, &tip.head, cancel)?)
-            {
-                check(Some(tip))?;
+            if tip.head == pins.base || tip.head == pins.head {
+                continue;
             }
+            if linked.is_none() {
+                match self.require_completion(pins, &tip.head, cancel) {
+                    Err(MissingCompletion) => {
+                        // Keep the tip in the transaction and invalidate an acknowledgment
+                        // if the object disappears or comes back between checks.
+                        missing_tips.push(tip.sequence);
+                        continue;
+                    }
+                    result => result?,
+                }
+                if !self.ancestor(pins, &tip.head, cancel)? {
+                    continue;
+                }
+            }
+            check(Some(tip))?;
         }
-        Ok(missing)
+        Ok((missing, missing_tips))
     }
 
     pub(crate) fn scope_patch(

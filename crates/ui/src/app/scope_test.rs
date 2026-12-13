@@ -588,6 +588,49 @@ fn acknowledge(cx: &mut TestAppContext, prior: &str, head: &str, linked: bool) {
 }
 
 #[gpui_kit::test]
+fn a_view_save_during_the_last_acknowledgment_requires_a_fresh_press(cx: &mut TestAppContext) {
+    let h = History::setup(&["renames"]);
+    let (app, cx) = install(cx, &h, h.compare("J", "Both"));
+    cx.simulate_resize(size(px(900.), px(620.)));
+    keys(cx, "s end enter down enter escape");
+    cx.update(|_, c| app.update(c, |a, c| a.open(h.compare("J", "Masked"), false, c)));
+    settle(cx);
+    keys(cx, "s end enter down enter end enter down enter down");
+    let db = rusqlite::Connection::open(h.dir.path().join("state/review.sqlite3")).unwrap();
+    let completions = || {
+        db.query_row("SELECT count(*) FROM local_completions", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    cx.update(|w, c| {
+        app.read(c).scope.assert_pointer(1, 0);
+        w.key_down("enter", false, c);
+        app.update(c, |a, c| a.schedule_view_save(c));
+        assert!(app.read(c).scope_blocker().is_some());
+        w.key_up("enter", c);
+        w.render_frame(c);
+        app.read(c).scope.assert_pointer(1, 0);
+    });
+    settle(cx);
+    assert_eq!(completions(), 1);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(300));
+    settle(cx);
+    cx.update(|w, c| {
+        assert_eq!(app.read(c).scope_blocker(), None);
+        app.read(c).scope.assert_pointer(1, 0);
+        w.key_down("enter", true, c);
+        w.key_up("enter", c);
+    });
+    settle(cx);
+    assert_eq!(completions(), 1);
+    keys(cx, "enter");
+    cx.update(|_, c| app.read(c).scope.assert_done_disabled());
+    assert_eq!(completions(), 2);
+}
+
+#[gpui_kit::test]
 fn linked_reversion(cx: &mut TestAppContext) {
     acknowledge(cx, "K", "Reverted", true);
 }
