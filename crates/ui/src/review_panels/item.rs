@@ -58,9 +58,12 @@ pub(super) fn path_tail(path: &str, suffix: &str, budget: usize) -> String {
 /// The first `max` characters of `text` with whitespace collapsed to single spaces, ending
 /// in an ellipsis when something was cut.
 pub(super) fn preview(text: &str, max: usize) -> String {
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut out: String = flat.chars().take(max).collect();
-    if flat.chars().count() > max {
+    let mut flat = text
+        .split_whitespace()
+        .flat_map(|word| std::iter::once(' ').chain(word.chars()))
+        .skip(1);
+    let mut out: String = flat.by_ref().take(max).collect();
+    if flat.next().is_some() {
         out.push('…');
     }
     out
@@ -68,8 +71,11 @@ pub(super) fn preview(text: &str, max: usize) -> String {
 
 /// What a card's text is.
 pub(super) enum Body {
-    /// Rendered as Markdown, selectable unless the card is pressable.
-    Markdown(ElementId, String),
+    Markdown {
+        id: ElementId,
+        source: String,
+        selectable: bool,
+    },
     /// A plain sentence in the body role.
     Plain(String),
 }
@@ -204,8 +210,12 @@ pub(super) fn item(item: Item, skin: Skin, budget: usize, list: &super::PanelLis
     }
     main = main.children(item.excerpt);
     match item.body {
-        Some(Body::Markdown(id, source)) => {
-            main = main.child(markdown(id, source, skin, on).selectable(!pressable));
+        Some(Body::Markdown {
+            id,
+            source,
+            selectable,
+        }) => {
+            main = main.child(markdown(id, source, skin, on).selectable(selectable && !pressable));
         }
         Some(Body::Plain(text_body)) => {
             main = main.child(

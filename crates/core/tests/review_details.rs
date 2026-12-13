@@ -679,6 +679,46 @@ fn comment(id: u64, root_id: u64, path: &str) -> diffz_core::domain::ThreadComme
 }
 
 #[test]
+fn only_line_threads_project_suggestions_and_reloading_the_same_patch_replaces_them() {
+    let mut snapshot = hosted_snapshot();
+    let mut root = comment(1, 1, "a.rs");
+    root.file_level = Some(false);
+    let mut reply = comment(2, 1, "a.rs");
+    reply.line = Some(4);
+    reply.body = format!("```suggestion\n{}\t \n```", "é".repeat(1024));
+    snapshot.comments = vec![reply, root];
+    let index = ThreadIndex::new(&snapshot);
+    let group = index.group(1).unwrap();
+    assert!(group.unique_root && group.line_thread);
+    assert_eq!(index.location(1), ThreadLocation::Outdated);
+    assert_eq!(index.suggestion_count(&snapshot, group), 1);
+    let [ThreadPart::Suggestion(code)] = index.message(&snapshot, 0) else {
+        panic!()
+    };
+    assert_eq!(&**code, format!("{}\t \n", "é".repeat(1024)));
+    snapshot.comments[1].file_level = Some(true);
+    let files = ThreadIndex::new(&snapshot);
+    assert_eq!(
+        files.suggestion_count(&snapshot, files.group(1).unwrap()),
+        0
+    );
+    assert_eq!(
+        files.message(&snapshot, 0),
+        [ThreadPart::Markdown(
+            snapshot.comments[0].body.clone().into()
+        )]
+    );
+    snapshot.comments.truncate(1);
+    let orphan = ThreadIndex::new(&snapshot);
+    assert!(!orphan.group(1).unwrap().unique_root);
+    assert_eq!(orphan.location(1), ThreadLocation::Outdated);
+    snapshot
+        .comments
+        .extend([comment(1, 1, "a.rs"), comment(1, 1, "a.rs")]);
+    assert!(!ThreadIndex::new(&snapshot).group(1).unwrap().unique_root);
+}
+
+#[test]
 fn thread_counts_sums_root_threads_per_file_ignoring_replies() {
     let comments = vec![
         comment(1, 1, "a.rs"),

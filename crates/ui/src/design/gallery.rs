@@ -1564,7 +1564,61 @@ impl Gallery {
                 ),
             ],
         );
-        vec![marker::sample(skin), rows, containers, excerpts]
+        let reader = Suggestions::new(&self.excerpts, &registry, skin);
+        let change = |id: &'static str, start, end, replacement: &'static str| {
+            let source = Excerpt::new(
+                &self.excerpts,
+                &snapshot,
+                &registry,
+                &snapshot.patch.files[0].id,
+                Side::Right,
+                start,
+                end,
+            );
+            div()
+                .w(SAMPLE_ROW_WIDTH)
+                .max_w_full()
+                .children(reader.change(id, Some(source), "options.rs", replacement.into()))
+        };
+        let suggestions = block(
+            "suggestions",
+            "Suggested changes",
+            None,
+            skin,
+            vec![
+                specimen(
+                    "Single line",
+                    None,
+                    skin,
+                    change("single", 10, 10, "\tlet max = 32;\n"),
+                ),
+                specimen(
+                    "Multiple lines",
+                    None,
+                    skin,
+                    change(
+                        "multiple",
+                        10,
+                        11,
+                        "\tlet max = 32;\n\tmax.min(available())\n",
+                    ),
+                ),
+                specimen("Deletion", None, skin, change("deletion", 10, 10, "")),
+                specimen(
+                    "Outside the hunk",
+                    None,
+                    skin,
+                    change("outside", 20, 20, "\treturn None;\n"),
+                ),
+            ],
+        );
+        vec![
+            marker::sample(skin),
+            rows,
+            containers,
+            excerpts,
+            suggestions,
+        ]
     }
 
     fn reveal_sample(&self, anchor: &AnchorSlot, cx: &mut Context<Self>) {
@@ -2586,6 +2640,30 @@ impl Render for Gallery {
 
 #[cfg(test)]
 use core::prelude::v1::test;
+
+#[cfg(test)]
+#[gpui_kit::test]
+fn rows_shows_replacements_deletion_and_an_unverified_suggestion(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    cx.update(gpui_kit::init);
+    let (view, visual) = cx.add_window_view(Gallery::new);
+    visual.simulate_resize(size(px(900.), px(620.)));
+    visual.update(|w, cx| {
+        view.update(cx, |g, cx| {
+            g.page = Page::Rows;
+            cx.notify();
+        });
+        w.render_frame(cx);
+        let mut change = |id: &'static str, removed, added| {
+            assert_eq!(w.within(id).try_find("removed").is_some(), removed);
+            assert_eq!(w.within(id).try_find("added").is_some(), added);
+        };
+        change("single", true, true);
+        change("multiple", true, true);
+        change("deletion", true, false);
+        change("outside", false, true);
+    });
+}
 
 #[cfg(test)]
 #[gpui_kit::test]

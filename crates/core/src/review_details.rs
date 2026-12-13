@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, ops::Range};
 
 pub mod description;
+mod suggestions;
+pub use suggestions::ThreadPart;
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Overview {
     pub description: Option<String>,
@@ -426,15 +429,28 @@ pub fn visible_markdown(body: &str) -> String {
     let Ok(root) = markdown::to_mdast(body, &markdown::ParseOptions::gfm()) else {
         return "Markdown preview unavailable".into();
     };
-    let Some(code) = code_ranges(&root) else {
-        return "Markdown preview unavailable".into();
-    };
+    shared_text(body, &root, |_, text, out| out.push_str(text))
+        .map_or_else(|| "Markdown preview unavailable".into(), |s| s.text)
+}
+
+struct SharedText {
+    text: String,
+    references_resolved: bool,
+}
+
+fn shared_text(
+    body: &str,
+    root: &markdown::mdast::Node,
+    render_code: impl FnMut(usize, &str, &mut String),
+) -> Option<SharedText> {
+    let code = code_ranges(root)?;
     let comments = comment_ranges(body, &code);
-    let Some(references) = description::shared_references(body, &root, &comments) else {
-        return "Markdown preview unavailable".into();
-    };
+    let references = description::shared_references(body, root, &comments)?;
     let (visible, kept) = visible_with(body, &code, &comments, Projection::Shared(references));
-    finish_text(visible, kept)
+    Some(SharedText {
+        text: finish_text(visible, kept, render_code),
+        references_resolved: !comments.is_empty(),
+    })
 }
 
 // An incomplete comment can hide later blocks, even code and link definitions.
@@ -475,7 +491,7 @@ fn visible_with(
     code: &[Range<usize>],
     comments: &[Range<usize>],
     mut project: Projection<'_>,
-) -> (String, Vec<Range<usize>>) {
+) -> (String, Vec<(usize, Range<usize>)>) {
     let shared = matches!(project, Projection::Shared(_));
     let mut visible = String::with_capacity(body.len());
     let mut kept_code = Vec::new();
@@ -501,7 +517,7 @@ fn visible_with(
             let start = visible.len();
             visible.push_str(text);
             if shared {
-                kept_code.push(start..visible.len());
+                kept_code.push((at, start..visible.len()));
             }
             comment_gap = false;
             at = range.end;
@@ -568,15 +584,19 @@ fn visible_with(
     (visible, kept_code)
 }
 
-fn finish_text(visible: String, kept_code: Vec<Range<usize>>) -> String {
+fn finish_text(
+    visible: String,
+    kept_code: Vec<(usize, Range<usize>)>,
+    mut render_code: impl FnMut(usize, &str, &mut String),
+) -> String {
     // Comment removal can join `!` and `[` into an image opener. Keep the
     // existing final replacement, but use original code's output ranges so
     // preprocessing cannot reinterpret and then rewrite a literal example.
     let mut out = String::with_capacity(visible.len());
     let mut at = 0;
-    for range in kept_code {
+    for (source, range) in kept_code {
         out.push_str(&visible[at..range.start].replace("![", "[image: "));
-        out.push_str(&visible[range.clone()]);
+        render_code(source, &visible[range.clone()], &mut out);
         at = range.end;
     }
     out.push_str(&visible[at..].replace("![", "[image: "));
@@ -805,6 +825,7 @@ fn resolve(
 pub struct ThreadIndex {
     by_root: HashMap<u64, usize>,
     groups: Vec<ThreadGroup>,
+    bodies: Vec<std::sync::OnceLock<Vec<ThreadPart>>>,
     counts: std::sync::Arc<HashMap<String, usize>>,
 }
 
@@ -813,6 +834,11 @@ pub struct ThreadGroup {
     pub root: usize,
     pub messages: Vec<usize>,
     location: ThreadLocation,
+    /// An explicit line thread remains one even when its location is stale.
+    pub line_thread: bool,
+    /// Neither an orphan reply nor competing roots prove a replacement range.
+    pub unique_root: bool,
+    suggestions: std::sync::OnceLock<usize>,
 }
 
 impl ThreadIndex {
@@ -826,6 +852,9 @@ impl ThreadIndex {
                     root: i,
                     messages: vec![],
                     location: ThreadLocation::Outdated,
+                    line_thread: false,
+                    unique_root: false,
+                    suggestions: Default::default(),
                 });
                 groups.len() - 1
             });
@@ -836,10 +865,25 @@ impl ThreadIndex {
                 group.location = resolve(snapshot, c, &mut validated);
             }
         }
+        for group in &mut groups {
+            let root = &snapshot.comments[group.root];
+            group.line_thread = !root
+                .file_level
+                .unwrap_or(root.line.is_none() && root.start_line.is_none());
+            group.unique_root = group
+                .messages
+                .iter()
+                .filter(|&&i| snapshot.comments[i].id == root.root_id)
+                .count()
+                == 1;
+        }
         let counts = Self::file_counts(snapshot, &groups).into();
         Self {
             by_root,
             groups,
+            bodies: (0..snapshot.comments.len())
+                .map(|_| Default::default())
+                .collect(),
             counts,
         }
     }

@@ -21,6 +21,9 @@ use std::{
     },
 };
 
+mod suggestion;
+pub use suggestion::*;
+
 /// Callers verify the provider's path and revision before naming a file here.
 #[derive(Clone)]
 pub struct Excerpt {
@@ -55,6 +58,13 @@ impl Excerpt {
     }
 
     fn locate(&self) -> Option<Located> {
+        // A long range gives up context before it gives up its anchor.
+        let first = self.start.saturating_sub(1).max(self.end.saturating_sub(2));
+        let last = self.end.saturating_add(1).min(first.saturating_add(2));
+        self.lines(first, last)
+    }
+
+    fn lines(&self, first: u32, last: u32) -> Option<Located> {
         let file = self
             .snapshot
             .patch
@@ -83,9 +93,6 @@ impl Excerpt {
                 cost: None,
             }
         };
-        // A long range gives up context before it gives up its anchor.
-        let first = self.start.saturating_sub(1).max(self.end.saturating_sub(2));
-        let last = self.end.saturating_add(1).min(first.saturating_add(2));
         let offsets = (first..=last)
             .filter_map(|n| entry.rows.offset(n))
             .collect();
@@ -95,6 +102,57 @@ impl Excerpt {
             offsets,
             demand: RefCell::default(),
         })
+    }
+
+    fn location(
+        &self,
+        id: ElementId,
+        exact: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Rc<Located>> {
+        let key = format!(
+            "excerpt-{}-{}-{:?}-{}-{}-{exact}",
+            self.snapshot.id.0, self.file.0, self.side, self.start, self.end
+        );
+        let key = ElementId::NamedChild(Arc::new(id), key.into());
+        let locate = || {
+            let lines = if exact {
+                self.lines(self.start, self.end)
+            } else {
+                self.locate()
+            };
+            (Rc::downgrade(&self.cache.sides), lines.map(Rc::new))
+        };
+        let state = window.use_keyed_state(key, cx, |_, _| locate());
+        if state.read(cx).0.upgrade().is_none() {
+            state.update(cx, |v, _| *v = locate());
+        }
+        state.read(cx).1.clone()
+    }
+
+    fn highlights(&self, located: &Located) -> Option<Entity<Highlights>> {
+        self.cache
+            .sides
+            .borrow()
+            .iter()
+            .find(|e| e.snapshot == self.snapshot.id && e.key == located.key)
+            .and_then(|e| e.highlights.clone())
+    }
+
+    fn observe(
+        &self,
+        located: &Located,
+        requested: bool,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if bounds.intersect(&window.content_mask().bounds).is_empty() {
+            located.demand.take();
+        } else if self.cache.request(self, located, cx).is_some() && !requested {
+            window.request_animation_frame();
+        }
     }
 }
 
@@ -124,7 +182,7 @@ impl Located {
 }
 
 // One review owns the cache, not the cards. Keep a page plus a few reader
-// hunks warm. Evicted cards still have their three offsets and render plain.
+// hunks warm. Evicted cards keep their verified offsets and render plain.
 const MAX_SIDES: usize = 24;
 const MAX_LINES: usize = 96;
 const MAX_JOBS: usize = 2;
@@ -132,6 +190,15 @@ const MAX_JOBS: usize = 2;
 pub struct ExcerptCache {
     sides: Rc<RefCell<VecDeque<CachedSide>>>,
     spent: Rc<Cell<usize>>,
+    jobs: Rc<Cell<usize>>,
+}
+
+// A cancelled or evicted reader still occupies a slot until its worker returns.
+struct Job(Rc<Cell<usize>>);
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() - 1);
+    }
 }
 
 // One parser input allowance across the lifetime of the review. Charge
@@ -146,6 +213,15 @@ struct CachedSide {
 }
 
 impl ExcerptCache {
+    fn reserve(&self, cost: usize) -> Option<Job> {
+        if cost > WORK_BUDGET - self.spent.get() || self.jobs.get() >= MAX_JOBS {
+            return None;
+        }
+        self.spent.set(self.spent.get() + cost);
+        self.jobs.set(self.jobs.get() + 1);
+        Some(Job(self.jobs.clone()))
+    }
+
     fn request(
         &self,
         source: &Excerpt,
@@ -153,11 +229,6 @@ impl ExcerptCache {
         cx: &mut App,
     ) -> Option<Entity<Highlights>> {
         let mut cache = self.sides.borrow_mut();
-        let busy = cache
-            .iter()
-            .filter_map(|e| e.highlights.as_ref())
-            .filter(|e| e.read(cx).running)
-            .count();
         let side = cache
             .iter_mut()
             .find(|e| e.snapshot == source.snapshot.id && e.key == located.key)?;
@@ -181,7 +252,7 @@ impl ExcerptCache {
                     state.pending.insert(n);
                 }
             }
-            if !state.running && !state.pending.is_empty() && busy < MAX_JOBS {
+            if !state.running && !state.pending.is_empty() {
                 let cost = *side.cost.get_or_insert_with(|| {
                     let (file, hunk, _) = located.key;
                     source.snapshot.patch.files[file].hunks[hunk]
@@ -190,9 +261,8 @@ impl ExcerptCache {
                         .map(|row| row.text.len() + 4)
                         .sum()
                 });
-                if cost <= WORK_BUDGET - self.spent.get() {
-                    self.spent.set(self.spent.get() + cost);
-                    state.load(source, located.key, demand.0.clone(), cx);
+                if let Some(slot) = self.reserve(cost) {
+                    state.load(source, located.key, demand.0.clone(), slot, cx);
                 }
             }
         });
@@ -228,12 +298,14 @@ impl Highlights {
         source: &Excerpt,
         (file, index, side): Key,
         cancel: Arc<AtomicUsize>,
+        slot: Job,
         cx: &mut Context<Self>,
     ) {
         self.running = true;
         let snapshot = source.snapshot.clone();
         let registry = source.registry.clone();
         cx.spawn(async move |this, cx| {
+            let _slot = slot;
             // Collect the whole frame's requests before starting the parser.
             let Ok(numbers) = this.update(cx, |state, _| {
                 let requested = std::mem::take(&mut state.pending);
@@ -300,13 +372,41 @@ impl Highlights {
 const MAX_BYTES: usize = 512;
 fn code(row: &PatchRow, decoration: &Decoration, fill: Hsla, skin: Skin) -> StyledText {
     let display = display_line(&row.text);
+    let styles = code_styles(
+        &row.text,
+        &display,
+        &decoration.spans,
+        &decoration.words,
+        if row.kind == RowKind::Removed {
+            skin.removed_word
+        } else {
+            skin.added_word
+        },
+        fill,
+        skin,
+    );
+    let mut text = display.text;
+    if row.text.len() > MAX_BYTES {
+        text.push('…');
+    }
+    StyledText::new(text).with_highlights(styles)
+}
+
+fn code_styles(
+    source: &str,
+    display: &DisplayText,
+    spans: &[Span],
+    highlights: &[Range<usize>],
+    highlight_fill: Hsla,
+    fill: Hsla,
+    skin: Skin,
+) -> Vec<(Range<usize>, HighlightStyle)> {
     let end = display.source_byte(display.text.len());
-    let Decoration { spans, words } = decoration;
     let mut edges = vec![0, end];
     // Split overlaps before expanding tabs: GPUI needs disjoint display ranges
-    // and the token's ink depends on whether the word beneath it changed.
-    for range in spans.iter().map(|s| &s.bytes).chain(words) {
-        if range.start < end && row.text.get(range.clone()).is_some() {
+    // and a selection or word change can cut through a token.
+    for range in spans.iter().map(|s| &s.bytes).chain(highlights) {
+        if range.start < end && source.get(range.clone()).is_some() {
             edges.extend([range.start, range.end.min(end)]);
         }
     }
@@ -315,14 +415,10 @@ fn code(row: &PatchRow, decoration: &Decoration, fill: Hsla, skin: Skin) -> Styl
     let mut styles = Vec::new();
     for pair in edges.windows(2) {
         let at = pair[0];
-        let changed = words
-            .get(words.partition_point(|w| w.end <= at))
-            .is_some_and(|w| w.contains(&at));
-        let bg = changed.then_some(if row.kind == RowKind::Removed {
-            skin.removed_word
-        } else {
-            skin.added_word
-        });
+        let bg = highlights
+            .get(highlights.partition_point(|w| w.end <= at))
+            .filter(|w| w.contains(&at))
+            .map(|_| highlight_fill);
         let ground = bg.unwrap_or(fill);
         let color = spans
             .get(spans.partition_point(|s| s.bytes.end <= at))
@@ -340,11 +436,15 @@ fn code(row: &PatchRow, decoration: &Decoration, fill: Hsla, skin: Skin) -> Styl
             },
         ));
     }
-    let mut text = display.text;
-    if end < row.text.len() {
-        text.push('…');
+    styles
+}
+
+fn line_colors(kind: RowKind, skin: Skin) -> (Hsla, &'static str, Hsla) {
+    match kind {
+        RowKind::Added => (skin.added, "+", skin.tone_ink(Tone::Ok, skin.added)),
+        RowKind::Removed => (skin.removed, "−", skin.tone_ink(Tone::Danger, skin.removed)),
+        RowKind::Context => (skin.base, " ", skin.ink(Ink::Muted, skin.base)),
     }
-    StyledText::new(text).with_highlights(styles)
 }
 
 fn display_line(text: &str) -> DisplayText {
@@ -382,27 +482,11 @@ impl RenderOnce for CodeExcerpt {
             .rounded(RADIUS_SM)
             .bg(skin.base)
             .ty(Role::Caption);
-        let location = self.source.as_ref().map(|src| {
-            let key = format!(
-                "excerpt-{}-{}-{:?}-{}-{}",
-                src.snapshot.id.0, src.file.0, src.side, src.start, src.end
-            );
-            let key = ElementId::NamedChild(Arc::new(self.id), key.into());
-            let state = window.use_keyed_state(key, cx, |_, _| {
-                (Rc::downgrade(&src.cache.sides), src.locate().map(Rc::new))
-            });
-            if state.read(cx).0.upgrade().is_none() {
-                state.update(cx, |v, _| {
-                    *v = (Rc::downgrade(&src.cache.sides), src.locate().map(Rc::new))
-                });
-            }
-            state
-        });
-        let Some((src, located)) = self
+        let location = self
             .source
             .as_ref()
-            .zip(location.as_ref().and_then(|v| v.read(cx).1.clone()))
-        else {
+            .and_then(|src| src.location(self.id, false, window, cx));
+        let Some((src, located)) = self.source.as_ref().zip(location) else {
             let message = "Line excerpt unavailable.";
             return frame
                 .role(A11yRole::Label)
@@ -420,23 +504,13 @@ impl RenderOnce for CodeExcerpt {
             .unwrap()
             .to_string()
             .len();
-        let state = src
-            .cache
-            .sides
-            .borrow()
-            .iter()
-            .find(|e| e.snapshot == src.snapshot.id && e.key == located.key)
-            .and_then(|e| e.highlights.clone());
+        let state = src.highlights(&located);
         let mut block = frame
             .role(A11yRole::Group)
             .aria_label(format!("Code excerpt, {}", side.span(src.start, src.end)));
         for row in located.rows(&src.snapshot) {
             let n = row.number(side).unwrap();
-            let (fill, sign, color) = match row.kind {
-                RowKind::Added => (skin.added, "+", skin.tone_ink(Tone::Ok, skin.added)),
-                RowKind::Removed => (skin.removed, "−", skin.tone_ink(Tone::Danger, skin.removed)),
-                RowKind::Context => (skin.base, " ", skin.ink(Ink::Muted, skin.base)),
-            };
+            let (fill, sign, color) = line_colors(row.kind, skin);
             let target = (src.start..=src.end).contains(&n);
             let text = skin.ink(Ink::Text, fill);
             let decoration = state.as_ref().and_then(|v| v.read(cx).lines.get(&n));
@@ -484,14 +558,7 @@ impl RenderOnce for CodeExcerpt {
         }
         let src = src.clone();
         block.on_prepaint(move |bounds, window, cx| {
-            let visible = window.content_mask().bounds;
-            if !bounds.intersect(&visible).is_empty() {
-                if src.cache.request(&src, &located, cx).is_some() && state.is_none() {
-                    window.request_animation_frame();
-                }
-            } else {
-                located.demand.take();
-            }
+            src.observe(&located, state.is_some(), bounds, window, cx);
         })
     }
 }
