@@ -826,7 +826,14 @@ fn continue_and_done_match_worktree_attributes_at_capture() {
 
 #[test]
 fn configured_attributes_apply_to_continue_and_done_but_not_range_or_since() {
-    check_capture_settings("B", "C", "attributes", "later -diff\n", ContentKind::Binary);
+    check_capture_settings(
+        "B",
+        "C",
+        "attributes",
+        "later -diff\n",
+        ContentKind::Binary,
+        Ok(()),
+    );
 }
 
 #[test]
