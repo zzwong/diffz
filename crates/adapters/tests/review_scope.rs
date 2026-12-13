@@ -727,6 +727,17 @@ fn check_capture_settings(
         .unwrap()
         .patch;
 
+    if path == "attributes" {
+        assert!(
+            Command::new("git")
+                .current_dir(f.path("repo"))
+                .args(["config", "core.attributesFile"])
+                .arg(f.path(path))
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
     f.set(path, settings);
     let captured = f.local(&s, "A", head);
     assert_ne!(plain.id, captured.id);
@@ -811,6 +822,11 @@ fn continue_and_done_match_worktree_attributes_at_capture() {
         ContentKind::Binary,
         Ok(()),
     );
+}
+
+#[test]
+fn configured_attributes_apply_to_continue_and_done_but_not_range_or_since() {
+    check_capture_settings("B", "C", "attributes", "later -diff\n", ContentKind::Binary);
 }
 
 #[test]
@@ -972,6 +988,43 @@ fn a_checkout_that_changes_attributes_requires_restoring_or_reopening() {
     );
     f.git(&["switch", "-qf", "T"]);
     done(&s, &saved.snapshot, None).unwrap();
+}
+
+#[test]
+fn modified_gitlink_hunks_must_match_the_index_and_listing() {
+    let f = Fixture::new("sha1");
+    let s = f.services(false);
+    let k = f.pr(&s, "K");
+    assert_eq!(names(&s, &k, f.range("J", "K")), ["later", "sub"]);
+    for fault in ["old gitlink", "new gitlink"] {
+        f.set("fault", fault);
+        assert_eq!(
+            s.compare_scope(&k, f.range("J", "K"), cancel())
+                .unwrap_err(),
+            Unverified
+        );
+    }
+}
+
+#[test]
+fn repository_overrides_cannot_hide_text_in_range_or_since() {
+    let f = Fixture::new("sha1");
+    let s = f.services(false);
+    let b = f.local(&s, "A", "B");
+    done(&s, &b, None).unwrap();
+    let tip = since(&s, &b);
+    let c = f.local(&s, "A", "C");
+    s.local_review(&c, LocalAction::Continue(tip.clone()), cancel())
+        .unwrap();
+    for request in [f.range("B", "C"), ReviewScope::Since(tip)] {
+        let read = || s.compare_scope(&c, request.clone(), cancel());
+        let check = || assert_eq!(read().unwrap().unwrap().patch.files[0].additions(), 1);
+        check();
+        f.set("repo/.git/info/attributes", "later -diff\n");
+        assert_eq!(read().unwrap_err(), Unverified);
+        fs::remove_file(f.path("repo/.git/info/attributes")).unwrap();
+        check();
+    }
 }
 
 #[test]

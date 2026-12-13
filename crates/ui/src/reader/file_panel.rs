@@ -42,15 +42,17 @@ impl Workbench {
         if let Some(state) = &self.resizing_panel {
             state.apply_preview(&mut widths);
         }
-        let sizes = self.panel_widths(window, widths, None);
-        self.files_width = sizes.files;
-        self.overview_width = sizes.overview;
-        if let Some(view) = &self.viewport
+        if !self.scoped() {
+            let sizes = self.panel_widths(window, widths, None);
+            self.files_width = sizes.files;
+            self.overview_width = sizes.overview;
+        }
+        if let Some(view) = self.displayed_viewport()
             && !self.rich_active()
             && !view.borrow().rows.is_empty()
         {
             let mut v = view.borrow_mut();
-            let split = self.settings.split
+            let split = self.preferred_split()
                 && f32::from(self.diff_pane_width(window))
                     >= 2. * v.minimum_lane_width(false, window) + 1.;
             if v.split != split {
@@ -59,7 +61,9 @@ impl Workbench {
                 self.clear_marker_hint();
             }
         }
-        self.inspector_visible && f32::from(window.viewport_size().width) < DOCK_WIDTH
+        !self.scoped()
+            && self.inspector_visible
+            && f32::from(window.viewport_size().width) < DOCK_WIDTH
     }
 
     fn panel_widths(

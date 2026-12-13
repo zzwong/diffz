@@ -85,7 +85,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.panel != Panel::None || self.context_menu {
+        if self.scoped() || self.panel != Panel::None || self.context_menu {
             return;
         }
         let Some(v) = &self.viewport else { return };
@@ -112,7 +112,11 @@ impl Workbench {
     }
 
     pub(crate) fn open_marker(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.panel != Panel::None || self.context_menu || self.media.viewer.is_some() {
+        if self.scoped()
+            || self.panel != Panel::None
+            || self.context_menu
+            || self.media.viewer.is_some()
+        {
             return true;
         }
         self.clear_marker_hint();

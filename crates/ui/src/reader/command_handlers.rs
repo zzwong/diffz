@@ -2,6 +2,46 @@ use super::*;
 
 impl Workbench {
     pub fn command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel == Panel::Scope
+            || (self.scoped() && self.panel != Panel::None && command == Command::Cancel)
+        {
+            if command == Command::Cancel {
+                self.set_panel(Panel::None);
+                self.return_focus
+                    .take()
+                    .unwrap_or_else(|| self.diff_focus.clone())
+                    .focus(window, cx);
+                cx.notify();
+            }
+            return;
+        }
+        if self.scoped() {
+            if self.panel != Panel::None && !matches!(command, Command::Cancel | Command::Keys) {
+                return;
+            }
+            if self.command_blocked(command).is_some() {
+                return;
+            }
+            if self.panel == Panel::None && command == Command::Cancel {
+                if self.finding() {
+                    self.scope.display.as_mut().unwrap().finding = false;
+                    if let Some(v) = self.displayed_viewport() {
+                        v.borrow_mut().active_search = None;
+                    }
+                    self.diff_focus.focus(window, cx);
+                    cx.notify();
+                } else {
+                    self.everything(window, cx);
+                }
+                return;
+            }
+            if matches!(
+                command,
+                Command::Open | Command::Recent | Command::Refresh | Command::Home
+            ) {
+                self.everything(window, cx);
+            }
+        }
         // Workbench bindings can run even when a field owns the keyboard.
         if matches!(self.panel, Panel::Line | Panel::Markers) && command != Command::Cancel {
             return;
@@ -14,6 +54,9 @@ impl Workbench {
             return;
         }
         // The viewer covers the window, so whatever a command opens would sit hidden under it.
+        if command == Command::Scope && self.media.viewer.is_some() {
+            return;
+        }
         if command != Command::Cancel && self.media.viewer.is_some() {
             self.close_viewer(window, cx);
         }
@@ -25,6 +68,7 @@ impl Workbench {
             self.return_focus = window.focused(cx);
         }
         match command {
+            Command::Scope => self.open_scope(window, cx),
             Command::Home => self.enter_home(window, cx),
             Command::Recent => self.show_recents(window, cx),
             Command::Themes => self.show_themes(window, cx),
@@ -94,11 +138,25 @@ impl Workbench {
                     .focus(window, cx);
             }
             Command::Find => {
-                self.find_visible = true;
-                self.find_input.read(cx).focus_handle(cx).focus(window, cx);
+                if let Some(display) = &mut self.scope.display {
+                    display.finding = true;
+                } else {
+                    self.find_visible = true;
+                }
+                self.find_field()
+                    .read(cx)
+                    .focus_handle(cx)
+                    .focus(window, cx);
             }
             Command::Files => {
-                if self.showing_home {
+                if let Some(display) = &mut self.scope.display {
+                    display.files = !display.files;
+                    if display.files && window.last_input_was_keyboard() {
+                        display.browser.focus.focus(window, cx);
+                    } else {
+                        self.diff_focus.focus(window, cx);
+                    }
+                } else if self.showing_home {
                     self.home.rail_visible = !self.home.rail_visible;
                 } else {
                     self.files_visible = !self.files_visible;
@@ -129,7 +187,7 @@ impl Workbench {
                 self.schedule_view_save(cx);
             }
             Command::Wrap | Command::Split | Command::ZoomIn | Command::ZoomOut => {
-                if let Some(view) = &self.viewport {
+                if let Some(view) = self.displayed_viewport() {
                     let mut v = view.borrow_mut();
                     let mut split = v.split;
                     let mut wrap = v.wrap;
@@ -137,14 +195,22 @@ impl Workbench {
                     match command {
                         Command::Wrap => wrap = !wrap,
                         Command::Split => {
-                            self.settings.split = !self.settings.split;
-                            split = self.settings.split;
+                            split = !self.preferred_split();
+                            if let Some(display) = &mut self.scope.display {
+                                display.split = split;
+                            } else {
+                                self.settings.split = split;
+                            }
                         }
                         Command::ZoomIn => font += 1.0,
                         Command::ZoomOut => font -= 1.0,
                         _ => {}
                     }
                     v.configure(split, wrap, font);
+                    if self.scoped() {
+                        cx.notify();
+                        return;
+                    }
                     self.settings.font_size = v.font_size;
                     if matches!(command, Command::Wrap) {
                         self.settings.wrap = Some(wrap);
@@ -177,17 +243,15 @@ impl Workbench {
                 }
             }
             Command::Copy => {
-                if let (Some(a), Some(v)) = (&self.active, &self.viewport)
+                if let Some(v) = self.displayed_viewport()
                     && let Some(s) = &v.borrow().selection
                 {
-                    match a.snapshot.copy_selection(s) {
+                    match v.borrow().snapshot.copy_selection(s) {
                         Ok(text) => {
                             cx.write_to_clipboard(ClipboardItem::new_string(text));
-                            self.status =
-                                "Copied the original source bytes without wrap breaks or gutter text."
-                                    .into();
+                            self.reader_status("Copied the original source bytes without wrap breaks or gutter text.".into());
                         }
-                        Err(e) => self.status = e,
+                        Err(e) => self.reader_status(e),
                     }
                 }
             }
@@ -238,16 +302,15 @@ impl Workbench {
             Command::NextHunk | Command::PreviousHunk => {
                 let forward = command == Command::NextHunk;
                 let target = self
-                    .viewport
-                    .as_ref()
+                    .displayed_viewport()
                     .and_then(|v| v.borrow_mut().next_hunk(forward));
-                self.status = if let Some((index, total)) = target {
+                self.reader_status(if let Some((index, total)) = target {
                     format!("Hunk {index} of {total}")
                 } else if forward {
                     "This file has no later hunk. Press ] to move to the next file.".into()
                 } else {
                     "This file has no earlier hunk. Press [ to move to the previous file.".into()
-                };
+                });
                 self.diff_focus.focus(window, cx);
             }
             Command::NextFile | Command::PreviousFile => {
@@ -387,28 +450,27 @@ impl Workbench {
         cx.notify();
     }
     pub fn navigate_hit(&mut self, forward: bool, cx: &mut Context<Self>) {
-        if self.search_hits.is_empty() {
-            self.status = "The loaded patch context contains no matches.".into();
+        let (hits, index) = match &mut self.scope.display {
+            Some(display) => (&display.hits, &mut display.index),
+            None => (&self.search_hits, &mut self.search_index),
+        };
+        if hits.is_empty() {
+            self.reader_status("The loaded patch context contains no matches.".into());
             cx.notify();
             return;
         }
-        if self.search_index >= self.search_hits.len() {
-            self.search_index = if forward {
-                0
-            } else {
-                self.search_hits.len() - 1
-            };
+        *index = if *index >= hits.len() {
+            if forward { 0 } else { hits.len() - 1 }
         } else if forward {
-            self.search_index = (self.search_index + 1) % self.search_hits.len();
+            (*index + 1) % hits.len()
         } else {
-            self.search_index =
-                (self.search_index + self.search_hits.len() - 1) % self.search_hits.len();
-        }
-        let h = self.search_hits[self.search_index].clone();
+            (*index + hits.len() - 1) % hits.len()
+        };
+        let h = hits[*index].clone();
         self.select_file(h.file.clone(), cx);
-        if let (Some(a), Some(v)) = (&self.active, &self.viewport) {
+        if let Some(v) = self.displayed_viewport() {
             let p = SourcePoint {
-                snapshot: a.snapshot.id.clone(),
+                snapshot: v.borrow().snapshot.id.clone(),
                 file: h.file,
                 side: h.side,
                 line: h.line,
@@ -427,7 +489,7 @@ impl Workbench {
         cx.notify();
     }
     pub fn accept_offer(&mut self, cx: &mut Context<Self>) {
-        if self.accepting {
+        if self.scoped() || self.accepting {
             return;
         }
         if self.loading {

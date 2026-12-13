@@ -16,7 +16,8 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.media.viewer.is_some()
+        if self.scoped()
+            || self.media.viewer.is_some()
             || !matches!(self.viewer_state(&file, side), ImageState::Ready(_))
         {
             return;

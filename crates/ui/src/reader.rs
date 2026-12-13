@@ -90,10 +90,10 @@ impl Workbench {
     /// Select the next or previous visible file at its first hunk, as `]` and `[` do.
     /// Returns false when there is no current file or no file in that direction.
     pub(crate) fn step_file(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
-        let Some(viewport) = &self.viewport else {
+        let Some(viewport) = self.displayed_viewport() else {
             return false;
         };
-        let files = &self.browser.visible_files;
+        let files = &self.tree().visible_files;
         let current = viewport.borrow().file.clone();
         // Filtering can leave the reader outside the list. Re-enter only on a navigation key.
         let next = match files.iter().position(|id| id == &current) {
@@ -105,8 +105,8 @@ impl Workbench {
             return false;
         };
         self.select_file(next.clone(), cx);
-        self.browser.reveal(&next);
-        if let Some(v) = &self.viewport {
+        self.tree_mut().reveal(&next);
+        if let Some(v) = self.displayed_viewport() {
             v.borrow_mut().jump_first_hunk();
         }
         true
@@ -114,26 +114,30 @@ impl Workbench {
     /// Move between changed files after scrolling reaches an edge; both rich and source
     /// views use this helper. Positive `direction` advances.
     pub(crate) fn turn_file(&mut self, direction: i8, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self.viewport.as_ref().map(|v| v.borrow().file.clone());
+        let current = self.displayed_viewport().map(|v| v.borrow().file.clone());
         let Some(at) = self
-            .browser
+            .tree()
             .visible_files
             .iter()
             .position(|id| Some(id) == current.as_ref())
         else {
             return;
         };
-        let next = adjacent_file_index(at, self.browser.visible_files.len(), direction > 0);
+        let next = adjacent_file_index(at, self.tree().visible_files.len(), direction > 0);
         let Some(next) = next else {
-            self.status = "End of the changed-file list".into();
+            self.reader_status("End of the changed-file list".into());
             return;
         };
-        self.select_file(self.browser.visible_files[next].clone(), cx);
-        if let Some(v) = &self.viewport {
+        self.select_file(self.tree().visible_files[next].clone(), cx);
+        if let Some(v) = self.displayed_viewport() {
             v.borrow_mut().jump_edge(direction < 0);
         }
         self.diff_focus.focus(window, cx);
-        self.status = format!("File {} of {}", next + 1, self.browser.visible_files.len());
+        self.reader_status(format!(
+            "File {} of {}",
+            next + 1,
+            self.tree().visible_files.len()
+        ));
     }
     /// Supply the wheel movement and whether the view is at a content boundary
     /// before deciding whether edge scrolling should begin.
@@ -148,7 +152,7 @@ impl Workbench {
     }
 
     pub(crate) fn expand_context(&mut self, request: ContextRequest, cx: &mut Context<Self>) {
-        if self.context_busy {
+        if self.scoped() || self.context_busy {
             return;
         }
         let Some(viewport) = self.viewport.clone() else {
@@ -250,6 +254,15 @@ impl Workbench {
     }
 
     pub(crate) fn source_control(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        if self.scoped() {
+            return div()
+                .id("scope-viewport")
+                .role(Role::Document)
+                .track_focus(&self.diff_focus)
+                .key_context("WorkbenchDiff")
+                .tab_stop(true)
+                .aria_label("Read-only comparison. Use arrows to navigate and Shift to extend.");
+        }
         let marker = self
             .viewport
             .as_ref()
@@ -293,7 +306,31 @@ impl Workbench {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(v) = self.viewport.clone() else {
+        let Some(v) = self.displayed_viewport() else {
+            if let Some(display) = &self.scope.display {
+                let text = if display.from == display.to
+                    && matches!(display.choice, diffz_core::scope::ReviewScope::Since(_))
+                {
+                    "No changes since your last review."
+                } else {
+                    "These trees have the same contents. Choose another range or return to Everything."
+                };
+                return div()
+                    .track_focus(&self.diff_focus)
+                    .tab_stop(true)
+                    .key_context("WorkbenchDiff")
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(crate::design::empty(
+                        "scope-empty",
+                        text,
+                        self.skin(),
+                        Ground::Base,
+                    ))
+                    .into_any_element();
+            }
             if let Some(failure) = &self.open_failure {
                 return self.open_failure_body(
                     failure.request.clone(),
@@ -334,6 +371,12 @@ impl Workbench {
         let note = {
             let v = v.borrow();
             v.snapshot.file(&v.file).and_then(|file| {
+                if v.scoped {
+                    let text = file.empty_note_with_binary(
+                        "Binary file changed. Previews are off in read-only comparisons.",
+                    )?;
+                    return Some((text, None));
+                }
                 let text = crate::media::note_for(&v.snapshot, file)?;
                 let width = crate::media::github_image_path(&v.snapshot, file)
                     .then(|| self.diff_pane_width(window));
@@ -341,8 +384,9 @@ impl Workbench {
             })
         };
         // A first draft or a late report must not change where source wraps.
-        let source_width = (self.inspector_visible && !v.borrow().rows.is_empty())
-            .then(|| self.diff_pane_width(window));
+        let source_width =
+            (!self.scoped() && self.inspector_visible && !v.borrow().rows.is_empty())
+                .then(|| self.diff_pane_width(window));
         self.source_control(cx)
             .cursor(v.borrow().hover_cursor)
             .relative()
@@ -353,7 +397,7 @@ impl Workbench {
             .overflow_hidden()
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if !hovered {
-                    if let Some(v) = &this.viewport {
+                    if let Some(v) = this.displayed_viewport() {
                         let mut v = v.borrow_mut();
                         v.hovered = None;
                         v.hover_cursor = CursorStyle::Arrow;
@@ -374,14 +418,13 @@ impl Workbench {
                     this.clear_marker_hint();
                     this.diff_focus.focus(window, cx);
                     let expansion = this
-                        .viewport
-                        .as_ref()
+                        .displayed_viewport()
                         .and_then(|v| v.borrow_mut().context_hit(event.position));
                     if let Some(request) = expansion {
                         this.expand_context(request, cx);
                         return;
                     }
-                    if let Some(v) = &this.viewport {
+                    if let Some(v) = this.displayed_viewport() {
                         let mut v = v.borrow_mut();
                         if let Some(point) = v.comment_hit(event.position) {
                             if !this.keep_marker_selection(&v, &point) {
@@ -422,6 +465,9 @@ impl Workbench {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    if this.scoped() {
+                        return;
+                    }
                     let Some(v) = &this.viewport else {
                         return;
                     };
@@ -454,7 +500,7 @@ impl Workbench {
                 }),
             )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
-                if let Some(v) = &this.viewport {
+                if let Some(v) = this.displayed_viewport() {
                     let mut v = v.borrow_mut();
                     let hovered = v.hit(event.position);
                     let cursor = if v.comment_hit(event.position).is_some()
@@ -488,7 +534,7 @@ impl Workbench {
                     return;
                 }
 
-                if let Some(v) = &this.viewport {
+                if let Some(v) = this.displayed_viewport() {
                     let mut v = v.borrow_mut();
                     if this.horizontal_drag {
                         if let Some(f) = v.hit_horizontal_scrollbar(event.position) {

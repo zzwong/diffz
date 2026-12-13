@@ -287,6 +287,34 @@ impl LocalGit {
             object_id(&raw).map_err(|_| Changed)
         };
         let equal = tree(from)? == tree(to)?;
+        // --attr-source pins .gitattributes but not the higher-priority local
+        // overrides. Ask Git for the shared path, including in linked worktrees.
+        let path = self
+            .run(
+                pins.root,
+                [
+                    "rev-parse",
+                    "--path-format=absolute",
+                    "--git-path",
+                    "info/attributes",
+                ]
+                .map(Into::into)
+                .into(),
+                cancel.clone(),
+            )
+            .map_err(|_| Unverified)?;
+        let path = path.strip_suffix(b"\n").ok_or(Unverified)?;
+        #[cfg(unix)]
+        let path = <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(path);
+        #[cfg(not(unix))]
+        let path = std::str::from_utf8(path).map_err(|_| Unverified)?;
+        let no_override = || {
+            Path::new(path).is_absolute()
+                && matches!(std::fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        };
+        if !no_override() {
+            return Err(Unverified);
+        }
         let patch = self
             .patch(
                 pins.root,
@@ -295,7 +323,7 @@ impl LocalGit {
                 cancel.clone(),
             )
             .map_err(|_| Unverified)?;
-        if patch.files.is_empty() != equal {
+        if !no_override() || patch.files.is_empty() != equal {
             return Err(Unverified);
         }
         Ok(patch)

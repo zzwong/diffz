@@ -117,6 +117,9 @@ def comparison(left, right):
         if fault == 'wrong addition': raw = raw.replace('+two', '+other')
         if fault == 'early eof':
             raw = raw.replace('+two', '+two\n\\ No newline at end of file\n+three').replace('+1 @@', '+1,2 @@')
+    if left == ids['J'] and right == ids['K']:
+        if fault == 'old gitlink': raw = raw.replace('-Subproject commit ' + ids['B'], '-Subproject commit ' + ids['X'])
+        if fault == 'new gitlink': raw = raw.replace('+Subproject commit ' + ids['C'], '+Subproject commit ' + ids['X'])
     if left == ids['G'] and right == ids['H']:
         if fault == 'wrong deletion': raw = raw.replace('-gone', '-other')
         if fault == 'early new eof': raw = raw.replace('+new\r\n', '+new\r\n\\ No newline at end of file\n')

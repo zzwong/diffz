@@ -74,6 +74,7 @@ impl Workbench {
         let skin = self.skin();
         let title = match self.panel {
             Panel::Markers => return self.marker_panel_view(window, cx),
+            Panel::Scope => unreachable!("scope owns its picker"),
             Panel::Keys => "Keyboard shortcuts",
             Panel::Open => "Open source",
             Panel::Recent => "Recent reviews",
@@ -106,7 +107,7 @@ impl Workbench {
             Panel::Export => self.export_panel(&mut body, skin, cx),
             Panel::Outbox => self.outbox_panel(&mut body, skin, cx),
             Panel::Keys => self.keys_panel(&mut body, window, skin, cx),
-            Panel::None | Panel::Line | Panel::Markers => None,
+            Panel::Scope | Panel::None | Panel::Line | Panel::Markers => None,
         };
         if panel_status(&self.status) {
             let status = notice(
@@ -771,9 +772,15 @@ impl Workbench {
                     let line = list_row(("sheet-row", ix), row.label, skin)
                         .on(ON)
                         .keys(keys);
-                    rows = rows.child(match row.keys {
+                    let line = match row.keys {
                         SheetKeys::Run(commands) => {
                             let command = commands[0];
+                            if (self.scoped() || command == Command::Scope)
+                                && let Some(reason) = self.command_blocked(command)
+                            {
+                                rows = rows.child(line.disabled(reason));
+                                continue;
+                            }
                             line.on_click(cx.listener(move |a, _, w, c| {
                                 a.return_focus
                                     .take()
@@ -783,8 +790,12 @@ impl Workbench {
                                 a.command(command, w, c);
                             }))
                         }
+                        SheetKeys::Fixed(_) if self.scoped() && row.full_only => {
+                            line.disabled("Return to Everything first.")
+                        }
                         SheetKeys::Fixed(_) => line,
-                    });
+                    };
+                    rows = rows.child(line);
                 }
                 column = column.child(heading).child(rows);
             }

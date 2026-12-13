@@ -1,0 +1,548 @@
+use super::{
+    rich_ownership_test::{opened, rooted_workbench},
+    *,
+};
+use crate::commands::Command;
+use core::prelude::v1::test;
+use diffz_adapters::{
+    github::{GithubProvider, GithubReader},
+    service::Services,
+};
+use diffz_core::scope::*;
+use gpui_kit::{
+    VisualTestContext,
+    test::{TestEventExt, TestWindowExt},
+};
+use std::fs;
+
+#[path = "../../../adapters/tests/support/fake_cli.rs"]
+mod fake_cli;
+
+struct History {
+    dir: tempfile::TempDir,
+    services: Arc<Services>,
+}
+
+impl History {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let gh = dir.path().join("gh");
+        fake_cli::write_executable(
+            &gh,
+            include_str!("../../../adapters/tests/support/fake_scope.py"),
+        );
+        assert!(
+            std::process::Command::new(&gh)
+                .args(["setup", "sha1"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let mut services = Services::new(&dir.path().join("state"), true).unwrap();
+        services.register(
+            Arc::new(GithubProvider::new(Some(Arc::new(GithubReader::new(gh))))),
+            true,
+        );
+        Self {
+            dir,
+            services: Arc::new(services),
+        }
+    }
+    fn pr(&self, head: &str) -> Opened {
+        fs::write(self.dir.path().join("head"), head).unwrap();
+        self.services
+            .open(
+                OpenRequest::Remote {
+                    provider: ProviderId::GITHUB,
+                    address: "demo/delta#7".into(),
+                },
+                Cancellation::default(),
+            )
+            .unwrap()
+    }
+    fn local(&self, head: &str) -> OpenRequest {
+        OpenRequest::LocalGit {
+            root: self.dir.path().join("repo"),
+            base: "A".into(),
+            head: head.into(),
+        }
+    }
+    fn confirm(&self, head: &str) {
+        let id = self.pr(head).snapshot.id;
+        let prepared = self
+            .services
+            .prepare(&id, vec![], Verdict::Comment, "Reviewed".into())
+            .unwrap();
+        assert_eq!(
+            self.services.publish(prepared).unwrap().state,
+            OutboxState::Confirmed
+        );
+    }
+}
+
+fn settle(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.update(|w, c| w.render_frame(c));
+}
+fn keys(cx: &mut VisualTestContext, sequence: &str) {
+    for key in sequence.split_whitespace() {
+        if key == "enter" {
+            cx.update(|w, c| w.press(key, c));
+        } else {
+            cx.simulate_keystrokes(key);
+        }
+        settle(cx);
+    }
+}
+fn install<'a>(
+    cx: &'a mut TestAppContext,
+    h: &History,
+    request: OpenRequest,
+) -> (Entity<Workbench>, &'a mut VisualTestContext) {
+    cx.update(commands::bind);
+    let (view, cx) = rooted_workbench(cx);
+    cx.update(|w, c| {
+        view.update(c, |app, c| {
+            w.activate_window();
+            app.services = h.services.clone();
+            app.diff_focus.focus(w, c);
+            app.open(request, false, c);
+        })
+    });
+    settle(cx);
+    cx.update(|_, c| assert_eq!(view.read(c).scope_blocker(), None));
+    (view, cx)
+}
+
+#[gpui_kit::test]
+fn two_confirmations_narrow_to_the_latest_head_without_touching_the_saved_review(
+    cx: &mut TestAppContext,
+) {
+    let h = History::new();
+    h.confirm("B");
+    h.confirm("C");
+    let full = h.pr("D").snapshot;
+    let id = full.id.clone();
+    let file = full.patch.files[0].id.clone();
+    let mut saved = SavedView {
+        revision: 2,
+        review_summary: "Unsent summary".into(),
+        selected_file: Some(file.clone()),
+        ..Default::default()
+    };
+    saved.preferences.viewed.insert(file.0.clone(), true);
+    h.services.save_view(&id, saved).unwrap();
+    h.services
+        .save_draft(Draft {
+            id: DraftId("note".into()),
+            snapshot: id.clone(),
+            file,
+            side: Side::Right,
+            start_line: 1,
+            line: 1,
+            file_level: false,
+            body: "Unsent draft".into(),
+            version: 1,
+            saved_version: 1,
+            published: false,
+        })
+        .unwrap();
+    let (app, cx) = install(cx, &h, OpenRequest::Resume(id.clone()));
+    let db = rusqlite::Connection::open(h.dir.path().join("state/review.sqlite3")).unwrap();
+    let saved_rows = || {
+        let version: i64 = db
+            .query_row("pragma data_version", [], |r| r.get(0))
+            .unwrap();
+        let installed = h
+            .services
+            .preview(OpenRequest::Resume(id.clone()), Cancellation::default())
+            .unwrap();
+        serde_json::json!([
+            version,
+            installed.view,
+            installed.drafts,
+            h.services.recent().unwrap()
+        ])
+    };
+    let before = saved_rows();
+    keys(cx, "m");
+    let original = cx.update(|w, c| {
+        app.update(c, |a, c| {
+            a.filter_input
+                .update(c, |input, c| input.set_value("already", w, c));
+            a.filter_files(c);
+            assert_eq!(a.browser.visible_files.len(), 1);
+            a.viewport.clone().unwrap()
+        })
+    });
+    let selected = original
+        .borrow()
+        .selection
+        .clone()
+        .expect("saved draft marker");
+    assert!(original.borrow().selected_marker());
+    keys(cx, "s down enter m shift-m enter");
+    cx.update(|w, c| {
+        app.update(c, |a, c| {
+            let display = a.scope.display.as_ref().expect("Since comparison");
+            assert_eq!(display.snapshot.patch.files.len(), 1);
+            assert_eq!(display.snapshot.patch.files[0].display_path(), "last");
+            assert!(matches!(display.choice, ReviewScope::Since(_)));
+            assert!(a.diff_focus.is_focused(w));
+            assert!(!a.displayed_viewport().unwrap().borrow().has_markers());
+            a.toggle_hide_reviewed(c);
+            a.toggle_reviewed(c);
+            a.new_draft(w, c);
+            a.new_draft_file(w, c);
+            a.edit_draft("not saved".into(), c);
+            a.prepare(c);
+            a.publish(c);
+            a.open_marker(w, c);
+            a.step_marker(true, w, c);
+            a.refresh_markers();
+            assert!(!a.displayed_viewport().unwrap().borrow().has_markers());
+            assert!(a.marker_hint.is_none());
+            let split = a.settings.split;
+            a.command(Command::Split, w, c);
+            assert_ne!(a.preferred_split(), split);
+            assert_eq!(a.settings.split, split);
+            a.schedule_view_save(c);
+            assert!(!a.discard_selected(c));
+            assert!(a.panel == Panel::None && a.view_task.is_none());
+            a.command(Command::Find, w, c);
+        })
+    });
+    keys(cx, "t h r e e enter");
+    cx.update(|w, c| {
+        app.update(c, |a, c| {
+            assert_eq!(a.scope.display.as_ref().unwrap().hits.len(), 1);
+            a.command(Command::Copy, w, c);
+            assert_eq!(
+                c.read_from_clipboard().unwrap().text().as_deref(),
+                Some("three")
+            );
+        })
+    });
+    keys(cx, "escape pagedown c shift-c escape");
+    cx.update(|w, c| {
+        let a = app.read(c);
+        assert!(!a.scoped() && a.diff_focus.is_focused(w));
+        assert!(Rc::ptr_eq(&original, a.viewport.as_ref().unwrap()));
+        let restored = original.borrow().selection.clone().unwrap();
+        assert_eq!(restored.start, selected.start);
+        assert_eq!(restored.end, selected.end);
+        assert!(original.borrow().selected_marker());
+        assert_eq!(a.filter_input.read(c).value(), "already");
+        assert_eq!(a.active.as_ref().unwrap().progress, (1, 3));
+        assert_eq!(
+            a.active.as_ref().unwrap().view.review_summary,
+            "Unsent summary"
+        );
+        assert_eq!(a.active.as_ref().unwrap().drafts[0].body, "Unsent draft");
+    });
+    keys(cx, "enter");
+    cx.update(|_, c| assert!(app.read(c).panel == Panel::Line));
+    keys(cx, "escape s down down enter down enter enter");
+    cx.update(|w, c| {
+        app.update(c, |a, c| {
+            let d = a.scope.display.as_ref().unwrap();
+            assert_eq!(d.browser.visible_files.len(), 2);
+            d.browser.focus.focus(w, c);
+        })
+    });
+    keys(cx, "end space");
+    cx.update(|_, c| {
+        let a = app.read(c);
+        let v = a.displayed_viewport().unwrap();
+        assert_ne!(
+            v.borrow().file,
+            a.tree().rows[a.tree().cursor].file.clone().unwrap()
+        );
+    });
+    keys(cx, "enter [ ]");
+    cx.update(|w, c| {
+        app.update(c, |a, c| {
+            let display = a.scope.display.as_ref().unwrap();
+            display.filter.read(c).focus_handle(c).focus(w, c);
+        })
+    });
+    keys(cx, "l a t e r");
+    cx.update(|_, c| assert_eq!(app.read(c).tree().visible_files.len(), 1));
+    let flush = cx.update(|_, c| app.update(c, |a, c| a.flush_on_shutdown(c)));
+    smol::block_on(flush);
+    assert_eq!(saved_rows(), before);
+    cx.update(|_, c| app.update(c, |a, c| a.open(h.local("B"), false, c)));
+    settle(cx);
+    cx.update(|_, c| {
+        let a = app.read(c);
+        assert!(!a.scoped());
+        assert_ne!(a.active.as_ref().unwrap().snapshot.id, id);
+    });
+    drop(db);
+    assert!(cx.simulate_close());
+    cx.update(|w, c| {
+        app.update(c, |a, _| {
+            a.services = Arc::new(rich_ownership_test::Offline::default())
+        });
+        w.remove_window();
+    });
+    drop(app);
+    drop(h.services);
+    cx.run_until_parked();
+    let resumed = Services::new(&h.dir.path().join("state"), false)
+        .unwrap()
+        .open(OpenRequest::Resume(id), Cancellation::default())
+        .unwrap();
+    assert_eq!(resumed.snapshot.patch.files.len(), 3);
+    assert_eq!(resumed.drafts[0].body, "Unsent draft");
+    assert_eq!(resumed.view.review_summary, "Unsent summary");
+}
+
+#[gpui_kit::test]
+fn local_done_and_continue_are_explicit_and_refresh_leaves_scope(cx: &mut TestAppContext) {
+    let h = History::new();
+    let (app, cx) = install(cx, &h, h.local("B"));
+    let options = |cx: &mut VisualTestContext| {
+        let full = cx.update(|_, c| app.read(c).active.as_ref().unwrap().snapshot.clone());
+        h.services
+            .scope_options(&full, Cancellation::default())
+            .unwrap()
+    };
+    keys(cx, "s end enter");
+    assert_eq!(options(cx).since, Err(Unavailable::NoCompletion));
+    keys(cx, "down");
+    cx.update(|w, c| w.key_down("enter", false, c));
+    cx.simulate_resize(size(px(900.), px(620.)));
+    settle(cx);
+    cx.update(|w, c| {
+        w.key_down("enter", true, c);
+        w.key_up("enter", c);
+    });
+    settle(cx);
+    assert_eq!(options(cx).since, Err(Unavailable::NoCompletion));
+    keys(cx, "enter escape");
+    let b = options(cx).since.unwrap();
+    keys(cx, "s down enter");
+    cx.update(|_, c| {
+        assert!(
+            app.read(c)
+                .scope
+                .display
+                .as_ref()
+                .unwrap()
+                .snapshot
+                .patch
+                .files
+                .is_empty()
+        )
+    });
+    keys(cx, "escape");
+    cx.update(|_, c| app.update(c, |a, c| a.open(h.local("C"), false, c)));
+    settle(cx);
+    assert_eq!(options(cx).since, Err(Unavailable::NoCompletion));
+    keys(cx, "s down down enter down enter down enter escape");
+    assert_eq!(options(cx).since.unwrap(), b);
+    keys(cx, "s down enter");
+    cx.update(|w, c| {
+        app.update(c, |a, c| {
+            assert_eq!(
+                a.scope.display.as_ref().unwrap().snapshot.patch.files[0].display_path(),
+                "later"
+            );
+            a.command(Command::Refresh, w, c);
+            assert!(!a.scoped());
+        })
+    });
+    settle(cx);
+    assert_eq!(options(cx).since.unwrap(), b);
+    keys(cx, "s down enter");
+    cx.update(|_, c| assert!(app.read(c).scoped()));
+}
+
+#[gpui_kit::test]
+fn local_navigation_during_options_read_keeps_the_selected_endpoints(cx: &mut TestAppContext) {
+    let h = History::new();
+    let (app, cx) = install(cx, &h, h.local("D"));
+    cx.update(|w, c| {
+        app.update(c, |a, c| {
+            a.open_scope(w, c);
+            for key in ["down", "enter", "down", "down", "enter", "enter"] {
+                a.handle_keys(
+                    &KeyDownEvent {
+                        keystroke: Keystroke::parse(key).unwrap(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    },
+                    w,
+                    c,
+                );
+            }
+            assert!(a.panel == Panel::Scope);
+        });
+    });
+    settle(cx);
+    cx.update(|_, c| {
+        let d = app.read(c).scope.display.as_ref().unwrap();
+        assert_eq!(d.snapshot.patch.files.len(), 1);
+        assert_eq!(d.snapshot.patch.files[0].display_path(), "last");
+    });
+}
+
+#[gpui_kit::test]
+fn everything_restores_the_exact_full_commit_opener_after_resize(cx: &mut TestAppContext) {
+    let h = History::new();
+    let (app, cx) = install(cx, &h, h.local("D"));
+    let opener = cx.update(|w, c| {
+        app.update(c, |a, c| {
+            a.files_visible = true;
+            a.toggle_commit_groups(c);
+            let opener = a.browser.commit_stops.values().last().unwrap().clone();
+            opener.focus(w, c);
+            opener
+        })
+    });
+    settle(cx);
+    cx.update(|w, c| app.update(c, |a, c| a.command(Command::Palette, w, c)));
+    keys(cx, "s c o p e enter down enter enter enter");
+    cx.update(|w, c| {
+        app.update(c, |a, c| {
+            assert!(a.scoped());
+            a.tree().focus.focus(w, c);
+            for key in ["end", "enter"] {
+                a.handle_keys(
+                    &KeyDownEvent {
+                        keystroke: Keystroke::parse(key).unwrap(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    },
+                    w,
+                    c,
+                );
+            }
+            assert!(a.diff_focus.is_focused(w));
+            assert_eq!(
+                a.tree().visible_files.last(),
+                Some(&a.displayed_viewport().unwrap().borrow().file)
+            );
+            assert!(a.view_task.is_none());
+        })
+    });
+    cx.simulate_resize(size(px(900.), px(620.)));
+    keys(cx, "escape");
+    cx.update(|w, c| {
+        let a = app.read(c);
+        assert!(!a.scoped() && opener.is_focused(w));
+        let i = a.browser.focused_commit(Some(&opener)).unwrap();
+        let list = &a.browser.list;
+        let row = list.bounds_for_item(i).unwrap();
+        assert_eq!(row.intersect(&list.viewport_bounds()), row);
+    });
+}
+
+#[gpui_kit::test]
+fn plain_s_belongs_only_to_the_uncovered_diff(cx: &mut TestAppContext) {
+    cx.update(commands::bind);
+    let (app, cx) = rooted_workbench(cx);
+    cx.update(|w, c| {
+        app.update(c, |a, c| {
+            a.install(opened("a.rs", "test"), vec![], c);
+            a.diff_focus.focus(w, c);
+        })
+    });
+    settle(cx);
+    cx.update(|w, c| {
+        w.key_down("s", true, c);
+        w.key_up("s", c);
+        assert!(app.read(c).panel == Panel::None);
+    });
+    keys(cx, "s");
+    cx.update(|_, c| assert!(app.read(c).panel == Panel::Scope));
+    keys(cx, "escape");
+    cx.update(|w, c| assert!(app.read(c).diff_focus.is_focused(w)));
+    for key in ["c", "shift-c"] {
+        keys(cx, key);
+        cx.update(|_, c| assert!(app.read(c).panel == Panel::Line));
+        keys(cx, "escape");
+    }
+    let split = cx.update(|_, c| app.read(c).settings.split);
+    keys(
+        cx,
+        if cfg!(target_os = "macos") {
+            "cmd-alt-s"
+        } else {
+            "ctrl-alt-s"
+        },
+    );
+    cx.update(|_, c| assert_ne!(app.read(c).settings.split, split));
+    cx.update(|w, c| app.update(c, |a, c| a.command(Command::Palette, w, c)));
+    keys(cx, "s c o p e enter");
+    cx.update(|_, c| assert!(app.read(c).panel == Panel::Scope));
+    keys(cx, "escape");
+    for target in [
+        "filter", "find", "palette", "summary", "open", "base", "head", "export", "composer",
+        "tree", "home",
+    ] {
+        cx.update(|w, c| {
+            app.update(c, |a, c| match target {
+                "filter" => a.filter_input.read(c).focus_handle(c).focus(w, c),
+                "find" => a.command(Command::Find, w, c),
+                "palette" => a.command(Command::Palette, w, c),
+                "summary" => a.command(Command::Preview, w, c),
+                "open" => a.command(Command::Open, w, c),
+                "base" | "head" => {
+                    a.source_mode = SourceMode::Compare;
+                    a.command(Command::Open, w, c);
+                    let field = if target == "base" {
+                        &a.base_input
+                    } else {
+                        &a.head_input
+                    };
+                    field.update(c, |input, c| input.set_value("", w, c));
+                    field.read(c).focus_handle(c).focus(w, c);
+                }
+                "export" => {
+                    let view = a.viewport.as_ref().unwrap();
+                    let v = view.borrow();
+                    let point = SourcePoint {
+                        snapshot: v.snapshot.id.clone(),
+                        file: v.file.clone(),
+                        side: Side::Right,
+                        line: 1,
+                        byte_column: 0,
+                    };
+                    drop(v);
+                    view.borrow_mut().select_source_line(point);
+                    a.command(Command::Export, w, c);
+                }
+                "composer" => a.command(Command::CommentFile, w, c),
+                "tree" => a.browser.focus.focus(w, c),
+                _ => {
+                    a.command(Command::Home, w, c);
+                    a.home.omnibox_input.read(c).focus_handle(c).focus(w, c);
+                }
+            })
+        });
+        settle(cx);
+        keys(cx, "s");
+        cx.update(|w, c| {
+            app.update(c, |a, c| {
+                assert!(a.panel != Panel::Scope, "{target}");
+                let value = match target {
+                    "filter" => a.filter_input.read(c).value(),
+                    "find" => a.find_input.read(c).value(),
+                    "palette" => a.palette_input.read(c).value(),
+                    "summary" => a.summary_input.read(c).value(),
+                    "open" => a.open_input.read(c).value(),
+                    "base" => a.base_input.read(c).value(),
+                    "head" => a.head_input.read(c).value(),
+                    "home" => a.home.omnibox_input.read(c).value(),
+                    "export" => a.export_input.read(c).value(),
+                    "composer" => a.composer.draft_input.read(c).value(),
+                    _ => return,
+                };
+                assert_eq!(value, "s", "{target}");
+                a.command(Command::Cancel, w, c);
+            })
+        });
+    }
+}

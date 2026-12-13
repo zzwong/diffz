@@ -57,8 +57,51 @@ impl Workbench {
     /// command in its list with this as the reason.
     pub(crate) fn command_blocked(&self, command: Command) -> Option<&'static str> {
         const NO_REVIEW: &str = "Open a review first.";
+        if command == Command::Scope {
+            return self.scope_blocker();
+        }
+        if self.scoped()
+            && !matches!(
+                command,
+                Command::Home
+                    | Command::Open
+                    | Command::Recent
+                    | Command::Refresh
+                    | Command::Palette
+                    | Command::Keys
+                    | Command::Cancel
+                    | Command::Files
+                    | Command::Find
+                    | Command::Copy
+                    | Command::NextFile
+                    | Command::PreviousFile
+                    | Command::NextHunk
+                    | Command::PreviousHunk
+                    | Command::Wrap
+                    | Command::Split
+                    | Command::ZoomIn
+                    | Command::ZoomOut
+            )
+        {
+            return Some("Return to Everything first.");
+        }
+        if self.scoped()
+            && self.displayed_viewport().is_none()
+            && !matches!(
+                command,
+                Command::Home
+                    | Command::Open
+                    | Command::Recent
+                    | Command::Refresh
+                    | Command::Palette
+                    | Command::Keys
+                    | Command::Cancel
+            )
+        {
+            return Some("This comparison has no changed files.");
+        }
         let selection = || {
-            self.viewport
+            self.displayed_viewport()
                 .as_ref()
                 .is_some_and(|v| v.borrow().selection.is_some())
         };
@@ -89,7 +132,7 @@ impl Workbench {
                 Some("Return to the review first.")
             }
             Command::Wrap | Command::Split | Command::ZoomIn | Command::ZoomOut
-                if self.viewport.is_none() =>
+                if self.displayed_viewport().is_none() =>
             {
                 Some(NO_REVIEW)
             }
@@ -163,6 +206,30 @@ impl Workbench {
             cx.stop_propagation();
             return;
         }
+        if key == "s"
+            && !mods.modified()
+            && !event.prefer_character_input
+            && self.panel == Panel::None
+            && self.diff_focus.is_focused(window)
+            && !self.showing_home
+            && self.media.viewer.is_none()
+            && !self.context_menu
+            && !self.files_peek.shown()
+            && window
+                .context_stack()
+                .iter()
+                .any(|ctx| ctx.contains("WorkbenchDiff"))
+        {
+            if !event.is_held {
+                self.command(Command::Scope, window, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if self.panel == Panel::Scope && key != "escape" {
+            self.scope_keys(event, window, cx);
+            return;
+        }
         if self.panel == Panel::Line && self.handle_comment_menu_key(event, window, cx) {
             return;
         }
@@ -174,9 +241,13 @@ impl Workbench {
             return;
         }
         if self.panel == Panel::None
-            && self.find_visible
+            && self.finding()
             && key == "enter"
-            && (self.find_input.read(cx).focus_handle(cx).is_focused(window)
+            && (self
+                .find_field()
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
                 || self.find_next_focus.contains_focused(window, cx))
         {
             self.navigate_hit(!mods.shift, cx);
@@ -502,7 +573,7 @@ impl Workbench {
             cx.stop_propagation();
             return;
         }
-        if self.browser.focus.is_focused(window) {
+        if self.tree().focus.is_focused(window) {
             // The filter input sits inside the tree's key context, so a bound `?`
             // there would swallow the character while a filter is being typed.
             if key == "?" {
@@ -510,37 +581,35 @@ impl Workbench {
                 cx.stop_propagation();
                 return;
             }
+            let cursor = self.tree().cursor;
+            let last = self.tree().rows.len().saturating_sub(1);
             match key {
-                "down" => {
-                    self.browser.cursor =
-                        (self.browser.cursor + 1).min(self.browser.rows.len().saturating_sub(1))
-                }
-                "up" => self.browser.cursor = self.browser.cursor.saturating_sub(1),
-                "home" => self.browser.cursor = 0,
-                "end" => self.browser.cursor = self.browser.rows.len().saturating_sub(1),
                 "enter" | "space" if event.is_held => {
                     cx.stop_propagation();
                     return;
                 }
-                "enter" => self.activate_tree(self.browser.cursor, window, cx, true),
+                "down" => self.tree_mut().cursor = (cursor + 1).min(last),
+                "up" => self.tree_mut().cursor = cursor.saturating_sub(1),
+                "home" => self.tree_mut().cursor = 0,
+                "end" => self.tree_mut().cursor = last,
+                "enter" => self.activate_tree(cursor, window, cx, true),
                 "right" | "left" => {
-                    if let Some(row) = self.browser.rows.get(self.browser.cursor).cloned() {
+                    if let Some(row) = self.tree().rows.get(cursor).cloned() {
                         if row.file.is_none() && row.expanded == (key == "left") {
-                            self.activate_tree(self.browser.cursor, window, cx, false);
+                            self.activate_tree(cursor, window, cx, false);
                         } else if key == "left" && row.depth > 0 {
-                            if let Some(i) = (0..self.browser.cursor)
+                            if let Some(i) = (0..cursor)
                                 .rev()
-                                .find(|&i| self.browser.rows[i].depth < row.depth)
+                                .find(|&i| self.tree().rows[i].depth < row.depth)
                             {
-                                self.browser.cursor = i;
+                                self.tree_mut().cursor = i;
                             }
                         } else if key == "right" {
-                            self.browser.cursor = (self.browser.cursor + 1)
-                                .min(self.browser.rows.len().saturating_sub(1));
+                            self.tree_mut().cursor = (cursor + 1).min(last);
                         }
                     }
                 }
-                "space" => {
+                "space" if !self.scoped() => {
                     if let Some(id) = self
                         .browser
                         .rows
@@ -555,7 +624,7 @@ impl Workbench {
                 }
                 _ => return,
             }
-            self.browser.reveal_cursor();
+            self.tree().reveal_cursor();
             cx.stop_propagation();
             cx.notify();
             return;
@@ -571,6 +640,7 @@ impl Workbench {
             }
             if key == "enter"
                 && !mods.modified()
+                && !self.scoped()
                 && !self.context_menu
                 && !self.rich_active()
                 && (event.is_held || self.open_marker(window, cx))
@@ -593,7 +663,7 @@ impl Workbench {
                 "end" => Some(if document { Motion::Last } else { Motion::End }),
                 _ => None,
             };
-            if let Some(v) = &self.viewport {
+            if let Some(v) = self.displayed_viewport() {
                 if let Some(motion) = motion {
                     v.borrow_mut().move_selection(motion, mods.shift);
                 } else if key == "pageup" || key == "pagedown" {

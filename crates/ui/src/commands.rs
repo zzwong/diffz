@@ -20,6 +20,7 @@ pub enum Command {
     NextMarker,
     PreviousMarker,
     Copy,
+    Scope,
     Comment,
     CommentFile,
     Preview,
@@ -70,6 +71,7 @@ pub const COMMANDS: &[(Command, &str, &str)] = &[
     (Command::NextMarker, "Next Marked Line", "m"),
     (Command::PreviousMarker, "Previous Marked Line", "shift-m"),
     (Command::Copy, "Copy source selection", "primary-c"),
+    (Command::Scope, "Review Scope…", "s"),
     (Command::Comment, "Draft comment on source", "c"),
     (Command::CommentFile, "Comment on file", "shift-c"),
     (
@@ -116,6 +118,7 @@ actions!(
         NextMarker,
         PreviousMarker,
         CopySource,
+        Scope,
         Comment,
         CommentFile,
         Preview,
@@ -133,6 +136,7 @@ actions!(
 pub struct SheetRow {
     pub keys: SheetKeys,
     pub label: &'static str,
+    pub full_only: bool,
 }
 pub enum SheetKeys {
     /// Key text comes from `COMMANDS`, so the sheet cannot drift from the bindings.
@@ -147,13 +151,21 @@ pub struct SheetGroup {
 const fn run(keys: &'static [Command], label: &'static str) -> SheetRow {
     SheetRow {
         keys: SheetKeys::Run(keys),
+        full_only: false,
         label,
     }
 }
 const fn fixed(keys: &'static [(&'static str, &'static str)], label: &'static str) -> SheetRow {
     SheetRow {
         keys: SheetKeys::Fixed(keys),
+        full_only: false,
         label,
+    }
+}
+const fn full_only(keys: &'static [(&'static str, &'static str)], label: &'static str) -> SheetRow {
+    SheetRow {
+        full_only: true,
+        ..fixed(keys, label)
     }
 }
 pub const SHEET: &[SheetGroup] = &[
@@ -176,7 +188,7 @@ pub const SHEET: &[SheetGroup] = &[
                 &[Command::NextMarker, Command::PreviousMarker],
                 "Next / previous marked line",
             ),
-            fixed(&[("", "↵")], "Open line marker"),
+            full_only(&[("", "↵")], "Open line marker"),
             run(&[Command::Find], "Find"),
             fixed(&[("", "↑ ↓"), ("", "← →")], "Move selection"),
             fixed(&[("shift-", "↑ ↓ ← →")], "Extend selection"),
@@ -186,12 +198,13 @@ pub const SHEET: &[SheetGroup] = &[
                 &[("primary-", "Home"), ("primary-", "End")],
                 "First / last line",
             ),
-            fixed(&[("alt-", "↑"), ("alt-", "↓")], "More context"),
+            full_only(&[("alt-", "↑"), ("alt-", "↓")], "More context"),
         ],
     },
     SheetGroup {
         name: "Review",
         rows: &[
+            run(&[Command::Scope], "Review Scope…"),
             run(&[Command::Comment], "Comment"),
             run(&[Command::CommentFile], "File comment"),
             run(&[Command::Copy], "Copy selection"),
@@ -220,16 +233,16 @@ pub const SHEET: &[SheetGroup] = &[
             fixed(&[("", "↑ ↓")], "Move"),
             fixed(&[("", "↵")], "Open"),
             fixed(&[("", "← →")], "Fold / unfold"),
-            fixed(&[("", "Space")], "Mark reviewed"),
+            full_only(&[("", "Space")], "Mark reviewed"),
             fixed(&[("", "Home"), ("", "End")], "First / last row"),
         ],
     },
     SheetGroup {
         name: "Images",
         rows: &[
-            fixed(&[("", "↵")], "Open the image viewer"),
-            fixed(&[("", "← →")], "Before / after in the viewer"),
-            fixed(&[("", "Esc")], "Close the viewer"),
+            full_only(&[("", "↵")], "Open the image viewer"),
+            full_only(&[("", "← →")], "Before / after in the viewer"),
+            full_only(&[("", "Esc")], "Close the viewer"),
         ],
     },
     SheetGroup {
@@ -343,6 +356,7 @@ fn bindings() -> impl IntoIterator<Item = KeyBinding> {
             Some("WorkbenchDiff && SourceLines"),
         ),
         KeyBinding::new(primary!("c"), CopySource, Some("WorkbenchDiff")),
+        KeyBinding::new("s", Scope, Some("WorkbenchDiff")),
         KeyBinding::new("c", Comment, Some("WorkbenchDiff")),
         KeyBinding::new("shift-c", CommentFile, Some("WorkbenchDiff")),
         KeyBinding::new(primary!("="), ZoomIn, Some("WorkbenchDiff")),

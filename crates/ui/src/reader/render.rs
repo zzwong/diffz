@@ -23,9 +23,12 @@ fn find_count(query_empty: bool, shown: usize, hits: usize) -> Option<String> {
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         diffz_core::timing::mark_once("first render");
-        self.browser
-            .restore_focus(&mut self.return_focus, window, cx);
-        self.sync_description_commits(window, cx);
+        let scoped = self.scoped();
+        if !scoped {
+            self.browser
+                .restore_focus(&mut self.return_focus, window, cx);
+            self.sync_description_commits(window, cx);
+        }
         if self.panel == Panel::Markers && self.marker_panel.is_none() {
             self.command(Command::Cancel, window, cx);
         }
@@ -37,12 +40,16 @@ impl Render for Workbench {
         {
             self.diff_focus.focus(window, cx);
         }
-        self.media
-            .restore_diff_focus(&self.diff_focus, &mut self.return_focus, window, cx);
+        if !scoped {
+            self.media
+                .restore_diff_focus(&self.diff_focus, &mut self.return_focus, window, cx);
+        }
         // The description prompt must use the same panel geometry as this frame.
         let inspector_floats = !self.showing_home && self.layout_panels(window);
-        self.check_marker_hint(window);
-        self.prepare_description(window, cx);
+        if !scoped {
+            self.check_marker_hint(window);
+            self.prepare_description(window, cx);
+        }
         for image in self.media.take_retired() {
             cx.drop_image(image, Some(window));
         }
@@ -56,13 +63,16 @@ impl Render for Workbench {
         let titlebar = self.topbar(window, toolbar_height, cx);
         let mut source = div().v_flex().flex_1().min_w_0().min_h_0().child(toolbar);
         let page = Ground::Base;
-        if self.find_visible {
-            let count = find_count(
-                self.find_input.read(cx).value().is_empty(),
-                self.search_index,
-                self.search_hits.len(),
-            );
-            let mut find = field("find-field", "Find in diff", &self.find_input, skin)
+        if self.finding() {
+            let (index, hits) = self
+                .scope
+                .display
+                .as_ref()
+                .map_or((self.search_index, self.search_hits.len()), |d| {
+                    (d.index, d.hits.len())
+                });
+            let count = find_count(self.find_field().read(cx).value().is_empty(), index, hits);
+            let mut find = field("find-field", "Find in diff", self.find_field(), skin)
                 .icon(IconName::Search)
                 .on(page);
             if let Some(count) = count {
@@ -152,12 +162,13 @@ impl Render for Workbench {
                 );
             }
         }
-        if noticed {
+        if noticed && !scoped {
             source = source.child(notices);
         }
         let width = window.viewport_size().width;
         let beside = width - px(self.overview_width);
-        let show_inspector = self.inspector_visible
+        let show_inspector = !scoped
+            && self.inspector_visible
             && (self.panel != Panel::Line
                 || self.thread_root.is_some()
                 || floating_width(beside) >= FLOATING_MIN_WIDTH);
@@ -173,7 +184,9 @@ impl Render for Workbench {
             ),
             ..Default::default()
         });
-        let alternate = if self.rich_active() {
+        let alternate = if scoped {
+            None
+        } else if self.rich_active() {
             Some(self.rich_view(cx))
         } else {
             self.image_compare(overlay_inspector, window, cx)
@@ -208,7 +221,12 @@ impl Render for Workbench {
             .min_h_0()
             .min_w_0()
             .relative();
-        if self.showing_home {
+        if let Some(display) = &self.scope.display {
+            if display.files && !display.snapshot.patch.files.is_empty() {
+                body = body.child(self.files(window, cx));
+            }
+            body = body.child(source);
+        } else if self.showing_home {
             body = body.child(self.home_view(window, cx));
         } else {
             if self.files_visible {
@@ -354,7 +372,7 @@ impl Render for Workbench {
             )
             .capture_action(
                 cx.listener(|a, _: &gpui_kit::component::input::Escape, w, c| {
-                    if a.panel != Panel::None {
+                    if a.panel != Panel::None || a.scoped() {
                         a.escape_panel(w, c);
                         c.stop_propagation();
                     } else {
@@ -404,6 +422,9 @@ impl Render for Workbench {
                 let key = &event.keystroke.key;
                 a.track_byline_press(Some(key), false, c);
                 a.marker_keys_down.remove(key.as_str());
+                if a.panel == Panel::Scope {
+                    a.release_scope_key(key, w, c);
+                }
                 a.media
                     .file_keys
                     .key_up(key, w, a.media.file_action_focused(w));
@@ -417,6 +438,9 @@ impl Render for Workbench {
                     c.stop_propagation();
                 }
             }))
+            // Actions run before key listeners and carry no repeat bit. Let
+            // handle_keys inspect the original key before opening the picker.
+            .on_action(|_: &commands::Scope, _, c| c.propagate())
             .on_action(cx.listener(|a, _: &commands::Home, w, c| a.command(Command::Home, w, c)))
             .on_action(
                 cx.listener(|a, _: &commands::Recent, w, c| a.command(Command::Recent, w, c)),
@@ -490,6 +514,8 @@ impl Render for Workbench {
         if let Some(target) = placement {
             let width = floating_width(target.span.end - target.span.start);
             root = root.child(self.line_panel(&target.pane, &target.row, width, window, cx));
+        } else if self.panel == Panel::Scope {
+            root = root.child(self.scope_panel(window, cx));
         } else if self.panel != Panel::None {
             root = root.child(self.panel_view(window, cx));
         }

@@ -853,6 +853,34 @@ and a new kind of list copies it.
   use the control fill so the shortcuts stand out from the counts beside
   headings. Neutral is for the second action of a dialog or a form.
 
+## Review scope
+
+The title bar opens Review Scope with a Quiet button. In the diff, S opens
+it too. The picker uses the same modal and arrow-driven rows as the command
+palette. Everything stays available. A disabled row explains why the other
+choices cannot run. From excludes its tree. To includes its tree and starts
+at the installed head. The picker checks the endpoint in use separately from
+the keyboard cursor. It never treats adjacent rows as parent and child.
+Local choices act on the first press, including keys typed while the
+commit list loads. Opening the picker for a GitHub pull request checks
+its history on GitHub. A comparison that reads GitHub or a confirmation
+that saves local history requires the whole row to stay visible through
+release. A clipped row reveals itself without starting that action.
+
+A comparison keeps the source, scope name, short revisions, Read-only label
+and Everything action in view. The file and line totals describe the entire
+comparison. Filtering narrows the tree, not those totals. Find and Copy use
+only this patch. Everything restores the full reader, including its filter,
+selection, scroll position and keyboard focus. Return there to follow line
+markers, comment, load images, mark files or submit a review. Refresh leaves the comparison and checks the
+original source. Opening a saved review starts in Everything.
+
+Since Last Review uses only a confirmed submission saved for this GitHub
+pull request and reviewer. For a local Git comparison, Mark Review Done
+records the installed head locally. It sends nothing and changes no file
+marks. To continue a local review on a new head, choose its earlier tip at
+the same root and base. Nothing links reviews just because their paths match.
+
 ## Where the pieces came from
 
 The contrast maths and the solved inks are ported from rex-ox at commit

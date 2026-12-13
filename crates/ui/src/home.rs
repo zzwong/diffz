@@ -124,6 +124,7 @@ impl HomeState {
 
 impl Workbench {
     pub(crate) fn enter_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_scope();
         if matches!(self.loading_request, Some(OpenRequest::Resume(_))) {
             self.cancel_source_selection();
         }

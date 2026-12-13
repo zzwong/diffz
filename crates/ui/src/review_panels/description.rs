@@ -49,7 +49,8 @@ impl ReviewUrl {
 
 impl Workbench {
     fn showing_description(&self) -> bool {
-        self.active.is_some()
+        !self.scoped()
+            && self.active.is_some()
             && !self.showing_home
             && self.inspector_visible
             && matches!(
@@ -543,6 +544,9 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.scoped() {
+            return;
+        }
         if load {
             if let Some(Part::Image(p)) = self
                 .media
