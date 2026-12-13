@@ -150,9 +150,11 @@ fn parse(raw: &str, start: usize, collect: bool) -> Option<Tag<'_>> {
             rest = tail;
             value
         } else {
-            let end = rest.find(|c: char| c.is_ascii_whitespace() || c == '>')?;
+            // Callers retry at the next '<'. Scanning past it would revisit
+            // the same suffix for every incomplete attribute.
+            let end = rest.find(|c: char| c.is_ascii_whitespace() || matches!(c, '<' | '>'))?;
             let (value, tail) = rest.split_at(end);
-            if value.contains('<') {
+            if tail.starts_with('<') {
                 return None;
             }
             rest = tail;

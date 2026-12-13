@@ -889,6 +889,51 @@ fn hidden_image_examples_also_withhold_nested_data() {
 }
 
 #[test]
+fn repeated_incomplete_attributes_do_not_rescan_the_body() {
+    use std::time::{Duration, Instant};
+
+    let body = "<a/x=".repeat(13_107);
+    let start = Instant::now();
+    assert_eq!(super::super::visible_markdown(&body), body);
+    let preview = start.elapsed();
+
+    let start = Instant::now();
+    assert!(html::tags(&body, 0, &[]).is_empty());
+    let tags = start.elapsed();
+
+    let start = Instant::now();
+    assert!(html::containers(&body, &[], &[]).is_empty());
+    let containers = start.elapsed();
+
+    // Allow slow debug builds plenty of room without allowing a full
+    // suffix scan at each of the 13,107 openers.
+    assert!(
+        preview.max(tags).max(containers) < Duration::from_secs(2),
+        "preview: {preview:?}, tags: {tags:?}, containers: {containers:?}"
+    );
+}
+
+#[test]
+fn malformed_attributes_leave_adjacent_markup_intact() {
+    let raw =
+        "<a/x=é<!-- hidden --><a href=notes title='<!--'>Read</a><img src=data:image/png,DEMO>";
+    assert_eq!(
+        super::super::visible_markdown(raw),
+        "<a/x=é<a href=notes title='<!--'>Read</a>[image]"
+    );
+    assert_eq!(
+        filter_media(raw, |_| false),
+        "<a/x=é<!-- hidden --><a href=notes title='<!--'>Read</a>[Image unavailable]"
+    );
+    let containers = html::containers(raw, &[], &[]);
+    assert_eq!(containers.len(), 1);
+    assert_eq!(
+        &raw[containers[0].clone()],
+        "<a href=notes title='<!--'>Read</a>"
+    );
+}
+
+#[test]
 fn deep_image_and_html_nesting_stays_text_only() {
     let raw = format!(
         "{}![Grid](data:image/png,DEMO){}",
