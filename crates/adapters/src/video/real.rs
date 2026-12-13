@@ -1,5 +1,5 @@
 //! Opt-in only. Use the installed muxer, not the parser tests' box builder.
-use super::{Result, decoder};
+use super::Result;
 use diffz_core::{media::video::*, provider::Cancellation};
 use sha2::{Digest, Sha256};
 use std::{
@@ -12,7 +12,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn synthetic(profile: &str, varying: bool) -> Vec<u8> {
+fn decoder() -> std::sync::Arc<dyn Decoder> {
+    let (path, codec) = super::discover().unwrap();
+    eprintln!("decoder {} ({})", path.display(), codec.unwrap());
+    super::decoder().unwrap()
+}
+
+fn synthetic(profile: &str, varying: bool, fps: u32) -> Vec<u8> {
     // The muxer must seek to relocate moov. An anonymous RAM descriptor lets
     // it do so without creating a media file in the filesystem.
     // SAFETY: the name is NUL-terminated; take ownership only on success.
@@ -20,7 +26,13 @@ fn synthetic(profile: &str, varying: bool) -> Vec<u8> {
     assert!(fd >= 0);
     // SAFETY: fd is fresh and exclusively owned by this File.
     let file = unsafe { File::from_raw_fd(fd) };
-    let mut command = Command::new(super::ffmpeg_in(&std::env::var_os("PATH").unwrap()).unwrap());
+    // A decoder-only installation can consume samples from a separate encoder.
+    let generator = std::env::var_os("DIFFZ_TEST_FFMPEG_GENERATOR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| super::ffmpeg_in(&std::env::var_os("PATH").unwrap()).unwrap());
+    assert!(generator.is_absolute());
+    eprintln!("generator {} at {fps} fps", generator.display());
+    let mut command = Command::new(generator);
     command.env_clear().args([
         "-v",
         "error",
@@ -28,7 +40,7 @@ fn synthetic(profile: &str, varying: bool) -> Vec<u8> {
         "-f",
         "lavfi",
         "-i",
-        "testsrc2=size=1280x720:rate=10",
+        &format!("testsrc2=size=1280x720:rate={fps}"),
     ]);
     if varying {
         command.args([
@@ -43,7 +55,7 @@ fn synthetic(profile: &str, varying: bool) -> Vec<u8> {
     let mut generator = command
         .args([
             "-frames:v",
-            "40",
+            &if fps == 10 { 40 } else { fps }.to_string(),
             "-c:v",
             "libx264",
             "-profile:v",
@@ -108,11 +120,31 @@ fn next(reader: &mut dyn Frames) -> Frame {
 }
 
 #[test]
-#[ignore = "needs ffmpeg with libx264, lavfi and the native h264 decoder"]
+#[ignore = "needs a local H.264 decoder and a lavfi/libx264 generator"]
+fn fractional_rate_posters_have_pixels_but_no_clip() {
+    let tool = decoder();
+    for fps in [30, 60] {
+        let bytes = synthetic("baseline", false, fps);
+        let poster = tool.poster(bytes, &Cancellation::default()).unwrap();
+        assert!(poster.clip.is_none());
+        assert_eq!(poster.bgra.len(), FRAME_BYTES);
+        let pixels = poster.bgra.as_chunks::<4>().0;
+        assert!(pixels.iter().all(|p| p[3] == 255));
+        assert!(pixels.iter().any(|p| p[0] != p[2]));
+        eprintln!(
+            "{fps} fps still, {} bytes {:02x?}",
+            poster.bgra.len(),
+            Sha256::digest(&poster.bgra)
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs a local H.264 decoder and a lavfi/libx264 generator"]
 fn poster_timing_steps_and_restart_hashes() {
-    let tool = decoder().unwrap();
+    let tool = decoder();
     for (profile, varying) in [("baseline", false), ("main", false), ("high", true)] {
-        let mut bytes = synthetic(profile, varying);
+        let mut bytes = synthetic(profile, varying, 10);
         let start = Instant::now();
         let Poster { bgra, clip } = tool
             .poster(bytes.clone(), &Cancellation::default())
@@ -201,8 +233,7 @@ impl Drop for Live<'_> {
 #[ignore = "one minute of paced synthetic playback with local ffmpeg"]
 fn paced_residency() {
     let poster = decoder()
-        .unwrap()
-        .poster(synthetic("high", false), &Cancellation::default())
+        .poster(synthetic("high", false, 10), &Cancellation::default())
         .unwrap();
     let mut owner = poster.clip.unwrap().open();
     let live = Cell::new(0);
