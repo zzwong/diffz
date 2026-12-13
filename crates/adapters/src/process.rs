@@ -1,6 +1,6 @@
 //! Process execution has fixed limits and no shell. Errors omit arguments; captured stderr is only
 //! shown through the bounded, redacted `stderr_excerpt`.
-//! On Unix, the process group and the detached session are this component's unsafe boundaries.
+//! On Unix, process groups, exit notification and detached sessions are this component's unsafe boundaries.
 use crate::{AdapterError, Result};
 use diffz_core::provider::Cancellation;
 use std::{
@@ -9,11 +9,7 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -69,6 +65,95 @@ impl ChildGuard {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+
+    /// Reuse the stdin or protocol worker to observe exit. Each worker owns
+    /// one sender until it has published its result. The last sender dropping
+    /// wakes the supervisor, even if the child exited before its pipes closed.
+    fn on_exit<T: Send + 'static>(
+        &self,
+        done: mpsc::Sender<Limit>,
+        io: impl FnOnce() -> T + Send + 'static,
+    ) -> mpsc::Receiver<T> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let pid = self.0.id();
+        thread::spawn(move || {
+            let result = io();
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            wait_for_exit(pid);
+            let _ = tx.send(result);
+            drop(done);
+        });
+        rx
+    }
+
+    /// Only reap once all pipes have finished. A descendant may hold a pipe
+    /// open after the leader exits, and cancellation still needs the group.
+    fn complete(
+        &mut self,
+        events: mpsc::Receiver<Limit>,
+        cancel: &Cancellation,
+        deadline: Duration,
+    ) -> Result<Option<ExitStatus>> {
+        let start = Instant::now();
+        let mut finished = false;
+        loop {
+            if cancel.cancelled() {
+                self.terminate();
+                return Err("process cancelled".into());
+            }
+            let remaining = deadline.saturating_sub(start.elapsed());
+            if remaining.is_zero() {
+                self.terminate();
+                return Err("process deadline exceeded; child group terminated".into());
+            }
+            // The timeout bounds cancellation latency. Completion and overflow
+            // wake us immediately instead of waiting for the next tick.
+            let timeout = remaining.min(Duration::from_millis(5));
+            if finished {
+                if let Some(status) = self.0.try_wait()? {
+                    return Ok(Some(status));
+                }
+                // Fallback where exit notification is unavailable or failed.
+                thread::sleep(timeout);
+                continue;
+            }
+            match events.recv_timeout(timeout) {
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => finished = true,
+                Ok(limit) => {
+                    self.terminate();
+                    return match limit {
+                        Limit::Stdout => Ok(None),
+                        Limit::Stderr => Err(OUTPUT_LIMIT.into()),
+                    };
+                }
+            }
+        }
+    }
+}
+
+/// Observe exit without reaping. ChildGuard alone reaps or terminates the
+/// process. On an unsupported syscall the supervisor falls back to try_wait.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn wait_for_exit(pid: u32) {
+    let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::uninit();
+    loop {
+        // SAFETY: pid comes from the spawned child. waitid writes to a valid,
+        // aligned siginfo_t buffer which is never read, including on error.
+        let result = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid,
+                info.as_mut_ptr(),
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        if result == 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
+        {
+            break;
+        }
+    }
 }
 impl Drop for ChildGuard {
     fn drop(&mut self) {
@@ -89,10 +174,16 @@ impl Drop for VideoDrains {
     }
 }
 
+enum Limit {
+    Stdout,
+    Stderr,
+}
+
 fn drain(
     mut pipe: impl Read + Send + 'static,
     cap: usize,
-    overflow: Arc<AtomicBool>,
+    done: mpsc::Sender<Limit>,
+    limit: Limit,
     drains: Option<&mut VideoDrains>,
 ) -> mpsc::Receiver<std::io::Result<Vec<u8>>> {
     let (tx, rx) = mpsc::sync_channel(1);
@@ -107,7 +198,7 @@ fn drain(
                     break;
                 }
                 if out.len().saturating_add(n) > cap {
-                    overflow.store(true, Ordering::SeqCst);
+                    let _ = done.send(limit);
                     return Err(std::io::Error::other("output limit"));
                 }
                 // Grow in powers of two up to the exact remaining cap. Even a
@@ -125,6 +216,7 @@ fn drain(
             Ok(out)
         })();
         let _ = tx.send(result);
+        drop(done);
     });
     if let Some(drains) = drains {
         drains.0.push(handle);
@@ -217,53 +309,25 @@ impl Runner {
         + 'static,
     ) -> Result<(ExitStatus, Result<T>)> {
         let mut child = Self::spawn(&request, &cancel, false)?;
-        let overflow = Arc::new(AtomicBool::new(false));
+        let (done, events) = mpsc::channel();
         let stderr = drain(
             child.0.stderr.take().ok_or("stderr pipe unavailable")?,
             request.stderr_limit,
-            overflow.clone(),
+            done.clone(),
+            Limit::Stderr,
             None,
         );
         let stdin = child.0.stdin.take().ok_or("stdin pipe unavailable")?;
         let stdout = child.0.stdout.take().ok_or("stdout pipe unavailable")?;
-        let (tx, rx) = mpsc::sync_channel(1);
-        thread::spawn(move || {
-            let reply = protocol(stdin, stdout);
-            let _ = tx.send((reply, stderr.recv()));
-        });
-        let start = Instant::now();
-        let mut reply = None;
-        loop {
-            if cancel.cancelled() {
-                child.terminate();
-                return Err("process cancelled".into());
-            }
-            if start.elapsed() >= request.deadline {
-                child.terminate();
-                return Err("process deadline exceeded; child group terminated".into());
-            }
-            if overflow.load(Ordering::SeqCst) {
-                child.terminate();
-                return Err(OUTPUT_LIMIT.into());
-            }
-            if let Some(result) = reply.take() {
-                if let Some(status) = child.0.try_wait()? {
-                    return Ok((status, result));
-                }
-                // Both streams closed just before exit. Never block on wait().
-                reply = Some(result);
-                thread::sleep(Duration::from_micros(100));
-            } else {
-                match rx.recv_timeout(Duration::from_millis(5)) {
-                    Ok((result, stderr)) => {
-                        stderr.map_err(|_| "stderr pipe unavailable")??;
-                        reply = Some(result);
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {}
-                    Err(_) => return Err("process protocol interrupted".into()),
-                }
-            }
-        }
+        let reply = child.on_exit(done, move || protocol(stdin, stdout));
+        let status = child
+            .complete(events, &cancel, request.deadline)?
+            .ok_or(OUTPUT_LIMIT)?;
+        stderr.recv().map_err(|_| "stderr pipe unavailable")??;
+        Ok((
+            status,
+            reply.recv().map_err(|_| "process protocol interrupted")?,
+        ))
     }
 
     fn execute(
@@ -274,82 +338,42 @@ impl Runner {
     ) -> Result<Option<ProcessOutput>> {
         let mut drains = video.then(VideoDrains::default);
         let mut child = Self::spawn(&request, &cancel, isolated)?;
-        let stdout_overflow = Arc::new(AtomicBool::new(false));
-        let stderr_overflow = Arc::new(AtomicBool::new(false));
+        let (done, events) = mpsc::channel();
         let stdout = drain(
             child.0.stdout.take().ok_or("stdout pipe unavailable")?,
             request.stdout_limit,
-            stdout_overflow.clone(),
+            done.clone(),
+            Limit::Stdout,
             drains.as_mut(),
         );
         let stderr = drain(
             child.0.stderr.take().ok_or("stderr pipe unavailable")?,
             request.stderr_limit,
-            stderr_overflow.clone(),
+            done.clone(),
+            Limit::Stderr,
             drains.as_mut(),
         );
         let mut stdin = child.0.stdin.take().ok_or("stdin pipe unavailable")?;
-        let (tx, rx) = mpsc::sync_channel(1);
-        thread::spawn(move || {
+        let input = child.on_exit(done, move || {
             let result = stdin.write_all(&request.stdin);
             drop(stdin);
-            let _ = tx.send(result);
+            result
         });
-        let start = Instant::now();
-        let (mut out, mut err, mut input, mut status) = (None, None, None, None);
-        loop {
-            if cancel.cancelled() {
-                child.terminate();
-                return Err("process cancelled".into());
-            }
-            if start.elapsed() > request.deadline {
-                child.terminate();
-                return Err("process deadline exceeded; child group terminated".into());
-            }
-            if out.is_none()
-                && let Ok(v) = stdout.try_recv()
-            {
-                out = Some(v)
-            }
-            if err.is_none()
-                && let Ok(v) = stderr.try_recv()
-            {
-                err = Some(v)
-            }
-            if input.is_none()
-                && let Ok(v) = rx.try_recv()
-            {
-                input = Some(v)
-            }
-            if status.is_none() {
-                status = child.0.try_wait()?;
-            }
-            // Check after polling the pipes so even a short-lived child reports overflow
-            // rather than a generic pipe error. A noisy stderr says nothing about body size.
-            if stdout_overflow.load(Ordering::SeqCst) {
-                child.terminate();
-                return Ok(None);
-            }
-            if stderr_overflow.load(Ordering::SeqCst) {
-                child.terminate();
-                return Err(OUTPUT_LIMIT.into());
-            }
-            if let (Some(s), Some(_), Some(_), Some(_)) = (&status, &out, &err, &input) {
-                let s = *s;
-                let stdout = out.take().ok_or("missing stdout result")??;
-                let stderr = err.take().ok_or("missing stderr result")??;
-                // A rejected command may close its pipe; on success, that condition is an error.
-                if s.success() {
-                    input.take().ok_or("missing stdin result")??;
-                }
-                return Ok(Some(ProcessOutput {
-                    status: s,
-                    stdout,
-                    stderr,
-                }));
-            }
-            thread::sleep(Duration::from_millis(5));
+        let Some(status) = child.complete(events, &cancel, request.deadline)? else {
+            return Ok(None);
+        };
+        let stdout = stdout.recv().map_err(|_| "missing stdout result")??;
+        let stderr = stderr.recv().map_err(|_| "missing stderr result")??;
+        let input = input.recv().map_err(|_| "missing stdin result")?;
+        // A rejected command may close its pipe; on success, that condition is an error.
+        if status.success() {
+            input?;
         }
+        Ok(Some(ProcessOutput {
+            status,
+            stdout,
+            stderr,
+        }))
     }
 }
 /// Starts `executable` in a session of its own with null stdin and stdout and its stderr on
