@@ -17,7 +17,18 @@ fn capture(root: &Path) -> (Services, Snapshot) {
     write_executable(
         &git,
         r#"#!/bin/sh
-if test "$1" = --version && test -f "$0.version"; then exec cat "$0.version"; fi
+if test -f "$0.version"; then
+    version=$(cat "$0.version")
+    echo "$*" >> "$0.calls"
+    for arg do
+        case "$version:$arg" in
+            2.39.*:--attr-source=*) exit 129 ;;
+            2.39.*Apple*:--no-lazy-fetch|2.43.0:--no-lazy-fetch|2.44.0:--no-lazy-fetch) exit 129 ;;
+            2.45.0.denied:rev-parse) exit 128 ;;
+            *:--version) echo "git version $version"; exit 0 ;;
+        esac
+    done
+fi
 export GIT_TRACE2_EVENT="$0.trace"
 exec git "$@"
 "#,
@@ -38,33 +49,72 @@ exec git "$@"
 
 #[test]
 fn local_scope_checks_the_configured_git_without_limiting_capture() {
-    for v in ["git version 2.39.5 (Apple Git-154)", "git version 2.43.0"] {
-        let dir = tempfile::tempdir().unwrap();
-        let version = dir.path().join("git.version");
+    let dir = tempfile::tempdir().unwrap();
+    let version = dir.path().join("git.version");
+    let calls = dir.path().join("git.calls");
+    let (s, first) = capture(dir.path());
+    let cancel = Cancellation::default;
+    let done = LocalAction::Done { expected: None };
+    s.local_review(&first, done.clone(), cancel()).unwrap();
+    let tip = s.scope_options(&first, cancel()).unwrap().since.unwrap();
+
+    fs::write(&version, "2.44.0").unwrap();
+    let request = OpenRequest::LocalGit {
+        root: dir.path().join("repo"),
+        base: "A".into(),
+        head: "C".into(),
+    };
+    let shot = s.open(request, cancel()).unwrap().snapshot;
+    let act = |action| s.local_review(&shot, action, cancel());
+    let compare = |scope| s.compare_scope(&shot, scope, cancel());
+    let range = ReviewScope::Range {
+        from: tip.head.clone(),
+        to: Oid::parse(shot.local_head.as_deref().unwrap()).unwrap(),
+    };
+    for v in [
+        "2.44.0",
+        "2.43.0",
+        "2.39.5 (Apple Git-154)",
+        "2.39.5.partial",
+    ] {
         fs::write(&version, v).unwrap();
-        let (services, shot) = capture(dir.path());
-        let cancel = Cancellation::default();
-        let error = services.scope_options(&shot, cancel.clone()).unwrap_err();
-        assert_eq!(error, GitVersion);
-        assert!(error.to_string().contains("Git 2.44"));
+        fs::write(&calls, "").unwrap();
+        let error = s.scope_options(&shot, cancel()).unwrap_err();
+        assert_eq!(error, GitVersion, "{v}");
+        assert!(error.to_string().contains("Git 2.45"));
+        assert_eq!(act(done.clone()), Err(error));
+        assert_eq!(act(LocalAction::Continue(tip.clone())), Err(error));
+        assert_eq!(compare(range.clone()).unwrap_err(), error);
+        assert_eq!(compare(ReviewScope::Since(tip.clone())).unwrap_err(), error);
+        assert!(compare(ReviewScope::Everything).unwrap().is_none());
         assert_eq!(
-            services.local_review(&shot, LocalAction::Done { expected: None }, cancel.clone()),
-            Err(error)
+            fs::read_to_string(&calls).unwrap(),
+            "--no-lazy-fetch --attr-source=HEAD --version\n".repeat(5)
         );
-        assert!(
-            services
-                .compare_scope(&shot, ReviewScope::Everything, cancel.clone())
-                .unwrap()
-                .is_none()
-        );
-        for current in ["git version 2.44.0", "git version 2.56.1"] {
-            fs::write(&version, current).unwrap();
-            assert_eq!(
-                services.scope_options(&shot, cancel.clone()).unwrap().since,
-                Err(NoCompletion)
-            );
-        }
     }
+    fs::write(&version, "2.43.0.backport").unwrap();
+    assert_eq!(
+        s.scope_options(&shot, cancel()).unwrap().since,
+        Err(NoCompletion)
+    );
+    act(LocalAction::Continue(tip.clone())).unwrap();
+    assert!(compare(range).unwrap().is_some());
+    assert!(compare(ReviewScope::Since(tip.clone())).unwrap().is_some());
+    act(LocalAction::Done {
+        expected: Some(tip),
+    })
+    .unwrap();
+}
+
+#[test]
+fn rejected_reads_and_cancellation_are_not_version_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, shot) = capture(dir.path());
+    fs::write(dir.path().join("git.version"), "2.45.0.denied").unwrap();
+    let cancel = Cancellation::default();
+    assert_eq!(s.scope_options(&shot, cancel.clone()).unwrap_err(), Read);
+    cancel.cancel();
+    assert_eq!(s.scope_options(&shot, cancel).unwrap_err(), Cancelled);
 }
 
 #[test]

@@ -9,7 +9,7 @@ pub enum Unavailable {
     #[error("This source does not support review scope.")]
     Unsupported,
     #[error(
-        "Local review history and ranges require Git 2.44 or later to prevent automatic downloads."
+        "Local review history and ranges require --no-lazy-fetch and --attr-source (Git 2.45 or later)."
     )]
     GitVersion,
     #[error("The repository or reviewer identity is missing.")]

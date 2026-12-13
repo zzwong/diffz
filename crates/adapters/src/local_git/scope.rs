@@ -36,25 +36,18 @@ impl LocalGit {
         );
     }
 
-    // A config check for promisor remotes can go stale between Git processes.
-    // Require the switch on every object read, even for an apparently full clone.
-    fn check_version(&self, cancel: &Cancellation) -> ScopeResult<()> {
-        let mut request = ProcessRequest::new(self.program.clone()).args(["--version"]);
+    // Git parses global options before --version without opening a repository.
+    // Probe the flags themselves so vendor backports work too.
+    fn check_options(&self, cancel: &Cancellation) -> ScopeResult<()> {
+        let mut request = ProcessRequest::new(self.program.clone()).args([
+            "--no-lazy-fetch",
+            "--attr-source=HEAD",
+            "--version",
+        ]);
         request.deadline = Duration::from_secs(5);
         request.stdout_limit = 1024;
         let output = Runner::run(request, cancel.clone()).map_err(|_| Read)?;
-        let version = std::str::from_utf8(&output.stdout)
-            .ok()
-            .and_then(|s| s.strip_prefix("git version "))
-            .and_then(|s| s.split_whitespace().next())
-            .and_then(|s| {
-                let mut parts = s.split('.');
-                Some((
-                    parts.next()?.parse::<u32>().ok()?,
-                    parts.next()?.parse::<u32>().ok()?,
-                ))
-            });
-        if !output.status.success() || version < Some((2, 44)) {
+        if !output.status.success() {
             return Err(GitVersion);
         }
         Ok(())
@@ -85,7 +78,7 @@ impl LocalGit {
             return Err(Changed);
         }
         self.refuse_inside(root).map_err(|_| Changed)?;
-        self.check_version(cancel)?;
+        self.check_options(cancel)?;
         let raw = self
             .run(
                 root,

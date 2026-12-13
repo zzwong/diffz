@@ -214,18 +214,24 @@ commit opens against the empty tree. A range of more than 500 commits lists the
 newest 500 and says the list is truncated. `--staged` and `--worktree` reviews
 have no commit range, so they show no list.
 
-The local review history and range APIs require Git 2.44 or later for
-`--no-lazy-fetch`. They read local objects without fetching missing ones or
-following replacement objects or grafts. This requirement does not apply to
-opening a local comparison.
+Local review history and ranges require `--no-lazy-fetch` and `--attr-source`.
+Upstream Git supports both starting with Git 2.45. diffz checks both options
+before reading objects, so builds with backports also work. These reads never
+fetch missing objects or follow replacement objects or grafts. Opening a
+local comparison has no new Git requirement.
 
 Done and Continue rebuild the comparison at its saved commit IDs with the
 same Git options as the original capture. They respect worktree attributes
 and submodule ignore settings. If the resulting patch differs from the saved
 patch, even after reopening, diffz leaves history unchanged. Restore the
-settings or open a fresh comparison. Range and Since instead use attributes
-from the destination commit and include changed submodule pointers. Git's
-`.git/info/attributes` overrides still apply.
+settings or open a fresh comparison.
+
+An ordinary comparison can inherit `GIT_CONFIG_PARAMETERS`, but pinned reads
+ignore it. If those overrides change the patch, Done and Continue refuse to
+update history. Use repository or global Git settings instead.
+
+Range and Since use attributes from the destination commit and include
+changed submodule pointers. Git's `.git/info/attributes` overrides still apply.
 
 ### Publishing reviews
 
