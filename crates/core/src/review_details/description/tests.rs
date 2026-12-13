@@ -512,6 +512,97 @@ fn filtered_previews(raw: &str, excerpt: &str) -> [String; 2] {
     [text.clone(), super::super::visible_markdown(&stored)]
 }
 
+fn preview_destinations(tree: &Node) -> Vec<&str> {
+    let doc = markup::Document::new(tree);
+    doc.nodes
+        .into_iter()
+        .filter_map(|node| match node {
+            Node::Link(link) => Some(link.url.as_str()),
+            Node::LinkReference(link) => {
+                Some(doc.definitions[link.identifier.as_str()].url.as_str())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn withheld_autolinks_identify_signed_wrappers_before_substitution() {
+    let image = "https://private-user-images.githubusercontent.com/1/thumb.png?jwt=X";
+    let demo = "https://example.com/demo";
+    let notes = "https://example.com/notes?jwt=term";
+    for (source, label) in [
+        (format!("Watch <{image}>"), format!("Watch {UNAVAILABLE}")),
+        (
+            format!("Watch {image} here"),
+            format!("Watch {UNAVAILABLE} here"),
+        ),
+        (format!("Watch `{image}`"), format!("Watch {UNAVAILABLE}")),
+        (
+            "Watch\n<https://example.org/thumb.png?jwt=X>".into(),
+            format!("Watch\n{UNAVAILABLE}"),
+        ),
+    ] {
+        let signed = format!("{demo}?jwt=DEMO_WRAP");
+        let raw = format!(
+            "[{source}]({signed}) and [{source}][private]\n\n\
+             [{source}]({demo}) and [{source}][public] and [Notes]({notes})\n\n\
+             [private]: {signed}\n[public]: {demo}"
+        );
+        let excerpt = format!(
+            "{label} {UNAVAILABLE} and {label} {UNAVAILABLE}\n\n\
+             [{label}]({demo}) and [{label}][public] and [Notes]({notes})\n\n\n[public]: {demo}"
+        );
+        for preview in filtered_previews(&raw, &excerpt) {
+            let tree = markdown::to_mdast(&preview, &markdown::ParseOptions::gfm()).unwrap();
+            assert_eq!(
+                preview_destinations(&tree),
+                [demo, demo, notes],
+                "{preview}"
+            );
+            assert!(!preview.contains("jwt=X"));
+        }
+    }
+}
+
+#[test]
+fn withheld_caption_filenames_stay_literal_in_both_previews() {
+    let guide = "https://example.com/guide";
+    let image = "![Still](https://example.org/preview.png?jwt=X)";
+    for name in [
+        "_demo_.mp4",
+        "__part__-2.MOV",
+        "_été_.webm",
+        "~clip~.mp4",
+        "*take*.mov",
+    ] {
+        let url = format!("https://github.com/user-attachments/assets/{name}");
+        for address in [format!("<{url}>"), url.clone(), url.replace(':', "&colon;")] {
+            let label = format!("Caption\n{address}\n{UNAVAILABLE}");
+            for (target, excerpt, tail, links) in [
+                (guide, format!("[{label}]({guide})"), "", vec![guide]),
+                (
+                    "https://example.com/guide?jwt=DEMO",
+                    format!("{label} {UNAVAILABLE}"),
+                    " [Image unavailable]",
+                    vec![],
+                ),
+            ] {
+                let raw = format!("[Caption\n{address}\n{image}]({target})");
+                for preview in filtered_previews(&raw, &excerpt) {
+                    let tree =
+                        markdown::to_mdast(&preview, &markdown::ParseOptions::gfm()).unwrap();
+                    assert_eq!(
+                        tree.to_string(),
+                        format!("Caption\n{url}\n{UNAVAILABLE}{tail}")
+                    );
+                    assert_eq!(preview_destinations(&tree), links);
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn withheld_wrapper_keeps_adjacent_prose_out_of_reference_definitions() {
     let shot = "https://private-user-images.githubusercontent.com/1/shot.PNG?jwt=DEMO";

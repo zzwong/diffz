@@ -381,6 +381,56 @@ fn signed_demo_wrappers_do_not_survive_with_the_thumbnail() {
 }
 
 #[test]
+fn withheld_autolink_wrappers_in_home_sqlite_and_resume() {
+    let image = "https://private-user-images.githubusercontent.com/1/thumb.png?jwt=X";
+    let demo = "https://example.com/demo";
+    let wrapper = format!("{demo}?jwt=DEMO_WRAP");
+    let body = format!(
+        "[Watch <{image}>]({wrapper})\n\n[Watch <{image}>][demo]\n\n[demo]: {wrapper}\n\n\
+         [Watch <{image}>]({demo})\n\n[Watch <{image}>][guide]\n\n[guide]: {demo}"
+    );
+    let hidden = "Watch [Image unavailable] [Image unavailable]";
+    let label = "[Watch [Image unavailable]]";
+    let safe =
+        format!("{hidden}\n\n{hidden}\n\n\n\n{label}({demo})\n\n{label}[guide]\n\n[guide]: {demo}");
+    let saved = check_description(&Fixture::new(), &body, &safe);
+    let expected = safe.replace(&format!("{label}[guide]"), &format!("{label}({demo})"));
+    assert!(matches!(&description::blocks(&saved)[..], [Block::Text(t)] if t == &expected));
+}
+
+#[test]
+fn withheld_caption_filenames_after_offline_resume() {
+    let f = Fixture::new();
+    let clip = "https://github.com/user-attachments/assets/_demo_.mp4";
+    let guide = "https://example.com/guide";
+    let body = format!(
+        "[Caption\n<{clip}>\n![Still]({FIRST})]({guide})\n\n\
+         [Caption\n{clip}\n![Still]({FIRST})]({guide}?jwt=DEMO_WRAP)\n\n{clip}"
+    );
+    let saved = f.open(&body);
+    fs::remove_file(f.dir.path().join("gh")).unwrap();
+    let resumed = f
+        .services
+        .open(
+            OpenRequest::Resume(saved.id.clone()),
+            Cancellation::default(),
+        )
+        .unwrap();
+    let literal = clip.replace(':', "\\:").replace('_', "\\_");
+    let expected = format!(
+        "[Caption\n{literal}\n[Image unavailable]]({guide})\n\n\
+         Caption\n{literal}\n[Image unavailable] [Image unavailable]\n\n"
+    );
+    for snapshot in [saved, Arc::new(resumed.snapshot)] {
+        assert!(
+            matches!(&description::blocks(&snapshot)[..], [Block::WithVideos(p)]
+            if matches!(&p[..], [description::Passage::Text(t), description::Passage::Video { name, .. }] if t == &expected && name == "_demo_.mp4"))
+        );
+    }
+    assert!(f.calls().is_empty());
+}
+
+#[test]
 fn nested_destinations_stay_out_of_home_and_inflated_snapshots() {
     let f = Fixture::new();
     let body = format!(

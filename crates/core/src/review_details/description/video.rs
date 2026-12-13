@@ -210,6 +210,13 @@ pub(super) fn caption(
             continue;
         }
         edits.push((start + colon.start..start + colon.end, "\\:"));
+        // Without the autolink, inline Markdown can consume filename
+        // punctuation (for example, emphasis in `_demo_.mp4`). Character
+        // references already decode as literal text.
+        for (offset, _) in raw.match_indices(['_', '*', '~', '`', '[', ']', '<', '>', '\\']) {
+            let at = start + offset;
+            edits.push((at..at, "\\"));
+        }
         if angle.is_some() {
             // Autolink delimiters aren't part of the visible address.
             let end = start + raw.len();

@@ -336,13 +336,12 @@ fn filter(body: &str, signed: fn(&str) -> bool, plain: bool) -> String {
     // GFM can treat a browser-readable unquoted srcset as prose. Scan complete
     // tags independently, excluding literal code, before classifying wrappers.
     let tags = html::tags(body, 0, &code);
-    // A signed upload can be a bare line inside the label rather than an image node.
+    let sensitive = |url: &str, media: bool| {
+        embedded(url, media)
+            || video::credentialed(url)
+            || (signed(url) && (media || image_address(url)))
+    };
     let mut images = BTreeSet::new();
-    for (range, edit) in &edits {
-        if matches!(edit, Replacement::Unavailable(Media::Image)) {
-            images.insert(range.start);
-        }
-    }
     for &node in &doc.nodes {
         let Some(range) = span(node) else {
             return UNAVAILABLE.into();
@@ -351,6 +350,18 @@ fn filter(body: &str, signed: fn(&str) -> bool, plain: bool) -> String {
         match node {
             Node::Image(_) | Node::ImageReference(_) => {
                 images.insert(range.start);
+            }
+            // A label can contain an autolink or literal address instead of
+            // an image node. Decide these leaves before their enclosing links.
+            Node::Link(l) if !raw.starts_with('[') && sensitive(&l.url, false) => {
+                edits.push((range, Replacement::Unavailable(Media::for_link(&l.url))));
+            }
+            Node::InlineCode(c)
+                if !c.value.contains(char::is_whitespace)
+                    && signed(&c.value)
+                    && image_address(&c.value) =>
+            {
+                edits.push((range, Replacement::Unavailable(Media::for_link(&c.value))));
             }
             Node::Html(_) => {
                 if let Some(comment) = raw.strip_prefix("<!--").and_then(|s| s.strip_suffix("-->"))
@@ -371,6 +382,11 @@ fn filter(body: &str, signed: fn(&str) -> bool, plain: bool) -> String {
             _ => (),
         }
     }
+    for (range, edit) in &edits {
+        if matches!(edit, Replacement::Unavailable(Media::Image)) {
+            images.insert(range.start);
+        }
+    }
     for tag in &tags {
         if matches!(tag.kind, Kind::Image | Kind::Source) {
             images.insert(tag.span.start);
@@ -384,11 +400,6 @@ fn filter(body: &str, signed: fn(&str) -> bool, plain: bool) -> String {
             doc.image_labels.insert(&link.identifier);
         }
     }
-    let sensitive = |url: &str, media: bool| {
-        embedded(url, media)
-            || video::credentialed(url)
-            || (signed(url) && (media || image_address(url)))
-    };
     filter_html(&tags, body.len(), wraps_image, sensitive, &mut edits);
     // Classify a long definition once, regardless of the number of shortcuts.
     let sensitive_def =
@@ -407,13 +418,10 @@ fn filter(body: &str, signed: fn(&str) -> bool, plain: bool) -> String {
                 edits.push((range, Replacement::Remove));
                 continue;
             }
-            Node::Link(l) => sensitive(&l.url, wraps_image(range.clone())),
-            Node::LinkReference(l) => labels.contains(l.identifier.as_str()),
-            Node::InlineCode(c) => {
-                !c.value.contains(char::is_whitespace)
-                    && signed(&c.value)
-                    && image_address(&c.value)
+            Node::Link(l) if body[range.clone()].starts_with('[') => {
+                sensitive(&l.url, wraps_image(range.clone()))
             }
+            Node::LinkReference(l) => labels.contains(l.identifier.as_str()),
             _ => false,
         };
         if remove {
@@ -425,10 +433,7 @@ fn filter(body: &str, signed: fn(&str) -> bool, plain: bool) -> String {
                 }
                 _ => None,
             };
-            let media = match node {
-                Node::InlineCode(c) => Media::for_link(&c.value),
-                _ => destination.map_or(Media::Image, |url| Media::for_link(url)),
-            };
+            let media = destination.map_or(Media::Image, |url| Media::for_link(url));
             let repeated = match node.children().map(Vec::as_slice) {
                 Some([Node::InlineCode(c)]) => Some(&c.value) == destination,
                 Some([Node::Text(t)]) => Some(&t.value) == destination,
