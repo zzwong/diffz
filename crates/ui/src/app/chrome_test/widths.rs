@@ -47,15 +47,13 @@ fn missed_divider_release_keeps_the_last_preview(cx: &mut TestAppContext) {
     }
 }
 
-fn miss_release(
+fn panels_with_files(
     cx: &mut TestAppContext,
+    width: f32,
     files: f32,
-    start: f32,
-    last: f32,
 ) -> (Entity<Workbench>, &mut VisualTestContext) {
     let (view, v) = rooted_workbench(cx);
-    let at = |x| point(px(x), px(300.));
-    v.simulate_resize(size(px(1360.), px(900.)));
+    v.simulate_resize(size(px(width), px(900.)));
     v.update(|w, c| {
         view.update(c, |a, c| {
             selected_review(a, c);
@@ -63,6 +61,17 @@ fn miss_release(
         });
         w.render_frame(c);
     });
+    (view, v)
+}
+
+fn miss_release(
+    cx: &mut TestAppContext,
+    files: f32,
+    start: f32,
+    last: f32,
+) -> (Entity<Workbench>, &mut VisualTestContext) {
+    let (view, v) = panels_with_files(cx, 1360., files);
+    let at = |x| point(px(x), px(300.));
     v.simulate_mouse_down(at(start), MouseButton::Left, Default::default());
     v.simulate_mouse_move(at(last), MouseButton::Left, Default::default());
     v.simulate_mouse_up(at(1400.), MouseButton::Left, Default::default());
@@ -177,6 +186,182 @@ fn clamped_divider_arrows_keep_both_preferences(cx: &mut TestAppContext) {
                 let a = view.read(c);
                 assert_eq!((a.files_width, a.overview_width), (files, overview));
             }
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn arrows_at_fractional_limits_keep_the_preferred_widths(cx: &mut TestAppContext) {
+    fractional_limit(cx, Some("right"), false);
+    fractional_limit(cx, Some("left"), false);
+}
+
+#[gpui_kit::test]
+fn drags_at_fractional_limits_keep_the_preferred_widths(cx: &mut TestAppContext) {
+    fractional_limit(cx, None, false);
+}
+
+#[gpui_kit::test]
+fn missed_releases_at_fractional_limits_keep_the_preferred_widths(cx: &mut TestAppContext) {
+    fractional_limit(cx, None, true);
+}
+
+fn fractional_limit(cx: &mut TestAppContext, arrow: Option<&str>, missed: bool) {
+    let at = |x| point(px(x), px(310.));
+    for width in [1115., 1116.] {
+        for left in [false, true] {
+            let (view, v) = panels_with_files(cx, 1360., 282.);
+            v.update(|w, c| w.drag(at(282.), at(600.), c));
+            v.simulate_resize(size(px(width), px(900.)));
+            let (files, overview) = v.update(|w, c| {
+                w.render_frame(c);
+                let a = view.read(c);
+                assert_eq!(a.files_width, width * 0.45);
+                (a.files_width, a.overview_width)
+            });
+            let (start, end) = if left {
+                (502., 550.)
+            } else {
+                (width - overview, 800.)
+            };
+            if let Some(key) = arrow {
+                v.update(|w, c| {
+                    if !left {
+                        w.drag(at(start), at(start), c);
+                    }
+                    w.press(key, c);
+                });
+            } else {
+                v.simulate_mouse_down(at(start), MouseButton::Left, Default::default());
+                v.simulate_mouse_move(at(end), MouseButton::Left, Default::default());
+                v.simulate_mouse_up(
+                    at(if missed { 1400. } else { end }),
+                    MouseButton::Left,
+                    Default::default(),
+                );
+                if missed {
+                    v.simulate_mouse_move(at(430.), None, Default::default());
+                }
+            }
+            let expected = match (left, arrow) {
+                (true, Some("left")) => (files - 16., 400.),
+                (false, Some("right")) => (600., 280.),
+                _ => (600., 400.),
+            };
+            v.update(|w, c| {
+                w.render_frame(c);
+                let a = view.read(c);
+                assert!(a.resizing_panel.is_none());
+                let saved = a.preferred_widths;
+                assert_eq!(
+                    (saved.files, saved.overview),
+                    expected,
+                    "{width}, left={left}"
+                );
+                if expected == (600., 400.) {
+                    assert_eq!((a.files_width, a.overview_width), (files, overview));
+                }
+            });
+            v.simulate_resize(size(px(1360.), px(900.)));
+            v.update(|w, c| {
+                w.render_frame(c);
+                let a = view.read(c);
+                assert_eq!((a.files_width, a.overview_width), expected);
+            });
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn resizing_while_held_previews_the_same_layout_as_release(cx: &mut TestAppContext) {
+    let at = |x| point(px(x), px(310.));
+    for (window, files, start, end, resized, saved) in [
+        // Narrowing the window can constrain both docked panels at once.
+        (1360., 282., 282., 540., 1100., 540.),
+        // A clamped drag that never moved the divider still has a wider preference.
+        (1115., 600., 502., 550., 1360., 600.),
+        // A real change can be smaller than one painted pixel.
+        (1116., 600., 502., 501.875, 1360., 1116. * 0.45 - 0.125),
+    ] {
+        let (view, v) = panels_with_files(cx, window, files);
+        v.simulate_mouse_down(at(start), MouseButton::Left, Default::default());
+        v.simulate_mouse_move(at(end), MouseButton::Left, Default::default());
+        v.simulate_resize(size(px(resized), px(900.)));
+        let widths = |a: &Workbench| (a.files_width, a.overview_width);
+        let preview = v.update(|w, c| {
+            w.render_frame(c);
+            widths(view.read(c))
+        });
+        v.simulate_mouse_up(at(end), MouseButton::Left, Default::default());
+        v.update(|w, c| {
+            w.render_frame(c);
+            let a = view.read(c);
+            assert_eq!(widths(a), preview);
+            assert_eq!(a.preferred_widths.files, saved);
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn files_release_after_resize_matches_the_last_move(cx: &mut TestAppContext) {
+    release_after_resize(cx, 282., 550., 560.);
+}
+
+#[gpui_kit::test]
+fn context_release_after_resize_matches_the_last_move(cx: &mut TestAppContext) {
+    release_after_resize(cx, 500., 350., 340.);
+}
+
+fn release_after_resize(cx: &mut TestAppContext, start: f32, last: f32, next: f32) {
+    let at = |x| point(px(x), px(310.));
+    for (motion, release, expected) in [
+        (Some(next), next, 560.),
+        (None, next, 560.),
+        (None, last, 405.),
+        (Some(last), last, 405.),
+    ] {
+        let (view, v) = rooted_workbench(cx);
+        v.simulate_resize(size(px(900.), px(620.)));
+        v.update(|w, c| {
+            view.update(c, selected_review);
+            w.render_frame(c);
+        });
+        v.simulate_mouse_down(at(start), MouseButton::Left, Default::default());
+        v.simulate_mouse_move(at(last), MouseButton::Left, Default::default());
+        let check = |a: &Workbench, width| {
+            let actual = if start < last {
+                a.files_width
+            } else {
+                a.overview_width
+            };
+            assert_eq!(actual, width, "motion={motion:?}, release={release}");
+        };
+        v.update(|w, c| {
+            w.render_frame(c);
+            check(view.read(c), 405.);
+        });
+        v.simulate_resize(size(px(1360.), px(900.)));
+        v.update(|w, c| {
+            w.render_frame(c);
+            check(view.read(c), 405.);
+        });
+        if let Some(x) = motion {
+            v.simulate_mouse_move(at(x), MouseButton::Left, Default::default());
+            v.update(|w, c| {
+                w.render_frame(c);
+                check(view.read(c), expected);
+            });
+        }
+        v.simulate_mouse_up(at(release), MouseButton::Left, Default::default());
+        v.update(|w, c| {
+            w.render_frame(c);
+            let a = view.read(c);
+            check(a, expected);
+            assert!(a.resizing_panel.is_none());
+            assert_eq!(
+                (a.files_width, a.overview_width),
+                (a.preferred_widths.files, a.preferred_widths.overview)
+            );
         });
     }
 }
