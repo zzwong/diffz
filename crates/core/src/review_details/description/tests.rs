@@ -527,6 +527,135 @@ fn preview_destinations(tree: &Node) -> Vec<&str> {
 }
 
 #[test]
+fn withheld_references_keep_the_original_definition_when_comments_disappear() {
+    let guide = "https://example.org/guide";
+    let other = "[guide]: https://example.org/other";
+    for (id, competing, title) in [
+        (
+            "guide",
+            format!("<!-- comment -->{other}"),
+            " \"Guide <!--version-->\"",
+        ),
+        ("guide", format!("<!-- comment -->{other}"), ""),
+        ("guide<!--r-->", other.to_owned(), ""),
+        (
+            "guide",
+            format!("<!-- comment -->{other}"),
+            " \"Guide <!--[note]: old-->\"",
+        ),
+    ] {
+        let image = "![Still](https://example.org/preview.png?jwt=X)";
+        let raw = format!("[{image}][{id}]\n\n{competing}\n\n[{id}]: {guide}{title}");
+        let stored = filter_media(&raw, |url| url.contains("?jwt="));
+        assert_eq!(stored, raw.replace(image, UNAVAILABLE));
+        assert_eq!(filter_media(&stored, |url| url.contains("?jwt=")), stored);
+        let parts = blocks(&review(&stored));
+        let [Block::Text(panel)] = parts.as_slice() else {
+            panic!()
+        };
+        for text in [&stored, panel, &super::super::visible_markdown(&stored)] {
+            let tree = markdown::to_mdast(text, &markdown::ParseOptions::gfm()).unwrap();
+            assert_eq!(preview_destinations(&tree), [guide], "{text}");
+            if text != &stored {
+                assert_eq!(tree.to_string(), UNAVAILABLE);
+            }
+        }
+    }
+}
+
+#[test]
+fn withheld_references_survive_a_video_between_label_and_definition() {
+    let guide = "https://example.org/guide";
+    let raw = format!(
+        "[![Still](https://example.org/preview.png?jwt=X)][guide]\n\n{VIDEO}\n\n[guide]: {guide} \"Guide <!--version-->\""
+    );
+    let stored = filter_media(&raw, |url| url.contains("?jwt="));
+    let parts = blocks(&review(&stored));
+    let [Block::WithVideos(passages)] = parts.as_slice() else {
+        panic!()
+    };
+    let [
+        Passage::Text(label),
+        Passage::Video { offset, .. },
+        Passage::Text(tail),
+    ] = passages.as_slice()
+    else {
+        panic!()
+    };
+    assert_eq!(*offset, stored.find(VIDEO).unwrap());
+    let parse = |s| markdown::to_mdast(s, &markdown::ParseOptions::gfm()).unwrap();
+    let tree = parse(label);
+    assert_eq!(preview_destinations(&tree), [guide]);
+    assert_eq!(tree.to_string(), UNAVAILABLE);
+    assert!(preview_destinations(&parse(tail)).is_empty());
+    assert_eq!(
+        preview_destinations(&parse(&super::super::visible_markdown(&stored))),
+        [guide, VIDEO]
+    );
+}
+
+#[test]
+fn withheld_references_never_expose_a_hidden_definition_or_choose_a_replacement() {
+    let raw = "[![Still](data:image/png,DEMO)][guide]\n\nStart <!-- hidden\n\n[guide]: https://example.org/secret\n\n-->\n\n[guide]: https://example.org/other";
+    let stored = filter_media(raw, |_| false);
+    let parts = blocks(&review(&stored));
+    let [Block::Text(panel)] = parts.as_slice() else {
+        panic!()
+    };
+    for text in [panel, &super::super::visible_markdown(&stored)] {
+        assert!(!text.contains("secret"));
+        let tree = markdown::to_mdast(text, &markdown::ParseOptions::gfm()).unwrap();
+        assert!(preview_destinations(&tree).is_empty(), "{text}");
+    }
+}
+
+#[test]
+fn withheld_references_cannot_copy_a_comment_parsed_as_an_angle_destination() {
+    let raw = "[![Still](data:image/png,DEMO)][guide]\n\n[guide]: <!--not-a-target-->";
+    let stored = filter_media(raw, |_| false);
+    let parts = blocks(&review(&stored));
+    let [Block::Text(panel)] = parts.as_slice() else {
+        panic!()
+    };
+    for text in [panel, &super::super::visible_markdown(&stored)] {
+        assert!(!text.contains("not-a-target"), "{text}");
+        let tree = markdown::to_mdast(text, &markdown::ParseOptions::gfm()).unwrap();
+        assert!(preview_destinations(&tree).is_empty());
+    }
+}
+
+#[test]
+fn withheld_reference_expansion_is_bounded_in_both_previews() {
+    let raw = format!(
+        "{}\n\n[g]: https://example.org/{} \"Guide <!--version-->\"",
+        "[![Still](data:image/png,DEMO)][g] ".repeat(60),
+        "a".repeat(3000)
+    );
+    let stored = filter_media(&raw, |_| false);
+    assert!(stored.len() < raw.len());
+    let parts = blocks(&review(&stored));
+    let [Block::Text(panel)] = parts.as_slice() else {
+        panic!()
+    };
+    for text in [panel, &super::super::visible_markdown(&stored)] {
+        assert_eq!(text.as_str(), "Markdown preview unavailable");
+    }
+    let oversized = format!(
+        "[[Image unavailable]][g]\n\n<!-- note -->[g]: #other\n\n[g]: https://example.org/{}",
+        "a".repeat(MAX_MARKUP)
+    );
+    let parts = blocks(&review(&oversized));
+    let [Block::Text(panel)] = parts.as_slice() else {
+        panic!()
+    };
+    for text in [panel, &super::super::visible_markdown(&oversized)] {
+        let tree = markdown::to_mdast(text, &markdown::ParseOptions::gfm()).unwrap();
+        assert!(preview_destinations(&tree).is_empty());
+        assert_eq!(tree.to_string(), UNAVAILABLE);
+    }
+}
+
+#[test]
 fn withheld_autolinks_identify_signed_wrappers_before_substitution() {
     let image = "https://private-user-images.githubusercontent.com/1/thumb.png?jwt=X";
     let demo = "https://example.com/demo";

@@ -366,6 +366,65 @@ fn withheld_thumbnails_keep_demo_links_in_home_storage_and_resume() {
 }
 
 #[test]
+fn withheld_reference_destinations_survive_storage_and_offline_resume() {
+    use crate::github::description::for_storage;
+    use description::Passage;
+    use diffz_core::review_details::visible_markdown;
+
+    let image = "![Still](https://example.org/preview.png?jwt=X)";
+    let video = "https://github.com/user-attachments/assets/sample.mp4";
+    let guide = "https://example.org/guide";
+    for (id, middle, title) in [
+        (
+            "guide",
+            "<!-- comment -->[guide]: https://example.org/other",
+            " \"Guide <!--version-->\"",
+        ),
+        ("guide<!--r-->", "[guide]: https://example.org/other", ""),
+        ("guide", video, " \"Guide <!--version-->\""),
+    ] {
+        let f = Fixture::new();
+        let raw = format!("[{image}][{id}]\n\n{middle}\n\n[{id}]: {guide}{title}");
+        let safe = raw.replace(image, "[Image unavailable]");
+        let saved = check_description(&f, &raw, &safe);
+        assert_eq!(for_storage(&safe), safe);
+        fs::remove_file(f.dir.path().join("gh")).unwrap();
+        let resumed = f
+            .services
+            .open(
+                OpenRequest::Resume(saved.id.clone()),
+                Cancellation::default(),
+            )
+            .unwrap();
+        let label = format!("[[Image unavailable]]({guide})\n\n");
+        let tail = format!(
+            "\n\n[guide]: {guide}{}",
+            title.replace("<!--version-->", "")
+        );
+        let expected = format!(
+            "{label}{}{tail}",
+            middle.trim_start_matches("<!-- comment -->")
+        );
+        for snapshot in [saved, Arc::new(resumed.snapshot)] {
+            let body = snapshot.overview.description.as_deref().unwrap();
+            assert_eq!(body, safe);
+            assert_eq!(visible_markdown(body), expected);
+            let blocks = description::blocks(&snapshot);
+            if middle == video {
+                assert!(
+                    matches!(&blocks[..], [Block::WithVideos(p)] if matches!(&p[..],
+                    [Passage::Text(t), Passage::Video { name, .. }, Passage::Text(end)]
+                    if t == &label && name == "sample.mp4" && end == &tail))
+                );
+            } else {
+                assert!(matches!(&blocks[..], [Block::Text(t)] if t == &expected));
+            }
+        }
+        assert!(f.calls().is_empty());
+    }
+}
+
+#[test]
 fn signed_demo_wrappers_do_not_survive_with_the_thumbnail() {
     let f = Fixture::new();
     let wrapper = "https://example.com/demo?jwt=DEMO_WRAP";

@@ -3,7 +3,10 @@ use super::{
     markup::{self, Document, UNAVAILABLE, embedded, span},
 };
 use markdown::mdast::Node;
-use std::{collections::BTreeMap, ops::Range};
+use std::{
+    collections::{BTreeMap, HashMap},
+    ops::Range,
+};
 
 // A short shortcut can refer to a long destination many times. Bound the sum of
 // all generated link markup as well as the size of each occurrence.
@@ -14,13 +17,106 @@ pub(super) struct Links {
     bytes: usize,
 }
 
+// The shared preview keeps reference syntax unless removing comments could
+// change its meaning. It never needs the panel's image or video edits.
+pub(in crate::review_details) fn shared_references(
+    body: &str,
+    root: &Node,
+    comments: &[Range<usize>],
+) -> Option<BTreeMap<usize, (usize, String)>> {
+    if comments.is_empty() {
+        return Some(BTreeMap::new());
+    }
+    Some(Links::references(body, &Document::new(root), comments)?.edits)
+}
+
+// A comment can be part of a name or title, hide a whole definition, or
+// itself parse as an angle-bracket destination. Mask comments without moving
+// byte offsets and check all overlaps in one parse. Only the original tree
+// can choose a definition; the masked tree can only confirm its URL.
+fn hidden_definitions<'a>(
+    body: &str,
+    doc: &Document<'a>,
+    comments: &[Range<usize>],
+) -> Option<HashMap<usize, &'a str>> {
+    let mut hidden = HashMap::new();
+    for d in doc.definitions.values() {
+        let pos = d.position.as_ref()?;
+        let i = comments.partition_point(|r| r.end <= pos.start.offset);
+        if comments.get(i).is_some_and(|r| r.start < pos.end.offset) {
+            hidden.insert(pos.start.offset, d.url.as_str());
+        }
+    }
+    if !hidden.is_empty() {
+        let mut masked = body.as_bytes().to_vec();
+        for range in comments {
+            masked[range.clone()].fill(b'x');
+        }
+        let masked = std::str::from_utf8(&masked).ok()?;
+        let root = markdown::to_mdast(masked, &markdown::ParseOptions::gfm()).ok()?;
+        for node in Document::new(&root).nodes {
+            if let Node::Definition(d) = node {
+                let start = span(node)?.start;
+                if hidden.get(&start) == Some(&d.url.as_str()) {
+                    hidden.remove(&start);
+                }
+            }
+        }
+    }
+    Some(hidden)
+}
+
 impl Links {
+    // Resolve against the original first definition, before removing comments
+    // can expose a competitor or a video can split off the definition.
+    fn references(body: &str, doc: &Document<'_>, comments: &[Range<usize>]) -> Option<Self> {
+        let hidden = hidden_definitions(body, doc, comments)?;
+        let mut destinations = HashMap::new();
+        let mut links = Self::default();
+        for &node in &doc.nodes {
+            let Node::LinkReference(l) = node else {
+                continue;
+            };
+            let range = span(node)?;
+            if html::inside(comments, range.start) {
+                continue;
+            }
+            let id = l.identifier.as_str();
+            let url = destinations.entry(id).or_insert_with(|| {
+                doc.definitions
+                    .get(id)
+                    .filter(|d| {
+                        !doc.embedded_definition(d)
+                            && d.position
+                                .as_ref()
+                                .is_some_and(|p| !hidden.contains_key(&p.start.offset))
+                    })
+                    .and_then(|d| destination(&d.url))
+                    .filter(|url| url.len() + 3 <= MAX_MARKUP)
+            });
+            let Some(url) = url else {
+                // Leaving even a shortcut can select a different definition.
+                links.withhold(body, range, &l.children)?;
+                continue;
+            };
+            // Keep the original label, including formatting and nested images.
+            if let Some(last) = l.children.last() {
+                let end = span(last)?.end;
+                if body.get(end..range.end)?.starts_with(']') {
+                    links.replace(end..range.end, format!("]({url})"));
+                }
+            }
+            if links.bytes > MAX_BODY {
+                return None;
+            }
+        }
+        Some(links)
+    }
+
     pub fn new(body: &str, root: &Node, comments: &[Range<usize>]) -> Option<Self> {
         let mut doc = Document::new(root);
-        let mut links = Self {
-            labels: doc.labels(body),
-            ..Self::default()
-        };
+        let mut links = Self::references(body, &doc, comments)?;
+        links.labels = doc.labels(body);
         doc.definitions.retain(|_, d| {
             d.position.as_ref().is_some_and(|pos| {
                 let i = comments.partition_point(|r| r.end <= pos.start.offset);
@@ -61,23 +157,6 @@ impl Links {
                 }
                 Node::Definition(d) if doc.embedded_definition(d) => {
                     links.replace(range, String::new())
-                }
-                Node::LinkReference(l) => {
-                    let Some(d) = doc.definitions.get(l.identifier.as_str()) else {
-                        continue;
-                    };
-                    if doc.embedded_definition(d) {
-                        links.withhold(body, range, &l.children)?;
-                    } else if let Some(last) = l.children.last() {
-                        // Keep the original label, including formatting and nested images.
-                        let end = span(last)?.end;
-                        if body.get(end..range.end)?.starts_with(']') {
-                            let suffix = destination(&d.url)
-                                .filter(|url| url.len() + 3 <= MAX_MARKUP)
-                                .map_or_else(|| "]".into(), |url| format!("]({url})"));
-                            links.replace(end..range.end, suffix);
-                        }
-                    }
                 }
                 _ => (),
             }
