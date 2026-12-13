@@ -18,7 +18,21 @@ impl LocalGit {
         }
     }
 
+    // Trace output can make a clean negative answer indistinguishable from a read error.
+    fn strip_tracing(request: &mut ProcessRequest) {
+        for (key, _) in std::env::vars_os() {
+            if key
+                .to_ascii_uppercase()
+                .as_encoded_bytes()
+                .starts_with(b"GIT_TRACE")
+            {
+                request.env_remove.push(key);
+            }
+        }
+    }
+
     pub(super) fn restrict(request: &mut ProcessRequest) {
+        Self::strip_tracing(request);
         request
             .args
             .extend(["--no-replace-objects", "--no-lazy-fetch"].map(OsString::from));
@@ -45,6 +59,7 @@ impl LocalGit {
             "--attr-source=HEAD",
             "--version",
         ]);
+        Self::strip_tracing(&mut request);
         request.deadline = Duration::from_secs(5);
         request.stdout_limit = 1024;
         let output = Runner::run(request, cancel.clone()).map_err(|_| Read)?;
@@ -241,12 +256,14 @@ impl LocalGit {
         request.stdin = format!("{oid}\n").into_bytes();
         request.stdout_limit = oid.len() + " missing\n".len();
         let output = Runner::run(request, cancel.clone()).map_err(|_| Read)?;
-        if !output.status.success() || !output.stderr.is_empty() {
+        if !output.status.success() {
             return Err(Read);
         }
         match output.stdout.strip_prefix(oid.as_bytes()) {
             Some(b" commit\n") => Ok(()),
-            Some(b" missing\n") => Err(MissingCompletion),
+            // Git can report a corrupt object as missing after a diagnostic.
+            Some(b" missing\n") if output.stderr.is_empty() => Err(MissingCompletion),
+            Some(b" missing\n") => Err(Read),
             _ => Err(Unverified),
         }
     }
@@ -274,12 +291,12 @@ impl LocalGit {
             .map(OsString::from),
         );
         let output = Runner::run(request, cancel.clone()).map_err(|_| Read)?;
-        if !output.stderr.is_empty() || !output.stdout.is_empty() {
+        if !output.stdout.is_empty() {
             return Err(Unverified);
         }
         match output.status.code() {
             Some(0) => Ok(true),
-            Some(1) => Ok(false),
+            Some(1) if output.stderr.is_empty() => Ok(false),
             _ => Err(Unverified),
         }
     }

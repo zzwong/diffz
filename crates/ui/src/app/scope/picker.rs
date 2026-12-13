@@ -499,12 +499,39 @@ impl Picker {
 }
 
 impl Workbench {
+    // Only the last pointer page writes history. Earlier pages can still advance.
+    pub(in crate::app) fn scope_save_blocker(&self) -> Option<(NoticeTone, &'static str)> {
+        let picker = &self.scope.picker;
+        if !matches!(picker.page, Page::Confirm(_))
+            && picker
+                .pointer
+                .as_ref()
+                .is_none_or(|part| part.next.is_some())
+        {
+            return None;
+        }
+        let reason = self.scope_blocker()?;
+        Some(match self.save_state() {
+            shutdown::SaveState::Pending => (
+                NoticeTone::Neutral,
+                "Wait for saving to finish, then try again.",
+            ),
+            shutdown::SaveState::Failed => (
+                NoticeTone::Danger,
+                "Save failed. Press Esc, then choose Retry Saving.",
+            ),
+            shutdown::SaveState::Ready => (NoticeTone::Warning, reason),
+        })
+    }
+
     pub(crate) fn scope_panel(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let skin = self.skin();
         let ground = Ground::Raised;
+        let blocker = self.scope_save_blocker();
         let picker = &mut self.scope.picker;
         picker.tip = Some(design::watch_tip(window, cx));
-        if picker.press.get().is_some_and(|(i, _)| !picker.visible(i))
+        if blocker.is_some()
+            || picker.press.get().is_some_and(|(i, _)| !picker.visible(i))
             || !window.is_window_active()
             || !window.is_visible()
             || !self.panel_focus.is_focused(window)
@@ -698,7 +725,7 @@ impl Workbench {
                                     return;
                                 }
                                 a.panel_focus.focus(w, c);
-                                if p.can_press(i, w) {
+                                if p.can_press(i, w) && a.scope_save_blocker().is_none() {
                                     p.press.set(Some((i, Press::Pointer)));
                                 } else {
                                     p.press.set(None);
@@ -740,13 +767,19 @@ impl Workbench {
         )
         .absolute()
         .inset_0();
-        let frame = frame.footer(design::key_hints(
-            "scope-hints",
-            &[("↑ ↓", "Move"), ("Esc", "Close")],
-            "Choose",
-            skin,
-            ground,
-        ));
+        // Keep the reason in view without replacing or scrolling the disclosure.
+        let frame = match blocker {
+            Some((tone, reason)) => {
+                frame.footer(design::notice("scope-blocker", tone, reason, skin).on(ground))
+            }
+            None => frame.footer(design::key_hints(
+                "scope-hints",
+                &[("↑ ↓", "Move"), ("Esc", "Close")],
+                "Choose",
+                skin,
+                ground,
+            )),
+        };
         div()
             .absolute()
             .inset_0()
@@ -892,7 +925,7 @@ impl Workbench {
                 if !event.is_held {
                     if self.scope.picker.guarded(at) {
                         let picker = &self.scope.picker;
-                        if picker.can_press(at, window) {
+                        if picker.can_press(at, window) && self.scope_save_blocker().is_none() {
                             let press = if key == "enter" {
                                 Press::Enter
                             } else {
