@@ -70,7 +70,8 @@ fn spawn(program: &Ffmpeg, start: Option<usize>) -> io::Result<Owner> {
     );
     let mut cmd = Command::new(&program.path);
     cmd.stdin(Stdio::piped());
-    // No probe fallback. Older tools that lack a mandatory limit must fail.
+    // Some FFmpeg versions reject -thread_queue_size on input. Omit it rather
+    // than retrying with different flags. Missing mandatory limits must fail.
     cmd.args([
         "-hide_banner",
         "-v",

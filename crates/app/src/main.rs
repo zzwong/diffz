@@ -785,10 +785,6 @@ fn run(activation_token: Option<String>) -> Result<()> {
         diffz_core::timing::mark("releases");
         return print(&serde_json::to_string_pretty(&snapshot)?);
     }
-    // Only the process that owns the window probes. Rendering reads the result
-    // without starting a child or waiting for discovery.
-    #[cfg(feature = "desktop")]
-    diffz_adapters::video::discover();
     #[cfg(feature = "desktop")]
     let registry = diffz_core::registry::Registry::installed();
     #[cfg(feature = "desktop")]

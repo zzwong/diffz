@@ -182,7 +182,13 @@ impl From<&str> for ServiceError {
 }
 /// Call synchronous implementations from a bounded worker, never during GPUI update or render.
 pub trait WorkbenchServices: Send + Sync {
-    /// Local tool discovery only. Availability does not grant permission to fetch bytes.
+    /// Worker only, after video eligibility checks. May block on the first local
+    /// probe. Availability does not grant permission to fetch bytes.
+    fn discover_video_decoder(&self) -> Option<Arc<dyn crate::media::video::Decoder>> {
+        self.video_decoder()
+    }
+
+    /// Cache only for rendering and dispatch. Never start or wait for a probe.
     fn video_decoder(&self) -> Option<Arc<dyn crate::media::video::Decoder>> {
         None
     }

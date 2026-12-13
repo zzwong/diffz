@@ -279,6 +279,11 @@ impl SourceChoices for StoredChoices {
 }
 
 impl WorkbenchServices for Services {
+    fn discover_video_decoder(&self) -> Option<Arc<dyn diffz_core::media::video::Decoder>> {
+        crate::video::discover()?;
+        self.video_decoder()
+    }
+
     fn video_decoder(&self) -> Option<Arc<dyn diffz_core::media::video::Decoder>> {
         crate::video::decoder()
     }
