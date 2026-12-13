@@ -340,6 +340,47 @@ fn check_description(f: &Fixture, body: &str, safe: &str) -> Arc<Snapshot> {
 }
 
 #[test]
+fn withheld_thumbnails_keep_demo_links_in_home_storage_and_resume() {
+    let f = Fixture::new();
+    let body = "[![Watch the demo](https://private-user-images.githubusercontent.com/1/thumb.png?jwt=X)](https://example.com/demo)";
+    let safe = "[[Image unavailable]](https://example.com/demo)";
+    let reference = format!("[![Preview]({FIRST})][demo]\n\n[demo]: https://example.com/demo");
+    let saved = check_description(
+        &f,
+        &format!("{body}\n\n{reference}"),
+        &format!("{safe}\n\n[[Image unavailable]][demo]\n\n[demo]: https://example.com/demo"),
+    );
+    fs::remove_file(f.dir.path().join("gh")).unwrap();
+    let resumed = f
+        .services
+        .open(
+            OpenRequest::Resume(saved.id.clone()),
+            Cancellation::default(),
+        )
+        .unwrap();
+    let expected = format!("{safe}\n\n{safe}\n\n[demo]: https://example.com/demo");
+    assert!(
+        matches!(&description::blocks(&Arc::new(resumed.snapshot))[..], [Block::Text(t)] if t == &expected)
+    );
+    assert!(f.calls().is_empty());
+}
+
+#[test]
+fn signed_demo_wrappers_do_not_survive_with_the_thumbnail() {
+    let f = Fixture::new();
+    let wrapper = "https://example.com/demo?jwt=DEMO_WRAP";
+    let raw = format!(
+        "[![Preview]({FIRST})]({wrapper})\n\n[![Watch]({FIRST})][demo]\n\n[demo]: {wrapper}\n\n\
+         [See\nhttps://github.com/user-attachments/assets/shot.png?jwt=DEMO_SHOT\nhere]({wrapper})"
+    );
+    let line = "[Image unavailable] [Image unavailable]";
+    let safe =
+        format!("{line}\n\n{line}\n\n\n\nSee\n[Image unavailable]\nhere [Image unavailable]");
+    let saved = check_description(&f, &raw, &safe);
+    assert!(matches!(&description::blocks(&saved)[..], [Block::Text(t)] if t == &safe));
+}
+
+#[test]
 fn nested_destinations_stay_out_of_home_and_inflated_snapshots() {
     let f = Fixture::new();
     let body = format!(

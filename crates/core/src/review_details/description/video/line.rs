@@ -31,12 +31,13 @@ fn reference(raw: &str) -> Option<(String, &str)> {
     Some((value, &rest[end + 1..]))
 }
 
-// Keep the original byte offset even when GFM consumes a BOM or decodes
-// several source bytes into the first letter of the scheme.
-pub(super) fn address(line: &str) -> Option<(usize, String)> {
+// Keep the original offsets even when GFM consumes a BOM or decodes
+// several source bytes into the first letter or colon of the scheme.
+pub(super) fn address(line: &str) -> Option<(usize, String, std::ops::Range<usize>)> {
     let mut rest = line;
     let mut angle = false;
     let mut start = None;
+    let mut colon = None;
     let mut address = String::new();
     let mut separated = false;
     while let Some(c) = rest.chars().next() {
@@ -65,11 +66,14 @@ pub(super) fn address(line: &str) -> Option<(usize, String)> {
         // reference to a space in a query still belongs to that query.
         separated |= c.is_whitespace();
         if !separated {
+            if atom == ":" && colon.is_none() {
+                colon = Some(at..line.len() - rest.len());
+            }
             address.push_str(atom);
         } else if !atom.chars().all(padding) {
             return None;
         }
     }
     address.truncate(address.trim_end_matches(padding).len());
-    Some((start?, address))
+    Some((start?, address, colon?))
 }

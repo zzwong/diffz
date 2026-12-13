@@ -4,7 +4,7 @@ use super::{
 };
 use markdown::mdast::{Definition, Node};
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ops::Range,
 };
 
@@ -73,6 +73,23 @@ impl<'a> Document<'a> {
         UNAVAILABLE
     }
 
+    // Give both brackets the same source identity. A matching URL elsewhere
+    // does not make a new pair of brackets an author's link.
+    pub fn labels(&self, body: &str) -> Labels {
+        let mut labels = Labels::default();
+        for node in &self.nodes {
+            if matches!(node, Node::Link(_) | Node::LinkReference(_))
+                && let Some(range) = span(node)
+                && body[range.clone()].starts_with('[')
+                && let Some(last) = node.children().and_then(|c| c.last()).and_then(span)
+            {
+                labels.insert(range.start, range.start);
+                labels.insert(last.end, range.start);
+            }
+        }
+        labels
+    }
+
     pub fn embedded_definition(&self, d: &Definition) -> bool {
         embedded(&d.url, self.image_labels.contains(d.identifier.as_str()))
     }
@@ -93,10 +110,26 @@ fn omit(text: &str, cuts: &[Range<usize>]) -> (String, Vec<(usize, usize)>) {
     (out, gaps)
 }
 
-// An author can use the same words in a real link. Only the filter knows
-// which byte offsets it replaced. Unwrap links there, before saving, so
-// both Description previews can render ordinary Markdown without guessing.
-pub(super) fn unlink_withheld(mut text: String, mut inserted: Vec<usize>) -> Option<String> {
+pub(super) type Labels = BTreeMap<usize, usize>;
+
+#[derive(Default)]
+pub(super) struct Withheld {
+    pub inserted: Vec<usize>,
+    pub labels: Labels,
+}
+
+fn copy_labels(from: &Labels, range: Range<usize>, to: &mut Labels, at: usize) {
+    let start = range.start;
+    to.extend(from.range(range).map(|(&p, &id)| (at + (p - start), id)));
+}
+
+// Only unwrap links created around a substitution. Keep the author's pair
+// through earlier replacements, hidden comments and successive unwraps.
+pub(super) fn unlink_withheld(mut text: String, withheld: Withheld) -> Option<String> {
+    let Withheld {
+        mut inserted,
+        mut labels,
+    } = withheld;
     if inserted.is_empty() {
         return Some(text);
     }
@@ -105,9 +138,10 @@ pub(super) fn unlink_withheld(mut text: String, mut inserted: Vec<usize>) -> Opt
         let mut root = markdown::to_mdast(&text, &options).ok()?;
         // Removing a comment can expose a reference definition. Check the
         // visible projection, but cut only the wrapper in the stored source.
+        let code = super::super::code_ranges(&root)?;
         let mut gaps = Vec::new();
         if text.contains("<!--") {
-            let comments = super::super::comment_ranges(&text, &super::super::code_ranges(&root)?);
+            let comments = super::super::comment_ranges(&text, &code);
             inserted.retain(|&p| !html::inside(&comments, p));
             let visible;
             (visible, gaps) = omit(&text, &comments);
@@ -120,30 +154,42 @@ pub(super) fn unlink_withheld(mut text: String, mut inserted: Vec<usize>) -> Opt
         let mut edits = Vec::new();
         let mut label_end = 0;
         for node in Document::new(&root).nodes {
-            if !matches!(node, Node::Link(_) | Node::LinkReference(_)) {
+            if !matches!(
+                node,
+                Node::Link(_) | Node::LinkReference(_) | Node::Definition(_)
+            ) {
                 continue;
             }
             let range = span(node)?;
-            let Some(last) = node.children()?.last() else {
+            let start = original(range.start);
+            if start < label_end || !text[start..].starts_with('[') {
+                continue;
+            }
+            let i = inserted.partition_point(|&p| p <= start);
+            let Some(&first) = inserted.get(i) else {
                 continue;
             };
-            let start = original(range.start);
-            if start < label_end {
-                // GFM reports bare URLs inside the label as nested links. Escape
-                // the scheme so no line of the label becomes a standalone video.
-                if let Node::Link(link) = node
-                    && text[start..].starts_with("https://")
-                    && video::recognized(&link.url)
-                {
-                    let colon = start + "https".len();
-                    edits.push((colon..colon, "\\"));
+            // Escaping the inner brackets can make the outer ones a valid
+            // definition. Keep the whole line visible as author prose.
+            if matches!(node, Node::Definition(_)) {
+                if first <= original(range.end - 1) {
+                    edits.push((start..start, "\\"));
                 }
                 continue;
             }
+            let Some(last) = node.children()?.last() else {
+                continue;
+            };
             let end = original(span(last)?.end);
-            let i = inserted.partition_point(|&p| p <= start);
-            if inserted.get(i).is_some_and(|&p| p < end) && text[start..].starts_with('[') {
+            if first < end {
                 label_end = end;
+                edits.extend(video::caption(&text, start + 1..end, &code));
+                if labels
+                    .get(&start)
+                    .is_some_and(|id| labels.get(&end) == Some(id))
+                {
+                    continue;
+                }
                 // A link cannot span paragraphs. At the depth limit, anchor
                 // both ends of the split to keep inline pictures inline.
                 let boundary = if pass == MAX_PASSES {
@@ -172,7 +218,12 @@ pub(super) fn unlink_withheld(mut text: String, mut inserted: Vec<usize>) -> Opt
         let mut out = String::with_capacity(text.len());
         let mut kept = 0;
         let mut positions = std::mem::take(&mut inserted).into_iter().peekable();
+        let source = std::mem::take(&mut labels);
         for (range, replacement) in edits {
+            if range.start < kept {
+                return None;
+            }
+            copy_labels(&source, kept..range.start, &mut labels, out.len());
             while let Some(p) = positions.next_if(|&p| p <= range.start) {
                 if p >= kept {
                     inserted.push(out.len() + (p - kept));
@@ -221,6 +272,7 @@ impl Media {
 }
 
 enum Replacement {
+    Literal(&'static str),
     Remove,
     Anchor,
     Unavailable(Media),
@@ -284,7 +336,13 @@ fn filter(body: &str, signed: fn(&str) -> bool, plain: bool) -> String {
     // GFM can treat a browser-readable unquoted srcset as prose. Scan complete
     // tags independently, excluding literal code, before classifying wrappers.
     let tags = html::tags(body, 0, &code);
+    // A signed upload can be a bare line inside the label rather than an image node.
     let mut images = BTreeSet::new();
+    for (range, edit) in &edits {
+        if matches!(edit, Replacement::Unavailable(Media::Image)) {
+            images.insert(range.start);
+        }
+    }
     for &node in &doc.nodes {
         let Some(range) = span(node) else {
             return UNAVAILABLE.into();
@@ -381,6 +439,11 @@ fn filter(body: &str, signed: fn(&str) -> bool, plain: bool) -> String {
                 && let Some(last) = node.children().and_then(|children| children.last())
                 && let Some(label) = span(last)
             {
+                if !plain {
+                    for (at, text) in video::caption(body, range.start + 1..label.end, &code) {
+                        edits.push((at, Replacement::Literal(text)));
+                    }
+                }
                 edits.push((range.start..range.start + 1, Replacement::Remove));
                 edits.push((label.end..range.end, Replacement::AfterLabel(media)));
             } else {
@@ -396,12 +459,7 @@ fn filter(body: &str, signed: fn(&str) -> bool, plain: bool) -> String {
     } else {
         vec![]
     };
-    let placeholder = if plain {
-        UNAVAILABLE
-    } else {
-        doc.projected_placeholder(body, &comments)
-    };
-    apply(body, edits, placeholder, plain, &comments)
+    apply(body, edits, &doc, plain, &comments)
 }
 
 // GFM discards an image's children when building its alt text. Turn just
@@ -496,21 +554,33 @@ fn filter_html(
 fn apply(
     body: &str,
     mut edits: Edits,
-    placeholder: &str,
+    doc: &Document<'_>,
     plain: bool,
     comments: &[Range<usize>],
 ) -> String {
+    let (placeholder, labels) = if plain {
+        (UNAVAILABLE, Labels::default())
+    } else {
+        (doc.projected_placeholder(body, comments), doc.labels(body))
+    };
     // On equal spans keep the whole-line upload classification ahead of the GFM autolink.
     edits.sort_by_key(|(range, _)| (range.start, std::cmp::Reverse(range.end)));
     let mut result = String::with_capacity(body.len());
-    let mut inserted = Vec::new();
+    let mut withheld = Withheld::default();
     let mut kept = 0;
     for (range, replacement) in edits {
         if range.start < kept {
             continue;
         }
+        copy_labels(
+            &labels,
+            kept..range.start,
+            &mut withheld.labels,
+            result.len(),
+        );
         result.push_str(&body[kept..range.start]);
         match replacement {
+            Replacement::Literal(text) => result.push_str(text),
             Replacement::Remove => (),
             Replacement::Anchor => result.push_str("<a>"),
             Replacement::Unavailable(media) | Replacement::AfterLabel(media) => {
@@ -536,7 +606,7 @@ fn apply(
                 result.push_str(match media {
                     Media::Image => {
                         if !plain {
-                            inserted.push(result.len());
+                            withheld.inserted.push(result.len());
                         }
                         placeholder
                     }
@@ -549,11 +619,17 @@ fn apply(
         }
         kept = range.end;
     }
+    copy_labels(
+        &labels,
+        kept..body.len(),
+        &mut withheld.labels,
+        result.len(),
+    );
     result.push_str(&body[kept..]);
     if !body.contains('[') {
         return result;
     }
-    unlink_withheld(result, inserted).unwrap_or_else(|| ESCAPED_UNAVAILABLE.into())
+    unlink_withheld(result, withheld).unwrap_or_else(|| ESCAPED_UNAVAILABLE.into())
 }
 
 // A nonempty query parameter alone says nothing about an ordinary prose link.

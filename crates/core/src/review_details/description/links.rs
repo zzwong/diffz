@@ -10,13 +10,17 @@ use std::{collections::BTreeMap, ops::Range};
 #[derive(Default)]
 pub(super) struct Links {
     edits: BTreeMap<usize, (usize, String)>,
+    labels: markup::Labels,
     bytes: usize,
 }
 
 impl Links {
     pub fn new(body: &str, root: &Node, comments: &[Range<usize>]) -> Option<Self> {
-        let mut links = Self::default();
         let mut doc = Document::new(root);
+        let mut links = Self {
+            labels: doc.labels(body),
+            ..Self::default()
+        };
         doc.definitions.retain(|_, d| {
             d.position.as_ref().is_some_and(|pos| {
                 let i = comments.partition_point(|r| r.end <= pos.start.offset);
@@ -29,7 +33,7 @@ impl Links {
             // Nested links are invalid Markdown. Keep the author's outer link.
             let linked = range.start < link_end;
             if matches!(node, Node::Link(_) | Node::LinkReference(_)) {
-                link_end = range.end;
+                link_end = link_end.max(range.end);
             }
             match node {
                 Node::Image(i) => links.image(range, Some(&i.alt), &i.url, linked),
@@ -141,13 +145,25 @@ impl Links {
         self.edits.insert(range.start, (range.end, text));
     }
 
-    pub fn write(&self, at: usize, out: &mut String, withheld: &mut Vec<usize>) -> Option<usize> {
-        let (end, text) = self.edits.get(&at)?;
+    pub fn write(
+        &self,
+        at: usize,
+        out: &mut String,
+        withheld: &mut markup::Withheld,
+    ) -> Option<usize> {
+        let edit = self.edits.get(&at);
+        // A resolved reference writes its own closing bracket at this offset.
+        if let Some(&id) = self.labels.get(&at)
+            && edit.is_none_or(|(_, text)| text.starts_with(']'))
+        {
+            withheld.labels.insert(out.len(), id);
+        }
+        let (end, text) = edit?;
         if out.ends_with('!') && text.starts_with('[') {
             out.push_str("<!---->");
         }
         if matches!(text.as_str(), UNAVAILABLE | markup::ESCAPED_UNAVAILABLE) {
-            withheld.push(out.len());
+            withheld.inserted.push(out.len());
         }
         out.push_str(text);
         Some(*end)
@@ -187,7 +203,7 @@ fn destination(url: &str) -> Option<String> {
 
 // Removing a hidden comment or splitting a paragraph can change the next parse.
 // Never promote that parse to a picture or leave a resource for the renderer.
-pub(super) fn checked(text: String, continued: bool, withheld: Vec<usize>) -> String {
+pub(super) fn checked(text: String, continued: bool, withheld: markup::Withheld) -> String {
     let Some(mut text) = markup::unlink_withheld(text, withheld) else {
         return "Markdown preview unavailable".into();
     };

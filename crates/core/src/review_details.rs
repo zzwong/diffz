@@ -501,13 +501,7 @@ fn visible_with(
             line_end = body[at..].find('\n').map_or(body.len(), |i| at + i + 1);
         }
         let rest = &body[at..line_end];
-        if let Some(end) = project
-            .as_mut()
-            .and_then(|replace| replace(at, &mut visible))
-        {
-            comment_gap = false;
-            at = end;
-        } else if project.is_none()
+        if project.is_none()
             && rest
                 .get(..4)
                 .is_some_and(|s| s.eq_ignore_ascii_case("<img"))
@@ -542,10 +536,18 @@ fn visible_with(
                     visible.replace_range(i..i + 1, "&lt;");
                 }
             }
-            let c = rest.chars().next().unwrap();
-            visible.push(c);
+            // Record link positions only after separating joined delimiters.
+            if let Some(end) = project
+                .as_mut()
+                .and_then(|replace| replace(at, &mut visible))
+            {
+                at = end;
+            } else {
+                let c = rest.chars().next().unwrap();
+                visible.push(c);
+                at += c.len_utf8();
+            }
             comment_gap = false;
-            at += c.len_utf8();
         }
     }
 
