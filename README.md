@@ -217,6 +217,54 @@ commit opens against the empty tree. A range of more than 500 commits lists the
 newest 500 and says the list is truncated. `--staged` and `--worktree` reviews
 have no commit range, so they show no list.
 
+### Review scope
+
+Press `S` in the diff or choose **Everything…** in the title bar to open
+**Review Scope…**. **Commit Range…** compares the tree at **From** (excluded)
+with the tree at **To** (included). **To** defaults to the open head. The
+commits must match the review history and **From** must be an ancestor of
+**To** or the same revision. Ranges need a complete commit list (up to 500
+local commits). **Since Last Review** can still work without the full list.
+Both views are read-only. Choose **Everything** to return to your place.
+
+For a GitHub pull request, **Check GitHub** reads the available history.
+**Since Last Review** uses the latest confirmed submission diffz saved for
+your account on that pull request. Choosing it or a **To** revision reads
+GitHub again. diffz needs verifiable comparisons with at most 250 commits
+and fewer than 300 files in the selected diff. Missing or inconsistent
+history, file details or patch data can also prevent a comparison.
+
+For a local Git comparison, choose **Mark Review Done…** and confirm to record
+the open head locally. This sends nothing and leaves file marks alone. On a
+later head at the same repository and base, use **Continue Local Review…** to
+pick the earlier head for **Since Last Review**. diffz checks ancestry before
+linking the reviews.
+
+Local review history and ranges require `--no-lazy-fetch` and `--attr-source`
+(upstream Git 2.45 or later, or a build with both options). Pinned reads never fetch
+missing objects or follow replacement objects or grafts. With older Git you
+can still open and resume the full comparison.
+
+**Mark Review Done…** and **Continue Local Review…** rebuild the saved patch
+with its original commit IDs and current Git settings. If the patch differs,
+diffz leaves history unchanged. Restore the original attributes and submodule
+settings or open a fresh comparison.
+
+**Mark Review Done…** also leaves history unchanged if the full comparison
+hides a submodule pointer change. If Git ignored a change from the base,
+show submodule changes and reopen the comparison. If the change is missing
+only relative to the previous completed head, for example because a pointer
+reverted to its base value, open a separate comparison from that head.
+
+An ordinary comparison can inherit `GIT_CONFIG_PARAMETERS`, but pinned reads
+ignore it. If those overrides change the patch, neither local action can
+update history. Use repository or global Git settings instead.
+
+Local **Commit Range…** and **Since Last Review** use attributes from the destination
+commit and include changed submodule pointers. They ignore system attributes
+and the configured attributes file. If `.git/info/attributes` exists, diffz
+refuses the comparison because those rules can override committed attributes.
+
 ### Publishing reviews
 
 A comment or a review summary stays a draft until you publish it. By default
@@ -250,6 +298,7 @@ anywhere, `?` from the diff or the file tree.
 | Open a diff source | `Cmd O` |
 | Cycle among the reviews you opened recently | `Cmd Shift O` |
 | Search the diff you loaded | `Cmd F` |
+| Choose the review scope from the diff | `S` |
 | Hide or show the tree of files | `Cmd B` |
 | Hide or show the review's overview panel | `Cmd I` |
 | Next / previous file | `]` / `[` |
