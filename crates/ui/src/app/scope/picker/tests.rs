@@ -6,6 +6,14 @@ use crate::{
 use core::prelude::v1::test;
 use gpui_kit::test::{TestEventExt, TestWindowExt};
 
+impl ScopeState {
+    pub(in crate::app) fn assert_refusal(&self, reason: Unavailable) {
+        assert_eq!(self.picker.error, Some(reason.to_string()));
+        assert!(self.picker.message.is_none());
+        assert!(self.picker.visible(0));
+    }
+}
+
 fn oid(i: usize) -> Oid {
     Oid::parse(&format!("{i:010x}{}", "b".repeat(30))).unwrap()
 }
@@ -37,20 +45,22 @@ fn git_failures_leave_everything_available_and_explain_the_failed_request() {
             assert!(row.pick.is_none());
             assert_eq!(row.detail, reason.to_string());
         }
-        for saving in [false, true] {
-            picker.failed(reason, saving);
-            assert_eq!(picker.error, Some(reason.to_string()));
-        }
+        picker.failed(reason);
+        assert_eq!(picker.error, Some(reason.to_string()));
     }
-    let mut picker = Picker::default();
-    picker.failed(Unavailable::Unverified, true);
-    picker.loaded(Ok(local_graph()), false);
-    assert!(
-        picker
-            .error
-            .unwrap()
-            .contains("Restore the original Git settings")
-    );
+    for reason in [
+        Unavailable::ComparisonMismatch,
+        Unavailable::HiddenSubmodule,
+        Unavailable::HiddenSinceCompletion,
+        Unavailable::Unverified,
+    ] {
+        let mut picker = Picker::default();
+        picker.failed(reason);
+        picker.loaded(Ok(local_graph()), false);
+        assert_eq!(picker.error, Some(reason.to_string()));
+        assert_eq!(picker.message, None);
+        assert!(picker.rows[0].pick == Some(Pick::Compare(ReviewScope::Everything)));
+    }
 }
 
 #[test]
@@ -208,9 +218,9 @@ fn local_choices_use_the_live_cursor_without_a_paint(cx: &mut TestAppContext) {
     cx.update(|w, c| {
         app.update(c, |a, c| {
             assert_eq!(a.scope_blocker(), None);
-            a.set_panel(Panel::Scope);
-            a.panel_focus.focus(w, c);
+            a.open_scope(w, c);
             a.scope.picker.loaded(Ok(local_graph()), false);
+            a.resume_scope_navigation(w, c);
             for key in ["down", "enter", "end", "up", "space", "enter"] {
                 a.handle_keys(
                     &KeyDownEvent {

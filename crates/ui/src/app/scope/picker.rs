@@ -18,6 +18,7 @@ enum Page {
 
 #[derive(Clone, PartialEq, Eq)]
 enum Pick {
+    CheckGithub(String),
     Page(Page),
     Compare(ReviewScope),
     Save(LocalAction),
@@ -98,12 +99,19 @@ impl Picker {
         self.rows = vec![everything()];
     }
 
-    pub(super) fn failed(&mut self, reason: Unavailable, saving_history: bool) {
-        let mut message = reason.to_string();
-        if saving_history && reason == Unavailable::Unverified {
-            message.push_str(" Restore the original Git settings or open a fresh comparison.");
-        }
-        self.error = Some(message);
+    pub(super) fn offer_github(&mut self, source: String) {
+        self.rows = vec![
+            everything(),
+            Row::new(
+                "Check GitHub",
+                "Read review history and commits for this pull request.",
+                Pick::CheckGithub(source),
+            ),
+        ];
+    }
+
+    pub(super) fn failed(&mut self, reason: Unavailable) {
+        self.error = Some(reason.to_string());
     }
 
     pub(super) fn loaded(&mut self, options: ScopeResult<ScopeOptions>, saved: bool) {
@@ -147,7 +155,11 @@ impl Picker {
                     Ok(tip) => Row::new(
                         "Since Last Review",
                         if tip.head == opts.head {
-                            "No changes since your last review.".into()
+                            if opts.local.is_some() {
+                                "No changes since your last review.".into()
+                            } else {
+                                "No changes since your last review. Verify on GitHub.".into()
+                            }
                         } else if opts.local.is_some() {
                             format!("Compare local review {} with {head}.", short(&tip.head))
                         } else {
@@ -287,7 +299,7 @@ impl Picker {
 
     fn guarded(&self, index: usize) -> bool {
         match self.rows.get(index).and_then(|row| row.pick.as_ref()) {
-            Some(Pick::Save(_)) => true,
+            Some(Pick::Save(_) | Pick::CheckGithub(_)) => true,
             Some(Pick::Compare(ReviewScope::Since(_) | ReviewScope::Range { .. })) => self
                 .options
                 .as_ref()
@@ -308,6 +320,13 @@ impl Picker {
                 .as_ref()
                 .and_then(|tip| tip.get())
                 .is_some_and(|tip| tip.intersects(&row))
+    }
+
+    fn can_press(&self, index: usize, window: &Window) -> bool {
+        window.is_window_active()
+            && window.is_visible()
+            && self.size == Some(window.viewport_size())
+            && self.visible(index)
     }
 
     fn reveal(&self) {
@@ -365,13 +384,19 @@ impl Workbench {
                 design::notice("scope-error", NoticeTone::Warning, error.clone(), skin).on(ground),
             );
         }
+        let generation = self.scope.generation;
+        let page_id = picker.page_id;
         let view = cx.entity().downgrade();
         let mut frame = design::modal("scope-picker", title, Modal::Picker, skin)
             .focus(&self.panel_focus)
             .esc_handled_elsewhere()
             .track_scroll(&picker.scroll)
             .on_dismiss(move |w, c| {
-                let _ = view.update(c, |a, c| a.command(commands::Command::Cancel, w, c));
+                let _ = view.update(c, |a, c| {
+                    if a.panel == Panel::Scope && a.scope.generation == generation {
+                        a.command(commands::Command::Cancel, w, c);
+                    }
+                });
             })
             .child(info);
         let applied = self
@@ -414,32 +439,56 @@ impl Workbench {
                 None => row.disabled(choice.detail.clone()),
                 Some(pick) => {
                     let pick = pick.clone();
-                    let generation = self.scope.generation;
-                    row.on_click(cx.listener(move |a, _, w, c| {
-                        if guarded && a.scope.picker.press.take() != Some((i, Press::Pointer)) {
+                    row.on_click(cx.listener(move |a, event: &ClickEvent, w, c| {
+                        let p = &a.scope.picker;
+                        if generation != a.scope.generation
+                            || page_id != p.page_id
+                            || a.enabled_scope(i) != Some(&pick)
+                        {
                             return;
                         }
-                        if generation == a.scope.generation
-                            && a.scope.picker.rows.get(i).and_then(|r| r.pick.as_ref())
-                                == Some(&pick)
+                        if guarded
+                            && (p.press.take() != Some((i, Press::Pointer))
+                                || !p.can_press(i, w)
+                                || !a.panel_focus.is_focused(w)
+                                || event.modifiers().modified())
                         {
-                            a.choose_scope(i, w, c);
+                            return;
                         }
+                        a.choose_scope(i, w, c);
                     }))
                 }
             };
             frame = if guarded {
                 // A local write or hosted read needs an uninterrupted disclosure.
                 let press = picker.press.clone();
+                let disclosure = match &choice.pick {
+                    Some(Pick::CheckGithub(place)) => Some(design::note(
+                        "scope-repository",
+                        place.clone(),
+                        skin,
+                        ground,
+                    )),
+                    _ => None,
+                };
                 frame.child(
                     div()
                         .flex_shrink_0()
+                        .flex()
+                        .flex_col()
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(move |a, _, w, c| {
-                                a.panel_focus.focus(w, c);
+                            cx.listener(move |a, event: &MouseDownEvent, w, c| {
                                 let p = &a.scope.picker;
-                                if w.is_window_active() && w.is_visible() && p.visible(i) {
+                                if a.panel != Panel::Scope
+                                    || generation != a.scope.generation
+                                    || page_id != p.page_id
+                                    || event.modifiers.modified()
+                                {
+                                    return;
+                                }
+                                a.panel_focus.focus(w, c);
+                                if p.can_press(i, w) {
                                     p.press.set(Some((i, Press::Pointer)));
                                 } else {
                                     p.press.set(None);
@@ -451,26 +500,46 @@ impl Workbench {
                         .on_children_prepainted(move |bounds, w, _| {
                             if press.get().is_some_and(|(index, _)| index == i)
                                 && !bounds
-                                    .first()
-                                    .is_some_and(|b| w.content_mask().bounds.intersect(b) == *b)
+                                    .iter()
+                                    .all(|b| w.content_mask().bounds.intersect(b) == *b)
                             {
                                 press.set(None);
                             }
                         })
+                        .children(disclosure)
                         .child(row),
                 )
             } else {
                 frame.child(row)
             };
         }
-        frame
-            .footer(design::key_hints(
-                "scope-hints",
-                &[("↑ ↓", "Move"), ("Esc", "Close")],
-                "Choose",
-                skin,
-                ground,
-            ))
+        // Catch the wheel before the scroll view consumes it. A round trip
+        // between frames must not restore a cancelled press.
+        let press = picker.press.clone();
+        let wheel = canvas(
+            |_, _, _| (),
+            move |_, _, w, _| {
+                w.on_mouse_event(move |_: &ScrollEvent, phase, _, _| {
+                    if phase.capture() {
+                        press.set(None);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0();
+        let frame = frame.footer(design::key_hints(
+            "scope-hints",
+            &[("↑ ↓", "Move"), ("Esc", "Close")],
+            "Choose",
+            skin,
+            ground,
+        ));
+        div()
+            .absolute()
+            .inset_0()
+            .child(wheel)
+            .child(frame)
             .into_any_element()
     }
 
@@ -503,6 +572,7 @@ impl Workbench {
             return;
         }
         match pick {
+            Pick::CheckGithub(_) => self.scope_request(Request::Options, window, cx),
             Pick::Compare(ReviewScope::Everything) => self.everything(window, cx),
             Pick::Compare(choice) => {
                 if let Some(head) = picker.options.as_ref().map(|o| o.head.clone()) {
@@ -521,18 +591,17 @@ impl Workbench {
 
     pub(crate) fn release_scope_key(
         &mut self,
-        key: &str,
+        event: &KeyUpEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let p = &self.scope.picker;
         if matches!(
-            (key, p.press.take()),
+            (event.keystroke.key.as_str(), p.press.take()),
             ("enter", Some((i, Press::Enter))) | ("space", Some((i, Press::Space))) if i == p.cursor
-        ) && self.panel_focus.is_focused(window)
-            && window.is_window_active()
-            && window.is_visible()
-            && p.visible(p.cursor)
+        ) && !event.keystroke.modifiers.modified()
+            && self.panel_focus.is_focused(window)
+            && p.can_press(p.cursor, window)
             && p.guarded(p.cursor)
         {
             self.choose_scope(p.cursor, window, cx);
@@ -558,7 +627,7 @@ impl Workbench {
                 && self.scope.picker.guarded(self.scope.picker.cursor)
             {
                 self.scope.picker.reveal();
-                break;
+                continue;
             }
             self.scope_keys(&key, window, cx);
         }
@@ -571,10 +640,10 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let key = event.keystroke.key.as_str();
-        if !event.is_held {
-            self.scope.picker.press.set(None);
+        if !event.is_held || !matches!(key, "enter" | "space") {
+            self.scope.picker.interrupt();
         }
-        if event.keystroke.modifiers.modified() {
+        if event.keystroke.modifiers.modified() || event.prefer_character_input {
             return;
         }
         if let Some(keys) = &mut self.scope.picker.pending
@@ -594,7 +663,7 @@ impl Workbench {
                 if !event.is_held {
                     if self.scope.picker.guarded(at) {
                         let picker = &self.scope.picker;
-                        if window.is_window_active() && window.is_visible() && picker.visible(at) {
+                        if picker.can_press(at, window) {
                             let press = if key == "enter" {
                                 Press::Enter
                             } else {

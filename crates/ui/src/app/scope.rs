@@ -12,6 +12,8 @@ pub(crate) struct ScopeState {
     pub display: Option<Projection>,
     opener: Option<FocusHandle>,
     picker: picker::Picker,
+    // A refresh can replace reviewer or route evidence without changing the ID.
+    installed: std::sync::Weak<Snapshot>,
     generation: u64,
     cancel: Cancellation,
     pub writing: bool,
@@ -266,9 +268,27 @@ impl Workbench {
         }
         self.return_focus = window.focused(cx);
         self.set_panel(Panel::Scope);
+        self.scope.installed = Arc::downgrade(&self.active.as_ref().unwrap().snapshot);
         self.panel_focus.focus(window, cx);
-        self.scope_request(Request::Options, window, cx);
-        self.scope.picker.queue_navigation();
+        self.offer_scopes(window, cx);
+    }
+
+    fn offer_scopes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Opening the picker, or returning from a failed comparison, is not
+        // permission to contact the host for another history read.
+        let snapshot = &self.active.as_ref().unwrap().snapshot;
+        if snapshot
+            .remote
+            .as_ref()
+            .is_some_and(|t| t.provider.is_github() && t.compare.is_none() && t.entire.is_none())
+        {
+            self.scope.dismiss();
+            self.scope.picker.offer_github(source(snapshot));
+            cx.notify();
+        } else {
+            self.scope_request(Request::Options, window, cx);
+            self.scope.picker.queue_navigation();
+        }
     }
 
     fn scope_request(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
@@ -276,6 +296,10 @@ impl Workbench {
             return;
         }
         let full = self.active.as_ref().unwrap().snapshot.clone();
+        if !self.scope.installed.ptr_eq(&Arc::downgrade(&full)) {
+            self.command(commands::Command::Cancel, window, cx);
+            return;
+        }
         let message = match &request {
             Request::Options => "Checking review history and commits…",
             Request::Compare(..) => "Verifying the comparison…",
@@ -300,7 +324,6 @@ impl Workbench {
         let local = matches!(request, Request::Local(_));
         self.scope.writing = local;
         let services = self.services.clone();
-        let id = full.id.clone();
         cx.spawn_in(window, async move |this, cx| {
             let response = cx
                 .background_spawn(async move { request.read(services.as_ref(), &full, cancel) })
@@ -315,8 +338,15 @@ impl Workbench {
                 if app.scope.generation != generation
                     || app.panel != Panel::Scope
                     || app.showing_home
-                    || app.active.as_ref().is_none_or(|a| a.snapshot.id != id)
                 {
+                    return;
+                }
+                if app
+                    .active
+                    .as_ref()
+                    .is_none_or(|a| !app.scope.installed.ptr_eq(&Arc::downgrade(&a.snapshot)))
+                {
+                    app.command(commands::Command::Cancel, w, cx);
                     return;
                 }
                 match response {
@@ -325,16 +355,14 @@ impl Workbench {
                     {
                         app.display_scope(choice, from, to, snapshot, w, cx);
                     }
-                    Ok(Response::Compared(..)) => {
-                        app.scope.picker.failed(Unavailable::Changed, false)
-                    }
+                    Ok(Response::Compared(..)) => app.scope.picker.failed(Unavailable::Changed),
                     Ok(Response::Options(options)) => {
                         app.scope.picker.loaded(options, local);
                         app.resume_scope_navigation(w, cx);
                     }
                     Err(error) => {
-                        app.scope_request(Request::Options, w, cx);
-                        app.scope.picker.failed(error, local);
+                        app.offer_scopes(w, cx);
+                        app.scope.picker.failed(error);
                     }
                 }
                 cx.notify();

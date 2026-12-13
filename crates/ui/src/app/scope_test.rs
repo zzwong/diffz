@@ -11,7 +11,7 @@ use diffz_adapters::{
 use diffz_core::scope::*;
 use gpui_kit::{
     VisualTestContext,
-    test::{TestEventExt, TestWindowExt},
+    test::{TestEventExt, TestQueryExt, TestWindowExt},
 };
 use std::fs;
 
@@ -181,7 +181,7 @@ fn two_confirmations_narrow_to_the_latest_head_without_touching_the_saved_review
         .clone()
         .expect("saved draft marker");
     assert!(original.borrow().selected_marker());
-    keys(cx, "s down enter m shift-m enter");
+    keys(cx, "s down enter down enter m shift-m enter");
     cx.update(|w, c| {
         app.update(c, |a, c| {
             let display = a.scope.display.as_ref().expect("Since comparison");
@@ -242,7 +242,7 @@ fn two_confirmations_narrow_to_the_latest_head_without_touching_the_saved_review
     });
     keys(cx, "enter");
     cx.update(|_, c| assert!(app.read(c).panel == Panel::Line));
-    keys(cx, "escape s down down enter down enter enter");
+    keys(cx, "escape s down enter down down enter down enter enter");
     cx.update(|w, c| {
         app.update(c, |a, c| {
             let d = a.scope.display.as_ref().unwrap();
@@ -357,6 +357,164 @@ fn local_done_and_continue_are_explicit_and_refresh_leaves_scope(cx: &mut TestAp
     assert_eq!(options(cx).since.unwrap(), b);
     keys(cx, "s down enter");
     cx.update(|_, c| assert!(app.read(c).scoped()));
+}
+
+#[gpui_kit::test]
+fn done_refuses_hidden_pointers_without_advancing_the_linked_head(cx: &mut TestAppContext) {
+    let h = History::new();
+    let (app, cx) = install(cx, &h, h.local("J"));
+    cx.simulate_resize(size(px(900.), px(620.)));
+    let open = |cx: &mut VisualTestContext, head| {
+        cx.update(|_, c| app.update(c, |a, c| a.open(h.local(head), false, c)));
+        settle(cx);
+    };
+    let tip = |cx: &mut VisualTestContext| {
+        let full = cx.update(|_, c| app.read(c).active.as_ref().unwrap().snapshot.clone());
+        h.services
+            .scope_options(&full, Cancellation::default())
+            .unwrap()
+            .since
+            .unwrap()
+    };
+    let db = rusqlite::Connection::open(h.dir.path().join("state/review.sqlite3")).unwrap();
+    let version = || {
+        db.query_row("pragma data_version", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    let refuse = |cx: &mut VisualTestContext, expected: &Completion, reason: Unavailable| {
+        let before = version();
+        keys(cx, "s end enter down enter");
+        cx.update(|w, c| {
+            let a = app.read(c);
+            assert!(!a.scoped() && a.panel == Panel::Scope && a.panel_focus.is_focused(w));
+            a.scope.assert_refusal(reason);
+        });
+        let notice = cx.debug_bounds("scope-error").unwrap();
+        let picker = cx.debug_bounds("scope-picker").unwrap();
+        assert_eq!(notice.intersect(&picker), notice);
+        keys(cx, "enter");
+        cx.update(|w, c| assert!(app.read(c).diff_focus.is_focused(w)));
+        assert_eq!(&tip(cx), expected);
+        assert_eq!(version(), before);
+    };
+    keys(cx, "s end enter down enter escape");
+    let j = tip(cx);
+    let settings = h.dir.path().join("repo/.gitmodules");
+    fs::write(&settings, "[submodule \"sub\"]\npath = sub\nignore = all\n").unwrap();
+    open(cx, "K");
+    keys(cx, "s down down enter down enter down enter escape");
+    refuse(cx, &j, Unavailable::HiddenSubmodule);
+    keys(cx, "s down enter");
+    cx.update(|_, c| {
+        let a = app.read(c);
+        let display = a.scope.display.as_ref().unwrap();
+        assert_eq!(display.from, j.head);
+        assert!(
+            display
+                .snapshot
+                .patch
+                .files
+                .iter()
+                .any(|f| f.display_path() == "sub")
+        );
+        assert!(
+            !a.active
+                .as_ref()
+                .unwrap()
+                .snapshot
+                .patch
+                .files
+                .iter()
+                .any(|f| f.display_path() == "sub")
+        );
+    });
+    keys(cx, "escape");
+    fs::remove_file(settings).unwrap();
+    refuse(cx, &j, Unavailable::ComparisonMismatch);
+    open(cx, "K");
+    keys(cx, "s end enter down enter escape");
+    let k = tip(cx);
+    assert!(k.sequence > j.sequence);
+    // N removes the pointer present at K but absent from the comparison base.
+    open(cx, "N");
+    keys(cx, "s down down enter down enter down enter escape");
+    refuse(cx, &k, Unavailable::HiddenSinceCompletion);
+}
+
+#[gpui_kit::test]
+fn github_options_need_a_fresh_press_on_the_visible_prompt(cx: &mut TestAppContext) {
+    let h = History::new();
+    let id = h.pr("D").snapshot.id;
+    let (app, cx) = install(cx, &h, OpenRequest::Resume(id));
+    let calls = || fs::read_to_string(h.dir.path().join("calls")).unwrap();
+    let before = calls();
+    cx.update(|w, c| {
+        app.update(c, |a, c| {
+            a.open_scope(w, c);
+            for key in ["down", "enter"] {
+                a.handle_keys(
+                    &KeyDownEvent {
+                        keystroke: Keystroke::parse(key).unwrap(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    },
+                    w,
+                    c,
+                );
+            }
+        });
+        w.key_up("enter", c);
+    });
+    settle(cx);
+    assert_eq!(calls(), before);
+    let target = cx.update(|w, c| {
+        let target = w
+            .try_find_by_label("Check GitHub")
+            .unwrap()
+            .bounds()
+            .center();
+        w.key_down("enter", true, c);
+        w.key_up("enter", c);
+        w.key_down("enter", false, c);
+        target
+    });
+    for dy in [100., -100.] {
+        cx.simulate_event(ScrollEvent {
+            position: target,
+            delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+            ..Default::default()
+        });
+    }
+    cx.update(|w, c| {
+        w.key_down("enter", true, c);
+        w.key_up("enter", c);
+        w.key_down("space", false, c);
+        w.press("escape", c);
+        w.key_up("space", c);
+    });
+    settle(cx);
+    cx.update(|w, c| assert!(app.read(c).diff_focus.is_focused(w)));
+    keys(cx, "s down");
+    cx.simulate_click(point(px(10.), px(10.)), Default::default());
+    settle(cx);
+    cx.update(|_, c| assert!(app.read(c).panel == Panel::None));
+    keys(cx, "s down");
+    cx.update(|w, c| {
+        w.key_down("enter", false, c);
+        app.update(c, |a, _| {
+            let active = a.active.as_mut().unwrap();
+            active.snapshot = Arc::new((*active.snapshot).clone());
+        });
+        w.key_up("enter", c);
+    });
+    settle(cx);
+    cx.update(|_, c| assert!(app.read(c).panel == Panel::None));
+    keys(cx, "s down");
+    assert_eq!(calls(), before);
+    cx.simulate_click(target, Default::default());
+    settle(cx);
+    assert_ne!(calls(), before);
+    cx.update(|w, _| assert!(w.try_find_by_label("Commit Range…").unwrap().visible()));
 }
 
 #[gpui_kit::test]

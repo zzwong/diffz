@@ -241,9 +241,10 @@ pick the earlier head for **Since Last Review**. diffz checks ancestry before
 linking the reviews.
 
 Local review history and ranges require `--no-lazy-fetch` and `--attr-source`
-(upstream Git 2.45 or later, or a build with both options). Pinned reads never fetch
-missing objects or follow replacement objects or grafts. With older Git you
-can still open and resume the full comparison.
+(upstream Git 2.45 or later, or a build with both options). They need a
+non-shallow repository with the required objects available locally. Pinned
+reads never fetch missing objects or follow replacement objects or grafts.
+With older Git you can still open and resume the full comparison.
 
 **Mark Review Done…** and **Continue Local Review…** rebuild the saved patch
 with its original commit IDs and current Git settings. If the patch differs,
@@ -260,10 +261,11 @@ An ordinary comparison can inherit `GIT_CONFIG_PARAMETERS`, but pinned reads
 ignore it. If those overrides change the patch, neither local action can
 update history. Use repository or global Git settings instead.
 
-Local **Commit Range…** and **Since Last Review** use attributes from the destination
-commit and include changed submodule pointers. They ignore system attributes
-and the configured attributes file. If `.git/info/attributes` exists, diffz
-refuses the comparison because those rules can override committed attributes.
+For local **Commit Range…** and **Since Last Review**, diffz uses attributes
+from the destination commit and includes changed submodule pointers. It
+ignores system attributes and the configured attributes file. If
+`.git/info/attributes` exists, diffz refuses the comparison because those
+rules can override committed attributes.
 
 ### Publishing reviews
 

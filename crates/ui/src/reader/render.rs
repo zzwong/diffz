@@ -336,7 +336,10 @@ impl Render for Workbench {
         let footer = self.footer(window, cx);
         let mut root = div()
             .id("workbench")
-            .capture_any_mouse_down(cx.listener(|a, _, _, cx| a.track_byline_press(None, true, cx)))
+            .capture_any_mouse_down(cx.listener(|a, _, _, cx| {
+                a.scope.interrupt();
+                a.track_byline_press(None, true, cx);
+            }))
             .capture_any_mouse_up(cx.listener(|a, _, _, cx| a.track_byline_press(None, false, cx)))
             .on_mouse_exit(cx.listener(|a, _: &MouseExitEvent, window, cx| {
                 a.files_peek_left(window, cx);
@@ -423,7 +426,7 @@ impl Render for Workbench {
                 a.track_byline_press(Some(key), false, c);
                 a.marker_keys_down.remove(key.as_str());
                 if a.panel == Panel::Scope {
-                    a.release_scope_key(key, w, c);
+                    a.release_scope_key(event, w, c);
                 }
                 a.media
                     .file_keys

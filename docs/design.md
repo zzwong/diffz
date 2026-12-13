@@ -862,18 +862,20 @@ choices cannot run. From excludes its tree. To includes its tree and starts
 at the installed head. The picker checks the endpoint in use separately from
 the keyboard cursor. It never treats adjacent rows as parent and child.
 Local choices act on the first press, including keys typed while the
-commit list loads. Opening the picker for a GitHub pull request checks
-its history on GitHub. A comparison that reads GitHub or a confirmation
-that saves local history requires the whole row to stay visible through
-release. A clipped row reveals itself without starting that action.
+commit list loads. For a GitHub pull request, Check GitHub names the
+repository and pull request before it reads history. Opening or dismissing
+the picker does not start that read. A GitHub read or a confirmation that
+saves local history requires the whole row and its disclosure to stay
+visible through release. Scrolling cancels the press. A clipped row
+reveals itself without starting that action.
 
 A comparison keeps the source, scope name, short revisions, Read-only label
 and Everything action in view. The file and line totals describe the entire
 comparison. Filtering narrows the tree, not those totals. Find and Copy use
 only this patch. Everything restores the full reader, including its filter,
 selection, scroll position and keyboard focus. Return there to follow line
-markers, comment, load images, mark files or submit a review. Refresh leaves the comparison and checks the
-original source. Opening a saved review starts in Everything.
+markers, comment, load images, mark files or submit a review. Refresh leaves
+the comparison and checks the original source. Opening a saved review starts in Everything.
 
 Since Last Review uses only a confirmed submission saved for this GitHub
 pull request and reviewer. For a local Git comparison, Mark Review Done
