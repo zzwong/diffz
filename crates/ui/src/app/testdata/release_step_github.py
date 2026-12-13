@@ -5,11 +5,14 @@ A -> v1 -> merge (head)
   -> base --^
 """
 import json
+from pathlib import Path
 import sys
 
 A, BASE, V1, MERGE = (c * 40 for c in 'abcd')
 repo = 'repos/example/project'
-endpoint = sys.argv[-1]
+endpoint = sys.argv[-3] if sys.argv[-2:] == ['--input', '-'] else sys.argv[-1]
+with Path(__file__).with_name('calls').open('a') as log:
+    print(endpoint, file=log)
 feature = {'filename': 'feature.txt', 'status': 'added', 'additions': 1,
            'deletions': 0, 'changes': 1, 'patch': '@@ -0,0 +1 @@\n+feature'}
 base_file = {'filename': 'base.txt', 'status': 'added', 'additions': 1,
@@ -25,7 +28,12 @@ def compare(base, merge_base, commits, files):
 parent = compare(BASE, BASE, [v1_commit, merge_commit], [feature])
 first = compare(BASE, A, [v1_commit], [feature])
 tail = compare(V1, V1, [merge_commit], [base_file])
-if endpoint == repo:
+if endpoint == 'graphql':
+    variables = json.load(sys.stdin)['variables']
+    assert variables['head'] == MERGE and variables['p0'] == 'feature.txt'
+    lines = {'startingLine': 1, 'endingLine': 1, 'commit': {'oid': V1}}
+    value = {'data': {'repository': {'object': {'f0': {'ranges': [lines]}}}}}
+elif endpoint == repo:
     value = {'id': 1, 'name': 'project', 'owner': {'login': 'example'}}
 elif endpoint == f'{repo}/tags?per_page=100&page=1':
     value = [{'name': 'v1', 'commit': {'sha': V1}}]

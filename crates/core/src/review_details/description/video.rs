@@ -1,6 +1,9 @@
 mod line;
 
-use super::{Block, MAX_MARKUP, Passage, html, links, markup::span};
+use super::{
+    Block, MAX_MARKUP, Passage, html, links,
+    markup::{self, Media, span},
+};
 use markdown::mdast::Node;
 use std::{collections::BTreeMap, ops::Range};
 
@@ -53,18 +56,12 @@ pub(super) fn credentialed(raw: &str) -> bool {
 
 pub(super) struct Candidate<'a> {
     pub end: usize,
-    card: Option<Card<'a>>,
+    pub content: Content<'a>,
 }
 
-impl Candidate<'_> {
-    pub fn withheld(&self) -> bool {
-        self.card.is_none()
-    }
-}
-
-struct Card<'a> {
-    name: &'a str,
-    paragraph_end: usize,
+pub(super) enum Content<'a> {
+    Card { name: &'a str, paragraph_end: usize },
+    Unavailable(Media),
 }
 
 // A bare line can share a paragraph with prose. Never infer its context from
@@ -128,7 +125,7 @@ fn standalone<'a>(
     let paragraph_end = span(node)?.end;
     Some(Candidate {
         end,
-        card: literal.map(|u| Card {
+        content: literal.map_or(Content::Unavailable(Media::Video), |u| Content::Card {
             name: u.name,
             paragraph_end,
         }),
@@ -160,7 +157,27 @@ pub(super) fn candidates<'a>(
         // Userinfo can split into several GFM nodes, none of which contains
         // the address. Withhold sensitive tokens even inside HTML wrappers.
         if upload.credentialed || signed(&address) {
-            found.insert(start, Candidate { end, card: None });
+            // Punctuation can follow the token, not precede its query or fragment.
+            // Hyphens and underscores belong to the filename even at the end.
+            let name = if folded.contains(['?', '#']) {
+                upload.name
+            } else {
+                upload
+                    .name
+                    .trim_end_matches(|c: char| !c.is_alphanumeric() && !matches!(c, '-' | '_'))
+            };
+            let media = if markup::image_extension(name) {
+                Media::Image
+            } else {
+                Media::Video
+            };
+            found.insert(
+                start,
+                Candidate {
+                    end,
+                    content: Content::Unavailable(media),
+                },
+            );
         } else if !html::inside(containers, start + prefix)
             && let Some(video) = standalone(root, start, token, prefix, upload)
         {
@@ -173,6 +190,7 @@ pub(super) fn candidates<'a>(
 #[derive(Default)]
 pub(super) struct Prose {
     parts: Vec<Passage>,
+    pub(super) withheld: Vec<usize>,
     continued: bool,
     cards: usize,
 }
@@ -180,8 +198,11 @@ pub(super) struct Prose {
 impl Prose {
     fn text(&mut self, text: String) {
         if !text.trim().is_empty() {
-            self.parts
-                .push(Passage::Text(links::checked(text, self.continued)));
+            self.parts.push(Passage::Text(links::checked(
+                text,
+                self.continued,
+                std::mem::take(&mut self.withheld),
+            )));
         }
         self.continued = false;
     }
@@ -196,26 +217,42 @@ impl Prose {
         const MAX_VIDEOS: usize = 32;
         // Count only visible cards, across all prose slots. Overflow stays in
         // the current paragraph and creates neither a section nor a focus stop.
-        let Some(card) = video.card.filter(|_| self.cards < MAX_VIDEOS) else {
-            text.push_str(UNAVAILABLE);
-            return video.end;
+        let (name, paragraph_end) = match video.content {
+            Content::Card {
+                name,
+                paragraph_end,
+            } if self.cards < MAX_VIDEOS => (name, paragraph_end),
+            // In older descriptions a reference definition could turn the label into a link.
+            Content::Unavailable(Media::Image) => {
+                self.withheld.push(text.len());
+                text.push_str(markup::ESCAPED_UNAVAILABLE);
+                return video.end;
+            }
+            _ => {
+                text.push_str(UNAVAILABLE);
+                return video.end;
+            }
         };
         self.cards += 1;
         self.text(std::mem::take(text));
         self.parts.push(Passage::Video {
             offset,
-            name: card.name.into(),
+            name: name.into(),
         });
-        let tail = &body[video.end..card.paragraph_end];
+        let tail = &body[video.end..paragraph_end];
         let rest = tail.trim_start_matches([' ', '\t', '\r', '\n']);
         self.continued = !rest.is_empty();
-        card.paragraph_end - rest.len()
+        paragraph_end - rest.len()
     }
 
     pub fn finish(&mut self, text: String, blocks: &mut Vec<Block>) {
         if self.parts.is_empty() {
             if !text.trim().is_empty() {
-                blocks.push(Block::Text(links::checked(text, false)));
+                blocks.push(Block::Text(links::checked(
+                    text,
+                    false,
+                    std::mem::take(&mut self.withheld),
+                )));
             }
         } else {
             self.text(text);

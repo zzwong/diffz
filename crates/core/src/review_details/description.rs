@@ -263,7 +263,7 @@ pub fn blocks(review: &Arc<Snapshot>) -> Vec<Block> {
             if let Some(video) = videos.remove(&at) {
                 return Some(prose.video(body, visible, at, video));
             }
-            links.write(at, visible)
+            links.write(at, visible, &mut prose.withheld)
         }),
     );
     prose.finish(tail, &mut blocks);
