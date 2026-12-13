@@ -15,7 +15,7 @@ use diffz_core::{
 use std::path::Path;
 use std::{
     ffi::OsString,
-    io::{ErrorKind, Write},
+    io::{BufWriter, ErrorKind, Write},
     path::PathBuf,
     sync::Arc,
 };
@@ -302,12 +302,21 @@ fn early_exit(args: &[OsString]) -> Option<String> {
         None
     }
 }
-/// Writes `text` and a newline. A closed reader, as in `diffz --inspect | head`, ends output without an error.
-fn print_to(out: &mut impl Write, text: &str) -> std::io::Result<()> {
-    match writeln!(out, "{text}").and_then(|()| out.flush()) {
+/// A closed reader, as in `diffz --inspect | head`, ends output without an error.
+fn write_line<W: Write>(
+    out: &mut W,
+    body: impl FnOnce(&mut W) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    match body(out)
+        .and_then(|()| out.write_all(b"\n"))
+        .and_then(|()| out.flush())
+    {
         Err(e) if e.kind() == ErrorKind::BrokenPipe => Ok(()),
         result => result,
     }
+}
+fn print_to(out: &mut impl Write, text: &str) -> std::io::Result<()> {
+    write_line(out, |w| w.write_all(text.as_bytes()))
 }
 fn print(text: &str) -> Result<()> {
     print_to(&mut std::io::stdout().lock(), text).context("failed writing to stdout")
@@ -781,9 +790,20 @@ fn run(activation_token: Option<String>) -> Result<()> {
         let opened = services.open(request, Cancellation::default())?;
         diffz_core::timing::mark("snapshot opened");
         // The window reads releases after the compare shows; here the output waits for them.
-        let snapshot = services.releases(&opened.snapshot, Cancellation::default())?;
+        let mut snapshot = opened.snapshot;
+        if snapshot
+            .remote
+            .as_ref()
+            .is_some_and(|t| t.compare.is_some())
+        {
+            snapshot = services.releases(&snapshot, Cancellation::default())?;
+        }
         diffz_core::timing::mark("releases");
-        return print(&serde_json::to_string_pretty(&snapshot)?);
+        let mut out = BufWriter::with_capacity(64 * 1024, std::io::stdout().lock());
+        return write_line(&mut out, |w| {
+            serde_json::to_writer_pretty(w, &snapshot).map_err(Into::into)
+        })
+        .context("failed writing to stdout");
     }
     #[cfg(feature = "desktop")]
     let registry = diffz_core::registry::Registry::installed();
@@ -1634,6 +1654,28 @@ mod tests {
     fn other_stdout_errors_are_reported() {
         let error = print_to(&mut FailingWriter(ErrorKind::StorageFull), "{}").unwrap_err();
         assert_eq!(error.kind(), ErrorKind::StorageFull);
+    }
+    #[test]
+    fn streamed_json_preserves_format_and_write_errors() {
+        let value = serde_json::json!({"text": "é\n".repeat(100)});
+        let stream = |out: &mut dyn Write| {
+            write_line(&mut BufWriter::with_capacity(8, out), |w| {
+                serde_json::to_writer_pretty(w, &value).map_err(Into::into)
+            })
+        };
+        let mut out = Vec::new();
+        stream(&mut out).unwrap();
+        assert_eq!(
+            out,
+            format!("{}\n", serde_json::to_string_pretty(&value).unwrap()).as_bytes()
+        );
+        stream(&mut FailingWriter(ErrorKind::BrokenPipe)).unwrap();
+        assert_eq!(
+            stream(&mut FailingWriter(ErrorKind::StorageFull))
+                .unwrap_err()
+                .kind(),
+            ErrorKind::StorageFull
+        );
     }
     #[test]
     fn printed_text_ends_with_a_newline() {
