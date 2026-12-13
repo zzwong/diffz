@@ -4,7 +4,7 @@ use super::*;
 mod tests;
 use crate::{
     commands::Command,
-    design::{Modal, NoticeTone, key_hints, list_row, modal, notice},
+    design::{Modal, NoticeTone, key_hints, list_row, modal, notice, severity_label},
     theme::Ground,
     viewport::Target,
 };
@@ -44,8 +44,8 @@ fn report_detail(n: &Annotation) -> String {
         "Annotation"
     };
     format!(
-        "{kind} · {:?} · {} · {}",
-        n.severity,
+        "{kind} · {} · {} · {}",
+        severity_label(n.severity),
         n.source,
         side.span(start, end)
     )
@@ -127,22 +127,10 @@ impl Workbench {
         if choices.is_empty() {
             return false;
         }
-        let visible = if !v.selected_marker() {
-            v.last.as_ref().is_some_and(|frame| {
-                v.source_row_bounds(frame, &point).is_some_and(|row| {
-                    row.top() >= frame.bounds.top()
-                        && row.top() + px(v.font_size * 1.4) <= frame.bounds.bottom()
-                })
-            })
-        } else {
-            v.marker_visible()
-        };
-        if !visible {
-            v.reveal(SourcePoint {
-                byte_column: 0,
-                ..point.clone()
-            });
-            cx.notify();
+        v.reveal_marker_opener();
+        let direct = matches!(choices.as_slice(), [Target::Draft(_) | Target::Thread(_)]);
+        if !direct {
+            choices.extend(v.comment_choices());
         }
         drop(v);
         // A disappearing draft cannot turn the same press into a new draft
@@ -168,7 +156,7 @@ impl Workbench {
             choices.push(Target::Together(roots));
         }
         self.return_focus = Some(self.diff_focus.clone());
-        if choices.len() == 1 && !matches!(choices[0], Target::Report(_)) {
+        if direct {
             self.open_draft_panel(
                 SourceSelection {
                     start: point.clone(),
@@ -221,24 +209,28 @@ impl Workbench {
             menu.scroll = ScrollHandle::new();
             self.panel_focus.focus(window, cx);
         } else {
-            let Some(point) = self
-                .viewport
-                .as_ref()
-                .and_then(|v| v.borrow().selection.as_ref().map(|s| s.end.clone()))
-            else {
+            let Some(view) = &self.viewport else { return };
+            let Some(point) = view.borrow().selection.as_ref().map(|s| s.end.clone()) else {
                 return;
             };
+            let mut selection = SourceSelection {
+                start: point.clone(),
+                end: point,
+            };
+            // A unified row may have split since the choice was offered.
+            // Use the named coordinate, not the side under the cursor now.
+            if let Target::NewComment(side, line) = choice {
+                selection.end.side = side;
+                selection.end.line = line;
+                selection.end.byte_column = 0;
+                selection.start = selection.end.clone();
+                let mut v = view.borrow_mut();
+                v.selection = Some(selection.clone());
+                v.reveal_marker_opener();
+            }
             self.marker_panel = None;
             self.diff_focus.focus(window, cx);
-            self.open_draft_panel(
-                SourceSelection {
-                    start: point.clone(),
-                    end: point,
-                },
-                Some(choice),
-                window,
-                cx,
-            );
+            self.open_draft_panel(selection, Some(choice), window, cx);
         }
         cx.notify();
     }
@@ -310,6 +302,7 @@ impl Workbench {
                     c.side?.span(c.start_line.unwrap_or(c.line?), c.line?),
                 )
             }
+            Target::NewComment(side, line) => ("New Comment…".into(), side.span(*line, *line)),
             Target::Together(_) => (
                 "Read Conversations Together".into(),
                 "All threads on this line".into(),

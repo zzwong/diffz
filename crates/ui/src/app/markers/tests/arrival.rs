@@ -169,6 +169,19 @@ fn marker_delayed_reports_do_not_rewrap_or_reverse_scrolling(cx: &mut TestAppCon
                 .marker_visible()
         );
         w.press("enter", c);
+        assert_eq!(
+            app.read(c).marker_panel.as_ref().unwrap().choices[0],
+            Target::Report(0)
+        );
+        assert!(
+            app.read(c)
+                .viewport
+                .as_ref()
+                .unwrap()
+                .borrow()
+                .marker_visible()
+        );
+        w.press("enter", c);
         assert_eq!(app.read(c).marker_panel.as_ref().unwrap().report, Some(0));
         w.press("escape", c);
         assert!(app.read(c).diff_focus.is_focused(w));

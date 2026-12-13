@@ -6,6 +6,7 @@ use gpui_kit::test::TestWindowExt;
 
 mod arrival;
 mod interaction;
+mod ranges;
 mod reflow;
 
 fn finding(side: Side, start: u32, end: u32, severity: Severity) -> Annotation {
@@ -126,7 +127,12 @@ fn marker_pointer_keyboard_and_accessibility_describe_the_same_three_items(
                 let menu = a.marker_panel.as_ref().unwrap();
                 assert_eq!(
                     menu.choices,
-                    [Target::Thread(1), Target::Report(0), Target::Report(1)]
+                    [
+                        Target::Thread(1),
+                        Target::Report(0),
+                        Target::Report(1),
+                        Target::NewComment(Side::Right, 21)
+                    ]
                 );
                 assert!(a.panel_focus.is_focused(w));
                 assert!(w.find(("marker-choice", 2usize)).visible());
@@ -178,6 +184,11 @@ fn marker_keyboard_opens_one_report_and_skips_the_other_split_lane(cx: &mut Test
         w.render_frame(c);
         w.press("enter", c);
         w.render_frame(c);
+        assert_eq!(
+            app.read(c).marker_panel.as_ref().unwrap().choices,
+            [Target::Report(0), Target::NewComment(Side::Left, 11)]
+        );
+        w.press("enter", c);
         assert_eq!(app.read(c).marker_panel.as_ref().unwrap().report, Some(0));
         w.press("escape", c);
         w.render_frame(c);
@@ -211,7 +222,7 @@ fn marker_order_context_folding_and_wrap_hit_bounds(cx: &mut TestAppContext) {
                 let p = &v.selection.as_ref().unwrap().end;
                 (p.side, p.line)
             };
-            assert_eq!(step(&mut v, true), (Left, 11));
+            assert_eq!(v.markers.severity((Left, 11)), None);
             assert_eq!(step(&mut v, true), (Right, 21));
             assert_eq!(step(&mut v, true), (Right, 23));
             assert_eq!(v.marker_targets(), [Target::Report(0), Target::Report(1)]);
@@ -220,12 +231,12 @@ fn marker_order_context_folding_and_wrap_hit_bounds(cx: &mut TestAppContext) {
             old.line = 12;
             v.select_source_line(old);
             assert_eq!(v.marker_targets(), [Target::Report(0), Target::Report(1)]);
-            assert_eq!(step(&mut v, true), (Left, 11));
+            assert_eq!(step(&mut v, true), (Right, 21));
             v.insert_context(0, true, 9, 19, vec!["hidden".into()]);
             assert_eq!(step(&mut v, false), (Right, 19));
             v.configure(true, true, 14.);
             assert!(v.marker_targets().is_empty());
-            for expected in [(Left, 11), (Right, 21), (Left, 12), (Right, 23), (Left, 11)] {
+            for expected in [(Right, 21), (Left, 12), (Right, 23), (Right, 21)] {
                 assert_eq!(step(&mut v, true), expected);
             }
             assert_eq!(step(&mut v, false), (Right, 23));
@@ -310,10 +321,12 @@ fn marker_list_opens_the_scrolled_out_cursor_or_the_clipped_row_clicked(cx: &mut
         w.render_frame(c);
         w.press("end", c);
         w.render_frame(c);
+        assert!(app.read(c).marker_panel.as_ref().unwrap().visible(25));
+        w.press("up", c);
         assert!(app.read(c).marker_panel.as_ref().unwrap().visible(24));
     });
     cx.simulate_resize(size(px(800.), px(490.)));
-    let hit = cx.update(|w, c| {
+    cx.update(|w, c| {
         w.render_frame(c);
         let menu = app.read(c).marker_panel.as_ref().unwrap();
         assert!(menu.visible(24));
@@ -325,26 +338,39 @@ fn marker_list_opens_the_scrolled_out_cursor_or_the_clipped_row_clicked(cx: &mut
         assert_eq!(app.read(c).marker_panel.as_ref().unwrap().report, Some(23));
         w.press("escape", c);
         assert!(app.read(c).diff_focus.is_focused(w));
-
-        w.press("enter", c);
-        let menu = app.read(c).marker_panel.as_ref().unwrap();
-        let row = menu.scroll.bounds_for_item(2).unwrap();
-        let top = menu.scroll.bounds().top();
-        menu.scroll.set_offset(point(px(0.), top - row.center().y));
-        w.render_frame(c);
-        let menu = app.read(c).marker_panel.as_ref().unwrap();
-        assert!(!menu.visible(2));
-        point(row.center().x, top + px(6.))
     });
-    cx.simulate_click(hit, Default::default());
-    cx.update(|w, c| {
-        assert_eq!(app.read(c).marker_panel.as_ref().unwrap().report, Some(1));
-        w.press("escape", c);
-        assert!(app.read(c).diff_focus.is_focused(w));
-        let a = app.read(c);
-        assert!(a.viewport.as_ref().unwrap().borrow().marker_visible());
-        assert!(a.active.as_ref().unwrap().drafts.is_empty());
-    });
+    for index in [2, 25] {
+        let hit = cx.update(|w, c| {
+            w.press("enter", c);
+            let menu = app.read(c).marker_panel.as_ref().unwrap();
+            let row = menu.scroll.bounds_for_item(index).unwrap();
+            let edge = if index == 2 {
+                menu.scroll.bounds().top()
+            } else {
+                menu.scroll.bounds().bottom()
+            };
+            menu.scroll.set_offset(point(px(0.), edge - row.center().y));
+            w.render_frame(c);
+            let menu = app.read(c).marker_panel.as_ref().unwrap();
+            assert!(!menu.visible(index));
+            point(row.center().x, edge + px(if index == 2 { 6. } else { -6. }))
+        });
+        cx.simulate_click(hit, Default::default());
+        cx.update(|w, c| {
+            let a = app.read(c);
+            if index == 2 {
+                assert_eq!(a.marker_panel.as_ref().unwrap().report, Some(1));
+            } else {
+                assert!(a.composer.draft_input.read(c).focus_handle(c).is_focused(w));
+                assert_eq!(a.line_context.as_ref().unwrap().end.line, 21);
+            }
+            w.press("escape", c);
+            let a = app.read(c);
+            assert!(a.diff_focus.is_focused(w));
+            assert!(a.viewport.as_ref().unwrap().borrow().marker_visible());
+            assert!(a.active.as_ref().unwrap().drafts.is_empty());
+        });
+    }
 }
 
 #[gpui_kit::test]

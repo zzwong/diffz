@@ -10,6 +10,15 @@ use gpui_kit::*;
 // Two 10 px glyphs, two caption characters and room for the focus ring.
 pub(crate) const MARKER_WIDTH: f32 = 46.;
 
+pub(crate) fn severity_label(level: Severity) -> &'static str {
+    match level {
+        Severity::Note => "Note",
+        Severity::Info => "Information",
+        Severity::Warning => "Warning",
+        Severity::Error => "Error",
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Marker {
     pub conversation: bool,
