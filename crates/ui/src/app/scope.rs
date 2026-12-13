@@ -287,7 +287,6 @@ impl Workbench {
             cx.notify();
         } else {
             self.scope_request(Request::Options, window, cx);
-            self.scope.picker.queue_navigation();
         }
     }
 
@@ -318,6 +317,9 @@ impl Workbench {
         };
         self.scope.dismiss();
         self.scope.picker.loading(message);
+        if matches!(request, Request::Options) {
+            self.scope.picker.queue_navigation();
+        }
         self.scope.cancel = Cancellation::default();
         let cancel = self.scope.cancel.clone();
         let generation = self.scope.generation;

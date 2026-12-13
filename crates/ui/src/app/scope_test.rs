@@ -495,9 +495,13 @@ fn github_options_need_a_fresh_press_on_the_visible_prompt(cx: &mut TestAppConte
     settle(cx);
     cx.update(|w, c| assert!(app.read(c).diff_focus.is_focused(w)));
     keys(cx, "s down");
-    cx.simulate_click(point(px(10.), px(10.)), Default::default());
+    let covered = cx.update(|w, _| w.find("review-scope").bounds().center());
+    cx.simulate_click(covered, Default::default());
     settle(cx);
-    cx.update(|_, c| assert!(app.read(c).panel == Panel::None));
+    cx.update(|w, c| {
+        let a = app.read(c);
+        assert!(a.panel == Panel::None && a.diff_focus.is_focused(w));
+    });
     keys(cx, "s down");
     cx.update(|w, c| {
         w.key_down("enter", false, c);
@@ -515,6 +519,25 @@ fn github_options_need_a_fresh_press_on_the_visible_prompt(cx: &mut TestAppConte
     settle(cx);
     assert_ne!(calls(), before);
     cx.update(|w, _| assert!(w.try_find_by_label("Commit Range…").unwrap().visible()));
+
+    // While the check runs, queue the range choices, not the next read.
+    keys(cx, "escape s down");
+    let checks = calls();
+    cx.update(|w, c| {
+        for key in ["enter", "down", "enter", "down", "enter", "enter"] {
+            w.press(key, c);
+        }
+    });
+    settle(cx);
+    let reads = calls();
+    assert_ne!(reads, checks);
+    assert!(!reads[checks.len()..].contains(" diff"));
+    cx.update(|w, c| {
+        assert!(app.read(c).panel == Panel::Scope);
+        assert!(w.try_find_by_label("D, in use").unwrap().visible());
+    });
+    keys(cx, "enter");
+    cx.update(|_, c| assert!(app.read(c).scoped()));
 }
 
 #[gpui_kit::test]
