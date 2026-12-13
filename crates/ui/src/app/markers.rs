@@ -9,8 +9,10 @@ use crate::{
     viewport::Target,
 };
 use diffz_core::annotation::{Anchor, Annotation, Severity};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub(crate) struct MarkerPanel {
+    id: usize,
     choices: Vec<Target>,
     cursor: usize,
     scroll: ScrollHandle,
@@ -18,6 +20,7 @@ pub(crate) struct MarkerPanel {
     report: Option<usize>,
 }
 
+#[cfg(test)]
 impl MarkerPanel {
     fn visible(&self, index: usize) -> bool {
         let Some(mut bounds) = self.scroll.bounds_for_item(index) else {
@@ -117,7 +120,7 @@ impl Workbench {
             return false;
         };
         let mut v = view.borrow_mut();
-        let Some(mut point) = v.selection.as_ref().map(|s| s.end.clone()) else {
+        let Some(point) = v.selection.as_ref().map(|s| s.end.clone()) else {
             return false;
         };
         let mut choices = v.marker_targets();
@@ -134,11 +137,12 @@ impl Workbench {
         } else {
             v.marker_visible()
         };
-        if !visible || self.files_peek.shown() {
-            point.byte_column = 0;
-            v.reveal(point);
+        if !visible {
+            v.reveal(SourcePoint {
+                byte_column: 0,
+                ..point.clone()
+            });
             cx.notify();
-            return true;
         }
         drop(v);
         // A disappearing draft cannot turn the same press into a new draft
@@ -149,6 +153,9 @@ impl Workbench {
             .any(|d| self.discarding(d) && choices.contains(&Target::Draft(d.id.clone())))
         {
             return true;
+        }
+        if self.files_peek.shown() {
+            self.reset_files_peek();
         }
         let roots: Vec<_> = choices
             .iter()
@@ -177,7 +184,10 @@ impl Workbench {
             [Target::Report(i)] => Some(*i),
             _ => None,
         };
+        // A new list can reuse the same row indices while a mouse button is down.
+        static NEXT_PANEL: AtomicUsize = AtomicUsize::new(0);
         self.marker_panel = Some(MarkerPanel {
+            id: NEXT_PANEL.fetch_add(1, Ordering::Relaxed),
             choices,
             cursor: 0,
             scroll: ScrollHandle::new(),
@@ -206,11 +216,6 @@ impl Workbench {
         let Some(choice) = menu.choices.get(index).cloned() else {
             return;
         };
-        if !menu.visible(index) {
-            menu.scroll.scroll_to_item(index);
-            cx.notify();
-            return;
-        }
         if let Target::Report(i) = choice {
             menu.report = Some(i);
             menu.scroll = ScrollHandle::new();
@@ -327,7 +332,8 @@ impl Workbench {
         } else {
             "On this line"
         };
-        let mut frame = modal("marker-panel", title, Modal::Picker, skin)
+        let id = menu.id;
+        let mut frame = modal(("marker-panel", id), title, Modal::Picker, skin)
             .focus(&self.panel_focus)
             .track_scroll(&menu.scroll)
             .esc_handled_elsewhere()
@@ -368,7 +374,12 @@ impl Workbench {
                     .detail(detail)
                     .arrow_driven()
                     .cursor(i == menu.cursor && self.panel_focus.is_focused(window))
-                    .on_click(cx.listener(move |a, _, w, c| a.choose_marker(i, w, c))),
+                    .on_click(cx.listener(move |a, _, w, c| {
+                        // Before repaint the release still reaches the old listener.
+                        if a.marker_panel.as_ref().is_some_and(|menu| menu.id == id) {
+                            a.choose_marker(i, w, c);
+                        }
+                    })),
             );
         }
         frame

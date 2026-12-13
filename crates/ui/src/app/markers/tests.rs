@@ -290,7 +290,7 @@ fn marker_range_interior_stays_readable_and_enter_uses_the_moving_end(cx: &mut T
 }
 
 #[gpui_kit::test]
-fn marker_list_reveals_the_cursor_but_never_opens_a_scrolled_out_choice(cx: &mut TestAppContext) {
+fn marker_list_opens_the_scrolled_out_cursor_or_the_clipped_row_clicked(cx: &mut TestAppContext) {
     let (app, cx) = setup(cx);
     cx.update(|w, c| {
         app.update(c, |a, c| {
@@ -313,7 +313,7 @@ fn marker_list_reveals_the_cursor_but_never_opens_a_scrolled_out_choice(cx: &mut
         assert!(app.read(c).marker_panel.as_ref().unwrap().visible(24));
     });
     cx.simulate_resize(size(px(800.), px(490.)));
-    cx.update(|w, c| {
+    let hit = cx.update(|w, c| {
         w.render_frame(c);
         let menu = app.read(c).marker_panel.as_ref().unwrap();
         assert!(menu.visible(24));
@@ -322,12 +322,28 @@ fn marker_list_reveals_the_cursor_but_never_opens_a_scrolled_out_choice(cx: &mut
         assert!(!app.read(c).marker_panel.as_ref().unwrap().visible(24));
         w.press("enter", c);
         w.render_frame(c);
-        let menu = app.read(c).marker_panel.as_ref().unwrap();
-        assert!(menu.visible(24) && menu.report.is_none());
+        assert_eq!(app.read(c).marker_panel.as_ref().unwrap().report, Some(23));
         w.press("escape", c);
-        w.render_frame(c);
         assert!(app.read(c).diff_focus.is_focused(w));
-        assert!(app.read(c).active.as_ref().unwrap().drafts.is_empty());
+
+        w.press("enter", c);
+        let menu = app.read(c).marker_panel.as_ref().unwrap();
+        let row = menu.scroll.bounds_for_item(2).unwrap();
+        let top = menu.scroll.bounds().top();
+        menu.scroll.set_offset(point(px(0.), top - row.center().y));
+        w.render_frame(c);
+        let menu = app.read(c).marker_panel.as_ref().unwrap();
+        assert!(!menu.visible(2));
+        point(row.center().x, top + px(6.))
+    });
+    cx.simulate_click(hit, Default::default());
+    cx.update(|w, c| {
+        assert_eq!(app.read(c).marker_panel.as_ref().unwrap().report, Some(1));
+        w.press("escape", c);
+        assert!(app.read(c).diff_focus.is_focused(w));
+        let a = app.read(c);
+        assert!(a.viewport.as_ref().unwrap().borrow().marker_visible());
+        assert!(a.active.as_ref().unwrap().drafts.is_empty());
     });
 }
 

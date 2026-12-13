@@ -331,7 +331,7 @@ fn marker_hints_expire_without_clearing_diagnostics(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn marker_held_enter_cannot_open_a_just_revealed_target(cx: &mut TestAppContext) {
+fn marker_enter_reveals_and_opens_without_repeating_into_the_list(cx: &mut TestAppContext) {
     let (app, cx) = setup(cx);
     cx.update(|w, c| {
         app.update(c, |a, c| {
@@ -352,7 +352,8 @@ fn marker_held_enter_cannot_open_a_just_revealed_target(cx: &mut TestAppContext)
         });
         for held in [false, true, true] {
             press(w, c, "enter", held);
-            assert_eq!(app.read(c).panel, Panel::None);
+            assert_eq!(app.read(c).panel, Panel::Markers);
+            assert_eq!(app.read(c).marker_panel.as_ref().unwrap().report, None);
             assert!(
                 app.read(c)
                     .viewport
@@ -364,7 +365,75 @@ fn marker_held_enter_cannot_open_a_just_revealed_target(cx: &mut TestAppContext)
         }
         release(w, c, "enter");
         w.press("enter", c);
-        assert_eq!(app.read(c).panel, Panel::Markers);
+        assert_eq!(app.read(c).composer.reading_threads, [1]);
+        w.press("escape", c);
+        assert!(app.read(c).diff_focus.is_focused(w));
+    });
+}
+
+#[gpui_kit::test]
+fn marker_release_cannot_choose_from_a_replacement_list(cx: &mut TestAppContext) {
+    for repaint in [false, true] {
+        replacement_release(cx, repaint);
+    }
+}
+
+fn replacement_release(cx: &mut TestAppContext, repaint: bool) {
+    let (app, cx) = setup(cx);
+    cx.simulate_keystrokes("m enter");
+    let hit = cx.update(|w, _| w.find(("marker-choice", 1usize)).bounds().center());
+    cx.simulate_mouse_down(hit, MouseButton::Left, Default::default());
+    cx.update(|w, c| {
+        app.update(c, |a, c| {
+            a.command(Command::Cancel, w, c);
+            a.annotator_results[0].title = "Replacement".into();
+            a.merge_annotations();
+            assert!(a.open_marker(w, c));
+        });
+        if repaint {
+            w.render_frame(c);
+        }
+        w.dispatch_event(
+            MouseUpEvent {
+                position: hit,
+                button: MouseButton::Left,
+                click_count: 1,
+                ..Default::default()
+            }
+            .to_platform_input(),
+            c,
+        );
+        assert_eq!(app.read(c).marker_panel.as_ref().unwrap().report, None);
+    });
+}
+
+#[gpui_kit::test]
+fn marker_choice_uses_the_live_cursor_before_the_first_paint(cx: &mut TestAppContext) {
+    let (app, cx) = setup(cx);
+    cx.update(|w, c| {
+        w.press("m", c);
+        // Dispatch can redraw a dirty window. Keep the keys in one update.
+        app.update(c, |a, c| {
+            a.files_visible = false;
+            a.files_peek.open = true;
+            assert!(a.open_marker(w, c));
+            for key in ["end", "space"] {
+                a.handle_keys(
+                    &KeyDownEvent {
+                        keystroke: Keystroke::parse(key).unwrap(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    },
+                    w,
+                    c,
+                );
+            }
+            assert!(!a.files_peek.shown());
+            assert_eq!(a.marker_panel.as_ref().unwrap().report, Some(1));
+        });
+        release(w, c, "space");
+        w.press("escape", c);
+        assert!(app.read(c).diff_focus.is_focused(w));
     });
 }
 

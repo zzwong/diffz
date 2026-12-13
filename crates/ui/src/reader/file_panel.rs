@@ -333,7 +333,7 @@ impl Workbench {
         }
         cx.notify();
     }
-    pub(super) fn reset_files_peek(&mut self) {
+    pub(crate) fn reset_files_peek(&mut self) {
         self.files_peek.reset();
         self.files_peek_close = None;
         self.files_peek_dwell = None;

@@ -134,8 +134,8 @@ impl Workbench {
     ) {
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
-        // An activation can transfer focus twice. Repeats still belong to
-        // the original control, including when a press only revealed it.
+        // Opening a marker can move focus into a draft. Repeats still
+        // belong to the control that handled the original press.
         if event.is_held && self.marker_keys_down.contains(key) {
             cx.stop_propagation();
             return;
