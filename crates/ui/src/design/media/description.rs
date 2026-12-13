@@ -5,7 +5,7 @@ use gpui_kit::component::ElementExt;
 pub(crate) fn description_video(
     id: usize,
     name: &str,
-    focus: &FocusHandle,
+    (focus, shown): (&FocusHandle, Shown),
     scroll: &ScrollHandle,
     skin: Skin,
     press: PromptPress,
@@ -14,6 +14,7 @@ pub(crate) fn description_video(
     let prompt = Prompt::new(scroll.clone(), Some(focus), press);
     let on = Ground::Raised;
     let action = button(("video-open", id), "Open in Browser", skin)
+        .shown(shown)
         .on(on)
         .style(crate::design::ButtonStyle::Quiet)
         .a11y_label(format!("Open in Browser: pull request for {name}"))
@@ -86,6 +87,7 @@ pub(crate) struct DescriptionImage<'a> {
     pub host: Option<&'a str>,
     pub mat: ImageMat,
     pub focus: Option<&'a FocusHandle>,
+    pub shown: Shown,
     pub on: Ground,
 }
 
@@ -300,7 +302,8 @@ impl DescriptionImage<'_> {
         let i = self.index;
         let name = self.name;
         let base = skin.ground(Ground::Base);
-        let ring = focus_ring(skin, self.on);
+        let with_focus =
+            |frame| crate::design::with_ring(frame, focus_ring(skin, self.on), self.shown);
         let caption = |text: String| {
             div()
                 .px(SPACE_8)
@@ -342,14 +345,12 @@ impl DescriptionImage<'_> {
             frame = frame.aspect_ratio(w as f32 / h as f32);
         }
         match self.mat {
-            ImageMat::Pending => frame
+            ImageMat::Pending => with_focus(frame)
                 .aria_label(format!("Loading {name}"))
-                .focus_visible(move |s| s.shadow(ring))
                 .children(identity)
                 .child(caption("Loading image…".into())),
-            ImageMat::Failed(why) => frame
+            ImageMat::Failed(why) => with_focus(frame)
                 .aria_label(format!("{name}: {why}"))
-                .focus_visible(move |s| s.shadow(ring))
                 .children(identity)
                 .child(caption(why)),
             ImageMat::Load(scroll, press) => {
@@ -357,6 +358,7 @@ impl DescriptionImage<'_> {
                 let label = wrap_host(host);
                 let prompt = Prompt::new(scroll, self.focus, press);
                 let load = button(("description-load", i), "Load", skin)
+                    .shown(self.shown)
                     .style(crate::design::ButtonStyle::Quiet)
                     .on(Ground::Base)
                     .a11y_label(format!("Load {name} from {host}"))
@@ -397,11 +399,10 @@ impl DescriptionImage<'_> {
             }
             ImageMat::Ready(picture) => {
                 let detail = picture.note.chip();
-                frame
+                with_focus(frame)
                     .role(Role::Button)
                     .aria_label(format!("Open {}", picture.label(name)))
                     .cursor_pointer()
-                    .focus_visible(move |s| s.shadow(ring))
                     .on_click(activate)
                     .relative()
                     .child(
@@ -610,6 +611,7 @@ mod tests {
                     presentation: None,
                 }),
                 focus: Some(&focus),
+                shown: Shown::Live,
                 on: Ground::Surface,
             };
             let frame = image.frame(Skin::new(true), |_, _, _| {});

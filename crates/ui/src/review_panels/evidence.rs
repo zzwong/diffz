@@ -139,8 +139,8 @@ impl Workbench {
                 }));
                 files = files.row(
                     list.item(("evidence-file", i), row)
-                        .destination(focus)
-                        .guard_hidden(),
+                        .destination(focus, false)
+                        .focus_list_when_hidden(),
                 );
             }
             out.push(files.into_any_element());
@@ -172,13 +172,23 @@ impl Workbench {
                     .is_some_and(|p| p.focus == focus)
                 {
                     app.choose_kind(ContextKind::Description, window, cx);
+                    if let (Some(active), Some(description)) = (&app.active, &app.media.description)
+                    {
+                        active
+                            .description_list
+                            .reveal
+                            .set(Some((focus.downgrade(), description.exposure)));
+                    }
                     focus.focus(window, cx);
                 }
             }));
         card(("evidence-card", i), title, skin)
             .frame()
             .flex_shrink_0()
-            .child(list.item(("evidence-source", i), row).guard_hidden())
+            .child(
+                list.item(("evidence-source", i), row)
+                    .focus_list_when_hidden(),
+            )
             .child(div().px(SPACE_8).pb(SPACE_8).child(item))
             .when(pair.is_some_and(|[before, _]| before == i), |d| {
                 let hint = if self.media.approved_pair(i).is_some() {
@@ -214,8 +224,10 @@ impl Workbench {
         self.browser.reveal(&id);
         self.select_file(id, cx);
         self.media.compare_scroll.set_offset(Default::default());
+        // Leaving a comparison can restore both preferred widths before the
+        // next paint. Test the space left by the destination, not the old file.
+        self.layout_panels(window);
         if !self.has_disclosure_room(window) {
-            // The floating panel must not obscure the destination's Load action.
             self.command(crate::commands::Command::Inspector, window, cx);
         }
         self.diff_focus.focus(window, cx);

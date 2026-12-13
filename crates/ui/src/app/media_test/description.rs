@@ -3,6 +3,7 @@ mod evidence;
 mod foreground;
 mod geometry;
 mod mixed;
+mod reading;
 mod refresh;
 mod video;
 use super::*;
@@ -51,7 +52,7 @@ fn open_review(
             app.services = blobs;
             app.media.limit = limit;
             app.install(review, vec![], cx);
-            app.overview_width = 280.;
+            app.preferred_widths.overview = 280.;
             app.inspector_visible = true;
             app.choose_kind(ContextKind::Description, w, cx);
         })

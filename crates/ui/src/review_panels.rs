@@ -283,7 +283,7 @@ impl Workbench {
                     .overflow_y_scroll()
                     .test_support()
                     .when_some(list, |d, list| {
-                        d.track_scroll(&list.scroll).track_focus(&list.focus)
+                        list.track_input(d.track_scroll(&list.scroll).track_focus(&list.focus))
                     })
                     .children(content),
             )
@@ -317,12 +317,20 @@ impl Workbench {
                 cx.listener(move |app, _, window, cx| app.choose_kind(kind, window, cx)),
             ))
         });
-        let summary = panel_summary(status, sentence, cells, skin, on);
+        let summary = panel_summary(
+            status,
+            sentence,
+            cells,
+            &active.description_list.scroll,
+            skin,
+            on,
+        );
         let (title, revisions) = title_parts(&active.snapshot);
         let mut out = vec![
             active
                 .description_list
                 .item("review-summary", summary)
+                .guarded_by_child()
                 .into_any_element(),
             description_title(title, revisions, skin, on)
                 .test_support()

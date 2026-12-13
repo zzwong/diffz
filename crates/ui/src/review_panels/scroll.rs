@@ -1,4 +1,6 @@
-use crate::design::{Button, ClickHandler, ROW_HEIGHT_TWO_LINE, SPACE_4, SPACE_8, SPACE_12};
+use crate::design::{
+    Button, ClickHandler, PanelPress, ROW_HEIGHT_TWO_LINE, SPACE_4, SPACE_8, SPACE_12,
+};
 use gpui_kit::{prelude::*, *};
 use std::{
     cell::{Cell, RefCell},
@@ -6,6 +8,7 @@ use std::{
 };
 
 type Targets = Rc<RefCell<Vec<(FocusHandle, Bounds<Pixels>)>>>;
+type RevealRequest = (WeakFocusHandle, u64);
 
 /// A context list owns its scroll position separately from the persistent header
 /// and the other views that use the same panel.
@@ -15,6 +18,9 @@ pub(crate) struct PanelList {
     pub(super) scroll: ScrollHandle,
     targets: Option<Targets>,
     page_changed: Rc<Cell<bool>>,
+    pub(super) reveal: Rc<Cell<Option<RevealRequest>>>,
+    keyboard: Rc<RefCell<Option<WeakFocusHandle>>>,
+    scroll_override: Rc<Cell<bool>>,
 }
 
 impl PanelList {
@@ -24,6 +30,9 @@ impl PanelList {
             scroll: ScrollHandle::new(),
             targets: None,
             page_changed: Default::default(),
+            reveal: Default::default(),
+            keyboard: Default::default(),
+            scroll_override: Default::default(),
         }
     }
 
@@ -39,6 +48,35 @@ impl PanelList {
         if self.focus.contains_focused(window, cx) {
             selector.focus(window, cx);
         }
+    }
+
+    pub(super) fn track_input<E: InteractiveElement>(&self, pane: E) -> E {
+        let wheel = self.clone();
+        let pointer = self.clone();
+        let keys = self.clone();
+        pane.on_scroll(move |_, _, _| wheel.manual_scroll())
+            .capture_any_mouse_down(move |_, _, _| {
+                pointer.reveal.take();
+                pointer.keyboard.take();
+            })
+            .capture_key_down(move |event, window, cx| {
+                // Expanding a disclosure with the keyboard can leave focus on
+                // the same stop that previously received a pointer press.
+                if !event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    keys.scroll_override.set(false);
+                    keys.keyboard
+                        .replace(window.focused(cx).map(|f| f.downgrade()));
+                }
+            })
+    }
+
+    fn manual_scroll(&self) {
+        self.reveal.take();
+        self.scroll_override.set(true);
+    }
+
+    pub(super) fn keyboard_focus(&self, focus: &FocusHandle, window: &Window) -> bool {
+        focus.is_focused(window) && self.keyboard.borrow().as_ref().is_some_and(|f| f == focus)
     }
 
     pub(super) fn begin_frame(&self) {
@@ -115,6 +153,7 @@ impl PanelList {
             "end" => offset.y = -self.scroll.max_offset().y,
             _ => return false,
         }
+        self.manual_scroll();
         offset.y = offset.y.clamp(-self.scroll.max_offset().y, px(0.));
         // Page through cards, never through their secondary actions. Header
         // focus and lists without page targets (Checks) keep scroll-only keys.
@@ -130,7 +169,11 @@ impl PanelList {
             id: id.into(),
             destination: None,
             control: Control::Plain(control.into_any_element()),
-            guard_hidden: false,
+            activation: if self.targets.is_some() {
+                Activation::FocusList
+            } else {
+                Activation::Reveal
+            },
             list: self.clone(),
             below: SPACE_12,
         }
@@ -141,7 +184,7 @@ impl PanelList {
             id,
             destination: None,
             control: Control::Action(Box::new(button), press),
-            guard_hidden: false,
+            activation: Activation::FocusList,
             list: self.clone(),
             below: SPACE_12,
         }
@@ -156,7 +199,7 @@ impl PanelList {
         PanelItem {
             id: id.into(),
             control: Control::Target(focus_key, Box::new(build)),
-            guard_hidden: false,
+            activation: Activation::FocusList,
             list: self.clone(),
             below: SPACE_12,
             destination: None,
@@ -182,28 +225,40 @@ enum Control {
     ),
 }
 
+#[derive(PartialEq)]
+enum Activation {
+    Reveal,
+    FocusList,
+    GuardedByChild,
+}
+
 #[derive(IntoElement)]
 pub(super) struct PanelItem {
     id: ElementId,
     control: Control,
     list: PanelList,
     below: Pixels,
-    destination: Option<FocusHandle>,
-    guard_hidden: bool,
+    destination: Option<(FocusHandle, bool)>,
+    activation: Activation,
 }
 
 impl PanelItem {
-    /// Guard the source row, not the mat: a tall image can have a fully
-    /// visible disclosure even when the rest of the image is clipped.
-    pub(super) fn guard_hidden(mut self) -> Self {
-        self.guard_hidden = true;
+    pub(super) fn focus_list_when_hidden(mut self) -> Self {
+        self.activation = Activation::FocusList;
+        self
+    }
+
+    /// Summary shortcuts and media prompts measure their own action, not
+    /// the surrounding text or the entire picture.
+    pub(super) fn guarded_by_child(mut self) -> Self {
+        self.activation = Activation::GuardedByChild;
         self
     }
 
     /// A source link can focus its destination before the panel has mounted,
     /// when the previous frame's focus tree cannot yet identify the row.
-    pub(super) fn destination(mut self, focus: &FocusHandle) -> Self {
-        self.destination = Some(focus.clone());
+    pub(super) fn destination(mut self, focus: &FocusHandle, reveal: bool) -> Self {
+        self.destination = Some((focus.clone(), reveal));
         self
     }
 
@@ -235,12 +290,13 @@ impl RenderOnce for PanelItem {
             )
         });
         let (scope, handle, previous) = state.read(cx);
-        let direct = self.destination.is_some_and(|f| f.is_focused(window));
+        let scope = scope.clone();
+        let destination = self.destination.filter(|(f, _)| f.is_focused(window));
+        let requested = destination.as_ref().is_some_and(|(_, reveal)| *reveal);
         // The summary and pager each have several stops inside one row.
         let focused = window
             .focused(cx)
-            .filter(|focus| direct || scope.contains(focus, window))
-            .map(|focus| focus.downgrade());
+            .filter(|focus| destination.is_some() || scope.contains(focus, window));
         let previous = previous.clone();
         let (control, target) = match self.control {
             Control::Plain(control) => (control, None),
@@ -262,7 +318,16 @@ impl RenderOnce for PanelItem {
         };
         let mut wrapper = div().child(control);
         let shown = Rc::new(Cell::new(false));
-        if self.guard_hidden || self.list.targets.is_some() {
+        // Keep the press only for the focused stop. Sibling buttons can share
+        // the same row, but a key released elsewhere must not arm a later visit.
+        let press = focused
+            .as_ref()
+            .filter(|_| self.activation == Activation::Reveal)
+            .map(|focus| window.use_keyed_state(focus, cx, |_, _| PanelPress::default()));
+        let focused = focused.map(|focus| focus.downgrade());
+        if let Some(press) = &press {
+            wrapper = PanelPress::guard(wrapper, &self.list.scroll, press);
+        } else if self.activation == Activation::FocusList {
             // Leave wheel reading alone, including its Tab position. Guard
             // both ends of a keyboard press in case the list moved between them.
             let guard = |shown: Rc<Cell<bool>>| {
@@ -282,8 +347,11 @@ impl RenderOnce for PanelItem {
                 .capture_key_up(move |e, w, c| up(&e.keystroke.key, w, c));
         }
         wrapper
-            .on_children_prepainted(move |bounds, window, _| {
+            .on_children_prepainted(move |bounds, window, cx| {
                 let control = bounds[0];
+                if let Some(press) = &press {
+                    PanelPress::observe(press, control, &self.list.scroll, window, cx);
+                }
                 if let Some((targets, handle)) = &target {
                     targets.borrow_mut().push((handle.clone(), control));
                 }
@@ -305,15 +373,28 @@ impl RenderOnce for PanelItem {
                 );
                 let last = previous.replace(Some((focus.clone(), geometry, shown.get())));
                 let paged = self.list.targets.is_some();
-                // A window resize can change input modality. In a paged list,
-                // leave a stop scrolled out of view by the reader alone.
                 let resized = last
                     .as_ref()
                     .is_some_and(|(_, (old, ..), _)| *old != viewport);
-                if last.is_some_and(|(old, bounds, visible)| {
-                    old == *focus && (bounds == geometry || (paged && !visible))
-                }) || !(paged || window.last_input_was_keyboard() || resized || direct)
-                {
+                // Scrolling pauses keyboard following without changing how the
+                // stop gained focus. Once resize reveals it, later pictures can
+                // still grow above it, even if the pointer has moved.
+                let new_focus = last.as_ref().is_none_or(|(old, ..)| old != focus);
+                if new_focus || (resized && !paged) {
+                    self.list.scroll_override.set(false);
+                }
+                if new_focus {
+                    self.list
+                        .keyboard
+                        .replace(window.last_input_was_keyboard().then(|| focus.clone()));
+                }
+                // Paged lists also keep hidden openers inert across a resize.
+                let unchanged = last.is_some_and(|(old, bounds, visible)| {
+                    old == *focus && (bounds == geometry || (!visible && (paged || !resized)))
+                });
+                let keyboard = !self.list.scroll_override.get()
+                    && self.list.keyboard.borrow().as_ref() == Some(focus);
+                if unchanged || !(requested || paged || keyboard || resized) {
                     return;
                 }
                 let top = control.top() - SPACE_12;
@@ -326,11 +407,15 @@ impl RenderOnce for PanelItem {
                 } else {
                     return;
                 }
+                // A second image may finish before the reveal paints. Record
+                // where this scroll puts the row, not where it started.
+                let visible = fits(control, viewport, offset.y - scroll.offset().y);
+                previous.set(Some((focus.clone(), geometry, visible)));
                 scroll.set_offset(offset);
                 window.request_animation_frame();
             })
             .id(self.id)
             .test_support()
-            .track_focus(scope)
+            .track_focus(&scope)
     }
 }

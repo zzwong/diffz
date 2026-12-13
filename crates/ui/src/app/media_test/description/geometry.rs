@@ -441,7 +441,7 @@ fn resize_reveals_keyboard_focus_without_undoing_manual_scroll(cx: &mut TestAppC
         let blobs = Arc::new(Blobs::default());
         let (app, v) = open(cx, &body, blobs.clone());
         v.simulate_resize(size(px(1360.), px(900.)));
-        v.update(|_, cx| app.update(cx, |app, _| app.overview_width = 400.));
+        v.update(|_, cx| app.update(cx, |app, _| app.preferred_widths.overview = 400.));
         settle(v);
         v.update(|w, cx| {
             first_picture(w, cx);

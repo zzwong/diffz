@@ -90,9 +90,9 @@ fn apng_notes_fit_both_cards_beside_a_floating_inspector(cx: &mut TestAppContext
             let notes = cx.update(|window, cx| {
                 view.update(cx, |app, _| {
                     app.files_visible = true;
-                    app.files_width = files;
+                    app.preferred_widths.files = files;
                     app.inspector_visible = floating;
-                    app.overview_width = 389.;
+                    app.preferred_widths.overview = 389.;
                 });
                 window.render_frame(cx);
                 window.find_all_by_label(label)
