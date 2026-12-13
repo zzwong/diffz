@@ -276,8 +276,12 @@ impl Workbench {
                         _ => None,
                     };
                     let ready = texture.is_some();
-                    let paired = (evidence && self.media.approved_pair(i).is_some() && ready)
-                        .then(|| format!("Before and After · {title}"));
+                    let pair = if evidence && ready {
+                        self.media.approved_pair(i)
+                    } else {
+                        None
+                    };
+                    let paired = pair.map(|_| format!("Before and After · {title}"));
                     let load = matches!(mat, ImageMat::Load(..));
                     let image = DescriptionImage {
                         index: i,
@@ -304,7 +308,7 @@ impl Workbench {
                                 matches!(app.media.image_state(i), Some(ImageState::Ready(r)) if r.image.id == id)
                             })
                         {
-                            app.activate_picture(i, load, window, cx);
+                            app.activate_picture(i, load, pair, window, cx);
                         }
                     });
                     let mut block = image
@@ -325,9 +329,9 @@ impl Workbench {
                     let item = list
                         .item(("description-item", i), block)
                         .destination(&p.focus, requested);
-                    // Evidence can read a partner. Description only pins its
-                    // ready picture, and Load guards its own disclosure.
-                    let item = if ready && evidence {
+                    // An Evidence pair can read its partner. Keep the guard even
+                    // while approval is pending. An unpaired opener only pins memory.
+                    let item = if ready && evidence && description.pair(i).is_some() {
                         item.focus_list_when_hidden()
                     } else {
                         item.guarded_by_child()
@@ -536,6 +540,7 @@ impl Workbench {
         &mut self,
         i: usize,
         load: bool,
+        painted_pair: Option<[usize; 2]>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -555,6 +560,10 @@ impl Workbench {
                 .media
                 .approved_pair(i)
                 .filter(|_| self.shown_kind() == ContextKind::Evidence);
+            // Never turn a single-picture press into a partner request on release.
+            if pair != painted_pair {
+                return;
+            }
             let store = self.media.store.as_mut().unwrap();
             if let Some(pair) = pair {
                 let jobs = store.pin_pair(pair);

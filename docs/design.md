@@ -622,7 +622,9 @@ state directory and opens no review.
   the host and each possible redirect host. A long host wraps between DNS
   labels without losing letters. The whole card must remain visible from
   press through release. Tab and Shift-Tab reveal the two Quiet actions.
-  Scrolling, resizing or overlapping activation keys interrupt a press.
+  Scroll input interrupts a press even if the card stays in place or
+  returns before the next frame. Resizing or overlapping activation keys
+  also interrupt a press.
   Load moves focus to Open in Browser, which still opens only the review.
   The fitted first frame on Base has no action. Only a checked duration
   appears beside Open in Browser. A refusal replaces the frame with a
@@ -661,6 +663,9 @@ state directory and opens no review.
   alone are labels. A lone caption still names its image. Competing labels
   and pictures in the original Markdown count even inside links and lists
   or beyond the 32-image limit. These checks never authorize a read.
+  Enter or Space opens a ready, unpaired picture from memory even after
+  scrolling it out of view. Esc reveals the same mat. A paired picture
+  still requires a visible opener because it can request its partner.
   A blocked or failed partner removes the comparison hint and leaves the
   usable picture to open alone. Otherwise an approved image opens alone
   until its partner has permission too. Then either opens `picture_pair_overlay`: two equal-width

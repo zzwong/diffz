@@ -236,11 +236,15 @@ impl Description {
         matches!(event, ClickEvent::Keyboard(_)) || self.pointer_down.take().as_ref() == Some(focus)
     }
 
-    pub(super) fn interrupt(&mut self) {
-        self.keys.armed = None;
+    pub fn interrupt_posters(&self) {
         for offer in self.posters() {
             offer.actions.interrupt();
         }
+    }
+
+    pub(super) fn interrupt(&mut self) {
+        self.keys.armed = None;
+        self.interrupt_posters();
         self.pointer_down = None;
         self.exposure += 1;
     }
@@ -289,9 +293,7 @@ impl Description {
         {
             self.keys.armed = None;
             window.prevent_default();
-            for offer in self.posters() {
-                offer.actions.interrupt();
-            }
+            self.interrupt_posters();
         }
     }
 

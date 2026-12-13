@@ -125,6 +125,53 @@ fn panel_reading_wheel_hidden_picture_opens_from_memory_on_first_press(cx: &mut 
 }
 
 #[gpui_kit::test]
+fn hidden_evidence_single_opens_once_from_memory_and_escape_reveals_it(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let body = format!(
+        "![Sunset](https://example.org/sky)\n\n{}",
+        "![Map](https://images.example.org/map)\n\n".repeat(8)
+    );
+    let (app, v) = open(cx, &body, blobs.clone());
+    let image = ("description-image", 0usize);
+    let original = v.update(|w, c| {
+        w.press("left", c);
+        for _ in 0..3 {
+            w.press("tab", c);
+        }
+        app.read(c).media.picture_preview(0).unwrap().image.id
+    });
+    for key in ["enter", "space"] {
+        v.update(|w, c| w.press("end", c));
+        settle(v);
+        v.update(|w, c| {
+            assert_eq!(w.find(image).focused(), Some(true));
+            assert!(!w.find(image).visible());
+            w.press(key, c);
+            assert!(app.read(c).media.viewer_focus.is_focused(w));
+            assert_eq!(
+                app.read(c).media.store.as_ref().unwrap().viewer_pair(),
+                None
+            );
+        });
+        settle(v);
+        v.update(|w, c| w.press("escape", c));
+        settle(v);
+        v.update(|w, c| {
+            let mat = w.find(image);
+            assert_eq!(mat.focused(), Some(true));
+            let ring = mat.bounds().dilate(px(3.));
+            assert_eq!(w.find(EVIDENCE).bounds().intersect(&ring), ring);
+            assert_eq!(
+                app.read(c).media.picture_preview(0).unwrap().image.id,
+                original
+            );
+        });
+        assert_eq!(blobs.images.lock().unwrap().len(), 1);
+        assert!(blobs.reads.lock().unwrap().is_empty());
+    }
+}
+
+#[gpui_kit::test]
 fn wheel_hidden_evidence_pair_still_requires_a_visible_opener(cx: &mut TestAppContext) {
     let blobs = Arc::new(Blobs::default());
     let body = format!(

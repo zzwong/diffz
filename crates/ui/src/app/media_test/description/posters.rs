@@ -4,7 +4,7 @@ use crate::{
     media::{OpenedReviews, RETAINED_BYTES},
 };
 use geometry::{down, up};
-use gpui_kit::{MouseButton, Role};
+use gpui_kit::{InputEvent, MouseButton, Role, ScrollEvent};
 
 const URL: &str = "https://github.com/user-attachments/assets/clip.mp4";
 const PANEL: &str = "overview-scroll-description";
@@ -145,6 +145,107 @@ fn posters_never_retry_or_change_the_browser_target_on_failure(cx: &mut TestAppC
         settle(v);
         assert_eq!(blobs.videos.lock().unwrap().len(), reads);
     }
+}
+
+fn scroll_during_press(cx: &mut TestAppContext, button: (&'static str, usize), pointer: bool) {
+    let blobs = decoder();
+    let (_, v) = open(
+        cx,
+        &format!("{URL}\n\n{}", "More.\n\n".repeat(50)),
+        blobs.clone(),
+    );
+    let at = v.update(|w, cx| {
+        first_load(w, cx);
+        if button == OPEN {
+            w.press("tab", cx);
+        }
+        w.find(button).bounds().center()
+    });
+    let press = |v: &mut VisualTestContext| {
+        if pointer {
+            v.simulate_mouse_down(at, MouseButton::Left, Default::default());
+        } else {
+            v.update(|w, cx| down(w, cx, "enter", false));
+        }
+    };
+    let release = |v: &mut VisualTestContext| {
+        if pointer {
+            v.simulate_mouse_up(at, MouseButton::Left, Default::default());
+        } else {
+            v.update(|w, cx| {
+                down(w, cx, "enter", true);
+                up(w, cx, "enter");
+            });
+        }
+        settle(v);
+    };
+    // Also cover a wheel tick and a page key clamped at the top.
+    for (ticks, paint) in [
+        (&[-700., 700.][..], false),
+        (&[-700., 700.], true),
+        (&[700.], true),
+        (&[], false),
+    ] {
+        press(v);
+        v.update(|w, cx| {
+            if ticks.is_empty() {
+                w.press("home", cx);
+            }
+            for &dy in ticks {
+                // Dispatch directly: the test scroll helper paints between ticks.
+                w.dispatch_event(
+                    ScrollEvent {
+                        position: at,
+                        delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+                        ..Default::default()
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                if paint {
+                    w.render_frame(cx);
+                    assert_eq!(w.find(button).visible(), dy > 0.);
+                }
+            }
+        });
+        settle(v);
+        v.update(|w, _| assert_eq!(w.find(button).bounds().center(), at));
+        release(v);
+        assert!(blobs.videos.lock().unwrap().is_empty());
+        v.update(|_, cx| assert!(cx.global::<OpenedReviews>().0.borrow().is_empty()));
+    }
+    press(v);
+    release(v);
+    assert_eq!(
+        blobs.videos.lock().unwrap().len(),
+        usize::from(button == LOAD)
+    );
+    v.update(|_, cx| {
+        assert_eq!(
+            cx.global::<OpenedReviews>().0.borrow().len(),
+            usize::from(button == OPEN)
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn scroll_cancels_poster_load_key(cx: &mut TestAppContext) {
+    scroll_during_press(cx, LOAD, false);
+}
+
+#[gpui_kit::test]
+fn scroll_cancels_poster_load_click(cx: &mut TestAppContext) {
+    scroll_during_press(cx, LOAD, true);
+}
+
+#[gpui_kit::test]
+fn scroll_cancels_poster_open_key(cx: &mut TestAppContext) {
+    scroll_during_press(cx, OPEN, false);
+}
+
+#[gpui_kit::test]
+fn scroll_cancels_poster_open_click(cx: &mut TestAppContext) {
+    scroll_during_press(cx, OPEN, true);
 }
 
 #[gpui_kit::test]
