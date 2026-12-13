@@ -231,6 +231,30 @@ fn poster_timing_steps_and_restart_hashes() {
     }
 }
 
+#[test]
+#[ignore = "needs a local H.264 decoder and a lavfi/libx264 generator"]
+fn slow_steps_reach_clean_eof_in_one_pass() {
+    let poster = decoder()
+        .poster(
+            synthetic("baseline", false, 10, 10),
+            &Cancellation::default(),
+        )
+        .unwrap();
+    let mut owner = poster.clip.unwrap().open();
+    // Nine half-second holds exceed the entire four-second decode budget.
+    pass(&mut *owner, 0, |reader, _| {
+        for index in 0..10 {
+            if index != 0 {
+                thread::sleep(Duration::from_millis(500));
+                reader.advance().unwrap();
+            }
+            let frame = next(reader);
+            assert_eq!((frame.index, frame.serial), (index, 1));
+        }
+    })
+    .unwrap();
+}
+
 fn rss(pid: &str) -> Option<u64> {
     let info = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
     info.lines()

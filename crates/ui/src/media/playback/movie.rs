@@ -316,8 +316,6 @@ impl Workbench {
             self.movie_action(action, w, cx);
         } else if playing && matches!(player.delay, Some(Delay::Elapsed)) {
             self.request_frame(w, cx);
-        } else if !playing {
-            self.park_movie(w, cx);
         }
     }
 
@@ -348,7 +346,11 @@ impl Workbench {
         if matches!(action, Drag(phase,_) if phase != ScrubPhase::Start) && !movie.dragging {
             return;
         }
-        player.job = None;
+        // Toggling the presentation clock must not renew the idle reader's
+        // timer. Seeks, deferred starts and credited pulls remain replaceable.
+        if action != Toggle || movie.reader.is_none() || movie.credit {
+            player.job = None;
+        }
         let delay = player.delay.take();
         movie.dragging = false;
         player.state = Paused(n);
@@ -424,7 +426,7 @@ impl Workbench {
                     Drag(ScrubPhase::Abort, _) => movie.requested = None,
                     Drag(ScrubPhase::Start | ScrubPhase::Move, _) => movie.dragging = true,
                     Drag(ScrubPhase::Finish, _) => self.commit_seek(w, cx),
-                    _ => self.movie_timer(120, Self::commit_seek, w, cx),
+                    _ => self.movie_timer(Duration::from_millis(120), Self::commit_seek, w, cx),
                 }
             }
         }
@@ -497,6 +499,7 @@ impl Workbench {
             self.wait_for_frame(delay, w, cx);
         } else {
             player.delay = Some(Delay::Paused(delay));
+            self.park_movie(w, cx);
         }
     }
 

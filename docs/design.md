@@ -706,7 +706,15 @@ state directory and opens no review.
   styles and Caption for the frame number and elapsed and total seconds.
   The [timeline](video.md) uses the comparison slider’s rail and thumb on
   Raised. Its label distinguishes a requested time from the painted frame.
-  Esc returns to the same video. In Media, open the second video to try
+  Steps and short pauses can share a pass. Waiting for the viewer to
+  request a frame does not spend decode time. The first pause on a frame
+  gives the idle decoder 600 ms. Toggling playback on that frame does not
+  extend the wait. The viewer keeps the picture and its remaining delay
+  when it releases the decoder. Each opening can start 16 passes per
+  rolling second, including cancelled starts. If a burst needs more, keep
+  the controls live and wait for the latest target without reading the
+  video again. Esc cancels the wait and returns to the same video.
+  In Media, open the second video to try
   the controls with a bundled still and no running clock.
 - Evidence lists the supported description occurrences and verified changed
   image files. Its selector count includes both pictures in a labelled pair

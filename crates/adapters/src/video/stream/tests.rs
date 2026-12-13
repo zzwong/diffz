@@ -1,11 +1,11 @@
-use super::{Ffmpeg, Movie};
+use super::{Ffmpeg, Movie, Opening};
 use crate::{
     fake_cli::write_executable,
     video::{probe::Probe, tests::clip},
 };
 use diffz_core::{
     media::video::{
-        Clip, Decoder, FRAME_BYTES,
+        Decoder, FRAME_BYTES,
         Failure::{self, *},
         INPUT_LIMIT, Playback,
     },
@@ -77,13 +77,12 @@ frame=b'Z'*{FRAME_BYTES}
             codec: "h264",
         }
     }
-    fn owner(&self, frames: u32) -> Box<dyn Playback> {
-        Arc::new(Movie {
+    fn owner(&self, frames: u32) -> Opening {
+        Opening::new(Arc::new(Movie {
             program: self.native(),
             bytes: vec![0; INPUT_LIMIT],
             times: (0..=frames).map(|i| i * 100).collect(),
-        })
-        .open()
+        }))
     }
 }
 
@@ -475,7 +474,21 @@ fn one_credit_per_frame_and_serial_per_seek_even_on_return() {
             worker.join().unwrap().unwrap();
         });
     }
-    assert_eq!(owner.prepare(0).err(), Some(Limit));
+    // Even the cancelled attempts count, but refusing a burst consumes
+    // neither a pass nor a serial. Only the oldest start expires here.
+    let next = owner.starts[0].unwrap() + Duration::from_secs(1);
+    let short = Duration::from_millis(1);
+    assert_eq!(
+        owner.prepare_at(0, next - short).err(),
+        Some(Throttled(short))
+    );
+    assert_eq!(owner.run(), Err(InvalidRequest));
+    let mut reader = owner.prepare_at(1, next).unwrap();
+    owner.run().unwrap();
+    let frame = reader.receive(Duration::ZERO).unwrap().unwrap();
+    assert_eq!((frame.index, frame.serial), (1, 17));
+    assert!(matches!(owner.prepare_at(0, next), Err(Throttled(_))));
+    reaped();
 }
 
 #[test]
