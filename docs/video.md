@@ -44,13 +44,19 @@ The extension is case insensitive. No query, fragment, credentials or escapes
 are allowed on an initial address. An opaque upload ID, a filename in link
 text, MOV and WebM do not grant access. Videos are not Evidence pictures.
 
-Load applies once to one occurrence in the current description. Identical
-addresses have separate controls. Refreshing or reopening a saved review
-starts over, even for identical text. Scrolling a pending card out of view
-or leaving the panel cancels its request. A refused preview stays unavailable;
-there is no automatic retry. Eviction removes the whole preview and restores
-Load. Neither the bytes, a redirect destination nor the choice is saved.
-The original stable address remains part of the Markdown.
+Keep the whole card visible while pressing Load. Scrolling, switching
+panels or windows, hiding the window or opening a menu or dialog interrupts
+an unfinished press. After release, the queued or running request continues
+through those changes. Refreshing, replacing or closing the review, or
+quitting diffz, cancels it. Even an identical refresh starts over.
+
+Load authorizes one read of one occurrence. Identical addresses have
+separate controls. Eviction removes the whole preview and restores Load.
+A memory refusal also restores Load when space becomes available or the
+card returns to view. Neither case starts another read. A transport, decode
+or display failure keeps its explanation. Neither the bytes, a redirect
+destination nor the choice is saved. The original stable address remains
+part of the Markdown.
 
 The attachment reader resolves and pins each HTTPS hop only after Load.
 Every returned address must be public. It uses isolated resolver and curl
@@ -178,8 +184,15 @@ texture. The renderer copies BGRA directly with a one-texel border.
 A timed poster keeps the source allocation at its actual capacity, the
 boundary table and the texture. An untimed poster keeps only the texture.
 Each adds 4 KiB for bookkeeping. Cancellation does not release a running
-worker’s charge. Retired posters retain their texture charge until the last
-reference drops. This is not a bound on allocator overhead, pipes, child
+worker’s charge.
+
+To reserve space, diffz can evict offscreen stills and posters, least
+recently shown first. It protects visible media, the current file pair,
+viewer pins and outstanding reservations. A new request counts retired
+textures until their last reference drops. If retirement alone could free
+enough space, diffz checks up to four more times at 25 ms intervals before
+refusing the request. These checks do not start a read or hold a decode slot.
+This is not a bound on allocator overhead, pipes, child
 processes, renderer allocations or GPU memory.
 
 ## Offline checks

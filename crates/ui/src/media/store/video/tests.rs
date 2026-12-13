@@ -143,7 +143,8 @@ fn pressure_on_a_file_round_trip_retries_only_stills_and_keeps_all_charges() {
     store.finish(1, &job.key, result(c));
     let (other, busy) = start(&mut store, 1, &prompts[1]);
     store.visible_videos(vec![job.key.clone()]);
-    assert!(other.cancel.cancelled());
+    assert!(!other.cancel.cancelled());
+    other.cancel.cancel();
     // Fill the remaining space without reclaiming the visible video.
     let derived = store.reserve(store.spare() - pixels).unwrap();
     assert!(store.reserve_playback(pixels));
@@ -184,6 +185,76 @@ fn pressure_on_a_file_round_trip_retries_only_stills_and_keeps_all_charges() {
     assert!(matches!(store.poster(1, &prompts[0]), PosterMat::Load(_)));
     assert_eq!(store.in_flight(), 0);
     assert_eq!(store.used(), 2 * pixels);
+}
+
+#[test]
+fn poster_reclaims_only_the_cold_still_and_waits_for_its_last_reference() {
+    use super::super::tests::picture;
+    let p = &demands()[0];
+    let pixels = texture_bytes(32, 16);
+    let mut store = MediaStore::new(SnapshotId("s".into()), 1, JOB_BYTES + 5 * pixels);
+    let file = FileId("sky.png".into());
+    for job in store.show(&file) {
+        store.finish(1, &job.key, picture(32, 16));
+    }
+    let blend = store.reserve(pixels).unwrap();
+    for i in 0..3 {
+        let job = store.show_description(vec![i]).pop().unwrap();
+        store.finish(1, &job.key, picture(32, 16));
+    }
+    store.pin(Some(0));
+    let cold = ImageKey::Description(1);
+    let image = store.ready(&cold).unwrap().image.clone();
+    assert!(store.approve_video(1, &p.source, p.clone()).is_empty());
+    assert!(matches!(store.poster(1, p), PosterMat::Pending));
+    assert!(store.state(&cold).is_none());
+    assert_eq!(store.live(), 4);
+    assert_eq!(store.take_retired(), std::slice::from_ref(&image));
+    assert!(store.show(&file).is_empty());
+    assert_eq!(store.in_flight(), 0);
+    let key = store.video_check().unwrap();
+    assert!(store.resume_video(&key).is_empty());
+    assert_eq!(store.video_check(), Some(key.clone()));
+    drop(image);
+    let jobs = store.resume_video(&key);
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].key, key);
+    assert_eq!(store.used(), store.limit);
+    assert!(store.resume_video(&key).is_empty());
+    let load = store.take_video(&key).unwrap();
+    store.finish(1, &key, result(load.charge.unwrap()));
+    assert_eq!(store.live(), 5);
+    store.retire_derived(blend, None);
+}
+
+#[test]
+fn a_visible_poster_is_not_collateral_and_refresh_ends_the_retirement_wait() {
+    let prompts = demands();
+    let mut store = MediaStore::new(SnapshotId("s".into()), 1, JOB_BYTES);
+    let (first, charge) = start(&mut store, 1, &prompts[0]);
+    store.finish(1, &first.key, result(charge));
+    let p = &prompts[1];
+    let next = ImageKey::Video(1, p.source.offset());
+    store.visible_videos(vec![first.key.clone(), next.clone()]);
+    assert!(store.approve_video(1, &p.source, p.clone()).is_empty());
+    assert!(matches!(store.poster(1, p), PosterMat::Failed(_)));
+    assert!(store.take_retired().is_empty());
+    assert!(store.video_check().is_none());
+    assert!(!store.can_retry(&next));
+    assert!(store.take_video(&next).is_none());
+    store.visible_videos(vec![next.clone()]);
+    store.reoffer_videos();
+    assert!(matches!(store.poster(1, p), PosterMat::Load(_)));
+    assert!(store.approve_video(1, &p.source, p.clone()).is_empty());
+    let retired = store.take_retired();
+    assert_eq!(store.used(), texture_bytes(640, 360));
+    assert_eq!(store.video_check(), Some(next.clone()));
+    store.clear_description();
+    drop(retired);
+    assert!(store.resume_video(&next).is_empty());
+    assert!(store.take_video(&next).is_none());
+    assert_eq!(store.used(), 0);
+    assert!(store.waiting.is_empty());
 }
 
 #[test]

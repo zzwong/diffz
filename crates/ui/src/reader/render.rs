@@ -53,6 +53,9 @@ impl Render for Workbench {
         for image in self.media.take_retired() {
             cx.drop_image(image, Some(window));
         }
+        if let Some(store) = &mut self.media.store {
+            store.reoffer_videos();
+        }
         let skin = self.skin();
         // A floating inspector covers the image cards but starts below the toolbar.
         let mut toolbar_width = f32::from(self.diff_pane_width(window));
