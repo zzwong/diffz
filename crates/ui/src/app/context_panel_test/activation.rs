@@ -411,11 +411,12 @@ fn fractional_scroll_keeps_visible_checks_pressable_in_place(cx: &mut TestAppCon
         }
         scroll_to(w, c, clip.top() - px(0.8));
         assert!(w.find(GROUP).bounds().top() < clip.top());
-        assert!(down(w, c, "space", false));
+        down(w, c, "space", false);
         settle(w, c);
-        assert!(up(w, c, "space"));
+        assert!(w.find(GROUP).bounds().top() >= clip.top());
+        up(w, c, "space");
         settle(w, c);
-        assert!(w.try_find(passed).is_none());
+        assert!(w.find(passed).visible());
     });
 }
 

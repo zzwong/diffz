@@ -250,7 +250,7 @@ pub(crate) fn navigation_row(
     let scroll = scroll.clone();
     let reveal = move |window: &mut Window| {
         if let Some((bounds, offset)) = layout.get()
-            && (offset != scroll.offset() || scroll.bounds().intersect(&bounds) != bounds)
+            && (offset != scroll.offset() || !PanelPress::fits(bounds, scroll.bounds()))
         {
             scroll
                 .set_offset(offset + point(px(0.), scroll.bounds().top() - bounds.top() + SPACE_8));
