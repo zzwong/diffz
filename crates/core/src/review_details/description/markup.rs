@@ -9,9 +9,11 @@ use std::{
 };
 
 pub(in crate::review_details) const UNAVAILABLE: &str = "[Image unavailable]";
+pub(super) const ESCAPED_UNAVAILABLE: &str = r"\[Image unavailable\]";
 
 // The pinned parser folds case and removes internal whitespace in identifiers.
 const UNAVAILABLE_ID: &str = "imageunavailable";
+const MAX_PASSES: usize = 8;
 
 pub(super) fn span(node: &Node) -> Option<Range<usize>> {
     let p = node.position()?;
@@ -53,17 +55,136 @@ impl<'a> Document<'a> {
         }
     }
 
-    pub fn placeholder(&self, following: &str) -> &'static str {
-        if self.definitions.contains_key(UNAVAILABLE_ID) || following.starts_with(['(', '[', ':']) {
-            r"\[Image unavailable\]"
-        } else {
-            UNAVAILABLE
+    // A comment can hide a definition from the original tree. Escape only
+    // generated brackets, never an author's shortcut to that definition.
+    pub fn projected_placeholder(&self, body: &str, comments: &[Range<usize>]) -> &'static str {
+        if self.definitions.contains_key(UNAVAILABLE_ID) {
+            return ESCAPED_UNAVAILABLE;
         }
+        if !comments.is_empty()
+            && let Ok(root) =
+                markdown::to_mdast(&omit(body, comments).0, &markdown::ParseOptions::gfm())
+            && Document::new(&root)
+                .definitions
+                .contains_key(UNAVAILABLE_ID)
+        {
+            return ESCAPED_UNAVAILABLE;
+        }
+        UNAVAILABLE
     }
 
     pub fn embedded_definition(&self, d: &Definition) -> bool {
         embedded(&d.url, self.image_labels.contains(d.identifier.as_str()))
     }
+}
+
+// Each gap records its projected byte offset and the cumulative bytes omitted.
+// This maps link boundaries back through hidden comments without rescanning them.
+fn omit(text: &str, cuts: &[Range<usize>]) -> (String, Vec<(usize, usize)>) {
+    let mut out = String::with_capacity(text.len());
+    let mut gaps = Vec::with_capacity(cuts.len());
+    let mut kept = 0;
+    for cut in cuts {
+        out.push_str(&text[kept..cut.start]);
+        kept = cut.end;
+        gaps.push((out.len(), kept - out.len()));
+    }
+    out.push_str(&text[kept..]);
+    (out, gaps)
+}
+
+// An author can use the same words in a real link. Only the filter knows
+// which byte offsets it replaced. Unwrap links there, before saving, so
+// both Description previews can render ordinary Markdown without guessing.
+pub(super) fn unlink_withheld(mut text: String, mut inserted: Vec<usize>) -> Option<String> {
+    if inserted.is_empty() {
+        return Some(text);
+    }
+    for pass in 0..=MAX_PASSES {
+        let options = markdown::ParseOptions::gfm();
+        let mut root = markdown::to_mdast(&text, &options).ok()?;
+        // Removing a comment can expose a reference definition. Check the
+        // visible projection, but cut only the wrapper in the stored source.
+        let mut gaps = Vec::new();
+        if text.contains("<!--") {
+            let comments = super::super::comment_ranges(&text, &super::super::code_ranges(&root)?);
+            inserted.retain(|&p| !html::inside(&comments, p));
+            let visible;
+            (visible, gaps) = omit(&text, &comments);
+            root = markdown::to_mdast(&visible, &options).ok()?;
+        }
+        let original = |at| {
+            let i = gaps.partition_point(|&(pos, _)| pos <= at);
+            at + if i == 0 { 0 } else { gaps[i - 1].1 }
+        };
+        let mut edits = Vec::new();
+        let mut label_end = 0;
+        for node in Document::new(&root).nodes {
+            if !matches!(node, Node::Link(_) | Node::LinkReference(_)) {
+                continue;
+            }
+            let range = span(node)?;
+            let Some(last) = node.children()?.last() else {
+                continue;
+            };
+            let start = original(range.start);
+            if start < label_end {
+                // GFM reports bare URLs inside the label as nested links. Escape
+                // the scheme so no line of the label becomes a standalone video.
+                if let Node::Link(link) = node
+                    && text[start..].starts_with("https://")
+                    && video::recognized(&link.url)
+                {
+                    let colon = start + "https".len();
+                    edits.push((colon..colon, "\\"));
+                }
+                continue;
+            }
+            let end = original(span(last)?.end);
+            let i = inserted.partition_point(|&p| p <= start);
+            if inserted.get(i).is_some_and(|&p| p < end) && text[start..].starts_with('[') {
+                label_end = end;
+                // A link cannot span paragraphs. At the depth limit, anchor
+                // both ends of the split to keep inline pictures inline.
+                let boundary = if pass == MAX_PASSES {
+                    "&#x200B;\n\n&#x200B;"
+                } else {
+                    ""
+                };
+                edits.push((start..start + 1, boundary));
+                edits.push((end..original(range.end - 1) + 1, boundary));
+                // Punctuation outside the wrapper can now follow the label
+                // directly. Protect it before it can form a link or definition.
+                for &p in inserted[i..].iter().take_while(|&&p| p < end) {
+                    if text[p..].starts_with(UNAVAILABLE) {
+                        edits.push((p..p + UNAVAILABLE.len(), ESCAPED_UNAVAILABLE));
+                    }
+                }
+            }
+        }
+        if edits.is_empty() {
+            return Some(text);
+        }
+        // Removing a link can expose another around it. Carry the generated
+        // offsets through both deletions and escapes in the same pass.
+        edits.sort_unstable_by_key(|(range, _)| range.start);
+        edits.push((text.len()..text.len(), ""));
+        let mut out = String::with_capacity(text.len());
+        let mut kept = 0;
+        let mut positions = std::mem::take(&mut inserted).into_iter().peekable();
+        for (range, replacement) in edits {
+            while let Some(p) = positions.next_if(|&p| p <= range.start) {
+                if p >= kept {
+                    inserted.push(out.len() + (p - kept));
+                }
+            }
+            out.push_str(&text[kept..range.start]);
+            out.push_str(replacement);
+            kept = range.end;
+        }
+        text = out;
+    }
+    Some(text)
 }
 
 pub(super) fn embedded(url: &str, image: bool) -> bool {
@@ -84,7 +205,7 @@ pub fn filter_media_excerpt(body: &str, signed: fn(&str) -> bool) -> String {
 }
 
 #[derive(Clone, Copy)]
-enum Media {
+pub(super) enum Media {
     Image,
     Video,
 }
@@ -128,8 +249,8 @@ fn filter_videos(
     let comments = super::super::comment_ranges(body, code);
     let containers = html::containers(body, code, &comments);
     for (start, candidate) in video::candidates(tree, body, code, &containers, signed) {
-        if candidate.withheld() {
-            edits.push((start..candidate.end, Replacement::Unavailable(Media::Video)));
+        if let video::Content::Unavailable(media) = candidate.content {
+            edits.push((start..candidate.end, Replacement::Unavailable(media)));
         }
     }
     Some(())
@@ -267,15 +388,20 @@ fn filter(body: &str, signed: fn(&str) -> bool, plain: bool) -> String {
             }
         }
     }
-    apply(
-        body,
-        edits,
-        if plain {
-            UNAVAILABLE
-        } else {
-            doc.placeholder("")
-        },
-    )
+    if edits.is_empty() {
+        return body.into();
+    }
+    let comments = if !plain && body.contains("<!--") {
+        super::super::comment_ranges(body, &code)
+    } else {
+        vec![]
+    };
+    let placeholder = if plain {
+        UNAVAILABLE
+    } else {
+        doc.projected_placeholder(body, &comments)
+    };
+    apply(body, edits, placeholder, plain, &comments)
 }
 
 // GFM discards an image's children when building its alt text. Turn just
@@ -289,7 +415,6 @@ fn nested_images(
     offset: usize,
     edits: &mut Edits,
 ) -> Vec<Node> {
-    const MAX_PASSES: usize = 8;
     let parents_in = |doc: &Document<'_>| {
         doc.nodes
             .iter()
@@ -368,9 +493,17 @@ fn filter_html(
     }
 }
 
-fn apply(body: &str, mut edits: Edits, placeholder: &str) -> String {
-    edits.sort_unstable_by_key(|(range, _)| (range.start, std::cmp::Reverse(range.end)));
+fn apply(
+    body: &str,
+    mut edits: Edits,
+    placeholder: &str,
+    plain: bool,
+    comments: &[Range<usize>],
+) -> String {
+    // On equal spans keep the whole-line upload classification ahead of the GFM autolink.
+    edits.sort_by_key(|(range, _)| (range.start, std::cmp::Reverse(range.end)));
     let mut result = String::with_capacity(body.len());
+    let mut inserted = Vec::new();
     let mut kept = 0;
     for (range, replacement) in edits {
         if range.start < kept {
@@ -382,15 +515,34 @@ fn apply(body: &str, mut edits: Edits, placeholder: &str) -> String {
             Replacement::Anchor => result.push_str("<a>"),
             Replacement::Unavailable(media) | Replacement::AfterLabel(media) => {
                 // Separate both sides without leaving Markdown escapes in plain copy.
-                if result.ends_with(['!', ']']) || matches!(replacement, Replacement::AfterLabel(_))
+                let mut before = range.start;
+                let mut after = range.end;
+                if matches!(media, Media::Image) && placeholder == ESCAPED_UNAVAILABLE {
+                    let i = comments.partition_point(|c| c.end < before);
+                    if let Some(c) = comments.get(i).filter(|c| c.end == before) {
+                        before = c.start;
+                    }
+                    let i = comments.partition_point(|c| c.start < after);
+                    if let Some(c) = comments.get(i).filter(|c| c.start == after) {
+                        after = c.end;
+                    }
+                }
+                if result.ends_with(['!', ']'])
+                    || (before < range.start && body[..before].ends_with(['!', ']']))
+                    || matches!(replacement, Replacement::AfterLabel(_))
                 {
                     result.push(' ');
                 }
                 result.push_str(match media {
-                    Media::Image => placeholder,
+                    Media::Image => {
+                        if !plain {
+                            inserted.push(result.len());
+                        }
+                        placeholder
+                    }
                     Media::Video => video::UNAVAILABLE,
                 });
-                if body[range.end..].starts_with(['(', '[', ':']) {
+                if body[after..].starts_with(['(', '[', ':']) {
                     result.push(' ');
                 }
             }
@@ -398,7 +550,10 @@ fn apply(body: &str, mut edits: Edits, placeholder: &str) -> String {
         kept = range.end;
     }
     result.push_str(&body[kept..]);
-    result
+    if !body.contains('[') {
+        return result;
+    }
+    unlink_withheld(result, inserted).unwrap_or_else(|| ESCAPED_UNAVAILABLE.into())
 }
 
 // A nonempty query parameter alone says nothing about an ordinary prose link.
@@ -411,12 +566,16 @@ fn image_address(url: &str) -> bool {
     path.starts_with("https://private-user-images.githubusercontent.com/")
         || path.starts_with("https://user-images.githubusercontent.com/")
         || path.starts_with("https://github.com/user-attachments/assets/")
-        || path.rsplit_once('.').is_some_and(|(_, ext)| {
-            matches!(
-                ext,
-                "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "avif"
-            )
-        })
+        || image_extension(&path)
+}
+
+pub(super) fn image_extension(lowercase_path: &str) -> bool {
+    lowercase_path.rsplit_once('.').is_some_and(|(_, ext)| {
+        matches!(
+            ext,
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "avif"
+        )
+    })
 }
 
 fn data_examples(raw: &str, offset: usize, signed: fn(&str) -> bool, edits: &mut Edits) {
