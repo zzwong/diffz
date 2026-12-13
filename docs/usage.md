@@ -1,0 +1,209 @@
+# Usage reference
+
+This page covers CLI automation, ref comparisons, local commit views, review
+scope rules, publishing details, and keyboard shortcuts. For a quick start, see
+the [README](../README.md#usage).
+
+## Background launch and JSON output
+
+`diffz` returns as soon as the request is handed off or a new window starts, so
+scripts and other tools can call it without blocking.
+
+- When a diffz window is already open on the same state directory, it switches
+  to the new review and comes to the front; drafts for the previous review stay
+  saved.
+- Otherwise a new window starts in the background and writes errors to
+  `diffz.log` in the state directory.
+- A running window refuses a new review while a comment is being written, and
+  refuses requests for write permissions (`--allow-github-writes` or
+  `--allow-gitlab-writes`) that it was not started with.
+- Pass `--foreground` to run the window in the terminal and wait for it to
+  close.
+
+`--json` prints the outcome as one JSON line on stdout:
+
+```json
+{"status":"launched","source":{"Fixture":"F03"}}
+{"status":"handed_off","source":{"Remote":{"provider":"GitHub","address":"owner/repo#1"}}}
+{"status":"error","message":"a comment is being written in diffz; save or discard it first"}
+```
+
+`status` is `launched` (a new window opened the request and accepts handoffs),
+`handed_off` (the running window took it), or `error`. `source` is the
+serialized request, or `null` when none was named; `message` appears only with
+`error`. The exit status is `0` when `status` is not `error`, and non-zero
+otherwise.
+
+## Comparing two refs
+
+`--compare` takes a GitHub or GitLab compare URL and detects the provider from
+the URL:
+
+- GitHub: `HOST/OWNER/REPO/compare/BASE...HEAD`
+- GitLab: `HOST/GROUP/PROJECT/-/compare/FROM...TO` or `/-/compare?from=&to=`
+
+Both three-dot forms show what `HEAD` (or `TO`) changed since the two refs
+diverged, matching the browser view. Refs may contain slashes when
+percent-encoded, and a GitHub ref may name a fork as `owner:branch`.
+
+The two-dot form (`BASE..HEAD`, or `straight=true` on GitLab) diffs the two
+commits directly. GitHub's API does not expose a two-dot diff, so diffz accepts
+it only when `BASE` is an ancestor of `HEAD` (where both forms agree) and
+otherwise asks for the three-dot URL.
+
+A compare review is read-only: it has no review to publish even with
+`--allow-*-writes`, and the Preview panel says so. Drafts stay local and can be
+exported. When GitHub caps the list of commits or files, or GitLab omits a
+large file's text, a coverage warning appears above the diff.
+
+## Commits in a local comparison
+
+A `--git` review lists its commits on the overview's Description tab, oldest
+first, each with its short SHA and subject.
+
+- A commit message carrying an `Entire-Checkpoint` trailer shows an "Entire
+  checkpoint" chip; `Amp-Thread-ID` shows an "Amp thread" chip. Other commits
+  show no chip. Trailers are read from Git alone, with no network call and no
+  Entire or Amp account.
+- **Group files by commit** (**Group by commit** when the panel is narrow) in
+  the files panel lists each changed file under every commit that touched it,
+  following renames to the file's current name.
+- **Open** on a commit opens that commit alone as a new local review against
+  its first parent; a root commit opens against the empty tree.
+- A range with more than 500 commits lists the newest 500 and notes that the
+  list is truncated. `--staged` and `--worktree` reviews have no commit range
+  and show no commit list.
+
+## Review scope
+
+For a GitHub pull request or a local Git comparison, press `S` in the diff or
+choose **Everything…** (**All…** when space is tight) in the title bar to open
+the **Review scope** picker (**Review Scope…** in the command palette). On
+other sources, `S` opens the picker and explains why the review cannot be
+narrowed. See [Design: Review scope](design.md#review-scope) for the picker's
+interface behaviour.
+
+**Commit Range…** compares the tree at **From** (excluded) with the tree at
+**To** (included). **To** defaults to the open head. Both commits must belong
+to the review history, and **From** must be an ancestor of **To** or the same
+revision. Ranges require a complete commit list (up to 500 local commits).
+**Since Last Review** can still work without the full list. Narrowed views are
+read-only; choose **Everything** to return to your place.
+
+### GitHub pull requests
+
+Choose **Check GitHub** to read the available history. **Since Last Review**
+uses the latest confirmed submission diffz saved for your account on that pull
+request. Choosing it or a **To** revision queries GitHub again. diffz requires
+verifiable comparisons with at most 250 commits and fewer than 300 files in the
+selected diff; missing or inconsistent history, file details, or patch data can
+also block a comparison.
+
+### Local Git comparisons
+
+Choose **Mark Review Done…** and confirm to record the open head locally. This
+sends nothing and leaves file marks untouched. On a later head at the same
+repository and base, choose **Continue Local Review…** to pick the earlier head
+for **Since Last Review**. diffz checks ancestry before linking the reviews.
+
+Local review history and ranges require Git with `--no-lazy-fetch` and
+`--attr-source` (upstream Git 2.45 or later, or a build with both options) and
+a non-shallow repository with the required objects available locally. Pinned
+reads never fetch missing objects and never follow replacement objects or
+grafts. With an older Git, you can still open and resume the full comparison.
+
+**Mark Review Done…** and **Continue Local Review…** rebuild the saved patch
+using its original commit IDs and current Git settings. If the rebuilt patch
+differs, diffz leaves history unchanged. Switching branches can change
+attributes or submodule settings; restore the original branch and settings or
+open a fresh comparison. If replace refs or inherited `GIT_CONFIG_PARAMETERS`
+affected the patch, reopen without those overrides, because pinned reads ignore
+them.
+
+### Hidden submodule pointers and attributes
+
+Marking a review done records review of the full comparison, not every
+intervening text edit. It also checks for hidden submodule pointers against the
+base and, if linked, the current completed head of that chain. Without a link,
+it checks every chain tip that is an ancestor of the open head at the same
+canonical repository root and base, starting a separate chain and skipping
+siblings and earlier tips that Git explicitly reports as missing locally. Other
+read failures stop the check.
+
+Missing tips stay in history and count toward both limits: **Continue Local
+Review…** offers the latest 50 tips, and the unlinked check refuses to save
+above 128 tips. Restore a missing commit locally to continue its chain, compare
+from it, or advance a linked review. Raw pointer comparisons share a 32 MiB
+limit, and the request has a 60-second deadline.
+
+If Git hid a submodule pointer, check `diff.ignoreSubmodules` and
+`submodule.<name>.ignore` in Git configuration and `ignore` in `.gitmodules`,
+then reopen with the changes visible. A pointer can also revert to its base
+value or be hidden by a rename. After completion refuses, choose **Done
+Anyway…** to review each missing change locally, one at a time. Read each path
+and its pointers (long paths take several steps; `\xHH` represents one byte).
+**Acknowledge and Mark Done** re-checks the comparison and history before
+saving. `Esc` discards acknowledgments. Opening a range or **Since Last
+Review** never counts as completion.
+
+For local **Commit Range…** and **Since Last Review**, diffz uses attributes
+from the destination commit and includes changed submodule pointers. It ignores
+system attributes and the configured attributes file. If `.git/info/attributes`
+exists, diffz refuses the comparison because those rules can override committed
+attributes.
+
+## Publishing reviews
+
+Comments and review summaries stay local drafts in SQLite until you publish
+them. Publishing is off by default; start diffz with `--allow-github-writes`
+for GitHub or `--allow-gitlab-writes` for GitLab. Confirming the preview is
+always required before anything leaves the machine. A local outbox tracks sent
+items so an interrupted batch can be reconciled rather than sent twice.
+
+The comment composer writes Markdown. Its toolbar inserts headings, emphasis,
+quotes, code, links, lists, and checklists around the selection, and Preview
+renders the comment. Type `/` to insert a table with chosen dimensions, a code
+block with a language, a quote of the selected source line, or a saved reply.
+You can save the current comment as a reply from that menu; saved replies live
+with your local settings.
+
+On GitLab, you can publish single-line and multi-line diff comments, review
+summaries, approvals, and change requests. Multi-line comments must stay on one
+side of a single diff hunk. GitLab controls whether a change request blocks
+merging according to its plan and project settings.
+
+## Keyboard shortcuts and navigation
+
+macOS uses `Cmd`; Linux uses `Ctrl`. Press `F1` anywhere inside diffz (or `?`
+from the diff or file tree) to open the shortcut list.
+
+| Action | Shortcut |
+| --- | --- |
+| Keyboard shortcuts | `?` / `F1` |
+| Command palette | `Cmd K` |
+| Open a diff source | `Cmd O` |
+| Open address from clipboard (outside a text field) | `Cmd V` |
+| Cycle among recent reviews | `Cmd Shift O` |
+| Search the loaded diff | `Cmd F` |
+| Open review scope from the diff | `S` |
+| Show or hide the file tree | `Cmd B` |
+| Show or hide the overview panel | `Cmd I` |
+| Next / previous file | `]` / `[` |
+| Next / previous hunk | `N` / `P` |
+| Toggle soft wrap | `Alt Z` |
+| Toggle split view | `Cmd Alt S` |
+| Toggle prose rich view | `Cmd Shift R` |
+| Show or hide word marks inside rich diff blocks | `Cmd Shift I` |
+| Draft a comment on selected lines, or the whole file when none are selected | `C` |
+| Draft a comment for the whole file | `Shift C` |
+| Copy selected source | `Cmd C` |
+| Preview review | `Cmd Enter` |
+| Check for a newer revision | `Cmd R` |
+| Larger / smaller text | `Cmd =` / `Cmd -` |
+| Close open panel or drop selection | `Esc` |
+| Move focus between panes | `Tab` |
+
+Scrolling stops at a file's first and last line. Lift your finger and scroll
+again in the same direction to fill the edge indicator and move to the
+neighbouring file. Touchpad flicks coast with inertia on Linux as well as
+macOS. Click `+` in the gutter to start a comment anchored to that line.

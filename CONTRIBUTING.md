@@ -5,8 +5,9 @@ version, reproduction steps, and what you expected. Remove private code and
 credentials from screenshots or example patches. Report vulnerabilities through
 the private channel described in [SECURITY.md](SECURITY.md).
 
-See the [README](README.md#build-from-source) for build requirements. Rustup
-uses the toolchain pinned in the repository. The development Make targets are:
+See [docs/install.md](docs/install.md#build-from-source) for build
+requirements. Rustup uses the toolchain pinned in the repository. The
+development Make targets are:
 
 ```sh
 make build
@@ -54,6 +55,31 @@ guide](docs/bazel-cache-setup.md) covers the opt-in local cache, shared gRPC
 endpoint, reusable toolchains, and stable test environment. Use
 `--config=fast-dev` for the measured Bazel settings; `--config=cache-eager`
 also downloads intermediate artifacts before editing.
+
+### Workspace and checks
+
+Four crates make up the workspace:
+
+| Crate | Contents |
+| --- | --- |
+| `diffz-core` | Patch parsing, snapshot handling, layout contracts, theme palettes, syntax highlighting, and the state behind comments and reviews. No UI dependencies. |
+| `diffz-adapters` | SQLite storage, a bounded subprocess runner, and adapters for Git, GitHub (`gh`), GitLab (`glab`), and Entire (`entire` and `curl`). |
+| `diffz-ui` | The desktop GPUI application: the reader, the file tree, panels, the rich view, theming. |
+| `diffz` | The CLI entry point, with services wired together. |
+
+Direct check commands:
+
+```sh
+bash scripts/check.sh core     # fmt, core and adapter tests, clippy (no GPUI build)
+bash scripts/check.sh native   # the above plus full workspace tests and release build
+cargo build -p diffz           # rebuild the desktop binary after check.sh core
+```
+
+Because `scripts/check.sh core` compiles a binary without the `desktop`
+feature, run `cargo build -p diffz` afterwards before launching the app again
+(`scripts/check.sh native` rebuilds with default features). `--inspect` prints
+the JSON form of a loaded snapshot without opening a window, which is useful on
+machines with no display.
 
 ### Development builds beside an installed release
 

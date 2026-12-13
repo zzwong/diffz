@@ -113,8 +113,8 @@ Git/Entire CLI operations you perform separately.
 A `--git` review lists its commits, and a commit whose message carries an
 `Entire-Checkpoint` trailer shows an "Entire checkpoint" chip. The chip comes
 from the trailer alone: Diffz does not call the Entire CLI or API for it, and it
-does not read `.entire/metadata` or the checkpoint refs. The main README's
-[commit list section](../README.md#commits-in-a-local-comparison) covers the rest.
+does not read `.entire/metadata` or the checkpoint refs. The
+[commit list section](usage.md#commits-in-a-local-comparison) covers the rest.
 
 ## Scope of this integration
 
