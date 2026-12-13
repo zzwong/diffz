@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measure a Linux desktop launch through the first painted content frame.
 
-Run in an unlocked graphical session, without other builds or test launches:
+Requires Linux, Mutter, dbus-daemon and DRM engine accounting. Run without other builds:
   scripts/benchmark-startup.py --binary target/release/diffz --output target/perf -- --fixture F01
 
 Each run keeps the desktop in the measured process with --foreground and uses
@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import time
 
@@ -36,11 +37,19 @@ def main():
         parser.error("the benchmark manages its own fresh state directories")
     output = options.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
+    from benchmark_wayland import session
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    with session() as env:
+        measure(options, output, args, env)
+
+
+def measure(options, output, args, env):
+    from benchmark_wayland import gpu_activity, MONITOR
     results = []
     for run in range(options.runs):
         log_path = output / f"run-{run}.log"
         command = [str(options.binary.resolve()), "--foreground", "--state-dir", str(output / f"state-{run}"), *args]
-        env = dict(os.environ, DIFFZ_TIMING="1")
+        env = dict(env, DIFFZ_TIMING="1")
         with log_path.open("w") as log:
             start_ms = time.time_ns() / 1_000_000
             started = time.monotonic()
@@ -73,13 +82,14 @@ def main():
                     (proc / "smaps_rollup").read_text(), re.MULTILINE
                 )}
                 peak = re.search(r"^VmHWM:\s+(\d+)", (proc / "status").read_text(), re.MULTILINE)
-                result = {"run": run, "marks_ms": marks, "memory_kib": memory,
+                result = {"run": run, "gpu": gpu_activity(process.pid), "marks_ms": marks, "memory_kib": memory,
                           "peak_rss_kib": int(peak[1]) if peak else None,
                           "cpu_seconds_at_settle": initial_cpu,
                           "idle_cpu_percent": idle_cpu_percent}
                 results.append(result)
                 print(json.dumps(result), flush=True)
                 (output / "results.json").write_text(json.dumps({
+                    "session": "headless-mutter", "monitor": MONITOR,
                     "binary": str(options.binary.resolve()), "args": args,
                     "settle_seconds": options.settle, "idle_seconds": options.idle_seconds,
                     "runs": results,
