@@ -129,7 +129,7 @@ impl Workbench {
             self.cancel_source_selection();
         }
         self.interrupt_acceptance();
-        self.media.suspend_panel();
+        self.media.leave_panel();
         self.showing_home = true;
         self.replace_panel(Panel::None);
         self.home.keyboard_cursor = false;

@@ -687,9 +687,13 @@ state directory and opens no review.
   Load moves focus to Open in Browser, which still opens only the review.
   Once accepted, the request continues even if you hide the window, open a
   menu or leave the panel. Refreshing or closing the review cancels it.
-  Each Load covers one read of this occurrence. If the preview cannot fit
-  in memory, Load returns when space frees up or the card comes back into
-  view. Only a new press can start another read.
+  An approved read cannot evict the last visible pictures and posters just
+  because a menu covers them or the window hides or loses focus.
+  Each Load covers one read of this occurrence. After a memory refusal,
+  Load returns when the card scrolls back into view or space frees up.
+  When several refused cards share the viewport, restore only as many
+  actions as fit in memory, in reading order. Only a new press can start
+  another read.
   A checked duration appears beside Open in Browser. Only then does the
   first frame become an Open Video button. It sits on Base above a Control
   label on the control fill. A refusal replaces the frame with a reason in

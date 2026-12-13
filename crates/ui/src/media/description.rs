@@ -509,10 +509,18 @@ impl MediaView {
     }
 
     /// Interrupt presses and withdraw viewport-driven picture demand before
-    /// the queue advances. Approved posters and pinned viewers are independent.
+    /// the queue advances. Keep approved posters and viewer pins.
     pub fn suspend_panel(&mut self) {
         self.interrupt_file_press();
         self.suspend_description();
+    }
+
+    /// A different panel replaces the old contents rather than covering them.
+    pub fn leave_panel(&mut self) {
+        self.suspend_panel();
+        if let Some(store) = &mut self.store {
+            store.forget_panel();
+        }
     }
 
     pub fn interrupt_file_press(&mut self) {

@@ -359,6 +359,12 @@ impl Workbench {
             })
         });
         let previous_videos = description.visible_videos.clone();
+        // Resuming onto an empty viewport still replaces the covered contents.
+        let resuming = self
+            .media
+            .store
+            .as_ref()
+            .is_some_and(|s| s.has_suspended_media());
         let scroll = list.scroll.clone();
         let this = cx.weak_entity();
         column
@@ -382,7 +388,7 @@ impl Workbench {
                     .map(|(_, key)| key.clone())
                     .collect();
                 let pictures_changed = previous != visible || retry;
-                let videos_changed = previous_videos != visible_videos;
+                let videos_changed = resuming || previous_videos != visible_videos;
                 if pictures_changed || videos_changed {
                     let this = this.clone();
                     let scroll = scroll.clone();

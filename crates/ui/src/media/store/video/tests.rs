@@ -258,6 +258,72 @@ fn a_visible_poster_is_not_collateral_and_refresh_ends_the_retirement_wait() {
 }
 
 #[test]
+fn queued_approval_cannot_displace_the_suspended_panel() {
+    use super::super::tests::picture;
+    for protect_poster in [true, false] {
+        let prompts = demands();
+        let mut store = MediaStore::new(SnapshotId("review".into()), 1, 2 * JOB_BYTES);
+        let (poster, c) = start(&mut store, 1, &prompts[0]);
+        store.finish(1, &poster.key, result(c));
+        let still = store.show_description(vec![0]).pop().unwrap();
+        store.finish(1, &still.key, picture(32, 16));
+        let p = &prompts[1];
+        let next = ImageKey::Video(1, p.source.offset());
+        store.visible_videos(vec![poster.key.clone(), next.clone()]);
+        // Even losing just the picture would cover the shortfall. A queued
+        // Load must not use either covered entry when a slot comes back.
+        store.limit = store.used() + JOB_BYTES
+            - if protect_poster {
+                texture_bytes(32, 16) + 1
+            } else {
+                1
+            };
+        let jobs = store.show(&FileId("pair.png".into()));
+        assert_eq!(jobs.len(), 2);
+        assert!(store.approve_video(1, &p.source, p.clone()).is_empty());
+        store.suspend_panel();
+        store.suspend_panel();
+        assert!(store.has_suspended_media());
+        for job in jobs {
+            assert!(store.finish(1, &job.key, Outcome::Missing).is_empty());
+        }
+        assert!(store.video_check().is_none());
+        assert!(store.take_video(&next).is_none());
+        assert!(store.take_retired().is_empty());
+        assert!(store.ready(&still.key).is_some());
+        assert!(matches!(
+            store.state(&poster.key),
+            Some(ImageState::Poster(_))
+        ));
+        assert!(matches!(store.poster(1, p), PosterMat::Failed(_)));
+        store.visible_videos(vec![next.clone()]);
+        assert!(!store.has_suspended_media());
+        assert!(store.show_description(vec![]).is_empty());
+        store.reoffer_videos();
+        assert!(matches!(store.poster(1, p), PosterMat::Load(_)));
+        assert_eq!(store.in_flight(), 0);
+        let mut jobs = store.approve_video(1, &p.source, p.clone());
+        if jobs.is_empty() {
+            assert_eq!(store.video_check(), Some(next.clone()));
+            drop(store.take_retired());
+            jobs = store.resume_video(&next);
+        }
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].key, next);
+        let charge = store.take_video(&next).unwrap().charge.unwrap();
+        store.finish(1, &next, result(charge));
+        store.suspend_panel();
+        assert!(store.has_suspended_media());
+        store.clear_description();
+        assert!(!store.has_suspended_media());
+        store.visible_videos(vec![ImageKey::Video(2, 0)]);
+        store.suspend_panel();
+        store.close();
+        assert!(!store.has_suspended_media());
+    }
+}
+
+#[test]
 fn a_suspended_pin_is_not_space_for_another_load_or_still_retry() {
     let prompts = demands();
     let mut store = MediaStore::new(SnapshotId("review".into()), 1, 2 * JOB_BYTES);

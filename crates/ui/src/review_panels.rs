@@ -127,7 +127,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         if kind != self.shown_kind() {
-            self.media.suspend_panel();
+            self.media.leave_panel();
         }
         self.context_kind = kind;
         self.context_menu = false;
@@ -259,7 +259,7 @@ impl Workbench {
                         if let Some(list) = &key_list {
                             list.return_focus(&a.context_selector, w, c);
                         }
-                        a.media.suspend_panel();
+                        a.media.leave_panel();
                         a.context_kind = step(shown, a.available_kinds(), key == "right");
                     }
                     // An unlinked list may have no tab stops below the header.

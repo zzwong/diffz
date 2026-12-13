@@ -187,7 +187,7 @@ impl Workbench {
                     self.overview_focus.focus(window, cx);
                 }
                 if !self.inspector_visible {
-                    self.media.suspend_panel();
+                    self.media.leave_panel();
                     self.overview_hovered = false;
                     self.context_menu = false;
                     self.diff_focus.focus(window, cx);
@@ -436,7 +436,7 @@ impl Workbench {
                         && (self.overview_hovered
                             || self.overview_focus.contains_focused(window, cx))
                     {
-                        self.media.suspend_panel();
+                        self.media.leave_panel();
                         self.inspector_visible = false;
                         self.context_menu = false;
                         self.overview_hovered = false;

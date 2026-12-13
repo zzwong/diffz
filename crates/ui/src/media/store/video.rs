@@ -23,6 +23,7 @@ use std::{
 const JOB_BYTES: u64 = 26 << 20;
 const BOOKKEEPING: u64 = 4096;
 const RETIRE_CHECKS: u8 = 4;
+pub(crate) const RETIRE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
 const PRESSURE: &str = "The video preview would exceed the memory limit.";
 const DEVICE: &str = "This device couldn’t display the preview.";
 
@@ -247,14 +248,7 @@ impl MediaStore {
     }
 
     pub fn reserve_player(&mut self) -> Option<PlayerLease> {
-        if self.closed
-            || self.video_pin.is_none()
-            || self.retained
-                + self.reserved
-                + self.video_budget.active_bytes()
-                + self.video_budget.retired_bytes(false)
-                + PLAYER_BYTES
-                > self.limit
+        if self.closed || self.video_pin.is_none() || self.video_used() + PLAYER_BYTES > self.limit
         {
             return None;
         }
@@ -293,6 +287,7 @@ impl MediaStore {
         {
             return vec![];
         }
+        self.pressure.remove(&key);
         self.clock += 1;
         self.video_loads.insert(
             key.clone(),
@@ -317,7 +312,7 @@ impl MediaStore {
                 ImageState::Ready(r) => held(&r.image),
                 _ => return None,
             };
-            (!self.needed(key)).then_some((key, e.shown, bytes))
+            (!self.protected(key)).then_some((key, e.shown, bytes))
         })
     }
 
@@ -331,8 +326,15 @@ impl MediaStore {
         self.video_demand() <= self.limit
     }
 
+    fn video_used(&self) -> u64 {
+        self.retained
+            + self.reserved
+            + self.video_budget.active_bytes()
+            + self.video_budget.retired_bytes(false)
+    }
+
     fn video_fits(&self, reclaimable: u64) -> bool {
-        self.video_demand() + self.video_budget.retired_bytes(false) <= self.limit + reclaimable
+        self.video_used() + JOB_BYTES <= self.limit + reclaimable
     }
 
     pub(super) fn reserve_video(&mut self, key: &ImageKey) -> bool {
@@ -363,7 +365,7 @@ impl MediaStore {
                 return false;
             }
             self.video_loads.remove(key);
-            if self.needed(key) {
+            if self.protected(key) {
                 self.pressure.insert(key.clone(), JOB_BYTES);
                 self.entries.get_mut(key).unwrap().state = ImageState::Failed(PRESSURE.into());
             } else {
@@ -398,19 +400,34 @@ impl MediaStore {
     }
 
     pub fn reoffer_videos(&mut self) {
-        if self
-            .pressure
-            .keys()
-            .any(|key| matches!(key, ImageKey::Video(..)))
-            && self.video_fits(self.cold_media().map(|(_, _, bytes)| bytes).sum())
-        {
-            self.pressure.retain(|key, _| {
-                if matches!(key, ImageKey::Video(..)) {
-                    self.entries.remove(key);
-                    return false;
-                }
-                true
-            });
+        let cards = self
+            .video_visible
+            .iter()
+            .filter(|key| self.pressure.contains_key(*key));
+        if !cards.clone().any(|key| self.entries.contains_key(key)) {
+            return;
+        }
+        // Keep the pressure marker until Load or scroll-away. Otherwise every
+        // repaint would spend the same room again on a different card.
+        let offered = cards
+            .clone()
+            .filter(|key| !self.entries.contains_key(*key))
+            .count();
+        let queued = self
+            .video_loads
+            .values()
+            .filter(|load| load.charge.is_none())
+            .count();
+        let cold = self.cold_media().map(|(_, _, bytes)| bytes).sum::<u64>();
+        let slots = (self.limit + cold).saturating_sub(self.video_used()) / JOB_BYTES;
+        let mut remaining = (slots as usize).saturating_sub(offered + queued);
+        for key in cards {
+            if remaining == 0 {
+                break;
+            }
+            if self.entries.remove(key).is_some() {
+                remaining -= 1;
+            }
         }
     }
 
@@ -438,6 +455,7 @@ impl MediaStore {
     }
 
     pub fn visible_videos(&mut self, keys: Vec<ImageKey>) {
+        self.suspended.clear();
         self.video_visible = keys;
         self.clock += 1;
         for key in &self.video_visible {

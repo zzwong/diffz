@@ -191,6 +191,8 @@ pub(crate) struct MediaStore {
     pub(super) video_budget: VideoBudget,
     video_loads: HashMap<ImageKey, VideoLoad>,
     video_visible: Vec<ImageKey>,
+    /// The covered panel still draws these entries, but cannot request them.
+    suspended: HashSet<ImageKey>,
     video_pin: Option<ImageKey>,
     allowed: HashSet<FileId>,
     waiting: VecDeque<ImageKey>,
@@ -219,6 +221,7 @@ impl MediaStore {
             video_budget: Default::default(),
             video_loads: HashMap::new(),
             video_visible: Vec::new(),
+            suspended: HashSet::new(),
             video_pin: None,
             allowed: HashSet::new(),
             waiting: VecDeque::new(),
@@ -330,10 +333,17 @@ impl MediaStore {
         }
     }
 
+    fn protected(&self, key: &ImageKey) -> bool {
+        self.needed(key) || self.suspended.contains(key)
+    }
+
     fn prune(&mut self) {
-        // Leaving view permits a fresh request on return, even under pressure.
+        // A covered video keeps its pressure notice. Only leaving the viewport
+        // or freeing enough room should bring back its Load action.
         for (key, bytes) in std::mem::take(&mut self.pressure) {
-            if self.needed(&key) {
+            if self.needed(&key)
+                || (matches!(key, ImageKey::Video(..)) && self.suspended.contains(&key))
+            {
                 self.pressure.insert(key, bytes);
             } else {
                 self.entries.remove(&key);
@@ -421,8 +431,19 @@ impl MediaStore {
     }
 
     pub fn suspend_panel(&mut self) {
-        self.visible.clear();
-        self.video_visible.clear();
+        // More than one overlay or activation event can precede the next layout.
+        self.suspended
+            .extend(self.visible.drain(..).map(ImageKey::Description));
+        self.suspended.extend(self.video_visible.drain(..));
+        self.prune();
+    }
+
+    pub fn has_suspended_media(&self) -> bool {
+        !self.suspended.is_empty()
+    }
+
+    pub fn forget_panel(&mut self) {
+        self.suspended.clear();
         self.prune();
     }
 
@@ -436,6 +457,7 @@ impl MediaStore {
         self.video_pin = None;
         self.pin(None);
         self.suspend_panel();
+        self.forget_panel();
         let pictures: Vec<_> = self
             .entries
             .keys()
@@ -453,6 +475,7 @@ impl MediaStore {
             return Vec::new();
         }
         self.clock += 1;
+        self.suspended.clear();
         self.visible = visible;
         self.prune();
         for i in 0..self.visible.len() {
@@ -672,7 +695,7 @@ impl MediaStore {
                         ImageKey::Video(_, offset) => (false, *offset),
                     };
                     (
-                        self.needed(key),
+                        self.protected(key),
                         self.pinned(key),
                         viewer,
                         Some(*key) != incoming,
@@ -819,6 +842,8 @@ impl MediaStore {
         self.selection.cancel();
         self.allowed.clear();
         self.pressure.clear();
+        self.suspended.clear();
+        self.video_pin = None;
         for (key, token) in self.in_flight.drain() {
             if !matches!(key, ImageKey::File { .. }) {
                 token.cancel();

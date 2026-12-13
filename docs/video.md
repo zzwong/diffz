@@ -52,8 +52,9 @@ quitting diffz, cancels it. Even an identical refresh starts over.
 
 Load authorizes one read of one occurrence. Identical addresses have
 separate controls. Eviction removes the whole preview and restores Load.
-A memory refusal also restores Load when space becomes available or the
-card returns to view. Neither case starts another read. A transport, decode
+After memory refusals, the panel restores Load in reading order for as
+many transfers as fit. Scrolling a card out of view and back also restores
+Load. Neither case starts another read. A transport, decode
 or display failure keeps its explanation. Neither the bytes, a redirect
 destination nor the choice is saved. The original stable address remains
 part of the Markdown.
@@ -222,11 +223,15 @@ Each adds 4 KiB for bookkeeping. Cancellation does not release a running
 worker’s charge.
 
 To reserve space, diffz can evict offscreen stills and posters, least
-recently shown first. It protects visible media, the current file pair,
-viewer pins and outstanding reservations. A new request counts retired
-textures until their last reference drops. If retirement alone could free
-enough space, diffz checks up to four more times at 25 ms intervals before
-refusing the request. These checks do not start a read or hold a decode slot.
+recently shown first. A poster request cannot reclaim the current file pair,
+viewer pins, outstanding reservations or the pictures and posters in the
+panel viewport. If the window loses focus or hides, or a menu or dialog
+covers the panel, the last viewport stays protected until the panel resumes
+or its contents change. That protection does not request pictures.
+A new video request counts retired textures until their last reference drops.
+If retirement alone could free enough space, diffz checks up to four more
+times at 25 ms intervals before refusing the request. Other queued reads
+wait behind it. The checks do not start a read or hold a decode slot.
 
 The viewer pins the poster and clip. A playback pass
 shares one slot and the playback lock through child cleanup. Before a
@@ -235,8 +240,8 @@ bordered textures during replacement (2,780,832 bytes in all, plus
 bookkeeping). Each replacement removes the previous atlas key. A cancelled
 pass keeps its charge through cleanup and the last texture reference.
 A retired clip still held by a worker counts until the last owner releases
-it. This is not a bound on allocator overhead, pipes, child processes,
-renderer allocations or GPU memory.
+it. The retention limit does not bound allocator overhead, pipes, child
+processes, renderer allocations or GPU memory.
 
 ## Offline checks
 
