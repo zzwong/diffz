@@ -319,6 +319,38 @@ fn movie_quit_waiting_for_a_permit_drops_the_reader(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn movie_seek_cannot_cross_escape_reopen_or_quit(cx: &mut TestAppContext) {
+    let (blobs, clip, _, v) = setup(cx);
+    key(v, "enter");
+    let permits = v.update(|_, c| crate::media::hold_decode_slots(c));
+    for _ in 0..5 {
+        key(v, "tab");
+    }
+    key(v, "end");
+    tick(v, 120);
+    assert_eq!(clip.0.lock().unwrap().starts, [3]);
+    key(v, "escape");
+    assert_eq!(clip.0.lock().unwrap().dropped, 1);
+    key(v, "space");
+    drop(permits);
+    tick(v, 500);
+    position(v, "Frame 1 · 0.000 s");
+
+    let permits = v.update(|_, c| crate::media::hold_decode_slots(c));
+    for _ in 0..5 {
+        key(v, "tab");
+    }
+    key(v, "right");
+    tick(v, 120);
+    assert_eq!(clip.0.lock().unwrap().starts, [3, 1]);
+    cx.quit();
+    assert_eq!(clip.0.lock().unwrap().dropped, 2);
+    drop(permits);
+    assert_eq!(*blobs.discoveries.lock().unwrap(), 1);
+    assert_eq!(*blobs.videos.lock().unwrap(), [0]);
+}
+
+#[gpui_kit::test]
 fn movie_close_waiting_for_a_permit_drops_the_reader(cx: &mut TestAppContext) {
     let (_, clip, _, v) = setup(cx);
     key(v, "enter");
