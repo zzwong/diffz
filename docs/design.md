@@ -855,8 +855,13 @@ and a new kind of list copies it.
 
 ## Review scope
 
-The title bar opens Review Scope with a Quiet button. In the diff, S opens
-it too. The picker uses the same modal and arrow-driven rows as the command
+GitHub pull requests and local Git comparisons have a Quiet **Everything…**
+button in the title bar. When badges and counts crowd the title and author,
+the button reads **All…** and Home and Open use their icons. In the diff,
+S opens Review Scope even on other sources, where the picker explains why
+the choices are unavailable.
+
+The picker uses the same modal and arrow-driven rows as the command
 palette. Everything stays available. A disabled row explains why the other
 choices cannot run. From excludes its tree. To includes its tree and starts
 at the installed head. The picker checks the endpoint in use separately from

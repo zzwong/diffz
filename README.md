@@ -219,8 +219,12 @@ have no commit range, so they show no list.
 
 ### Review scope
 
-Press `S` in the diff or choose **Everything…** in the title bar to open
-**Review Scope…**. **Commit Range…** compares the tree at **From** (excluded)
+For a GitHub pull request or a local Git comparison, press `S` in the diff
+or choose **Everything…** in the title bar to open **Review Scope…**.
+The button reads **All…** when space is tight. On other sources, `S` still
+opens the picker and explains why you cannot narrow the review.
+
+**Commit Range…** compares the tree at **From** (excluded)
 with the tree at **To** (included). **To** defaults to the open head. The
 commits must match the review history and **From** must be an ancestor of
 **To** or the same revision. Ranges need a complete commit list (up to 500

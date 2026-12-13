@@ -98,6 +98,14 @@ pub(crate) fn github_pr(snapshot: &Snapshot) -> bool {
         .is_some_and(|t| t.provider.is_github() && t.compare.is_none() && t.entire.is_none())
 }
 
+pub(crate) fn local_compare(snapshot: &Snapshot) -> bool {
+    snapshot.remote.is_none()
+        && snapshot
+            .local
+            .as_ref()
+            .is_some_and(|r| r.capture == LocalCapture::Compare)
+}
+
 pub(crate) fn source(snapshot: &Snapshot) -> String {
     if let Some(r) = &snapshot.remote {
         let repo = &r.repository;
@@ -323,14 +331,7 @@ impl Workbench {
         let message = match &request {
             Request::Options => "Checking review history and commits…",
             Request::Compare(..) => "Verifying the comparison…",
-            Request::Local(_)
-                if self.scoped()
-                    || full
-                        .local
-                        .as_ref()
-                        .is_none_or(|r| r.capture != LocalCapture::Compare)
-                    || full.remote.is_some() =>
-            {
+            Request::Local(_) if self.scoped() || !local_compare(&full) => {
                 return;
             }
             Request::Local(LocalAction::Continue(_)) => "Linking the local review…",

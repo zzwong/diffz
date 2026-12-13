@@ -324,9 +324,7 @@ impl Workbench {
                         None
                     } else if crate::app::scope::github_pr(snapshot) {
                         Some("This pull request shows no changed files. Open Review Scope to check its history.")
-                    } else if snapshot.local.as_ref().is_some_and(|l| {
-                        l.capture == diffz_core::domain::LocalCapture::Compare
-                    }) {
+                    } else if crate::app::scope::local_compare(snapshot) {
                         Some("Git showed no changed files. Open Review Scope to check local history.")
                     } else {
                         None

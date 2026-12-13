@@ -170,7 +170,9 @@ fn hosted_endpoint_needs_an_uninterrupted_visible_press(cx: &mut TestAppContext)
     cx.update(|w, c| {
         w.activate_window();
         app.update(c, |a, c| {
-            a.install(opened("a.rs", "a"), vec![], c);
+            let mut review = crate::app::conversation::workbench_tests::entire_review();
+            review.snapshot.remote.as_mut().unwrap().provider = ProviderId::GITHUB;
+            a.install(review, vec![], c);
             a.diff_focus.focus(w, c);
         })
     });

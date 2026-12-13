@@ -803,6 +803,49 @@ fn reopening_a_range_marks_the_applied_endpoints_not_the_cursor(cx: &mut TestApp
     });
 }
 
+fn check_scope_button(app: &Entity<Workbench>, cx: &mut VisualTestContext) {
+    for &(width, height) in super::chrome_test::NARROW_HEADERS {
+        cx.simulate_resize(size(px(width), px(height)));
+        settle(cx);
+        let target = cx.update(|w, _| {
+            let scope = w.find("review-scope");
+            assert!(scope.visible());
+            assert_eq!(scope.label(), Some("Review scope: Everything"));
+            let ring = scope.bounds().dilate(px(3.));
+            assert!(ring.left() >= w.find("files").bounds().right() + px(3.));
+            assert!(ring.right() <= w.find("source-chip").bounds().left());
+            assert!(w.find("review-title").visible());
+            scope.bounds().center()
+        });
+        // Click before the hover timer fires. It must not put a tip over the modal.
+        cx.simulate_mouse_move(target, None, Default::default());
+        cx.simulate_click(target, Default::default());
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        settle(cx);
+        cx.update(|_, c| assert!(app.read(c).panel == Panel::Scope));
+        assert!(
+            cx.debug_bounds("tooltip-Review scope: Everything")
+                .is_none()
+        );
+        cx.simulate_resize(size(px(1360.), px(900.)));
+        keys(cx, "escape");
+        cx.update(|w, c| assert!(app.read(c).scope_focus.is_focused(w)));
+        keys(cx, "enter");
+        cx.update(|_, c| assert!(app.read(c).panel == Panel::Scope));
+        keys(cx, "escape");
+        cx.update(|w, c| assert!(app.read(c).scope_focus.is_focused(w)));
+    }
+}
+
+#[gpui_kit::test]
+fn empty_local_comparison_keeps_the_scope_button(cx: &mut TestAppContext) {
+    let h = History::setup(&["renames"]);
+    let (app, cx) = install(cx, &h, h.compare("J", "Reverted"));
+    cx.update(|_, c| assert!(app.read(c).viewport.is_none()));
+    check_scope_button(&app, cx);
+}
+
 #[gpui_kit::test]
 fn empty_pull_request_opens_scope_without_reading_history(cx: &mut TestAppContext) {
     let h = History::new();
@@ -818,6 +861,8 @@ fn empty_pull_request_opens_scope_without_reading_history(cx: &mut TestAppContex
     });
     keys(cx, "escape");
     cx.update(|w, c| assert!(app.read(c).diff_focus.is_focused(w)));
+    assert_eq!(calls(), before);
+    check_scope_button(&app, cx);
     assert_eq!(calls(), before);
 }
 

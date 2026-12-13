@@ -398,7 +398,9 @@ impl Workbench {
                             )
                             .child(
                                 bar_button("review-scope", format!("{}…", d.label()), skin, bar)
-                                    .tooltip(tip("Review scope", Command::Scope))
+                                    .when(self.panel == Panel::None, |b| {
+                                        b.tooltip(tip("Review scope", Command::Scope))
+                                    })
                                     .focus_handle(&self.scope_focus)
                                     .on_click(cx.listener(|a, _, w, c| a.scope_from_title(w, c))),
                             )
@@ -479,6 +481,33 @@ impl Workbench {
                                 ),
                             )
                     } else {
+                        let has_scope = self.active.as_ref().is_some_and(|a| {
+                            scope::github_pr(&a.snapshot) || scope::local_compare(&a.snapshot)
+                        });
+                        // Budget for the full actions, source and totals, plus 120 px
+                        // each for window controls and the heading. Include badge gaps.
+                        let mut needed = 450. + 120. + 120. + totals.map_or(0., extra_digits);
+                        if state.is_some() {
+                            needed += 70.;
+                        }
+                        if decision.is_some() {
+                            needed += 140.;
+                        }
+                        let compact = has_scope && f32::from(window.viewport_size().width) < needed;
+                        let home = if compact {
+                            icon_button("reader-home", AppIcon::ArrowLeft, "Home", skin)
+                                .style(ButtonStyle::Quiet)
+                                .on(bar)
+                        } else {
+                            bar_button("reader-home", "Home", skin, bar).icon(AppIcon::ArrowLeft)
+                        };
+                        let open = if compact {
+                            icon_button("open", IconName::FolderOpen, "Open", skin)
+                                .style(ButtonStyle::Quiet)
+                                .on(bar)
+                        } else {
+                            bar_button("open", "Open", skin, bar)
+                        };
                         div()
                             .absolute()
                             .top_0()
@@ -488,9 +517,7 @@ impl Workbench {
                             .gap(SPACE_8)
                             .pr(SPACE_8)
                             .child(
-                                bar_button("reader-home", "Home", skin, bar)
-                                    .icon(AppIcon::ArrowLeft)
-                                    .tooltip("Back to Home")
+                                home.tooltip("Back to Home")
                                     .tooltip_below_next_bar()
                                     .on_click(
                                         cx.listener(|a, _, w, c| a.command(Command::Home, w, c)),
@@ -525,12 +552,17 @@ impl Workbench {
                                         ),
                                     ),
                             )
-                            .when(self.active.is_some(), |d| {
+                            .when(has_scope, |d| {
+                                let label = if compact { "All…" } else { "Everything…" };
+                                let name = "Review scope: Everything";
                                 d.child(
-                                    bar_button("review-scope", "Everything…", skin, bar)
-                                        .a11y_label("Review scope: Everything")
-                                        .tooltip(tip("Review scope", Command::Scope))
-                                        .tooltip_below_next_bar()
+                                    bar_button("review-scope", label, skin, bar)
+                                        .a11y_label(name)
+                                        // A pending hover can otherwise cover the picker title.
+                                        .when(self.panel == Panel::None, |b| {
+                                            b.tooltip(tip(name, Command::Scope))
+                                                .tooltip_below_next_bar()
+                                        })
                                         .focus_handle(&self.scope_focus)
                                         .on_click(
                                             cx.listener(|a, _, w, c| a.scope_from_title(w, c)),
@@ -568,8 +600,7 @@ impl Workbench {
                                 )
                             })
                             .child(
-                                bar_button("open", "Open", skin, bar)
-                                    .tooltip(tip("Open source", Command::Open))
+                                open.tooltip(tip("Open source", Command::Open))
                                     .tooltip_below_next_bar()
                                     .on_click(
                                         cx.listener(|a, _, w, c| a.command(Command::Open, w, c)),
@@ -638,9 +669,6 @@ impl Workbench {
             if rich { 60. } else { 30. }
         } else {
             0.
-        };
-        let extra_digits = |(a, b): (usize, usize)| {
-            (a.checked_ilog10().unwrap_or(0) + b.checked_ilog10().unwrap_or(0)) as f32 * 7.
         };
         let controls_width = 360. + extra + counts.map_or(0., extra_digits);
         let full = self.active.as_ref().filter(|_| display.is_none());
@@ -1104,6 +1132,10 @@ impl Workbench {
             )
             .into_any_element()
     }
+}
+
+fn extra_digits((a, b): (usize, usize)) -> f32 {
+    (a.checked_ilog10().unwrap_or(0) + b.checked_ilog10().unwrap_or(0)) as f32 * 7.
 }
 
 fn line_counts(adds: usize, dels: usize, skin: Skin, ground: Ground) -> Div {
