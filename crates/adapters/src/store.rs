@@ -22,13 +22,14 @@ fn encode_snapshot(s: &Snapshot) -> Result<Vec<u8>> {
     if !s.verify_identity() {
         return Err("snapshot identity and its source data do not agree".into());
     }
-    compress(serde_json::to_string(s)?.as_bytes())
-}
-
-fn compress(bytes: &[u8]) -> Result<Vec<u8>> {
-    use std::io::Write;
-    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(6));
-    encoder.write_all(bytes)?;
+    // Opening a review waits for this write before the first content frame.
+    // Batch serde's small writes without keeping a second, uncompressed snapshot.
+    // Level 2 keeps match searching, which matters for repeated row fields.
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(2));
+    let mut buffered = std::io::BufWriter::with_capacity(64 * 1024, &mut encoder);
+    serde_json::to_writer(&mut buffered, s)?;
+    // Drain the buffer without forcing a zlib sync flush before finish.
+    buffered.into_inner().map_err(|e| e.into_error())?;
     Ok(encoder.finish()?)
 }
 

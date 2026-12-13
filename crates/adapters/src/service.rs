@@ -166,12 +166,14 @@ impl Services {
             }
             OpenRequest::Patch(path) => {
                 let path = path.canonicalize()?;
+                // Drop the source bytes before computing the snapshot identity.
+                let patch = parse_patch(
+                    &read_bounded(&path, 32 * 1024 * 1024)?,
+                    ParseLimits::default(),
+                )?;
                 Snapshot::with_origin(
                     path.display().to_string(),
-                    parse_patch(
-                        &read_bounded(&path, 32 * 1024 * 1024)?,
-                        ParseLimits::default(),
-                    )?,
+                    patch,
                     None,
                     vec![],
                     format!("patch:{path:?}"),
