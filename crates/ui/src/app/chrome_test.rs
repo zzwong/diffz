@@ -396,7 +396,7 @@ fn the_byline_retires_visible_and_pending_tips_when_the_toolbar_reflows(cx: &mut
             }
             let before = cx.debug_bounds("toolbar").unwrap();
             cx.update(|w, cx| {
-                view.update(cx, |app, _| app.files_width = width);
+                view.update(cx, |app, _| app.preferred_widths.files = width);
                 w.render_frame(cx);
                 assert_eq!(w.mouse_position(), pointer);
             });
