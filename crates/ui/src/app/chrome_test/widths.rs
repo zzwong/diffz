@@ -1,5 +1,5 @@
 use super::*;
-use gpui_kit::{MouseButton, point};
+use gpui_kit::{Entity, MouseButton, VisualTestContext, Window, point};
 
 #[gpui_kit::test]
 fn missed_divider_release_keeps_the_last_preview(cx: &mut TestAppContext) {
@@ -44,6 +44,101 @@ fn missed_divider_release_keeps_the_last_preview(cx: &mut TestAppContext) {
                 assert_eq!(widths(a), expected, "left={left}, occluded={occluded}");
             });
         }
+    }
+}
+
+fn miss_release(
+    cx: &mut TestAppContext,
+    files: f32,
+    start: f32,
+    last: f32,
+) -> (Entity<Workbench>, &mut VisualTestContext) {
+    let (view, v) = rooted_workbench(cx);
+    let at = |x| point(px(x), px(300.));
+    v.simulate_resize(size(px(1360.), px(900.)));
+    v.update(|w, c| {
+        view.update(c, |a, c| {
+            selected_review(a, c);
+            a.preferred_widths.files = files;
+        });
+        w.render_frame(c);
+    });
+    v.simulate_mouse_down(at(start), MouseButton::Left, Default::default());
+    v.simulate_mouse_move(at(last), MouseButton::Left, Default::default());
+    v.simulate_mouse_up(at(1400.), MouseButton::Left, Default::default());
+    v.update(|w, c| {
+        w.render_frame(c);
+        assert_eq!(view.read(c).resizing_panel.as_ref().unwrap().last_x, last);
+    });
+    (view, v)
+}
+
+#[gpui_kit::test]
+fn missed_release_keeps_the_fitted_preview_across_resize(cx: &mut TestAppContext) {
+    for (files, start, last, preview, temporary, fitted) in [
+        (405., 960., 970., (405., 390.), 1100., (405., 363.)),
+        (500., 500., 540., (540., 400.), 900., (405., 400.)),
+        // Widening must not turn a drag past the limit into a larger preview.
+        (282., 282., 710., (612., 400.), 1600., (612., 400.)),
+    ] {
+        let (view, v) = miss_release(cx, files, start, last);
+        let widths = |a: &Workbench| (a.files_width, a.overview_width);
+        v.update(|_, c| assert_eq!(widths(view.read(c)), preview));
+        v.simulate_resize(size(px(temporary), px(620.)));
+        v.update(|w, c| {
+            w.render_frame(c);
+            assert_eq!(widths(view.read(c)), fitted);
+        });
+        v.simulate_mouse_move(point(px(430.), px(450.)), None, Default::default());
+        v.update(|w, c| {
+            w.render_frame(c);
+            let a = view.read(c);
+            assert!(a.resizing_panel.is_none());
+            assert_eq!(widths(a), fitted);
+            let saved = a.preferred_widths;
+            assert_eq!((saved.files, saved.overview), preview);
+        });
+        v.simulate_resize(size(px(1360.), px(900.)));
+        v.update(|w, c| {
+            w.render_frame(c);
+            assert_eq!(widths(view.read(c)), preview);
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn arrow_after_missed_release_steps_from_the_preview_without_rollback(cx: &mut TestAppContext) {
+    for (start, last, key, first, second) in [
+        (282., 360., "right", (376., 400.), (392., 400.)),
+        (960., 1040., "left", (282., 336.), (282., 352.)),
+        // An ineffective step must still finish the drag and keep its fitted width.
+        (282., 710., "right", (612., 400.), (612., 400.)),
+        (960., 650., "left", (282., 612.), (282., 612.)),
+    ] {
+        let (view, v) = miss_release(cx, 282., start, last);
+        let check = |w: &Window, a: &Workbench, expected| {
+            let focus = if key == "right" {
+                &a.files_resize_focus
+            } else {
+                &a.overview_resize_focus
+            };
+            assert!(focus.is_focused(w));
+            assert_eq!((a.files_width, a.overview_width), expected);
+            let saved = a.preferred_widths;
+            assert_eq!((saved.files, saved.overview), expected);
+            assert!(a.resizing_panel.is_none());
+        };
+        v.update(|w, c| {
+            w.press(key, c);
+            check(w, view.read(c), first);
+        });
+        v.simulate_mouse_move(point(px(430.), px(450.)), None, Default::default());
+        v.update(|w, c| {
+            w.render_frame(c);
+            check(w, view.read(c), first);
+            w.press(key, c);
+            check(w, view.read(c), second);
+        });
     }
 }
 

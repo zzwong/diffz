@@ -18,7 +18,7 @@ impl Workbench {
         let drag = self
             .resizing_panel
             .as_ref()
-            .map(|s| (s.left, s.width_at(s.last_x)));
+            .map(|s| (s.left, s.preview_width));
         let sizes = self.panel_widths(window, drag);
         self.files_width = sizes.files;
         self.overview_width = sizes.overview;
@@ -86,13 +86,32 @@ impl Workbench {
             && self.files_width + self.overview_width > f32::from(window.viewport_size().width)
     }
 
-    fn resize_panel(&mut self, left: bool, start: f32, desired: f32, window: &Window) {
+    fn fitted_width(&self, left: bool, desired: f32, window: &Window) -> f32 {
         let sizes = self.panel_widths(window, Some((left, desired)));
+        if left { sizes.files } else { sizes.overview }
+    }
+
+    fn remember_width(&mut self, left: bool, start: f32, width: f32) {
         // A step against a limit must not replace a wider preference.
-        if left && sizes.files != start {
-            self.preferred_widths.files = sizes.files;
-        } else if !left && sizes.overview != start {
-            self.preferred_widths.overview = sizes.overview;
+        if width == start {
+            return;
+        }
+        if left {
+            self.preferred_widths.files = width;
+        } else {
+            self.preferred_widths.overview = width;
+        }
+    }
+
+    fn resize_panel(&mut self, left: bool, start: f32, desired: f32, window: &Window) {
+        let width = self.fitted_width(left, desired, window);
+        self.remember_width(left, start, width);
+        self.layout_panels(window);
+    }
+
+    fn commit_preview(&mut self, state: PanelResizeState, window: &Window) {
+        if state.last_x != state.start_x {
+            self.remember_width(state.left, state.start_width, state.preview_width);
         }
         self.layout_panels(window);
     }
@@ -108,14 +127,11 @@ impl Workbench {
         if let Some(state) = take_interrupted_resize(&mut self.resizing_panel, e.pressed_button) {
             // A release outside the window or over an overlay can miss us.
             // Keep the last preview; re-entry is neither a drag nor a collapse.
-            if state.last_x != state.start_x {
-                let desired = state.width_at(state.last_x);
-                self.resize_panel(state.left, state.start_width, desired, window);
-            }
+            self.commit_preview(state, window);
             cx.notify();
             return;
         }
-        if let Some(state) = self.resizing_panel.as_mut() {
+        if let Some(mut state) = self.resizing_panel.take() {
             let now = std::time::Instant::now();
             let elapsed = now.saturating_duration_since(state.last_sample);
             state.velocity_x = if elapsed.is_zero() {
@@ -125,6 +141,9 @@ impl Workbench {
             };
             state.last_x = x;
             state.last_sample = now;
+            // A window resize can change the limit before we learn of a missed release.
+            state.preview_width = self.fitted_width(state.left, state.width_at(x), window);
+            self.resizing_panel = Some(state);
             cx.notify();
         }
     }
@@ -286,6 +305,9 @@ impl Workbench {
                 let Some(step) = crate::design::splitter_step(&e.keystroke.key) else {
                     return;
                 };
+                if let Some(state) = a.resizing_panel.take() {
+                    a.commit_preview(state, w);
+                }
                 let start = if left {
                     a.files_width
                 } else {
@@ -307,15 +329,17 @@ impl Workbench {
                         a.overview_resize_focus.focus(w, cx);
                     }
                     let x = f32::from(e.position.x);
+                    let start_width = if left {
+                        a.files_width
+                    } else {
+                        a.overview_width
+                    };
                     a.resizing_panel = Some(PanelResizeState {
                         left,
                         start_x: x,
-                        start_width: if left {
-                            a.files_width
-                        } else {
-                            a.overview_width
-                        },
+                        start_width,
                         last_x: x,
+                        preview_width: start_width,
                         last_sample: std::time::Instant::now(),
                         velocity_x: 0.,
                     });

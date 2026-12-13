@@ -578,6 +578,7 @@ mod tests {
             start_x: 300.,
             start_width: 282.,
             last_x: 300.,
+            preview_width: 282.,
             last_sample: now,
             velocity_x: 0.,
         });
