@@ -308,7 +308,6 @@ pub(crate) struct Workbench {
     pub return_focus: Option<FocusHandle>,
     pub scrollbar_hide_task: Option<Task<()>>,
     pub palette_index: usize,
-    pub appearance_button: FocusHandle,
     pub appearance_index: usize,
     pub appearance_scroll: ScrollHandle,
     pub appearance_layout: Option<(Size<Pixels>, bool)>,
@@ -506,7 +505,6 @@ impl Workbench {
             crate::design::motion::activated(window, cx);
             if !window.is_window_active() {
                 app.scope.interrupt();
-                app.stop_inertia(cx);
                 app.interrupt_movie(window, cx);
                 app.media.suspend_panel();
             }
@@ -697,7 +695,6 @@ impl Workbench {
             return_focus: None,
             scrollbar_hide_task: None,
             palette_index: 0,
-            appearance_button: cx.focus_handle(),
             appearance_index: 0,
             appearance_scroll: ScrollHandle::new(),
             appearance_layout: None,

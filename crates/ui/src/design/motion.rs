@@ -56,12 +56,42 @@ pub(crate) fn covered(covered: bool, cx: &mut App) {
     }
 }
 
-pub(crate) fn effective(window: &Window, cx: &App) -> Motion {
-    if cx.reduce_motion() || !window.is_window_active() || !window.is_visible() {
+fn choice(cx: &App) -> Motion {
+    cx.try_global::<Policy>()
+        .map_or_else(Motion::default, |p| p.choice)
+}
+
+/// Off owns Kit's flag, so it cannot tell us what the desktop requested.
+pub(crate) fn system_override(cx: &App) -> bool {
+    choice(cx) != Motion::Off && cx.reduce_motion()
+}
+
+/// A finger gesture belongs to the visible window under the pointer, even
+/// when another window has keyboard focus.
+pub(crate) fn for_input(window: &Window, cx: &App) -> Motion {
+    if cx.reduce_motion() || !window.is_visible() {
         Motion::Off
     } else {
-        cx.try_global::<Policy>()
-            .map_or_else(Motion::default, |p| p.choice)
+        choice(cx)
+    }
+}
+
+pub(crate) fn effective(window: &Window, cx: &App) -> Motion {
+    if window.is_window_active() {
+        for_input(window, cx)
+    } else {
+        Motion::Off
+    }
+}
+
+pub(crate) fn detail(mode: Motion) -> gpui_kit::SharedString {
+    match mode {
+        Motion::Off => "Stops interface animations and scroll coasting.".into(),
+        Motion::Snappy | Motion::Natural => format!(
+            "Shadows and backdrops deepen over {} ms.",
+            span(mode).as_millis()
+        )
+        .into(),
     }
 }
 
