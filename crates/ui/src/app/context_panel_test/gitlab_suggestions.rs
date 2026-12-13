@@ -151,11 +151,90 @@ fn removed_line_hides_only_complete_suggestion_labels() {
     );
 }
 
+const TEN_LINES: &str = "0\n1\n2\n3\n4\n5\n6\n7\n8\n9";
+
+#[gpui_kit::test]
+fn removed_line_fences_share_a_compact_preview(cx: &mut TestAppContext) {
+    let inline = "0 1 2 3 4 5 6 7 8 9";
+    check_previews(cx, TEN_LINES, "", inline);
+    // The flattened fence and following space take 28 of the 180 characters.
+    check_previews(
+        cx,
+        TEN_LINES,
+        &format!("\n\n{}", "é".repeat(200)),
+        &format!("{inline} {}…", "é".repeat(152)),
+    );
+}
+
+fn long_code() -> String {
+    (0..10)
+        .map(|i| format!("return safe_total({i});"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[gpui_kit::test]
+fn truncated_fences_show_code_and_an_ellipsis(cx: &mut TestAppContext) {
+    let code = long_code();
+    // Two delimiters, two spaces and the ellipsis leave 171 characters of code.
+    let prefix = code.replace('\n', " ");
+    check_previews(cx, &code, "", &format!("{}…", &prefix[..171]));
+    // The cut lands one backtick into the closing fence.
+    check_previews(cx, &"é".repeat(174), "", &format!("{}…", "é".repeat(171)));
+}
+
+fn check_previews(cx: &mut TestAppContext, code: &str, tail: &str, expected: &str) {
+    use gpui_kit::base::text::TextViewState;
+    use std::{cell::RefCell, rc::Rc};
+
+    let plain = format!("```\n{code}\n```{tail}");
+    let mut review = discussion(json!({"old_line":2,"new_line":null}), &plain);
+    let comments = &mut review.snapshot.comments;
+    let mut tagged = comments[0].clone();
+    tagged.id = 2;
+    tagged.root_id = 2;
+    tagged.body = format!("```suggestion\n{code}\n```{tail}");
+    comments.push(tagged);
+
+    // Read the non-selectable previews from the text views that paint the cards.
+    let views = Rc::new(RefCell::new(Vec::new()));
+    let _observe = cx.update(|cx| {
+        let views = views.clone();
+        cx.observe_new::<TextViewState>(move |_, _, cx| {
+            views.borrow_mut().push(cx.weak_entity());
+        })
+    });
+    let (app, visual) = narrow_comments(review, cx);
+    visual.update(|w, cx| {
+        let active = app.read(cx).active.as_ref().unwrap();
+        let index = &active.threads;
+        assert_eq!(
+            w.find(("overview-thread", 0usize)).bounds().size.height,
+            w.find(("overview-thread", 1usize)).bounds().size.height
+        );
+        for i in 0..2 {
+            let group = &index.groups()[i];
+            assert_eq!(index.suggestion_count(&active.snapshot, group), 0);
+            let bounds = w.find(("overview-thread", i)).bounds();
+            let view = views
+                .borrow()
+                .iter()
+                .filter_map(|view| view.upgrade())
+                .find(|view| bounds.contains(&view.read(cx).bounds().center()))
+                .expect("Markdown preview inside the thread card");
+            assert_eq!(view.read(cx).rendered_text().as_str().trim(), expected);
+            assert!(bounds.size.height < px(360.), "{bounds:?}");
+        }
+    });
+}
+
 #[gpui_kit::test]
 fn removed_line_suggestions_copy_as_plain_code(cx: &mut TestAppContext) {
     for (suffix, statement) in [
         ("", "return calculate_total();"),
         (":-1", "return calculate_total();"),
+        ("", TEN_LINES),
+        ("", long_code().as_str()),
         (
             "",
             "return calculate_total(subtotal, tax, shipping, bulk_discount, applied_credits);",
@@ -174,14 +253,14 @@ fn removed_line_suggestions_copy_as_plain_code(cx: &mut TestAppContext) {
             let [ThreadPart::Markdown(text)] = index.message(&active.snapshot, 0) else {
                 panic!("Expected ordinary code");
             };
-            assert!(text.fenced_preview);
             assert_eq!(text.source, format!("```\n{statement}\n```"));
             w.press("enter", cx);
             settle(w, cx);
             let bounds = w.find(("line-thread-comment", 1usize)).bounds();
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(String::new()));
             w.drag(
-                point(bounds.left() + px(2.), bounds.top() + px(26.)),
-                point(bounds.right() - px(2.), bounds.bottom() - px(16.)),
+                point(bounds.left() + px(10.), bounds.top() + px(39.)),
+                point(bounds.right() - px(10.), bounds.bottom() - px(30.)),
                 cx,
             );
             settle(w, cx);
@@ -216,7 +295,7 @@ fn missing_or_ambiguous_evidence_never_supplies_original_lines(cx: &mut TestAppC
             "duplicate" => comments.push(comments[0].clone()),
             "stale" => comments[0].commit_id = "f".repeat(40),
             "older save" => {
-                // The other coordinate used to conflate the position and range end.
+                // Without this flag, the new line could belong to the range end alone.
                 let mut saved = json!(comments[0]);
                 saved["gitlab_refs"]
                     .as_object_mut()
