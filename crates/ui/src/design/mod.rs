@@ -6,6 +6,7 @@
 pub mod a11y;
 pub mod controls;
 pub mod excerpt;
+mod file_icon;
 pub mod frames;
 pub mod gallery;
 pub mod glyphs;
@@ -23,6 +24,7 @@ mod type_style;
 
 pub use controls::*;
 pub use excerpt::*;
+pub(crate) use file_icon::FileIcon;
 pub use frames::*;
 pub use glyphs::*;
 pub use markdown::*;

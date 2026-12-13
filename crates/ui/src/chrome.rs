@@ -976,10 +976,10 @@ impl Workbench {
                 .on_click(cx.listener(|a, _, w, c| a.command(Command::Theme, w, c))),
             )
             .child(
-                icon_button("themes", IconName::Palette, "Choose theme", skin)
+                icon_button("themes", IconName::Palette, "Appearance…", skin)
                     .style(ButtonStyle::Quiet)
                     .on(bar)
-                    .tooltip("Choose theme")
+                    .tooltip("Appearance…")
                     .on_click(cx.listener(|a, _, w, c| a.command(Command::Themes, w, c))),
             )
             .into_any_element()

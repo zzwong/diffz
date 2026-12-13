@@ -2,15 +2,16 @@ use crate::{
     app::{Panel, Workbench},
     commands::{Command, tip},
     design::{
-        BAR_HEIGHT, ButtonStyle, ICON_SIZE_SMALL, RADIUS_MD, ROW_HEIGHT, Role as Ty, SPACE_2,
-        SPACE_4, SPACE_8, SPACE_12, TypeStyle, button, chip, field, icon_chip, row_colors, toggle,
-        with_pointer_tooltip,
+        BAR_HEIGHT, ButtonStyle, FileIcon, ICON_SIZE_SMALL, RADIUS_MD, ROW_HEIGHT, Role as Ty,
+        SPACE_2, SPACE_4, SPACE_8, SPACE_12, TypeStyle, button, chip, field, icon_chip, row_colors,
+        toggle, with_pointer_tooltip,
     },
     icons::AppIcon,
     theme::{Ground, Ink, Skin, Tone},
 };
 use diffz_core::{
     annotation::Severity,
+    domain::FileIconColor,
     patch::{ChangeKind, ContentKind},
 };
 use gpui_kit::component::{Icon, IconName, StyledExt};
@@ -74,6 +75,7 @@ pub(super) struct FileRow {
     pub full_path: String,
     pub tooltip: String,
     pub icon: Option<AppIcon>,
+    pub icon_color: FileIconColor,
     pub expanded: bool,
     /// The file the main view shows.
     pub current: bool,
@@ -129,6 +131,11 @@ pub(super) fn file_row(
     let index = row.index;
     let activate = Rc::new(on_activate);
     let tooltip = row.tooltip.clone();
+    let style = if row.icon.is_some() {
+        FileIcon::new(row.icon_color, row.current, row.cursor)
+    } else {
+        FileIcon::Mask
+    };
     let main = div()
         .id(("tree", index))
         .role(Role::TreeItem)
@@ -158,14 +165,16 @@ pub(super) fn file_row(
                 .items_center()
                 .gap(SPACE_2)
                 .text_color(muted)
-                .child(
-                    Icon::new(match row.icon {
-                        Some(icon) => icon.into(),
-                        None if row.expanded => Icon::new(IconName::ChevronDown),
-                        None => Icon::new(IconName::ChevronRight),
+                .child(match row.icon {
+                    Some(icon) => style.draw(icon, muted, skin).into_any_element(),
+                    None => Icon::new(if row.expanded {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
                     })
-                    .size(ICON_SIZE_SMALL),
-                )
+                    .size(ICON_SIZE_SMALL)
+                    .into_any_element(),
+                })
                 .when(row.reviewed, |d| {
                     d.child(
                         Icon::new(IconName::Check)
@@ -337,7 +346,7 @@ pub(super) fn file_row(
                     )),
             )
         });
-    let main = with_pointer_tooltip(main, tooltip.into(), skin);
+    let main = style.row(with_pointer_tooltip(main, tooltip.into(), skin));
     let focus = row.commit.as_ref().and_then(|c| c.open.as_ref());
     let open = focus.map(|handle| {
         button(("tree-open-commit", index), "Open", skin)
@@ -395,6 +404,8 @@ impl Workbench {
     pub(crate) fn files(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let rows = self.browser.rows.clone();
         let scope: SharedString = format!("tree-{}", self.browser.projection).into();
+        let icons = self.browser.icons.clone();
+        let icon_color = self.settings.file_icon_color;
         let selected = self.viewport.as_ref().map(|v| v.borrow().file.clone());
         let entity = cx.entity();
         let skin = self.skin();
@@ -504,6 +515,9 @@ impl Workbench {
                 }),
             )
             .id("file-tree")
+            .when(icon_color == FileIconColor::Selected, |tree| {
+                tree.children(FileIcon::prepare_hover(&icons, skin, window, cx))
+            })
             .track_focus(&self.browser.focus)
             .tab_stop(true)
             .key_context("WorkbenchTree")
@@ -742,7 +756,8 @@ impl Workbench {
                         old_name,
                         full_path,
                         tooltip,
-                        icon: row.file.is_some().then(|| AppIcon::for_path(&row.path)),
+                        icon: icons[index],
+                        icon_color,
                         expanded: row.expanded,
                         current,
                         cursor: cursor == Some(index),
@@ -865,6 +880,7 @@ mod tests {
             full_path: "a.rs".into(),
             tooltip: "a.rs".into(),
             icon: Some(AppIcon::File),
+            icon_color: FileIconColor::default(),
             expanded: false,
             current: false,
             cursor: false,

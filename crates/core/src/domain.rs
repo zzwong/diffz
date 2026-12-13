@@ -777,6 +777,16 @@ pub struct Preferences {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub changed_since_review: BTreeSet<FileId>,
 }
+/// When the file tree uses the artwork's own colours instead of a mask.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FileIconColor {
+    Always,
+    #[default]
+    Selected,
+    Never,
+}
+
 /// Review-wide options for wrapping, text size, layout, and appearance.
 /// The state directory stores these settings once rather than with each snapshot.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -789,6 +799,7 @@ pub struct Settings {
     pub dark: bool,
     /// A theme selector: a name inside the theme dirs, a path, or the string `"current"`. `None` means built-in.
     pub theme: Option<String>,
+    pub file_icon_color: FileIconColor,
     /// Show Markdown prose in paired rendered blocks, not raw source lines.
     pub rich: bool,
     /// Experimental: flag words that differ inside each changed rich-diff block.
@@ -813,6 +824,7 @@ impl Default for Settings {
             font_size: 14.0,
             dark: true,
             theme: None,
+            file_icon_color: FileIconColor::default(),
             rich: true,
             rich_inline: false,
             saved_replies: Vec::new(),

@@ -2,17 +2,30 @@
 //! assistive technology, and the arrow-key walk through a menu's rows.
 //! Ported from rex-ox `crates/gui/src/a11y.rs` at 049eea12.
 use gpui_kit::*;
+use std::{cell::Cell, rc::Rc};
 
 /// GPUI's `Div` builder has no disabled property for accessibility. This keeps the same
 /// layout node and handlers and writes the flag when the node is built.
 pub struct Control {
     inner: Stateful<Div>,
     enabled: bool,
+    hover: Option<Rc<Cell<bool>>>,
 }
 
 impl Control {
     pub fn new(inner: Stateful<Div>, enabled: bool) -> Self {
-        Self { inner, enabled }
+        Self {
+            inner,
+            enabled,
+            hover: None,
+        }
+    }
+
+    /// A child canvas needs the row's hit test in this paint pass, even when
+    /// scrolling moves a different row under a stationary pointer.
+    pub(super) fn track_hover(mut self, hover: Rc<Cell<bool>>) -> Self {
+        self.hover = Some(hover);
+        self
     }
 
     /// Observe the actual focusable node, not a wrapper around the button.
@@ -35,7 +48,10 @@ impl Control {
     }
 
     pub fn map(self, map: impl FnOnce(Stateful<Div>) -> Stateful<Div>) -> Self {
-        Self::new(map(self.inner), self.enabled)
+        Self {
+            inner: map(self.inner),
+            ..self
+        }
     }
 }
 
@@ -90,6 +106,9 @@ impl Element for Control {
         window: &mut Window,
         cx: &mut App,
     ) {
+        if let Some(hover) = &self.hover {
+            hover.set(prepaint.as_ref().is_some_and(|hit| hit.is_hovered(window)));
+        }
         self.inner
             .paint(id, inspector, bounds, layout, prepaint, window, cx);
     }
