@@ -945,6 +945,9 @@ and a new kind of list copies it.
   on the new page, or to the list itself when no opener fits. Keep the ring
   visible through reflow without undoing wheel scrolling. Enter or Space
   reveals and opens a focused saved thread. A new page starts at the top.
+  Thread card previews collapse whitespace and close a cut code span if
+  the 180-character limit leaves room for both delimiters, some code and
+  the ellipsis.
   The line reader keeps each thread's messages together under one excerpt.
 - "Nothing to show" is always `panel_empty`, and a wait is `panel_loading`. A
   `note` is extra information beside content, such as where the rows came
