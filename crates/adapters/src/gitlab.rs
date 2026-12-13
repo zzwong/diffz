@@ -1137,6 +1137,7 @@ pub fn discussion_comments(ds: &[Value], overview: &mut Overview) -> Vec<ThreadC
                         other_path: (!pos[other_path].is_null())
                             .then(|| pos[other_path].as_str().unwrap_or_default().into()),
                         other_line: other_line.or(range_end),
+                        position_has_new_line: !pos["new_line"].is_null(),
                         other_start_line,
                         removed_start_line,
                         start_line_code: code(&range["start"]),

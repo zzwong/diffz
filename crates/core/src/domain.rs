@@ -476,6 +476,10 @@ pub struct GitlabRefs {
     pub other_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub other_line: Option<u32>,
+    /// On the left, other_line can come from the range end alone. Only an
+    /// explicit new_line on the opening position can anchor a suggestion.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub position_has_new_line: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub other_start_line: Option<u32>,
     /// A removal followed by an addition has no same-side span to show.
