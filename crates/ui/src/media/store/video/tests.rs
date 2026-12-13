@@ -341,6 +341,73 @@ fn player_pin_and_lease_survive_pressure_cancellation_and_review_replacement() {
 }
 
 #[test]
+fn a_pass_counts_outgoing_stills_and_a_transfer_counts_the_pass_through_reap() {
+    use super::super::tests::picture;
+    let prompts = demands();
+    let mut store = MediaStore::new(SnapshotId("review".into()), 1, 2 * JOB_BYTES);
+    let (pin, c) = start(&mut store, 1, &prompts[0]);
+    store.finish(1, &pin.key, result(c));
+    let still = store.show_description(vec![0]).pop().unwrap();
+    store.finish(1, &still.key, picture(32, 16));
+    store.pin_video(Some(pin.key.clone()));
+    store.suspend_panel();
+    store.retire(&still.key);
+    store.limit = store.used() + PLAYER_BYTES;
+    assert!(store.reserve_player().is_none());
+    drop(store.take_retired());
+    let lease = store.reserve_player().unwrap();
+    let worker = lease.worker.clone();
+    drop(lease);
+    store.limit += JOB_BYTES - 1;
+    let other = &prompts[1];
+    let key = ImageKey::Video(1, other.source.offset());
+    store.visible_videos(vec![key.clone()]);
+    assert!(
+        store
+            .approve_video(1, &other.source, other.clone())
+            .is_empty()
+    );
+    assert!(matches!(store.poster(1, other), PosterMat::Failed(_)));
+    assert!(store.video_check().is_none());
+    assert!(store.take_retired().is_empty());
+    store.reoffer_videos();
+    assert!(matches!(store.poster(1, other), PosterMat::Failed(_)));
+    drop(worker);
+    store.reoffer_videos();
+    assert!(matches!(store.poster(1, other), PosterMat::Load(_)));
+    assert!(store.show_description(vec![]).is_empty());
+    let (next, charge) = start(&mut store, 1, other);
+    assert_eq!(next.key, key);
+    store.finish(1, &key, result(charge));
+    assert!(matches!(store.state(&pin.key), Some(ImageState::Poster(_))));
+}
+
+#[test]
+fn a_retired_clip_blocks_a_replacement_read_until_its_final_owner_returns() {
+    let prompts = demands();
+    let mut store = MediaStore::new(SnapshotId("same".into()), 1, JOB_BYTES);
+    let (job, c) = start(&mut store, 1, &prompts[0]);
+    store.finish(1, &job.key, result(c));
+    let Some(ImageState::Poster(p)) = store.state(&job.key) else {
+        panic!()
+    };
+    let source = p.clip.clone();
+    store.clear_description();
+    drop(store.take_retired());
+    let p = &prompts[0];
+    assert!(store.approve_video(2, &p.source, p.clone()).is_empty());
+    let key = store.video_check().unwrap();
+    assert!(store.resume_video(&key).is_empty());
+    assert_eq!(store.in_flight(), 0);
+    assert_eq!(store.video_check(), Some(key.clone()));
+    drop(source);
+    let jobs = store.resume_video(&key);
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].key, key);
+    assert_eq!(store.used(), JOB_BYTES);
+}
+
+#[test]
 fn bgra_poster_keeps_its_channels_and_replicates_each_edge() {
     let mut raw = vec![0; video::FRAME_BYTES];
     raw[..4].copy_from_slice(&[1, 2, 3, 255]);

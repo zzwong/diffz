@@ -223,6 +223,54 @@ fn ready_press_opens_only_the_second_local_clip_even_before_repaint(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+fn hiding_a_playing_viewer_keeps_another_occurrences_approval(cx: &mut TestAppContext) {
+    let clip = Arc::new(Clip::default());
+    let blobs = Arc::new(Blobs {
+        with_decoder: true,
+        clip: Some(clip.clone()),
+        ..Default::default()
+    });
+    let second = URL.len() + 2;
+    let (app, v) = open(cx, &format!("{URL}\n\n{URL}"), blobs.clone());
+    v.update(|w, c| {
+        first_load(w, c);
+        w.press("enter", c);
+    });
+    settle(v);
+    let permits = v.update(|_, c| crate::media::hold_decode_slots(c));
+    key(v, "tab");
+    v.update(|w, c| {
+        prompt(w, second);
+        w.click(("video-load", second), c);
+    });
+    settle(v);
+    key(v, "shift-tab");
+    key(v, "shift-tab");
+    v.update(|w, c| w.click(VIEW, c));
+    settle(v);
+    position(v, "Frame 1");
+    key(v, "space");
+    tick(v, 150);
+    assert_eq!(clip.0.lock().unwrap().starts, [1]);
+    assert_eq!(*blobs.videos.lock().unwrap(), [0]);
+    v.simulate_visibility_change(WindowVisibility::Hidden);
+    drop(permits);
+    tick(v, 900);
+    assert_eq!(clip.0.lock().unwrap().dropped, 1);
+    assert_eq!(*blobs.videos.lock().unwrap(), [0, second]);
+    v.simulate_visibility_change(WindowVisibility::Visible);
+    settle(v);
+    v.update(|w, c| {
+        assert!(app.read(c).media.viewer.is_none());
+        assert_eq!(w.find(VIEW).focused(), Some(true));
+        assert!(w.find(("video-view", second)).bounds().size.width > px(0.));
+    });
+    key(v, "enter");
+    position(v, "Frame 1");
+    assert_eq!(*blobs.videos.lock().unwrap(), [0, second]);
+}
+
+#[gpui_kit::test]
 fn movie_one_picture_waits_for_one_delay_and_never_advances(cx: &mut TestAppContext) {
     let clip = Arc::new(Clip(Default::default(), true));
     let blobs = Arc::new(Blobs {
@@ -266,6 +314,10 @@ fn movie_rejects_pressure_before_prepare_and_keeps_the_opener(cx: &mut TestAppCo
     key(v, "escape");
     v.update(|w, _| assert_eq!(w.find(VIEW).focused(), Some(true)));
     assert!(clip.0.lock().unwrap().starts.is_empty());
+    key(v, "enter");
+    key(v, ".");
+    position(v, "Paused · Frame 2");
+    assert_eq!(clip.0.lock().unwrap().starts, [1]);
     assert_eq!(*blobs.videos.lock().unwrap(), [0]);
 }
 
