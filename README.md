@@ -45,14 +45,21 @@ The installer verifies the download against `SHA256SUMS` and installs the
 latest release on x86_64 Linux and Apple Silicon macOS 15 or newer. Windows is
 not supported.
 
-- Need `--user`, `--version`, manual DMG downloads, uninstall steps, or a
-  source build? See [Installing diffz](docs/install.md).
+- Need `--user`, `--version`, manual DMG downloads, or uninstall steps? See
+  [Installing diffz](docs/install.md).
 - Need Linux package details, distribution rules, or glibc requirements? See
   [Linux](docs/linux.md#release-installer-and-packages).
 
 Install and authenticate `gh` for GitHub reviews, `glab` for GitLab reviews, or
 `entire` and `curl` for Entire Changes ([Entire setup](docs/entire.md#setup)).
 Patch files and local Git comparisons need no forge CLI.
+
+### Build from source
+
+diffz builds from source on macOS and Linux with a Rust toolchain via
+[rustup](https://rustup.rs), plus your distribution's native dependencies on
+Linux. See [Build from source](docs/install.md#build-from-source) for the full
+steps, CMake requirements, and macOS app bundle instructions.
 
 ## Usage
 
@@ -63,7 +70,7 @@ diffz group/project!123                # GitLab merge request (or full URL)
 diffz https://entire.com/et/acme/-/trails/42/changes/widget/7  # Entire Change (read-only)
 diffz https://github.com/owner/repo/compare/v1.0...v2.0        # ref compare (read-only)
 diffz change.patch                     # unified diff file
-diffz --git /repo --base main          # main...HEAD in a local repository
+diffz --git /repo --base main --head HEAD  # base...head between any two revisions
 diffz --staged /repo                   # staged changes against HEAD
 diffz --worktree /repo                 # unstaged and untracked changes
 diffz --resume <snapshot id>           # reopen a saved review
@@ -74,9 +81,10 @@ A lone argument opens the patch file at that path when one exists, and is
 otherwise parsed as a pull request, merge request, compare, or Entire Trail
 address. Use `--pr`, `--mr`, `--trail`, `--compare`, or `--patch` to name the
 source explicitly. With no argument, diffz opens **Home** by default (or
-resumes your last review if configured). You can also paste an address or patch
-path into the **Open** panel, or press `Cmd+V` (`Ctrl+V` on Linux) outside a
-text field to open an address from the clipboard.
+resumes your last review if configured). The **Open source** panel recognizes
+the same addresses and patch files as you type or paste them and selects the
+matching source tab. Outside a text field, press `Cmd+V` (`Ctrl+V` on Linux) to
+open an address from the clipboard.
 
 `diffz` returns immediately so scripts and other tools can call it. When a
 window is already open on the same state directory, it switches to the new
@@ -103,9 +111,9 @@ table.
 
 Comments and review summaries stay local drafts until you publish them. Start
 diffz with `--allow-github-writes` for GitHub or `--allow-gitlab-writes` for
-GitLab, then confirm the **Preview** panel before anything leaves the machine.
-Entire Changes and ref comparisons are read-only; local drafts can still be
-exported.
+GitLab, then open **Review** (**Preview Review** in the File menu) and confirm
+the **Review preview** panel before anything leaves the machine. Entire Changes
+and ref comparisons are read-only; local drafts can still be exported.
 
 Click `+` in the gutter or press `C` to draft a comment on selected lines (or
 the whole file when none are selected). The Markdown composer includes a
@@ -122,25 +130,25 @@ different directory.
 
 ## Documentation
 
-- [Installing diffz](docs/install.md) — installer options, macOS DMG,
+- [Installing diffz](docs/install.md): installer options, macOS DMG,
   uninstalling, and building from source
-- [Linux](docs/linux.md) — Linux installer behaviour, packages, distribution
+- [Linux](docs/linux.md): Linux installer behaviour, packages, distribution
   build dependencies, and code fonts
-- [Usage reference](docs/usage.md) — background launch and `--json`, ref
+- [Usage reference](docs/usage.md): background launch and `--json`, ref
   comparisons, local commits, review scope rules, publishing, and keyboard
   shortcuts
-- [Entire support](docs/entire.md) — setup, Trail and Change URLs, and current
+- [Entire support](docs/entire.md): setup, Trail and Change URLs, and current
   integration scope
-- [Themes](docs/themes.md) — built-in themes and Omarchy `colors.toml` palettes
-- [Silent video decoder](docs/video.md) — optional `ffmpeg` setup and GitHub
+- [Themes](docs/themes.md): built-in themes and Omarchy `colors.toml` palettes
+- [Silent video decoder](docs/video.md): optional `ffmpeg` setup and GitHub
   MP4 previews on Linux
-- [Extensions](docs/extensions.md) — extension architecture and WebAssembly
+- [Extensions](docs/extensions.md): extension architecture and WebAssembly
   grammars
-- [Design](docs/design.md) — interface rules, shared blocks, and review scope
+- [Design](docs/design.md): interface rules, shared blocks, and review scope
   interaction
-- [Performance](docs/performance.md) — macOS and Linux memory and CPU profiling
-- [Releases](docs/releasing.md) — release process and packaging workflow
-- [Contributing](CONTRIBUTING.md) — workspace crates, Make targets, check
+- [Performance](docs/performance.md): macOS and Linux memory and CPU profiling
+- [Releases](docs/releasing.md): release process and packaging workflow
+- [Contributing](CONTRIBUTING.md): workspace crates, Make targets, check
   scripts, and pull requests
 
 ## License

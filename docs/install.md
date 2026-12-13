@@ -30,8 +30,8 @@ checksum, and commands without installing anything. `--version` pins a release
 and allows a package downgrade. `--user` installs in your home directory
 (`~/Applications` on macOS, or `~/.local/bin` and `~/.local/share` on Linux).
 
-Flags and environment variables work the same way. These two previews produce
-the same output:
+Flags and environment variables work the same way. These two previews are
+equivalent:
 
 ```sh
 curl -fsSL https://zzwong.github.io/diffz/install.sh | sh -s -- --user --version 0.4.2 --dry-run

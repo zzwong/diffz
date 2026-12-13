@@ -52,14 +52,16 @@ it only when `BASE` is an ancestor of `HEAD` (where both forms agree) and
 otherwise asks for the three-dot URL.
 
 A compare review is read-only: it has no review to publish even with
-`--allow-*-writes`, and the Preview panel says so. Drafts stay local and can be
-exported. When GitHub caps the list of commits or files, or GitLab omits a
-large file's text, a coverage warning appears above the diff.
+`--allow-*-writes`, and the **Review preview** panel says so. Drafts stay local
+and can be exported. When GitHub caps the list of commits or files, or GitLab
+omits a large file's text, a coverage warning appears above the diff.
 
 ## Commits in a local comparison
 
-A `--git` review lists its commits on the overview's Description tab, oldest
-first, each with its short SHA and subject.
+A `--git` review diffs `--base` (default `main`) against `--head` (default
+`HEAD`) from their merge base (`base...head`), so it can compare any two
+revisions in a local repository. It lists its commits on the overview's
+Description tab, oldest first, each with its short SHA and subject.
 
 - A commit message carrying an `Entire-Checkpoint` trailer shows an "Entire
   checkpoint" chip; `Amp-Thread-ID` shows an "Amp thread" chip. Other commits
@@ -156,9 +158,10 @@ attributes.
 
 Comments and review summaries stay local drafts in SQLite until you publish
 them. Publishing is off by default; start diffz with `--allow-github-writes`
-for GitHub or `--allow-gitlab-writes` for GitLab. Confirming the preview is
-always required before anything leaves the machine. A local outbox tracks sent
-items so an interrupted batch can be reconciled rather than sent twice.
+for GitHub or `--allow-gitlab-writes` for GitLab, then open **Review**
+(**Preview Review** in the File menu) and confirm the **Review preview** panel
+before anything leaves the machine. A local outbox tracks sent items so an
+interrupted batch can be reconciled rather than sent twice.
 
 The comment composer writes Markdown. Its toolbar inserts headings, emphasis,
 quotes, code, links, lists, and checklists around the selection, and Preview

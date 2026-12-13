@@ -168,9 +168,9 @@ Standalone Entire commit and compare URLs, immutable source-line permalinks,
 moving findings from older code versions onto the displayed head, full
 review/CI history, and checkpoint transcripts are not part of this initial
 workflow.
-`--compare` continues to accept the GitHub and GitLab forms described in the
-main README. The absence of session or review details in Diffz is not evidence
-that Entire has none.
+`--compare` continues to accept the GitHub and GitLab forms described in
+[Comparing two refs](usage.md#comparing-two-refs). The absence of session or
+review details in Diffz is not evidence that Entire has none.
 
 ## Authentication and data routing
 
