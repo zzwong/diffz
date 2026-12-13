@@ -29,7 +29,12 @@ def setup(fmt):
         for path, target in [('sub', link), ('other', other)]:
             if target:
                 tree.append(f'160000 commit {ids[target]}\t{path}\n')
-        tree = git('mktree', data=''.join(tree).encode())
+        if label == 'Odd':
+            path = b'prefix-' + b'x' * 172 + b'\t\n\\\xff'
+            entry = f'160000 commit {ids["C"]}\t'.encode() + path + b'\0'
+            tree = git('mktree', '-z', data=''.join(tree).replace('\n', '\0').encode() + entry)
+        else:
+            tree = git('mktree', data=''.join(tree).encode())
         edges = [arg for parent in parents for arg in ('-p', ids[parent])]
         ids[label] = git('commit-tree', tree, '-m', label, *edges)
         git('update-ref', 'refs/heads/' + label, ids[label])
@@ -57,7 +62,11 @@ def setup(fmt):
     commit('P', 'J', link='C', other='C', **c)
     commit('T', 'B', **c, **{'.gitattributes': b'later diff\n'})
     commit('U', 'T', **c, **{'.gitattributes': b'later -diff\n'})
+    if 'branches' in sys.argv:
+        for n in range(50):
+            commit('Sibling' + str(n), 'J', link='B', **c)
     if 'renames' in sys.argv:
+        commit('Odd', 'J', link='C', **b)
         commit('Both', 'J', link='B', other='C', **b)
         commit('Masked', ['Both'], other='B', **b)
         commit('Still', 'J', link='B', **c)

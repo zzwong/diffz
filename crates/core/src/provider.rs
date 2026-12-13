@@ -1,7 +1,8 @@
 //! The GUI receives typed services instead of subprocesses or SQL handles.
 use crate::review_details::description::{Access, Failure, Source, VideoPrompt, VideoSource};
 use crate::scope::{
-    LocalAction, ReviewScope, ScopeOptions, ScopeResult, ScopedComparison, Unavailable,
+    LocalAction, LocalOutcome, ReviewScope, ScopeOptions, ScopeResult, ScopedComparison,
+    Unavailable,
 };
 use crate::{anchor::ViewportAnchor, domain::*, patch::FileChange, review::*};
 use serde::{Deserialize, Serialize};
@@ -323,10 +324,21 @@ pub trait WorkbenchServices: Send + Sync {
     }
     fn local_review(
         &self,
+        snapshot: &Snapshot,
+        action: LocalAction,
+        cancel: Cancellation,
+    ) -> ScopeResult<()> {
+        match self.try_local_review(snapshot, action, cancel)? {
+            LocalOutcome::Saved => Ok(()),
+            LocalOutcome::Refused(disclosure) => Err(disclosure.reason()),
+        }
+    }
+    fn try_local_review(
+        &self,
         _snapshot: &Snapshot,
         _action: LocalAction,
         _cancel: Cancellation,
-    ) -> ScopeResult<()> {
+    ) -> ScopeResult<LocalOutcome> {
         Err(Unavailable::Unsupported)
     }
     /// Replace metadata for the active snapshot only. In-memory sources need no write.

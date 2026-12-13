@@ -107,6 +107,59 @@ fn local_scope_checks_the_configured_git_without_limiting_capture() {
 }
 
 #[test]
+fn a_new_chain_or_advanced_tip_after_git_checks_invalidates_an_unlinked_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, first) = capture(dir.path());
+    let cancel = Cancellation::default();
+    let open = |head: &str| {
+        s.open(
+            OpenRequest::LocalGit {
+                root: dir.path().join("repo"),
+                base: "A".into(),
+                head: head.into(),
+            },
+            cancel.clone(),
+        )
+        .unwrap()
+        .snapshot
+    };
+    let next = open("D");
+    let git = s.git.as_ref().unwrap().pinned();
+    let pins = git.pins(&next, &cancel).unwrap();
+    let done = LocalAction::Done { expected: None };
+    let commit = |seen: &[Completion], deadline| {
+        s.store
+            .local_action(&pins, &done, seen, deadline, &cancel)
+            .unwrap()
+    };
+    let empty = s.store.unlinked_tips(&pins).unwrap();
+    s.local_review(&first, done.clone(), cancel.clone())
+        .unwrap();
+    assert!(!commit(&empty, git.deadline()));
+    let before = s.store.unlinked_tips(&pins).unwrap();
+    let middle = open("C");
+    s.local_review(
+        &middle,
+        LocalAction::Continue(before[0].clone()),
+        cancel.clone(),
+    )
+    .unwrap();
+    s.local_review(
+        &middle,
+        LocalAction::Done {
+            expected: Some(before[0].clone()),
+        },
+        cancel.clone(),
+    )
+    .unwrap();
+    assert!(!commit(&before, git.deadline()));
+    let latest = s.store.unlinked_tips(&pins).unwrap();
+    assert!(!commit(&latest, std::time::Instant::now()));
+    assert_eq!(s.store.unlinked_tips(&pins).unwrap(), latest);
+    assert!(commit(&latest, git.deadline()));
+}
+
+#[test]
 fn rejected_reads_and_cancellation_are_not_version_errors() {
     let dir = tempfile::tempdir().unwrap();
     let (s, shot) = capture(dir.path());

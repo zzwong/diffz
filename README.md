@@ -248,18 +248,29 @@ With older Git you can still open and resume the full comparison.
 
 **Mark Review Done…** and **Continue Local Review…** rebuild the saved patch
 with its original commit IDs and current Git settings. If the patch differs,
-diffz leaves history unchanged. Restore the original attributes and submodule
-settings or open a fresh comparison.
+diffz leaves history unchanged. A branch switch can change attributes or
+submodule settings. Restore the original branch and settings or open a fresh
+comparison. If replace refs or inherited `GIT_CONFIG_PARAMETERS` affected the
+patch, reopen without those overrides. Pinned reads ignore them.
 
-**Mark Review Done…** also leaves history unchanged if the full comparison
-hides a submodule pointer change. If Git ignored a change from the base,
-show submodule changes and reopen the comparison. If the change is missing
-only relative to the previous completed head, for example because a pointer
-reverted to its base value, open a separate comparison from that head.
+Done records review of the full comparison, not every intervening text edit.
+It also checks for hidden submodule pointers. It checks the base and, if you
+linked the review, the current completed head of that chain. Without a link
+it checks every chain tip that is an ancestor of the open head at the same
+canonical repository root and base. It skips unrelated siblings and starts a
+separate chain. Continue offers the latest 50 tips; the unlinked check reads
+up to 128 tips and refuses to save if there are more. All raw comparisons
+share a 32 MiB limit and the request has 60 seconds.
 
-An ordinary comparison can inherit `GIT_CONFIG_PARAMETERS`, but pinned reads
-ignore it. If those overrides change the patch, neither local action can
-update history. Use repository or global Git settings instead.
+If Git hid a pointer, check `diff.ignoreSubmodules` and
+`submodule.<name>.ignore` in Git configuration and `ignore` in `.gitmodules`,
+then reopen with the changes visible. A pointer can also revert to its base
+value or a rename can hide an update. In either case, after Done refuses,
+choose **Done Anyway…** to review the missing changes locally, one at a time.
+Read each path and its pointers. Long paths take several steps; `\xHH`
+represents one byte. **Acknowledge and Mark Done** checks the comparison and
+history again before saving. Esc discards the acknowledgments. Opening a
+range or **Since Last Review** never counts as completion.
 
 For local **Commit Range…** and **Since Last Review**, diffz uses attributes
 from the destination commit and includes changed submodule pointers. It

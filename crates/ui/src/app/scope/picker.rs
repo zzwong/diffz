@@ -2,7 +2,7 @@ use super::*;
 #[cfg(test)]
 mod tests;
 use crate::{
-    design::{self, Modal, NoticeTone},
+    design::{self, Modal, NoticeTone, TypeStyle},
     theme::Ground,
 };
 
@@ -14,6 +14,10 @@ enum Page {
     To(Oid),
     Link,
     Confirm(LocalAction),
+    Pointer {
+        index: usize,
+        offset: usize,
+    },
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -22,6 +26,7 @@ enum Pick {
     Page(Page),
     Compare(ReviewScope),
     Save(LocalAction),
+    AcceptPointer,
 }
 
 struct Row {
@@ -65,6 +70,9 @@ enum Press {
 pub(super) struct Picker {
     press: Rc<std::cell::Cell<Option<(usize, Press)>>>,
     tip: Option<Rc<design::TipBounds>>,
+    evidence: Option<Arc<LocalDisclosure>>,
+    pointer: Option<PointerPart>,
+    painted: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     page_id: usize,
     pending: Option<Vec<KeyDownEvent>>,
     options: Option<ScopeOptions>,
@@ -75,6 +83,77 @@ pub(super) struct Picker {
     cursor: usize,
     scroll: ScrollHandle,
     size: Option<Size<Pixels>>,
+}
+
+// Path bytes cannot safely enter a label verbatim: line breaks, bidi controls
+// and lossy UTF-8 can make two different paths look like the same approval.
+struct PointerPart {
+    lines: Vec<String>,
+    next: Option<Page>,
+}
+
+impl PointerPart {
+    fn new(evidence: &LocalDisclosure, index: usize, offset: usize) -> Self {
+        let change = &evidence.changes[index];
+        let path = &change.path;
+        let mut end = offset;
+        let mut parts = Vec::new();
+        // Keep each escape together. Bound work and the visible disclosure,
+        // even for paths too long to fit in one viewport.
+        for _ in 0..3 {
+            let mut line = String::new();
+            for &byte in &path[end..] {
+                let plain = byte.is_ascii_graphic() && byte != b'\\';
+                if line.len() + if plain { 1 } else { 4 } > 48 {
+                    break;
+                }
+                if plain {
+                    line.push(char::from(byte));
+                } else {
+                    line.push_str(&format!("\\x{byte:02x}"));
+                }
+                end += 1;
+            }
+            parts.push(line);
+            if end == path.len() {
+                break;
+            }
+        }
+        let mut lines = vec![format!(
+            "Path bytes {}–{} of {} (\\xHH escapes)",
+            offset + 1,
+            end,
+            path.len()
+        )];
+        lines.extend(parts);
+        lines.push(match &change.prior {
+            Some(tip) => format!("Previous head: {}", tip.head.as_str()),
+            None => format!("Base: {}", evidence.base.as_str()),
+        });
+        lines.push(format!("Current head:  {}", evidence.head.as_str()));
+        lines.push(format!(
+            "Old pointer:   {}",
+            change
+                .before
+                .as_ref()
+                .map_or("None (addition)", Oid::as_str)
+        ));
+        lines.push(format!(
+            "New pointer:   {}",
+            change.after.as_ref().map_or("None (deletion)", Oid::as_str)
+        ));
+        let next = if end < path.len() {
+            Some(Page::Pointer { index, offset: end })
+        } else if index + 1 < evidence.changes.len() {
+            Some(Page::Pointer {
+                index: index + 1,
+                offset: 0,
+            })
+        } else {
+            None
+        };
+        Self { lines, next }
+    }
 }
 
 fn everything() -> Row {
@@ -114,6 +193,12 @@ impl Picker {
         self.error = Some(reason.to_string());
     }
 
+    pub(super) fn refused(&mut self, evidence: Arc<LocalDisclosure>, options: ScopeOptions) {
+        self.failed(evidence.reason());
+        self.evidence = Some(evidence);
+        self.loaded(Ok(options), false);
+    }
+
     pub(super) fn loaded(&mut self, options: ScopeResult<ScopeOptions>, saved: bool) {
         self.message = saved.then(|| "Saved locally. Nothing was sent.".into());
         match options {
@@ -140,6 +225,8 @@ impl Picker {
         self.page_id = NEXT_PAGE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.cursor = 0;
         self.press = Default::default();
+        self.pointer = None;
+        self.painted = Default::default();
         self.scroll = Default::default();
         self.size = None;
         let head = short(&opts.head);
@@ -215,6 +302,16 @@ impl Picker {
                             })),
                         ),
                     });
+                    if self.evidence.is_some() {
+                        rows.push(Row::new(
+                            "Done Anyway…",
+                            "Review each hidden submodule change before saving locally.",
+                            Pick::Page(Page::Pointer {
+                                index: 0,
+                                offset: 0,
+                            }),
+                        ));
+                    }
                 }
             }
             Page::From | Page::To(_) => {
@@ -267,8 +364,35 @@ impl Picker {
                     )
                 }));
             }
+            Page::Pointer { index, offset } => {
+                let Some(evidence) = &self.evidence else {
+                    return;
+                };
+                let part = PointerPart::new(evidence, *index, *offset);
+                let (label, detail) = match part.next {
+                    Some(Page::Pointer { offset: 0, .. }) => (
+                        "Acknowledge and Continue",
+                        "Review the next hidden change. Nothing is saved yet.",
+                    ),
+                    Some(_) => (
+                        "Next Path Part",
+                        "Read the rest of this path before acknowledging the change.",
+                    ),
+                    None if evidence.expected.is_some() => (
+                        "Acknowledge and Mark Done",
+                        "Advance the linked review locally. Nothing is sent.",
+                    ),
+                    None => (
+                        "Acknowledge and Mark Done",
+                        "Start a separate local review. Nothing is sent.",
+                    ),
+                };
+                self.pointer = Some(part);
+                rows.push(Row::new(label, detail, Pick::AcceptPointer));
+            }
             Page::Confirm(action) => {
                 let (label, detail) = match action {
+                    LocalAction::Acknowledge(_) => return,
                     LocalAction::Continue(tip) => (
                         "Continue Local Review",
                         format!(
@@ -299,7 +423,7 @@ impl Picker {
 
     fn guarded(&self, index: usize) -> bool {
         match self.rows.get(index).and_then(|row| row.pick.as_ref()) {
-            Some(Pick::Save(_) | Pick::CheckGithub(_)) => true,
+            Some(Pick::Save(_) | Pick::CheckGithub(_) | Pick::AcceptPointer) => true,
             Some(Pick::Compare(ReviewScope::Since(_) | ReviewScope::Range { .. })) => self
                 .options
                 .as_ref()
@@ -313,7 +437,8 @@ impl Picker {
             return false;
         };
         row.origin += self.scroll.offset();
-        row.size.height > px(0.)
+        (self.pointer.is_none() || index == 0 || self.painted.get() == Some(row))
+            && row.size.height > px(0.)
             && self.scroll.bounds().intersect(&row) == row
             && !self
                 .tip
@@ -357,6 +482,11 @@ impl Workbench {
             Page::To(from) => format!("To · include this tree after {}", short(from)),
             Page::Link => "Continue local review".to_owned(),
             Page::Confirm(_) => "Save local review".to_owned(),
+            Page::Pointer { index, .. } => format!(
+                "Hidden submodule change {} of {}",
+                index + 1,
+                picker.evidence.as_ref().unwrap().changes.len()
+            ),
         };
         let mut info = div().flex().flex_col().flex_shrink_0().gap(design::SPACE_4);
         if let Some(opts) = &picker.options
@@ -387,7 +517,12 @@ impl Workbench {
         let generation = self.scope.generation;
         let page_id = picker.page_id;
         let view = cx.entity().downgrade();
-        let mut frame = design::modal("scope-picker", title, Modal::Picker, skin)
+        let mode = if picker.pointer.is_some() {
+            Modal::Sheet
+        } else {
+            Modal::Picker
+        };
+        let mut frame = design::modal("scope-picker", title, mode, skin)
             .focus(&self.panel_focus)
             .esc_handled_elsewhere()
             .track_scroll(&picker.scroll)
@@ -433,7 +568,10 @@ impl Workbench {
                 row = row.detail(choice.detail.clone());
             }
             row = match &choice.pick {
-                Some(Pick::Page(Page::Link | Page::Confirm(_))) if self.scope.display.is_some() => {
+                Some(Pick::Page(Page::Link | Page::Confirm(_) | Page::Pointer { .. }))
+                | Some(Pick::AcceptPointer)
+                    if self.scope.display.is_some() =>
+                {
                     row.disabled("Return to Everything first.")
                 }
                 None => row.disabled(choice.detail.clone()),
@@ -451,7 +589,8 @@ impl Workbench {
                             && (p.press.take() != Some((i, Press::Pointer))
                                 || !p.can_press(i, w)
                                 || !a.panel_focus.is_focused(w)
-                                || event.modifiers().modified())
+                                || event.modifiers().modified()
+                                || (p.pointer.is_some() && event.click_count() > 1))
                         {
                             return;
                         }
@@ -471,8 +610,35 @@ impl Workbench {
                     )),
                     _ => None,
                 };
+                let pointer = picker.pointer.as_ref().map(|part| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .pb(design::SPACE_8)
+                        .children(part.lines.iter().enumerate().map(|(n, line)| {
+                            design::note(("scope-pointer", n), line.clone(), skin, ground).mono()
+                        }))
+                });
+                let painted = picker.painted.clone();
+                let active_press = press.clone();
+                let proof = pointer.is_some().then(|| {
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, w, _| {
+                            let visible = (w.content_mask().bounds.intersect(&bounds) == bounds)
+                                .then_some(bounds);
+                            if painted.replace(visible) != visible || visible.is_none() {
+                                active_press.set(None);
+                            }
+                        },
+                    )
+                    .absolute()
+                    .inset_0()
+                });
                 frame.child(
                     div()
+                        .relative()
                         .flex_shrink_0()
                         .flex()
                         .flex_col()
@@ -507,7 +673,9 @@ impl Workbench {
                             }
                         })
                         .children(disclosure)
-                        .child(row),
+                        .children(pointer)
+                        .child(row)
+                        .children(proof),
                 )
             } else {
                 frame.child(row)
@@ -548,7 +716,9 @@ impl Workbench {
         if self.scoped()
             && matches!(
                 pick,
-                Pick::Save(_) | Pick::Page(Page::Link | Page::Confirm(_))
+                Pick::Save(_)
+                    | Pick::AcceptPointer
+                    | Pick::Page(Page::Link | Page::Confirm(_) | Page::Pointer { .. })
             )
         {
             return None;
@@ -583,6 +753,18 @@ impl Workbench {
                 picker.error = None;
                 picker.message = None;
                 picker.page(page);
+            }
+            Pick::AcceptPointer => {
+                let Some(part) = &picker.pointer else { return };
+                if let Some(next) = part.next.clone() {
+                    picker.page(next);
+                } else if let Some(evidence) = picker.evidence.take() {
+                    self.scope_request(
+                        Request::Local(LocalAction::Acknowledge(evidence)),
+                        window,
+                        cx,
+                    );
+                }
             }
             Pick::Save(action) => self.scope_request(Request::Local(action), window, cx),
         }
@@ -640,7 +822,12 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let key = event.keystroke.key.as_str();
-        if !event.is_held || !matches!(key, "enter" | "space") {
+        if matches!(
+            self.scope.picker.page,
+            Page::Pointer { .. } | Page::Confirm(_)
+        ) || !event.is_held
+            || !matches!(key, "enter" | "space")
+        {
             self.scope.picker.interrupt();
         }
         if event.keystroke.modifiers.modified() || event.prefer_character_input {

@@ -883,6 +883,16 @@ records the installed head locally. It sends nothing and changes no file
 marks. To continue a local review on a new head, choose its earlier tip at
 the same root and base. Nothing links reviews just because their paths match.
 
+An empty local comparison keeps diff focus and the scope shortcut. A refused
+completion can offer Done Anyway… in the picker. It opens a sheet with Back
+selected. Each hidden submodule change has its own page, with full commit
+IDs, old and new pointers and the exact path in code-font notes. Show path
+bytes in order, escaping spaces, backslashes and non-printing or non-ASCII
+bytes as `\xHH`. Split a long name between bytes, never inside an escape.
+Keep each part and the action together in the scroll area. A fresh press
+must see the entire group. Every page starts on Back. Going back or closing
+the picker discards progress. Only the last acknowledgment can save.
+
 ## Where the pieces came from
 
 The contrast maths and the solved inks are ported from rex-ox at commit

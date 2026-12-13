@@ -204,7 +204,7 @@ impl Services {
         snapshot: &Snapshot,
         action: LocalAction,
         cancel: &Cancellation,
-    ) -> ScopeResult<()> {
+    ) -> ScopeResult<LocalOutcome> {
         if snapshot.remote.is_some() {
             return Err(Unsupported);
         }
@@ -212,17 +212,46 @@ impl Services {
             let Source::Local(git, pins) = source else {
                 return Err(Unsupported);
             };
-            let options = self.store.local_options(&pins).map_err(|_| Storage)?;
+            let (action, approval) = match action {
+                LocalAction::Acknowledge(evidence) => (
+                    LocalAction::Done {
+                        expected: evidence.expected.clone(),
+                    },
+                    Some(evidence),
+                ),
+                other => (other, None),
+            };
+            let mut tips = Vec::new();
             match &action {
-                LocalAction::Continue(prior) if options.choices.contains(prior) => {
-                    git.prove(&pins, &prior.head, &pins.head, cancel)?
-                }
-                LocalAction::Done { expected } if *expected == options.linked => {
-                    if let Some(prior) = expected {
-                        git.prove(&pins, &prior.head, &pins.head, cancel)?;
+                LocalAction::Done { expected: None } => tips = self.store.unlinked_tips(&pins)?,
+                LocalAction::Continue(prior) => {
+                    if !self
+                        .store
+                        .local_options(&pins)
+                        .map_err(|_| Storage)?
+                        .choices
+                        .contains(prior)
+                    {
+                        return Err(Stale);
                     }
+                    git.prove(&pins, &prior.head, &pins.head, cancel)?;
                 }
-                _ => return Err(Stale),
+                LocalAction::Done {
+                    expected: Some(prior),
+                } => {
+                    if self
+                        .store
+                        .local_options(&pins)
+                        .map_err(|_| Storage)?
+                        .linked
+                        .as_ref()
+                        != Some(prior)
+                    {
+                        return Err(Stale);
+                    }
+                    git.prove(&pins, &prior.head, &pins.head, cancel)?;
+                }
+                LocalAction::Acknowledge(_) => unreachable!(),
             }
             // An ordinary capture may have followed replace refs. Only the original
             // objects can establish history, with the same display options as before.
@@ -239,14 +268,36 @@ impl Services {
             }
             drop(patch);
             if let LocalAction::Done { expected } = &action {
-                git.check_gitlinks(&pins, snapshot, expected.as_ref().map(|c| &c.head), cancel)?;
+                let changes =
+                    git.missing_gitlinks(&pins, snapshot, expected.as_ref(), &tips, cancel)?;
+                if !changes.is_empty() || approval.is_some() {
+                    let evidence = LocalDisclosure {
+                        source: snapshot.id.clone(),
+                        root: pins.root.into(),
+                        base: pins.base.clone(),
+                        head: pins.head.clone(),
+                        expected: expected.clone(),
+                        tips: tips.clone(),
+                        changes,
+                    };
+                    if std::time::Instant::now() >= git.deadline() {
+                        return Err(Limit);
+                    }
+                    match approval {
+                        None => return Ok(LocalOutcome::Refused(Arc::new(evidence))),
+                        Some(seen) if evidence.changes.is_empty() || *seen != evidence => {
+                            return Err(Stale);
+                        }
+                        Some(_) => {}
+                    }
+                }
             }
             if self
                 .store
-                .local_action(&pins, &action, cancel)
+                .local_action(&pins, &action, &tips, git.deadline(), cancel)
                 .map_err(|_| Storage)?
             {
-                Ok(())
+                Ok(LocalOutcome::Saved)
             } else {
                 Err(Stale)
             }

@@ -111,6 +111,7 @@ enum Request {
 enum Response {
     Options(ScopeResult<ScopeOptions>),
     Compared(ReviewScope, Oid, Oid, Arc<Snapshot>),
+    Hidden(Arc<LocalDisclosure>, ScopeOptions),
 }
 
 impl Request {
@@ -123,8 +124,25 @@ impl Request {
         match self {
             Self::Options => Ok(Response::Options(services.scope_options(full, cancel))),
             Self::Local(action) => {
-                services.local_review(full, action, cancel.clone())?;
-                Ok(Response::Options(services.scope_options(full, cancel)))
+                let outcome = services.try_local_review(full, action, cancel.clone())?;
+                let options = services.scope_options(full, cancel);
+                match outcome {
+                    LocalOutcome::Saved => Ok(Response::Options(options)),
+                    LocalOutcome::Refused(evidence) => {
+                        let options = options?;
+                        let local = options.local.as_ref().ok_or(Unavailable::Changed)?;
+                        if full.id != evidence.source
+                            || options.base != evidence.base
+                            || options.head != evidence.head
+                            || local.root != evidence.root
+                            || local.linked != evidence.expected
+                            || evidence.changes.is_empty()
+                        {
+                            return Err(Unavailable::Stale);
+                        }
+                        Ok(Response::Hidden(evidence, options))
+                    }
+                }
             }
             Self::Compare(choice, head) => {
                 let result = services
@@ -358,6 +376,9 @@ impl Workbench {
                         app.display_scope(choice, from, to, snapshot, w, cx);
                     }
                     Ok(Response::Compared(..)) => app.scope.picker.failed(Unavailable::Changed),
+                    Ok(Response::Hidden(evidence, options)) => {
+                        app.scope.picker.refused(evidence, options);
+                    }
                     Ok(Response::Options(options)) => {
                         app.scope.picker.loaded(options, local);
                         app.resume_scope_navigation(w, cx);

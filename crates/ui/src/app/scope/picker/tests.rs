@@ -7,6 +7,36 @@ use core::prelude::v1::test;
 use gpui_kit::test::{TestEventExt, TestWindowExt};
 
 impl ScopeState {
+    pub(in crate::app) fn assert_pointer(&self, index: usize, offset: usize) {
+        assert!(self.picker.page == Page::Pointer { index, offset });
+        assert!(
+            self.picker.visible(1),
+            "painted {:?}, row {:?}, offset {:?}",
+            self.picker.painted.get(),
+            self.picker.scroll.bounds_for_item(2),
+            self.picker.scroll.offset()
+        );
+        if offset != 0 {
+            assert!(
+                self.picker
+                    .pointer
+                    .as_ref()
+                    .unwrap()
+                    .lines
+                    .join("")
+                    .contains(r"\x09\x0a\x5c\xff")
+            );
+        }
+    }
+    pub(in crate::app) fn pointer_target(&self) -> Point<Pixels> {
+        let bounds = self.picker.painted.get().unwrap();
+        point(bounds.center().x, bounds.bottom() - design::SPACE_20)
+    }
+    pub(in crate::app) fn assert_done_disabled(&self) {
+        let last = self.picker.rows.last().unwrap();
+        assert_eq!(last.label, "Mark Review Done…");
+        assert!(last.pick.is_none());
+    }
     pub(in crate::app) fn assert_refusal(&self, reason: Unavailable) {
         assert_eq!(self.picker.error, Some(reason.to_string()));
         assert!(self.picker.message.is_none());

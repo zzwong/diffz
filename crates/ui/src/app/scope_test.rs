@@ -25,6 +25,9 @@ struct History {
 
 impl History {
     fn new() -> Self {
+        Self::setup(&[])
+    }
+    fn setup(extra: &[&str]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let gh = dir.path().join("gh");
         fake_cli::write_executable(
@@ -34,6 +37,7 @@ impl History {
         assert!(
             std::process::Command::new(&gh)
                 .args(["setup", "sha1"])
+                .args(extra)
                 .status()
                 .unwrap()
                 .success()
@@ -61,9 +65,12 @@ impl History {
             .unwrap()
     }
     fn local(&self, head: &str) -> OpenRequest {
+        self.compare("A", head)
+    }
+    fn compare(&self, base: &str, head: &str) -> OpenRequest {
         OpenRequest::LocalGit {
             root: self.dir.path().join("repo"),
-            base: "A".into(),
+            base: base.into(),
             head: head.into(),
         }
     }
@@ -439,6 +446,206 @@ fn done_refuses_hidden_pointers_without_advancing_the_linked_head(cx: &mut TestA
     open(cx, "N");
     keys(cx, "s down down enter down enter down enter escape");
     refuse(cx, &k, Unavailable::HiddenSinceCompletion);
+}
+
+fn acknowledge(cx: &mut TestAppContext, prior: &str, head: &str, linked: bool) {
+    let h = History::setup(&["renames"]);
+    let (app, cx) = install(cx, &h, h.compare("J", prior));
+    cx.simulate_resize(size(px(900.), px(620.)));
+    keys(cx, "s end enter down enter escape");
+    cx.update(|_, c| app.update(c, |a, c| a.open(h.compare("J", head), false, c)));
+    settle(cx);
+    if linked {
+        keys(cx, "s down down enter down enter down enter escape");
+    }
+    let full = cx.update(|_, c| app.read(c).active.as_ref().unwrap().snapshot.clone());
+    let since = || {
+        h.services
+            .scope_options(&full, Cancellation::default())
+            .unwrap()
+            .since
+    };
+    let before = since();
+    assert_eq!(before.is_ok(), linked);
+    keys(cx, "s end enter down enter");
+    cx.update(|_, c| {
+        app.read(c)
+            .scope
+            .assert_refusal(Unavailable::HiddenSinceCompletion)
+    });
+    // Queue the opener, movement and a second Enter before the disclosure paints.
+    cx.update(|w, c| {
+        app.update(c, |a, c| {
+            for key in ["end", "enter", "down", "enter"] {
+                a.handle_keys(
+                    &KeyDownEvent {
+                        keystroke: Keystroke::parse(key).unwrap(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    },
+                    w,
+                    c,
+                );
+            }
+        });
+        w.render_frame(c);
+        w.key_up("enter", c);
+    });
+    settle(cx);
+    cx.update(|w, c| {
+        app.read(c).scope.assert_pointer(0, 0);
+        w.key_down("enter", false, c);
+        w.key_down("enter", true, c);
+        w.key_up("enter", c);
+    });
+    settle(cx);
+    cx.update(|_, c| app.read(c).scope.assert_pointer(0, 0));
+    keys(cx, "escape");
+    cx.update(|w, c| assert!(app.read(c).diff_focus.is_focused(w)));
+    assert_eq!(since(), before);
+    keys(cx, "s end enter down enter end enter down");
+    if head == "Masked" {
+        keys(cx, "enter down");
+        cx.update(|_, c| app.read(c).scope.assert_pointer(1, 0));
+        assert_eq!(since(), before);
+    }
+    if linked {
+        let point = cx.update(|_, c| app.read(c).scope.pointer_target());
+        cx.simulate_click(point, Default::default());
+        settle(cx);
+    } else {
+        keys(cx, "enter");
+    }
+    let tip = since().unwrap();
+    assert_eq!(tip.head.as_str(), full.local_head.as_deref().unwrap());
+    cx.update(|_, c| app.read(c).scope.assert_done_disabled());
+    keys(cx, "escape s down enter");
+    cx.update(|_, c| {
+        assert!(
+            app.read(c)
+                .scope
+                .display
+                .as_ref()
+                .unwrap()
+                .snapshot
+                .patch
+                .files
+                .is_empty()
+        )
+    });
+    let db = rusqlite::Connection::open(h.dir.path().join("state/review.sqlite3")).unwrap();
+    let counts: (i64, i64) = db
+        .query_row(
+            "SELECT count(*), count(distinct coalesce(chain,sequence)) FROM local_completions",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(counts, (2, if linked { 1 } else { 2 }));
+}
+
+#[gpui_kit::test]
+fn linked_reversion(cx: &mut TestAppContext) {
+    acknowledge(cx, "K", "Reverted", true);
+}
+#[gpui_kit::test]
+fn unlinked_reversion(cx: &mut TestAppContext) {
+    acknowledge(cx, "K", "Reverted", false);
+}
+#[gpui_kit::test]
+fn linked_masked_update(cx: &mut TestAppContext) {
+    acknowledge(cx, "Both", "Masked", true);
+}
+#[gpui_kit::test]
+fn unlinked_masked_update(cx: &mut TestAppContext) {
+    acknowledge(cx, "Both", "Masked", false);
+}
+
+#[gpui_kit::test]
+fn unlinked_confirmation_rechecks_all_tips_and_skips_siblings(cx: &mut TestAppContext) {
+    let h = History::new();
+    let save = |head| {
+        let shot = h
+            .services
+            .open(h.local(head), Cancellation::default())
+            .unwrap()
+            .snapshot;
+        h.services
+            .local_review(
+                &shot,
+                LocalAction::Done { expected: None },
+                Cancellation::default(),
+            )
+            .unwrap();
+    };
+    save("K");
+    let (app, cx) = install(cx, &h, h.local("N"));
+    keys(cx, "s end enter down enter end enter down");
+    cx.update(|_, c| app.read(c).scope.assert_pointer(0, 0));
+    save("L");
+    save("P");
+    keys(cx, "enter");
+    cx.update(|_, c| app.read(c).scope.assert_refusal(Unavailable::Stale));
+    keys(cx, "end enter down enter end enter down enter down");
+    cx.update(|_, c| app.read(c).scope.assert_pointer(1, 0));
+    keys(cx, "enter");
+    cx.update(|_, c| app.read(c).scope.assert_done_disabled());
+}
+
+#[gpui_kit::test]
+fn a_move_without_a_pointer_update_needs_no_acknowledgment(cx: &mut TestAppContext) {
+    let h = History::setup(&["renames"]);
+    let (app, cx) = install(cx, &h, h.compare("J", "Still"));
+    keys(cx, "s end enter down enter escape");
+    cx.update(|_, c| app.update(c, |a, c| a.open(h.compare("J", "Moved"), false, c)));
+    settle(cx);
+    keys(
+        cx,
+        "s down down enter down enter down enter end enter down enter",
+    );
+    cx.update(|_, c| app.read(c).scope.assert_done_disabled());
+}
+
+#[gpui_kit::test]
+fn long_hidden_paths_require_every_part_and_a_fresh_press_after_replacement(
+    cx: &mut TestAppContext,
+) {
+    let h = History::setup(&["renames"]);
+    assert!(
+        std::process::Command::new("git")
+            .current_dir(h.dir.path().join("repo"))
+            .args(["config", "diff.ignoreSubmodules", "all"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (app, cx) = install(cx, &h, h.compare("J", "Odd"));
+    cx.simulate_resize(size(px(900.), px(620.)));
+    let full = cx.update(|_, c| app.read(c).active.as_ref().unwrap().snapshot.clone());
+    let since = || {
+        h.services
+            .scope_options(&full, Cancellation::default())
+            .unwrap()
+            .since
+    };
+    keys(cx, "s end enter down enter end enter down enter down");
+    cx.update(|_, c| app.read(c).scope.assert_pointer(0, 144));
+    keys(cx, "enter down");
+    cx.update(|w, c| {
+        app.read(c).scope.assert_pointer(1, 0);
+        w.key_down("enter", false, c);
+        app.update(c, |a, _| {
+            a.active.as_mut().unwrap().snapshot = Arc::new((*full).clone())
+        });
+        w.key_up("enter", c);
+    });
+    settle(cx);
+    assert_eq!(since(), Err(Unavailable::NoCompletion));
+    keys(
+        cx,
+        "s end enter down enter end enter down enter down enter down enter",
+    );
+    assert!(since().is_ok());
 }
 
 #[gpui_kit::test]

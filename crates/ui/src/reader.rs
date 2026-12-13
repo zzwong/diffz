@@ -307,14 +307,31 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(v) = self.displayed_viewport() else {
-            if let Some(display) = &self.scope.display {
-                let text = if display.from == display.to
-                    && matches!(display.choice, diffz_core::scope::ReviewScope::Since(_))
+            let empty = match &self.scope.display {
+                Some(display)
+                    if display.from == display.to
+                        && matches!(display.choice, diffz_core::scope::ReviewScope::Since(_)) =>
                 {
-                    "No changes since your last review."
-                } else {
-                    "These trees have the same contents. Choose another range or return to Everything."
-                };
+                    Some("No changes since your last review.")
+                }
+                Some(_) => Some(
+                    "These trees have the same contents. Choose another range or return to Everything.",
+                ),
+                // An empty Git patch can still hide a pointer change. Keep the
+                // diff focus and scope shortcut without claiming equal trees.
+                None if self.open_failure.is_none()
+                    && self.active.as_ref().is_some_and(|a| {
+                        a.snapshot.patch.files.is_empty()
+                            && a.snapshot.local.as_ref().is_some_and(|l| {
+                                l.capture == diffz_core::domain::LocalCapture::Compare
+                            })
+                    }) =>
+                {
+                    Some("Git showed no changed files. Open Review Scope to check local history.")
+                }
+                None => None,
+            };
+            if let Some(text) = empty {
                 return div()
                     .track_focus(&self.diff_focus)
                     .tab_stop(true)
