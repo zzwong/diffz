@@ -323,8 +323,10 @@ state directory and opens no review.
   suggestion label follows at least three backticks. Allow up to three spaces
   before either delimiter and at least as many closing ticks as opening ticks.
   Four backticks can enclose triple fences. Leave ambiguous same-length nested
-  examples as Markdown. Exclude the delimiter lines but never subtract the
-  opening fence’s indentation from the source lines.
+  examples as Markdown, even across blank lines before a stray outer fence.
+  A separate code block with its own closing fence does not invalidate a
+  suggestion. Exclude the delimiter lines but never subtract the opening
+  fence’s indentation from the source lines.
 
   In the Comments reader, copy rendered paragraphs and suggested changes in
   reading order, including across replies. Take one source range per suggestion.

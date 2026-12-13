@@ -102,20 +102,25 @@ fn parts(body: &str, gitlab: bool) -> Vec<ThreadPart> {
     };
     // The parser also calls indented, nested and unterminated examples code.
     // Only consider direct children and check the literal delimiters below.
-    let candidates: HashSet<_> = root
-        .children()
-        .into_iter()
-        .flatten()
-        .filter_map(|node| {
+    let blocks = root.children().map(Vec::as_slice).unwrap_or_default();
+    let candidates: HashMap<_, _> = blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(i, node)| {
             let Node::Code(block) = node else { return None };
-            (block.lang.as_deref()?.starts_with("suggestion") && block.meta.is_none())
-                .then_some(node.position()?.start.offset)
+            if !block.lang.as_deref()?.starts_with("suggestion") || block.meta.is_some() {
+                return None;
+            }
+            let dangling = blocks
+                .get(i + 1)
+                .and_then(|next| dangling_fence(next, body));
+            Some((node.position()?.start.offset, dangling))
         })
         .collect();
     let mut parts = Vec::new();
     let Some(tail) = shared_text(body, &root, |at, literal, prose| {
-        if candidates.contains(&at)
-            && let Some(change) = replacement(literal, gitlab, &body[at + literal.len()..])
+        if let Some(&dangling) = candidates.get(&at)
+            && let Some(change) = replacement(literal, gitlab, dangling)
         {
             if !prose.is_empty() {
                 parts.push(ThreadPart::Markdown(std::mem::take(prose).into()));
@@ -233,13 +238,34 @@ fn offsets(info: &str) -> Option<(u32, u32)> {
     Some((above.parse().ok()?, below.parse().ok()?))
 }
 
-fn closes(line: &str, width: usize) -> bool {
+fn bare_fence(line: &str) -> usize {
     let ticks = line.trim_start_matches(' ');
     let fence = ticks.trim_end_matches([' ', '\t']);
-    line.len() - ticks.len() <= 3 && fence.len() >= width && fence.bytes().all(|b| b == b'`')
+    if line.len() - ticks.len() <= 3 && fence.bytes().all(|b| b == b'`') {
+        fence.len()
+    } else {
+        0
+    }
 }
 
-fn replacement(literal: &str, gitlab: bool, tail: &str) -> Option<Replacement> {
+// Blank lines have no node. The next sibling's bare opener can be a stray
+// outer close, but not if that sibling has a matching close of its own.
+fn dangling_fence(next: &Node, body: &str) -> Option<usize> {
+    let Node::Code(code) = next else { return None };
+    let pos = code.position.as_ref()?;
+    if code.lang.is_some() || pos.start.column > 4 {
+        return None;
+    }
+    let mut lines = body.get(pos.start.offset..pos.end.offset)?.lines();
+    let width = bare_fence(lines.next()?);
+    (width >= 3
+        && lines
+            .next_back()
+            .is_none_or(|last| bare_fence(last) < width))
+    .then_some(width)
+}
+
+fn replacement(literal: &str, gitlab: bool, dangling: Option<usize>) -> Option<Replacement> {
     // The node starts at the first backtick, after Markdown indentation. Its
     // value, unlike this slice, has already lost indentation and line endings.
     let (open, rest) = literal.split_once('\n')?;
@@ -254,12 +280,12 @@ fn replacement(literal: &str, gitlab: bool, tail: &str) -> Option<Replacement> {
         return None;
     };
     let (lines, close) = rest.split_at(rest.rfind('\n').map_or(0, |i| i + 1));
-    if width < 3 || !closes(close, width) {
+    if width < 3 || bare_fence(close) < width {
         return None;
     }
     // An example wrapped in a fence of the same length ends at its inner
     // closing delimiter. Don't promote that truncated example to a change.
-    if tail.lines().nth(1).is_some_and(|line| closes(line, width))
+    if dangling.is_some_and(|ticks| ticks >= width)
         && lines.lines().any(|line| {
             let text = line.trim_start_matches(' ');
             line.len() - text.len() <= 3 && text.starts_with(&open[..width])
@@ -385,6 +411,32 @@ mod tests {
             let projected = parts(&body);
             assert_eq!(projected[1], change(source), "{body:?}");
             assert_eq!(projected[2], Markdown("\r\nAfter".into()));
+        }
+    }
+
+    #[test]
+    fn a_bare_neighbor_needs_its_own_matching_close() {
+        let block = "```suggestion\n  ```sh\nfoo\n```";
+        for dangling in [
+            "   ```\t",
+            "````\nother code\n```",
+            "```\n    ```",
+            "```\n``` text",
+        ] {
+            let body = format!("{block}\n \t\n\n{dangling}");
+            assert_eq!(parts(&body), [Markdown(body.into())]);
+        }
+        for independent in [
+            "```\n```",
+            "   ````\t\nother code\n  `````",
+            "    ```",
+            "~~~\ncode",
+        ] {
+            let rest = format!("\n{independent}");
+            assert_eq!(
+                parts(&format!("{block}{rest}")),
+                [change("  ```sh\nfoo\n"), Markdown(rest.into())]
+            );
         }
     }
 

@@ -1268,37 +1268,122 @@ fn suggested_code_copies_the_source_in_both_directions(cx: &mut TestAppContext) 
     });
 }
 
+fn suggestion_review(side: diffz_core::domain::Side, gitlab: bool) -> Opened {
+    use diffz_core::domain::{GitlabRefs, ProviderId};
+    let mut review = threaded_review();
+    review.snapshot.patch = diffz_core::patch::parse_patch(
+        b"diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,3 +1,3 @@\n first\n-old\n+new\n last\n",
+        Default::default(),
+    ).unwrap();
+    let mut remote = entire_review().snapshot.remote.unwrap();
+    remote.provider = if gitlab {
+        ProviderId::GITLAB
+    } else {
+        ProviderId::GITHUB
+    };
+    let root = &mut review.snapshot.comments[0];
+    root.commit_id = remote.head.clone();
+    root.side = Some(side);
+    root.line = Some(2);
+    root.start_line = Some(1);
+    root.start_side = Some(side);
+    root.gitlab_refs = gitlab.then(|| GitlabRefs {
+        base_sha: remote.comparison_base.clone(),
+        start_sha: remote.target_tip.clone(),
+        ..Default::default()
+    });
+    review.snapshot.remote = Some(remote);
+    review
+}
+
+#[gpui_kit::test]
+fn nested_suggestion_with_a_dangling_fence_has_no_removals(cx: &mut TestAppContext) {
+    check_suggestion_neighbor(cx, "```rust", "```", false);
+}
+
+#[gpui_kit::test]
+fn suggestion_before_a_complete_bare_block_copies_only_its_own_lines(cx: &mut TestAppContext) {
+    check_suggestion_neighbor(cx, "   ```sh", "```\nother code\n```", true);
+}
+
+fn check_suggestion_neighbor(cx: &mut TestAppContext, inner: &str, next: &str, valid: bool) {
+    use diffz_core::{domain::Side, review_details::ThreadPart};
+    cx.update(crate::commands::bind);
+    let (app, visual) = rooted_workbench(cx);
+    for gitlab in [false, true] {
+        for eol in ["\n", "\r\n"] {
+            for gap in ["", "\n", " \t\n\n"] {
+                let body =
+                    format!("```suggestion\n{inner}\nfoo\n```\n{gap}{next}").replace('\n', eol);
+                visual.update(|window, cx| {
+                    let mut review = suggestion_review(Side::Right, gitlab);
+                    review.snapshot.comments.truncate(1);
+                    review.snapshot.comments[0].body = body.clone();
+                    app.update(cx, |a, cx| {
+                        a.install(review, vec![], cx);
+                        a.show_thread(1, window, cx);
+                    });
+                    settle(window, cx);
+                    let active = app.read(cx).active.as_ref().unwrap();
+                    let index = &active.threads;
+                    let count = index.suggestion_count(&active.snapshot, index.group(1).unwrap());
+                    assert_eq!(count, usize::from(valid), "gitlab={gitlab} {body:?}");
+                    let parts = index.message(&active.snapshot, 0);
+                    if valid {
+                        let [ThreadPart::Suggestion(change), ThreadPart::Markdown(other)] = parts
+                        else {
+                            panic!("{parts:?}");
+                        };
+                        assert_eq!(&*change.text, format!("{inner}{eol}foo{eol}"));
+                        assert_eq!(other.source, format!("\n{gap}{next}").replace('\n', eol));
+                        let block = window.within("thread-change-0-0");
+                        let start = block.find("removed").bounds();
+                        let end = block.find("added").bounds();
+                        window.drag(
+                            point(start.left() + px(10.), start.top() + px(10.)),
+                            point(end.right() - px(10.), end.bottom() - px(10.)),
+                            cx,
+                        );
+                        settle(window, cx);
+                        window.press(
+                            if cfg!(target_os = "macos") {
+                                "cmd-c"
+                            } else {
+                                "ctrl-c"
+                            },
+                            cx,
+                        );
+                        let removed = if gitlab { "new" } else { "first\nnew" };
+                        assert_eq!(
+                            cx.read_from_clipboard().unwrap().text().unwrap(),
+                            format!("{removed}\n{inner}{eol}foo")
+                        );
+                    } else {
+                        assert!(
+                            matches!(parts, [ThreadPart::Markdown(prose)] if prose.source == body)
+                        );
+                        assert!(window.try_find("thread-change-0-0").is_none());
+                    }
+                    window.press("escape", cx);
+                });
+            }
+        }
+    }
+}
+
 #[gpui_kit::test]
 fn suggestion_ranges_use_the_verified_side_and_not_the_reply(cx: &mut TestAppContext) {
-    use diffz_core::domain::{GitlabRefs, ProviderId, Side};
+    use diffz_core::domain::Side;
     cx.update(crate::commands::bind);
     let (app, visual) = rooted_workbench(cx);
     visual.simulate_resize(size(px(1360.), px(900.)));
     for (side, middle) in [(Side::Left, "old"), (Side::Right, "new")] {
         for gitlab in [true, false] {
             visual.update(|window, cx| {
-                let mut review = threaded_review();
-                review.snapshot.patch = diffz_core::patch::parse_patch(
-                    b"diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,3 +1,3 @@\n first\n-old\n+new\n last\n",
-                    Default::default(),
-                ).unwrap();
-                let mut remote = entire_review().snapshot.remote.unwrap();
-                remote.provider = if gitlab { ProviderId::GITLAB } else { ProviderId::GITHUB };
+                let mut review = suggestion_review(side, gitlab);
                 let comments = &mut review.snapshot.comments;
                 comments.truncate(2);
-                let root = &mut comments[0];
-                root.commit_id = remote.head.clone();
-                root.side = Some(side);
-                root.line = Some(2);
-                root.start_line = Some(1);
-                root.start_side = Some(side);
-                root.gitlab_refs = gitlab.then(|| GitlabRefs {
-                    base_sha: remote.comparison_base.clone(),
-                    start_sha: remote.target_tip.clone(),
-                    ..Default::default()
-                });
-                review.snapshot.remote = Some(remote);
-                root.body = if gitlab {
+                comments[0].body = if gitlab {
                     "```suggestion:-1+1\n```\n```suggestion:-0+0\nx\n```\n```suggestion:-0+2\ny\n```"
                 } else {
                     "````suggestion\n````"
