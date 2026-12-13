@@ -145,6 +145,30 @@ fn opening_the_store_prunes_beyond_the_recent_window() {
 }
 
 #[test]
+fn large_snapshots_preserve_the_exact_json_across_compression_buffers() {
+    use std::io::Read;
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut s = snapshot(0);
+    s.overview.description = Some("line with a quote \" and a snowman ☃\n".repeat(8_192));
+    let store = Store::open(temp.path()).unwrap();
+    store.put_snapshot(&s).unwrap();
+    let db = rusqlite::Connection::open(temp.path().join("review.sqlite3")).unwrap();
+    let packed: Vec<u8> = db
+        .query_row("SELECT data FROM snapshots", [], |r| r.get(0))
+        .unwrap();
+    let mut json = Vec::new();
+    flate2::read::ZlibDecoder::new(packed.as_slice())
+        .read_to_end(&mut json)
+        .unwrap();
+    assert_eq!(json, serde_json::to_vec(&s).unwrap());
+    assert_eq!(
+        store.snapshot(&s.id).unwrap().overview.description,
+        s.overview.description
+    );
+}
+
+#[test]
 fn snapshots_are_stored_compressed_and_legacy_text_rows_still_load() {
     let temp = tempfile::tempdir().unwrap();
     let s = snapshot(0);

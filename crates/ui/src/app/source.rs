@@ -785,7 +785,6 @@ impl Workbench {
         self.open_failure = None;
         let blame = std::mem::take(&mut opened.snapshot.overview.blame);
         self.clear_scope();
-        let replacing = self.active.is_some();
         let ack = opened.view.revision;
         let selected = opened
             .view
@@ -887,10 +886,9 @@ impl Workbench {
             "Snapshot loaded. The source holds still until another revision is accepted on purpose."
                 .into();
         self.refresh_outbox(cx);
-        if replacing {
-            #[cfg(all(target_os = "linux", target_env = "gnu"))]
-            self.trim_allocator_after_switch(cx);
-        }
+        // Parsing and staging also leave free pages behind on the first open.
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        self.trim_allocator_after_switch(cx);
     }
     pub(super) fn install_failed(&self) -> bool {
         self.promotion_failed
