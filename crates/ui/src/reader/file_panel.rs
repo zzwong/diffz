@@ -158,6 +158,13 @@ impl Workbench {
         self.layout_panels(window);
     }
 
+    fn collapse_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.files_visible = false;
+        self.reset_files_peek();
+        self.diff_focus.focus(window, cx);
+        self.schedule_view_save(cx);
+    }
+
     pub(super) fn move_divider(
         &mut self,
         e: &MouseMoveEvent,
@@ -168,8 +175,18 @@ impl Workbench {
         self.files_peek.clear_edge_block(x);
         if let Some(state) = take_interrupted_resize(&mut self.resizing_panel, e.pressed_button) {
             // A release outside the window or over an overlay can miss us.
-            // Keep the last preview; re-entry is neither a drag nor a collapse.
-            self.commit_preview(state, window);
+            // Neither the re-entry point nor the time away belongs to the drag.
+            if state.left
+                && should_collapse_files(
+                    state.last_x,
+                    state.width_at(state.last_x),
+                    state.velocity_x,
+                )
+            {
+                self.collapse_files(window, cx);
+            } else {
+                self.commit_preview(state, window);
+            }
             cx.notify();
             return;
         }
@@ -204,10 +221,7 @@ impl Workbench {
         let desired = state.width_at(x);
         let velocity_x = effective_resize_velocity(state.velocity_x, state.last_sample.elapsed());
         if state.left && should_collapse_files(x, desired, velocity_x) {
-            self.files_visible = false;
-            self.reset_files_peek();
-            self.diff_focus.focus(window, cx);
-            self.schedule_view_save(cx);
+            self.collapse_files(window, cx);
         } else if x == state.last_x {
             self.commit_preview(state, window);
         } else if x != state.start_x {

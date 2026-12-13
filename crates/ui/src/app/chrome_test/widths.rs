@@ -97,6 +97,41 @@ fn floating_files(a: &Workbench, w: &mut Window, width: f32, overview: f32) -> f
 }
 
 #[gpui_kit::test]
+fn missed_files_release_uses_the_last_drag_sample_not_reentry(cx: &mut TestAppContext) {
+    // Grab two pixels past the divider: x = 152 means a raw width of 150.
+    for (last, velocity, reentry, collapse) in [
+        (152., -900., 670., true),
+        (24., 0., 670., true),
+        (25., 0., 12., false),
+        (153., -900., 12., false),
+    ] {
+        let (view, v) = miss_release(cx, 282., 284., last);
+        v.update(|_, c| {
+            view.update(c, |a, _| {
+                let state = a.resizing_panel.as_mut().unwrap();
+                assert_eq!(state.preview_width, 180.);
+                state.velocity_x = velocity;
+                state.last_sample -= std::time::Duration::from_secs(1);
+            });
+        });
+        v.simulate_mouse_move(point(px(reentry), px(300.)), None, Default::default());
+        v.update(|w, c| {
+            w.render_frame(c);
+            let a = view.read(c);
+            assert!(a.resizing_panel.is_none());
+            assert_eq!(!a.files_visible, collapse, "last x: {last}");
+            if collapse {
+                assert!(a.diff_focus.is_focused(w) && !a.files_peek.shown());
+                assert_eq!(a.preferred_widths.files, 282.);
+            } else {
+                assert!(a.files_resize_focus.is_focused(w));
+                assert_eq!((a.files_width, a.preferred_widths.files), (180., 180.));
+            }
+        });
+    }
+}
+
+#[gpui_kit::test]
 fn missed_release_keeps_the_fitted_preview_across_resize(cx: &mut TestAppContext) {
     for (files, start, last, preview, temporary, fitted) in [
         (405., 960., 970., (405., 390.), 1100., (405., 363.)),
