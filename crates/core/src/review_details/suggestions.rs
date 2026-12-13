@@ -101,18 +101,18 @@ fn parts(body: &str) -> Vec<ThreadPart> {
     }) else {
         return vec![ThreadPart::Markdown("Markdown preview unavailable".into())];
     };
-    if !tail.is_empty() {
-        parts.push(ThreadPart::Markdown(tail.into()));
+    if !tail.text.is_empty() {
+        parts.push(ThreadPart::Markdown(tail.text.into()));
     }
     if parts.len() > 1 && body.contains("]:") {
-        share_definitions(&mut parts);
+        share_definitions(&mut parts, tail.references_resolved);
     }
     parts
 }
 
 // Parse only the visible prose, with a block boundary where each change was.
 // Never import definitions from hidden comments, examples or replacement code.
-fn share_definitions(parts: &mut [ThreadPart]) {
+fn share_definitions(parts: &mut [ThreadPart], references_resolved: bool) {
     let mut visible = String::new();
     let mut starts = Vec::new();
     for part in parts.iter() {
@@ -148,6 +148,9 @@ fn share_definitions(parts: &mut [ThreadPart]) {
             Node::InlineCode(c) => preview.push_str(&c.value),
             Node::Code(c) => preview.push_str(&c.value),
             Node::Paragraph(_) | Node::Break(_) => preview.push(' '),
+            // Removing comments can expose new definitions. Never import them
+            // after the original tree has resolved or withheld the links.
+            Node::LinkReference(_) if references_resolved => continue,
             Node::LinkReference(link) if seen.insert((i, &link.identifier)) => {
                 let Some(def) = doc.definitions.get(link.identifier.as_str()) else {
                     continue;
@@ -241,7 +244,7 @@ mod tests {
         };
         assert_eq!(
             first.source,
-            "[ok]: #visible\n  \"A title\"\n\n[**First**][OK] [ok][] [ok] [hidden] [example] [proposal]\n\n"
+            "[**First**](#visible) [ok](#visible) [ok](#visible) [hidden] [example] [proposal]\n\n"
         );
         assert_eq!(
             first.plain_preview.as_ref().unwrap().trim(),
@@ -250,6 +253,30 @@ mod tests {
         assert!(!last.source.contains("secret"));
         assert!(last.source.contains("```md\n[example]: #literal\n```"));
         assert!(last.source.ends_with("[image: plot][ok]"));
+    }
+
+    #[test]
+    fn suggestions_keep_the_original_reference_across_hidden_comments() {
+        let body = "[Read][guide] [missing]\n\n\
+            ```suggestion\n[guide]: #code\n```\n\n\
+            <!-- note -->[guide]: #other\n\n<!-- note -->[missing]: #new\n\n\
+            [guide]: #original";
+        let projected = parts(body);
+        let [Markdown(first), Suggestion(code), Markdown(_)] = projected.as_slice() else {
+            panic!()
+        };
+        assert_eq!(first.source, "[Read](#original) [missing]\n\n");
+        assert_eq!(code.as_ref(), "[guide]: #code\n");
+
+        let clean = parts(
+            "[**First**][OK] [ok][] [ok]\n\n```suggestion\nx\n```\n\n\
+             [ok]: #visible\n  \"A title\"\n[OK]: #later",
+        );
+        let Markdown(first) = &clean[0] else { panic!() };
+        assert_eq!(
+            first.source,
+            "[ok]: #visible\n  \"A title\"\n\n[**First**][OK] [ok][] [ok]\n\n"
+        );
     }
 
     #[test]

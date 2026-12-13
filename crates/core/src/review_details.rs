@@ -430,19 +430,27 @@ pub fn visible_markdown(body: &str) -> String {
         return "Markdown preview unavailable".into();
     };
     shared_text(body, &root, |_, text, out| out.push_str(text))
-        .unwrap_or_else(|| "Markdown preview unavailable".into())
+        .map_or_else(|| "Markdown preview unavailable".into(), |s| s.text)
+}
+
+struct SharedText {
+    text: String,
+    references_resolved: bool,
 }
 
 fn shared_text(
     body: &str,
     root: &markdown::mdast::Node,
     render_code: impl FnMut(usize, &str, &mut String),
-) -> Option<String> {
+) -> Option<SharedText> {
     let code = code_ranges(root)?;
     let comments = comment_ranges(body, &code);
     let references = description::shared_references(body, root, &comments)?;
     let (visible, kept) = visible_with(body, &code, &comments, Projection::Shared(references));
-    Some(finish_text(visible, kept, render_code))
+    Some(SharedText {
+        text: finish_text(visible, kept, render_code),
+        references_resolved: !comments.is_empty(),
+    })
 }
 
 // An incomplete comment can hide later blocks, even code and link definitions.
