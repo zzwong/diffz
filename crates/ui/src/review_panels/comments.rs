@@ -16,6 +16,27 @@ use gpui_kit::{prelude::*, *};
 /// How many entries one page of the list holds.
 const PAGE: usize = 20;
 
+fn thread_preview(source: &str) -> String {
+    const LIMIT: usize = 180;
+    let flat = preview(source, LIMIT);
+    if !flat.starts_with("```") || flat.chars().count() <= LIMIT {
+        return flat;
+    }
+
+    // Without matching backticks, Markdown reads the first word as a language
+    // instead of showing the code. Reserve room to close the inline span.
+    let code = flat.trim_start_matches('`');
+    let fence = &flat[..flat.len() - code.len()];
+    if code.contains(fence) {
+        return flat;
+    }
+    let budget = LIMIT.saturating_sub(2 * fence.len() + 3);
+    if budget == 0 {
+        return "…".into();
+    }
+    format!("{fence} {} {fence}", preview(code, budget))
+}
+
 /// `1 message`, `3 messages`.
 fn messages(count: usize) -> String {
     diffz_core::plural::count(count, "message", "messages")
@@ -242,7 +263,7 @@ impl Workbench {
                             }
                             Some(Body::Markdown {
                                 id: format!("thread-preview-{index}").into(),
-                                source: preview(&text.source, 180),
+                                source: thread_preview(&text.source),
                                 selectable: false,
                             })
                         }
