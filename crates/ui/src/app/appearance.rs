@@ -426,6 +426,48 @@ mod tests {
         });
     }
 
+    #[gpui_kit::test]
+    fn review_handoff_drops_the_appearance_tab_stop_from_recent_reviews(cx: &mut TestAppContext) {
+        let (view, cx) = rooted_workbench(cx);
+        cx.simulate_resize(size(px(900.), px(620.)));
+        cx.update(|w, c| {
+            let review = opened("lib.rs", "fn example() {}");
+            view.update(c, |a, c| {
+                a.install(review.clone(), vec![], c);
+                a.command(Command::Themes, w, c);
+            });
+            w.render_frame(c);
+            assert!(view.read(c).panel_focus.is_focused(w));
+            view.update(c, |a, c| a.install(review, vec![], c));
+            w.render_frame(c);
+            assert!(view.read(c).diff_focus.is_focused(w));
+            view.update(c, |a, c| {
+                a.command(Command::Recent, w, c);
+                // Keep the installed row rather than the offline service's empty history.
+                a.recent_read = None;
+            });
+            w.render_frame(c);
+        });
+        // Close, Open Another Review, Clear Recent History, the row and Remove.
+        let mut stops = Vec::new();
+        for _ in 0..5 {
+            cx.simulate_keystrokes("tab");
+            let focus = cx.update(|w, c| {
+                let panel = &view.read(c).panel_focus;
+                assert!(panel.contains_focused(w, c) && !panel.is_focused(w));
+                w.focused(c).unwrap()
+            });
+            assert!(!stops.contains(&focus));
+            stops.push(focus);
+        }
+        cx.simulate_keystrokes("tab");
+        cx.update(|w, _| assert!(stops[0].is_focused(w)));
+        for stop in stops.iter().rev() {
+            cx.simulate_keystrokes("shift-tab");
+            cx.update(|w, _| assert!(stop.is_focused(w)));
+        }
+    }
+
     fn sample_themes(count: usize) -> Vec<super::ThemeEntry> {
         (1..=count)
             .map(|n| super::ThemeEntry {

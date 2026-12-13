@@ -130,7 +130,7 @@ impl Workbench {
         self.interrupt_acceptance();
         self.media.suspend_panel();
         self.showing_home = true;
-        self.panel = Panel::None;
+        self.replace_panel(Panel::None);
         self.home.keyboard_cursor = false;
         // What the status bar says about the review being left is not about Home. Without a
         // review the status is the welcome line or a failure the user still needs.
