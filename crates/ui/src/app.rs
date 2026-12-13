@@ -152,6 +152,7 @@ pub(crate) struct PanelResizeState {
     pub(crate) start_x: f32,
     pub(crate) start_width: f32,
     pub(crate) last_x: f32,
+    pub(crate) preview_width: f32,
     pub(crate) last_sample: Instant,
     pub(crate) velocity_x: f32,
 }

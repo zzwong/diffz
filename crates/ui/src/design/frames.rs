@@ -112,6 +112,14 @@ impl PressLayout {
 }
 
 impl PanelPress {
+    // Rebuilding the size from intersected corners can round a fractional edge.
+    fn fits(bounds: Bounds<Pixels>, viewport: Bounds<Pixels>) -> bool {
+        bounds.left() >= viewport.left()
+            && bounds.top() >= viewport.top()
+            && bounds.right() <= viewport.right()
+            && bounds.bottom() <= viewport.bottom()
+    }
+
     pub(crate) fn observe(
         state: &Entity<Self>,
         control: Bounds<Pixels>,
@@ -129,7 +137,7 @@ impl PanelPress {
         }));
         // The tooltip paints after the controls. Check the previous frame
         // before replacing it, even if the tip disappears before key-up.
-        if scroll.bounds().intersect(&bounds) != bounds || previous.is_some_and(|p| p.covered()) {
+        if !Self::fits(bounds, scroll.bounds()) || previous.is_some_and(|p| p.covered()) {
             press.armed.set(false);
         }
     }
@@ -140,7 +148,7 @@ impl PanelPress {
             return false;
         };
         let PressLayout { bounds, offset, .. } = *layout;
-        if scroll.offset() == offset && scroll.bounds().intersect(&bounds) == bounds {
+        if scroll.offset() == offset && Self::fits(bounds, scroll.bounds()) {
             return !layout.covered();
         }
         scroll.set_offset(offset + point(px(0.), scroll.bounds().top() - bounds.top() + SPACE_8));
