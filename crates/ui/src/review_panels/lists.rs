@@ -235,28 +235,44 @@ impl Workbench {
                         FRAMED,
                     )
                 }));
-            if list.open_request(index).is_some() {
+            if let Some(focus) = self.description_commits.stops.get(&c.sha) {
+                let snapshot = active.snapshot.clone();
                 row = row.accessory(
-                    active.description_list.item(
-                        ("commit-action", index),
-                        button(("commit-open", index), "Open", skin)
-                            .style(ButtonStyle::Quiet)
-                            .on(FRAMED)
-                            .a11y_label(format!("Open commit {}", c.short_sha()))
-                            .tooltip(format!(
-                                "Open {} alone as a new local review",
-                                c.short_sha()
-                            ))
-                            .on_click(cx.listener(move |a, _, _, c| a.open_commit(index, c))),
-                    ),
+                    active
+                        .description_list
+                        .item(
+                            ("commit-action", index),
+                            button(("commit-open", index), "Open", skin)
+                                .focus_handle(focus)
+                                .style(ButtonStyle::Quiet)
+                                .on(FRAMED)
+                                .a11y_label(format!("Open commit {}", c.short_sha()))
+                                .tooltip(format!(
+                                    "Open {} alone as a new local review",
+                                    c.short_sha()
+                                ))
+                                .on_click(cx.listener(move |a, _, w, c| {
+                                    if a.active.as_ref().is_some_and(|active| {
+                                        std::sync::Arc::ptr_eq(&snapshot, &active.snapshot)
+                                    }) {
+                                        a.open_commit(index, w.focused(c), c);
+                                    }
+                                })),
+                        )
+                        .destination(focus, false)
+                        .navigation(),
                 );
             }
             row
         });
         out.push(
-            card("commits", "Commits", skin)
-                .rows(rows)
-                .into_any_element(),
+            card(
+                ("commits", self.description_commits.projection),
+                "Commits",
+                skin,
+            )
+            .rows(rows)
+            .into_any_element(),
         );
         Some(out)
     }
@@ -458,6 +474,7 @@ impl Workbench {
                     let item = active
                         .checks_list
                         .item(format!("check-group-{label}"), header)
+                        .navigation()
                         .expanded(expanded);
                     // Leave room for the focus ring between adjacent headers.
                     list = list.row(div().p(SPACE_4).child(item));
@@ -570,7 +587,8 @@ impl Workbench {
                             a.context_selector.focus(window, cx);
                             a.filter_release(None, cx);
                         })),
-                ),
+                )
+                .navigation(),
             );
         }
         let mut out = vec![heading.into_any_element()];
@@ -629,10 +647,12 @@ impl Workbench {
                     }));
             }
             // The notes belong to their release, so they share its slot in the frame.
-            let mut entry = div()
-                .flex()
-                .flex_col()
-                .child(list.item(("release-actions", index), row));
+            let mut entry = div().flex().flex_col().child(
+                list.page_item(("release-actions", index), None, move |focus| {
+                    row.focus_handle(focus).into_any_element()
+                })
+                .navigation(),
+            );
             if let Some(notes) = r.notes.as_deref() {
                 let header =
                     disclosure(("release-notes", index), "Release notes", open_notes, skin)
@@ -651,6 +671,7 @@ impl Workbench {
                         });
                 entry = entry.child(
                     list.item(("release-disclosure", index), header)
+                        .navigation()
                         .expanded(open_notes),
                 );
                 if open_notes {

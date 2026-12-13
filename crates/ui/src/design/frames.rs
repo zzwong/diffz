@@ -76,16 +76,13 @@ pub fn panel_summary(
                 .child(status),
         )
         .child(note("summary-detail", sentence, skin, ground))
-        .child(SummaryShortcuts {
-            cells: cells.into_iter().collect(),
-            scroll: scroll.clone(),
-        })
-}
-
-#[derive(IntoElement)]
-struct SummaryShortcuts {
-    cells: Vec<Stateful<Div>>,
-    scroll: ScrollHandle,
+        .child(
+            div().flex().mt(SPACE_6).gap(SPACE_6).children(
+                cells
+                    .into_iter()
+                    .map(|cell| NavigationKeys(navigation_row(cell, scroll, || true))),
+            ),
+        )
 }
 
 // GPUI remembers focus across a press, but scrolling can hide the row and
@@ -108,6 +105,14 @@ impl PressLayout {
         self.tip
             .get()
             .is_some_and(|tip| tip.intersects(&self.bounds))
+    }
+}
+
+fn activation_key(key: &str) -> Option<KeyboardButton> {
+    match key {
+        "enter" => Some(KeyboardButton::Enter),
+        "space" => Some(KeyboardButton::Space),
+        _ => None,
     }
 }
 
@@ -165,14 +170,9 @@ impl PanelPress {
         let up = state.clone();
         let down_scroll = scroll.clone();
         let up_scroll = scroll.clone();
-        let button = |key: &str| match key {
-            "enter" => Some(KeyboardButton::Enter),
-            "space" => Some(KeyboardButton::Space),
-            _ => None,
-        };
         row.capture_key_down(move |event, window, cx| {
             let press = down.read(cx);
-            let key = button(&event.keystroke.key);
+            let key = activation_key(&event.keystroke.key);
             if key.is_none() || event.keystroke.modifiers.modified() {
                 press.armed.set(false);
                 press.held.set(None);
@@ -189,7 +189,7 @@ impl PanelPress {
         })
         .capture_key_up(move |event, window, cx| {
             let press = up.read(cx);
-            let key = button(&event.keystroke.key);
+            let key = activation_key(&event.keystroke.key);
             let accepted = press.held.take() == key && press.armed.take();
             if key.is_some() && (!press.visible(&up_scroll, window) || !accepted) {
                 window.prevent_default();
@@ -198,21 +198,81 @@ impl PanelPress {
     }
 }
 
-impl RenderOnce for SummaryShortcuts {
+#[derive(IntoElement)]
+pub(crate) struct NavigationKeys(pub Stateful<Div>);
+
+impl RenderOnce for NavigationKeys {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        // A header tooltip can cover one shortcut without hiding its neighbours.
-        let cells = self.cells.into_iter().enumerate().map(|(index, cell)| {
-            let state =
-                window.use_keyed_state(("summary-press", index), cx, |_, _| PanelPress::default());
-            let scroll = self.scroll.clone();
-            PanelPress::guard(cell, &scroll, &state)
-                .test_support()
-                .on_prepaint(move |bounds, window, cx| {
-                    PanelPress::observe(&state, bounds, &scroll, window, cx);
-                })
-        });
-        div().flex().mt(SPACE_6).gap(SPACE_6).children(cells)
+        match_navigation_key(self.0, window, cx).test_support()
     }
+}
+
+/// GPUI checks focus generation, but either activation key can complete
+/// the other one's press. Keep the key with the row across redraws.
+pub(crate) fn match_navigation_key(
+    row: Stateful<Div>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    let id = Element::id(&row).expect("navigation rows have an id");
+    let state = window.use_keyed_state(id, cx, |_, _| Cell::new(None));
+    let down = state.clone();
+    row.capture_key_down(move |event, window, cx| {
+        let key = activation_key(&event.keystroke.key);
+        if event.is_held && key.is_some() {
+            window.prevent_default();
+        } else {
+            down.read(cx).set(
+                key.filter(|_| {
+                    !event.keystroke.modifiers.modified() && !window.default_prevented()
+                }),
+            );
+        }
+    })
+    .capture_key_up(move |event, window, cx| {
+        let key = activation_key(&event.keystroke.key);
+        if state.read(cx).take() != key && key.is_some() {
+            window.prevent_default();
+        }
+    })
+}
+
+/// Local navigation follows focus. Geometry helps scroll the target into
+/// view, but never decides whether GPUI can complete the click.
+pub(crate) fn navigation_row(
+    row: Stateful<Div>,
+    scroll: &ScrollHandle,
+    same_page: impl Fn() -> bool + 'static,
+) -> Stateful<Div> {
+    let layout = Rc::new(Cell::new(None));
+    let measured = layout.clone();
+    let pane = scroll.clone();
+    let scroll = scroll.clone();
+    let reveal = move |window: &mut Window| {
+        if let Some((bounds, offset)) = layout.get()
+            && (offset != scroll.offset() || !PanelPress::fits(bounds, scroll.bounds()))
+        {
+            scroll
+                .set_offset(offset + point(px(0.), scroll.bounds().top() - bounds.top() + SPACE_8));
+            window.refresh();
+        }
+    };
+    let down = reveal.clone();
+    row.on_prepaint(move |bounds, _, _| measured.set(Some((bounds.dilate(SPACE_4), pane.offset()))))
+        .capture_key_down(move |event, window, _| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                && !event.keystroke.modifiers.modified()
+                && !event.is_held
+            {
+                down(window);
+            }
+        })
+        .on_click(move |_, window, _| {
+            // A child pager can reset the scroll before the click bubbles here.
+            if same_page() {
+                reveal(window);
+            }
+        })
 }
 
 struct SummaryColors {

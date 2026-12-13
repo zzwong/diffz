@@ -28,6 +28,203 @@ fn up(w: &mut Window, cx: &mut App, key: &'static str) -> bool {
     .default_prevented
 }
 
+fn second_commit(cx: &mut TestAppContext) -> (Entity<Workbench>, &mut VisualTestContext) {
+    let (app, v) = description(commit_range(), cx);
+    v.update(|w, c| {
+        for key in ["down", "down", "tab", "tab", "tab", "tab"] {
+            w.press(key, c);
+        }
+        assert_eq!(w.find(("commit-action", 1usize)).focused(), Some(true));
+    });
+    (app, v)
+}
+
+#[gpui_kit::test]
+fn description_open_matches_the_key_and_stop(cx: &mut TestAppContext) {
+    let (app, v) = second_commit(cx);
+    overlapping_keys(&app, v);
+}
+
+#[gpui_kit::test]
+fn tree_open_matches_the_key_and_stop(cx: &mut TestAppContext) {
+    let (app, v) = super::super::commits_test::open_buttons(cx);
+    v.simulate_keystrokes("tab tab");
+    overlapping_keys(&app, v);
+}
+
+fn overlapping_keys(app: &Entity<Workbench>, v: &mut VisualTestContext) {
+    v.update(|w, c| {
+        for (first, second) in [("enter", "space"), ("space", "enter")] {
+            for moved in [false, true] {
+                down(w, c, first, false);
+                if moved {
+                    w.press("tab", c);
+                }
+                down(w, c, second, false);
+                up(w, c, first);
+                assert!(!app.read(c).loading);
+                up(w, c, second);
+                assert!(!app.read(c).loading);
+                down(w, c, second, true);
+                up(w, c, second);
+                assert!(!app.read(c).loading);
+                down(w, c, second, false);
+                down(w, c, second, true);
+                up(w, c, second);
+                let index = 1 + usize::from(moved);
+                super::super::commits_test::expect_open(app, c, index);
+                down(w, c, first, false);
+                down(w, c, second, false);
+                up(w, c, second);
+                super::super::commits_test::expect_open(app, c, index);
+                up(w, c, first);
+                assert!(!app.read(c).loading);
+                if moved {
+                    w.press("shift-tab", c);
+                }
+            }
+        }
+    });
+}
+
+// Hold installation behind the previous write while the reader moves on.
+fn delayed_open(
+    cx: &mut TestAppContext,
+    keep: usize,
+) -> (
+    Entity<Workbench>,
+    &mut VisualTestContext,
+    smol::channel::Receiver<()>,
+) {
+    use crate::app::rich_ownership_test::Offline;
+    let (app, v) = second_commit(cx);
+    let mut next = commit_range();
+    let commits = &mut next.snapshot.overview.commits.as_mut().unwrap().commits;
+    *commits = vec![commits.remove(keep)];
+    let (pending, done) = smol::channel::bounded(1);
+    v.update(|w, c| {
+        app.update(c, |a, _| {
+            a.services = std::sync::Arc::new(Offline {
+                next: Some(next),
+                ..Default::default()
+            });
+            a.recent_write = Some(pending);
+        });
+        let generation = app.read(c).open_generation;
+        w.press("enter", c);
+        let a = app.read(c);
+        let list = a
+            .active
+            .as_ref()
+            .unwrap()
+            .snapshot
+            .overview
+            .commits
+            .as_ref()
+            .unwrap();
+        assert_eq!(a.loading_request, list.open_request(1));
+        assert_eq!(a.open_generation, generation + 1);
+    });
+    (app, v, done)
+}
+
+#[gpui_kit::test]
+fn description_replacement_cancels_open(cx: &mut TestAppContext) {
+    for key in ["space", "enter"] {
+        for hidden in [true, false] {
+            let (app, v, done) = delayed_open(cx, 1);
+            let generation = v.update(|w, c| {
+                w.press("shift-tab", c);
+                if hidden {
+                    w.press("end", c);
+                    assert!(!w.find(("commit-action", 0usize)).visible());
+                }
+                down(w, c, key, false);
+                settle(w, c);
+                assert_description_ring(w, ("commit-action", 0usize));
+                app.read(c).open_generation
+            });
+            drop(done);
+            v.run_until_parked();
+            v.update(|w, c| {
+                assert!(!app.read(c).loading);
+                assert!(w.try_find(("commit-action", 1usize)).is_none());
+                up(w, c, key);
+                assert_eq!(app.read(c).open_generation, generation);
+                assert!(app.read(c).diff_focus.is_focused(w));
+                w.click(("commit-open", 0usize), c);
+                super::super::commits_test::expect_open(&app, c, 0);
+            });
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn description_replacement_cancels_pointer_open(cx: &mut TestAppContext) {
+    use gpui_kit::MouseButton;
+    let (app, v, done) = delayed_open(cx, 1);
+    let first = ("commit-action", 0usize);
+    let (point, generation) =
+        v.update(|w, c| (w.find(first).bounds().center(), app.read(c).open_generation));
+    v.simulate_mouse_down(point, MouseButton::Left, Default::default());
+    drop(done);
+    v.run_until_parked();
+    let point = v.update(|w, _| w.find(first).bounds().center());
+    v.simulate_mouse_up(point, MouseButton::Left, Default::default());
+    v.update(|w, c| {
+        assert_eq!(app.read(c).open_generation, generation);
+        w.click(("commit-open", 0usize), c);
+        super::super::commits_test::expect_open(&app, c, 0);
+    });
+}
+
+#[gpui_kit::test]
+fn description_replacement_preserves_a_surviving_commit(cx: &mut TestAppContext) {
+    for (keep, key) in [(0, "shift-tab"), (2, "tab")] {
+        let (app, v, done) = delayed_open(cx, keep);
+        let focus = v.update(|w, c| {
+            w.press(key, c);
+            down(w, c, "enter", false);
+            w.focused(c).unwrap()
+        });
+        drop(done);
+        v.run_until_parked();
+        v.update(|w, c| {
+            assert!(focus.is_focused(w));
+            assert_eq!(w.find(("commit-action", 0usize)).focused(), Some(true));
+            up(w, c, "enter");
+            assert!(!app.read(c).loading);
+            w.press("enter", c);
+            super::super::commits_test::expect_open(&app, c, 0);
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn description_replacement_keeps_shortcuts_on_a_mounted_stop(cx: &mut TestAppContext) {
+    use crate::app::Panel;
+    cx.update(crate::commands::bind);
+    let (app, v, done) = delayed_open(cx, 1);
+    v.simulate_keystrokes("tab");
+    drop(done);
+    v.run_until_parked();
+    let (palette, open) = if cfg!(target_os = "macos") {
+        ("cmd-k", "cmd-o")
+    } else {
+        ("ctrl-k", "ctrl-o")
+    };
+    for (key, panel) in [
+        (palette, Panel::Palette),
+        ("f1", Panel::Keys),
+        (open, Panel::Open),
+    ] {
+        v.simulate_keystrokes(key);
+        v.update(|_, c| assert_eq!(app.read(c).panel, panel));
+        v.simulate_keystrokes("escape");
+        v.update(|w, c| assert!(app.read(c).diff_focus.is_focused(w)));
+    }
+}
+
 // Check both edges before GPUI can turn the release into a click, including
 // on controls that would leave the review or launch an external handler.
 pub(super) fn hide_and_reveal(
@@ -81,12 +278,12 @@ fn hover_tip(visual: &mut VisualTestContext, x: f32, y: f32) {
 }
 
 #[gpui_kit::test]
-fn checks_tooltip_at_key_down_requires_a_fresh_press(cx: &mut TestAppContext) {
+fn checks_tooltip_does_not_consume_key_down(cx: &mut TestAppContext) {
     covered_group(cx, "space", false);
 }
 
 #[gpui_kit::test]
-fn checks_tooltip_during_a_press_cancels_it_even_after_leaving(cx: &mut TestAppContext) {
+fn checks_tooltip_during_a_press_does_not_change_the_target(cx: &mut TestAppContext) {
     covered_group(cx, "enter", true);
 }
 
@@ -127,11 +324,8 @@ fn covered_group(cx: &mut TestAppContext, key: &'static str, during: bool) {
                 .as_ref()
                 .unwrap()
                 .expanded_checks
-                .is_empty()
+                .contains(&CheckGroup::Passed)
         );
-        assert_revealed(w, GROUP);
-        w.press(key, c);
-        settle(w, c);
         assert_revealed(w, GROUP);
         let first = w.find(("check", 24usize)).bounds();
         assert_eq!(w.find(LIST).bounds().intersect(&first), first);
@@ -139,7 +333,7 @@ fn covered_group(cx: &mut TestAppContext, key: &'static str, during: bool) {
 }
 
 #[gpui_kit::test]
-fn summary_tooltip_blocks_only_the_covered_shortcut(cx: &mut TestAppContext) {
+fn summary_shortcuts_follow_keyboard_focus_even_under_a_tooltip(cx: &mut TestAppContext) {
     for covered in [true, false] {
         let (app, v) = description(long_change(), cx);
         let tip = v.update(|w, c| {
@@ -150,7 +344,7 @@ fn summary_tooltip_blocks_only_the_covered_shortcut(cx: &mut TestAppContext) {
                 w.press("tab", c);
             }
             w.press("end", c);
-            w.press("space", c);
+            down(w, c, "enter", false);
             settle(w, c);
             crate::design::watch_tip(w, c)
         });
@@ -159,22 +353,14 @@ fn summary_tooltip_blocks_only_the_covered_shortcut(cx: &mut TestAppContext) {
             let bounds = tip.get().unwrap();
             assert!(bounds.intersects(&w.find("summary-annotations").bounds()));
             assert!(!bounds.intersects(&w.find("summary-comments").bounds()));
-            w.press("enter", c);
+            up(w, c, "enter");
             settle(w, c);
             if covered {
-                assert_eq!(app.read(c).shown_kind(), ContextKind::Description);
-                assert_description_ring(w, "summary-annotations");
+                assert_eq!(app.read(c).shown_kind(), ContextKind::Annotations);
             } else {
                 assert_eq!(app.read(c).shown_kind(), ContextKind::Comments);
             }
         });
-        if covered {
-            v.update(|w, c| {
-                assert!(tip.get().is_none());
-                w.press("enter", c);
-                assert_eq!(app.read(c).shown_kind(), ContextKind::Annotations);
-            });
-        }
     }
 }
 
@@ -225,26 +411,27 @@ fn fractional_scroll_keeps_visible_checks_pressable_in_place(cx: &mut TestAppCon
         }
         scroll_to(w, c, clip.top() - px(0.8));
         assert!(w.find(GROUP).bounds().top() < clip.top());
-        assert!(down(w, c, "space", false));
+        down(w, c, "space", false);
         settle(w, c);
-        assert!(up(w, c, "space"));
+        assert!(w.find(GROUP).bounds().top() >= clip.top());
+        up(w, c, "space");
         settle(w, c);
-        assert!(w.try_find(passed).is_none());
+        assert!(w.find(passed).visible());
     });
 }
 
 #[gpui_kit::test]
-fn hidden_checks_enter_reveals_before_expanding(cx: &mut TestAppContext) {
+fn hidden_checks_enter_reveals_and_expands(cx: &mut TestAppContext) {
     check_press(cx, "enter", "home");
 }
 
 #[gpui_kit::test]
-fn hidden_checks_space_reveals_before_expanding(cx: &mut TestAppContext) {
+fn hidden_checks_space_reveals_and_expands(cx: &mut TestAppContext) {
     check_press(cx, "space", "wheel");
 }
 
 #[gpui_kit::test]
-fn clipped_checks_cancel_a_press_even_if_the_group_returns(cx: &mut TestAppContext) {
+fn clipped_checks_keep_the_same_press_when_the_group_moves(cx: &mut TestAppContext) {
     for key in ["space", "enter"] {
         for when in ["partial", "during", "away and back"] {
             check_press(cx, key, when);
@@ -305,13 +492,15 @@ fn check_press(cx: &mut TestAppContext, key: &'static str, when: &str) {
         }
         up(w, c, key);
         settle(w, c);
-        assert!(!expanded(c), "{key} {when}");
+        assert!(expanded(c), "{key} {when}");
         assert_revealed(w, GROUP);
         down(w, c, key, true);
         up(w, c, key);
         settle(w, c);
-        assert!(!expanded(c));
+        assert!(expanded(c));
         assert!(focus.is_focused(w));
+        w.press(key, c);
+        assert!(!expanded(c));
         down(w, c, key, false);
         down(w, c, key, true);
         up(w, c, key);
@@ -324,7 +513,7 @@ fn check_press(cx: &mut TestAppContext, key: &'static str, when: &str) {
 }
 
 #[gpui_kit::test]
-fn checks_resize_reveals_focus_without_rearming_a_cancelled_key(cx: &mut TestAppContext) {
+fn checks_resize_reveals_focus_and_preserves_the_press(cx: &mut TestAppContext) {
     let (app, visual) = passed_group(cx);
     visual.update(|w, c| {
         down(w, c, "space", false);
@@ -343,9 +532,8 @@ fn checks_resize_reveals_focus_without_rearming_a_cancelled_key(cx: &mut TestApp
                 .as_ref()
                 .unwrap()
                 .expanded_checks
-                .is_empty()
+                .contains(&CheckGroup::Passed)
         );
-        w.press("space", c);
         settle(w, c);
         assert_revealed(w, GROUP);
         assert!(w.find(("check", 24usize)).visible());

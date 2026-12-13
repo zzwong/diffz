@@ -156,6 +156,13 @@ shows, so it is current, the tint the sidebar's current row wears. It takes
 the cursor look only while keys move the selection, and a click or opening
 Home puts it back to current.
 
+Ordinary navigation follows the live selection, not the last paint. A click
+on part of a row, Enter or Space reveals and acts in one press, even after
+scrolling or just moving focus. This includes Open on a local commit. If
+filtering removes that button, the file tree takes its place as the focus
+or dialog return target. Consent and actions that start network reads still
+require their full disclosures to stay visible throughout the press.
+
 A list that applies a choice, such as the theme picker, marks the row in use
 with a check at its end, so the cursor and the applied row are told apart even
 when the cursor sits on the applied one.
@@ -561,8 +568,8 @@ state directory and opens no review.
   scroll its source row away. All three must fit together to approve a read.
   Load and Open name the occurrence and its side, even for repeated alt text.
   A Raised file row keeps the filename visible and reveals the file in the
-  reader, clearing filters that hide it. If scrolling hides a source row,
-  Enter or Space focuses the list instead of following the link.
+  reader, clearing filters that hide it. Enter or Space follows a focused
+  source row even after scrolling it out of view.
   On refresh a dialog returns to the same eligible file or to the selector,
   never a replacement row. A new
   description projection always retires its old source and mat handles. Listing
@@ -714,8 +721,8 @@ and a new kind of list copies it.
   focused control and Left and Right still change the panel kind. In Comments,
   Home, End and page keys move list focus to a visible card or disclosure
   on the new page, or to the list itself when no opener fits. Keep the ring
-  visible through reflow without undoing wheel scrolling. Never activate a
-  control hidden by scrolling. A new page starts at the top.
+  visible through reflow without undoing wheel scrolling. Enter or Space
+  reveals and opens a focused saved thread. A new page starts at the top.
   The line reader keeps each thread's messages together under one excerpt.
 - "Nothing to show" is always `panel_empty`, and a wait is `panel_loading`. A
   `note` is extra information beside content, such as where the rows came

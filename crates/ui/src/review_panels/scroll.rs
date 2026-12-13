@@ -170,7 +170,7 @@ impl PanelList {
             destination: None,
             control: Control::Plain(control.into_any_element()),
             activation: if self.targets.is_some() {
-                Activation::FocusList
+                Activation::Navigate
             } else {
                 Activation::Reveal
             },
@@ -184,7 +184,7 @@ impl PanelList {
             id,
             destination: None,
             control: Control::Action(Box::new(button), press),
-            activation: Activation::FocusList,
+            activation: Activation::Navigate,
             list: self.clone(),
             below: SPACE_12,
         }
@@ -227,6 +227,7 @@ enum Control {
 
 #[derive(PartialEq)]
 enum Activation {
+    Navigate,
     Reveal,
     FocusList,
     GuardedByChild,
@@ -243,6 +244,11 @@ pub(super) struct PanelItem {
 }
 
 impl PanelItem {
+    pub(super) fn navigation(mut self) -> Self {
+        self.activation = Activation::Navigate;
+        self
+    }
+
     pub(super) fn focus_list_when_hidden(mut self) -> Self {
         self.activation = Activation::FocusList;
         self
@@ -297,6 +303,16 @@ impl RenderOnce for PanelItem {
         let focused = window
             .focused(cx)
             .filter(|focus| destination.is_some() || scope.contains(focus, window));
+        // A release's primary row filters locally. Its accessory buttons
+        // can start a remote read or open a browser and keep the full guard.
+        let activation = if self.activation == Activation::Navigate
+            && matches!(self.control, Control::Target(..))
+            && focused.as_ref().is_some_and(|f| f != handle)
+        {
+            Activation::Reveal
+        } else {
+            self.activation
+        };
         let previous = previous.clone();
         let (control, target) = match self.control {
             Control::Plain(control) => (control, None),
@@ -322,12 +338,12 @@ impl RenderOnce for PanelItem {
         // the same row, but a key released elsewhere must not arm a later visit.
         let press = focused
             .as_ref()
-            .filter(|_| self.activation == Activation::Reveal)
+            .filter(|_| activation == Activation::Reveal)
             .map(|focus| window.use_keyed_state(focus, cx, |_, _| PanelPress::default()));
         let focused = focused.map(|focus| focus.downgrade());
         if let Some(press) = &press {
             wrapper = PanelPress::guard(wrapper, &self.list.scroll, press);
-        } else if self.activation == Activation::FocusList {
+        } else if activation == Activation::FocusList {
             // Leave wheel reading alone, including its Tab position. Guard
             // both ends of a keyboard press in case the list moved between them.
             let guard = |shown: Rc<Cell<bool>>| {
@@ -346,6 +362,8 @@ impl RenderOnce for PanelItem {
                 .capture_key_down(move |e, w, c| down(&e.keystroke.key, w, c))
                 .capture_key_up(move |e, w, c| up(&e.keystroke.key, w, c));
         }
+        let navigation = (activation == Activation::Navigate)
+            .then(|| (self.list.scroll.clone(), self.list.page_changed.clone()));
         wrapper
             .on_children_prepainted(move |bounds, window, cx| {
                 let control = bounds[0];
@@ -388,7 +406,7 @@ impl RenderOnce for PanelItem {
                         .keyboard
                         .replace(window.last_input_was_keyboard().then(|| focus.clone()));
                 }
-                // Paged lists also keep hidden openers inert across a resize.
+                // A resize alone must not undo wheel scrolling through a page.
                 let unchanged = last.is_some_and(|(old, bounds, visible)| {
                     old == *focus && (bounds == geometry || (!visible && (paged || !resized)))
                 });
@@ -415,6 +433,10 @@ impl RenderOnce for PanelItem {
                 window.request_animation_frame();
             })
             .id(self.id)
+            .when_some(navigation, |row, (scroll, changed)| {
+                let row = crate::design::navigation_row(row, &scroll, move || !changed.get());
+                crate::design::match_navigation_key(row, window, cx)
+            })
             .test_support()
             .track_focus(&scope)
     }

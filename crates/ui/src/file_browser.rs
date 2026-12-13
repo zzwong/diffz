@@ -14,7 +14,7 @@ use std::{
 struct CommitTree {
     groups: Vec<RowGroup>,
     old_paths: HashMap<FileId, String>,
-    open: HashMap<usize, FocusHandle>,
+    open: HashMap<String, FocusHandle>,
 }
 
 pub(crate) struct FileBrowserState {
@@ -23,7 +23,8 @@ pub(crate) struct FileBrowserState {
     pub collapsed: HashSet<String>,
     pub hide_reviewed: bool,
     pub cursor: usize,
-    painted_focus: Rc<Cell<Option<usize>>>,
+    pub projection: usize,
+    rendered_stops: Rc<BTreeMap<usize, FocusHandle>>,
     pub commit_stops: Rc<BTreeMap<usize, FocusHandle>>,
     last_focus: Cell<Option<usize>>,
     pub focus: FocusHandle,
@@ -40,7 +41,8 @@ impl FileBrowserState {
             collapsed: Default::default(),
             hide_reviewed: false,
             cursor: 0,
-            painted_focus: Default::default(),
+            projection: 0,
+            rendered_stops: Default::default(),
             commit_stops: Default::default(),
             last_focus: Default::default(),
             focus,
@@ -92,19 +94,42 @@ impl FileBrowserState {
         before != self.collapsed.len()
     }
 
-    fn focused_commit(&self, handle: Option<&FocusHandle>) -> Option<usize> {
+    pub(crate) fn focused_commit(&self, handle: Option<&FocusHandle>) -> Option<usize> {
         let handle = handle?;
         self.commit_stops
             .iter()
             .find_map(|(&i, f)| (f == handle).then_some(i))
     }
 
-    /// A repeated keydown must not start a new press after the header scrolls back.
-    pub(crate) fn guard_commit_press(&self, held: bool, window: &Window, cx: &App) -> bool {
-        let Some(i) = self.focused_commit(window.focused(cx).as_ref()) else {
-            return false;
+    /// Filters can run inside input handlers, where with_window cannot
+    /// re-enter the window. Resolve both targets before replacing its nodes.
+    pub(crate) fn restore_focus(
+        &mut self,
+        opener: &mut Option<FocusHandle>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if Rc::ptr_eq(&self.rendered_stops, &self.commit_stops) {
+            return;
+        }
+        let old = std::mem::replace(&mut self.rendered_stops, self.commit_stops.clone());
+        let gone = |f: &FocusHandle| {
+            old.values().any(|h| h == f) && self.focused_commit(Some(f)).is_none()
         };
-        held || self.reveal_if_clipped(i, window) || self.painted_focus.get() != Some(i)
+        if opener.as_ref().is_some_and(gone) {
+            *opener = Some(self.focus.clone());
+        }
+        if window.focused(cx).as_ref().is_some_and(gone) {
+            self.focus.focus(window, cx);
+            self.reveal_cursor();
+        }
+    }
+
+    pub(crate) fn take_open_handles(&mut self) -> HashMap<String, FocusHandle> {
+        self.grouped
+            .take()
+            .map(|tree| tree.open)
+            .unwrap_or_default()
     }
 
     /// Tab order includes unpainted headers, not just this screenful.
@@ -155,13 +180,9 @@ impl FileBrowserState {
         let follow = entered
             || old.size.height < ROW_HEIGHT
             || target.is_some_and(|i| row_fits(&list, i, old));
-        let painted = self.painted_focus.clone();
-        let opener = opener.cloned();
         move |_, window, _| {
-            let visible = target.filter(|&i| row_visible(&list, i, window));
-            painted.set(visible.filter(|_| opener.as_ref().is_some_and(|f| f.is_focused(window))));
             if let Some(i) = target
-                && visible.is_none()
+                && !row_visible(&list, i, window)
                 && follow
                 && old.size.height != list.viewport_bounds().size.height
                 && i < list.item_count()
@@ -172,18 +193,13 @@ impl FileBrowserState {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn cursor_visible(&self, window: &Window) -> bool {
-        // A scroll can change the logical offset before the next paint.
-        self.painted_focus.get() == Some(self.cursor)
-            && row_visible(&self.list, self.cursor, window)
+        row_visible(&self.list, self.cursor, window)
     }
 
-    pub(crate) fn reveal_if_clipped(&self, index: usize, window: &Window) -> bool {
-        if row_visible(&self.list, index, window) {
-            return false;
-        }
-        reveal_row(&self.list, index, self.commit_stops.contains_key(&index));
-        true
+    pub(crate) fn reveal_commit(&self, index: usize) {
+        reveal_row(&self.list, index, true);
     }
 
     pub(crate) fn reveal_cursor(&self) {
@@ -221,7 +237,7 @@ impl FileBrowserState {
         groups: Vec<RowGroup>,
         old_paths: HashMap<FileId, String>,
         query: &str,
-        open: HashMap<usize, FocusHandle>,
+        open: HashMap<String, FocusHandle>,
     ) {
         self.grouped = Some(CommitTree {
             groups,
@@ -255,7 +271,7 @@ impl FileBrowserState {
         self.visible_files = visible_files;
         self.rows = Arc::new(rows);
         self.cursor = self.cursor.min(self.rows.len().saturating_sub(1));
-        self.painted_focus = Default::default();
+        self.projection += 1;
         self.last_focus.set(None);
         let mut stops = BTreeMap::new();
         self.list = ListState::new(0, ListAlignment::Top, px(180.));
@@ -265,7 +281,8 @@ impl FileBrowserState {
             self.list.splice_focusable(
                 0..0,
                 self.rows.iter().enumerate().map(|(i, row)| {
-                    let focus = tree.open.get(&row.commit?)?;
+                    row.commit?;
+                    let focus = tree.open.get(&row.path)?;
                     stops.insert(i, focus.clone());
                     Some(focus.clone())
                 }),

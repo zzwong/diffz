@@ -65,6 +65,7 @@ pub(super) struct CommitHead {
 
 /// Everything one row of the file tree shows, so the row is built from data alone.
 pub(super) struct FileRow {
+    pub scope: SharedString,
     pub index: usize,
     pub depth: usize,
     pub label: String,
@@ -346,7 +347,10 @@ pub(super) fn file_row(
             .tooltip("Open this commit alone as a new local review")
             .on_click(move |_, window, cx| on_open_commit(window, cx))
     });
+    // Focus follows a commit, but a pending press belongs only to this
+    // projection. A replacement row must not inherit the release.
     let row = div()
+        .id((row.scope.clone(), index))
         .h_flex()
         .items_center()
         .h(ROW_HEIGHT)
@@ -356,7 +360,7 @@ pub(super) fn file_row(
         .child(main)
         .children(open);
     match focus {
-        Some(handle) => row.id(handle).key_context("TreeCommit").into_any_element(),
+        Some(_) => crate::design::NavigationKeys(row.key_context("TreeCommit")).into_any_element(),
         None => row.into_any_element(),
     }
 }
@@ -385,10 +389,12 @@ impl Workbench {
             self.filter_files(cx);
             self.browser.focus.focus(window, cx);
         }
+        self.browser.reveal_cursor();
         cx.notify();
     }
     pub(crate) fn files(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let rows = self.browser.rows.clone();
+        let scope: SharedString = format!("tree-{}", self.browser.projection).into();
         let selected = self.viewport.as_ref().map(|v| v.borrow().file.clone());
         let entity = cx.entity();
         let skin = self.skin();
@@ -478,11 +484,15 @@ impl Workbench {
             .capture_key_down(cx.listener(|a, event: &KeyDownEvent, w, c| {
                 if matches!(event.keystroke.key.as_str(), "enter" | "space")
                     && !event.keystroke.modifiers.modified()
-                    && a.browser.guard_commit_press(event.is_held, w, c)
+                    && let Some(row) = a.browser.focused_commit(w.focused(c).as_ref())
                 {
-                    w.prevent_default();
-                    c.stop_propagation();
-                    c.notify();
+                    if event.is_held {
+                        w.prevent_default();
+                        c.stop_propagation();
+                    } else {
+                        a.browser.reveal_commit(row);
+                        c.notify();
+                    }
                 }
             }))
             .on_action(cx.listener(|a, _: &crate::commands::NextTreeCommit, w, c| {
@@ -724,6 +734,7 @@ impl Workbench {
                         tooltip.push_str("\nChanged since reviewed");
                     }
                     let spec = FileRow {
+                        scope: scope.clone(),
                         index,
                         depth: row.depth,
                         label: row.label.clone(),
@@ -756,15 +767,17 @@ impl Workbench {
                         let projection = rows.clone();
                         move |w: &mut Window, c: &mut App| {
                             entity.update(c, |a, c| {
+                                // The floating line editor can hold an unsaved reply.
                                 if a.panel != Panel::None
+                                    || a.media.viewer.is_some()
+                                    || a.showing_home
                                     || !std::sync::Arc::ptr_eq(&projection, &a.browser.rows)
                                 {
                                     return;
                                 }
-                                if a.browser.reveal_if_clipped(index, w) {
-                                    c.notify();
-                                } else if let Some(i) = commit_index {
-                                    a.open_commit(i, c);
+                                if let Some(i) = commit_index {
+                                    a.browser.reveal_commit(index);
+                                    a.open_commit(i, w.focused(c), c);
                                 } else {
                                     a.activate_tree(index, w, c, true);
                                 }
@@ -843,6 +856,7 @@ mod tests {
 
     fn plain_row() -> FileRow {
         FileRow {
+            scope: "test".into(),
             index: 0,
             depth: 0,
             label: "a.rs".into(),
