@@ -197,8 +197,6 @@ pub(crate) struct Workbench {
     pub files_peek_close: Option<Task<()>>,
     /// Waits out the rest the left-edge zone asks for before the panel appears.
     pub files_peek_dwell: Option<Task<()>>,
-    /// Clock of the peek's enter or exit motion; `Some` means a frame loop is running.
-    pub files_peek_frame: Option<Instant>,
     pub inspector_visible: bool,
     pub files_resize_focus: FocusHandle,
     pub overview_resize_focus: FocusHandle,
@@ -310,6 +308,7 @@ pub(crate) struct Workbench {
     pub return_focus: Option<FocusHandle>,
     pub scrollbar_hide_task: Option<Task<()>>,
     pub palette_index: usize,
+    pub appearance_button: FocusHandle,
     pub appearance_index: usize,
     pub appearance_scroll: ScrollHandle,
     pub appearance_layout: Option<(Size<Pixels>, bool)>,
@@ -336,6 +335,7 @@ impl Workbench {
         if let Some(theme) = theme {
             settings.theme = Some(theme);
         }
+        crate::design::motion::choose(settings.motion, cx);
         apply_appearance(settings.dark, None, Some(window), cx);
         let first_provider = services.providers().into_iter().next();
         let source_mode = first_provider
@@ -503,8 +503,10 @@ impl Workbench {
         }));
         subscriptions.push(cx.on_release(|app: &mut Self, _| app.media.close()));
         subscriptions.push(cx.observe_window_activation(window, |app, window, cx| {
+            crate::design::motion::activated(window, cx);
             if !window.is_window_active() {
                 app.scope.interrupt();
+                app.stop_inertia(cx);
                 app.media.suspend_panel();
             }
             // A key may have been released in another window.
@@ -548,6 +550,7 @@ impl Workbench {
         cx.observe_window_visibility(window, |app, visibility, window, cx| {
             if !visibility.is_visible() {
                 app.scope.interrupt();
+                app.stop_inertia(cx);
                 app.media.suspend_panel();
             }
             if !visibility.is_visible() && app.media.viewer.is_some() {
@@ -585,7 +588,6 @@ impl Workbench {
             files_peek: FilesPeek::default(),
             files_peek_close: None,
             files_peek_dwell: None,
-            files_peek_frame: None,
             inspector_visible: false,
             files_resize_focus: cx.focus_handle(),
             overview_resize_focus: cx.focus_handle(),
@@ -692,6 +694,7 @@ impl Workbench {
             return_focus: None,
             scrollbar_hide_task: None,
             palette_index: 0,
+            appearance_button: cx.focus_handle(),
             appearance_index: 0,
             appearance_scroll: ScrollHandle::new(),
             appearance_layout: None,
@@ -785,7 +788,9 @@ impl Workbench {
         }));
     }
     pub(crate) fn show_recents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.return_focus = window.focused(cx);
+        if self.panel == Panel::None {
+            self.return_focus = window.focused(cx);
+        }
         self.set_panel(Panel::Recent);
         self.panel_focus.focus(window, cx);
         self.refresh_recent(cx);
@@ -1264,6 +1269,8 @@ mod context_panel_test;
 mod lens_test;
 #[cfg(test)]
 mod media_test;
+#[cfg(test)]
+mod motion_test;
 #[cfg(test)]
 mod progress_test;
 #[cfg(test)]

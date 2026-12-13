@@ -97,6 +97,7 @@ fn settings_are_global_and_survive_restart() {
             dark: false,
             theme: Some("tokyo-night".into()),
             file_icon_color: FileIconColor::Never,
+            motion: Motion::Natural,
             rich: false,
             rich_inline: false,
             saved_replies: Vec::new(),
@@ -112,6 +113,7 @@ fn settings_are_global_and_survive_restart() {
     assert_eq!(s.font_size, 15.0);
     assert_eq!(s.theme, Some("tokyo-night".into()));
     assert_eq!(s.file_icon_color, FileIconColor::Never);
+    assert_eq!(s.motion, Motion::Natural);
     assert!(s.lenses_off.contains("flagger"));
 }
 
@@ -120,11 +122,24 @@ fn missing_or_unknown_choices_default_only_their_own_setting_across_restart() {
     use FileIconColor::{Always, Never, Selected};
     use LaunchBehavior::{AlwaysHome, HomeAfter24h, ResumeLast};
 
-    for (color, launch, expected_color, expected_launch) in [
-        (Some("future"), Some("resume_last"), Selected, ResumeLast),
-        (Some("never"), Some("future"), Never, AlwaysHome),
-        (None, Some("home_after24h"), Selected, HomeAfter24h),
-        (Some("always"), None, Always, AlwaysHome),
+    for (color, launch, motion, expected_color, expected_launch) in [
+        (
+            Some("future"),
+            Some("resume_last"),
+            None,
+            Selected,
+            ResumeLast,
+        ),
+        (Some("never"), Some("future"), None, Never, AlwaysHome),
+        (None, Some("home_after24h"), None, Selected, HomeAfter24h),
+        (Some("always"), None, None, Always, AlwaysHome),
+        (
+            Some("never"),
+            Some("resume_last"),
+            Some("future"),
+            Never,
+            ResumeLast,
+        ),
     ] {
         let mut data = serde_json::json!({
             "theme": "ocean", "rich": false, "home": {"show_gitlab": false}
@@ -134,6 +149,9 @@ fn missing_or_unknown_choices_default_only_their_own_setting_across_restart() {
         }
         if let Some(launch) = launch {
             data["home"]["launch"] = launch.into();
+        }
+        if let Some(motion) = motion {
+            data["motion"] = motion.into();
         }
         let dir = tempfile::tempdir().unwrap();
         let db = Store::open(dir.path()).unwrap();
@@ -151,6 +169,7 @@ fn missing_or_unknown_choices_default_only_their_own_setting_across_restart() {
                 theme: Some("ocean".into()),
                 rich: false,
                 file_icon_color: expected_color,
+                motion: Motion::Snappy,
                 home: HomeSettings {
                     show_gitlab: false,
                     launch: expected_launch,

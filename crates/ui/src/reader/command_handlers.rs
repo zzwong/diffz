@@ -60,10 +60,18 @@ impl Workbench {
         if command != Command::Cancel && self.media.viewer.is_some() {
             self.close_viewer(window, cx);
         }
-        if matches!(
-            command,
-            Command::Open | Command::Palette | Command::Preview | Command::Export
-        ) || (command == Command::Keys && self.panel == Panel::None)
+        // Replacing one dialog with another removes the first one's controls.
+        // Keep the original opener rather than a handle that is about to vanish.
+        if self.panel == Panel::None
+            && matches!(
+                command,
+                Command::Open
+                    | Command::Palette
+                    | Command::Preview
+                    | Command::Export
+                    | Command::Keys
+                    | Command::Themes
+            )
         {
             self.return_focus = window.focused(cx);
         }

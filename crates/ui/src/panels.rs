@@ -139,7 +139,7 @@ impl Workbench {
         let id = if self.panel == Panel::Themes {
             ElementId::from(("appearance-panel", self.appearance_generation))
         } else {
-            ElementId::from("panel")
+            ElementId::from(("panel", self.panel as usize))
         };
         let mut frame = modal(id, title, width, skin)
             .focus(&self.panel_focus)
@@ -383,6 +383,21 @@ impl Workbench {
                 choice(index, label.into(), self.settings.file_icon_color == mode)
                     .detail(detail)
                     .into_any_element(),
+            );
+        }
+        body.push(
+            section_label("motion", "Motion", skin, ON)
+                .my(design::SPACE_6)
+                .into_any_element(),
+        );
+        for (index, (mode, label)) in design::motion::CHOICES.into_iter().enumerate() {
+            body.push(
+                choice(
+                    Self::MOTION_START + index,
+                    label.into(),
+                    self.settings.motion == mode,
+                )
+                .into_any_element(),
             );
         }
         body.push(

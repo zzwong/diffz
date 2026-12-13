@@ -3,7 +3,8 @@
 //! edge. The pure state machines live in `diffz_core::scroll`; this file feeds them
 //! platform events and applies their output to whichever view is showing.
 use crate::app::{Panel, Workbench};
-use diffz_core::scroll::LIFT_GAP_MS;
+use crate::design::motion;
+use diffz_core::{domain::Motion, scroll::LIFT_GAP_MS};
 use gpui_kit::{prelude::*, *};
 use std::time::{Duration, Instant};
 
@@ -14,6 +15,7 @@ const CLIENT_INERTIA: bool = !cfg!(target_os = "macos");
 /// separate, deliberate gesture at a file edge.
 const FRESH_GAP: Duration = Duration::from_millis(350);
 
+#[derive(Default)]
 pub(crate) struct GestureState {
     boundary: diffz_core::scroll::BoundaryScroll,
     last_wheel: Option<Instant>,
@@ -21,21 +23,7 @@ pub(crate) struct GestureState {
     active: bool,
     lift_task: Option<Task<()>>,
     coast_ticking: bool,
-    epoch: Instant,
-}
-
-impl Default for GestureState {
-    fn default() -> Self {
-        Self {
-            boundary: Default::default(),
-            last_wheel: None,
-            kinetic: Default::default(),
-            active: false,
-            lift_task: None,
-            coast_ticking: false,
-            epoch: Instant::now(),
-        }
-    }
+    epoch: Option<Instant>,
 }
 
 impl GestureState {
@@ -47,8 +35,10 @@ impl GestureState {
         self.boundary = Default::default();
     }
 
-    fn now_ms(&self) -> f64 {
-        self.epoch.elapsed().as_secs_f64() * 1000.
+    fn now_ms(&mut self, now: Instant) -> f64 {
+        now.duration_since(*self.epoch.get_or_insert(now))
+            .as_secs_f64()
+            * 1000.
     }
 
     pub(crate) fn cancel(&mut self) {
@@ -65,6 +55,24 @@ pub(crate) enum ScrollTarget {
 }
 
 impl Workbench {
+    fn allow_inertia(&self, window: &Window, cx: &App) -> bool {
+        CLIENT_INERTIA
+            && motion::effective(window, cx) != Motion::Off
+            && !self.showing_home
+            && self.media.viewer.is_none()
+            && (self.panel == Panel::None
+                || (self.panel == Panel::Line && self.thread_root.is_none()))
+    }
+
+    /// Drop release velocity, not direct finger input or a pending view save.
+    pub(crate) fn stop_inertia(&mut self, cx: &mut Context<Self>) {
+        let coasting = self.gesture.kinetic.coasting();
+        self.gesture.kinetic.cancel();
+        if coasting {
+            self.scroll_settled(cx);
+        }
+    }
+
     /// Both views route their `on_scroll` here.
     pub(crate) fn wheel(
         &mut self,
@@ -92,8 +100,8 @@ impl Workbench {
             ScrollDelta::Pixels(p) => (f32::from(p.x), f32::from(p.y), true),
             ScrollDelta::Lines(p) => (p.x * font * 1.4, p.y * font * 1.4, false),
         };
-        let now = Instant::now();
-        let now_ms = self.gesture.now_ms();
+        let now = cx.background_executor().now();
+        let now_ms = self.gesture.now_ms(now);
         // libinput reports a zero delta when the finger leaves the pad, and the compositor
         // forwards it just before `axis_stop`; GPUI drops the stop but passes the zero.
         let lifted = matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled)
@@ -112,7 +120,7 @@ impl Workbench {
                     .is_none_or(|last| now.duration_since(last) > FRESH_GAP));
         self.gesture.last_wheel = Some(now);
         self.gesture.active = true;
-        if precise && CLIENT_INERTIA {
+        if precise && self.allow_inertia(window, cx) {
             self.gesture.kinetic.finger(now_ms, -y);
         } else {
             self.gesture.kinetic.cancel();
@@ -172,8 +180,8 @@ impl Workbench {
         }
         self.gesture.active = false;
         self.gesture.boundary.release();
-        let now_ms = self.gesture.now_ms();
-        if CLIENT_INERTIA && self.gesture.kinetic.lift(now_ms) {
+        let now_ms = self.gesture.now_ms(cx.background_executor().now());
+        if self.allow_inertia(window, cx) && self.gesture.kinetic.lift(now_ms) {
             if diffz_core::timing::scroll_trace() {
                 eprintln!("diffz-scroll coast t={}", diffz_core::timing::trace_us());
             }
@@ -193,11 +201,14 @@ impl Workbench {
         cx.on_next_frame(window, |this, window, cx| this.coast_tick(window, cx));
     }
     fn coast_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.allow_inertia(window, cx) {
+            self.stop_inertia(cx);
+        }
         if !self.gesture.kinetic.coasting() {
             self.gesture.coast_ticking = false;
             return;
         }
-        let now_ms = self.gesture.now_ms();
+        let now_ms = self.gesture.now_ms(cx.background_executor().now());
         if let Some(step) = self.gesture.kinetic.tick(now_ms)
             && step != 0.
             && !self.apply_coast_step(step)

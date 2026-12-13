@@ -89,7 +89,11 @@ pub const COMMANDS: &[(Command, &str, &str)] = &[
     (Command::ZoomIn, "Larger text", "primary-="),
     (Command::ZoomOut, "Smaller text", "primary--"),
     (Command::Theme, "Toggle light/dark theme", ""),
-    (Command::Themes, "Appearance: Theme and File Icons…", ""),
+    (
+        Command::Themes,
+        "Appearance: Theme, File Icons and Motion…",
+        "",
+    ),
     (Command::Export, "Export selected context", ""),
     (Command::OpenInEntire, "Open Change in Entire", ""),
     (Command::Keys, "Keyboard shortcuts", "f1"),

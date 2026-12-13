@@ -1,7 +1,7 @@
 use super::*;
 use crate::design::{
     ButtonStyle, FLOATING_MIN_WIDTH, NoticeTone, PICKER_WIDTH, Role as Ty, SPACE_8, SPACE_12,
-    TypeStyle, button, field, floating_span, floating_width, notice,
+    TypeStyle, button, field, floating_span, floating_width, motion, notice,
 };
 use crate::theme::Ground;
 use gpui_kit::component::IconName;
@@ -31,6 +31,14 @@ impl Render for Workbench {
         }
         if self.panel == Panel::Markers && self.marker_panel.is_none() {
             self.command(Command::Cancel, window, cx);
+        }
+        let covered = self.panel != Panel::None
+            || self.context_menu
+            || self.media.viewer.is_some()
+            || self.home.customize_open;
+        motion::covered(covered || self.files_peek.shown(), cx);
+        if motion::effective(window, cx) == Motion::Off {
+            self.stop_inertia(cx);
         }
         // An offer can disappear before the next revision finishes saving.
         if (std::mem::take(&mut self.focus_diff_after_install)
@@ -286,8 +294,7 @@ impl Render for Workbench {
                 );
             }
             if !self.files_visible && self.files_peek.shown() {
-                // The hover region keeps the settled bounds; only the panel inside moves.
-                let (offset, opacity) = self.files_peek.frame();
+                let progress = motion::entry("files-peek".into(), !covered, window, cx);
                 body = body.child(
                     div()
                         .id("files-peek")
@@ -309,17 +316,11 @@ impl Render for Workbench {
                         .on_mouse_exit(cx.listener(|a, _: &MouseExitEvent, window, cx| {
                             a.files_peek_left(window, cx);
                         }))
-                        .child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .bottom_0()
-                                .left(px(offset))
-                                .w(px(self.files_width))
-                                .opacity(opacity)
-                                .shadow_lg()
-                                .child(self.files(window, cx)),
-                        ),
+                        .shadow(motion::shadows(
+                            crate::design::floating_card_shadow(),
+                            progress,
+                        ))
+                        .child(self.files(window, cx)),
                 );
             }
         }

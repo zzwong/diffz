@@ -1128,7 +1128,11 @@ impl Workbench {
                     .style(ButtonStyle::Quiet)
                     .on(bar)
                     .tooltip("Appearance…")
-                    .on_click(cx.listener(|a, _, w, c| a.command(Command::Themes, w, c))),
+                    .focus_handle(&self.appearance_button)
+                    .on_click(cx.listener(|a, _, w, c| {
+                        a.appearance_button.focus(w, c);
+                        a.command(Command::Themes, w, c);
+                    })),
             )
             .into_any_element()
     }
