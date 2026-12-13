@@ -833,7 +833,8 @@ pub struct ThreadGroup {
     pub root: usize,
     pub messages: Vec<usize>,
     location: ThreadLocation,
-    /// Older saves can lack the new coordinate even on a context row.
+    /// Patch row kind at the verified root endpoint. A missing new coordinate
+    /// alone does not prove a deletion.
     end_kind: Option<RowKind>,
     /// An explicit line thread remains one even when its location is stale.
     pub line_thread: bool,

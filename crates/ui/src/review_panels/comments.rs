@@ -240,18 +240,9 @@ impl Workbench {
                                 return (!plain.trim().is_empty())
                                     .then(|| Body::Plain(preview(plain, 180)));
                             }
-                            let source = if text.fenced_preview {
-                                let mut excerpt: String = text.source.chars().take(180).collect();
-                                if excerpt.len() < text.source.len() {
-                                    excerpt.push('…');
-                                }
-                                excerpt
-                            } else {
-                                preview(&text.source, 180)
-                            };
                             Some(Body::Markdown {
                                 id: format!("thread-preview-{index}").into(),
-                                source,
+                                source: preview(&text.source, 180),
                                 selectable: false,
                             })
                         }

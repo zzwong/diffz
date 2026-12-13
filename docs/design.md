@@ -366,8 +366,9 @@ state directory and opens no review.
   coordinates identify the same loaded context row. A range end alone or
   an older save that cannot distinguish it from the opening position does
   not establish the new number for a left-side note. On a verified removal
-  without a new endpoint, show ordinary fenced Markdown in the thread and
-  its preview, and count no suggestions.
+  without a new endpoint, show ordinary fenced Markdown in the thread,
+  collapse whitespace in the preview as on other thread cards and count
+  no suggestions.
 
   On GitLab, `suggestion` and `suggestion:-0+0` replace just the anchor line.
   `suggestion:-N+M` includes N lines above it and M below. `suggestion:-N`
