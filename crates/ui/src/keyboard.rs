@@ -157,6 +157,17 @@ impl Workbench {
             cx.stop_propagation();
             return;
         }
+        // A held Enter can arrive on the next choice after a panel switch.
+        if key == "enter"
+            && event.is_held
+            && !mods.modified()
+            && (matches!(self.panel, Panel::Open | Panel::Palette | Panel::Themes)
+                || self.panel == Panel::None && self.showing_home)
+        {
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         if self.panel == Panel::Open && self.source_choices.is_some() && !mods.modified() {
             if self.loading && matches!(key, "up" | "down" | "home" | "end") {
                 cx.stop_propagation();
@@ -479,15 +490,11 @@ impl Workbench {
                     cx.stop_propagation();
                     return;
                 }
-                // The first press on a clipped row only brings it back into view.
-                "enter" | "space" if !self.browser.cursor_visible(window) => {}
                 "enter" => self.activate_tree(self.browser.cursor, window, cx, true),
                 "right" | "left" => {
                     if let Some(row) = self.browser.rows.get(self.browser.cursor).cloned() {
                         if row.file.is_none() && row.expanded == (key == "left") {
-                            if self.browser.cursor_visible(window) {
-                                self.activate_tree(self.browser.cursor, window, cx, false);
-                            }
+                            self.activate_tree(self.browser.cursor, window, cx, false);
                         } else if key == "left" && row.depth > 0 {
                             if let Some(i) = (0..self.browser.cursor)
                                 .rev()
@@ -510,6 +517,8 @@ impl Workbench {
                     {
                         self.select_file(id, cx);
                         self.toggle_reviewed(cx);
+                    } else {
+                        self.activate_tree(self.browser.cursor, window, cx, false);
                     }
                 }
                 _ => return,

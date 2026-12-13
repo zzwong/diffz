@@ -282,7 +282,7 @@ fn evidence_scroll_and_source_navigation_reveal_the_actual_target(cx: &mut TestA
 }
 
 #[gpui_kit::test]
-fn evidence_hidden_picture_source_cannot_switch_panels(cx: &mut TestAppContext) {
+fn evidence_hidden_picture_source_jumps_without_loading(cx: &mut TestAppContext) {
     let blobs = Arc::new(Blobs::default());
     let (app, v) = open(cx, &format!("{PAIR}\n\n").repeat(5), blobs.clone());
     evidence(&app, v);
@@ -294,17 +294,14 @@ fn evidence_hidden_picture_source_cannot_switch_panels(cx: &mut TestAppContext) 
         w.press("end", cx);
         assert!(!w.find(first).visible());
         w.press("space", cx);
-        assert_eq!(app.read(cx).shown_kind(), ContextKind::Evidence);
-        assert!(!w.find(first).visible());
-        assert_eq!(w.find(first).focused(), Some(false));
-        w.press("home", cx);
-        assert!(w.find(first).visible());
+        assert_eq!(app.read(cx).shown_kind(), ContextKind::Description);
+        assert!(w.find(("description-action", 0usize)).visible());
     });
     assert!(blobs.images.lock().unwrap().is_empty());
 }
 
 #[gpui_kit::test]
-fn evidence_hidden_file_source_preserves_filter_and_wheel_position(cx: &mut TestAppContext) {
+fn evidence_hidden_file_source_reveals_the_file_without_loading(cx: &mut TestAppContext) {
     for held in [false, true] {
         let blobs = Arc::new(Blobs::default());
         let mut opened = review("");
@@ -338,10 +335,9 @@ fn evidence_hidden_file_source_preserves_filter_and_wheel_position(cx: &mut Test
             }
             w.render_frame(cx);
             let a = app.read(cx);
-            assert_ne!(selected_file(a), other);
-            assert!(!a.browser.visible_files.contains(&other));
-            assert!(!w.find(file).visible());
-            assert!(w.find(("evidence-source", 0usize)).visible());
+            assert_eq!(selected_file(a), other);
+            assert!(a.browser.visible_files.contains(&other));
+            assert!(a.diff_focus.is_focused(w));
         });
         assert!(blobs.reads.lock().unwrap().is_empty());
     }

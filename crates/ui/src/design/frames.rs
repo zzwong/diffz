@@ -76,16 +76,13 @@ pub fn panel_summary(
                 .child(status),
         )
         .child(note("summary-detail", sentence, skin, ground))
-        .child(SummaryShortcuts {
-            cells: cells.into_iter().collect(),
-            scroll: scroll.clone(),
-        })
-}
-
-#[derive(IntoElement)]
-struct SummaryShortcuts {
-    cells: Vec<Stateful<Div>>,
-    scroll: ScrollHandle,
+        .child(
+            div().flex().mt(SPACE_6).gap(SPACE_6).children(
+                cells
+                    .into_iter()
+                    .map(|cell| navigation_row(cell, scroll).test_support()),
+            ),
+        )
 }
 
 // GPUI remembers focus across a press, but scrolling can hide the row and
@@ -198,21 +195,36 @@ impl PanelPress {
     }
 }
 
-impl RenderOnce for SummaryShortcuts {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        // A header tooltip can cover one shortcut without hiding its neighbours.
-        let cells = self.cells.into_iter().enumerate().map(|(index, cell)| {
-            let state =
-                window.use_keyed_state(("summary-press", index), cx, |_, _| PanelPress::default());
-            let scroll = self.scroll.clone();
-            PanelPress::guard(cell, &scroll, &state)
-                .test_support()
-                .on_prepaint(move |bounds, window, cx| {
-                    PanelPress::observe(&state, bounds, &scroll, window, cx);
-                })
-        });
-        div().flex().mt(SPACE_6).gap(SPACE_6).children(cells)
-    }
+/// Local navigation follows focus. Geometry helps scroll the target into
+/// view, but never decides whether GPUI can complete the click.
+pub(crate) fn navigation_row(row: Stateful<Div>, scroll: &ScrollHandle) -> Stateful<Div> {
+    let layout = Rc::new(Cell::new(None));
+    let measured = layout.clone();
+    let pane = scroll.clone();
+    let scroll = scroll.clone();
+    let reveal = move |window: &mut Window| {
+        if let Some((bounds, offset)) = layout.get()
+            && (offset != scroll.offset() || scroll.bounds().intersect(&bounds) != bounds)
+        {
+            scroll
+                .set_offset(offset + point(px(0.), scroll.bounds().top() - bounds.top() + SPACE_8));
+            window.refresh();
+        }
+    };
+    let down = reveal.clone();
+    row.on_prepaint(move |bounds, _, _| measured.set(Some((bounds.dilate(SPACE_4), pane.offset()))))
+        .capture_key_down(move |event, window, _| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                && !event.keystroke.modifiers.modified()
+            {
+                if event.is_held {
+                    window.prevent_default();
+                } else {
+                    down(window);
+                }
+            }
+        })
+        .on_click(move |_, window, _| reveal(window))
 }
 
 struct SummaryColors {

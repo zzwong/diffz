@@ -156,6 +156,17 @@ impl Workbench {
         pending: Option<(Cancellation, Task<Result<Opened, ServiceError>>)>,
         cx: &mut Context<Self>,
     ) {
+        self.start_open(request, refresh, pending, None, cx);
+    }
+
+    fn start_open(
+        &mut self,
+        request: OpenRequest,
+        refresh: bool,
+        pending: Option<(Cancellation, Task<Result<Opened, ServiceError>>)>,
+        commit_opener: Option<FocusHandle>,
+        cx: &mut Context<Self>,
+    ) {
         if !refresh && self.is_opening(&request) {
             return;
         }
@@ -335,6 +346,15 @@ impl Workbench {
                         }
                         app.last_request = Some(request);
                         app.install_review(offer.opened, offer.reports, installation, cx);
+                        // Both lists can lose Open on install. Follow it into
+                        // the diff unless the reader moved on during the load.
+                        if let Some(opener) = commit_opener {
+                            cx.with_window(cx.entity_id(), |window, cx| {
+                                if opener.is_focused(window) {
+                                    app.diff_focus.focus(window, cx);
+                                }
+                            });
+                        }
                     }
                     Err(e) => {
                         // With a review open the body still shows it, and the status bar
@@ -485,7 +505,7 @@ impl Workbench {
         }
         self.release_filter = None;
         self.release_notes.clear();
-        self.rebuild_source_files(true, cx);
+        self.filter_files(cx);
         self.load_releases(cx);
         self.mark_releases();
         self.fetch_blame(cx);
@@ -769,7 +789,7 @@ impl Workbench {
         self.annotator_results = vec![];
         self.merge_annotations();
         self.sync_recent_progress();
-        self.rebuild_source_files(false, cx);
+        self.filter_files(cx);
         if let Some(id) = selected {
             // Restoring a selection must not increment or rewrite the saved view.
             self.show_file(id.clone(), cx);
@@ -864,37 +884,6 @@ impl Workbench {
         );
     }
 
-    fn rebuild_source_files(&mut self, refresh: bool, cx: &mut Context<Self>) {
-        let rows = self.browser.rows.clone();
-        let stops = self.browser.commit_stops.clone();
-        self.filter_files(cx);
-        if stops.is_empty() {
-            return;
-        }
-
-        // Fresh handles cancel any unfinished press. Only a refresh can keep
-        // the same Open target, identified by its full commit key, not its row.
-        let successor = |focus: &FocusHandle| {
-            let (&old, _) = stops.iter().find(|(_, f)| *f == focus)?;
-            if refresh {
-                for (&i, handle) in self.browser.commit_stops.iter() {
-                    if self.browser.rows[i].path == rows[old].path {
-                        return Some(handle);
-                    }
-                }
-            }
-            Some(&self.diff_focus)
-        };
-        if let Some(target) = self.return_focus.as_ref().and_then(successor) {
-            self.return_focus = Some(target.clone());
-        }
-        cx.with_window(cx.entity_id(), |window, cx| {
-            if let Some(target) = window.focused(cx).as_ref().and_then(successor) {
-                target.focus(window, cx);
-            }
-        });
-    }
-
     pub fn filter_files(&mut self, cx: &mut Context<Self>) {
         let query = self.filter_input.read(cx).value().to_lowercase();
         let old_paths = self.active.as_ref().map_or_else(Default::default, |a| {
@@ -931,7 +920,8 @@ impl Workbench {
             });
         match commits {
             Some((list, base)) => {
-                let groups = group_by_commit_at_base(&list.commits, &entries, base)
+                let mut old = self.browser.take_open_handles();
+                let groups: Vec<_> = group_by_commit_at_base(&list.commits, &entries, base)
                     .into_iter()
                     .map(|(index, files)| match index.map(|i| &list.commits[i]) {
                         Some(c) => RowGroup {
@@ -948,8 +938,15 @@ impl Workbench {
                         },
                     })
                     .collect();
-                let open = (0..list.commits.len())
-                    .filter_map(|i| list.open_request(i).map(|_| (i, cx.focus_handle())))
+                // A group key includes the full SHA. Neither the list index
+                // nor the displayed prefix identifies a commit across rebuilds.
+                let open = groups
+                    .iter()
+                    .filter_map(|group| {
+                        list.open_request(group.commit?)?;
+                        let handle = old.remove(&group.key).unwrap_or_else(|| cx.focus_handle());
+                        Some((group.key.clone(), handle))
+                    })
                     .collect();
                 self.browser
                     .rebuild_grouped(groups, old_paths, &query, open);
@@ -983,7 +980,12 @@ impl Workbench {
         cx.notify();
     }
     /// Opens commit `index` of a local compare alone, against its first parent.
-    pub fn open_commit(&mut self, index: usize, cx: &mut Context<Self>) {
+    pub fn open_commit(
+        &mut self,
+        index: usize,
+        opener: Option<FocusHandle>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(request) = self
             .active
             .as_ref()
@@ -991,7 +993,7 @@ impl Workbench {
         else {
             return;
         };
-        self.open(request, false, cx);
+        self.start_open(request, false, None, opener, cx);
     }
     /// Change only the release filter. The query and reviewed filter still apply.
     pub fn filter_release(&mut self, index: Option<usize>, cx: &mut Context<Self>) {

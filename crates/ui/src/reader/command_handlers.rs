@@ -105,6 +105,8 @@ impl Workbench {
                     self.reset_files_peek();
                     if !self.files_visible {
                         self.diff_focus.focus(window, cx);
+                    } else if window.last_input_was_keyboard() {
+                        self.browser.focus.focus(window, cx);
                     }
                     self.schedule_view_save(cx);
                 }

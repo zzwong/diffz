@@ -59,7 +59,7 @@ impl Workbench {
             .flex_col()
             .gap(SPACE_8)
             .flex_shrink_0()
-            .child(list.item("entire-load", heading));
+            .child(list.item("entire-load", heading).focus_list_when_hidden());
         let status = list_status(&state.list);
         pane = pane.child(match &state.list {
             Load::Loading => {

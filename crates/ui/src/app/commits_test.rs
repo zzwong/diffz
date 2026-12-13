@@ -122,6 +122,10 @@ fn press_open(
     index: usize,
 ) {
     window.press(key, cx);
+    expect_open(app, cx, index);
+}
+
+pub(super) fn expect_open(app: &Entity<Workbench>, cx: &mut gpui_kit::App, index: usize) {
     app.update(cx, |app, _| {
         let commits = app
             .active
@@ -141,13 +145,151 @@ fn press_open(
 }
 
 #[gpui_kit::test]
+fn tree_tab_and_open_in_one_batch(cx: &mut TestAppContext) {
+    use super::progress_test::send_key;
+    let (view, cx) = grouped_buttons(cx, 100);
+    cx.update(|w, cx| {
+        for (index, key) in ["enter", "space"].into_iter().enumerate() {
+            send_key(w, cx, "tab");
+            send_key(w, cx, key);
+            expect_open(&view, cx, index);
+            w.render_frame(cx);
+            check_open(view.read(cx), w, index);
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn tree_clipped_group_and_open_take_one_click(cx: &mut TestAppContext) {
+    for open in [true, false] {
+        let (view, cx) = grouped_buttons(cx, 100);
+        let point = cx.update(|w, cx| {
+            let list = view.read(cx).browser.list.clone();
+            list.scroll_by(px(8.));
+            w.render_frame(cx);
+            let row = list.bounds_for_item(0).unwrap();
+            assert!(row.top() < list.viewport_bounds().top());
+            row.center()
+        });
+        if !open {
+            cx.simulate_click(point, Default::default());
+        }
+        cx.update(|w, cx| {
+            if open {
+                w.click(("tree-open-commit", 0usize), cx);
+                expect_open(&view, cx, 0);
+            } else {
+                assert!(!view.read(cx).browser.rows[0].expanded);
+            }
+            w.render_frame(cx);
+            let list = &view.read(cx).browser.list;
+            assert!(list.bounds_for_item(0).unwrap().top() >= list.viewport_bounds().top());
+        });
+    }
+}
+
+fn tree_shortcuts(view: &Entity<Workbench>, cx: &mut gpui_kit::VisualTestContext) {
+    use super::Panel;
+    let (palette, open) = if cfg!(target_os = "macos") {
+        ("cmd-k", "cmd-o")
+    } else {
+        ("ctrl-k", "ctrl-o")
+    };
+    for (key, panel) in [
+        (palette, Panel::Palette),
+        ("f1", Panel::Keys),
+        (open, Panel::Open),
+    ] {
+        cx.simulate_keystrokes(key);
+        cx.update(|_, cx| assert_eq!(view.read(cx).panel, panel));
+        cx.simulate_keystrokes("escape");
+        cx.update(|w, cx| assert!(view.read(cx).browser.focus.is_focused(w)));
+    }
+}
+
+#[gpui_kit::test]
+fn tree_palette_ungroup_restores_keyboard_dispatch(cx: &mut TestAppContext) {
+    let (view, cx) = open_buttons(cx);
+    cx.simulate_keystrokes("tab");
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-k"
+    } else {
+        "ctrl-k"
+    });
+    cx.update(|w, cx| {
+        view.read(cx)
+            .palette_input
+            .clone()
+            .update(cx, |i, cx| i.set_value("group files", w, cx));
+        w.press("enter", cx);
+        assert!(!view.read(cx).group_by_commit);
+    });
+    tree_shortcuts(&view, cx);
+}
+
+#[gpui_kit::test]
+fn tree_review_filter_keeps_or_retires_the_commit_stop(cx: &mut TestAppContext) {
+    let (view, cx) = open_buttons(cx);
+    cx.simulate_keystrokes("tab tab");
+    cx.update(|w, cx| {
+        let opener = w.focused(cx).unwrap();
+        view.update(cx, |a, cx| a.toggle_hide_reviewed(cx));
+        w.render_frame(cx);
+        check_open(view.read(cx), w, 1);
+        assert!(opener.is_focused(w));
+        w.click("mark-reviewed", cx);
+        assert!(view.read(cx).browser.commit_stops.is_empty());
+    });
+    tree_shortcuts(&view, cx);
+}
+
+#[gpui_kit::test]
+fn tree_source_replacement_retires_the_commit_stop(cx: &mut TestAppContext) {
+    let (view, cx) = open_buttons(cx);
+    cx.simulate_keystrokes("tab");
+    cx.update(|_, cx| {
+        view.update(cx, |a, cx| {
+            a.install(
+                super::rich_ownership_test::opened("other", "next"),
+                vec![],
+                cx,
+            )
+        });
+    });
+    tree_shortcuts(&view, cx);
+}
+
+#[gpui_kit::test]
+fn tree_query_retires_a_dialog_opener(cx: &mut TestAppContext) {
+    let (view, cx) = open_buttons(cx);
+    cx.simulate_keystrokes("tab f1");
+    cx.update(|w, cx| {
+        view.read(cx).filter_input.clone().update(cx, |i, cx| {
+            i.set_value("missing", w, cx);
+            cx.emit(super::InputEvent::Change);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|w, cx| {
+        let a = view.read(cx);
+        assert!(a.panel_focus.contains_focused(w, cx));
+        assert!(a.browser.commit_stops.is_empty());
+        assert_eq!(a.return_focus.as_ref(), Some(&a.browser.focus));
+    });
+    cx.simulate_keystrokes("escape");
+    tree_shortcuts(&view, cx);
+}
+
+#[gpui_kit::test]
 fn tree_open_shortcuts_return_to_the_same_commit_after_reordering(cx: &mut TestAppContext) {
     use super::{
         Panel,
         rich_ownership_test::{Offline, opened},
     };
     let (view, cx) = open_buttons(cx);
-    cx.simulate_keystrokes("tab tab f1");
+    cx.simulate_keystrokes("tab tab");
+    let opener = cx.update(|w, cx| w.focused(cx).unwrap());
+    cx.simulate_keystrokes("f1");
     cx.update(|_, cx| {
         view.update(cx, |app, cx| {
             let mut next = opened("f", "work");
@@ -172,7 +314,10 @@ fn tree_open_shortcuts_return_to_the_same_commit_after_reordering(cx: &mut TestA
         assert!(app.panel_focus.contains_focused(w, cx));
     });
     cx.simulate_keystrokes("escape");
-    cx.update(|w, cx| check_open(view.read(cx), w, 0));
+    cx.update(|w, cx| {
+        assert!(opener.is_focused(w));
+        check_open(view.read(cx), w, 0);
+    });
 }
 
 #[gpui_kit::test]
@@ -367,7 +512,7 @@ fn tree_open_repeats_long_jumps_in_both_directions(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn tree_open_after_scrolling_away_needs_a_fresh_enter(cx: &mut TestAppContext) {
+fn tree_open_after_scrolling_away_takes_one_enter(cx: &mut TestAppContext) {
     let (view, cx) = grouped_buttons(cx, 100);
     cx.simulate_keystrokes("tab tab shift-tab tab");
     cx.update(|w, cx| {
@@ -380,10 +525,9 @@ fn tree_open_after_scrolling_away_needs_a_fresh_enter(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     cx.update(|w, cx| {
         assert_eq!(view.read(cx).browser.list.logical_scroll_top().item_ix, 0);
-        w.press("enter", cx);
+        press_open(&view, w, cx, "enter", 1);
         w.render_frame(cx);
         check_open(view.read(cx), w, 1);
-        press_open(&view, w, cx, "enter", 1);
     });
 }
 
@@ -438,15 +582,14 @@ fn tree_open_palette_resize_and_manual_scroll(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     cx.update(|w, cx| {
         assert_eq!(view.read(cx).browser.list.logical_scroll_top().item_ix, 0);
-        w.press("space", cx);
+        press_open(&view, w, cx, "space", 8);
         w.render_frame(cx);
         check_open(view.read(cx), w, 8);
-        press_open(&view, w, cx, "space", 8);
     });
 }
 
 #[gpui_kit::test]
-fn tree_open_cannot_finish_a_hidden_or_replaced_press(cx: &mut TestAppContext) {
+fn tree_open_ignores_initiating_repeats_and_replaced_presses(cx: &mut TestAppContext) {
     use gpui_kit::{InputEvent, KeyDownEvent, KeyUpEvent, Keystroke};
     let (view, cx) = open_buttons(cx);
     cx.simulate_keystrokes("tab tab tab tab tab tab tab tab tab");
@@ -465,7 +608,7 @@ fn tree_open_cannot_finish_a_hidden_or_replaced_press(cx: &mut TestAppContext) {
         let up = || KeyUpEvent { keystroke: key() }.to_platform_input();
         list.scroll_to(Default::default());
         w.render_frame(cx);
-        w.dispatch_event(down(false), cx);
+        w.dispatch_event(down(true), cx);
         list.scroll_to_reveal_item(16);
         w.render_frame(cx);
         w.dispatch_event(down(true), cx);
@@ -475,6 +618,16 @@ fn tree_open_cannot_finish_a_hidden_or_replaced_press(cx: &mut TestAppContext) {
         view.update(cx, |a, cx| a.filter_files(cx));
         w.render_frame(cx);
         w.dispatch_event(up(), cx);
+        check_open(view.read(cx), w, 8);
+        let generation = view.read(cx).open_generation;
+        w.dispatch_event(down(false), cx);
+        w.dispatch_event(down(true), cx);
+        w.dispatch_event(up(), cx);
+        assert!(view.read(cx).loading_request.is_some());
+        view.update(cx, |a, _| a.cancel_source_selection());
+        w.dispatch_event(down(true), cx);
+        w.dispatch_event(up(), cx);
+        assert_eq!(view.read(cx).open_generation, generation + 2);
         assert!(view.read(cx).loading_request.is_none());
     });
 }
@@ -642,7 +795,7 @@ fn commits_group_the_tree_and_each_opens_alone(cx: &mut TestAppContext) {
     .unwrap();
     filter(cx, "", 4, 1);
 
-    open(cx, &|app, cx| app.open_commit(1, cx));
+    open(cx, &|app, cx| app.open_commit(1, None, cx));
     cx.update_window(window, |_, window, cx| {
         workbench.update(cx, |app, _| {
             let s = &app.active.as_ref().unwrap().snapshot;
@@ -670,7 +823,7 @@ fn commits_group_the_tree_and_each_opens_alone(cx: &mut TestAppContext) {
             cx,
         );
     });
-    open(cx, &|app, cx| app.open_commit(0, cx));
+    open(cx, &|app, cx| app.open_commit(0, None, cx));
     cx.update_window(window, |_, _, cx| {
         workbench.update(cx, |app, _| {
             let s = &app.active.as_ref().unwrap().snapshot;

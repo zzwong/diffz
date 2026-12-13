@@ -176,6 +176,7 @@ impl Workbench {
                         entry.excerpt = Some(excerpt(("draft-code", index), source, skin));
                     }
                     entry.body = Some(Body::Plain(preview(&d.body, 100)));
+                    entry.navigation = true;
                     entry.press = Some(press(cx, move |a, w, c| a.select_draft(id.clone(), w, c)));
                     out.push(item(entry, skin, budget, &active.comments_list));
                 }
@@ -214,6 +215,7 @@ impl Workbench {
                         preview(&visible_markdown(&t.body), 180),
                     ));
                     entry.notes.push(messages(count));
+                    entry.navigation = true;
                     entry.press = Some(press(cx, move |a, w, c| a.show_thread(root, w, c)));
                     if let Some(go_label) = go_label {
                         entry.footer.push((

@@ -92,6 +92,7 @@ pub(super) struct Item {
     pub selected: bool,
     pub focus_key: Option<ElementId>,
     pub press: Option<ClickHandler>,
+    pub navigation: bool,
     pub footer: Vec<(crate::design::Button, ClickHandler)>,
 }
 
@@ -111,6 +112,7 @@ impl Item {
             selected: false,
             focus_key: None,
             press: None,
+            navigation: false,
             footer: Vec::new(),
         }
     }
@@ -233,16 +235,22 @@ pub(super) fn item(item: Item, skin: Skin, budget: usize, list: &super::PanelLis
             main = main.rounded_b_none();
         }
         main = with_ring(main, focus_ring(skin, on), Shown::Live);
-        list.page_item(item.id, item.focus_key, move |handle| {
-            let opener = handle.clone();
-            tab_stop(main, Some(handle))
-                .on_click(move |event, window, cx| {
-                    opener.focus(window, cx);
-                    press(event, window, cx);
-                })
-                .into_any_element()
-        })
-        .expanded(item.selected)
+        let row = list
+            .page_item(item.id, item.focus_key, move |handle| {
+                let opener = handle.clone();
+                tab_stop(main, Some(handle))
+                    .on_click(move |event, window, cx| {
+                        opener.focus(window, cx);
+                        press(event, window, cx);
+                    })
+                    .into_any_element()
+            })
+            .expanded(item.selected);
+        if item.navigation {
+            row.navigation()
+        } else {
+            row
+        }
         .into_any_element()
     } else {
         main.into_any_element()

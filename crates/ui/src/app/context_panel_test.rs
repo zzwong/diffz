@@ -282,12 +282,12 @@ fn summary_release_elsewhere_leaves_the_next_press_available(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
-fn summary_enter_requires_a_fresh_press_after_clipping(cx: &mut TestAppContext) {
+fn summary_enter_follows_the_focused_shortcut_after_clipping(cx: &mut TestAppContext) {
     clipped_summary(cx, "enter");
 }
 
 #[gpui_kit::test]
-fn summary_space_requires_a_fresh_press_after_clipping(cx: &mut TestAppContext) {
+fn summary_space_follows_the_focused_shortcut_after_clipping(cx: &mut TestAppContext) {
     clipped_summary(cx, "space");
 }
 
@@ -314,7 +314,6 @@ fn clipped_summary(cx: &mut TestAppContext, key: &'static str) {
                     w.press("tab", c);
                 }
                 assert_description_ring(w, id.clone());
-                let focus = w.focused(c).unwrap();
                 let keystroke = Keystroke::parse(key).unwrap();
                 let down = |is_held| {
                     KeyDownEvent {
@@ -357,22 +356,10 @@ fn clipped_summary(cx: &mut TestAppContext, key: &'static str) {
                     w.dispatch_event(down(held), c);
                     settle(w, c);
                 }
-                w.dispatch_event(up(), c);
-                w.dispatch_event(down(true), c);
-                w.dispatch_event(up(), c);
-                settle(w, c);
-                assert_eq!(
-                    app.read(c).shown_kind(),
-                    ContextKind::Description,
-                    "{id} {when}"
-                );
-                assert!(focus.is_focused(w));
-                assert_description_ring(w, id.clone());
-                w.dispatch_event(down(false), c);
-                w.dispatch_event(down(true), c);
+                assert_eq!(app.read(c).shown_kind(), ContextKind::Description);
                 w.dispatch_event(up(), c);
                 settle(w, c);
-                assert_eq!(app.read(c).shown_kind(), kind);
+                assert_eq!(app.read(c).shown_kind(), kind, "{id} {when}");
                 assert!(app.read(c).context_selector.is_focused(w));
             });
         }
@@ -588,6 +575,7 @@ fn sessions_reveal_each_copy_action_after_keys_and_wheel_scrolling(cx: &mut Test
 #[gpui_kit::test]
 fn description_reveals_commit_actions_in_a_long_range(cx: &mut TestAppContext) {
     use diffz_core::commits::{CommitInfo, CommitList};
+    cx.update(crate::commands::bind);
     let mut review = opened("greeting.txt", "Hello");
     review.snapshot.overview.commits = Some(CommitList {
         root: Some("demo".into()),
@@ -603,7 +591,7 @@ fn description_reveals_commit_actions_in_a_long_range(cx: &mut TestAppContext) {
             })
             .collect(),
     });
-    let (_, visual) = description(review, cx);
+    let (app, visual) = description(review, cx);
     visual.update(|window, cx| {
         for key in ["down", "down", "tab", "tab"] {
             window.press(key, cx);
@@ -614,13 +602,27 @@ fn description_reveals_commit_actions_in_a_long_range(cx: &mut TestAppContext) {
             assert_eq!(window.find(action).focused(), Some(true));
             assert_description_ring(window, action);
         }
-        activation::hide_and_reveal(
-            window,
-            cx,
-            "description",
-            ("commit-action", 19usize),
-            "home",
-        );
+        for key in ["enter", "space"] {
+            window.press("home", cx);
+            assert!(!window.find(("commit-action", 19usize)).visible());
+            window.press(key, cx);
+            settle(window, cx);
+            assert_description_ring(window, ("commit-action", 19usize));
+            super::commits_test::expect_open(&app, cx, 19);
+        }
+        app.update(cx, |a, _| {
+            a.services = std::sync::Arc::new(super::rich_ownership_test::Offline {
+                next: Some(opened("next.txt", "Next")),
+                ..Default::default()
+            });
+        });
+        window.press("enter", cx);
+    });
+    visual.run_until_parked();
+    visual.update(|w, cx| {
+        assert!(app.read(cx).diff_focus.is_focused(w));
+        w.press("f1", cx);
+        assert_eq!(app.read(cx).panel, super::Panel::Keys);
     });
 }
 
@@ -831,11 +833,11 @@ fn description_reveals_release_actions_and_notes(cx: &mut TestAppContext) {
         for key in ["down", "down", "tab", "tab"] {
             window.press(key, cx);
         }
-        for id in [
-            "release-actions",
-            "release-actions",
-            "release-actions",
-            "release-disclosure",
+        for (id, protected) in [
+            ("release-actions", false),
+            ("release-actions", true),
+            ("release-actions", true),
+            ("release-disclosure", false),
         ] {
             window.press("end", cx);
             let item = (id, 0usize);
@@ -843,7 +845,18 @@ fn description_reveals_release_actions_and_notes(cx: &mut TestAppContext) {
             window.press("tab", cx);
             assert_eq!(window.find(item).focused(), Some(true));
             assert_description_ring(window, item);
-            activation::hide_and_reveal(window, cx, "description", item, "end");
+            if protected {
+                activation::hide_and_reveal(window, cx, "description", item, "end");
+            } else {
+                window.press("end", cx);
+                window.press("space", cx);
+                settle(window, cx);
+                assert_description_ring(window, item);
+                assert!(
+                    app.read(cx).release_filter.is_some() || !app.read(cx).release_notes.is_empty()
+                );
+                window.press("enter", cx);
+            }
             assert!(app.read(cx).release_notes.is_empty());
             assert_eq!(app.read(cx).release_filter, None);
         }
@@ -857,7 +870,8 @@ fn description_reveals_release_actions_and_notes(cx: &mut TestAppContext) {
         assert_eq!(app.read(cx).release_filter, Some(0));
         window.press("shift-tab", cx);
         assert_eq!(window.find("release-reset").focused(), Some(true));
-        activation::hide_and_reveal(window, cx, "description", "release-reset", "end");
+        window.press("end", cx);
+        assert!(!window.find("release-reset").visible());
         assert_eq!(app.read(cx).release_filter, Some(0));
         window.press("enter", cx);
         settle(window, cx);
@@ -1206,7 +1220,7 @@ fn scrolled_threads_open_by_keyboard_and_return_to_the_visible_opener(cx: &mut T
 }
 
 #[gpui_kit::test]
-fn resize_keeps_a_wheel_hidden_thread_out_of_view_and_inert(cx: &mut TestAppContext) {
+fn a_wheel_hidden_thread_stays_put_until_enter_after_resize(cx: &mut TestAppContext) {
     let (app, visual) = narrow_comments(threaded_review(), cx);
     let list = "overview-scroll-comments";
     let first = ("overview-thread", 0usize);
@@ -1227,9 +1241,9 @@ fn resize_keeps_a_wheel_hidden_thread_out_of_view_and_inert(cx: &mut TestAppCont
         assert!(!w.find(first).visible());
         w.press("enter", cx);
         settle(w, cx);
-        assert!(app.read(cx).thread_root.is_none());
-        assert_eq!(offset(w), away);
-        w.press("home", cx);
+        assert_eq!(app.read(cx).thread_root, Some(1));
+        w.press("escape", cx);
+        settle(w, cx);
         assert_visible_focus(w, list, first);
     });
 }
@@ -1258,8 +1272,10 @@ fn growing_comments_do_not_pull_a_wheel_hidden_opener_back_into_view(cx: &mut Te
         assert!(w.find(opener).bounds().top() > before);
         assert_eq!(w.find(opener).focused(), Some(true));
         w.press("enter", cx);
-        assert!(app.read(cx).thread_root.is_none());
-        assert_eq!(w.find(list).focused(), Some(true));
+        assert_eq!(app.read(cx).thread_root, Some(7));
+        w.press("escape", cx);
+        settle(w, cx);
+        assert_visible_focus(w, list, opener);
     });
 }
 
@@ -1425,7 +1441,7 @@ fn paging_from_the_last_thread_into_conversation_keeps_focus_usable(cx: &mut Tes
 }
 
 #[gpui_kit::test]
-fn passive_pages_and_wheel_reading_do_not_activate_hidden_threads(cx: &mut TestAppContext) {
+fn passive_pages_move_focus_but_wheel_reading_keeps_the_thread_opener(cx: &mut TestAppContext) {
     for key in ["end", "wheel"] {
         let (app, visual) = narrow_comments(threads_then_conversation(1, 16), cx);
         visual.update(|w, cx| {
@@ -1439,12 +1455,20 @@ fn passive_pages_and_wheel_reading_do_not_activate_hidden_threads(cx: &mut TestA
             settle(w, cx);
             let away = w.find(first).bounds();
             assert!(!w.find(first).visible());
-            for key in ["enter", "space"] {
-                w.press(key, cx);
+            if key == "wheel" {
+                w.press("space", cx);
+                assert_eq!(app.read(cx).thread_root, Some(1));
+                w.press("escape", cx);
                 settle(w, cx);
-                assert!(app.read(cx).thread_root.is_none());
-                assert_eq!(w.find(first).bounds(), away);
-                assert_eq!(w.find(list).focused(), Some(true));
+                assert_visible_focus(w, list, first);
+            } else {
+                for key in ["enter", "space"] {
+                    w.press(key, cx);
+                    settle(w, cx);
+                    assert!(app.read(cx).thread_root.is_none());
+                    assert_eq!(w.find(first).bounds(), away);
+                    assert_eq!(w.find(list).focused(), Some(true));
+                }
             }
             w.press("home", cx);
             assert_visible_focus(w, list, first);

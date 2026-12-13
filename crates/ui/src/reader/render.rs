@@ -23,6 +23,8 @@ fn find_count(query_empty: bool, shown: usize, hits: usize) -> Option<String> {
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         diffz_core::timing::mark_once("first render");
+        self.browser
+            .restore_focus(&mut self.return_focus, window, cx);
         // An offer can disappear before the next revision finishes saving.
         if (std::mem::take(&mut self.focus_diff_after_install)
             || (self.offered.is_none() && self.revision_focus.is_focused(window)))
