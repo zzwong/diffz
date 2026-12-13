@@ -1206,14 +1206,7 @@ impl Workbench {
             let job_cancel = cancel.clone();
             let loaded = cx
                 .background_spawn(async move {
-                    diffz_core::revisions::load(
-                        &snapshot,
-                        &requests,
-                        |file, side| {
-                            services.read_file(&snapshot, &file.id, side, job_cancel.clone())
-                        },
-                        &job_cancel,
-                    )
+                    services.load_revisions(&snapshot, &requests, &job_cancel)
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
