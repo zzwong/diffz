@@ -1,4 +1,5 @@
 //! Git input is read-only. It does not check out files, alter the index, run hooks, textconv, or diff drivers.
+pub(crate) mod scope;
 use crate::{
     Result,
     process::{ProcessRequest, Runner},
@@ -32,10 +33,14 @@ pub enum LocalMode {
 }
 pub struct LocalGit {
     program: PathBuf,
+    pinned_since: Option<std::time::Instant>,
 }
 impl LocalGit {
     pub fn new(program: PathBuf) -> Self {
-        Self { program }
+        Self {
+            program,
+            pinned_since: None,
+        }
     }
     pub fn program(&self) -> &Path {
         &self.program
@@ -60,8 +65,15 @@ impl LocalGit {
             "-C",
         ]);
         r.args.push(root.as_os_str().into());
-        r.args.extend(args);
         r.deadline = Duration::from_secs(60);
+        if let Some(start) = self.pinned_since {
+            Self::restrict(&mut r);
+            r.deadline = r
+                .deadline
+                .checked_sub(start.elapsed())
+                .ok_or("Git comparison deadline exceeded")?;
+        }
+        r.args.extend(args);
         for key in [
             "GIT_DIR",
             "GIT_WORK_TREE",
@@ -112,6 +124,7 @@ impl LocalGit {
         &self,
         root: &Path,
         extra: Vec<OsString>,
+        attr_source: Option<&str>,
         cancel: Cancellation,
     ) -> Result<PatchReport> {
         let mut args: Vec<OsString> = [
@@ -132,6 +145,11 @@ impl LocalGit {
         .into_iter()
         .map(Into::into)
         .collect();
+        if let Some(oid) = attr_source {
+            // A worktree .gitmodules can override diff.ignoreSubmodules, but not this flag.
+            args.insert(0, format!("--attr-source={oid}").into());
+            args.push("--ignore-submodules=none".into());
+        }
         args.extend(extra);
         Ok(parse_patch(
             &self.run(root, args, cancel)?,
@@ -215,6 +233,7 @@ impl LocalGit {
                 let patch = self.patch(
                     &root,
                     vec![common.clone().into(), head_oid.clone().into(), "--".into()],
+                    None,
                     cancel.clone(),
                 )?;
                 let mut s = Snapshot::with_origin(
@@ -224,6 +243,7 @@ impl LocalGit {
                     vec![],
                     format!("git:{root:?}:{common}:{head_oid}"),
                 );
+                s.local_head = Some(head_oid.clone());
                 // The root and fixed object IDs distinguish sessions with matching patch text.
                 s.title
                     .push_str(&format!(" · {} → {}", &common[..12], &head_oid[..12]));
@@ -255,6 +275,7 @@ impl LocalGit {
                         } else {
                             vec!["--".into()]
                         },
+                        None,
                         cancel.clone(),
                     )?;
                     if !staged {
@@ -267,6 +288,7 @@ impl LocalGit {
                         } else {
                             vec!["--".into()]
                         },
+                        None,
                         cancel.clone(),
                     )?;
                     if !staged {
@@ -815,7 +837,7 @@ fn os_path(path: &RepoPath) -> Result<OsString> {
     Ok(path.utf8()?.into())
 }
 /// Git's object ID for a blob holding `bytes`, in the hash its `len`-digit IDs use.
-fn blob_id(bytes: &[u8], len: usize) -> String {
+pub(crate) fn blob_id(bytes: &[u8], len: usize) -> String {
     let header = format!("blob {}\0", bytes.len());
     let hash: Vec<u8> = if len == 64 {
         use sha2::Digest as _;

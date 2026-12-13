@@ -563,6 +563,9 @@ pub struct Snapshot {
     /// Outside the identity: the origin already names the root, and older saves lack this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local: Option<LocalRepository>,
+    /// For a local compare, a convenience copy of the full head bound into `origin`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_head: Option<String>,
 }
 /// How a local review was captured, which decides where its head side is read from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -647,6 +650,7 @@ impl Snapshot {
             overview: Default::default(),
             warnings: vec![],
             local: None,
+            local_head: None,
         }
     }
     fn identity(patch: &PatchReport, remote: Option<&RemoteTarget>, origin: &str) -> SnapshotId {
@@ -685,7 +689,10 @@ impl Snapshot {
         }
     }
     pub fn verify_identity(&self) -> bool {
-        self.id == Self::identity(&self.patch, self.remote.as_ref(), &self.origin)
+        self.matches_patch(&self.patch)
+    }
+    pub fn matches_patch(&self, patch: &PatchReport) -> bool {
+        self.id == Self::identity(patch, self.remote.as_ref(), &self.origin)
     }
     pub fn file(&self, id: &FileId) -> Option<&crate::patch::FileChange> {
         self.patch.files.iter().find(|f| &f.id == id)

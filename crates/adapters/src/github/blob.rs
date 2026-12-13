@@ -135,7 +135,7 @@ fn conflicting_blob(file: &FileChange, entry: &Value, deleted: bool) -> bool {
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case(oid))
 }
 
-fn matches_listing(file: &FileChange, entry: &Value, fallback: bool) -> bool {
+pub(super) fn matches_listing(file: &FileChange, entry: &Value, fallback: bool) -> bool {
     if conflicting_blob(file, entry, file.kind == ChangeKind::Deleted) {
         return false;
     }

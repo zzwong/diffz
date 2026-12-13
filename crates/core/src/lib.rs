@@ -22,6 +22,7 @@ pub mod registry;
 pub mod review;
 pub mod revisions;
 pub mod rich;
+pub mod scope;
 pub mod session;
 pub mod syntax;
 pub mod theme;
