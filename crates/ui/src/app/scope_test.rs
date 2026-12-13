@@ -587,6 +587,27 @@ fn acknowledge(cx: &mut TestAppContext, prior: &str, head: &str, linked: bool) {
     assert_eq!(counts, (2, if linked { 1 } else { 2 }));
 }
 
+const PENDING_SAVE: &str = "Wait for saving to finish, then try again.";
+const FAILED_SAVE: &str = "Save failed. Press Esc, then choose Retry Saving.";
+
+fn assert_save_notice(
+    cx: &mut VisualTestContext,
+    app: &Entity<Workbench>,
+    reason: &str,
+    action: &str,
+) {
+    settle(cx);
+    let notice = cx.debug_bounds("scope-blocker").unwrap();
+    let picker = cx.debug_bounds("scope-picker").unwrap();
+    assert_eq!(picker.intersect(&notice), notice);
+    cx.update(|w, c| {
+        assert_eq!(app.read(c).scope_save_blocker().unwrap().1, reason);
+        app.read(c).scope.assert_save_visible();
+        let row = w.find_by_label(action);
+        assert!(row.visible() && row.bounds().bottom() <= notice.top());
+    });
+}
+
 #[gpui_kit::test]
 fn a_view_save_during_the_last_acknowledgment_requires_a_fresh_press(cx: &mut TestAppContext) {
     let h = History::setup(&["renames"]);
@@ -612,14 +633,18 @@ fn a_view_save_during_the_last_acknowledgment_requires_a_fresh_press(cx: &mut Te
         w.render_frame(c);
         app.read(c).scope.assert_pointer(1, 0);
     });
-    settle(cx);
+    assert_save_notice(cx, &app, PENDING_SAVE, "Acknowledge and Mark Done");
     assert_eq!(completions(), 1);
+    // A press begun while saving cannot become consent on release.
+    cx.update(|w, c| w.key_down("space", false, c));
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(300));
     settle(cx);
+    assert!(cx.debug_bounds("scope-blocker").is_none());
     cx.update(|w, c| {
         assert_eq!(app.read(c).scope_blocker(), None);
         app.read(c).scope.assert_pointer(1, 0);
+        w.key_up("space", c);
         w.key_down("enter", true, c);
         w.key_up("enter", c);
     });
@@ -628,6 +653,130 @@ fn a_view_save_during_the_last_acknowledgment_requires_a_fresh_press(cx: &mut Te
     keys(cx, "enter");
     cx.update(|_, c| app.read(c).scope.assert_done_disabled());
     assert_eq!(completions(), 2);
+}
+
+fn failed_view_save(cx: &mut TestAppContext, pointer: bool, constrained: bool) {
+    let h = History::new();
+    if pointer {
+        fs::write(
+            h.dir.path().join("repo/.gitmodules"),
+            "[submodule \"sub\"]\npath = sub\nignore = all\n",
+        )
+        .unwrap();
+    }
+    let mut request = h.local("K");
+    if constrained && let OpenRequest::LocalGit { root, .. } = &mut request {
+        // Wrap the source until the selected group reaches the bottom of the scroll mask.
+        let folder = format!("{}project/", "workspace ".repeat(14));
+        let parent = h.dir.path().join(folder.repeat(6));
+        fs::create_dir_all(&parent).unwrap();
+        let nested = parent.join("repo");
+        fs::rename(&*root, &nested).unwrap();
+        *root = nested;
+    }
+    let (app, cx) = install(cx, &h, request);
+    if constrained {
+        cx.simulate_resize(size(px(780.), px(520.)));
+    }
+    let (path, action) = if pointer {
+        (
+            "s end enter down enter end enter down",
+            "Acknowledge and Mark Done",
+        )
+    } else {
+        ("s end enter down", "Mark Review Done")
+    };
+    keys(cx, path);
+    let db = rusqlite::Connection::open(h.dir.path().join("state/review.sqlite3")).unwrap();
+    let count = || {
+        db.query_row("SELECT count(*) FROM local_completions", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    db.execute_batch(
+        "CREATE TRIGGER fail_view BEFORE INSERT ON views BEGIN SELECT RAISE(ABORT, 'full'); END;",
+    )
+    .unwrap();
+    cx.update(|w, c| {
+        app.read(c).scope.assert_save_visible();
+        w.key_down("enter", false, c);
+        app.update(c, |a, c| a.schedule_view_save(c));
+        w.key_up("enter", c);
+        w.render_frame(c);
+        app.read(c).scope.assert_save_visible();
+    });
+    assert_save_notice(cx, &app, PENDING_SAVE, action);
+    let target = cx.update(|w, _| w.find_by_label(action).bounds().center());
+    cx.simulate_click(target, Default::default());
+    let flush = |cx: &mut VisualTestContext| {
+        settle(cx);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+        settle(cx);
+    };
+    flush(cx);
+    assert_save_notice(cx, &app, FAILED_SAVE, action);
+    cx.simulate_resize(size(px(900.), px(620.)));
+    keys(cx, "enter");
+    assert_save_notice(cx, &app, FAILED_SAVE, action);
+    let target = cx.update(|w, _| w.find_by_label(action).bounds().center());
+    cx.simulate_click(target, Default::default());
+    assert_save_notice(cx, &app, FAILED_SAVE, action);
+    cx.update(|w, c| {
+        let a = app.read(c);
+        assert!(a.can_retry_saves() && a.panel_focus.is_focused(w));
+        if pointer {
+            a.scope.assert_pointer(0, 0);
+        }
+    });
+    assert_eq!(count(), 0);
+    db.execute_batch("DROP TRIGGER fail_view").unwrap();
+    keys(cx, "escape");
+    assert!(cx.debug_bounds("scope-blocker").is_none());
+    let retry = cx.update(|w, c| {
+        assert!(app.read(c).diff_focus.is_focused(w));
+        w.find_by_label("Retry Saving").bounds().center()
+    });
+    cx.simulate_click(retry, Default::default());
+    flush(cx);
+    cx.update(|_, c| assert_eq!(app.read(c).scope_blocker(), None));
+    keys(cx, path);
+    assert!(cx.debug_bounds("scope-blocker").is_none());
+    cx.update(|_, c| app.update(c, |a, c| a.schedule_view_save(c)));
+    assert_save_notice(cx, &app, PENDING_SAVE, action);
+    let target = cx.update(|w, _| w.find_by_label(action).bounds().center());
+    cx.simulate_mouse_down(target, MouseButton::Left, Default::default());
+    flush(cx);
+    assert!(cx.debug_bounds("scope-blocker").is_none());
+    cx.simulate_mouse_up(target, MouseButton::Left, Default::default());
+    settle(cx);
+    second_click(cx, action);
+    assert_eq!(count(), 0);
+    cx.simulate_click(target, Default::default());
+    settle(cx);
+    cx.update(|_, c| app.read(c).scope.assert_done_disabled());
+    assert_eq!(count(), 1);
+}
+
+#[gpui_kit::test]
+fn failed_view_save_on_confirm_can_be_retried(cx: &mut TestAppContext) {
+    failed_view_save(cx, false, false);
+}
+
+#[gpui_kit::test]
+fn failed_view_save_on_acknowledgment_can_be_retried(cx: &mut TestAppContext) {
+    failed_view_save(cx, true, false);
+}
+
+#[gpui_kit::test]
+fn save_notice_keeps_confirm_visible_at_minimum_size(cx: &mut TestAppContext) {
+    failed_view_save(cx, false, true);
+}
+
+#[gpui_kit::test]
+fn save_notice_keeps_acknowledgment_visible_at_minimum_size(cx: &mut TestAppContext) {
+    failed_view_save(cx, true, true);
 }
 
 #[gpui_kit::test]
