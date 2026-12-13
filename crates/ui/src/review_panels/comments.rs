@@ -240,10 +240,7 @@ impl Workbench {
                                 return (!plain.trim().is_empty())
                                     .then(|| Body::Plain(preview(plain, 180)));
                             }
-                            // Flattening a fence turns its language into inline code.
-                            let source = if group.gitlab_removal(&active.snapshot)
-                                && text.source.contains("```suggestion")
-                            {
+                            let source = if text.fenced_preview {
                                 let mut excerpt: String = text.source.chars().take(180).collect();
                                 if excerpt.len() < text.source.len() {
                                     excerpt.push('…');

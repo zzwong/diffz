@@ -40,6 +40,8 @@ pub struct ThreadProse {
     pub source: String,
     /// Flattening Markdown would turn definitions into visible text on the card.
     pub plain_preview: Option<String>,
+    /// Keep line breaks so a code fence doesn't turn into inline text.
+    pub fenced_preview: bool,
 }
 
 impl From<String> for ThreadProse {
@@ -47,6 +49,7 @@ impl From<String> for ThreadProse {
         Self {
             source,
             plain_preview: None,
+            fenced_preview: false,
         }
     }
 }
@@ -57,16 +60,27 @@ impl From<&str> for ThreadProse {
     }
 }
 
+#[derive(Clone, Copy)]
+enum FenceMode {
+    Bare,
+    Gitlab,
+    GitlabRemoval,
+}
+
 impl super::ThreadGroup {
-    /// Only a verified deletion rules out suggestions for the whole discussion.
-    /// Stale or incomplete positions still show proposals.
-    pub fn gitlab_removal(&self, snapshot: &Snapshot) -> bool {
-        self.unique_root
-            && self.end_kind == Some(crate::patch::RowKind::Removed)
-            && snapshot
-                .remote
-                .as_ref()
-                .is_some_and(|r| r.provider == ProviderId::GITLAB)
+    fn fence_mode(&self, snapshot: &Snapshot) -> FenceMode {
+        if snapshot
+            .remote
+            .as_ref()
+            .is_none_or(|r| r.provider != ProviderId::GITLAB)
+        {
+            FenceMode::Bare
+        } else if self.unique_root && self.end_kind == Some(crate::patch::RowKind::Removed) {
+            // Only a verified deletion rules out suggestions for the discussion.
+            FenceMode::GitlabRemoval
+        } else {
+            FenceMode::Gitlab
+        }
     }
 }
 
@@ -97,13 +111,8 @@ impl ThreadIndex {
             if let Some(group) = self.group(comment.root_id)
                 && group.line_thread
                 && comment.body.contains("```suggestion")
-                && !group.gitlab_removal(snapshot)
             {
-                let gitlab = snapshot
-                    .remote
-                    .as_ref()
-                    .is_some_and(|r| r.provider == ProviderId::GITLAB);
-                parts(&comment.body, gitlab)
+                parts(&comment.body, group.fence_mode(snapshot))
             } else {
                 vec![ThreadPart::Markdown(visible_markdown(&comment.body).into())]
             }
@@ -111,7 +120,7 @@ impl ThreadIndex {
     }
 }
 
-fn parts(body: &str, gitlab: bool) -> Vec<ThreadPart> {
+fn parts(body: &str, mode: FenceMode) -> Vec<ThreadPart> {
     let Ok(root) = markdown::to_mdast(body, &markdown::ParseOptions::gfm()) else {
         return vec![ThreadPart::Markdown("Markdown preview unavailable".into())];
     };
@@ -133,20 +142,39 @@ fn parts(body: &str, gitlab: bool) -> Vec<ThreadPart> {
         })
         .collect();
     let mut parts = Vec::new();
+    let mut omitted_label = false;
     let Some(tail) = shared_text(body, &root, |at, literal, prose| {
         if let Some(&dangling) = candidates.get(&at)
-            && let Some(change) = replacement(literal, gitlab, dangling)
+            && let Some(fence) = suggestion_fence(literal, mode, dangling)
         {
+            if matches!(mode, FenceMode::GitlabRemoval) {
+                // The Markdown renderer paints language labels over the first
+                // line. This tag isn't a language. Keep both fences and the code.
+                omitted_label = true;
+                prose.push_str(&literal[..fence.label.start]);
+                prose.push_str(&literal[fence.label.end..]);
+                return;
+            }
             if !prose.is_empty() {
                 parts.push(ThreadPart::Markdown(std::mem::take(prose).into()));
             }
-            parts.push(ThreadPart::Suggestion(change));
+            parts.push(ThreadPart::Suggestion(Replacement {
+                text: fence.lines.into(),
+                offsets: fence.offsets,
+            }));
         } else {
             prose.push_str(literal);
         }
     }) else {
         return vec![ThreadPart::Markdown("Markdown preview unavailable".into())];
     };
+    if matches!(mode, FenceMode::GitlabRemoval) {
+        let fenced_preview = omitted_label || tail.text.contains("```suggestion");
+        return vec![ThreadPart::Markdown(ThreadProse {
+            fenced_preview,
+            ..tail.text.into()
+        })];
+    }
     if !tail.text.is_empty() {
         parts.push(ThreadPart::Markdown(tail.text.into()));
     }
@@ -285,19 +313,27 @@ fn dangling_fence(next: &Node, body: &str) -> Option<usize> {
     .then_some(width)
 }
 
-fn replacement(literal: &str, gitlab: bool, dangling: Option<usize>) -> Option<Replacement> {
+struct SuggestionFence<'a> {
+    label: std::ops::Range<usize>,
+    lines: &'a str,
+    offsets: Option<(u32, u32)>,
+}
+
+fn suggestion_fence(
+    literal: &str,
+    mode: FenceMode,
+    dangling: Option<usize>,
+) -> Option<SuggestionFence<'_>> {
     // The node starts at the first backtick, after Markdown indentation. Its
     // value, unlike this slice, has already lost indentation and line endings.
     let (open, rest) = literal.split_once('\n')?;
     let info = open.trim_start_matches('`');
     let width = open.len() - info.len();
     let info = info.trim_end_matches([' ', '\t', '\r']);
-    let offsets = if gitlab {
-        Some(offsets(info)?)
-    } else if info == "suggestion" {
-        None
-    } else {
-        return None;
+    let offsets = match mode {
+        FenceMode::Gitlab | FenceMode::GitlabRemoval => Some(offsets(info)?),
+        FenceMode::Bare if info == "suggestion" => None,
+        FenceMode::Bare => return None,
     };
     let (lines, close) = rest.split_at(rest.rfind('\n').map_or(0, |i| i + 1));
     if width < 3 || bare_fence(close) < width {
@@ -313,8 +349,9 @@ fn replacement(literal: &str, gitlab: bool, dangling: Option<usize>) -> Option<R
     {
         return None;
     }
-    Some(Replacement {
-        text: lines.into(),
+    Some(SuggestionFence {
+        label: width..width + info.len(),
+        lines,
         offsets,
     })
 }
@@ -324,7 +361,7 @@ mod tests {
     use super::{ThreadPart::*, *};
 
     fn parts(body: &str) -> Vec<ThreadPart> {
-        super::parts(body, false)
+        super::parts(body, FenceMode::Bare)
     }
 
     fn change(text: &str) -> ThreadPart {
@@ -472,7 +509,7 @@ mod tests {
             "suggestion:-0+4294967295",
         ] {
             let body = format!("```{info}\n```");
-            let projected = super::parts(&body, true);
+            let projected = super::parts(&body, FenceMode::Gitlab);
             let [Suggestion(proposal)] = projected.as_slice() else {
                 panic!("{body}")
             };
@@ -513,14 +550,17 @@ mod tests {
             "-1&#43;2",
         ] {
             let body = format!("```suggestion:{suffix}\nexample\n```");
-            assert_eq!(super::parts(&body, true), [Markdown(body.into())]);
+            assert_eq!(
+                super::parts(&body, FenceMode::Gitlab),
+                [Markdown(body.into())]
+            );
         }
     }
 
     #[test]
     fn gitlab_changes_cannot_supply_or_expose_reference_definitions() {
         let body = "[Go][id] [missing]\n\n   ````suggestion:-0+1\n[id]: #code\n````\n\n<!-- note -->[missing]: #secret\n\n[id]: #original";
-        let projected = super::parts(body, true);
+        let projected = super::parts(body, FenceMode::Gitlab);
         let [Markdown(first), Suggestion(_), Markdown(_)] = projected.as_slice() else {
             panic!()
         };
