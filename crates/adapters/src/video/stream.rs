@@ -14,7 +14,11 @@ use std::{
 #[cfg(test)]
 mod tests;
 
-pub(super) struct Ffmpeg(pub PathBuf);
+#[derive(Clone)]
+pub(super) struct Ffmpeg {
+    pub path: PathBuf,
+    pub codec: &'static str,
+}
 
 impl video::Decoder for Ffmpeg {
     fn poster(&self, bytes: Vec<u8>, cancel: &Cancellation) -> Result<Poster> {
@@ -25,10 +29,10 @@ impl video::Decoder for Ffmpeg {
             return Err(Limit);
         }
         let times = mp4::inspect(&bytes)?;
-        let bgra = process::decode(&self.0, &bytes, Output::Poster(cancel))?;
+        let bgra = process::decode(self, &bytes, Output::Poster(cancel))?;
         let clip = times.map(|times| {
             Arc::new(Movie {
-                program: self.0.clone(),
+                program: self.clone(),
                 bytes,
                 times,
             }) as Arc<dyn Clip>
@@ -38,7 +42,7 @@ impl video::Decoder for Ffmpeg {
 }
 
 struct Movie {
-    program: PathBuf,
+    program: Ffmpeg,
     bytes: Vec<u8>,
     times: Box<[u32]>,
 }

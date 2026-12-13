@@ -1,6 +1,9 @@
 //! One synchronous owner for the whole child lifetime. No pipe pump or waiter
 //! survives its caller. Only stdout depends on presentation credit.
-use super::{Result, stream::Output};
+use super::{
+    Result,
+    stream::{Ffmpeg, Output},
+};
 use diffz_core::media::video::{FRAME_BYTES, Failure::*, HEIGHT, WIDTH};
 use std::{
     ffi::CString,
@@ -17,18 +20,56 @@ use std::{
 const STDERR_LIMIT: usize = 32 * 1024;
 const STALL: Duration = Duration::from_millis(2500);
 
-fn spawn(program: &Path, start: Option<usize>) -> io::Result<Child> {
+pub(super) fn decoders(program: &Path) -> Result<Vec<u8>> {
+    const LIMIT: usize = 128 * 1024;
+    let end = Instant::now() + Duration::from_secs(1);
+    let mut cmd = Command::new(program);
+    cmd.args(["-hide_banner", "-decoders"]).stdin(Stdio::null());
+    let mut owner = launch(cmd).map_err(|_| Unavailable)?;
+    let mut out = owner.child.stdout.take().ok_or(Unavailable)?;
+    let mut err = owner.child.stderr.take().ok_or(Unavailable)?;
+    let mut stdout = pipe(&out)?;
+    let mut stderr = pipe(&err)?;
+    let mut list = Vec::new();
+    loop {
+        let mut wait = end.checked_duration_since(Instant::now()).ok_or(Timeout)?;
+        if stdout < 0 && stderr < 0 {
+            if let Some(status) = owner.child.try_wait().map_err(|_| Decoder)? {
+                owner.reaped = true;
+                return status.success().then_some(list).ok_or(Decoder);
+            }
+            wait = wait.min(Duration::from_millis(5));
+        }
+        let mut fds = [watch(stdout, libc::POLLIN), watch(stderr, libc::POLLIN)];
+        poll(&mut fds, wait)?;
+        if fds[1].revents != 0 {
+            match err.read(&mut [0]) {
+                Ok(0) => stderr = -1,
+                Err(e) if pending(&e) => (),
+                _ => return Err(Decoder),
+            }
+        }
+        if fds[0].revents != 0 {
+            let mut buf = [0; 4096];
+            let cap = buf.len().min(LIMIT + 1 - list.len());
+            match out.read(&mut buf[..cap]) {
+                Ok(0) => stdout = -1,
+                Ok(n) if list.len() + n <= LIMIT => list.extend_from_slice(&buf[..n]),
+                Ok(_) => return Err(Limit),
+                Err(e) if pending(&e) => (),
+                _ => return Err(Decoder),
+            }
+        }
+    }
+}
+
+fn spawn(program: &Ffmpeg, start: Option<usize>) -> io::Result<Owner> {
     let filter = format!(
         "trim=start_frame={},scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease,pad={WIDTH}:{HEIGHT}:(ow-iw)/2:(oh-ih)/2,setsar=1",
         start.unwrap_or(0)
     );
-    let mut cmd = Command::new(program);
-    cmd.env_clear()
-        .current_dir("/")
-        .process_group(0)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    let mut cmd = Command::new(&program.path);
+    cmd.stdin(Stdio::piped());
     // No probe fallback. Older tools that lack a mandatory limit must fail.
     cmd.args([
         "-hide_banner",
@@ -49,7 +90,7 @@ fn spawn(program: &Path, start: Option<usize>) -> io::Result<Child> {
         "-format_whitelist",
         "mov",
         "-codec_whitelist",
-        "h264",
+        program.codec,
         "-f",
         "mov",
         "-enable_drefs",
@@ -66,12 +107,10 @@ fn spawn(program: &Path, start: Option<usize>) -> io::Result<Child> {
         "1048576",
         "-max_pixels",
         "1048576",
-        "-thread_queue_size",
-        "1",
         "-threads:v",
         "1",
         "-c:v",
-        "h264",
+        program.codec,
         "-noautorotate",
         "-err_detect",
         "explode",
@@ -99,8 +138,6 @@ fn spawn(program: &Path, start: Option<usize>) -> io::Result<Child> {
         "rawvideo",
         "-pix_fmt",
         "bgra",
-        "-thread_queue_size",
-        "1",
         "-max_muxing_queue_size",
         "4",
         "-muxing_queue_data_threshold",
@@ -112,6 +149,15 @@ fn spawn(program: &Path, start: Option<usize>) -> io::Result<Child> {
         cmd.args(["-frames:v", "1"]);
     }
     cmd.args(["-f", "rawvideo", "-protocol_whitelist", "pipe", "pipe:1"]);
+    launch(cmd)
+}
+
+fn launch(mut cmd: Command) -> io::Result<Owner> {
+    cmd.env_clear()
+        .current_dir("/")
+        .process_group(0)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     // Command's execvp can retry an unrecognized executable with /bin/sh,
     // even for an absolute path. Prepare everything for execve before forking.
     let args = std::iter::once(cmd.get_program())
@@ -148,7 +194,10 @@ fn spawn(program: &Path, start: Option<usize>) -> io::Result<Child> {
             Err(io::Error::last_os_error())
         });
     }
-    cmd.spawn()
+    Ok(Owner {
+        child: cmd.spawn()?,
+        reaped: false,
+    })
 }
 
 struct Owner {
@@ -186,6 +235,22 @@ fn watch(fd: RawFd, events: i16) -> libc::pollfd {
         revents: 0,
     }
 }
+fn poll(fds: &mut [libc::pollfd], wait: Duration) -> Result<()> {
+    // SAFETY: the slice covers all initialized descriptors. Negative descriptors
+    // disable closed pipes and stdout while waiting for credit.
+    if unsafe {
+        libc::poll(
+            fds.as_mut_ptr(),
+            fds.len() as _,
+            wait.as_millis() as i32 + 1,
+        )
+    } < 0
+        && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted
+    {
+        return Err(Decoder);
+    }
+    Ok(())
+}
 fn pending(error: &io::Error) -> bool {
     matches!(
         error.kind(),
@@ -208,7 +273,7 @@ fn control(output: &mut Output, credit: &mut bool) -> Result<()> {
     }
 }
 
-pub(super) fn decode(program: &Path, bytes: &[u8], output: Output) -> Result<Box<[u8]>> {
+pub(super) fn decode(program: &Ffmpeg, bytes: &[u8], output: Output) -> Result<Box<[u8]>> {
     let start = Instant::now();
     let mut bytes = bytes;
     let mut output = output;
@@ -224,10 +289,7 @@ pub(super) fn decode(program: &Path, bytes: &[u8], output: Output) -> Result<Box
     };
     let end = start + duration + Duration::from_secs(3);
     let mut deadline = start + STALL;
-    let mut owner = Owner {
-        child: spawn(program, first).map_err(|_| Unavailable)?,
-        reaped: false,
-    };
+    let mut owner = spawn(program, first).map_err(|_| Unavailable)?;
     #[cfg(test)]
     eprintln!("decoder pid {}", owner.child.id());
     let mut input = owner.child.stdin.take();
@@ -268,21 +330,7 @@ pub(super) fn decode(program: &Path, bytes: &[u8], output: Output) -> Result<Box
             watch(stderr, libc::POLLIN),
             watch(control_fd, libc::POLLIN),
         ];
-        // SAFETY: poll receives exactly the initialized array, with negative
-        // descriptors for closed pipes and for stdout while waiting for credit.
-        if unsafe {
-            libc::poll(
-                fds.as_mut_ptr(),
-                fds.len() as _,
-                wait.as_millis() as i32 + 1,
-            )
-        } < 0
-        {
-            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(Decoder);
-        }
+        poll(&mut fds, wait)?;
         if fds[3].revents != 0 {
             continue;
         }

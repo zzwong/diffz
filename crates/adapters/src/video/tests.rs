@@ -279,13 +279,63 @@ fn duration_requires_every_clock_and_every_sample() {
 }
 
 #[test]
-fn fractional_sample_durations_are_unsupported_even_when_the_total_is_exact() {
+fn fractional_samples_allow_only_a_still_and_require_complete_validation() {
     let mut bytes = clip();
     let table = find(&bytes, b"stts");
     // At 10,000 ticks per second, 40.1 ms and 159.9 ms still match all three clocks.
     put(&mut bytes, table + 12, 401);
     put(&mut bytes, table + 20, 1599);
-    assert_eq!(inspect(&bytes), Err(Unsupported));
+    assert_eq!(inspect(&bytes), Ok(None));
+    for (tag, offset, value, error) in [
+        (b"stts", 16, 0, Corrupt),
+        (b"stts", 16, 2, Corrupt),
+        (b"stts", 20, 0, Limit),
+        (b"stts", 20, 199, Limit),
+        (b"stts", 20, 10001, Limit),
+        (b"stts", 20, u32::MAX, Limit),
+        (b"mdhd", 16, 1999, Corrupt),
+        (b"tkhd", 20, 201, Corrupt),
+        (b"mvhd", 16, 199, Corrupt),
+        (b"mdat", 8, u32::MAX, Corrupt),
+    ] {
+        let mut b = bytes.clone();
+        put(&mut b, find(&bytes, tag) + offset, value);
+        assert_eq!(inspect(&b), Err(error), "{tag:?} {offset} {value}");
+    }
+}
+
+#[test]
+fn posters_compare_rational_clocks_without_rounding() {
+    let bytes = clip();
+    for rate in [30, 60, 61] {
+        let mut b = bytes.clone();
+        for (tag, offset, value) in [
+            (b"stts", 12, 1),
+            (b"stts", 20, 1),
+            (b"mvhd", 12, rate * 2),
+            (b"mvhd", 16, 4),
+            (b"tkhd", 20, 4),
+            (b"mdhd", 12, rate),
+            (b"mdhd", 16, 2),
+        ] {
+            put(&mut b, find(&bytes, tag) + offset, value);
+        }
+        assert_eq!(inspect(&b), if rate == 61 { Err(Limit) } else { Ok(None) });
+    }
+    // Fifteen seconds plus one media tick, even with no header durations.
+    let mut b = bytes.clone();
+    for (tag, offset, value) in [
+        (b"stsz", 8, 16),
+        (b"stts", 8, 15),
+        (b"stts", 12, 9900),
+        (b"stts", 20, 1501),
+        (b"mvhd", 16, 0),
+        (b"tkhd", 20, 0),
+        (b"mdhd", 16, 0),
+    ] {
+        put(&mut b, find(&bytes, tag) + offset, value);
+    }
+    assert_eq!(inspect(&b), Err(Limit));
 }
 
 #[test]

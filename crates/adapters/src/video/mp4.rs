@@ -233,54 +233,61 @@ fn timing(
         return Err(Corrupt);
     }
     let mut times = Vec::with_capacity(count + 1);
-    let mut total = 0;
-    times.push(total);
+    let scale = u64::from(media_scale);
+    let mut total = 0u64;
+    let mut samples = 0;
+    let mut timed = true;
+    times.push(0);
     for run in entries(table, 8)?.as_chunks::<8>().0 {
         let n = word(run, 0)? as usize;
-        let ticks = u64::from(word(run, 4)?) * 1000;
-        let scale = u64::from(media_scale);
-        if n == 0 || n > count + 1 - times.len() {
+        let ticks = u64::from(word(run, 4)?);
+        if n == 0 || n > count - samples {
             return Err(Corrupt);
         }
-        // Rounding even one valid sample can move a frame boundary.
-        if !ticks.is_multiple_of(scale) {
-            return Err(Unsupported);
-        }
-        let ms = ticks / scale;
-        if !(20..=1000).contains(&ms) {
+        samples += n;
+        // Only an exact 60 fps sample may fall below the 20 ms playback floor.
+        // The products of a 32-bit field and these constants fit in u64.
+        let millis = ticks * 1000;
+        if !(20 * scale..=1000 * scale).contains(&millis) && ticks * 60 != scale {
             return Err(Limit);
         }
+        // A fractional sample rules out playback, not validation of later runs.
+        timed &= millis.is_multiple_of(scale);
         for _ in 0..n {
-            total += ms as u32;
-            if total > MAX_MS {
+            total = total.checked_add(ticks).ok_or(Limit)?;
+            let elapsed = total.checked_mul(1000).ok_or(Limit)?;
+            if elapsed > u64::from(MAX_MS) * scale {
                 return Err(Limit);
             }
-            times.push(total);
+            if timed {
+                times.push((elapsed / scale) as u32);
+            }
         }
     }
-    if times.len() != count + 1 {
+    if samples != count {
         return Err(Corrupt);
     }
-    let mut known = true;
     for (duration, scale) in [
         (word(movie, 16)?, movie_scale),
         (word(track, 20)?, movie_scale),
         (word(media, 16)?, media_scale),
     ] {
         if duration == 0 || duration == u32::MAX {
-            known = false;
+            timed = false;
             continue;
         }
         // A coarse movie clock can place the end between ticks. Refuse either
         // adjacent tick without rounding or claiming the clocks contradict.
-        let difference = (u64::from(duration) * 1000).abs_diff(u64::from(total) * u64::from(scale));
+        // The sum of media ticks times a second 32-bit clock can exceed u64.
+        let difference = (u128::from(duration) * u128::from(media_scale))
+            .abs_diff(u128::from(total) * u128::from(scale));
         match difference {
             0 => (),
-            1..1000 => return Err(Unsupported),
+            d if d < u128::from(media_scale) => return Err(Unsupported),
             _ => return Err(Corrupt),
         }
     }
-    Ok(known.then(|| times.into_boxed_slice()))
+    Ok(timed.then(|| times.into_boxed_slice()))
 }
 
 fn word(bytes: &[u8], i: usize) -> Result<u32> {

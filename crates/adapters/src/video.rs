@@ -2,13 +2,19 @@
 use diffz_core::media::video::Decoder;
 use std::sync::Arc;
 
-/// Discovery never executes the tool. Do not offer a weaker subprocess on other platforms.
+/// Probe once before launching the desktop, or for `--doctor`. A tool can be
+/// present without listing a usable decoder. Do not call from the UI thread.
+pub fn discover() -> Option<(&'static std::path::Path, Option<&'static str>)> {
+    #[cfg(target_os = "linux")]
+    return probe::PROBE.discover(&std::env::var_os("PATH").unwrap_or_default());
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
+/// A cache read only, even during discovery or when the probe failed.
 pub fn decoder() -> Option<Arc<dyn Decoder>> {
     #[cfg(target_os = "linux")]
-    {
-        let program = ffmpeg_in(&std::env::var_os("PATH")?)?;
-        Some(Arc::new(stream::Ffmpeg(program)))
-    }
+    return probe::PROBE.decoder();
     #[cfg(not(target_os = "linux"))]
     None
 }
@@ -36,6 +42,8 @@ fn ffmpeg_in(path: &std::ffi::OsStr) -> Option<std::path::PathBuf> {
 mod avc;
 #[cfg(target_os = "linux")]
 mod mp4;
+#[cfg(target_os = "linux")]
+mod probe;
 #[cfg(target_os = "linux")]
 mod process;
 #[cfg(all(target_os = "linux", test))]
