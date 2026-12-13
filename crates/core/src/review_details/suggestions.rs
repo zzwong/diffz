@@ -40,8 +40,6 @@ pub struct ThreadProse {
     pub source: String,
     /// Flattening Markdown would turn definitions into visible text on the card.
     pub plain_preview: Option<String>,
-    /// Keep line breaks so a code fence doesn't turn into inline text.
-    pub fenced_preview: bool,
 }
 
 impl From<String> for ThreadProse {
@@ -49,7 +47,6 @@ impl From<String> for ThreadProse {
         Self {
             source,
             plain_preview: None,
-            fenced_preview: false,
         }
     }
 }
@@ -142,7 +139,6 @@ fn parts(body: &str, mode: FenceMode) -> Vec<ThreadPart> {
         })
         .collect();
     let mut parts = Vec::new();
-    let mut omitted_label = false;
     let Some(tail) = shared_text(body, &root, |at, literal, prose| {
         if let Some(&dangling) = candidates.get(&at)
             && let Some(fence) = suggestion_fence(literal, mode, dangling)
@@ -150,7 +146,6 @@ fn parts(body: &str, mode: FenceMode) -> Vec<ThreadPart> {
             if matches!(mode, FenceMode::GitlabRemoval) {
                 // The Markdown renderer paints language labels over the first
                 // line. This tag isn't a language. Keep both fences and the code.
-                omitted_label = true;
                 prose.push_str(&literal[..fence.label.start]);
                 prose.push_str(&literal[fence.label.end..]);
                 return;
@@ -169,11 +164,7 @@ fn parts(body: &str, mode: FenceMode) -> Vec<ThreadPart> {
         return vec![ThreadPart::Markdown("Markdown preview unavailable".into())];
     };
     if matches!(mode, FenceMode::GitlabRemoval) {
-        let fenced_preview = omitted_label || tail.text.contains("```suggestion");
-        return vec![ThreadPart::Markdown(ThreadProse {
-            fenced_preview,
-            ..tail.text.into()
-        })];
+        return vec![ThreadPart::Markdown(tail.text.into())];
     }
     if !tail.text.is_empty() {
         parts.push(ThreadPart::Markdown(tail.text.into()));
