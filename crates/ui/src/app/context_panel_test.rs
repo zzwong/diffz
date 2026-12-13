@@ -16,6 +16,7 @@ use gpui_kit::{
 };
 
 mod activation;
+mod gitlab_suggestions;
 
 fn with_sessions() -> Opened {
     let mut review = opened("a.rs", "new");
@@ -1396,6 +1397,15 @@ fn suggestion_ranges_use_the_verified_side_and_not_the_reply(cx: &mut TestAppCon
                     a.show_thread(1, window, cx);
                 });
                 settle(window, cx);
+                if gitlab && side == Side::Left {
+                    let active = app.read(cx).active.as_ref().unwrap();
+                    let index = &active.threads;
+                    assert_eq!(index.suggestion_count(&active.snapshot, index.group(1).unwrap()), 0);
+                    assert!(window.try_find("thread-change-0-0").is_none());
+                    assert!(window.try_find("thread-change-1-0").is_none());
+                    window.press("escape", cx);
+                    return;
+                }
                 let first = window.within("thread-change-0-0");
                 assert!(first.try_find("added").is_none());
                 let start = first.find("removed").bounds();

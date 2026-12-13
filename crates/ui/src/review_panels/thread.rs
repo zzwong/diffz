@@ -380,7 +380,7 @@ impl Workbench {
                     ));
                 }
                 thread = thread.children(self.thread_excerpt(group));
-                let target = self.thread_source(group);
+                let target = self.thread_source(group, true);
                 for &index in &group.messages {
                     let c = &comments[index];
                     let parts = active.threads.message(&active.snapshot, index);

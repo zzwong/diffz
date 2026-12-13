@@ -1,6 +1,6 @@
 use crate::{
     domain::{FileId, Side, Snapshot, SourcePoint, ThreadComment},
-    patch::SideRows,
+    patch::{RowKind, SideRows},
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, ops::Range};
@@ -656,13 +656,14 @@ fn verified_comparison(snapshot: &crate::domain::Snapshot, comment: &ThreadComme
 }
 
 pub fn thread_location(snapshot: &Snapshot, comment: &ThreadComment) -> ThreadLocation {
-    resolve(snapshot, comment, &mut HashMap::new())
+    resolve(snapshot, comment, &mut HashMap::new(), &mut None)
 }
 
 fn resolve(
     snapshot: &Snapshot,
     comment: &ThreadComment,
     validated: &mut HashMap<(usize, usize, Side), Option<SideRows>>,
+    end_kind: &mut Option<RowKind>,
 ) -> ThreadLocation {
     let Some(side) = comment.side else {
         return ThreadLocation::Outdated;
@@ -733,10 +734,7 @@ fn resolve(
             return ThreadLocation::Outdated;
         };
         if let Some(refs) = &comment.gitlab_refs {
-            use crate::{
-                domain::{GitlabRefs, ProviderId},
-                patch::RowKind,
-            };
+            use crate::domain::{GitlabRefs, ProviderId};
             let rows = &file.hunks[hunk].rows;
             let start = if let Some(start) = refs.removed_start_line {
                 if snapshot
@@ -790,6 +788,7 @@ fn resolve(
                 }
             }
         }
+        *end_kind = Some(file.hunks[hunk].rows[end].kind);
         return ThreadLocation::Line(SourcePoint {
             snapshot: snapshot.id.clone(),
             file: file.id.clone(),
@@ -834,6 +833,8 @@ pub struct ThreadGroup {
     pub root: usize,
     pub messages: Vec<usize>,
     location: ThreadLocation,
+    /// Older saves can lack the new coordinate even on a context row.
+    end_kind: Option<RowKind>,
     /// An explicit line thread remains one even when its location is stale.
     pub line_thread: bool,
     /// Neither an orphan reply nor competing roots prove a replacement range.
@@ -852,6 +853,7 @@ impl ThreadIndex {
                     root: i,
                     messages: vec![],
                     location: ThreadLocation::Outdated,
+                    end_kind: None,
                     line_thread: false,
                     unique_root: false,
                     suggestions: Default::default(),
@@ -862,7 +864,7 @@ impl ThreadIndex {
             group.messages.push(i);
             if c.id == c.root_id {
                 group.root = i;
-                group.location = resolve(snapshot, c, &mut validated);
+                group.location = resolve(snapshot, c, &mut validated, &mut group.end_kind);
             }
         }
         for group in &mut groups {
