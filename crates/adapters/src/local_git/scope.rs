@@ -48,10 +48,13 @@ impl LocalGit {
         request.deadline = Duration::from_secs(5);
         request.stdout_limit = 1024;
         let output = Runner::run(request, cancel.clone()).map_err(|_| Read)?;
-        if !output.status.success() {
-            return Err(GitVersion);
+        // Git reports an unknown option as a usage error. A wrapper can
+        // refuse the probe without telling us which options Git supports.
+        match output.status.code() {
+            Some(0) => Ok(()),
+            Some(129) => Err(GitVersion),
+            _ => Err(Read),
         }
-        Ok(())
     }
 
     pub(crate) fn pins<'a>(

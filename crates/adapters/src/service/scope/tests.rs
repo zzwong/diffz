@@ -24,7 +24,7 @@ if test -f "$0.version"; then
         case "$version:$arg" in
             2.39.*:--attr-source=*) exit 129 ;;
             2.39.*Apple*:--no-lazy-fetch|2.43.0:--no-lazy-fetch|2.44.0:--no-lazy-fetch) exit 129 ;;
-            2.45.0.denied:rev-parse) exit 128 ;;
+            2.45.0.blocked:--version|2.45.0.denied:rev-parse) exit 128 ;;
             *:--version) echo "git version $version"; exit 0 ;;
         esac
     done
@@ -110,9 +110,12 @@ fn local_scope_checks_the_configured_git_without_limiting_capture() {
 fn rejected_reads_and_cancellation_are_not_version_errors() {
     let dir = tempfile::tempdir().unwrap();
     let (s, shot) = capture(dir.path());
-    fs::write(dir.path().join("git.version"), "2.45.0.denied").unwrap();
     let cancel = Cancellation::default();
-    assert_eq!(s.scope_options(&shot, cancel.clone()).unwrap_err(), Read);
+    for version in ["2.45.0.blocked", "2.45.0.denied"] {
+        fs::write(dir.path().join("git.version"), version).unwrap();
+        let error = s.scope_options(&shot, cancel.clone()).unwrap_err();
+        assert_eq!(error, Read, "{version}");
+    }
     cancel.cancel();
     assert_eq!(s.scope_options(&shot, cancel).unwrap_err(), Cancelled);
 }
