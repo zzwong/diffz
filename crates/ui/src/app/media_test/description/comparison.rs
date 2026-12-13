@@ -445,6 +445,75 @@ fn pressure_drops_the_old_blend_before_visible_pictures(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
+fn pressure_keeps_a_picture_that_finishes_during_blend_replacement(cx: &mut TestAppContext) {
+    let one = texture_bytes(320, 200);
+    let blobs = Arc::new(Blobs::default());
+    let body = "![Canvas](https://images.example.org/a)";
+    let (app, v) = open_review(cx, pair(body), blobs.clone(), 4 * one);
+    click_load(v);
+    settle(v);
+    v.simulate_keystrokes("tab right right tab");
+    settle(v);
+    let old = app.read_with(v, |a, _| a.media.comparison_output().unwrap());
+    let [first, second] = v.update(|w, cx| {
+        assert!(w.has_image_atlas_entry(&old));
+        let slots = crate::media::hold_decode_slots(cx);
+        w.click(("description-action", 0usize), cx);
+        slots
+    });
+    settle(v);
+    // Queue a permit holder behind the picture but ahead of the replacement
+    // so we can inspect the first completion before the blend publishes.
+    let next = v.update(|_, cx| crate::media::hold_next_decode_slot(cx));
+    settle(v);
+    let mode = v.debug_bounds("wrapped-segment-2").unwrap().center();
+    v.simulate_click(mode, Default::default());
+    v.simulate_keystrokes("tab right");
+    settle(v);
+    assert!(v.debug_bounds("Updating… Showing 50% After.").is_some());
+    assert!(blobs.images.lock().unwrap().is_empty());
+    drop(first);
+    settle(v);
+    let picture = v.update(|w, cx| {
+        let m = &app.read(cx).media;
+        assert_eq!(m.comparison_serial(), 2);
+        assert!(!m.comparison_job().1.cancelled());
+        let store = m.store.as_ref().unwrap();
+        assert_eq!(store.retained(), 4 * one);
+        assert_eq!(store.in_flight(), 0);
+        assert!(!w.has_image_atlas_entry(&old));
+        store.ready(&ImageKey::Description(0)).unwrap().image.id
+    });
+    assert!(v.debug_bounds("Updating… Showing 0% After.").is_some());
+    v.simulate_keystrokes("right");
+    settle(v);
+    app.read_with(v, |a, _| {
+        assert_eq!(a.media.comparison_serial(), 2);
+        let store = a.media.store.as_ref().unwrap();
+        assert_eq!(store.retained(), 4 * one);
+        assert_eq!(
+            store.ready(&ImageKey::Description(0)).unwrap().image.id,
+            picture
+        );
+    });
+    drop((second, next));
+    settle(v);
+    assert!(v.debug_bounds("Showing 52% After.").is_some());
+    v.update(|w, cx| {
+        let m = &app.read(cx).media;
+        assert_eq!(m.comparison_serial(), 3);
+        let store = m.store.as_ref().unwrap();
+        assert_eq!(store.retained(), 4 * one);
+        let ready = store.ready(&ImageKey::Description(0)).unwrap();
+        assert_eq!(ready.image.id, picture);
+        assert!(w.has_image_atlas_entry(&ready.image));
+        assert!(!w.has_image_atlas_entry(&old));
+    });
+    assert_eq!(blobs.images.lock().unwrap().len(), 1);
+    assert_eq!(blobs.reads.lock().unwrap().len(), 2);
+}
+
+#[gpui_kit::test]
 fn pressure_keeps_the_same_pictures_across_image_and_text_steps(cx: &mut TestAppContext) {
     let one = texture_bytes(320, 200);
     let blobs = Arc::new(Blobs::default());

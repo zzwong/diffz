@@ -73,6 +73,15 @@ pub(crate) fn hold_decode_slots(
     std::array::from_fn(|_| slots.permits.try_acquire_arc().unwrap())
 }
 
+#[cfg(test)]
+pub(crate) fn hold_next_decode_slot(
+    cx: &mut gpui_kit::App,
+) -> gpui_kit::Task<smol::lock::SemaphoreGuardArc> {
+    let permits = cx.default_global::<DecodeSlots>().permits.clone();
+    cx.background_executor()
+        .spawn(async move { permits.acquire_arc().await })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum ImageKey {
     File {
@@ -435,9 +444,20 @@ impl MediaStore {
         jobs
     }
 
-    /// Takes the result of a job and returns the work that may start next. A result for
-    /// another generation, or for a closed store, is dropped.
+    #[cfg(test)]
     pub fn finish(&mut self, generation: u64, key: &ImageKey, outcome: Outcome) -> Vec<Job> {
+        self.finish_with_reclaim(generation, key, outcome, |_, _| {})
+    }
+
+    /// Only a current, wanted picture can reclaim space from a comparison.
+    /// Its padded size isn't known when the read starts.
+    pub(super) fn finish_with_reclaim(
+        &mut self,
+        generation: u64,
+        key: &ImageKey,
+        outcome: Outcome,
+        reclaim: impl FnOnce(&mut Self, u64),
+    ) -> Vec<Job> {
         if generation != self.generation || self.closed {
             return Vec::new();
         }
@@ -455,7 +475,11 @@ impl MediaStore {
         };
         let state = match outcome {
             Outcome::Decoded(ready) => {
-                self.retained += held(&ready.image);
+                let bytes = held(&ready.image);
+                if matches!(key, ImageKey::Description(_)) && self.needed(key) {
+                    reclaim(self, bytes);
+                }
+                self.retained += bytes;
                 Some(ImageState::Ready(ready))
             }
             Outcome::Missing => Some(ImageState::Missing),
@@ -537,8 +561,13 @@ impl MediaStore {
     }
 
     /// Space after reclaiming only cold textures, with all charges in place.
-    pub(super) fn spare(&self) -> u64 {
+    fn spare(&self) -> u64 {
         self.capacity(Self::needed).saturating_sub(self.reserved)
+    }
+
+    pub(super) fn fits_only_after_release(&self, bytes: u64, charge: &Reservation) -> bool {
+        let spare = self.spare();
+        bytes > spare && bytes - spare <= charge.0
     }
 
     fn capacity(&self, protect: fn(&Self, &ImageKey) -> bool) -> u64 {
@@ -1124,6 +1153,39 @@ mod tests {
         let jobs = store.show_description(vec![0, 1, 3]);
         assert_eq!(finish_all(&mut store, jobs, || picture(8, 8)), 1);
         assert!(store.ready(&ImageKey::Description(3)).is_some());
+    }
+
+    #[test]
+    fn pressure_reclaims_only_the_shortfall_for_a_current_picture() {
+        let one = texture_bytes(8, 8);
+        let mut store = MediaStore::new(SnapshotId("s".into()), 1, 4 * one);
+        let jobs = store.show_description(vec![0]);
+        finish_all(&mut store, jobs, || picture(8, 8));
+        let old = store.reserve(one).unwrap();
+        let running = store.reserve(one).unwrap();
+        assert!(store.reserve_playback(one));
+        let job = store.show_description(vec![1]).pop().unwrap();
+        // The offscreen picture can cover one texture without losing the blend.
+        assert!(!store.fits_only_after_release(one, &old));
+        assert!(store.fits_only_after_release(2 * one, &old));
+        assert!(!store.fits_only_after_release(2 * one + 1, &old));
+
+        store.suspend_panel();
+        assert!(store.show_description(vec![1]).is_empty());
+        let retry = store.finish_with_reclaim(1, &job.key, picture(18, 8), |_, _| {
+            panic!("cancelled picture reclaimed a blend")
+        });
+        assert_eq!(retry.len(), 1);
+        store.finish_with_reclaim(
+            1,
+            &retry[0].key,
+            Outcome::Failed("Denied.".into()),
+            |_, _| panic!("failed picture reclaimed a blend"),
+        );
+        assert!(store.take_retired().is_empty());
+        store.retire_derived(old, None);
+        store.retire_derived(running, None);
+        assert_eq!(store.retained(), one);
     }
 
     #[test]

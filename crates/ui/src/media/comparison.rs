@@ -166,6 +166,17 @@ impl Comparison {
         }
     }
 
+    /// A reversal makes the displayed blend the requested result again.
+    /// Keep it and the cancelled worker's charge until that worker returns.
+    pub(super) fn make_room(&mut self, store: &mut MediaStore, bytes: u64) {
+        if let Some(old) = &self.displayed
+            && Some(old.op) != self.mode.operation(self.percent)
+            && store.fits_only_after_release(bytes, &old.charge)
+        {
+            self.clear_output(store);
+        }
+    }
+
     fn clear_output(&mut self, store: &mut MediaStore) {
         if let Some(old) = self.displayed.take() {
             store.retire_derived(old.charge, Some(old.output.image));
@@ -313,11 +324,7 @@ impl Workbench {
         let a = ready(Side::Left).image.clone();
         let b = ready(Side::Right).image.clone();
         let bytes = texture_bytes(facts.width, facts.height);
-        // Keeping a previous blend is optional. Never evict a visible
-        // picture just to keep both results while the worker runs.
-        if compare.displayed.is_some() && bytes > store.spare() {
-            compare.clear_output(store);
-        }
+        compare.make_room(store, bytes);
         let Some(charge) = store.reserve(bytes) else {
             compare.memory_limited = true;
             return;

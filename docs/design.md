@@ -488,11 +488,13 @@ state directory and opens no review.
   that job. Returning to the percentage on screen cancels the replacement
   and keeps the displayed texture. The store holds the cancelled job’s
   reservation until the worker returns. Each result costs one padded
-  texture. Onion Skin drops the old blend before displacing a visible
-  picture to make room for its replacement. The mat shows Before while
-  the first blend runs or when only one result fits. Only a refused
-  reservation triggers a memory notice. If the blend is unavailable, the
-  caption still gives the percentage on screen.
+  texture. Onion Skin checks space when it starts a replacement and when
+  a visible picture finishes decoding. It drops the old blend if that
+  frees enough space to keep the replacement and all visible pictures.
+  The mat shows Before while the first blend runs or when only one
+  result fits. Only a refused reservation triggers a memory notice.
+  If the blend is unavailable, the caption still gives the percentage
+  on screen.
   Switching modes uses the two decoded images without reading the
   files again. Refreshing an unchanged review replaces the comparison
   result, not the decoded originals. If the listing changes the evidence for

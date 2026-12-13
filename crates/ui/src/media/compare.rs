@@ -702,7 +702,12 @@ impl Workbench {
         else {
             return;
         };
-        let next = store.finish(job.generation, &job.key, outcome);
+        let compare = &mut self.media.compare;
+        let next = store.finish_with_reclaim(job.generation, &job.key, outcome, |store, bytes| {
+            if compare.pending() {
+                compare.make_room(store, bytes);
+            }
+        });
         if let ImageKey::Description(i) = job.key
             && let Some(ImageState::Ready(ready)) = store.state(&job.key)
             && let Some(Part::Image(image)) = self
