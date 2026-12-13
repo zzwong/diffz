@@ -230,6 +230,9 @@ fn consistent_ranges(file: &FileChange, entry: &Value) -> bool {
         old = a + h.old_count;
         new = b + h.new_count;
     }
+    if file.content == ContentKind::Submodule {
+        return consistent_gitlink(file, entry["sha"].as_str().unwrap());
+    }
     // With one side absent the gap check proves we have the entire other
     // side. A modified file can have unseen content outside the hunks.
     if !matches!(file.kind, ChangeKind::Added | ChangeKind::Deleted) {
@@ -241,10 +244,42 @@ fn consistent_ranges(file: &FileChange, entry: &Value) -> bool {
         bytes.extend_from_slice(row.text.as_bytes());
         bytes.extend_from_slice(row.ending.bytes());
     }
-    if file.content == ContentKind::Submodule {
-        return bytes == format!("Subproject commit {sha}\n").as_bytes();
-    }
     crate::local_git::blob_id(&bytes, sha.len()).eq_ignore_ascii_case(sha)
+}
+
+// A gitlink is exactly one line per present side. The listing gives the full
+// destination ID (source on deletion); the index can abbreviate either ID.
+fn consistent_gitlink(file: &FileChange, listed: &str) -> bool {
+    let [hunk] = file.hunks.as_slice() else {
+        return false;
+    };
+    let mut rows = hunk.rows.iter();
+    for (old, mode, index) in [
+        (true, &file.old_mode, &file.old_oid),
+        (false, &file.new_mode, &file.new_oid),
+    ] {
+        if (old && file.kind == ChangeKind::Added) || (!old && file.kind == ChangeKind::Deleted) {
+            continue;
+        }
+        let Some(row) = rows.next() else { return false };
+        let Some(id) = row.text.strip_prefix("Subproject commit ") else {
+            return false;
+        };
+        if mode.as_deref() != Some("160000")
+            || row.old_line != old.then_some(1)
+            || row.new_line != (!old).then_some(1)
+            || row.ending.bytes() != b"\n"
+            || id.len() != listed.len()
+            || Oid::parse(id).is_err()
+            || !index
+                .as_deref()
+                .is_some_and(|prefix| id.starts_with(prefix))
+            || ((!old || file.kind == ChangeKind::Deleted) && id != listed)
+        {
+            return false;
+        }
+    }
+    rows.next().is_none()
 }
 
 fn valid_index(line: &str, kind: ChangeKind, width: usize) -> bool {

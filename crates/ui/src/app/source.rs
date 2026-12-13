@@ -190,6 +190,7 @@ impl Workbench {
         commit_opener: Option<FocusHandle>,
         cx: &mut Context<Self>,
     ) {
+        self.clear_scope();
         if !refresh && self.is_opening(&request) {
             return;
         }
@@ -541,6 +542,9 @@ impl Workbench {
     /// request. Successful install and the request's own choice response bypass
     /// this helper because they are the completion being applied.
     pub(crate) fn set_panel(&mut self, panel: Panel) {
+        if self.panel == Panel::Scope {
+            self.scope.dismiss();
+        }
         if self.loading || self.source_choices.is_some() {
             self.cancel_source_selection();
         }
@@ -615,7 +619,7 @@ impl Workbench {
     /// Lists the Changes of the active Change's Trail in the Open panel's picker.
     /// Choosing one opens it as its own review, so drafts stay where they were written.
     pub(crate) fn open_trail_changes(&mut self, cx: &mut Context<Self>) {
-        if !self.can_queue_review(cx) {
+        if self.scoped() || !self.can_queue_review(cx) {
             return;
         }
         let target = self
@@ -656,6 +660,9 @@ impl Workbench {
     /// Shows or hides the approval history, reading it the first time it opens
     /// and again after a failed read.
     pub(crate) fn toggle_approvals(&mut self, cx: &mut Context<Self>) {
+        if self.scoped() {
+            return;
+        }
         let Some(a) = &self.active else { return };
         let id = a.snapshot.id.clone();
         if let Some(view) = self.approvals.as_mut().filter(|v| v.snapshot == id) {
@@ -748,6 +755,7 @@ impl Workbench {
             && self.should_reload_conversation(&opened.snapshot);
         self.open_failure = None;
         let blame = std::mem::take(&mut opened.snapshot.overview.blame);
+        self.clear_scope();
         let replacing = self.active.is_some();
         let ack = opened.view.revision;
         let selected = opened
@@ -1004,6 +1012,9 @@ impl Workbench {
     }
     /// Lists the tree's files under the commits that touched them, or by folder again.
     pub fn toggle_commit_groups(&mut self, cx: &mut Context<Self>) {
+        if self.scoped() {
+            return;
+        }
         self.group_by_commit = !self.group_by_commit;
         self.filter_files(cx);
         self.status = if self.group_by_commit {
@@ -1020,6 +1031,9 @@ impl Workbench {
         opener: Option<FocusHandle>,
         cx: &mut Context<Self>,
     ) {
+        if self.scoped() {
+            return;
+        }
         let Some(request) = self
             .active
             .as_ref()
@@ -1031,6 +1045,9 @@ impl Workbench {
     }
     /// Change only the release filter. The query and reviewed filter still apply.
     pub fn filter_release(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
+        if self.scoped() {
+            return;
+        }
         self.release_filter = index;
         self.filter_files(cx);
         self.mark_releases();
@@ -1058,6 +1075,9 @@ impl Workbench {
     }
     /// Opens release `index` on its own, as a compare from the release before it.
     pub fn open_release_step(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.scoped() {
+            return;
+        }
         let Some(a) = &self.active else { return };
         let Some(t) = &a.snapshot.remote else { return };
         let Some(refs) = &t.compare else {
@@ -1078,6 +1098,9 @@ impl Workbench {
         self.open(provider.reopen(&step), false, cx);
     }
     pub fn remember_anchor(&mut self) {
+        if self.scoped() {
+            return;
+        }
         if let (Some(a), Some(v)) = (&mut self.active, &self.viewport) {
             let v = v.borrow();
             if let Some(anchor) = &v.anchor {
@@ -1086,6 +1109,10 @@ impl Workbench {
         }
     }
     pub fn select_file(&mut self, id: FileId, cx: &mut Context<Self>) {
+        if self.scoped() {
+            self.select_scoped(id, cx);
+            return;
+        }
         self.show_file(id, cx);
         self.fetch_blame(cx);
         self.schedule_view_save(cx);
@@ -1199,6 +1226,9 @@ impl Workbench {
     /// Reads a compare's releases after it shows. Only the snapshot the read began for takes
     /// the result; replacing that snapshot, even with a refresh of the same one, cancels it.
     fn load_releases(&mut self, cx: &mut Context<Self>) {
+        if self.scoped() {
+            return;
+        }
         if let Some(stale) = self.releases_pending.take() {
             stale.cancel();
         }
@@ -1254,6 +1284,9 @@ impl Workbench {
     /// Reads release attribution for the shown file and the few after it in the tree. One read
     /// runs at a time, and its result is shown and saved only if no reload came in between.
     fn fetch_blame(&mut self, cx: &mut Context<Self>) {
+        if self.scoped() {
+            return;
+        }
         /// The shown file and this many after it are read together.
         const AHEAD: usize = 3;
         let Some(a) = &self.active else { return };

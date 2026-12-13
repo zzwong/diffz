@@ -382,57 +382,67 @@ impl Workbench {
         cx: &mut Context<Self>,
         focus_source: bool,
     ) {
-        let Some(row) = self.browser.rows.get(index).cloned() else {
+        if self.panel != Panel::None || self.scope.display.as_ref().is_some_and(|d| !d.files) {
+            return;
+        }
+        let Some(row) = self.tree().rows.get(index).cloned() else {
             return;
         };
-        self.browser.cursor = index;
+        self.tree_mut().cursor = index;
         if let Some(id) = row.file {
             self.select_file(id, cx);
             if focus_source {
                 self.diff_focus.focus(window, cx);
             }
         } else {
-            if !self.browser.collapsed.remove(&row.path) {
-                self.browser.collapsed.insert(row.path);
+            if !self.tree_mut().collapsed.remove(&row.path) {
+                self.tree_mut().collapsed.insert(row.path);
             }
-            self.filter_files(cx);
-            self.browser.focus.focus(window, cx);
+            if let Some(display) = &mut self.scope.display {
+                display.rebuild(cx);
+            } else {
+                self.filter_files(cx);
+            }
+            self.tree().focus.focus(window, cx);
         }
-        self.browser.reveal_cursor();
+        self.tree().reveal_cursor();
         cx.notify();
     }
     pub(crate) fn files(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let rows = self.browser.rows.clone();
-        let scope: SharedString = format!("tree-{}", self.browser.projection).into();
-        let icons = self.browser.icons.clone();
+        let tree = self.tree();
+        let rows = tree.rows.clone();
+        let icons = tree.icons.clone();
         let icon_color = self.settings.file_icon_color;
-        let selected = self.viewport.as_ref().map(|v| v.borrow().file.clone());
+        let scope: SharedString = if let Some(d) = &self.scope.display {
+            format!("scope-tree-{}-{}", d.snapshot.id.0, tree.projection)
+        } else {
+            format!("tree-{}", tree.projection)
+        }
+        .into();
+        let selected = self.displayed_viewport().map(|v| v.borrow().file.clone());
         let entity = cx.entity();
         let skin = self.skin();
         let ground = Ground::Surface;
         let muted = skin.ink(Ink::Muted, skin.ground(ground));
         // The cursor is where the keys act, so it shows only while the tree has them.
-        let cursor = self
-            .browser
-            .focus
-            .is_focused(window)
-            .then_some(self.browser.cursor);
-        let snapshot = self.active.as_ref().map(|a| a.snapshot.clone());
-        let preferences = self
-            .active
-            .as_ref()
-            .map(|a| a.view.preferences.clone())
-            .unwrap_or_default();
-        let counts = self
-            .active
-            .as_ref()
-            .map(|a| a.threads.counts())
-            .unwrap_or_default();
+        let cursor = tree.focus.is_focused(window).then_some(tree.cursor);
+        let display = self.scope.display.as_ref();
+        let full = self.active.as_ref().filter(|_| display.is_none());
+        let snapshot = display
+            .map(|d| d.snapshot.clone())
+            .or_else(|| full.map(|a| a.snapshot.clone()));
+        let preferences = full.map(|a| a.view.preferences.clone()).unwrap_or_default();
+        let counts = full.map(|a| a.threads.counts()).unwrap_or_default();
         let mut marks: std::collections::HashMap<
             String,
             (usize, diffz_core::annotation::Severity),
         > = Default::default();
-        for n in self.annotations.iter() {
+        let annotations = if display.is_some() {
+            &[][..]
+        } else {
+            self.annotations.as_slice()
+        };
+        for n in annotations {
             let slot = marks
                 .entry(n.anchor.path().to_string())
                 .or_insert((0, n.severity));
@@ -468,11 +478,18 @@ impl Workbench {
             let head = s.remote.as_ref()?.compare.as_ref()?.head.as_str();
             Some(r.name(head).to_owned())
         });
-        let (done, total) = self.active.as_ref().map_or((0, 0), |a| a.progress);
-        let hidden = self.browser.hide_reviewed;
-        let width = self.files_width;
+        let (done, total) = full.map_or_else(
+            || (0, display.map_or(0, |d| d.snapshot.patch.files.len())),
+            |a| a.progress,
+        );
+        let hidden = tree.hide_reviewed;
+        let width = if display.is_some() {
+            crate::app::scope::FILES_WIDTH
+        } else {
+            self.files_width
+        };
         let narrow = width < 232.;
-        let shown = diffz_core::plural::count(self.browser.visible_files.len(), "file", "files");
+        let shown = diffz_core::plural::count(tree.visible_files.len(), "file", "files");
         let summary = if hidden {
             "Reviewed files hidden".to_string()
         } else {
@@ -482,7 +499,7 @@ impl Workbench {
             .as_ref()
             .and_then(|s| s.overview.commits.as_ref())
             .is_some_and(|list| !list.commits.is_empty());
-        let stops = self.browser.commit_stops.clone();
+        let stops = tree.commit_stops.clone();
         let focused = window.focused(cx);
         let opener = if self.panel == Panel::None {
             focused.as_ref()
@@ -491,74 +508,76 @@ impl Workbench {
         };
         let grouped = self.group_by_commit;
         div()
-            .on_children_prepainted(self.browser.track_focus(opener, window))
+            .on_children_prepainted(tree.track_focus(opener, window))
             .capture_key_down(cx.listener(|a, event: &KeyDownEvent, w, c| {
                 if matches!(event.keystroke.key.as_str(), "enter" | "space")
                     && !event.keystroke.modifiers.modified()
-                    && let Some(row) = a.browser.focused_commit(w.focused(c).as_ref())
+                    && let Some(row) = a.tree().focused_commit(w.focused(c).as_ref())
                 {
                     if event.is_held {
                         w.prevent_default();
                         c.stop_propagation();
                     } else {
-                        a.browser.reveal_commit(row);
+                        a.tree().reveal_commit(row);
                         c.notify();
                     }
                 }
             }))
             .on_action(cx.listener(|a, _: &crate::commands::NextTreeCommit, w, c| {
-                a.browser.step_commit(false, w, c)
+                a.tree().step_commit(false, w, c)
             }))
             .on_action(
                 cx.listener(|a, _: &crate::commands::PreviousTreeCommit, w, c| {
-                    a.browser.step_commit(true, w, c)
+                    a.tree().step_commit(true, w, c)
                 }),
             )
             .id("file-tree")
             .when(icon_color == FileIconColor::Selected, |tree| {
                 tree.children(FileIcon::prepare_hover(&icons, skin, window, cx))
             })
-            .track_focus(&self.browser.focus)
+            .track_focus(&tree.focus)
             .tab_stop(true)
             .key_context("WorkbenchTree")
             .aria_label(
                 "Changed files. Move with Up and Down; Enter opens, Left collapses, Right expands.",
             )
             .v_flex()
-            .w(px(self.files_width))
+            .w(px(width))
             .flex_shrink_0()
             .h_full()
             .bg(skin.surface)
             .border_r_1()
             .border_color(skin.border)
-            .child(
-                div()
-                    .h_flex()
-                    .items_center()
-                    .px(SPACE_8)
-                    .h(BAR_HEIGHT)
-                    .ty(Ty::Caption)
-                    .text_color(muted)
-                    .child(
-                        button(
-                            "switch-review",
-                            if narrow { "Recent" } else { "Recent reviews" },
-                            skin,
+            .when(display.is_none(), |d| {
+                d.child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .px(SPACE_8)
+                        .h(BAR_HEIGHT)
+                        .ty(Ty::Caption)
+                        .text_color(muted)
+                        .child(
+                            button(
+                                "switch-review",
+                                if narrow { "Recent" } else { "Recent reviews" },
+                                skin,
+                            )
+                            .a11y_label("Recent reviews")
+                            .style(ButtonStyle::Quiet)
+                            .on(ground)
+                            .icon(IconName::RotateCw)
+                            .tooltip(tip(
+                                "Go from one saved PR or merge request to another",
+                                Command::Recent,
+                            ))
+                            .on_click(cx.listener(|a, _, w, c| a.show_recents(w, c))),
                         )
-                        .a11y_label("Recent reviews")
-                        .style(ButtonStyle::Quiet)
-                        .on(ground)
-                        .icon(IconName::RotateCw)
-                        .tooltip(tip(
-                            "Go from one saved PR or merge request to another",
-                            Command::Recent,
-                        ))
-                        .on_click(cx.listener(|a, _, w, c| a.show_recents(w, c))),
-                    )
-                    .child(div().flex_1())
-                    .child(progress_label(done, total)),
-            )
-            .when(total > 0, |d| {
+                        .child(div().flex_1())
+                        .child(progress_label(done, total)),
+                )
+            })
+            .when(display.is_none() && total > 0, |d| {
                 d.child(
                     div().w_full().h(px(2.)).bg(skin.border).child(
                         div()
@@ -573,7 +592,7 @@ impl Workbench {
                     field(
                         "filter-files",
                         "Filter changed files",
-                        &self.filter_input,
+                        display.map_or(&self.filter_input, |d| &d.filter),
                         skin,
                     )
                     .icon(IconName::Search)
@@ -605,27 +624,29 @@ impl Workbench {
                                 shown
                             }),
                     )
-                    .child(
-                        button(
-                            // The tooltip belongs to the action, keyboard focus to the control.
-                            if hidden {
-                                "show-all-files"
+                    .when(display.is_none(), |d| {
+                        d.child(
+                            button(
+                                // The tooltip belongs to the action, keyboard focus to the control.
+                                if hidden {
+                                    "show-all-files"
+                                } else {
+                                    "filter-reviewed"
+                                },
+                                if hidden { "Show All" } else { "Hide Reviewed" },
+                                skin,
+                            )
+                            .focus_handle(&self.browser.reviewed_filter_focus)
+                            .style(ButtonStyle::Quiet)
+                            .on(ground)
+                            .tooltip(if hidden {
+                                "Include reviewed files in this list"
                             } else {
-                                "filter-reviewed"
-                            },
-                            if hidden { "Show All" } else { "Hide Reviewed" },
-                            skin,
+                                "Hide reviewed files from this list"
+                            })
+                            .on_click(cx.listener(|a, _, _, c| a.toggle_hide_reviewed(c))),
                         )
-                        .focus_handle(&self.browser.reviewed_filter_focus)
-                        .style(ButtonStyle::Quiet)
-                        .on(ground)
-                        .tooltip(if hidden {
-                            "Include reviewed files in this list"
-                        } else {
-                            "Hide reviewed files from this list"
-                        })
-                        .on_click(cx.listener(|a, _, _, c| a.toggle_hide_reviewed(c))),
-                    ),
+                    }),
             )
             .when(has_commits, |d| {
                 let e = entity.clone();
@@ -698,7 +719,7 @@ impl Workbench {
                 ))
             })
             .child(
-                list(self.browser.list.clone(), move |index, _, _| {
+                list(tree.list.clone(), move |index, _, _| {
                     let Some(row) = rows.get(index) else {
                         return div().into_any_element();
                     };
@@ -786,7 +807,7 @@ impl Workbench {
                                 if a.panel != Panel::None
                                     || a.media.viewer.is_some()
                                     || a.showing_home
-                                    || !std::sync::Arc::ptr_eq(&projection, &a.browser.rows)
+                                    || !std::sync::Arc::ptr_eq(&projection, &a.tree().rows)
                                 {
                                     return;
                                 }
@@ -807,6 +828,9 @@ impl Workbench {
             .into_any_element()
     }
     pub(crate) fn toggle_hide_reviewed(&mut self, cx: &mut Context<Self>) {
+        if self.scoped() {
+            return;
+        }
         self.browser.hide_reviewed = !self.browser.hide_reviewed;
         self.filter_files(cx);
         if let Some(v) = &self.viewport {
@@ -832,6 +856,9 @@ impl Workbench {
     }
 
     pub(crate) fn toggle_reviewed(&mut self, cx: &mut Context<Self>) {
+        if self.scoped() {
+            return;
+        }
         let (Some(a), Some(v)) = (&mut self.active, &self.viewport) else {
             return;
         };

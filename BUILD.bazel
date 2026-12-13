@@ -27,6 +27,8 @@ UI_TESTS = diffz_crate(
     unit_compile_data = [
         "fixtures/split-asymmetric/change.patch",
         "crates/ui/src/app/testdata/release_step_github.py",
+        "crates/adapters/tests/support/fake_cli.rs",
+        "crates/adapters/tests/support/fake_scope.py",
     ],
     unit_deps = [":adapters"],
 )

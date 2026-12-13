@@ -52,7 +52,7 @@ impl LocalGit {
             cancel,
         )
     }
-    fn run(&self, root: &Path, args: Vec<OsString>, cancel: Cancellation) -> Result<Vec<u8>> {
+    fn request(&self, root: &Path) -> Result<ProcessRequest> {
         let mut r = ProcessRequest::new(self.program.clone()).args([
             "--no-optional-locks",
             "--literal-pathspecs",
@@ -73,7 +73,6 @@ impl LocalGit {
                 .checked_sub(start.elapsed())
                 .ok_or("Git comparison deadline exceeded")?;
         }
-        r.args.extend(args);
         for key in [
             "GIT_DIR",
             "GIT_WORK_TREE",
@@ -94,7 +93,18 @@ impl LocalGit {
                 r.env_remove.push(k);
             }
         }
-        let out = Runner::run(r, cancel)?;
+        Ok(r)
+    }
+    fn run(&self, root: &Path, args: Vec<OsString>, cancel: Cancellation) -> Result<Vec<u8>> {
+        Self::run_request(self.request(root)?, args, cancel)
+    }
+    fn run_request(
+        mut request: ProcessRequest,
+        args: Vec<OsString>,
+        cancel: Cancellation,
+    ) -> Result<Vec<u8>> {
+        request.args.extend(args);
+        let out = Runner::run(request, cancel)?;
         if !out.status.success() {
             return Err(format!(
                 "Git could not read the repository (exit {:?}); the worktree was left untouched",
@@ -145,15 +155,25 @@ impl LocalGit {
         .into_iter()
         .map(Into::into)
         .collect();
+        let mut request = self.request(root)?;
         if let Some(oid) = attr_source {
-            args.insert(0, format!("--attr-source={oid}").into());
+            // Only ranges ignore unversioned attributes. Done and Continue must
+            // reproduce the ordinary capture even though their reads are pinned.
+            request.env.insert("GIT_ATTR_NOSYSTEM".into(), "1".into());
+            request.args.push("-c".into());
+            request.args.push(if cfg!(windows) {
+                "core.attributesFile=NUL".into()
+            } else {
+                "core.attributesFile=/dev/null".into()
+            });
+            request.args.push(format!("--attr-source={oid}").into());
             args.push("--no-relative".into());
             // A worktree .gitmodules can override diff.ignoreSubmodules, but not this flag.
             args.push("--ignore-submodules=none".into());
         }
         args.extend(extra);
         Ok(parse_patch(
-            &self.run(root, args, cancel)?,
+            &Self::run_request(request, args, cancel)?,
             ParseLimits::default(),
         )?)
     }

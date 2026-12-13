@@ -94,7 +94,8 @@ impl Workbench {
     }
 
     fn comparison_foreground(&self) -> bool {
-        self.panel == Panel::None
+        !self.scoped()
+            && self.panel == Panel::None
             && self.media.viewer.is_none()
             && !self.showing_home
             && !self.context_menu
@@ -132,6 +133,9 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        if self.scoped() {
+            return None;
+        }
         let (snapshot, file_id) = {
             let v = self.viewport.as_ref()?.borrow();
             (v.snapshot.clone(), v.file.clone())
@@ -648,6 +652,14 @@ impl Workbench {
 
     /// The width the diff pane gets beside the panels that are open.
     pub(crate) fn diff_pane_width(&self, window: &Window) -> Pixels {
+        if let Some(display) = &self.scope.display {
+            let files = if display.files {
+                crate::app::scope::FILES_WIDTH
+            } else {
+                0.
+            };
+            return (window.viewport_size().width - px(files)).max(px(0.));
+        }
         // A floating panel covers just as much of the picture as a docked one.
         let files = if self.files_visible {
             self.files_width

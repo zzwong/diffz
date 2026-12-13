@@ -24,7 +24,7 @@ if test -f "$0.version"; then
         case "$version:$arg" in
             2.39.*:--attr-source=*) exit 129 ;;
             2.39.*Apple*:--no-lazy-fetch|2.43.0:--no-lazy-fetch|2.44.0:--no-lazy-fetch) exit 129 ;;
-            2.45.0.denied:rev-parse) exit 128 ;;
+            2.45.0.blocked:--version|2.45.0.denied:rev-parse) exit 128 ;;
             *:--version) echo "git version $version"; exit 0 ;;
         esac
     done
@@ -107,12 +107,68 @@ fn local_scope_checks_the_configured_git_without_limiting_capture() {
 }
 
 #[test]
+fn a_new_chain_or_advanced_tip_after_git_checks_invalidates_an_unlinked_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, first) = capture(dir.path());
+    let cancel = Cancellation::default();
+    let open = |head: &str| {
+        s.open(
+            OpenRequest::LocalGit {
+                root: dir.path().join("repo"),
+                base: "A".into(),
+                head: head.into(),
+            },
+            cancel.clone(),
+        )
+        .unwrap()
+        .snapshot
+    };
+    let next = open("D");
+    let git = s.git.as_ref().unwrap().pinned();
+    let pins = git.pins(&next, &cancel).unwrap();
+    let done = LocalAction::Done { expected: None };
+    let commit = |seen: &[Completion], deadline| {
+        s.store
+            .local_action(&pins, &done, seen, deadline, &cancel)
+            .unwrap()
+    };
+    let empty = s.store.unlinked_tips(&pins).unwrap();
+    s.local_review(&first, done.clone(), cancel.clone())
+        .unwrap();
+    assert!(!commit(&empty, git.deadline()));
+    let before = s.store.unlinked_tips(&pins).unwrap();
+    let middle = open("C");
+    s.local_review(
+        &middle,
+        LocalAction::Continue(before[0].clone()),
+        cancel.clone(),
+    )
+    .unwrap();
+    s.local_review(
+        &middle,
+        LocalAction::Done {
+            expected: Some(before[0].clone()),
+        },
+        cancel.clone(),
+    )
+    .unwrap();
+    assert!(!commit(&before, git.deadline()));
+    let latest = s.store.unlinked_tips(&pins).unwrap();
+    assert!(!commit(&latest, std::time::Instant::now()));
+    assert_eq!(s.store.unlinked_tips(&pins).unwrap(), latest);
+    assert!(commit(&latest, git.deadline()));
+}
+
+#[test]
 fn rejected_reads_and_cancellation_are_not_version_errors() {
     let dir = tempfile::tempdir().unwrap();
     let (s, shot) = capture(dir.path());
-    fs::write(dir.path().join("git.version"), "2.45.0.denied").unwrap();
     let cancel = Cancellation::default();
-    assert_eq!(s.scope_options(&shot, cancel.clone()).unwrap_err(), Read);
+    for version in ["2.45.0.blocked", "2.45.0.denied"] {
+        fs::write(dir.path().join("git.version"), version).unwrap();
+        let error = s.scope_options(&shot, cancel.clone()).unwrap_err();
+        assert_eq!(error, Read, "{version}");
+    }
     cancel.cancel();
     assert_eq!(s.scope_options(&shot, cancel).unwrap_err(), Cancelled);
 }

@@ -286,6 +286,12 @@ impl MediaStore {
         true
     }
 
+    pub fn suspend_file(&mut self) {
+        self.on_screen = None;
+        self.selection.cancel();
+        self.prune();
+    }
+
     /// Consent belongs to this open review, not the saved snapshot or a cached texture.
     pub fn allow(&mut self, generation: u64, file: &FileId) -> bool {
         !self.closed

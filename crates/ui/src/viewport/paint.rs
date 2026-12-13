@@ -124,7 +124,8 @@ impl Viewport {
                     .hovered
                     .as_ref()
                     .is_some_and(|p| p.side == cell.side && p.line == cell.cell.number);
-                let add_comment = hover
+                let add_comment = !self.scoped
+                    && hover
                     && self.original_row(p.index)
                     && !self.marked(cell.side, cell.cell.number);
                 let marker = if add_comment {

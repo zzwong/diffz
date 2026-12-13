@@ -161,6 +161,7 @@ pub struct Viewport {
     pub anchor: Option<ViewportAnchor>,
     pub last: Option<Frame>,
     pub expanded: HashMap<usize, (u32, u32)>,
+    pub scoped: bool,
     pub(crate) markers: markers::MarkerIndex,
     pub(crate) marker_width: Option<Pixels>,
     pub(crate) marker_focus: bool,
@@ -224,6 +225,7 @@ impl Viewport {
         });
         Self {
             expanded: HashMap::new(),
+            scoped: false,
             markers: Default::default(),
             marker_width: None,
             marker_focus: false,

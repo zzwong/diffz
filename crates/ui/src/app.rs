@@ -4,6 +4,7 @@ pub(crate) mod conversation;
 mod markers;
 mod profile;
 mod review_flow;
+pub(crate) mod scope;
 mod shutdown;
 mod source;
 
@@ -64,6 +65,7 @@ pub(crate) enum Panel {
     Line,
     Recent,
     Themes,
+    Scope,
     Keys,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -169,6 +171,7 @@ pub(crate) struct Workbench {
     pub services: Arc<dyn WorkbenchServices>,
     pub registry: Arc<Registry>,
     pub active: Option<Active>,
+    pub scope: scope::ScopeState,
     pub viewport: Option<Rc<RefCell<Viewport>>>,
     pub open_input: Entity<InputState>,
     pub base_input: Entity<InputState>,
@@ -302,6 +305,7 @@ pub(crate) struct Workbench {
     view_error: Option<String>,
     pub browser: FileBrowserState,
     pub panel_focus: FocusHandle,
+    pub scope_focus: FocusHandle,
     pub(crate) focus_diff_after_install: bool,
     pub return_focus: Option<FocusHandle>,
     pub scrollbar_hide_task: Option<Task<()>>,
@@ -476,7 +480,7 @@ impl Workbench {
         subscriptions.push(cx.subscribe(
             &summary_input,
             |this: &mut Self, state, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
+                if !this.scoped() && matches!(event, InputEvent::Change) {
                     let value = state.read(cx).value().to_string();
                     if let Some(a) = &mut this.active
                         && a.view.review_summary != value
@@ -489,7 +493,10 @@ impl Workbench {
                 }
             },
         ));
-        subscriptions.push(cx.observe_window_bounds(window, |_, _, cx| cx.notify()));
+        subscriptions.push(cx.observe_window_bounds(window, |app, _, cx| {
+            app.scope.interrupt();
+            cx.notify();
+        }));
         subscriptions.push(cx.on_app_quit(|app: &mut Self, cx| {
             app.media.close();
             app.flush_on_shutdown(cx)
@@ -497,6 +504,7 @@ impl Workbench {
         subscriptions.push(cx.on_release(|app: &mut Self, _| app.media.close()));
         subscriptions.push(cx.observe_window_activation(window, |app, window, cx| {
             if !window.is_window_active() {
+                app.scope.interrupt();
                 app.media.suspend_panel();
             }
             // A key may have been released in another window.
@@ -539,6 +547,7 @@ impl Workbench {
         );
         cx.observe_window_visibility(window, |app, visibility, window, cx| {
             if !visibility.is_visible() {
+                app.scope.interrupt();
                 app.media.suspend_panel();
             }
             if !visibility.is_visible() && app.media.viewer.is_some() {
@@ -551,6 +560,7 @@ impl Workbench {
         })
         .detach();
         let mut this = Self {
+            scope: Default::default(),
             services,
             registry,
             active: None,
@@ -677,6 +687,7 @@ impl Workbench {
                 cx.focus_handle().tab_stop(true),
             ),
             panel_focus: cx.focus_handle().tab_stop(false),
+            scope_focus: cx.focus_handle().tab_stop(true),
             focus_diff_after_install: false,
             return_focus: None,
             scrollbar_hide_task: None,
@@ -730,6 +741,9 @@ impl Workbench {
         cx.notify();
     }
     pub fn schedule_view_save(&mut self, cx: &mut Context<Self>) {
+        if self.scoped() {
+            return;
+        }
         self.interrupt_acceptance();
         self.failed_close = false;
         // Read the canvas anchor at execution time; its newest value appears only after the next paint.
@@ -879,6 +893,9 @@ impl Workbench {
         .detach();
     }
     pub fn begin_export(&mut self, cx: &mut Context<Self>) {
+        if self.scoped() {
+            return;
+        }
         let Some(a) = &self.active else { return };
         let s = self
             .viewport
@@ -911,6 +928,9 @@ impl Workbench {
         cx.notify();
     }
     pub fn export(&mut self, cx: &mut Context<Self>) {
+        if self.scoped() {
+            return;
+        }
         let Some(context) = self.export_context.clone() else {
             return;
         };
@@ -942,13 +962,18 @@ impl Workbench {
         .detach();
     }
     pub fn highlight(&mut self, file: FileId, cx: &mut Context<Self>) {
-        self.highlight_cancel
-            .store(1, std::sync::atomic::Ordering::Relaxed);
-        self.highlight_cancel = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let cancel = self.highlight_cancel.clone();
-        let Some(a) = &self.active else { return };
-        let snapshot = a.snapshot.clone();
-        let id = snapshot.id.clone();
+        let Some(viewport) = self.displayed_viewport() else {
+            return;
+        };
+        let snapshot = viewport.borrow().snapshot.clone();
+        let target = Rc::downgrade(&viewport);
+        let token = match &mut self.scope.display {
+            Some(d) => &mut d.highlight_cancel,
+            None => &mut self.highlight_cancel,
+        };
+        token.store(1, std::sync::atomic::Ordering::Relaxed);
+        *token = Default::default();
+        let cancel = token.clone();
         let registry = self.registry.clone();
         cx.spawn(async move |this, cx| {
             let job_file = file.clone();
@@ -958,17 +983,13 @@ impl Workbench {
                     highlight_file(&registry, &snapshot, &job_file, &job_cancel)
                 })
                 .await;
-            let _ = this.update(cx, |app, cx| {
-                if cancel.load(std::sync::atomic::Ordering::Relaxed) != 0 {
-                    return;
+            let _ = this.update(cx, |_, cx| {
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) == 0
+                    && let Some(v) = target.upgrade()
+                {
+                    v.borrow_mut().decorations = Arc::new(spans);
+                    cx.notify();
                 }
-                if let Some(v) = &app.viewport {
-                    let mut v = v.borrow_mut();
-                    if v.snapshot.id == id && v.file == file {
-                        v.decorations = Arc::new(spans);
-                    }
-                }
-                cx.notify();
             });
         })
         .detach();
@@ -1249,6 +1270,8 @@ mod progress_test;
 mod revisions_test;
 #[cfg(test)]
 mod rich_ownership_test;
+#[cfg(all(test, unix))]
+mod scope_test;
 #[cfg(test)]
 mod source_test;
 #[cfg(test)]

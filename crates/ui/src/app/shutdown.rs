@@ -20,7 +20,8 @@ impl Workbench {
     // A source read can queue behind ordered writes. Replacing the reader or closing
     // the window must also wait for the result of those writes.
     pub(super) fn review_saves(&self) -> SaveState {
-        if self.busy
+        if self.scope.writing
+            || self.busy
             || self.accepting
             || self.view_task.is_some()
             || self
@@ -63,6 +64,7 @@ impl Workbench {
             cx.notify();
             return false;
         }
+        self.clear_scope();
         self.open_cancel.cancel();
         self.media.close();
         true
@@ -116,6 +118,7 @@ impl Workbench {
         &mut self,
         cx: &mut Context<Self>,
     ) -> impl Future<Output = ()> + use<> {
+        self.scope.dismiss();
         let writes = self.wait_for_recent_writes();
         let flush = if self.unsaved() && !self.discarding_on_exit {
             self.remember_anchor();

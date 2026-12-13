@@ -853,6 +853,55 @@ and a new kind of list copies it.
   use the control fill so the shortcuts stand out from the counts beside
   headings. Neutral is for the second action of a dialog or a form.
 
+## Review scope
+
+GitHub pull requests and local Git comparisons have a Quiet **Everything…**
+button in the title bar. When badges and counts crowd the title and author,
+the button reads **All…** and Home and Open use their icons. In the diff,
+S opens Review Scope even on other sources, where the picker explains why
+the choices are unavailable.
+
+The picker uses the same modal and arrow-driven rows as the command
+palette. Everything stays available. A disabled row explains why the other
+choices cannot run. From excludes its tree. To includes its tree and starts
+at the installed head. The picker checks the endpoint in use separately from
+the keyboard cursor. It never treats adjacent rows as parent and child.
+Local choices act on the first press, including keys typed while the
+commit list loads. For a GitHub pull request, Check GitHub names the
+repository and pull request before it reads history. Opening or dismissing
+the picker does not start that read. A GitHub read or a confirmation that
+saves local history requires the whole row and its disclosure to stay
+visible through release. Scrolling cancels the press. A clipped row
+reveals itself without starting that action. A double-click can open the
+next page, but its second click cannot confirm a change or start a GitHub
+read there. Reopening a range keeps the checks on its applied endpoints
+while the cursor starts at the base or installed head.
+
+A comparison keeps the source, scope name, short revisions, Read-only label
+and Everything action in view. The file and line totals describe the entire
+comparison. Filtering narrows the tree, not those totals. Find and Copy use
+only this patch. Everything restores the full reader, including its filter,
+selection, scroll position and keyboard focus. Return there to follow line
+markers, comment, load images, mark files or submit a review. Refresh leaves
+the comparison and checks the original source. Opening a saved review starts in Everything.
+
+Since Last Review uses only a confirmed submission saved for this GitHub
+pull request and reviewer. For a local Git comparison, Mark Review Done
+records the installed head locally. It sends nothing and changes no file
+marks. To continue a local review on a new head, choose its earlier tip at
+the same root and base. Nothing links reviews just because their paths match.
+
+Local comparisons and GitHub pull requests with no changed files keep diff
+focus and the scope shortcut. A refused completion can offer Done Anyway…
+in the picker. It opens a sheet with Back
+selected. Each hidden submodule change has its own page, with full commit
+IDs, old and new pointers and the exact path in code-font notes. Show path
+bytes in order, escaping spaces, backslashes and non-printing or non-ASCII
+bytes as `\xHH`. Split a long name between bytes, never inside an escape.
+Keep each part and the action together in the scroll area. A fresh press
+must see the entire group. Every page starts on Back. Going back or closing
+the picker discards progress. Only the last acknowledgment can save.
+
 ## Where the pieces came from
 
 The contrast maths and the solved inks are ported from rex-ox at commit
