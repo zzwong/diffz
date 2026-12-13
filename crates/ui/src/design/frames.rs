@@ -80,7 +80,7 @@ pub fn panel_summary(
             div().flex().mt(SPACE_6).gap(SPACE_6).children(
                 cells
                     .into_iter()
-                    .map(|cell| NavigationKeys(navigation_row(cell, scroll))),
+                    .map(|cell| NavigationKeys(navigation_row(cell, scroll, || true))),
             ),
         )
 }
@@ -239,7 +239,11 @@ pub(crate) fn match_navigation_key(
 
 /// Local navigation follows focus. Geometry helps scroll the target into
 /// view, but never decides whether GPUI can complete the click.
-pub(crate) fn navigation_row(row: Stateful<Div>, scroll: &ScrollHandle) -> Stateful<Div> {
+pub(crate) fn navigation_row(
+    row: Stateful<Div>,
+    scroll: &ScrollHandle,
+    same_page: impl Fn() -> bool + 'static,
+) -> Stateful<Div> {
     let layout = Rc::new(Cell::new(None));
     let measured = layout.clone();
     let pane = scroll.clone();
@@ -263,7 +267,12 @@ pub(crate) fn navigation_row(row: Stateful<Div>, scroll: &ScrollHandle) -> State
                 down(window);
             }
         })
-        .on_click(move |_, window, _| reveal(window))
+        .on_click(move |_, window, _| {
+            // A child pager can reset the scroll before the click bubbles here.
+            if same_page() {
+                reveal(window);
+            }
+        })
 }
 
 struct SummaryColors {

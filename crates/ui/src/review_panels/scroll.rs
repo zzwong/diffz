@@ -362,7 +362,8 @@ impl RenderOnce for PanelItem {
                 .capture_key_down(move |e, w, c| down(&e.keystroke.key, w, c))
                 .capture_key_up(move |e, w, c| up(&e.keystroke.key, w, c));
         }
-        let navigation = (activation == Activation::Navigate).then(|| self.list.scroll.clone());
+        let navigation = (activation == Activation::Navigate)
+            .then(|| (self.list.scroll.clone(), self.list.page_changed.clone()));
         wrapper
             .on_children_prepainted(move |bounds, window, cx| {
                 let control = bounds[0];
@@ -432,8 +433,8 @@ impl RenderOnce for PanelItem {
                 window.request_animation_frame();
             })
             .id(self.id)
-            .when_some(navigation, |row, scroll| {
-                let row = crate::design::navigation_row(row, &scroll);
+            .when_some(navigation, |row, (scroll, changed)| {
+                let row = crate::design::navigation_row(row, &scroll, move || !changed.get());
                 crate::design::match_navigation_key(row, window, cx)
             })
             .test_support()

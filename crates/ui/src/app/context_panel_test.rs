@@ -1510,16 +1510,67 @@ fn clicking_a_different_opener_returns_to_that_control(cx: &mut TestAppContext) 
     });
 }
 
-#[gpui_kit::test]
-fn replacing_a_comments_page_resets_scroll_and_keyboard_focus(cx: &mut TestAppContext) {
+fn paged_threads(count: u64) -> Opened {
     let mut review = threaded_review();
-    for id in 13..=25 {
+    for id in 13..=count {
         let mut c = review.snapshot.comments[0].clone();
         c.id = id;
         c.root_id = id;
         review.snapshot.comments.push(c);
     }
-    let (app, visual) = narrow_comments(review, cx);
+    review
+}
+
+#[gpui_kit::test]
+fn comments_pager_clicks_and_clipped_space_focus_the_first_thread(cx: &mut TestAppContext) {
+    let (app, visual) = narrow_comments(paged_threads(40), cx);
+    visual.update(|w, cx| {
+        let list = "overview-scroll-comments";
+        let top = w.find(("overview-thread", 0usize)).bounds().top();
+        for action in ["click", "clipped click", "space"] {
+            for (button, first) in [("comments-next", 20usize), ("comments-prev", 0)] {
+                w.press("end", cx);
+                if action == "space" {
+                    for _ in 0..3 {
+                        w.press("tab", cx);
+                    }
+                }
+                let viewport = w.find(list).bounds();
+                let bounds = w.find(button).bounds();
+                assert_eq!(viewport.intersect(&bounds), bounds);
+                if action == "click" {
+                    w.click(button, cx);
+                } else {
+                    // Leave just the top four pixels of the button clickable.
+                    let delta = viewport.bottom() - bounds.top() - px(4.);
+                    w.scroll(list, ScrollDelta::Pixels(point(px(0.), delta)), cx);
+                    settle(w, cx);
+                    let visible = viewport.intersect(&w.find(button).bounds());
+                    assert_eq!(visible.size.height, px(4.));
+                    if action == "space" {
+                        w.press("space", cx);
+                    } else {
+                        w.click_at(button, point(bounds.size.width / 2., px(2.)), cx);
+                    }
+                }
+                w.simulate_next_frame(cx);
+                settle(w, cx);
+                assert_eq!(app.read(cx).comment_page, first / 20);
+                let opener = ("overview-thread", first);
+                assert_eq!(w.find(opener).bounds().top(), top);
+                assert_visible_focus(w, list, opener);
+                w.press("enter", cx);
+                assert_eq!(app.read(cx).thread_root, Some(first as u64 + 1));
+                w.press("escape", cx);
+                settle(w, cx);
+            }
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn replacing_a_comments_page_resets_scroll_and_keyboard_focus(cx: &mut TestAppContext) {
+    let (app, visual) = narrow_comments(paged_threads(25), cx);
     visual.update(|w, cx| {
         let list = "overview-scroll-comments";
         for first in [20usize, 0] {
