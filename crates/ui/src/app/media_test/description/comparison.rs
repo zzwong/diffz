@@ -403,7 +403,146 @@ fn onion_falls_back_to_before_when_only_one_result_fits(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
-fn derived_pressure_retires_only_the_visible_thumbnail_and_does_not_retry(cx: &mut TestAppContext) {
+fn pressure_drops_the_old_blend_before_visible_pictures(cx: &mut TestAppContext) {
+    let one = texture_bytes(320, 200);
+    let blobs = Arc::new(Blobs::default());
+    let body = "![Canvas](https://images.example.org/a)\n\n".repeat(2);
+    let (app, v) = open_review(cx, pair(&body), blobs.clone(), 5 * one);
+    for i in 0..2usize {
+        v.update(|w, cx| w.click(("description-action", i), cx));
+        settle(v);
+    }
+    assert_eq!(blobs.images.lock().unwrap().len(), 2);
+    click_load(v);
+    settle(v);
+    v.simulate_keystrokes("tab right right tab");
+    settle(v);
+    let old = app.read_with(v, |a, _| a.media.comparison_output().unwrap());
+    let holds = v.update(|_, cx| crate::media::hold_decode_slots(cx));
+    v.simulate_keystrokes("right right right");
+    settle(v);
+    v.update(|w, cx| {
+        let m = &app.read(cx).media;
+        assert_eq!(m.comparison_serial(), 2);
+        assert_eq!(m.store.as_ref().unwrap().retained(), 5 * one);
+        assert!(!w.has_image_atlas_entry(&old));
+        for i in 0..2 {
+            assert!(matches!(m.image_state(i), Some(ImageState::Ready(_))));
+        }
+    });
+    drop(holds);
+    settle(v);
+    assert!(v.debug_bounds("Showing 53% After.").is_some());
+    app.read_with(v, |a, _| {
+        assert_eq!(a.media.comparison_serial(), 3);
+        assert_eq!(a.media.store.as_ref().unwrap().retained(), 5 * one);
+        for i in 0..2 {
+            assert!(matches!(a.media.image_state(i), Some(ImageState::Ready(_))));
+        }
+    });
+    assert_eq!(blobs.images.lock().unwrap().len(), 2);
+    assert_eq!(blobs.reads.lock().unwrap().len(), 2);
+}
+
+#[gpui_kit::test]
+fn pressure_keeps_the_same_pictures_across_image_and_text_steps(cx: &mut TestAppContext) {
+    let one = texture_bytes(320, 200);
+    let blobs = Arc::new(Blobs::default());
+    let mut body = "<img width='320' height='80' src='https://images.example.org/a'>\n\n".repeat(5);
+    body.push_str(&"More notes.\n\n".repeat(50));
+    let mut review = pair(&body);
+    for path in ["text-a", "text-b"] {
+        let patch = format!(
+            "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-old\n+new\n"
+        );
+        review.snapshot.patch.files.extend(
+            parse_patch(patch.as_bytes(), Default::default())
+                .unwrap()
+                .files,
+        );
+    }
+    let (app, v) = open_review(cx, review, blobs.clone(), 3 * one);
+    v.simulate_resize(size(px(1360.), px(900.)));
+    settle(v);
+    for i in 0..4usize {
+        v.update(|w, cx| w.click(("description-action", i), cx));
+        settle(v);
+    }
+    assert_eq!(blobs.images.lock().unwrap().len(), 4);
+    let winners = |v: &mut VisualTestContext| {
+        app.read_with(v, |a, _| {
+            assert_eq!(a.media.description.as_ref().unwrap().visible, [0, 1, 2, 3]);
+            (0..4)
+                .filter_map(|i| match a.media.image_state(i) {
+                    Some(ImageState::Ready(r)) => Some((i, r.image.id)),
+                    Some(ImageState::Failed(reason)) if reason.contains("memory") => None,
+                    state => panic!("unexpected picture: {state:?}"),
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(winners(v).len(), 3);
+    click_load(v);
+    settle(v);
+    v.simulate_keystrokes("shift-j");
+    settle(v);
+    click_load(v);
+    settle(v);
+    let reads = || blobs.images.lock().unwrap().len();
+    let mut extra_reads = Vec::new();
+    for (index, count) in [(1, 1), (3, 3)] {
+        if index == 3 {
+            for _ in 0..2 {
+                v.simulate_keystrokes("shift-j");
+                settle(v);
+            }
+        }
+        let shown = winners(v);
+        assert_eq!(shown.len(), count);
+        let before = reads();
+        for keys in ["shift-k", "shift-j"].repeat(3) {
+            v.simulate_keystrokes(keys);
+            settle(v);
+            app.read_with(v, |a, _| {
+                let expected = index - usize::from(keys == "shift-k");
+                assert_eq!(selected_file(a), a.browser.visible_files[expected]);
+            });
+            assert_eq!(winners(v), shown, "{keys} at {index}");
+        }
+        extra_reads.push(reads() - before);
+    }
+    assert_eq!(extra_reads, [0, 0], "image steps, then text steps");
+    assert_eq!(
+        reads(),
+        8,
+        "four approvals and two releases of two textures"
+    );
+    let shown = winners(v);
+    let before = reads();
+    for dy in [-4000., 4000.] {
+        v.update(|w, cx| {
+            w.scroll(
+                "overview-scroll-description",
+                ScrollDelta::Pixels(point(px(0.), px(dy))),
+                cx,
+            )
+        });
+        settle(v);
+    }
+    assert_eq!(winners(v), shown);
+    app.read_with(v, |a, _| {
+        let d = a.media.description.as_ref().unwrap();
+        let log = blobs.images.lock().unwrap();
+        assert_eq!(
+            &log[before..],
+            std::slice::from_ref(&d.image(3).unwrap().picture.source)
+        );
+        assert!(!log.contains(&d.image(4).unwrap().picture.source));
+    });
+}
+
+#[gpui_kit::test]
+fn derived_pressure_retries_only_after_the_result_releases_space(cx: &mut TestAppContext) {
     let one = texture_bytes(320, 200);
     let blobs = Arc::new(Blobs::default());
     let (app, v) = open_review(cx, pair(CANVAS), blobs.clone(), 3 * one);
@@ -425,17 +564,26 @@ fn derived_pressure_retires_only_the_visible_thumbnail_and_does_not_retry(cx: &m
         v.update(|w, cx| {
             let a = app.read(cx);
             let store = a.media.store.as_ref().unwrap();
-            assert_eq!(store.retained(), if keys == "home" { 2 } else { 3 } * one);
+            assert_eq!(store.retained(), 3 * one);
             assert_eq!(a.media.comparison_output().is_some(), keys != "home");
-            assert!(matches!(
-                a.media.image_state(0),
-                Some(ImageState::Failed(_))
-            ));
+            if keys == "home" {
+                assert!(matches!(a.media.image_state(0), Some(ImageState::Ready(_))));
+                assert_eq!(store.live(), 3);
+            } else {
+                assert!(matches!(
+                    a.media.image_state(0),
+                    Some(ImageState::Failed(_))
+                ));
+                assert_eq!(store.live(), 2);
+            }
             assert!(!w.has_image_atlas_entry(&thumbnail));
-            assert_eq!(store.live(), 2);
+            assert_eq!(
+                blobs.images.lock().unwrap().len(),
+                if matches!(keys, "home" | "end") { 2 } else { 1 }
+            );
         });
     }
-    assert_eq!(blobs.images.lock().unwrap().len(), 1);
+    assert_eq!(blobs.images.lock().unwrap().len(), 2);
     assert_eq!(blobs.reads.lock().unwrap().len(), 2);
     v.simulate_keystrokes("]");
     settle(v);
@@ -447,5 +595,5 @@ fn derived_pressure_retires_only_the_visible_thumbnail_and_does_not_retry(cx: &m
         assert_eq!(store.in_flight(), 0);
         assert!(store.retained() <= 3 * one);
     });
-    assert_eq!(blobs.images.lock().unwrap().len(), 2);
+    assert_eq!(blobs.images.lock().unwrap().len(), 3);
 }

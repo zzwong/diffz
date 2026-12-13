@@ -487,9 +487,12 @@ state directory and opens no review.
   while the next blend runs. It keeps only the latest slider request behind
   that job. Returning to the percentage on screen cancels the replacement
   and keeps the displayed texture. The store holds the cancelled job’s
-  reservation until the worker returns. The displayed result and its replacement each cost one padded
-  texture in the review's image budget. While the first blend runs or the
-  budget fits only one result, the mat shows Before instead.
+  reservation until the worker returns. Each result costs one padded
+  texture. Onion Skin drops the old blend before displacing a visible
+  picture to make room for its replacement. The mat shows Before while
+  the first blend runs or when only one result fits. Only a refused
+  reservation triggers a memory notice. If the blend is unavailable, the
+  caption still gives the percentage on screen.
   Switching modes uses the two decoded images without reading the
   files again. Refreshing an unchanged review replaces the comparison
   result, not the decoded originals. If the listing changes the evidence for
@@ -563,11 +566,15 @@ state directory and opens no review.
   description projection always retires its old source and mat handles. Listing
   a file does not load either revision or accept the GitHub CLI warning.
   The two panels share one texture and one Load decision per occurrence.
-  Scrolling requests only visible permitted mats. A displaced preview shows
-  a memory notice instead of retrying on each frame. Returning to it after
-  scrolling away, releasing a viewer pin or switching files lets it try again.
-  Read, decode and device failures do not get that retry. An identical address in
-  another occurrence or a replacement description grants no permission.
+  Scrolling requests only visible permitted mats. A displaced picture
+  retries when it returns to view or when its last texture fits without
+  displacing another visible image. Switching files alone does not trigger
+  a retry. The store waits for pending reads to settle and counts both
+  retained textures and reservations. It can reuse space from offscreen
+  images and retired comparison results. Read, decode and device failures
+  do not get this retry. An identical address in another occurrence or a
+  replacement description grants no permission. This rule covers still
+  previews only. An evicted video would need fresh approval.
 
   Only adjacent Before and After labels pair: matching heading levels,
   standalone labels or the two image labels. Neither filenames nor order

@@ -168,8 +168,8 @@ pub(crate) struct MediaStore {
     limit: u64,
     reserved: u64,
     entries: HashMap<ImageKey, Entry>,
-    /// Successful decodes displaced by current demand, never read or device failures.
-    pressure: HashSet<ImageKey>,
+    /// Padded bytes of displaced stills. Read and device failures never enter here.
+    pressure: HashMap<ImageKey, u64>,
     allowed: HashSet<FileId>,
     waiting: VecDeque<ImageKey>,
     // Keep the key reserved until the runner returns, even after invalidation.
@@ -193,7 +193,7 @@ impl MediaStore {
             limit,
             reserved: 0,
             entries: HashMap::new(),
-            pressure: HashSet::new(),
+            pressure: HashMap::new(),
             allowed: HashSet::new(),
             waiting: VecDeque::new(),
             in_flight: HashMap::new(),
@@ -257,8 +257,8 @@ impl MediaStore {
         }
         self.selection.cancel();
         self.selection = Cancellation::default();
-        let released = self.on_screen.replace(file.clone()).is_some();
-        self.prune(released);
+        self.on_screen = Some(file.clone());
+        self.prune();
         true
     }
 
@@ -297,12 +297,11 @@ impl MediaStore {
         }
     }
 
-    fn prune(&mut self, released_pin: bool) {
-        // A visible overflow stays stable until that occurrence leaves or a
-        // competing pin changes. Ordinary read and device failures stay put.
-        for key in std::mem::take(&mut self.pressure) {
-            if !released_pin && self.needed(&key) {
-                self.pressure.insert(key);
+    fn prune(&mut self) {
+        // Leaving view permits a fresh request on return, even under pressure.
+        for (key, bytes) in std::mem::take(&mut self.pressure) {
+            if self.needed(&key) {
+                self.pressure.insert(key, bytes);
             } else {
                 self.entries.remove(&key);
             }
@@ -321,7 +320,23 @@ impl MediaStore {
         }
     }
 
+    /// Check at demand time, not between releasing and replacing a charge.
+    /// Wait for the new file pair and any earlier retry to settle: their
+    /// texture sizes aren't known until decode finishes.
+    pub fn can_retry(&self, key: &ImageKey) -> bool {
+        self.pressure.get(key).is_some_and(|&bytes| {
+            !self
+                .entries
+                .iter()
+                .any(|(k, e)| matches!(e.state, ImageState::Pending) && self.needed(k))
+                && bytes <= self.spare()
+        })
+    }
+
     fn request(&mut self, key: ImageKey) {
+        if self.can_retry(&key) {
+            self.retire(&key);
+        }
         self.entries
             .entry(key.clone())
             .and_modify(|e| e.shown = self.clock)
@@ -340,9 +355,8 @@ impl MediaStore {
     }
 
     pub fn pin(&mut self, viewer: Option<usize>) {
-        let released = self.viewer.iter().any(|&i| Some(i) != viewer);
         self.viewer = viewer.into_iter().collect();
-        self.prune(released);
+        self.prune();
     }
 
     /// Both occurrences have already passed their own access checks. A tall
@@ -365,7 +379,7 @@ impl MediaStore {
 
     pub fn suspend_panel(&mut self) {
         self.visible.clear();
-        self.prune(false);
+        self.prune();
     }
 
     pub(super) fn clear_description(&mut self) {
@@ -389,7 +403,7 @@ impl MediaStore {
         }
         self.clock += 1;
         self.visible = visible;
-        self.prune(false);
+        self.prune();
         for i in 0..self.visible.len() {
             self.request(ImageKey::Description(self.visible[i]));
         }
@@ -497,7 +511,7 @@ impl MediaStore {
                 self.entries.remove(key);
             }
         }
-        self.trim();
+        self.trim(Some(key));
         self.start()
     }
 
@@ -507,7 +521,7 @@ impl MediaStore {
             return false;
         }
         self.reserved = bytes;
-        self.trim();
+        self.trim(None);
         true
     }
 
@@ -519,6 +533,15 @@ impl MediaStore {
     // replaces that charge; a derived output must fit alongside it. Derived
     // work is already in retained and has no evictable store entry.
     fn available(&self) -> u64 {
+        self.capacity(Self::pinned)
+    }
+
+    /// Space after reclaiming only cold textures, with all charges in place.
+    pub(super) fn spare(&self) -> u64 {
+        self.capacity(Self::needed).saturating_sub(self.reserved)
+    }
+
+    fn capacity(&self, protect: fn(&Self, &ImageKey) -> bool) -> u64 {
         let evictable: u64 = self
             .entries
             .iter()
@@ -526,7 +549,7 @@ impl MediaStore {
                 let ImageState::Ready(ready) = &entry.state else {
                     return None;
                 };
-                (!self.pinned(key)).then(|| held(&ready.image))
+                (!protect(self, key)).then(|| held(&ready.image))
             })
             .sum();
         self.limit.saturating_sub(self.retained - evictable)
@@ -541,35 +564,49 @@ impl MediaStore {
 
     /// Evict cold textures first, then visible thumbnails. Leave a stable notice
     /// instead of requesting a visible picture that cannot fit on every frame.
-    fn trim(&mut self) {
+    fn trim(&mut self, incoming: Option<&ImageKey>) {
         while self.over_limit() {
             let oldest = self
                 .entries
                 .iter()
-                .filter(|(_, entry)| matches!(entry.state, ImageState::Ready(_)))
-                .min_by_key(|(key, entry)| {
-                    let viewer = matches!(key, ImageKey::Description(i) if self.viewer.contains(i));
-                    (self.needed(key), self.pinned(key), viewer, entry.shown)
+                .filter_map(|(key, entry)| match &entry.state {
+                    ImageState::Ready(ready) => Some((key, entry, ready)),
+                    _ => None,
+                })
+                .min_by_key(|(key, entry, _)| {
+                    // Keep an existing picture over a late sibling. A panel
+                    // frame stamps all its pictures with the same clock, so
+                    // prefer earlier occurrences when a pin forces eviction.
+                    let (viewer, position) = match key {
+                        ImageKey::Description(i) => (self.viewer.contains(i), *i),
+                        ImageKey::File { side, .. } => (false, *side as usize),
+                    };
+                    (
+                        self.needed(key),
+                        self.pinned(key),
+                        viewer,
+                        Some(*key) != incoming,
+                        entry.shown,
+                        std::cmp::Reverse(position),
+                    )
                 });
-            let Some((key, entry)) = oldest else { break };
-            let key = key.clone();
-            let rejection = match &entry.state {
-                ImageState::Ready(ready) if entry.presentation.failed() => Some(match key {
-                    ImageKey::File { .. } => ImageState::DeviceRejected {
-                        facts: ready.facts,
-                        bytes: ready.bytes,
-                    },
-                    ImageKey::Description(_) => {
-                        ImageState::Failed(crate::design::DEVICE_NOTICE.into())
-                    }
-                }),
-                _ => None,
+            let Some((key, entry, ready)) = oldest else {
+                break;
             };
+            let key = key.clone();
+            let bytes = held(&ready.image);
+            let rejection = entry.presentation.failed().then(|| match key {
+                ImageKey::File { .. } => ImageState::DeviceRejected {
+                    facts: ready.facts,
+                    bytes: ready.bytes,
+                },
+                ImageKey::Description(_) => ImageState::Failed(crate::design::DEVICE_NOTICE.into()),
+            });
             self.retire(&key);
             let state = if let Some(failure) = rejection {
                 failure
             } else if self.needed(&key) {
-                self.pressure.insert(key.clone());
+                self.pressure.insert(key.clone(), bytes);
                 ImageState::Failed("The image preview would exceed the memory limit.".into())
             } else {
                 continue;
@@ -605,7 +642,7 @@ impl MediaStore {
             return None;
         }
         self.retained += bytes;
-        self.trim();
+        self.trim(None);
         if self.over_limit() {
             self.retained -= bytes;
             return None;
@@ -1087,6 +1124,38 @@ mod tests {
         let jobs = store.show_description(vec![0, 1, 3]);
         assert_eq!(finish_all(&mut store, jobs, || picture(8, 8)), 1);
         assert!(store.ready(&ImageKey::Description(3)).is_some());
+    }
+
+    #[test]
+    fn pressure_retries_only_what_fits_after_competing_work_settles() {
+        let one = texture_bytes(8, 8);
+        let mut store = MediaStore::new(SnapshotId("s".into()), 1, 3 * one);
+        let jobs = store.show_description(vec![0, 1, 2]);
+        finish_all(&mut store, jobs, || picture(8, 8));
+        let first = store.ready(&ImageKey::Description(0)).unwrap().image.id;
+        assert!(store.reserve_playback(2 * one));
+        assert_eq!(
+            store.ready(&ImageKey::Description(0)).unwrap().image.id,
+            first
+        );
+        assert!(store.reserve(2 * one).is_none());
+        assert_eq!(store.take_retired().len(), 2);
+        assert!(store.reserve_playback(0));
+        let charge = store.reserve(2 * one).unwrap();
+        assert!(store.show_description(vec![0, 1, 2]).is_empty());
+        store.retire_derived(charge, None);
+        assert!(store.reserve_playback(one));
+        let jobs = store.show_description(vec![0, 1, 2]);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].key, ImageKey::Description(1));
+        assert!(store.show_description(vec![0, 1, 2]).is_empty());
+        assert_eq!(finish_all(&mut store, jobs, || picture(8, 8)), 1);
+        assert!(store.show_description(vec![0, 1, 2]).is_empty());
+        assert!(store.reserve_playback(0));
+        let jobs = store.show_description(vec![0, 1, 2]);
+        assert_eq!(finish_all(&mut store, jobs, || picture(8, 8)), 1);
+        assert_eq!(store.live(), 3);
+        assert!(store.take_retired().is_empty());
     }
 
     #[test]

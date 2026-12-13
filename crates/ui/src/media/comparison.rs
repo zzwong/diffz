@@ -113,6 +113,7 @@ pub(super) struct Comparison {
     pub mode: Mode,
     pub percent: u8,
     serial: usize,
+    pub memory_limited: bool,
     running: Option<Running>,
     displayed: Option<Displayed>,
     pub mode_focus: FocusHandle,
@@ -128,6 +129,7 @@ impl Comparison {
             mode: Mode::Pair,
             percent: 50,
             serial: 0,
+            memory_limited: false,
             running: None,
             displayed: None,
             mode_focus: cx.focus_handle(),
@@ -148,6 +150,19 @@ impl Comparison {
             Some(Operation::Blend(t)) => t,
             _ if self.percent == 100 => 100,
             _ => 0,
+        }
+    }
+
+    pub fn onion_status(&self) -> String {
+        let shown = self.shown_percent();
+        if self.pending() && self.percent != shown {
+            format!("Updating… Showing {shown}% After.")
+        } else if self.memory_limited {
+            "Memory limit reached. Showing Before.".to_string()
+        } else if self.percent != shown {
+            format!("Blend unavailable. Showing {shown}% After.")
+        } else {
+            format!("Showing {shown}% After.")
         }
     }
 
@@ -262,6 +277,7 @@ impl Workbench {
         let compare = &mut self.media.compare;
         // Endpoints use the exact originals. A refresh cannot reuse even a
         // finished result when the new pair happens to have the same IDs.
+        compare.memory_limited = false;
         let operation = compare.mode.operation(compare.percent);
         if reset || operation.is_none() || compare.presentation.failed() {
             compare.retire(store);
@@ -297,13 +313,15 @@ impl Workbench {
         let a = ready(Side::Left).image.clone();
         let b = ready(Side::Right).image.clone();
         let bytes = texture_bytes(facts.width, facts.height);
-        let charge = store.reserve(bytes).or_else(|| {
-            // Two sources and a single result can fit even when two results
-            // cannot. Use Before until that one texture has been replaced.
+        // Keeping a previous blend is optional. Never evict a visible
+        // picture just to keep both results while the worker runs.
+        if compare.displayed.is_some() && bytes > store.spare() {
             compare.clear_output(store);
-            store.reserve(bytes)
-        });
-        let Some(charge) = charge else { return };
+        }
+        let Some(charge) = store.reserve(bytes) else {
+            compare.memory_limited = true;
+            return;
+        };
         compare.serial += 1;
         let serial = compare.serial;
         let cancel = Cancellation::default();
@@ -358,6 +376,28 @@ impl Workbench {
             cancel,
             charge,
             task,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui_kit::test]
+    fn only_a_denied_reservation_reports_memory_pressure(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            let mut comparison = Comparison::new(cx);
+            comparison.mode = Mode::Onion;
+            assert_eq!(
+                comparison.onion_status(),
+                "Blend unavailable. Showing 0% After."
+            );
+            comparison.memory_limited = true;
+            assert_eq!(
+                comparison.onion_status(),
+                "Memory limit reached. Showing Before."
+            );
         });
     }
 }
