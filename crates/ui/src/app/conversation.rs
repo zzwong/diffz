@@ -1220,8 +1220,9 @@ pub(super) mod workbench_tests {
                 .as_ref()
                 .unwrap()
                 .borrow()
-                .annotations
-                .contains_key(&(Side::Right, 1))
+                .markers
+                .severity((Side::Right, 1))
+                .is_some()
         };
         let rows = |app: &crate::app::Workbench| -> Vec<(usize, f32, f32)> {
             let v = app.viewport.as_ref().unwrap().borrow();

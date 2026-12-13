@@ -10,6 +10,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{Role as A11yRole, prelude::*, *};
 
+mod marker;
 mod media;
 mod playback;
 mod range;
@@ -1512,7 +1513,7 @@ impl Gallery {
                 ),
             ],
         );
-        vec![rows, containers, excerpts]
+        vec![marker::sample(skin), rows, containers, excerpts]
     }
 
     fn reveal_sample(&self, anchor: &AnchorSlot, cx: &mut Context<Self>) {

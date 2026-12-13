@@ -1,8 +1,37 @@
 use super::*;
 
+struct LineFill {
+    base: Hsla,
+    selection: Option<Hsla>,
+    dim: Option<Hsla>,
+}
+
+impl LineFill {
+    fn new(skin: Skin, kind: RowKind, caret: bool, dimmed: bool) -> Self {
+        Self {
+            base: match kind {
+                RowKind::Added => skin.added,
+                RowKind::Removed => skin.removed,
+                RowKind::Context => skin.base,
+            },
+            selection: caret.then(|| skin.accent.opacity(0.12)),
+            dim: dimmed.then(|| skin.base.opacity(0.6)),
+        }
+    }
+
+    fn marker_ground(&self) -> Hsla {
+        [self.selection, self.dim]
+            .into_iter()
+            .flatten()
+            .fold(self.base, Hsla::blend)
+    }
+}
+
 impl Viewport {
     pub fn paint(&self, frame: &Frame, skin: Skin, window: &mut Window, cx: &mut App) {
         window.paint_quad(fill(frame.bounds, skin.base));
+        // Hit bounds are in display order, including the two cells of a split row.
+        let mut markers = frame.markers.iter().peekable();
         for p in &frame.rows {
             let y = frame.bounds.top() + px(p.y);
             let row_bounds = Bounds::new(
@@ -69,32 +98,17 @@ impl Viewport {
             for cell in &p.row.cells {
                 let x = frame.bounds.left() + px(cell.x);
                 let cb = Bounds::new(point(x, y), size(px(cell.width), px(p.row.height)));
-                let bg = match cell.cell.kind {
-                    RowKind::Added => skin.added,
-                    RowKind::Removed => skin.removed,
-                    _ => skin.base,
-                };
-                window.paint_quad(fill(cb, bg));
-                if self.selection.as_ref().is_some_and(|s| {
-                    s.start == s.end && s.end.side == cell.side && s.end.line == cell.cell.number
-                }) {
-                    window.paint_quad(fill(cb, skin.accent.opacity(0.12)));
-                }
-                let mark = self
-                    .annotations
-                    .get(&(cell.side, cell.cell.number))
-                    .or_else(|| {
-                        p.row
-                            .unified
-                            .then_some(p.row.old_number)
-                            .flatten()
-                            .and_then(|n| self.annotations.get(&(Side::Left, n)))
-                    });
-                if let Some(severity) = mark {
-                    let bar = Bounds::new(point(x, y), size(px(3.), px(p.row.height)));
-                    window.paint_quad(fill(bar, skin.severity(*severity)));
-                }
+                let caret = self.selection.as_ref().is_some_and(|s| {
+                    s.start == s.end && p.row.source_number(cell, s.end.side) == Some(s.end.line)
+                });
                 let release = self.releases.get(&(cell.side, cell.cell.number));
+                let line =
+                    LineFill::new(skin, cell.cell.kind, caret, release.is_some_and(|r| r.dim));
+                let bg = line.base;
+                window.paint_quad(fill(cb, bg));
+                if let Some(wash) = line.selection {
+                    window.paint_quad(fill(cb, wash));
+                }
                 if let Some((index, dim)) = release.and_then(|r| Some((r.release?, r.dim))) {
                     // A band between the line numbers and the text, in the release's color.
                     let band = Bounds::new(
@@ -110,7 +124,10 @@ impl Viewport {
                     .hovered
                     .as_ref()
                     .is_some_and(|p| p.side == cell.side && p.line == cell.cell.number);
-                let marker = if hover {
+                let add_comment = hover
+                    && self.original_row(p.index)
+                    && !self.marked(cell.side, cell.cell.number);
+                let marker = if add_comment {
                     "+"
                 } else {
                     match cell.cell.kind {
@@ -124,9 +141,25 @@ impl Viewport {
                         bounds: cb.intersect(&frame.bounds),
                     }),
                     |window| {
+                        let mut at = point(x + px(NUMBER_INSET), y + px(PAD));
+                        if self.stacked_numbers
+                            && cell.cell.kind == RowKind::Context
+                            && let Some(old) = p.row.old_number
+                        {
+                            paint_label(
+                                &old.to_string(),
+                                at,
+                                skin.muted,
+                                self.font_size,
+                                &self.family,
+                                window,
+                                cx,
+                            );
+                            at.y += px((self.font_size * 1.4).ceil());
+                        }
                         paint_label(
                             &number,
-                            point(x + px(NUMBER_INSET), y + px(PAD)),
+                            at,
                             skin.muted,
                             self.font_size,
                             &self.family,
@@ -148,19 +181,7 @@ impl Viewport {
                         );
                     },
                 );
-                let has_comment = self.draft_lines.contains(&(cell.side, cell.cell.number))
-                    || self.comment_lines.contains(&(cell.side, cell.cell.number))
-                    || (p.row.unified
-                        && p.row.old_number.is_some_and(|n| {
-                            self.comment_lines.contains(&(Side::Left, n))
-                                || self.draft_lines.contains(&(Side::Left, n))
-                        }));
-                let original_line = self
-                    .snapshot
-                    .file(&self.file)
-                    .and_then(|f| f.line(cell.side, cell.cell.number))
-                    .is_some();
-                if (hover || has_comment) && original_line {
+                if add_comment && cell.width >= cell.gutter {
                     let fragment_y = cell.native.as_ref().map_or(0., |n| {
                         n.fragment_for_source(self.hovered.as_ref().map_or(0, |p| p.byte_column))
                             as f32
@@ -174,40 +195,17 @@ impl Viewport {
                     );
                     window.paint_quad(fill(button, skin.accent).corner_radii(px(4.)));
                     let center = button.center();
-                    if has_comment {
-                        let bubble = Bounds::new(
-                            point(center.x - px(5.), center.y - px(4.)),
-                            size(px(10.), px(7.)),
-                        );
-                        window.paint_quad(fill(bubble, skin.base).corner_radii(px(2.)));
-                        let inside = Bounds::new(
-                            point(center.x - px(3.5), center.y - px(2.5)),
-                            size(px(7.), px(4.)),
-                        );
-                        window.paint_quad(fill(inside, skin.accent).corner_radii(px(1.)));
-                        window.paint_quad(
-                            fill(
-                                Bounds::new(
-                                    point(center.x - px(4.), center.y + px(2.)),
-                                    size(px(2.), px(3.)),
-                                ),
-                                skin.base,
-                            )
-                            .corner_radii(px(0.5)),
-                        );
-                    } else {
-                        for bar in [
-                            Bounds::new(
-                                point(center.x - px(4.), center.y - px(0.75)),
-                                size(px(8.), px(1.5)),
-                            ),
-                            Bounds::new(
-                                point(center.x - px(0.75), center.y - px(4.)),
-                                size(px(1.5), px(8.)),
-                            ),
-                        ] {
-                            window.paint_quad(fill(bar, skin.base));
-                        }
+                    for bar in [
+                        Bounds::new(
+                            point(center.x - px(4.), center.y - px(0.75)),
+                            size(px(8.), px(1.5)),
+                        ),
+                        Bounds::new(
+                            point(center.x - px(0.75), center.y - px(4.)),
+                            size(px(1.5), px(8.)),
+                        ),
+                    ] {
+                        window.paint_quad(fill(bar, skin.on_accent()));
                     }
                 }
                 let text_bounds = Bounds::new(
@@ -328,8 +326,16 @@ impl Viewport {
                     }
                 }
                 // Lines from releases other than the one the view is narrowed to fade back.
-                if release.is_some_and(|r| r.dim) {
-                    window.paint_quad(fill(cb, skin.base.opacity(0.6)));
+                if let Some(wash) = line.dim {
+                    window.paint_quad(fill(cb, wash));
+                }
+                if let Some(hit) = markers.next_if(|h| h.cell == (p.index, cell.side)) {
+                    let state = crate::design::MarkerState {
+                        focused: hit.selected && self.marker_focus,
+                        hovered: hit.bounds.contains(&window.mouse_position()),
+                    };
+                    hit.marker
+                        .paint(hit.bounds, skin, line.marker_ground(), state, window, cx);
                 }
                 if let Some(release) = release.filter(|_| hover) {
                     let font = crate::design::diff_glyph_size(self.font_size);
@@ -394,6 +400,67 @@ impl Viewport {
                 ),
                 skin.accent,
             ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LineFill, Rgba, RowKind, Skin};
+    use crate::{
+        design::{Marker, MarkerState},
+        theme::to_rgb,
+    };
+    use diffz_core::{
+        annotation::Severity::*,
+        palette::{Palette, Rgb},
+        theme::Theme,
+    };
+
+    #[test]
+    fn marker_inks_read_on_the_composited_line_even_when_focus_leaves() {
+        let palette = include_str!("../../../core/tests/fixtures/themes/gruvbox/colors.toml");
+        let mut theme = Theme::from_palette(Palette::parse(palette).unwrap());
+        theme.skin.base = Rgb(116, 116, 116);
+        theme.skin.added = Rgb(110, 122, 111);
+        theme.skin.removed = Rgb(126, 109, 111);
+        for skin in [Skin::new(false), Skin::new(true), Skin::from_theme(&theme)] {
+            for (kind, base) in [
+                (RowKind::Added, skin.added),
+                (RowKind::Removed, skin.removed),
+                (RowKind::Context, skin.base),
+            ] {
+                for (caret, dimmed) in [(false, false), (true, false), (false, true), (true, true)]
+                {
+                    let ground = LineFill::new(skin, kind, caret, dimmed).marker_ground();
+                    let mut expected = Rgba::from(base);
+                    if caret {
+                        expected = expected.blend(Rgba {
+                            a: 0.12,
+                            ..skin.accent.into()
+                        });
+                    }
+                    if dimmed {
+                        expected = expected.blend(Rgba {
+                            a: 0.6,
+                            ..skin.base.into()
+                        });
+                    }
+                    assert_eq!(to_rgb(ground), to_rgb(expected.into()));
+                    for (focused, hovered) in
+                        [(false, false), (true, false), (false, true), (true, true)]
+                    {
+                        for severity in [Note, Info, Warning, Error] {
+                            let marker = Marker {
+                                conversation: true,
+                                severity: Some(severity),
+                                count: 12,
+                            };
+                            marker.assert_contrast(skin, ground, MarkerState { focused, hovered });
+                        }
+                    }
+                }
+            }
         }
     }
 }

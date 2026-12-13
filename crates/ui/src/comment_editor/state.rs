@@ -41,7 +41,9 @@ pub(crate) struct ComposerState {
     menu_target: Option<(FocusHandle, Size<Pixels>)>,
     /// Back, then one Remove button per saved reply, in tab order.
     pub reply_controls: Vec<FocusHandle>,
-    pub reading_thread: bool,
+    /// The roots chosen in the gutter, not threads from the opposite split lane.
+    pub reading_threads: Vec<u64>,
+    pub from_marker: bool,
     pub comment_preview: bool,
     pub comment_slash: Option<SlashMenu>,
     pub comment_slash_range: Option<Range<usize>>,
@@ -79,7 +81,8 @@ impl ComposerState {
             menu_scroll: ScrollHandle::new(),
             menu_target: None,
             reply_controls: Vec::new(),
-            reading_thread: false,
+            reading_threads: vec![],
+            from_marker: false,
             comment_preview: false,
             comment_slash: None,
             comment_slash_range: None,
@@ -199,7 +202,8 @@ impl ComposerState {
         self.menu_scroll = ScrollHandle::new();
         self.menu_target = None;
         self.reply_controls.clear();
-        self.reading_thread = false;
+        self.reading_threads.clear();
+        self.from_marker = false;
         self.comment_preview = false;
         self.comment_slash = None;
         self.comment_slash_range = None;

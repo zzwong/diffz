@@ -82,6 +82,55 @@ fn miss_release(
     (view, v)
 }
 
+fn floating_files(a: &Workbench, w: &mut Window, width: f32, overview: f32) -> f32 {
+    let limit = width * 0.45;
+    if a.rich_active() {
+        return limit;
+    }
+    let lane = a
+        .viewport
+        .as_ref()
+        .unwrap()
+        .borrow()
+        .minimum_lane_width(true, w);
+    limit.min(width - overview - lane)
+}
+
+#[gpui_kit::test]
+fn missed_files_release_uses_the_last_drag_sample_not_reentry(cx: &mut TestAppContext) {
+    // Grab two pixels past the divider: x = 152 means a raw width of 150.
+    for (last, velocity, reentry, collapse) in [
+        (152., -900., 670., true),
+        (24., 0., 670., true),
+        (25., 0., 12., false),
+        (153., -900., 12., false),
+    ] {
+        let (view, v) = miss_release(cx, 282., 284., last);
+        v.update(|_, c| {
+            view.update(c, |a, _| {
+                let state = a.resizing_panel.as_mut().unwrap();
+                assert_eq!(state.preview_width, 180.);
+                state.velocity_x = velocity;
+                state.last_sample -= std::time::Duration::from_secs(1);
+            });
+        });
+        v.simulate_mouse_move(point(px(reentry), px(300.)), None, Default::default());
+        v.update(|w, c| {
+            w.render_frame(c);
+            let a = view.read(c);
+            assert!(a.resizing_panel.is_none());
+            assert_eq!(!a.files_visible, collapse, "last x: {last}");
+            if collapse {
+                assert!(a.diff_focus.is_focused(w) && !a.files_peek.shown());
+                assert_eq!(a.preferred_widths.files, 282.);
+            } else {
+                assert!(a.files_resize_focus.is_focused(w));
+                assert_eq!((a.files_width, a.preferred_widths.files), (180., 180.));
+            }
+        });
+    }
+}
+
 #[gpui_kit::test]
 fn missed_release_keeps_the_fitted_preview_across_resize(cx: &mut TestAppContext) {
     for (files, start, last, preview, temporary, fitted) in [
@@ -92,7 +141,15 @@ fn missed_release_keeps_the_fitted_preview_across_resize(cx: &mut TestAppContext
     ] {
         let (view, v) = miss_release(cx, files, start, last);
         let widths = |a: &Workbench| (a.files_width, a.overview_width);
-        v.update(|_, c| assert_eq!(widths(view.read(c)), preview));
+        let fitted = v.update(|w, c| {
+            let a = view.read(c);
+            assert_eq!(widths(a), preview);
+            if temporary == 900. {
+                (floating_files(a, w, temporary, fitted.1), fitted.1)
+            } else {
+                fitted
+            }
+        });
         v.simulate_resize(size(px(temporary), px(620.)));
         v.update(|w, c| {
             w.render_frame(c);
@@ -153,17 +210,23 @@ fn arrow_after_missed_release_steps_from_the_preview_without_rollback(cx: &mut T
 
 #[gpui_kit::test]
 fn clamped_divider_arrows_keep_both_preferences(cx: &mut TestAppContext) {
+    clamped_arrows(cx, true);
+    clamped_arrows(cx, false);
+}
+
+fn clamped_arrows(cx: &mut TestAppContext, rich: bool) {
     let (view, v) = rooted_workbench(cx);
     let at = |x| point(px(x), px(300.));
     v.simulate_resize(size(px(1600.), px(900.)));
-    v.update(|w, c| {
-        view.update(c, selected_review);
+    let narrow = v.update(|w, c| {
+        view.update(c, if rich { rich_review } else { selected_review });
         w.render_frame(c);
         w.drag(at(282.), at(600.), c);
         w.drag(at(1200.), at(1100.), c);
+        floating_files(view.read(c), w, 800., 360.)
     });
     for (width, files, overview) in [
-        (800., 360., 360.),
+        (800., narrow, 360.),
         (1600., 600., 500.),
         (1100., 488., 280.),
         (1600., 600., 500.),
@@ -323,7 +386,9 @@ fn release_after_resize(cx: &mut TestAppContext, start: f32, last: f32, next: f3
         let (view, v) = rooted_workbench(cx);
         v.simulate_resize(size(px(900.), px(620.)));
         v.update(|w, c| {
-            view.update(c, selected_review);
+            // The Files drag needs room for a 405 px preview beside a 400 px inspector.
+            let files = start < last;
+            view.update(c, if files { rich_review } else { selected_review });
             w.render_frame(c);
         });
         v.simulate_mouse_down(at(start), MouseButton::Left, Default::default());
@@ -373,7 +438,7 @@ fn a_missed_click_and_a_deliberate_collapse_keep_the_files_preference(cx: &mut T
     v.simulate_resize(size(px(800.), px(620.)));
     v.update(|w, c| {
         view.update(c, |a, c| {
-            selected_review(a, c);
+            rich_review(a, c);
             a.preferred_widths.files = 600.;
         });
         w.render_frame(c);
@@ -396,20 +461,26 @@ fn a_missed_click_and_a_deliberate_collapse_keep_the_files_preference(cx: &mut T
 fn panel_widths_return_after_resize_and_only_a_deliberate_adjustment_replaces_them(
     cx: &mut TestAppContext,
 ) {
+    restored_widths(cx, true);
+    restored_widths(cx, false);
+}
+
+fn restored_widths(cx: &mut TestAppContext, rich: bool) {
     let (view, cx) = rooted_workbench(cx);
     cx.simulate_resize(size(px(1600.), px(900.)));
     let at = |x| point(px(x), px(300.));
-    cx.update(|w, c| {
-        view.update(c, selected_review);
+    let narrow = cx.update(|w, c| {
+        view.update(c, if rich { rich_review } else { selected_review });
         w.render_frame(c);
         w.drag(at(282.), at(600.), c);
         assert!(view.read(c).files_resize_focus.is_focused(w));
+        floating_files(view.read(c), w, 800., 360.)
     });
     for (width, expected) in [
         (1600., (600., 400.)),
-        (800., (360., 360.)),
+        (800., (narrow, 360.)),
         (1600., (600., 400.)),
-        (800., (360., 360.)),
+        (800., (narrow, 360.)),
     ] {
         cx.simulate_resize(size(px(width), px(620.)));
         cx.update(|w, c| {
@@ -439,25 +510,31 @@ fn panel_widths_return_after_resize_and_only_a_deliberate_adjustment_replaces_th
     cx.update(|w, c| {
         w.render_frame(c);
         let app = view.read(c);
-        assert_eq!((app.files_width, app.overview_width), (344., 320.));
+        assert_eq!((app.files_width, app.overview_width), (narrow - 16., 320.));
         assert!(app.overview_resize_focus.is_focused(w));
     });
 }
 
 #[gpui_kit::test]
 fn panel_widths_recompute_both_sides_when_docking_hiding_and_peeking(cx: &mut TestAppContext) {
+    recompute_widths(cx, true);
+    recompute_widths(cx, false);
+}
+
+fn recompute_widths(cx: &mut TestAppContext, rich: bool) {
     let (view, cx) = rooted_workbench(cx);
     cx.simulate_resize(size(px(1600.), px(900.)));
-    cx.update(|w, c| {
-        view.update(c, selected_review);
+    let floating = cx.update(|w, c| {
+        view.update(c, if rich { rich_review } else { selected_review });
         w.render_frame(c);
         w.drag(point(px(282.), px(300.)), point(px(600.), px(300.)), c);
+        floating_files(view.read(c), w, 1099., 400.)
     });
     for (width, files, inspector, expected) in [
         (1100., true, true, (488., 280.)),
         (1100., false, true, (368., 400.)),
         (1100., true, false, (495., 400.)),
-        (1099., true, true, (494.55, 400.)),
+        (1099., true, true, (floating, 400.)),
         (1100., true, true, (488., 280.)),
         (1600., true, true, (600., 400.)),
     ] {

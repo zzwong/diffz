@@ -35,7 +35,7 @@ impl PanelWidths {
 impl Workbench {
     /// Resolve both panels before placing the diff, even on the first frame
     /// with comparison controls. A peek fits around the inspector, not vice versa.
-    pub(crate) fn layout_panels(&mut self, window: &Window) -> bool {
+    pub(crate) fn layout_panels(&mut self, window: &mut Window) -> bool {
         // Resolve the same preferences before and after a stationary release,
         // even if the window changed size since the last drag sample.
         let mut widths = self.preferred_widths;
@@ -45,12 +45,26 @@ impl Workbench {
         let sizes = self.panel_widths(window, widths, None);
         self.files_width = sizes.files;
         self.overview_width = sizes.overview;
+        if let Some(view) = &self.viewport
+            && !self.rich_active()
+            && !view.borrow().rows.is_empty()
+        {
+            let mut v = view.borrow_mut();
+            let split = self.settings.split
+                && f32::from(self.diff_pane_width(window))
+                    >= 2. * v.minimum_lane_width(false, window) + 1.;
+            if v.split != split {
+                v.fit_split(split);
+                drop(v);
+                self.clear_marker_hint();
+            }
+        }
         self.inspector_visible && f32::from(window.viewport_size().width) < DOCK_WIDTH
     }
 
     fn panel_widths(
         &self,
-        window: &Window,
+        window: &mut Window,
         mut sizes: PanelWidths,
         adjustment: Option<(bool, f32)>,
     ) -> PanelWidths {
@@ -103,6 +117,22 @@ impl Workbench {
                 );
             }
         }
+        // A floating inspector can cover the same space as a docked one.
+        // Fit the source lane on adjustments too, so a step against its limit
+        // cannot replace a wider preference with an unreachable width.
+        if self.files_visible
+            && self.inspector_visible
+            && !self.rich_active()
+            && let Some(view) = &self.viewport
+            && !view.borrow().rows.is_empty()
+        {
+            let available = width - view.borrow().minimum_lane_width(true, window);
+            sizes.files = sizes.files.min(available - sizes.overview).max(MIN_FILES);
+            sizes.overview = sizes
+                .overview
+                .min(available - sizes.files)
+                .max(MIN_OVERVIEW);
+        }
         sizes
     }
 
@@ -112,20 +142,27 @@ impl Workbench {
             && self.files_width + self.overview_width > f32::from(window.viewport_size().width)
     }
 
-    fn fitted_width(&self, left: bool, desired: f32, window: &Window) -> f32 {
+    fn fitted_width(&self, left: bool, desired: f32, window: &mut Window) -> f32 {
         let sizes = self.panel_widths(window, self.preferred_widths, Some((left, desired)));
         if left { sizes.files } else { sizes.overview }
     }
 
-    fn resize_panel(&mut self, left: bool, start: f32, desired: f32, window: &Window) {
+    fn resize_panel(&mut self, left: bool, start: f32, desired: f32, window: &mut Window) {
         let width = self.fitted_width(left, desired, window);
         self.preferred_widths.adjust(left, start, width);
         self.layout_panels(window);
     }
 
-    fn commit_preview(&mut self, state: PanelResizeState, window: &Window) {
+    fn commit_preview(&mut self, state: PanelResizeState, window: &mut Window) {
         state.apply_preview(&mut self.preferred_widths);
         self.layout_panels(window);
+    }
+
+    fn collapse_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.files_visible = false;
+        self.reset_files_peek();
+        self.diff_focus.focus(window, cx);
+        self.schedule_view_save(cx);
     }
 
     pub(super) fn move_divider(
@@ -138,8 +175,18 @@ impl Workbench {
         self.files_peek.clear_edge_block(x);
         if let Some(state) = take_interrupted_resize(&mut self.resizing_panel, e.pressed_button) {
             // A release outside the window or over an overlay can miss us.
-            // Keep the last preview; re-entry is neither a drag nor a collapse.
-            self.commit_preview(state, window);
+            // Neither the re-entry point nor the time away belongs to the drag.
+            if state.left
+                && should_collapse_files(
+                    state.last_x,
+                    state.width_at(state.last_x),
+                    state.velocity_x,
+                )
+            {
+                self.collapse_files(window, cx);
+            } else {
+                self.commit_preview(state, window);
+            }
             cx.notify();
             return;
         }
@@ -174,10 +221,7 @@ impl Workbench {
         let desired = state.width_at(x);
         let velocity_x = effective_resize_velocity(state.velocity_x, state.last_sample.elapsed());
         if state.left && should_collapse_files(x, desired, velocity_x) {
-            self.files_visible = false;
-            self.reset_files_peek();
-            self.diff_focus.focus(window, cx);
-            self.schedule_view_save(cx);
+            self.collapse_files(window, cx);
         } else if x == state.last_x {
             self.commit_preview(state, window);
         } else if x != state.start_x {
@@ -289,7 +333,7 @@ impl Workbench {
         }
         cx.notify();
     }
-    pub(super) fn reset_files_peek(&mut self) {
+    pub(crate) fn reset_files_peek(&mut self) {
         self.files_peek.reset();
         self.files_peek_close = None;
         self.files_peek_dwell = None;

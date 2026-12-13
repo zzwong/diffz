@@ -1020,7 +1020,8 @@ fn jump_then_enter_reads_the_marked_line_and_refresh_removes_stale_markers(
                     .as_ref()
                     .unwrap()
                     .borrow()
-                    .comment_lines
+                    .markers
+                    .thread_lines()
                     .contains(&(Side::Left, 1))
             );
         });
@@ -1028,7 +1029,7 @@ fn jump_then_enter_reads_the_marked_line_and_refresh_removes_stale_markers(
         window.press("enter", cx);
         settle(window, cx);
         assert!(window.find("thread-code-1").visible());
-        assert!(app.read(cx).composer.reading_thread);
+        assert_eq!(app.read(cx).composer.reading_threads, [1]);
         assert!(window.try_find("comment-draft").is_none());
         assert!(app.read(cx).panel_focus.contains_focused(window, cx));
         window.press("escape", cx);
@@ -1049,7 +1050,8 @@ fn jump_then_enter_reads_the_marked_line_and_refresh_removes_stale_markers(
                 .as_ref()
                 .unwrap()
                 .borrow()
-                .comment_lines
+                .markers
+                .thread_lines()
                 .is_empty()
         );
         app.update(cx, |a, cx| a.show_thread(1, window, cx));
@@ -1095,8 +1097,9 @@ fn files_and_comments_navigate_the_same_index_until_source_replacement(cx: &mut 
             let active = a.active.as_ref().unwrap();
             let view = a.viewport.as_ref().unwrap().borrow();
             assert!(std::sync::Arc::ptr_eq(&active.snapshot, &view.snapshot));
-            assert_eq!(view.comment_lines.contains(&(Side::Right, 12)), marked);
-            assert_eq!(view.comment_lines.len(), usize::from(marked));
+            let threads = view.markers.thread_lines();
+            assert_eq!(threads.contains(&(Side::Right, 12)), marked);
+            assert_eq!(threads.len(), usize::from(marked));
         };
         check(app.read(cx), false);
         assert_eq!(app.read(cx).viewport.as_ref().unwrap().borrow().file, other);
@@ -1159,6 +1162,11 @@ fn gutter_reader_keeps_interleaved_replies_under_their_own_excerpt(cx: &mut Test
             a.install(review, vec![], cx);
             a.jump_to_thread(3, window, cx);
         });
+        settle(window, cx);
+        window.press("enter", cx);
+        settle(window, cx);
+        assert!(window.find(("marker-choice", 2usize)).visible());
+        window.press("end", cx);
         settle(window, cx);
         window.press("enter", cx);
         settle(window, cx);
@@ -1627,7 +1635,11 @@ fn narrow_checks(
     (workbench, visual)
 }
 
-fn refresh(workbench: &Entity<Workbench>, mut review: Opened, visual: &mut VisualTestContext) {
+pub(super) fn refresh(
+    workbench: &Entity<Workbench>,
+    mut review: Opened,
+    visual: &mut VisualTestContext,
+) {
     review.snapshot.title = "Refreshed".into();
     visual.update(|_, cx| {
         workbench.update(cx, |app, cx| {

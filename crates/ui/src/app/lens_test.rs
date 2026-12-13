@@ -240,16 +240,16 @@ fn lens_flags_are_listed_at_install_and_join_the_annotators_results(cx: &mut Tes
         );
         let v = app.viewport.as_ref().unwrap().borrow();
         assert_eq!(
-            v.annotations.get(&(Side::Right, 3)),
-            Some(&Severity::Warning)
+            v.markers.severity((Side::Right, 3)),
+            Some(Severity::Warning)
         );
     });
     cx.run_until_parked();
     with(cx, window, &workbench, |app, _, _| {
         assert_eq!(listed(app), both("a.txt"));
         let v = app.viewport.as_ref().unwrap().borrow();
-        assert!(v.annotations.contains_key(&(Side::Right, 2)));
-        assert!(v.annotations.contains_key(&(Side::Right, 3)));
+        assert!(v.markers.severity((Side::Right, 2)).is_some());
+        assert!(v.markers.severity((Side::Right, 3)).is_some());
     });
 }
 
@@ -629,12 +629,13 @@ fn a_switched_off_lens_loses_its_flags_without_another_run(cx: &mut TestAppConte
     with(cx, window, &workbench, |app, _, _| {
         assert_eq!(listed(app), [("diff check".into(), "off.txt".into(), 2)]);
         assert!(
-            !app.viewport
+            app.viewport
                 .as_ref()
                 .unwrap()
                 .borrow()
-                .annotations
-                .contains_key(&(Side::Right, 3))
+                .markers
+                .severity((Side::Right, 3))
+                .is_none()
         );
         app.settings.lenses_off.clear();
         app.merge_annotations();
@@ -713,14 +714,11 @@ fn a_permissions_flag_on_a_removed_line_marks_the_old_side(cx: &mut TestAppConte
             ]
         );
         let v = app.viewport.as_ref().unwrap().borrow();
+        assert_eq!(v.markers.severity((Side::Left, 4)), Some(Severity::Warning));
         assert_eq!(
-            v.annotations.get(&(Side::Left, 4)),
-            Some(&Severity::Warning)
+            v.markers.severity((Side::Right, 5)),
+            Some(Severity::Warning)
         );
-        assert_eq!(
-            v.annotations.get(&(Side::Right, 5)),
-            Some(&Severity::Warning)
-        );
-        assert!(!v.annotations.contains_key(&(Side::Right, 4)));
+        assert!(v.markers.severity((Side::Right, 4)).is_none());
     });
 }

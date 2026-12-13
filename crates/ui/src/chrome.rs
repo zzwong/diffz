@@ -538,7 +538,7 @@ impl Workbench {
                 let file = v.snapshot.file(&v.file);
                 (
                     v.wrap,
-                    v.split,
+                    self.settings.split,
                     v.font_size,
                     file.as_ref().map_or(String::new(), |f| f.display_path()),
                     file.as_ref().and_then(|f| f.move_label()),
@@ -741,7 +741,9 @@ impl Workbench {
                     bar,
                 )
                 .tooltip(tip(
-                    if split {
+                    if split && self.viewport.as_ref().is_some_and(|v| !v.borrow().split) {
+                        "Split view resumes when the diff is wider."
+                    } else if split {
                         "Switch to unified layout"
                     } else {
                         "Switch to split layout"

@@ -137,22 +137,49 @@ impl Viewport {
             start,
             end: end.clone(),
         });
-        let visible = self.last.as_ref().is_some_and(|frame| {
-            frame.rows.iter().any(|p| {
-                p.row.cells.iter().any(|c| {
-                    p.row.source_number(c, end.side) == Some(end.line)
-                        && c.native.as_ref().is_ok_and(|n| {
-                            let y = p.y
-                                + PAD
-                                + n.fragment_for_source(end.byte_column) as f32 * n.line_height;
-                            y >= 0. && y + n.line_height < f32::from(frame.bounds.size.height)
-                        })
-                })
-            })
-        });
-        if !visible {
+        if self.visible_fragment(&end).is_none() {
             self.reveal(end);
         }
+    }
+
+    fn visible_fragment(&self, point: &SourcePoint) -> Option<f32> {
+        let frame = self.last.as_ref()?;
+        frame.rows.iter().find_map(|p| {
+            let cell = p
+                .row
+                .cells
+                .iter()
+                .find(|c| p.row.source_number(c, point.side) == Some(point.line))?;
+            let line = cell.native.as_ref().ok()?;
+            let y =
+                p.y + PAD + line.fragment_for_source(point.byte_column) as f32 * line.line_height;
+            (y >= 0. && y + line.line_height <= f32::from(frame.bounds.size.height)).then_some(y)
+        })
+    }
+
+    // Keep the opener in view even while a new comment owns focus. If the
+    // reader scrolled away, keep the normal top-of-viewport anchor instead.
+    pub(super) fn anchor_visible_selection(&mut self) {
+        if self.pending_anchor || self.pending_scroll != 0. {
+            return;
+        }
+        let Some(selection) = &self.selection else {
+            return;
+        };
+        let mut point = selection.end.clone();
+        point.byte_column = 0;
+        let Some(viewport_y) = self.visible_fragment(&point).or_else(|| {
+            point.byte_column = selection.end.byte_column;
+            self.visible_fragment(&point)
+        }) else {
+            return;
+        };
+        self.anchor = Some(ViewportAnchor {
+            point,
+            viewport_y,
+            horizontal: self.horizontal,
+        });
+        self.pending_anchor = true;
     }
     pub fn boundary(&self, delta: f32) -> i8 {
         let Some(frame) = &self.last else {
@@ -332,47 +359,55 @@ impl Viewport {
         } else {
             entry.1 += count;
         }
+        self.markers.project(&self.rows);
+        self.last = None;
         self.dirty = true;
         self.hunk_target = None;
     }
+    // Expanded context can be read but cannot accept a new draft.
+    pub(super) fn original_row(&self, index: usize) -> bool {
+        if self.expanded.is_empty() {
+            return true;
+        }
+        let h = self
+            .hunk_rows
+            .partition_point(|&header| header <= index)
+            .saturating_sub(1);
+        let Some(&(before, after)) = self.expanded.get(&h) else {
+            return true;
+        };
+        let end = self
+            .hunk_rows
+            .get(h + 1)
+            .copied()
+            .unwrap_or(self.rows.len());
+        index > self.hunk_rows[h] + before as usize && index < end - after as usize
+    }
     pub fn comment_hit(&self, position: Point<Pixels>) -> Option<SourcePoint> {
         let point = self.hit(position)?;
-        self.snapshot
-            .file(&self.file)?
-            .line(point.side, point.line)?;
+        if self.marked(point.side, point.line) {
+            return self.marker_hit(position);
+        }
         let frame = self.last.as_ref()?;
         let x = f32::from(position.x - frame.bounds.left());
         frame
             .rows
             .iter()
+            .filter(|r| self.original_row(r.index))
             .flat_map(|r| &r.row.cells)
             .find(|c| {
                 c.side == point.side
                     && c.cell.number == point.line
+                    && c.width >= c.gutter
                     && x >= c.x + c.gutter - 25.
                     && x < c.x + c.gutter
             })
             .map(|_| point)
     }
-
-    /// Unified context paints both source coordinates under a single marker.
-    pub fn shared_marker_line(&self, point: &SourcePoint) -> Option<u32> {
-        if self.split || point.side != Side::Right {
-            return None;
-        }
-        self.last.as_ref()?.rows.iter().find_map(|p| {
-            let cell = p
-                .row
-                .cells
-                .iter()
-                .find(|c| c.side == point.side && c.cell.number == point.line)?;
-            p.row.source_number(cell, Side::Left)
-        })
-    }
 }
 
 impl MeasuredRow {
-    fn source_number(&self, cell: &MeasuredCell, side: Side) -> Option<u32> {
+    pub(super) fn source_number(&self, cell: &MeasuredCell, side: Side) -> Option<u32> {
         if cell.side == side {
             Some(cell.cell.number)
         } else if self.unified && side == Side::Left && cell.cell.kind == RowKind::Context {

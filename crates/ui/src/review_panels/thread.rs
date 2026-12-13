@@ -66,20 +66,6 @@ impl Workbench {
         self.select_file(point.file.clone(), cx);
         if let Some(v) = &self.viewport {
             let mut v = v.borrow_mut();
-            let mut point = point;
-            // Unified mode paints one cell and places it on the RIGHT side.
-            if !v.split
-                && point.side == Side::Left
-                && let Some(row) = v
-                    .snapshot
-                    .file(&point.file)
-                    .and_then(|f| f.line(point.side, point.line))
-                && row.kind == diffz_core::patch::RowKind::Context
-                && let Some(new) = row.new_line
-            {
-                point.side = Side::Right;
-                point.line = new;
-            }
             v.reveal(point.clone());
             v.selection = Some(SourceSelection {
                 start: point.clone(),
@@ -190,6 +176,8 @@ impl Workbench {
             .map(|f| f.display_path());
         let roots = if let Some(root) = self.thread_root {
             vec![root]
+        } else if !self.composer.reading_threads.is_empty() {
+            self.composer.reading_threads.clone()
         } else {
             source.map_or_else(Vec::new, |s| {
                 active.threads.roots_at(&active.snapshot, &s.end)
@@ -200,14 +188,29 @@ impl Workbench {
             .filter_map(|id| active.threads.group(id))
             .collect();
         let comments = &active.snapshot.comments;
-        // Keep the moving endpoint for placement, not for range ordering.
-        let range = source.map(|s| {
-            (
-                s.start.side,
-                s.start.line.min(s.end.line),
-                s.start.line.max(s.end.line),
-            )
-        });
+        // Place the card at the opener, but identify a chosen conversation by
+        // its verified range. The two sides can have different line numbers.
+        let together = self.composer.reading_threads.len() > 1;
+        let range = if let [root] = self.composer.reading_threads.as_slice() {
+            groups.first().and_then(|group| {
+                let ThreadLocation::Line(p) = active.threads.location(*root) else {
+                    return None;
+                };
+                Some((
+                    p.side,
+                    comments[group.root].start_line.unwrap_or(p.line),
+                    p.line,
+                ))
+            })
+        } else {
+            source.map(|s| {
+                (
+                    s.start.side,
+                    s.start.line.min(s.end.line),
+                    s.start.line.max(s.end.line),
+                )
+            })
+        };
         let notes: Vec<_> = range
             .zip(path.as_deref())
             .map(|((target, first, last), path)| {
@@ -224,18 +227,20 @@ impl Workbench {
             })
             .unwrap_or_default();
         // The release a single changed line came from, as its gutter marks it.
-        let release = source
-            .filter(|s| s.start.line == s.end.line && !file_comment)
-            .and_then(|s| {
+        let release = range
+            .filter(|(_, first, last)| first == last && !file_comment)
+            .and_then(|(side, line, _)| {
                 let v = self.viewport.as_ref()?.borrow();
-                (v.file == s.start.file)
-                    .then(|| v.releases.get(&(s.start.side, s.start.line)).cloned())
+                (v.file == source?.start.file)
+                    .then(|| v.releases.get(&(side, line)).cloned())
                     .flatten()
             });
         let (path_label, detail) = match (range, path.as_deref()) {
             (Some((side, first, last)), path) => {
                 let path = path.unwrap_or("Source").to_string();
-                let detail = if file_comment {
+                let detail = if together {
+                    "Conversations".to_string()
+                } else if file_comment {
                     "file comment".to_string()
                 } else {
                     side.span(first, last)
@@ -255,7 +260,7 @@ impl Workbench {
             .selected_draft
             .as_ref()
             .and_then(|id| active.drafts.iter().find(|d| &d.id == id));
-        let reading = self.thread_root.is_some() || self.composer.reading_thread;
+        let reading = self.thread_root.is_some() || !self.composer.reading_threads.is_empty();
         let menu = self.composer.comment_slash.filter(|_| {
             source.is_some()
                 && !reading
@@ -354,6 +359,14 @@ impl Workbench {
             for group in groups {
                 let root = &comments[group.root];
                 let location = active.threads.location(root.root_id);
+                if together && let ThreadLocation::Line(p) = &location {
+                    thread = thread.child(crate::design::section_label(
+                        ("conversation-range", root.root_id as usize),
+                        p.side.span(root.start_line.unwrap_or(p.line), p.line),
+                        skin,
+                        on,
+                    ));
+                }
                 thread = thread.children(self.thread_excerpt(root, &location));
                 for &index in &group.messages {
                     let c = &comments[index];

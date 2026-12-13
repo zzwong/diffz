@@ -693,6 +693,35 @@ The focus ring is two shadows: a 2 px ring with a 1 px gap in the ground's
 colour. A row paints its fill on its inner element, because the gap shadow
 of a focused row would otherwise cover the row's own fill.
 
+## Line markers
+
+`marker.rs` paints one target beside the line numbers, on the first visual
+line only. The gutter keeps 46 px for a bubble, a severity symbol, two
+Caption characters and the focus ring. Reports arriving later do not change
+where the code wraps. A bubble means a conversation or draft. A dot, ring,
+round warning or square error shows the strongest report. Count each thread
+once, not its replies. Show 9+ above nine and keep the exact total in the
+accessible description. See Rows in the gallery.
+
+Unified context joins the old and new coordinates of the same row. Split
+keeps a target on each marked side, left before right. If the space clear
+of both panels cannot fit two gutters and eight source columns per side,
+the diff uses unified rows until it has room again. If two number columns
+would crowd out the marker or the first tab stop, the old number sits above
+the new one. Each still selects its own side. Changing the layout keeps the
+selection on its source side, including the byte columns at both ends.
+
+A ranged conversation adds a stop only at its end, but joins other items on
+a marked line inside the range. The reader opens beside that line and names
+the chosen conversation’s side and range. Read Conversations Together labels
+each excerpt separately. M and Shift+M step through the displayed lines of
+this file and wrap at either end. Enter
+opens the marker at the moving end of the selection. Clicking the same
+marker opens the same item or list. Use the arrow keys to pick an item
+and Esc to reveal the opening line again. Release Enter or Space before
+choosing another item or typing in a resumed draft. A report opens for reading, never for
+editing. C still comments on the selected range.
+
 ## Lists in a panel
 
 The context panel holds one list per kind: commits, releases, checks,
