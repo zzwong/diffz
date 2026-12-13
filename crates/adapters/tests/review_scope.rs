@@ -782,7 +782,12 @@ fn exact_tree_diff_survives_a_raw_repository_path_and_replace_refs() {
         .compare_scope(&hosted, f.range("C", "F"), cancel())
         .unwrap()
         .unwrap();
-    let root = f.dir.path().join(std::ffi::OsStr::from_bytes(b"work:\xff"));
+    // APFS requires valid UTF-8 filenames.
+    #[cfg(target_os = "macos")]
+    let name = b"work: repo";
+    #[cfg(not(target_os = "macos"))]
+    let name = b"work:\xff";
+    let root = f.dir.path().join(std::ffi::OsStr::from_bytes(name));
     fs::rename(f.path("repo"), &root).unwrap();
     let shot = s
         .open(
