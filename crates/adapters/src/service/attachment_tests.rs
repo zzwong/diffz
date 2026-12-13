@@ -340,6 +340,156 @@ fn check_description(f: &Fixture, body: &str, safe: &str) -> Arc<Snapshot> {
 }
 
 #[test]
+fn withheld_thumbnails_keep_demo_links_in_home_storage_and_resume() {
+    let f = Fixture::new();
+    let body = "[![Watch the demo](https://private-user-images.githubusercontent.com/1/thumb.png?jwt=X)](https://example.com/demo)";
+    let safe = "[[Image unavailable]](https://example.com/demo)";
+    let reference = format!("[![Preview]({FIRST})][demo]\n\n[demo]: https://example.com/demo");
+    let saved = check_description(
+        &f,
+        &format!("{body}\n\n{reference}"),
+        &format!("{safe}\n\n[[Image unavailable]][demo]\n\n[demo]: https://example.com/demo"),
+    );
+    fs::remove_file(f.dir.path().join("gh")).unwrap();
+    let resumed = f
+        .services
+        .open(
+            OpenRequest::Resume(saved.id.clone()),
+            Cancellation::default(),
+        )
+        .unwrap();
+    let expected = format!("{safe}\n\n{safe}\n\n[demo]: https://example.com/demo");
+    assert!(
+        matches!(&description::blocks(&Arc::new(resumed.snapshot))[..], [Block::Text(t)] if t == &expected)
+    );
+    assert!(f.calls().is_empty());
+}
+
+#[test]
+fn withheld_reference_destinations_survive_storage_and_offline_resume() {
+    use crate::github::description::for_storage;
+    use description::Passage;
+    use diffz_core::review_details::visible_markdown;
+
+    let image = "![Still](https://example.org/preview.png?jwt=X)";
+    let video = "https://github.com/user-attachments/assets/sample.mp4";
+    let guide = "https://example.org/guide";
+    for (id, middle, title) in [
+        (
+            "guide",
+            "<!-- comment -->[guide]: https://example.org/other",
+            " \"Guide <!--version-->\"",
+        ),
+        ("guide<!--r-->", "[guide]: https://example.org/other", ""),
+        ("guide", video, " \"Guide <!--version-->\""),
+    ] {
+        let f = Fixture::new();
+        let raw = format!("[{image}][{id}]\n\n{middle}\n\n[{id}]: {guide}{title}");
+        let safe = raw.replace(image, "[Image unavailable]");
+        let saved = check_description(&f, &raw, &safe);
+        assert_eq!(for_storage(&safe), safe);
+        fs::remove_file(f.dir.path().join("gh")).unwrap();
+        let resumed = f
+            .services
+            .open(
+                OpenRequest::Resume(saved.id.clone()),
+                Cancellation::default(),
+            )
+            .unwrap();
+        let label = format!("[[Image unavailable]]({guide})\n\n");
+        let tail = format!(
+            "\n\n[guide]: {guide}{}",
+            title.replace("<!--version-->", "")
+        );
+        let expected = format!(
+            "{label}{}{tail}",
+            middle.trim_start_matches("<!-- comment -->")
+        );
+        for snapshot in [saved, Arc::new(resumed.snapshot)] {
+            let body = snapshot.overview.description.as_deref().unwrap();
+            assert_eq!(body, safe);
+            assert_eq!(visible_markdown(body), expected);
+            let blocks = description::blocks(&snapshot);
+            if middle == video {
+                assert!(
+                    matches!(&blocks[..], [Block::WithVideos(p)] if matches!(&p[..],
+                    [Passage::Text(t), Passage::Video { name, .. }, Passage::Text(end)]
+                    if t == &label && name == "sample.mp4" && end == &tail))
+                );
+            } else {
+                assert!(matches!(&blocks[..], [Block::Text(t)] if t == &expected));
+            }
+        }
+        assert!(f.calls().is_empty());
+    }
+}
+
+#[test]
+fn signed_demo_wrappers_do_not_survive_with_the_thumbnail() {
+    let f = Fixture::new();
+    let wrapper = "https://example.com/demo?jwt=DEMO_WRAP";
+    let raw = format!(
+        "[![Preview]({FIRST})]({wrapper})\n\n[![Watch]({FIRST})][demo]\n\n[demo]: {wrapper}\n\n\
+         [See\nhttps://github.com/user-attachments/assets/shot.png?jwt=DEMO_SHOT\nhere]({wrapper})"
+    );
+    let line = "[Image unavailable] [Image unavailable]";
+    let safe =
+        format!("{line}\n\n{line}\n\n\n\nSee\n[Image unavailable]\nhere [Image unavailable]");
+    let saved = check_description(&f, &raw, &safe);
+    assert!(matches!(&description::blocks(&saved)[..], [Block::Text(t)] if t == &safe));
+}
+
+#[test]
+fn withheld_autolink_wrappers_in_home_sqlite_and_resume() {
+    let image = "https://private-user-images.githubusercontent.com/1/thumb.png?jwt=X";
+    let demo = "https://example.com/demo";
+    let wrapper = format!("{demo}?jwt=DEMO_WRAP");
+    let body = format!(
+        "[Watch <{image}>]({wrapper})\n\n[Watch <{image}>][demo]\n\n[demo]: {wrapper}\n\n\
+         [Watch <{image}>]({demo})\n\n[Watch <{image}>][guide]\n\n[guide]: {demo}"
+    );
+    let hidden = "Watch [Image unavailable] [Image unavailable]";
+    let label = "[Watch [Image unavailable]]";
+    let safe =
+        format!("{hidden}\n\n{hidden}\n\n\n\n{label}({demo})\n\n{label}[guide]\n\n[guide]: {demo}");
+    let saved = check_description(&Fixture::new(), &body, &safe);
+    let expected = safe.replace(&format!("{label}[guide]"), &format!("{label}({demo})"));
+    assert!(matches!(&description::blocks(&saved)[..], [Block::Text(t)] if t == &expected));
+}
+
+#[test]
+fn withheld_caption_filenames_after_offline_resume() {
+    let f = Fixture::new();
+    let clip = "https://github.com/user-attachments/assets/_demo_.mp4";
+    let guide = "https://example.com/guide";
+    let body = format!(
+        "[Caption\n<{clip}>\n![Still]({FIRST})]({guide})\n\n\
+         [Caption\n{clip}\n![Still]({FIRST})]({guide}?jwt=DEMO_WRAP)\n\n{clip}"
+    );
+    let saved = f.open(&body);
+    fs::remove_file(f.dir.path().join("gh")).unwrap();
+    let resumed = f
+        .services
+        .open(
+            OpenRequest::Resume(saved.id.clone()),
+            Cancellation::default(),
+        )
+        .unwrap();
+    let literal = clip.replace(':', "\\:").replace('_', "\\_");
+    let expected = format!(
+        "[Caption\n{literal}\n[Image unavailable]]({guide})\n\n\
+         Caption\n{literal}\n[Image unavailable] [Image unavailable]\n\n"
+    );
+    for snapshot in [saved, Arc::new(resumed.snapshot)] {
+        assert!(
+            matches!(&description::blocks(&snapshot)[..], [Block::WithVideos(p)]
+            if matches!(&p[..], [description::Passage::Text(t), description::Passage::Video { name, .. }] if t == &expected && name == "_demo_.mp4"))
+        );
+    }
+    assert!(f.calls().is_empty());
+}
+
+#[test]
 fn nested_destinations_stay_out_of_home_and_inflated_snapshots() {
     let f = Fixture::new();
     let body = format!(

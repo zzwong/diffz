@@ -357,7 +357,104 @@ fn withheld_upload_labels_stay_literal_when_projection_exposes_a_definition() {
 }
 
 #[test]
-fn withheld_upload_labels_remain_prose_inside_an_author_link() {
+fn withheld_thumbnails_preserve_only_the_original_link_occurrences() {
+    let image = "![Watch the demo](data:image/png,DEMO)";
+    let demo = "https://example.com/demo";
+    let raw = format!(
+        "É {image} [{image}]({demo}) [**Watch** <!-- note -->{image}][demo]\n\n\
+         [[{image}](data:image/png,DEMO)]({demo})\n\n[demo]: {demo}\n\n[Image unavailable]: #other"
+    );
+    let joined = format!("{image}<!-- gap -->[{image}]({demo})");
+    for body in [&joined, &filter_media(&joined, |_| false)] {
+        assert_eq!(parsed_links(body), [demo]);
+    }
+    let stored = filter_media(&raw, |_| false);
+    for body in [&raw, &stored, &filter_media(&stored, |_| false)] {
+        assert_eq!(parsed_links(body), [demo, demo]);
+        let parts = blocks(&review(body));
+        let [Block::Text(text)] = parts.as_slice() else {
+            panic!()
+        };
+        let tree = markdown::to_mdast(text, &markdown::ParseOptions::gfm()).unwrap();
+        let labels: Vec<_> = markup::Document::new(&tree)
+            .nodes
+            .into_iter()
+            .filter(|n| matches!(n, Node::Link(_)))
+            .map(Node::to_string)
+            .collect();
+        assert_eq!(labels, [UNAVAILABLE, "Watch [Image unavailable]"]);
+        assert!(!text.contains("DEMO"));
+    }
+}
+
+#[test]
+fn withheld_thumbnails_cannot_create_a_definition() {
+    let raw = "[![Grid](data:image/png,DEMO)]: #other\n\n[Image unavailable]: #guide";
+    for body in [raw, &filter_media(raw, |_| false)] {
+        let parts = blocks(&review(body));
+        let [Block::Text(text)] = parts.as_slice() else {
+            panic!()
+        };
+        let tree = markdown::to_mdast(text, &markdown::ParseOptions::gfm()).unwrap();
+        assert_eq!(tree.to_string(), "[[Image unavailable]]: #other");
+        assert_eq!(markup::Document::new(&tree).definitions.len(), 1);
+    }
+}
+
+#[test]
+fn withheld_thumbnails_do_not_promote_caption_addresses() {
+    let video = "https://github.com/user-attachments/assets/demo.mp4";
+    for address in [
+        video.into(),
+        video.replace("https", "HTTPS"),
+        format!("<{video}>"),
+        video.replace('h', "&#104;"),
+        video.replace("://", "&colon;&sol;&sol;"),
+    ] {
+        for target in ["#here", "https://example.com/demo?jwt=DEMO"] {
+            let raw =
+                format!("[caption\n{address}\n![shot](signed.png?jwt=X)]({target})\n\n{video}");
+            let stored = filter_media(&raw, |u| u.contains("?jwt="));
+            assert!(!stored.contains("jwt="));
+            assert_eq!(filter_media(&stored, |u| u.contains("?jwt=")), stored);
+            let parts = blocks(&review(&stored));
+            let [Block::WithVideos(p)] = parts.as_slice() else {
+                panic!("{stored}")
+            };
+            let [Passage::Text(text), Passage::Video { offset, .. }] = p.as_slice() else {
+                panic!("{stored}")
+            };
+            assert_eq!(*offset, stored.rfind(video).unwrap());
+            let tree = markdown::to_mdast(text, &markdown::ParseOptions::gfm()).unwrap();
+            let shown = if address.starts_with("HTTPS") {
+                &address
+            } else {
+                video
+            };
+            let (tail, links) = if target == "#here" {
+                ("", vec![target])
+            } else {
+                (" [Image unavailable]", vec![])
+            };
+            assert_eq!(
+                tree.to_string(),
+                format!("caption\n{shown}\n{UNAVAILABLE}{tail}")
+            );
+            assert_eq!(parsed_links(text), links);
+        }
+    }
+}
+
+#[test]
+fn withheld_thumbnails_leave_literal_examples_in_captions_alone() {
+    let raw = format!("[Example `start\n{VIDEO}\nend` ![Grid](data:image/png,DEMO)](#demo)");
+    let expected = raw.replace("![Grid](data:image/png,DEMO)", UNAVAILABLE);
+    assert_eq!(filter_media(&raw, |_| false), expected);
+    assert!(matches!(&blocks(&review(&raw))[..], [Block::Text(t)] if t == &expected));
+}
+
+#[test]
+fn withheld_upload_labels_keep_only_parsed_author_links() {
     let address = "https://private-user-images.githubusercontent.com/1/shot.PNG?jwt=DEMO";
     for (label, expected) in [
         (
@@ -374,6 +471,12 @@ fn withheld_upload_labels_remain_prose_inside_an_author_link() {
             let raw = format!("[Guide](#guide) and [{label}]{target}");
             let stored = filter_media(&raw, |url| url.contains("?jwt="));
             assert!(!stored.contains("DEMO"));
+            // Removing a comment can expose a definition absent from the source tree.
+            let targets = if target.contains("<!--") {
+                vec!["#guide"]
+            } else {
+                vec!["#guide", "#preview"]
+            };
             let preview = super::super::visible_markdown(&stored);
             let tree = markdown::to_mdast(&preview, &markdown::ParseOptions::gfm()).unwrap();
             assert_eq!(
@@ -382,10 +485,10 @@ fn withheld_upload_labels_remain_prose_inside_an_author_link() {
                     .into_iter()
                     .filter(|n| matches!(n, Node::Link(_) | Node::LinkReference(_)))
                     .count(),
-                1,
+                targets.len(),
                 "{preview}"
             );
-            assert_eq!(parsed_links(&stored), ["#guide"]);
+            assert_eq!(parsed_links(&stored), targets);
             let parts = blocks(&review(&stored));
             let [Block::Text(text)] = parts.as_slice() else {
                 panic!()
@@ -409,6 +512,226 @@ fn filtered_previews(raw: &str, excerpt: &str) -> [String; 2] {
     [text.clone(), super::super::visible_markdown(&stored)]
 }
 
+fn preview_destinations(tree: &Node) -> Vec<&str> {
+    let doc = markup::Document::new(tree);
+    doc.nodes
+        .into_iter()
+        .filter_map(|node| match node {
+            Node::Link(link) => Some(link.url.as_str()),
+            Node::LinkReference(link) => {
+                Some(doc.definitions[link.identifier.as_str()].url.as_str())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn withheld_references_keep_the_original_definition_when_comments_disappear() {
+    let guide = "https://example.org/guide";
+    let other = "[guide]: https://example.org/other";
+    for (id, competing, title) in [
+        (
+            "guide",
+            format!("<!-- comment -->{other}"),
+            " \"Guide <!--version-->\"",
+        ),
+        ("guide", format!("<!-- comment -->{other}"), ""),
+        ("guide<!--r-->", other.to_owned(), ""),
+        (
+            "guide",
+            format!("<!-- comment -->{other}"),
+            " \"Guide <!--[note]: old-->\"",
+        ),
+    ] {
+        let image = "![Still](https://example.org/preview.png?jwt=X)";
+        let raw = format!("[{image}][{id}]\n\n{competing}\n\n[{id}]: {guide}{title}");
+        let stored = filter_media(&raw, |url| url.contains("?jwt="));
+        assert_eq!(stored, raw.replace(image, UNAVAILABLE));
+        assert_eq!(filter_media(&stored, |url| url.contains("?jwt=")), stored);
+        let parts = blocks(&review(&stored));
+        let [Block::Text(panel)] = parts.as_slice() else {
+            panic!()
+        };
+        for text in [&stored, panel, &super::super::visible_markdown(&stored)] {
+            let tree = markdown::to_mdast(text, &markdown::ParseOptions::gfm()).unwrap();
+            assert_eq!(preview_destinations(&tree), [guide], "{text}");
+            if text != &stored {
+                assert_eq!(tree.to_string(), UNAVAILABLE);
+            }
+        }
+    }
+}
+
+#[test]
+fn withheld_references_survive_a_video_between_label_and_definition() {
+    let guide = "https://example.org/guide";
+    let raw = format!(
+        "[![Still](https://example.org/preview.png?jwt=X)][guide]\n\n{VIDEO}\n\n[guide]: {guide} \"Guide <!--version-->\""
+    );
+    let stored = filter_media(&raw, |url| url.contains("?jwt="));
+    let parts = blocks(&review(&stored));
+    let [Block::WithVideos(passages)] = parts.as_slice() else {
+        panic!()
+    };
+    let [
+        Passage::Text(label),
+        Passage::Video { offset, .. },
+        Passage::Text(tail),
+    ] = passages.as_slice()
+    else {
+        panic!()
+    };
+    assert_eq!(*offset, stored.find(VIDEO).unwrap());
+    let parse = |s| markdown::to_mdast(s, &markdown::ParseOptions::gfm()).unwrap();
+    let tree = parse(label);
+    assert_eq!(preview_destinations(&tree), [guide]);
+    assert_eq!(tree.to_string(), UNAVAILABLE);
+    assert!(preview_destinations(&parse(tail)).is_empty());
+    assert_eq!(
+        preview_destinations(&parse(&super::super::visible_markdown(&stored))),
+        [guide, VIDEO]
+    );
+}
+
+#[test]
+fn withheld_references_never_expose_a_hidden_definition_or_choose_a_replacement() {
+    let raw = "[![Still](data:image/png,DEMO)][guide]\n\nStart <!-- hidden\n\n[guide]: https://example.org/secret\n\n-->\n\n[guide]: https://example.org/other";
+    let stored = filter_media(raw, |_| false);
+    let parts = blocks(&review(&stored));
+    let [Block::Text(panel)] = parts.as_slice() else {
+        panic!()
+    };
+    for text in [panel, &super::super::visible_markdown(&stored)] {
+        assert!(!text.contains("secret"));
+        let tree = markdown::to_mdast(text, &markdown::ParseOptions::gfm()).unwrap();
+        assert!(preview_destinations(&tree).is_empty(), "{text}");
+    }
+}
+
+#[test]
+fn withheld_references_cannot_copy_a_comment_parsed_as_an_angle_destination() {
+    let raw = "[![Still](data:image/png,DEMO)][guide]\n\n[guide]: <!--not-a-target-->";
+    let stored = filter_media(raw, |_| false);
+    let parts = blocks(&review(&stored));
+    let [Block::Text(panel)] = parts.as_slice() else {
+        panic!()
+    };
+    for text in [panel, &super::super::visible_markdown(&stored)] {
+        assert!(!text.contains("not-a-target"), "{text}");
+        let tree = markdown::to_mdast(text, &markdown::ParseOptions::gfm()).unwrap();
+        assert!(preview_destinations(&tree).is_empty());
+    }
+}
+
+#[test]
+fn withheld_reference_expansion_is_bounded_in_both_previews() {
+    let raw = format!(
+        "{}\n\n[g]: https://example.org/{} \"Guide <!--version-->\"",
+        "[![Still](data:image/png,DEMO)][g] ".repeat(60),
+        "a".repeat(3000)
+    );
+    let stored = filter_media(&raw, |_| false);
+    assert!(stored.len() < raw.len());
+    let parts = blocks(&review(&stored));
+    let [Block::Text(panel)] = parts.as_slice() else {
+        panic!()
+    };
+    for text in [panel, &super::super::visible_markdown(&stored)] {
+        assert_eq!(text.as_str(), "Markdown preview unavailable");
+    }
+    let oversized = format!(
+        "[[Image unavailable]][g]\n\n<!-- note -->[g]: #other\n\n[g]: https://example.org/{}",
+        "a".repeat(MAX_MARKUP)
+    );
+    let parts = blocks(&review(&oversized));
+    let [Block::Text(panel)] = parts.as_slice() else {
+        panic!()
+    };
+    for text in [panel, &super::super::visible_markdown(&oversized)] {
+        let tree = markdown::to_mdast(text, &markdown::ParseOptions::gfm()).unwrap();
+        assert!(preview_destinations(&tree).is_empty());
+        assert_eq!(tree.to_string(), UNAVAILABLE);
+    }
+}
+
+#[test]
+fn withheld_autolinks_identify_signed_wrappers_before_substitution() {
+    let image = "https://private-user-images.githubusercontent.com/1/thumb.png?jwt=X";
+    let demo = "https://example.com/demo";
+    let notes = "https://example.com/notes?jwt=term";
+    for (source, label) in [
+        (format!("Watch <{image}>"), format!("Watch {UNAVAILABLE}")),
+        (
+            format!("Watch {image} here"),
+            format!("Watch {UNAVAILABLE} here"),
+        ),
+        (format!("Watch `{image}`"), format!("Watch {UNAVAILABLE}")),
+        (
+            "Watch\n<https://example.org/thumb.png?jwt=X>".into(),
+            format!("Watch\n{UNAVAILABLE}"),
+        ),
+    ] {
+        let signed = format!("{demo}?jwt=DEMO_WRAP");
+        let raw = format!(
+            "[{source}]({signed}) and [{source}][private]\n\n\
+             [{source}]({demo}) and [{source}][public] and [Notes]({notes})\n\n\
+             [private]: {signed}\n[public]: {demo}"
+        );
+        let excerpt = format!(
+            "{label} {UNAVAILABLE} and {label} {UNAVAILABLE}\n\n\
+             [{label}]({demo}) and [{label}][public] and [Notes]({notes})\n\n\n[public]: {demo}"
+        );
+        for preview in filtered_previews(&raw, &excerpt) {
+            let tree = markdown::to_mdast(&preview, &markdown::ParseOptions::gfm()).unwrap();
+            assert_eq!(
+                preview_destinations(&tree),
+                [demo, demo, notes],
+                "{preview}"
+            );
+            assert!(!preview.contains("jwt=X"));
+        }
+    }
+}
+
+#[test]
+fn withheld_caption_filenames_stay_literal_in_both_previews() {
+    let guide = "https://example.com/guide";
+    let image = "![Still](https://example.org/preview.png?jwt=X)";
+    for name in [
+        "_demo_.mp4",
+        "__part__-2.MOV",
+        "_été_.webm",
+        "~clip~.mp4",
+        "*take*.mov",
+    ] {
+        let url = format!("https://github.com/user-attachments/assets/{name}");
+        for address in [format!("<{url}>"), url.clone(), url.replace(':', "&colon;")] {
+            let label = format!("Caption\n{address}\n{UNAVAILABLE}");
+            for (target, excerpt, tail, links) in [
+                (guide, format!("[{label}]({guide})"), "", vec![guide]),
+                (
+                    "https://example.com/guide?jwt=DEMO",
+                    format!("{label} {UNAVAILABLE}"),
+                    " [Image unavailable]",
+                    vec![],
+                ),
+            ] {
+                let raw = format!("[Caption\n{address}\n{image}]({target})");
+                for preview in filtered_previews(&raw, &excerpt) {
+                    let tree =
+                        markdown::to_mdast(&preview, &markdown::ParseOptions::gfm()).unwrap();
+                    assert_eq!(
+                        tree.to_string(),
+                        format!("Caption\n{url}\n{UNAVAILABLE}{tail}")
+                    );
+                    assert_eq!(preview_destinations(&tree), links);
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn withheld_wrapper_keeps_adjacent_prose_out_of_reference_definitions() {
     let shot = "https://private-user-images.githubusercontent.com/1/shot.PNG?jwt=DEMO";
@@ -416,8 +739,8 @@ fn withheld_wrapper_keeps_adjacent_prose_out_of_reference_definitions() {
     let grid = format!("[{image}](#grid)");
     let guide = "https://example.org/guide";
     for (suffix, labels) in [
-        (format!(": {guide}"), vec![guide, "Guide"]),
-        ("(#other)".into(), vec!["Guide"]),
+        (format!(": {guide}"), vec![UNAVAILABLE, guide, "Guide"]),
+        ("(#other)".into(), vec![UNAVAILABLE, "Guide"]),
     ] {
         for paragraphs in [
             format!("{shot}\n\n{grid}{suffix}"),
@@ -465,7 +788,10 @@ fn withheld_wrapper_keeps_enclosed_video_lines_in_prose() {
                 root.to_string(),
                 format!("{}Guide", label.replace(shot, UNAVAILABLE))
             );
-            assert_eq!(parsed_links(&preview), ["https://example.org/guide"]);
+            assert_eq!(
+                parsed_links(&preview),
+                ["#here", "https://example.org/guide"]
+            );
         }
         let stored = filter_media(&format!("{raw}\n{video}"), |url| url.contains("?jwt="));
         let parts = blocks(&review(&stored));
@@ -481,7 +807,7 @@ fn withheld_wrapper_keeps_enclosed_video_lines_in_prose() {
 #[test]
 fn withheld_upload_labels_in_legacy_prose_preserve_other_links() {
     let raw = "[See\nhttps://demo:DEMO@github.com/user-attachments/assets/shot.png\nhere](#preview) and [Fix \\[Image unavailable\\]](#help)";
-    assert_eq!(parsed_links(raw), ["#help"]);
+    assert_eq!(parsed_links(raw), ["#preview", "#help"]);
     let embedded = "[![Grid](data:image/png,DEMO)](#preview) and [Guide][Image unavailable]\n\n<!-- note -->[Image unavailable]: #help";
     let parts = blocks(&review(embedded));
     let [Block::Text(text)] = parts.as_slice() else {
@@ -500,23 +826,36 @@ fn withheld_upload_labels_in_deep_wrappers_keep_unrelated_prose() {
     );
     let stored = filter_media(&raw, |_| false);
     assert!(stored.ends_with("End."));
+    assert_eq!(parsed_links(&stored), ["#guide", "#wrapper"]);
+    let removed = raw.replacen("#wrapper", "data:image/png,DEMO", 1);
+    let stored = filter_media(&removed, |_| false);
+    assert!(stored.ends_with("End."));
+    assert!(!stored.contains("DEMO"));
     assert_eq!(parsed_links(&stored), ["#guide"]);
 }
 
 #[test]
 fn withheld_upload_labels_do_not_activate_an_outer_link_when_unwrapped() {
-    for raw in [
-        "A [[![Grid](data:image/png,DEMO)](#first)](#second) and [Guide](#guide).",
-        "A ![Grid](data:image/png,DEMO) and [Guide][Image unavailable].\n\n[Image unavailable]: #guide",
+    for (raw, targets, expected) in [
+        (
+            "A [[![Grid](data:image/png,DEMO)](#first)](#second) and [Guide](#guide).",
+            vec!["#first", "#guide"],
+            "A [[Image unavailable]](#second) and Guide.",
+        ),
+        (
+            "A ![Grid](data:image/png,DEMO) and [Guide][Image unavailable].\n\n[Image unavailable]: #guide",
+            vec!["#guide"],
+            "A [Image unavailable] and Guide.",
+        ),
     ] {
         let stored = filter_media(raw, |_| false);
-        assert_eq!(parsed_links(&stored), ["#guide"]);
+        assert_eq!(parsed_links(&stored), targets);
         let parts = blocks(&review(&stored));
         let [Block::Text(text)] = parts.as_slice() else {
             panic!()
         };
         let tree = markdown::to_mdast(text, &markdown::ParseOptions::gfm()).unwrap();
-        assert_eq!(tree.to_string(), "A [Image unavailable] and Guide.");
+        assert_eq!(tree.to_string(), expected);
     }
 }
 
