@@ -49,6 +49,8 @@ def setup(fmt):
     commit('H', 'G', changed=b'new\r\nnext\n', added=b'first\r\nlast', executable='seed')
     commit('J', 'A', link='B', **b)
     commit('K', 'J', link='C', **c)
+    commit('L', 'K', link='D', **c)
+    commit('T', 'B', **c, **{'.gitattributes': b'later diff\n'})
     git('symbolic-ref', 'HEAD', 'refs/heads/D')
     (root / 'ids').write_text(json.dumps(ids))
     (root / 'reviews').write_text('[]')
