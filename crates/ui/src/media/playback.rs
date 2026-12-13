@@ -14,10 +14,12 @@ use diffz_core::{
 use gpui_kit::{AppContext, Context, ImageId, Task, Window};
 use std::time::{Duration, Instant};
 
-// No delay while opening or pulling: a completed pull is already due.
 enum Delay {
     Running { deadline: Instant, _timer: Task<()> },
     Paused(Duration),
+    // A movie can cancel a blocked pull on pause. Its previous frame has
+    // already waited, unlike a poster that has never started playing.
+    Elapsed,
 }
 
 #[derive(Default)]
@@ -408,7 +410,8 @@ impl Workbench {
             let _ = this.update_in(cx, |app, window, cx| {
                 if !cancel.cancelled() && matches!(app.media.playback.state, Transport::Playing(_))
                 {
-                    app.media.playback.delay = None;
+                    let player = &mut app.media.playback;
+                    player.delay = player.movie.as_ref().map(|_| Delay::Elapsed);
                     app.request_frame(window, cx);
                 }
             });

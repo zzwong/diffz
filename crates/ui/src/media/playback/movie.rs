@@ -314,7 +314,7 @@ impl Workbench {
         cx.notify();
         if let Some(action) = movie.pending.take() {
             self.movie_action(action, w, cx);
-        } else if playing && player.delay.is_none() {
+        } else if playing && matches!(player.delay, Some(Delay::Elapsed)) {
             self.request_frame(w, cx);
         } else if !playing {
             self.park_movie(w, cx);
@@ -355,11 +355,12 @@ impl Workbench {
         cx.notify();
         match action {
             Toggle if playing => {
-                if let Some(Delay::Running { deadline, .. }) = delay {
-                    player.delay = Some(Delay::Paused(
+                player.delay = match delay {
+                    Some(Delay::Running { deadline, .. }) => Some(Delay::Paused(
                         deadline.saturating_duration_since(cx.background_executor().now()),
-                    ));
-                }
+                    )),
+                    other => other,
+                };
                 if movie.target.is_some() {
                     movie.cancel_pass();
                 }
@@ -373,12 +374,10 @@ impl Workbench {
                         && movie.requested.is_none()
                         && movie.target.is_none());
                 if movie.last() == 0 && (replay || player.image.is_none()) {
-                    // A single picture still needs verified EOF. Count its delay
-                    // only once, after decoding, not once more on the poster.
+                    // Verify EOF even for one picture. Carry the poster's
+                    // committed seek into the decoded frame unless replaying.
                     movie.cancel_pass();
-                    if replay {
-                        movie.requested = None;
-                    }
+                    movie.requested = (!replay && time != 0).then_some(time);
                     movie.target = Some(0);
                     self.drive_movie(w, cx);
                 } else if replay {
@@ -388,6 +387,9 @@ impl Workbench {
                     self.drive_movie(w, cx);
                 } else if movie.requested.is_some() {
                     self.commit_seek(w, cx);
+                } else if matches!(delay, Some(Delay::Elapsed)) {
+                    player.delay = delay;
+                    self.request_frame(w, cx);
                 } else {
                     let remaining = match delay {
                         Some(Delay::Paused(d)) => d,

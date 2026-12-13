@@ -107,7 +107,7 @@ impl Workbench {
                     } else if movie.credit {
                         app.receive_movie(w, cx);
                     } else if movie.index == movie.last()
-                        && player.delay.is_none()
+                        && matches!(player.delay, Some(Delay::Elapsed))
                         && matches!(player.state, Transport::Playing(_))
                     {
                         app.request_frame(w, cx);

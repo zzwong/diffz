@@ -96,8 +96,12 @@ automatic loop.
 
 A pass can run slower than the recording. The viewer waits for a successful
 paint and the frame delay before it requests another frame. It never skips
-pictures to catch up. A pause keeps the remaining delay. After a short
-pause (600 ms) the viewer releases an idle decoder. Resuming can then
+pictures to catch up. Play from inside a frame waits only for the rest of
+that frame, even in a one-frame clip. Pause keeps the remaining delay.
+If the delay has already expired, resuming requests the next frame without
+waiting again. Motion settings do not change playback timing.
+
+After a short pause (600 ms) the viewer releases an idle decoder. Resuming can then
 require a new pass. Each opening allows **16 starts**, including seeks,
 replays and cancelled starts. Returning to the poster alone needs no pass.
 If playback fails or another start would exceed the limit, the viewer

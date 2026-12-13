@@ -16,13 +16,17 @@ struct Trace {
     partial: bool,
     stale: bool,
 }
-#[derive(Default)]
-struct Clip(Mutex<Trace>, bool);
+struct Clip(Mutex<Trace>, &'static [u32]);
+impl Default for Clip {
+    fn default() -> Self {
+        Self(Default::default(), TIMES)
+    }
+}
 struct Owner(Arc<Clip>, u64);
 struct Reader(Arc<Clip>, u64, usize, bool);
 impl film::Clip for Clip {
     fn boundaries_ms(&self) -> &[u32] {
-        if self.1 { &TIMES[..2] } else { TIMES }
+        self.1
     }
     fn source_capacity(&self) -> usize {
         film::INPUT_LIMIT
@@ -60,7 +64,7 @@ impl film::Frames for Reader {
     fn advance(&mut self) -> Result<(), film::Failure> {
         assert!(!self.3);
         self.2 += 1;
-        assert!(self.2 < TIMES.len() - 1);
+        assert!(self.2 < self.0.1.len() - 1);
         self.3 = true;
         self.0.0.lock().unwrap().credits.push(self.2);
         Ok(())
@@ -75,22 +79,25 @@ impl film::Frames for Reader {
         Ok(Some(film::Frame {
             serial: if log.stale { self.1 - 1 } else { self.1 },
             index: self.2,
-            start_ms: TIMES[self.2],
-            delay_ms: TIMES[self.2 + 1] - TIMES[self.2],
+            start_ms: self.0.1[self.2],
+            delay_ms: self.0.1[self.2 + 1] - self.0.1[self.2],
             bgra: vec![255; film::FRAME_BYTES].into_boxed_slice(),
         }))
     }
 }
 
-fn setup(
-    cx: &mut TestAppContext,
-) -> (
+type PlayerTest<'a> = (
     Arc<Blobs>,
     Arc<Clip>,
     Entity<Workbench>,
-    &mut VisualTestContext,
-) {
-    let clip = Arc::new(Clip::default());
+    &'a mut VisualTestContext,
+);
+
+fn setup(cx: &mut TestAppContext) -> PlayerTest<'_> {
+    setup_times(cx, TIMES)
+}
+fn setup_times<'a>(cx: &'a mut TestAppContext, times: &'static [u32]) -> PlayerTest<'a> {
+    let clip = Arc::new(Clip(Default::default(), times));
     let blobs = Arc::new(Blobs {
         with_decoder: true,
         clip: Some(clip.clone()),
@@ -272,19 +279,7 @@ fn hiding_a_playing_viewer_keeps_another_occurrences_approval(cx: &mut TestAppCo
 
 #[gpui_kit::test]
 fn movie_one_picture_waits_for_one_delay_and_never_advances(cx: &mut TestAppContext) {
-    let clip = Arc::new(Clip(Default::default(), true));
-    let blobs = Arc::new(Blobs {
-        with_decoder: true,
-        clip: Some(clip.clone()),
-        ..Default::default()
-    });
-    let (_, v) = open(cx, URL, blobs.clone());
-    v.update(|w, c| {
-        first_load(w, c);
-        w.press("enter", c);
-    });
-    settle(v);
-    key(v, "shift-tab");
+    let (blobs, clip, _, v) = setup_times(cx, &TIMES[..2]);
     key(v, "enter");
     for _ in 0..2 {
         key(v, "space");
@@ -296,6 +291,69 @@ fn movie_one_picture_waits_for_one_delay_and_never_advances(cx: &mut TestAppCont
     let trace = clip.0.lock().unwrap();
     assert_eq!(trace.starts, [0, 0]);
     assert!(trace.credits.is_empty());
+    assert_eq!(*blobs.videos.lock().unwrap(), [0]);
+}
+
+#[gpui_kit::test]
+fn movie_clock_keeps_an_interior_seek_through_single_picture_verification(cx: &mut TestAppContext) {
+    use crate::design::{TOGGLE_KNOB, motion};
+    use diffz_core::domain::Motion;
+    let (blobs, clip, _, v) = setup_times(cx, &[0, 1000]);
+    v.update(|w, c| {
+        motion::choose(Motion::Off, c);
+        assert_eq!(motion::effective(w, c), Motion::Off);
+    });
+    key(v, "enter");
+    let b = v.update(|w, _| w.find("video-timeline").bounds());
+    let x = b.left() + TOGGLE_KNOB / 2. + (b.size.width - TOGGLE_KNOB) * 0.751;
+    let at = point(x, b.center().y);
+    v.simulate_mouse_down(at, MouseButton::Left, Default::default());
+    v.simulate_mouse_up(at, MouseButton::Left, Default::default());
+    settle(v);
+    position(v, "Paused · Frame 1 · 0.751 s");
+    assert!(clip.0.lock().unwrap().starts.is_empty());
+    key(v, "space");
+    tick(v, 248);
+    position(v, "Playing · Frame 1 · 0.751 s");
+    tick(v, 1);
+    position(v, "Ended · Frame 1 · 1.000 s");
+    key(v, "space");
+    tick(v, 999);
+    position(v, "Playing · Frame 1 · 0.000 s");
+    tick(v, 1);
+    position(v, "Ended · Frame 1 · 1.000 s");
+    let trace = clip.0.lock().unwrap();
+    assert_eq!(trace.starts, [0, 0]);
+    assert_eq!(trace.finished, 2);
+    assert!(trace.credits.is_empty());
+    assert_eq!(*blobs.videos.lock().unwrap(), [0]);
+}
+
+#[gpui_kit::test]
+fn movie_clock_resumes_a_blocked_pull_without_repeating_the_delay(cx: &mut TestAppContext) {
+    let (blobs, clip, _, v) = setup(cx);
+    v.update(|_, c| c.set_reduce_motion(true));
+    key(v, "enter");
+    let permits = v.update(|_, c| crate::media::hold_decode_slots(c));
+    key(v, "space");
+    tick(v, 100);
+    assert_eq!(clip.0.lock().unwrap().starts, [1]);
+    key(v, "space");
+    position(v, "Paused · Frame 1");
+    assert_eq!(clip.0.lock().unwrap().dropped, 1);
+    key(v, "space");
+    tick(v, 1);
+    assert_eq!(clip.0.lock().unwrap().starts, [1]);
+    drop(permits);
+    settle(v);
+    position(v, "Playing · Frame 2 · 0.100 s");
+    tick(v, 39);
+    position(v, "Playing · Frame 2");
+    tick(v, 1);
+    position(v, "Playing · Frame 3");
+    let trace = clip.0.lock().unwrap();
+    assert_eq!(trace.starts, [1, 1]);
+    assert_eq!(trace.credits, [2]);
     assert_eq!(*blobs.videos.lock().unwrap(), [0]);
 }
 
