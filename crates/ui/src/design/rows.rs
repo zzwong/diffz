@@ -599,6 +599,11 @@ impl ListRow {
             }
             main = main
                 .cursor_pointer()
+                .capture_key_down(|event, window, _| {
+                    if event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                        window.prevent_default();
+                    }
+                })
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(move |event, window, cx| on_click(event, window, cx));
             main = if self.role == Role::MenuItem || self.arrow_driven {

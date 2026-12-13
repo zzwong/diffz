@@ -97,6 +97,13 @@ pub(crate) struct RevisionOffer {
     pub progress: Option<diffz_core::progress::RevisionProgress>,
 }
 
+#[derive(Default)]
+pub(crate) struct DescriptionCommits {
+    snapshot: std::sync::Weak<Snapshot>,
+    pub projection: usize,
+    pub stops: HashMap<String, FocusHandle>,
+}
+
 pub(crate) struct Active {
     pub snapshot: Arc<Snapshot>,
     pub threads: diffz_core::review_details::ThreadIndex,
@@ -239,6 +246,7 @@ pub(crate) struct Workbench {
     pub context_anchor: crate::design::AnchorSlot,
     pub context_menu_focus: FocusHandle,
     pub context_selector: FocusHandle,
+    pub description_commits: DescriptionCommits,
     pub comment_page: usize,
     pub conversation: conversation::Conversation,
     /// The compare release whose files the tree is narrowed to; `None` shows every file.
@@ -610,6 +618,7 @@ impl Workbench {
             context_anchor: crate::design::AnchorSlot::new(),
             context_menu_focus: cx.focus_handle(),
             context_selector: cx.focus_handle(),
+            description_commits: Default::default(),
             comment_page: 0,
             conversation: Default::default(),
             release_filter: None,
