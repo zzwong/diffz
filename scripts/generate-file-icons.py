@@ -164,8 +164,8 @@ def artwork(key, data):
         data = (f'<svg xmlns="{SVG_NS}" viewBox="0 0 24 24">'
                 f'<path fill="{fill}" d="{coords}"/></svg>').encode("ascii")
     if key == "toml":
-        # One asset serves both skins. Keep the previous T, which is legible
-        # on both, rather than the pale T intended only for dark surfaces.
+        # Both skins share one asset. A mid-tone T contrasts with light
+        # surfaces without losing legibility on dark ones.
         require(data.count(b'fill="#cfd8dc"') == 1, "unexpected TOML artwork")
         data = data.replace(b'fill="#cfd8dc"', b'fill="#78909c"') + b"\n"
     validate_svg(data)

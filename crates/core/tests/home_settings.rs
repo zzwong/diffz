@@ -160,6 +160,37 @@ fn settings_without_home_field_deserializes_to_defaults() {
 }
 
 #[test]
+fn appearance_and_launch_choices_keep_their_stored_names() {
+    use FileIconColor::{Always, Never, Selected};
+    use LaunchBehavior::{AlwaysHome, HomeAfter24h, ResumeLast};
+
+    for (color, icon, launch, policy) in [
+        (Always, "always", ResumeLast, "resume_last"),
+        (Never, "never", HomeAfter24h, "home_after24h"),
+        (Selected, "selected", AlwaysHome, "always_home"),
+    ] {
+        let data = serde_json::json!({"file_icon_color": icon, "home": {"launch": policy}});
+        let settings: Settings = serde_json::from_value(data).unwrap();
+        assert_eq!(settings.file_icon_color, color);
+        assert_eq!(settings.home.launch, launch);
+        let saved = serde_json::to_value(settings).unwrap();
+        assert_eq!(saved["file_icon_color"], icon);
+        assert_eq!(saved["home"]["launch"], policy);
+    }
+}
+
+#[test]
+fn malformed_settings_still_fail_to_load() {
+    for json in [
+        r#"{"file_icon_color":false}"#,
+        r#"{"home":{"launch":null}}"#,
+        r#"{"file_icon_color":"future","split":"yes"}"#,
+    ] {
+        assert!(serde_json::from_str::<Settings>(json).is_err(), "{json}");
+    }
+}
+
+#[test]
 fn empty_settings_json_deserializes_to_defaults() {
     let settings: Settings = serde_json::from_str("{}").unwrap();
     assert_eq!(settings, Settings::default());

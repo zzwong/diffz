@@ -782,9 +782,10 @@ pub struct Preferences {
 #[serde(rename_all = "lowercase")]
 pub enum FileIconColor {
     Always,
-    #[default]
-    Selected,
     Never,
+    #[default]
+    #[serde(other)]
+    Selected,
 }
 
 /// Review-wide options for wrapping, text size, layout, and appearance.
