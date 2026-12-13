@@ -43,6 +43,59 @@ fn an_incomplete_graph_does_not_hide_a_verified_completion() {
 }
 
 #[gpui_kit::test]
+fn shortcut_sheet_reveals_scope_on_tab_and_resize(cx: &mut TestAppContext) {
+    cx.update(commands::bind);
+    let (app, cx) = rooted_workbench(cx);
+    cx.simulate_resize(size(px(1360.), px(900.)));
+    cx.update(|w, c| {
+        app.update(c, |a, c| {
+            a.install(opened("a.rs", "a"), vec![], c);
+            a.diff_focus.focus(w, c);
+        })
+    });
+    cx.run_until_parked();
+    let i = commands::SHEET
+        .iter()
+        .flat_map(|group| group.rows)
+        .position(|row| matches!(row.keys, commands::SheetKeys::Run([Command::Scope])))
+        .unwrap();
+    cx.update(|w, c| {
+        app.update(c, |a, c| a.command(Command::Keys, w, c));
+        w.render_frame(c);
+        // Close precedes the runnable shortcuts. Fixed hints are not tab stops.
+        w.press("tab", c);
+        for row in commands::SHEET
+            .iter()
+            .flat_map(|group| group.rows)
+            .take(i + 1)
+        {
+            if matches!(row.keys, commands::SheetKeys::Run(_)) {
+                w.press("tab", c);
+            }
+        }
+    });
+    cx.simulate_resize(size(px(900.), px(620.)));
+    cx.update(|w, c| {
+        for key in [None, Some("tab"), Some("shift-tab")] {
+            if let Some(key) = key {
+                w.press(key, c);
+            }
+            w.render_frame(c);
+            w.render_frame(c);
+            let row = w.find(("sheet-row", i + usize::from(key == Some("tab"))));
+            assert!(
+                row.visible()
+                    && row.bounds().bottom() < w.viewport_size().height - design::BAR_HEIGHT
+            );
+        }
+        w.press("enter", c);
+        assert!(app.read(c).panel == Panel::Scope);
+        w.press("escape", c);
+        assert!(app.read(c).diff_focus.is_focused(w));
+    });
+}
+
+#[gpui_kit::test]
 fn hosted_endpoint_needs_an_uninterrupted_visible_press(cx: &mut TestAppContext) {
     cx.update(commands::bind);
     let (app, cx) = rooted_workbench(cx);
