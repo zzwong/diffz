@@ -1,5 +1,5 @@
 use super::{AppTheme, Panel, ThemeEntry, Workbench};
-use crate::commands::Command;
+use crate::{commands::Command, design::motion};
 use diffz_core::{
     domain::FileIconColor,
     palette::{Mode, Palette, Rgb},
@@ -31,11 +31,11 @@ impl Workbench {
             "Use monochrome icons for every file.",
         ),
     ];
-    pub(crate) const BUILTIN_START: usize = Self::ICON_CHOICES.len();
+    pub(crate) const MOTION_START: usize = Self::ICON_CHOICES.len();
+    pub(crate) const BUILTIN_START: usize = Self::MOTION_START + motion::CHOICES.len();
     pub(crate) const INSTALLED_START: usize = Self::BUILTIN_START + 2;
 
     pub(crate) fn show_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.return_focus = window.focused(cx);
         self.set_panel(Panel::Themes);
         self.panel_focus.focus(window, cx);
         self.themes = self
@@ -69,6 +69,7 @@ impl Workbench {
     fn appearance_item(index: usize) -> usize {
         index
             + 1
+            + usize::from(index >= Self::MOTION_START)
             + usize::from(index >= Self::BUILTIN_START)
             + usize::from(index >= Self::INSTALLED_START)
     }
@@ -96,6 +97,10 @@ impl Workbench {
         self.reveal_appearance();
         if let Some(&(mode, _, _)) = Self::ICON_CHOICES.get(index) {
             self.settings.file_icon_color = mode;
+            self.save_settings(cx);
+        } else if index < Self::BUILTIN_START {
+            self.settings.motion = motion::CHOICES[index - Self::MOTION_START].0;
+            motion::choose(self.settings.motion, cx);
             self.save_settings(cx);
         } else if index < Self::INSTALLED_START {
             self.set_builtin(index == Self::BUILTIN_START, window, cx);
@@ -343,6 +348,7 @@ fn hex(rgb: Rgb) -> Option<gpui_kit::SharedString> {
 mod tests {
     use super::{Command, FileIconColor, Panel, Workbench};
     use crate::app::rich_ownership_test::{offline_workbench, opened, rooted_workbench};
+    use diffz_core::domain::Motion;
     use gpui_kit::{
         AppContext, InputEvent, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, ScrollDelta,
         TestAppContext, point, px, size, test::TestWindowExt,
@@ -486,8 +492,12 @@ mod tests {
                     let row = w.find(("appearance", i)).bounds();
                     let index = Workbench::appearance_item(i);
                     assert_eq!(item(index), row);
-                    let first =
-                        matches!(i, 0 | Workbench::BUILTIN_START | Workbench::INSTALLED_START);
+                    let first = matches!(
+                        i,
+                        0 | Workbench::MOTION_START
+                            | Workbench::BUILTIN_START
+                            | Workbench::INSTALLED_START
+                    );
                     let gap = row.top() - item(index - 1).bottom();
                     assert_eq!(gap, if first { px(8.) } else { px(2.) }, "row {i}");
                     if first && i != 0 {
@@ -599,6 +609,31 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn motion_applies_before_the_first_appearance_frame(cx: &mut TestAppContext) {
+        let (view, cx) = rooted_workbench(cx);
+        cx.update(|w, c| {
+            view.update(c, |a, c| {
+                a.install(opened("lib.rs", "fn example() {}"), vec![], c);
+                a.diff_focus.focus(w, c);
+                for (steps, key, expected) in [
+                    (1, "enter", Motion::Off),
+                    (2, "space", Motion::Natural),
+                    (3, "enter", Motion::Snappy),
+                ] {
+                    a.command(Command::Themes, w, c);
+                    for _ in 0..steps {
+                        a.handle_keys(&down("up", false), w, c);
+                    }
+                    a.handle_keys(&down(key, false), w, c);
+                    assert_eq!(a.settings.motion, expected);
+                    assert_eq!(a.panel, Panel::None);
+                    assert!(a.diff_focus.is_focused(w));
+                }
+            });
+        });
+    }
+
+    #[gpui_kit::test]
     fn hidden_choice_applies_once_and_its_release_cannot_press_close(cx: &mut TestAppContext) {
         let (view, cx) = rooted_workbench(cx);
         cx.simulate_resize(size(px(900.), px(620.)));
@@ -612,7 +647,9 @@ mod tests {
                     a.themes = sample_themes(23);
                 });
                 w.render_frame(c);
-                w.press("up", c);
+                for _ in 2..Workbench::BUILTIN_START {
+                    w.press("up", c);
+                }
                 w.scroll(
                     ("appearance", 2usize),
                     ScrollDelta::Pixels(point(px(0.), px(-400.))),
@@ -661,7 +698,7 @@ mod tests {
     fn clipped_click_applies_but_a_reopened_picker_rejects_the_old_press(cx: &mut TestAppContext) {
         let (view, cx) = rooted_workbench(cx);
         cx.simulate_resize(size(px(900.), px(620.)));
-        let open = |w: &mut gpui_kit::Window, c: &mut gpui_kit::App| {
+        let open = |w: &mut gpui_kit::Window, c: &mut gpui_kit::App, index| {
             view.update(c, |a, c| {
                 a.command(Command::Themes, w, c);
                 a.themes = sample_themes(23);
@@ -669,18 +706,18 @@ mod tests {
             w.render_frame(c);
             let scroll = view.read(c).appearance_scroll.clone();
             let row = scroll
-                .bounds_for_item(Workbench::appearance_item(0))
+                .bounds_for_item(Workbench::appearance_item(index))
                 .unwrap();
             scroll.set_offset(point(px(0.), scroll.bounds().top() - row.center().y));
             w.render_frame(c);
             assert!(row.top() + scroll.offset().y < scroll.bounds().top());
             point(row.center().x, scroll.bounds().top() + px(8.))
         };
-        let target = cx.update(open);
+        let target = cx.update(|w, c| open(w, c, 0));
         cx.simulate_mouse_down(target, MouseButton::Left, Default::default());
         cx.update(|w, c| {
             view.update(c, |a, c| a.command(Command::Cancel, w, c));
-            assert_eq!(open(w, c), target);
+            assert_eq!(open(w, c, 0), target);
         });
         cx.simulate_mouse_up(target, MouseButton::Left, Default::default());
         cx.update(|_, c| {
@@ -694,6 +731,12 @@ mod tests {
         cx.update(|_, c| {
             assert_eq!(view.read(c).panel, Panel::None);
             assert_eq!(view.read(c).settings.file_icon_color, FileIconColor::Always);
+        });
+        let target = cx.update(|w, c| open(w, c, Workbench::MOTION_START + 1));
+        cx.simulate_click(target, Default::default());
+        cx.update(|_, c| {
+            assert_eq!(view.read(c).panel, Panel::None);
+            assert_eq!(view.read(c).settings.motion, Motion::Natural);
         });
     }
 

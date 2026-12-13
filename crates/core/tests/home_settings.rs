@@ -2,7 +2,7 @@
 //! and backwards-compatible loading of settings and recent sessions.
 
 use diffz_core::{
-    domain::{FileIconColor, ProviderId, Settings, SnapshotId},
+    domain::{FileIconColor, Motion, ProviderId, Settings, SnapshotId},
     home::{HomeSettings, LaunchBehavior, SavedRepo},
     provider::RecentSession,
 };
@@ -151,6 +151,7 @@ fn settings_without_home_field_deserializes_to_defaults() {
     assert!(!settings.dark);
     assert_eq!(settings.theme.as_deref(), Some("solarized"));
     assert_eq!(settings.file_icon_color, FileIconColor::Selected);
+    assert_eq!(settings.motion, Motion::Snappy);
     assert!(!settings.rich);
     assert!(settings.rich_inline);
     assert_eq!(settings.saved_replies.len(), 1);

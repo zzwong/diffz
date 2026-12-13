@@ -360,6 +360,9 @@ fn home_loading_labels_follow_the_active_source_and_idle_home_requests_no_frame(
     );
 
     let (window, workbench) = offline_workbench(cx);
+    cx.update_window(window, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
     cx.update_window(window, |_, _, cx| {
         workbench.update(cx, |app, cx| {
             app.showing_home = true;
@@ -388,7 +391,22 @@ fn home_loading_labels_follow_the_active_source_and_idle_home_requests_no_frame(
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        assert!(window.simulate_next_frame(cx) > 0, "syncing animates");
+        assert_eq!(window.simulate_next_frame(cx), 0, "dots wait between steps");
+    })
+    .unwrap();
+    let notifications = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = notifications.clone();
+    let _watch = cx.update(|cx| cx.observe(&workbench, move |_, _| count.set(count.get() + 1)));
+    // Only the three changes of ink wake the view, even if the read takes longer.
+    for expected in [1, 2, 3, 3] {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(120));
+        cx.run_until_parked();
+        assert_eq!(notifications.get(), expected);
+        cx.update_window(window, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+    }
+    cx.update_window(window, |_, window, cx| {
         workbench.update(cx, |app, cx| {
             app.home.refreshing = false;
             cx.notify();

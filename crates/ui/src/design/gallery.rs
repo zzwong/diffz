@@ -106,6 +106,9 @@ pub struct Gallery {
     edge_button: FocusHandle,
     title_anchor: AnchorSlot,
     title_button: FocusHandle,
+    motion_index: usize,
+    motion_focus: FocusHandle,
+    motion_anchor: AnchorSlot,
     splitter_focus: FocusHandle,
     splitter_anchor: AnchorSlot,
     panel_width: Pixels,
@@ -240,6 +243,18 @@ impl Gallery {
         {
             cx.on_focus(handle, window, Self::reveal_media).detach();
         }
+        cx.observe_window_activation(window, |_, window, cx| {
+            motion::activated(window, cx);
+            cx.notify();
+        })
+        .detach();
+        cx.observe_window_visibility(window, |_, _, _, cx| cx.notify())
+            .detach();
+        let motion_focus = cx.focus_handle();
+        cx.on_focus(&motion_focus, window, |gallery, _, cx| {
+            gallery.reveal_sample(&gallery.motion_anchor, cx);
+        })
+        .detach();
         let splitter_focus = cx.focus_handle();
         cx.on_focus(&splitter_focus, window, |gallery, _, cx| {
             gallery.reveal_sample(&gallery.splitter_anchor, cx);
@@ -300,6 +315,9 @@ impl Gallery {
             edge_button: cx.focus_handle(),
             title_anchor: AnchorSlot::new(),
             title_button: cx.focus_handle(),
+            motion_index: 0,
+            motion_focus,
+            motion_anchor: AnchorSlot::new(),
             splitter_focus,
             splitter_anchor: AnchorSlot::new(),
             panel_width: SAMPLE_ROW_WIDTH / 2.,
@@ -2018,7 +2036,7 @@ impl Gallery {
                 ),
                 specimen(
                     "Loading",
-                    Some("A Caption beside the Kit spinner."),
+                    Some("A Caption beside the working mark."),
                     skin,
                     loading("loading-inbox", "Syncing inbox…", skin, on),
                 ),
@@ -2083,7 +2101,45 @@ impl Gallery {
                 ),
             ],
         );
-        vec![headers, overlays, notices, tooltips]
+        let pick = Self::act(cx, |g, index: usize, _, cx| {
+            if g.page != Page::Frames || g.overlay_open() {
+                return;
+            }
+            g.reveal_sample(&g.motion_anchor, cx);
+            g.motion_index = index;
+            motion::choose(motion::CHOICES[index].0, cx);
+        });
+        let sample = specimen(
+            "Pace and activity",
+            Some("Change the pace, then open a menu or dialog. Reduced motion takes priority."),
+            skin,
+            wrap([
+                div()
+                    .relative()
+                    .child(
+                        segmented("motion", "Motion", skin)
+                            .on(on)
+                            .segments(motion::CHOICES.map(|(_, name)| Segment::new(name)))
+                            .chosen(self.motion_index)
+                            .focus_handle(&self.motion_focus)
+                            .on_pick(pick),
+                    )
+                    .child(self.motion_anchor.probe()),
+                div().child(loading(
+                    ("motion-pass", self.motion_index),
+                    "Reading checks…",
+                    skin,
+                    on,
+                )),
+            ]),
+        );
+        vec![
+            block("motion-sample", "Motion", None, skin, vec![sample]),
+            headers,
+            overlays,
+            notices,
+            tooltips,
+        ]
     }
 
     fn type_page(&mut self, _cx: &mut Context<Self>) -> Vec<Div> {
@@ -2275,10 +2331,15 @@ fn weight_report(text_system: &std::sync::Arc<TextSystem>, family: &str) -> Stri
 }
 
 impl Gallery {
+    fn overlay_open(&self) -> bool {
+        self.modal.is_some() || self.menu.is_some() || self.floating || self.viewer.is_some()
+    }
+
     fn pick_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         // The picker preserves focus on click. A hidden specimen must not scroll
         // its page back into position when the page mounts again.
         if self.range.focus.is_focused(window)
+            || self.motion_focus.is_focused(window)
             || self.splitter_focus.is_focused(window)
             || self
                 .animation_focus
@@ -2558,11 +2619,15 @@ impl Gallery {
 
 impl Render for Gallery {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        motion::covered(self.overlay_open(), cx);
         if self.viewport != window.viewport_size() {
             self.viewport = window.viewport_size();
             // Read both the anchor and scroll bounds after the new layout. A wheel
             // scroll alone must still be able to move the specimen out of view.
             cx.defer_in(window, |g, window, cx| {
+                if g.page == Page::Frames && g.motion_focus.is_focused(window) {
+                    g.reveal_sample(&g.motion_anchor, cx);
+                }
                 if g.page == Page::Media {
                     g.reveal_media(window, cx);
                 }
@@ -2679,6 +2744,39 @@ fn rows_shows_replacements_deletion_and_an_unverified_suggestion(cx: &mut TestAp
         change("multiple", true, true);
         change("deletion", true, false);
         change("outside", false, true);
+    });
+}
+
+#[cfg(test)]
+#[gpui_kit::test]
+fn a_hidden_motion_choice_reveals_and_changes_on_the_first_press(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    cx.update(gpui_kit::init);
+    let (view, cx) = cx.add_window_view(Gallery::new);
+    cx.simulate_resize(size(px(900.), px(620.)));
+    cx.update(|w, c| {
+        w.activate_window();
+        view.update(c, |g, c| {
+            g.pick_page(Page::Frames, w, c);
+            c.notify();
+        });
+        w.render_frame(c);
+        view.read(c).motion_focus.clone().focus(w, c);
+    });
+    cx.run_until_parked();
+    cx.update(|w, c| {
+        view.read(c).scroll.set_offset(point(px(0.), px(-350.)));
+        w.render_frame(c);
+        w.press("right", c);
+        w.render_frame(c);
+        let gallery = view.read(c);
+        let bounds = gallery.motion_anchor.bounds().unwrap();
+        assert_eq!(gallery.scroll.bounds().intersect(&bounds), bounds);
+        assert_eq!(gallery.motion_index, 1);
+        w.press("right", c);
+        assert!(c.reduce_motion());
+        w.press("left", c);
+        assert!(!c.reduce_motion());
     });
 }
 

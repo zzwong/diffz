@@ -1,11 +1,10 @@
 use super::*;
 
 /// The floating file panel shown while the collapsed panel's toggle, or the panel
-/// itself, is hovered. `open` is the target; `visibility` is where the motion is.
+/// itself, is hovered. The shadow never changes the hit region.
 #[derive(Default)]
 pub struct FilesPeek {
     pub open: bool,
-    pub(super) visibility: f32,
     button_hovered: bool,
     pub(super) panel_hovered: bool,
     pub(super) edge_hovered: bool,
@@ -25,10 +24,6 @@ impl FilesPeek {
     }
     pub(super) fn hover_panel(&mut self, hovered: bool) -> bool {
         self.panel_hovered = hovered;
-        // A pointer that catches the fading panel brings it back from where it is.
-        if hovered && self.visibility > 0. {
-            self.open = true;
-        }
         self.closing()
     }
     /// Reports whether a dwell timer should start, and whether a close should be
@@ -83,34 +78,6 @@ impl FilesPeek {
         };
     }
     pub(crate) fn shown(&self) -> bool {
-        self.open || self.visibility > 0.
-    }
-    fn target(&self) -> f32 {
-        if self.open { 1. } else { 0. }
-    }
-    pub(super) fn moving(&self) -> bool {
-        self.visibility != self.target()
-    }
-    /// Steps the progress towards the target; true while it has further to go.
-    pub(super) fn advance(&mut self, dt_ms: f32) -> bool {
-        let target = self.target();
-        let step = dt_ms
-            / if self.open {
-                FILES_PEEK_IN_MS
-            } else {
-                FILES_PEEK_OUT_MS
-            };
-        self.visibility = if self.visibility < target {
-            (self.visibility + step).min(target)
-        } else {
-            (self.visibility - step).max(target)
-        };
-        self.moving()
-    }
-    /// Left offset in pixels and opacity. Both directions read the same progress
-    /// through the same curve, so a reversal mid-flight stays continuous.
-    pub(super) fn frame(&self) -> (f32, f32) {
-        let eased = ease_out_cubic(self.visibility);
-        (-FILES_PEEK_SLIDE_PX * (1. - eased), eased)
+        self.open
     }
 }

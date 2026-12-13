@@ -247,7 +247,7 @@ impl Workbench {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(FILES_PEEK_DWELL_MS))
                     .await;
-                let _ = this.update_in(cx, |this, window, cx| this.files_peek_dwelled(window, cx));
+                let _ = this.update(cx, Self::files_peek_dwelled);
             })
         });
         self.files_peek_hovered(close, window, cx);
@@ -271,7 +271,7 @@ impl Workbench {
             self.files_peek_hovered(close, window, cx);
         }
     }
-    fn files_peek_dwelled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn files_peek_dwelled(&mut self, cx: &mut Context<Self>) {
         self.files_peek_dwell = None;
         // A pointer holding a selection, a scrollbar, or a panel edge is on its way
         // somewhere else and only passes the zone.
@@ -282,7 +282,6 @@ impl Workbench {
         if gesturing || !self.files_peek.dwell_elapsed(self.files_visible) {
             return;
         }
-        self.animate_files_peek(window, cx);
         cx.notify();
     }
     /// Called from the peek hover handlers with the "a close is due" answer.
@@ -307,41 +306,16 @@ impl Workbench {
                     {
                         this.diff_focus.focus(window, cx);
                     }
-                    this.animate_files_peek(window, cx);
                     cx.notify();
                 });
             })
         });
-        self.animate_files_peek(window, cx);
-        cx.notify();
-    }
-    /// Advance the peek once per frame until it settles on its target.
-    fn animate_files_peek(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.files_peek_frame.is_some() || !self.files_peek.moving() {
-            return;
-        }
-        self.files_peek_frame = Some(std::time::Instant::now());
-        cx.on_next_frame(window, |this, window, cx| this.files_peek_tick(window, cx));
-    }
-    fn files_peek_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let now = std::time::Instant::now();
-        let Some(previous) = self.files_peek_frame.replace(now) else {
-            return;
-        };
-        let dt = (now.saturating_duration_since(previous).as_secs_f32() * 1_000.)
-            .min(FILES_PEEK_STEP_MS);
-        if self.files_peek.advance(dt) {
-            cx.on_next_frame(window, |this, window, cx| this.files_peek_tick(window, cx));
-        } else {
-            self.files_peek_frame = None;
-        }
         cx.notify();
     }
     pub(crate) fn reset_files_peek(&mut self) {
         self.files_peek.reset();
         self.files_peek_close = None;
         self.files_peek_dwell = None;
-        self.files_peek_frame = None;
     }
     pub(crate) fn panel_divider(&self, left: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let skin = self.skin();
