@@ -417,6 +417,42 @@ impl Workbench {
             .into_any_element()
     }
 
+    // A local opener needs its own focus identity, not the previous paint's
+    // disclosure geometry. Esc and the next press can precede panel repaint.
+    pub(crate) fn open_focused_movie(
+        &mut self,
+        event: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !matches!(event.keystroke.key.as_str(), "enter" | "space")
+            || event.keystroke.modifiers.modified()
+            || !self.description_foreground(w)
+            || self.shown_kind() != ContextKind::Description
+        {
+            return false;
+        }
+        let Some(offer) = self
+            .media
+            .description
+            .as_ref()
+            .and_then(|d| d.posters().find(|o| o.actions.view.is_focused(w)))
+        else {
+            return false;
+        };
+        let source = offer.prompt.source.clone();
+        let key = ImageKey::Video(self.media.description_epoch, source.offset());
+        if !event.is_held
+            && !w.default_prevented()
+            && let Some(ImageState::Poster(p)) =
+                self.media.store.as_ref().and_then(|s| s.state(&key))
+        {
+            self.open_movie(&source, p.image.id, w, cx);
+        }
+        w.prevent_default();
+        true
+    }
+
     fn poster_card(
         &self,
         name: &str,
@@ -440,11 +476,27 @@ impl Workbench {
         let prompt = offer.prompt.clone();
         let load = offer.actions.load.clone();
         let open = offer.actions.open.clone();
+        let view = offer.actions.view.clone();
+        let mat = self
+            .media
+            .store
+            .as_ref()
+            .unwrap()
+            .poster(self.media.description_epoch, &offer.prompt);
+        let poster = match &mat {
+            crate::design::PosterMat::Ready {
+                image,
+                duration: Some(_),
+                ..
+            } => Some(image.id),
+            _ => None,
+        };
         let click = cx.listener(
             move |app, (action, event): &(PosterAction, ClickEvent), w, cx| {
                 let handle = match action {
                     PosterAction::Load => &load,
                     PosterAction::Open => &open,
+                    PosterAction::View => &view,
                 };
                 if !current(app, w)
                     || !app
@@ -458,19 +510,23 @@ impl Workbench {
                 let Some(url) = ReviewUrl::current(app) else {
                     return;
                 };
-                open.focus(w, cx);
                 match action {
-                    PosterAction::Open => url.open(cx),
-                    PosterAction::Load => app.load_poster(&prompt, cx),
+                    PosterAction::View => {
+                        if let Some(id) = poster {
+                            app.open_movie(&prompt.source, id, w, cx);
+                        }
+                    }
+                    PosterAction::Open => {
+                        open.focus(w, cx);
+                        url.open(cx);
+                    }
+                    PosterAction::Load => {
+                        open.focus(w, cx);
+                        app.load_poster(&prompt, cx);
+                    }
                 }
             },
         );
-        let mat = self
-            .media
-            .store
-            .as_ref()
-            .unwrap()
-            .poster(self.media.description_epoch, &offer.prompt);
         PosterCard {
             offset: offer.prompt.source.offset(),
             number: offer.prompt.source.number(),

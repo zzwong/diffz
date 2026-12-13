@@ -56,6 +56,7 @@ impl Render for Workbench {
         let inspector_floats = !self.showing_home && self.layout_panels(window);
         if !scoped {
             self.check_marker_hint(window);
+            self.reconcile_movie(window, cx);
             self.prepare_description(window, cx);
         }
         for image in self.media.take_retired() {
@@ -421,9 +422,17 @@ impl Render for Workbench {
                     .file_keys
                     .key_down(event, w, a.media.file_action_focused(w));
                 if let Some(d) = &mut a.media.description {
-                    d.key_down(event, w);
+                    d.key_down(
+                        event,
+                        w,
+                        matches!(a.media.viewer, Some(crate::media::ViewerAt::Video(_))),
+                    );
                 }
-                a.handle_keys(event, w, c);
+                if a.open_focused_movie(event, w, c) {
+                    c.stop_propagation();
+                } else {
+                    a.handle_keys(event, w, c);
+                }
             }))
             .capture_key_up(cx.listener(|a, event: &KeyUpEvent, w, c| {
                 let key = &event.keystroke.key;

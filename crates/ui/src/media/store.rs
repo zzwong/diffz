@@ -191,6 +191,7 @@ pub(crate) struct MediaStore {
     pub(super) video_budget: VideoBudget,
     video_loads: HashMap<ImageKey, VideoLoad>,
     video_visible: Vec<ImageKey>,
+    video_pin: Option<ImageKey>,
     allowed: HashSet<FileId>,
     waiting: VecDeque<ImageKey>,
     // Keep the key reserved until the runner returns, even after invalidation.
@@ -218,6 +219,7 @@ impl MediaStore {
             video_budget: Default::default(),
             video_loads: HashMap::new(),
             video_visible: Vec::new(),
+            video_pin: None,
             allowed: HashSet::new(),
             waiting: VecDeque::new(),
             in_flight: HashMap::new(),
@@ -324,7 +326,7 @@ impl MediaStore {
         match key {
             ImageKey::File { file, .. } => self.on_screen.as_ref() == Some(file),
             ImageKey::Description(i) => self.visible.contains(i) || self.viewer.contains(i),
-            ImageKey::Video(..) => self.video_visible.contains(key),
+            ImageKey::Video(..) => self.pinned(key) || self.video_visible.contains(key),
         }
     }
 
@@ -431,6 +433,7 @@ impl MediaStore {
                 token.cancel();
             }
         }
+        self.video_pin = None;
         self.pin(None);
         self.suspend_panel();
         let pictures: Vec<_> = self
@@ -632,7 +635,7 @@ impl MediaStore {
             .filter_map(|(_, entry)| match &entry.state {
                 ImageState::Ready(ready) => Some(held(&ready.image)),
                 // Retiring the source leaves the texture charged until its last paint.
-                ImageState::Poster(p) => Some(p.bytes - held(&p.image)),
+                ImageState::Poster(p) => Some(p.reclaimable()),
                 _ => None,
             })
             .sum();
@@ -644,7 +647,7 @@ impl MediaStore {
         match key {
             ImageKey::File { .. } => self.needed(key),
             ImageKey::Description(i) => self.viewer.contains(i),
-            ImageKey::Video(..) => false,
+            ImageKey::Video(..) => self.video_pin.as_ref() == Some(key),
         }
     }
 
@@ -655,8 +658,9 @@ impl MediaStore {
             let oldest = self
                 .entries
                 .iter()
-                .filter(|(_, entry)| {
-                    matches!(entry.state, ImageState::Ready(_) | ImageState::Poster(_))
+                .filter(|(key, entry)| {
+                    self.video_pin.as_ref() != Some(*key)
+                        && matches!(entry.state, ImageState::Ready(_) | ImageState::Poster(_))
                 })
                 .min_by_key(|(key, entry)| {
                     // Keep an existing picture over a late sibling. A panel
@@ -727,7 +731,7 @@ impl MediaStore {
             }
             Some(ImageState::Poster(p)) => {
                 self.retained -= p.bytes;
-                self.video_budget.retiring(&p.image, true);
+                self.video_budget.retire_poster(&p);
                 self.retired.push(p.image);
             }
             _ => (),
@@ -831,7 +835,7 @@ impl MediaStore {
                     out.push(ready.image);
                 }
                 ImageState::Poster(p) => {
-                    self.video_budget.retiring(&p.image, true);
+                    self.video_budget.retire_poster(&p);
                     out.push(p.image);
                 }
                 _ => (),

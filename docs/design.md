@@ -690,10 +690,18 @@ state directory and opens no review.
   Each Load covers one read of this occurrence. If the preview cannot fit
   in memory, Load returns when space frees up or the card comes back into
   view. Only a new press can start another read.
-  The fitted first frame on Base has no action. Only a checked duration
-  appears beside Open in Browser. A refusal replaces the frame with a
-  reason in words. The Media gallery uses a bundled still to show the
-  difference between a preview with and without known timing.
+  A checked duration appears beside Open in Browser. Only then does the
+  first frame become an Open Video button. It sits on Base above a Control
+  label on the control fill. A refusal replaces the frame with a reason in
+  words. A preview with no duration stays still.
+- `playback/video.rs`: Open Video shows a fitted, silent viewer. It starts
+  stopped. After the poster paints, Tab reaches Play, Previous Frame, Next
+  Frame and the timeline. The footer uses the animation viewer’s button
+  styles and Caption for the frame number and elapsed and total seconds.
+  The [timeline](video.md) uses the comparison slider’s rail and thumb on
+  Raised. Its label distinguishes a requested time from the painted frame.
+  Esc returns to the same video. In Media, open the second video to try
+  the controls with a bundled still and no running clock.
 - Evidence lists the supported description occurrences and verified changed
   image files. Its selector count includes both pictures in a labelled pair
   but only one entry for a file with two revisions. Each description card

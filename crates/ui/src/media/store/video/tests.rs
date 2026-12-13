@@ -258,6 +258,54 @@ fn a_visible_poster_is_not_collateral_and_refresh_ends_the_retirement_wait() {
 }
 
 #[test]
+fn player_pin_and_lease_survive_pressure_cancellation_and_review_replacement() {
+    let prompts = demands();
+    let mut store = MediaStore::new(SnapshotId("review".into()), 1, JOB_BYTES);
+    let (job, c) = start(&mut store, 1, &prompts[0]);
+    store.finish(1, &job.key, result(c));
+    let retained = store.used();
+    store.pin_video(Some(job.key.clone()));
+    store.suspend_panel();
+    store.limit = retained + PLAYER_BYTES - 1;
+    assert_eq!(store.spare(), PLAYER_BYTES - 1);
+    assert_eq!(store.available(), PLAYER_BYTES - 1);
+    assert!(store.reserve_player().is_none());
+    assert!(!store.reserve_playback(PLAYER_BYTES));
+    assert!(store.reserve(PLAYER_BYTES).is_none());
+    store.limit = retained + PLAYER_BYTES;
+    let lease = store.reserve_player().unwrap();
+    assert_eq!(store.used(), store.limit);
+    assert!(
+        store
+            .approve_video(1, &prompts[1].source, prompts[1].clone())
+            .is_empty()
+    );
+    let worker = lease.worker.clone();
+    let Some(ImageState::Poster(p)) = store.state(&job.key) else {
+        panic!()
+    };
+    let clip = p.clip.clone();
+    let raw = vec![0; video::FRAME_BYTES];
+    let old = lease.texture(&raw).unwrap();
+    let replacement = lease.texture(&raw).unwrap();
+    assert!(lease.texture(&raw).is_none());
+    drop(lease);
+    let retired = store.close();
+    let mut next = MediaStore::new(SnapshotId("next".into()), 2, store.limit);
+    next.video_budget = store.video_budget.clone();
+    assert_eq!(next.used(), store.limit);
+    drop(retired);
+    assert_eq!(next.used(), store.limit - texture_bytes(640, 360));
+    drop(clip);
+    assert_eq!(next.used(), PLAYER_BYTES);
+    drop(worker);
+    drop(old);
+    assert_eq!(next.used(), PLAYER_BYTES);
+    drop(replacement);
+    assert_eq!(next.used(), 0);
+}
+
+#[test]
 fn bgra_poster_keeps_its_channels_and_replicates_each_edge() {
     let mut raw = vec![0; video::FRAME_BYTES];
     raw[..4].copy_from_slice(&[1, 2, 3, 255]);

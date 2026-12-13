@@ -351,7 +351,7 @@ impl Workbench {
         }
         titlebar
             .on_close_window(cx.listener(|a, _, window, cx| {
-                if a.can_close(cx) {
+                if a.can_close(Some(window), cx) {
                     window.remove_window();
                 }
             }))

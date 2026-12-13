@@ -1,4 +1,5 @@
 //! A pull belongs to one viewer opening. A displayed frame waits without a decode slot.
+mod movie;
 use super::*;
 use crate::{
     app::Workbench,
@@ -33,6 +34,7 @@ pub(super) struct Playback {
     pub refusal: Option<String>,
     pub painted_still: Option<ImageId>,
     presentation: Presentation,
+    movie: Option<movie::Movie>,
     stream: Option<Box<Animation>>,
     cancel: Cancellation,
     delay: Option<Delay>,
@@ -55,6 +57,7 @@ impl MediaView {
         }
         self.playback = Playback::default();
         if let Some(store) = &mut self.store {
+            store.pin_video(None);
             store.reserve_playback(0);
         }
     }
@@ -261,6 +264,10 @@ impl Workbench {
 
     fn request_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Presentation::AwaitingPaint(_) = self.media.playback.presentation {
+            return;
+        }
+        if self.media.playback.movie.is_some() {
+            self.movie_due(window, cx);
             return;
         }
         let Some(ViewerAt::File { file, side, from }) = self.media.viewer.clone() else {

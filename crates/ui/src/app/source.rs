@@ -483,7 +483,10 @@ impl Workbench {
         }
         cx.with_window(cx.entity_id(), |window, cx| {
             if window.focused(cx).as_ref().is_some_and(expired)
-                || matches!(self.media.viewer, Some(media::ViewerAt::Description(_)))
+                || matches!(
+                    self.media.viewer,
+                    Some(media::ViewerAt::Description(_) | media::ViewerAt::Video(_))
+                )
             {
                 self.context_selector.focus(window, cx);
             }

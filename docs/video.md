@@ -28,7 +28,7 @@ tries another executable, decoder or set of options.
 
 In a GitHub pull request, choose **Load** on one video in Description.
 The card shows the first frame, with the duration only when the timing
-checks below pass. There is no player. **Open in Browser** opens the pull
+checks below pass. **Open in Browser** opens the pull
 request, including after a refusal. It never opens the upload address.
 
 Only existing bare, named MP4 cards in a github.com pull request qualify.
@@ -67,6 +67,37 @@ including redirects. A final response must be one HTTP/1.1 200 with
 trailer, content range or redirect. The decoder checks the bytes separately.
 A host that needs authentication or serves a different response cannot
 provide a preview here.
+
+## Watch a silent preview
+
+When the card shows a duration, click **Open Video** or focus the poster
+and press Enter or Space. The viewer starts on the first frame. Playback
+uses the bytes already loaded for that card. Opening, replaying, stepping
+and seeking never request them again. There is no audio or automatic loop.
+
+- Press Space with the viewer or timeline focused to play or pause.
+  Tab and Shift-Tab move between Close, Play or Pause, Previous Frame,
+  Next Frame and the timeline. Enter or Space presses a focused button.
+- Comma steps back one frame, stopping at the first. Period steps forward,
+  returning to the first frame after the last. Both pause. The counter
+  numbers frames from one. Times are in seconds, to the millisecond.
+- Press or drag on the timeline. The viewer pauses and shows the requested
+  time separately until release. Moving past either end clamps the time
+  to the start or end. On the timeline, Left and Down subtract 100 ms,
+  Right and Up add 100 ms, and Home and End go to the boundaries. The
+  viewer waits for 120 ms of quiet after a keyboard adjustment. Each seek
+  shows the frame containing that time, including the last frame at the end.
+- Play from the end starts again. Esc returns to the same card. Hiding or
+  deactivating the window closes the viewer. Refresh discards the preview.
+
+A pass can run slower than the recording. The viewer waits for a successful
+paint and the frame delay before it requests another frame. It never skips
+pictures to catch up. A pause keeps the remaining delay. After a short
+pause (600 ms) the viewer releases an idle decoder. Resuming can then
+require a new pass. Each opening allows **16 starts**, including seeks,
+replays and cancelled starts. Returning to the poster alone needs no pass.
+If playback fails or reaches the limit, the viewer shows the poster and a
+reason. Close the viewer to return to the pull request link.
 
 ## Input and timing
 
@@ -192,8 +223,16 @@ viewer pins and outstanding reservations. A new request counts retired
 textures until their last reference drops. If retirement alone could free
 enough space, diffz checks up to four more times at 25 ms intervals before
 refusing the request. These checks do not start a read or hold a decode slot.
-This is not a bound on allocator overhead, pipes, child
-processes, renderer allocations or GPU memory.
+
+The viewer pins the poster and clip. A playback pass
+shares one slot and the playback lock through child cleanup. Before a
+pass starts, the store reserves another 3 MiB for one raw frame and two
+bordered textures during replacement (2,780,832 bytes in all, plus
+bookkeeping). Each replacement removes the previous atlas key. A cancelled
+pass keeps its charge through cleanup and the last texture reference.
+A retired clip still held by a worker counts until the last owner releases
+it. This is not a bound on allocator overhead, pipes, child processes,
+renderer allocations or GPU memory.
 
 ## Offline checks
 

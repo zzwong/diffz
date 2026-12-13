@@ -46,6 +46,27 @@ impl Workbench {
                     store.pin(None);
                 }
             }
+            Some(ViewerAt::Video(key)) => {
+                if let Some(d) = &self.media.description
+                    && let Some(offer) = d.posters().find(|p| {
+                        key == ImageKey::Video(
+                            self.media.description_epoch,
+                            p.prompt.source.offset(),
+                        )
+                    })
+                {
+                    let view = self.media.store.as_ref().is_some_and(|s| {
+                        matches!(s.state(&key), Some(ImageState::Poster(_)))
+                            && !s.presentation(&key).failed()
+                    });
+                    if view {
+                        &offer.actions.view
+                    } else {
+                        &offer.actions.open
+                    }
+                    .focus(window, cx);
+                }
+            }
             None => {}
         }
         cx.notify();
@@ -95,6 +116,9 @@ impl Workbench {
         if self.media.viewer.is_none() || event.keystroke.modifiers.modified() {
             return false;
         }
+        if matches!(self.media.viewer, Some(ViewerAt::Video(_))) {
+            return self.movie_key(event, window, cx);
+        }
         match event.keystroke.key.as_str() {
             "left" => self.viewer_side(Side::Left, window, cx),
             "right" => self.viewer_side(Side::Right, window, cx),
@@ -121,6 +145,7 @@ impl Workbench {
         let close = cx.listener(|this, _: &(), window, cx| this.close_viewer(window, cx));
         let (id, side) = match self.media.viewer.as_ref()? {
             ViewerAt::File { file, side, .. } => (file, *side),
+            ViewerAt::Video(_) => return self.movie_viewer(window, cx),
             ViewerAt::Description(i) => {
                 if let Some(pair) = self.media.store.as_ref()?.viewer_pair() {
                     let description = self.media.description.as_ref()?;

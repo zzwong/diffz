@@ -440,6 +440,7 @@ pub(crate) enum ViewerAt {
         from: Side,
     },
     Description(usize),
+    Video(ImageKey),
 }
 
 /// The open review's images and viewer. File sides have fixed return handles;
@@ -468,6 +469,8 @@ pub(crate) struct MediaView {
     #[cfg(test)]
     pub playback_pulls: usize,
     pub(crate) playback_focus: [FocusHandle; 3],
+    video_focus: [FocusHandle; 4],
+    movie_opening: usize,
     playback_gate: Arc<smol::lock::Mutex<()>>,
     /// Decoded bytes a review keeps; tests lower it to make retiring happen.
     pub limit: u64,
@@ -500,6 +503,8 @@ impl MediaView {
             #[cfg(test)]
             playback_pulls: 0,
             playback_focus: std::array::from_fn(|_| cx.focus_handle()),
+            video_focus: std::array::from_fn(|_| cx.focus_handle()),
+            movie_opening: 0,
             playback_gate: Default::default(),
             limit: RETAINED_BYTES,
             retired: Vec::new(),
@@ -538,6 +543,14 @@ impl MediaView {
         slots.drain()
     }
 
+    // Closing the window has no following render to drain retired textures.
+    pub(crate) fn shutdown(&mut self, mut window: Option<&mut gpui_kit::Window>, cx: &mut App) {
+        self.close();
+        for image in self.take_retired() {
+            cx.drop_image(image, window.as_deref_mut());
+        }
+    }
+
     /// Ends the current review's images: in-flight work is cancelled and its results will
     /// be dropped, and every decoded image waits for `release`.
     pub fn close(&mut self) {
@@ -557,6 +570,10 @@ impl MediaView {
     /// Return focus to the reader if the viewer lost its evidence.
     pub fn refresh(&mut self, old: &Snapshot, new: &Snapshot) -> bool {
         self.interrupt_file_press();
+        if matches!(self.viewer, Some(ViewerAt::Video(_))) {
+            self.stop_playback();
+            self.viewer = None;
+        }
         let Some(store) = &mut self.store else {
             return false;
         };
