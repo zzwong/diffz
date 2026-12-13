@@ -41,7 +41,9 @@ release format:
   Developer ID signed or notarized
 
 The workflow creates the GitHub Release with generated notes and one combined
-`SHA256SUMS` manifest covering all Linux assets and the arm64 macOS DMG. See
+`SHA256SUMS` manifest covering all Linux assets and the arm64 macOS DMG.
+The [installer](../scripts/install.sh) selects packages by filename in this
+manifest, so update it when changing the release naming scheme. See
 [Linux](linux.md) for package details and local build instructions.
 
 A manual workflow dispatch is build-only: it does not create or publish a

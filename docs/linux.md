@@ -1,5 +1,9 @@
 # Linux
 
+The [release installer](../README.md#installing) selects a matching x86_64
+package or installs the portable archive in your home directory. The archive
+requires glibc 2.43 or newer. Check your system with `ldd --version`.
+
 Build commands below run from the repository root. Launch Diffz inside a
 graphical session with a Vulkan driver appropriate for your GPU. The desktop
 backend supports Wayland and X11.
