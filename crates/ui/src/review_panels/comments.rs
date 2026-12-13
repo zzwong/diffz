@@ -12,6 +12,7 @@ use diffz_core::review_details::{
     ThreadGroup, ThreadLocation, ThreadPart, short_timestamp, visible_markdown,
 };
 use gpui_kit::{prelude::*, *};
+use std::borrow::Cow;
 
 /// How many entries one page of the list holds.
 const PAGE: usize = 20;
@@ -19,8 +20,7 @@ const PAGE: usize = 20;
 fn thread_preview(source: &str) -> String {
     const LIMIT: usize = 180;
     let flat = preview(source, LIMIT);
-    let truncated = flat.chars().count() > LIMIT;
-    if !flat.contains("~~~") && !flat.contains(if truncated { "`" } else { "```" }) {
+    if !flat.contains('`') && !flat.contains("~~~") {
         return flat;
     }
 
@@ -28,7 +28,7 @@ fn thread_preview(source: &str) -> String {
     // in the prose pair with a run inside the block.
     let mut rest = source;
     let mut out = String::new();
-    while let Some((part, fence)) = preview_part(&mut rest, truncated) {
+    while let Some((part, fence)) = preview_part(&mut rest) {
         if part.trim().is_empty() {
             continue;
         }
@@ -40,31 +40,24 @@ fn thread_preview(source: &str) -> String {
         }
         let available = LIMIT - out.chars().count();
         let (mut width, code) = if let Some(width) = fence {
-            (width, part)
+            (width, part.as_ref())
         } else {
-            let text = preview(part, available);
-            if text.chars().count() <= available {
-                out.push_str(&text);
-                continue;
+            let (text, cut) = inline_preview(&part, available);
+            if let Some((end, next)) = text.char_indices().nth(available) {
+                // Extra escapes can move the cut between a backslash and its backtick.
+                let split_escape = next == '`' && text[..end].ends_with('\\');
+                out.push_str(&text[..end - usize::from(split_escape)]);
+                out.push('…');
+                return out;
             }
-            let Some((prefix, width, code)) = cut_inline(part, &text) else {
-                return out + &text;
-            };
-            out.push_str(prefix);
-            (width, code)
+            out.push_str(&text);
+            let Some(span) = cut else { continue };
+            span
         };
 
         let body = preview(code, available);
-        // The new delimiters must not pair with a literal run in the code or
-        // a stray opener in the prose before the block.
-        while backtick_runs(&body).any(|(_, run)| run.len() == width)
-            || (fence.is_some()
-                && backtick_runs(&out)
-                    .filter(|(_, run)| run.len() == width)
-                    .count()
-                    % 2
-                    == 1)
-        {
+        // A literal run of the same width would close the inline span early.
+        while backtick_runs(&body).any(|(_, run)| run.len() == width) {
             width += 1;
         }
         let budget = LIMIT.saturating_sub(out.chars().count() + 2 * width + 2);
@@ -86,34 +79,102 @@ fn thread_preview(source: &str) -> String {
     out
 }
 
-fn preview_part<'a>(rest: &mut &'a str, truncated: bool) -> Option<(&'a str, Option<usize>)> {
+fn preview_part<'a>(rest: &mut &'a str) -> Option<(Cow<'a, str>, Option<usize>)> {
     let source = *rest;
     let line = source.split_inclusive('\n').next()?;
-    if line.trim().is_empty() {
-        *rest = &source[line.len()..];
-        return Some((line, None));
-    }
-    let Some((fence, _)) = fence_line(line) else {
-        let paragraph = take_lines(rest, |line| {
-            !line.trim().is_empty() && fence_line(line).is_none()
-        });
-        return Some((paragraph, None));
-    };
-
     *rest = &source[line.len()..];
-    let body = take_lines(rest, |line| !closes_fence(line, fence));
-    if let Some(close) = rest.split_inclusive('\n').next() {
-        *rest = &rest[close.len()..];
-        // Keep short Markdown intact when its delimiters already pair on one line.
-        if !truncated
-            && fence.starts_with('`')
-            && close.trim() == fence
-            && !backtick_runs(body).any(|(_, run)| run == fence)
-        {
-            return Some((&source[..source.len() - rest.len()], None));
+    if let Some((fence, _)) = fence_line(line) {
+        let body = take_lines(rest, |line| !closes_fence(line, fence));
+        if let Some(close) = rest.split_inclusive('\n').next() {
+            *rest = &rest[close.len()..];
+        }
+        return Some((Cow::Borrowed(body), Some(fence.len())));
+    }
+    let quote = quote_text(line);
+    let first = quote.unwrap_or(line);
+    if !first.trim().is_empty() && !standalone_line(first) {
+        let list = ordered_item(first).map(|(_, delimiter)| delimiter);
+        let continuation = take_lines(rest, |line| {
+            let line = if quote.is_some() {
+                quote_text(line).unwrap_or(line)
+            } else {
+                line
+            };
+            !line.trim().is_empty()
+                && fence_line(line).is_none()
+                && !standalone_line(line)
+                && !starts_container(line, list)
+        });
+        if quote.is_some() && !continuation.is_empty() {
+            // Repeated quote markers are not part of a span that wraps across lines.
+            let mut paragraph = line.to_owned();
+            for next in continuation.lines() {
+                paragraph.push_str(quote_text(next).unwrap_or(next));
+                paragraph.push('\n');
+            }
+            return Some((Cow::Owned(paragraph), None));
         }
     }
-    Some((body, Some(fence.len())))
+    Some((Cow::Borrowed(&source[..source.len() - rest.len()]), None))
+}
+
+fn block_start(line: &str) -> Option<&str> {
+    let start = line.trim_start_matches(' ');
+    (line.len() - start.len() <= 3).then_some(start.trim_end_matches(['\r', '\n']))
+}
+
+// Headings and thematic breaks cannot share inline code with either neighbour.
+fn standalone_line(line: &str) -> bool {
+    let Some(start) = block_start(line) else {
+        return false;
+    };
+    let heading = start.trim_start_matches('#');
+    if (1..=6).contains(&(start.len() - heading.len())) {
+        return heading.is_empty() || heading.starts_with([' ', '\t']);
+    }
+    let Some(marker @ (b'*' | b'-' | b'_')) = start.bytes().next() else {
+        return false;
+    };
+    let mut count = 0;
+    for byte in start.bytes() {
+        if byte == marker {
+            count += 1;
+        } else if !matches!(byte, b' ' | b'\t') {
+            return false;
+        }
+    }
+    count >= 3
+}
+
+fn quote_text(line: &str) -> Option<&str> {
+    let text = block_start(line)?.strip_prefix('>')?;
+    Some(text.strip_prefix([' ', '\t']).unwrap_or(text))
+}
+
+fn ordered_item(line: &str) -> Option<(u32, char)> {
+    let start = block_start(line)?;
+    let tail = start.trim_start_matches(|c: char| c.is_ascii_digit());
+    let digits = start.len() - tail.len();
+    if !(1..=9).contains(&digits)
+        || !tail.starts_with(['.', ')'])
+        || !tail[1..].starts_with([' ', '\t'])
+    {
+        return None;
+    }
+    Some((start[..digits].parse().ok()?, tail.chars().next()?))
+}
+
+fn starts_container(line: &str, list: Option<char>) -> bool {
+    let Some(start) = block_start(line) else {
+        return false;
+    };
+    // Only item 1 can interrupt prose, but later siblings also end an item.
+    start.starts_with('>')
+        || start
+            .strip_prefix(['-', '*', '+'])
+            .is_some_and(|text| text.starts_with([' ', '\t']))
+        || ordered_item(line)
+            .is_some_and(|(number, delimiter)| number == 1 || list == Some(delimiter))
 }
 
 fn take_lines<'a>(rest: &mut &'a str, keep: impl Fn(&str) -> bool) -> &'a str {
@@ -128,9 +189,9 @@ fn take_lines<'a>(rest: &mut &'a str, keep: impl Fn(&str) -> bool) -> &'a str {
 }
 
 fn fence_line(line: &str) -> Option<(&str, &str)> {
-    let start = line.trim_start_matches(' ');
+    let start = block_start(line)?;
     let marker = start.chars().next()?;
-    if line.len() - start.len() > 3 || !matches!(marker, '`' | '~') {
+    if !matches!(marker, '`' | '~') {
         return None;
     }
     let info = start.trim_start_matches(marker);
@@ -140,7 +201,7 @@ fn fence_line(line: &str) -> Option<(&str, &str)> {
 
 fn closes_fence(line: &str, opening: &str) -> bool {
     fence_line(line).is_some_and(|(run, info)| {
-        run.starts_with(opening) && info.trim_end_matches([' ', '\t', '\r', '\n']).is_empty()
+        run.starts_with(opening) && info.trim_end_matches([' ', '\t']).is_empty()
     })
 }
 
@@ -154,25 +215,46 @@ fn backtick_runs(text: &str) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
-fn cut_inline<'a, 'b>(mut paragraph: &'a str, flat: &'b str) -> Option<(&'b str, usize, &'a str)> {
+fn inline_preview(paragraph: &str, limit: usize) -> (String, Option<(usize, &str)>) {
+    let flat = preview(paragraph, limit);
+    if !flat.contains('`') {
+        return (flat, None);
+    }
+    let mut out = String::new();
+    let mut copied = 0;
     let mut open = None;
-    for (prefix, ticks) in backtick_runs(flat) {
-        let (before, after) = paragraph.split_once(ticks)?;
-        paragraph = after;
-        if after.starts_with('`') {
-            break;
-        }
+    // Whitespace folding keeps runs in order, but the cut may split the last run.
+    for ((prefix, shown), (before, run)) in backtick_runs(&flat).zip(backtick_runs(paragraph)) {
+        out.push_str(&flat[copied..prefix.len()]);
+        copied = prefix.len() + shown.len();
         if let Some((_, width, _)) = open {
-            if ticks.len() == width {
+            out.push_str(shown);
+            if run.len() == width && shown == run && out.chars().count() <= limit {
                 open = None;
             }
-        } else if (before.len() - before.trim_end_matches('\\').len()).is_multiple_of(2)
-            && let Some((code, _)) = backtick_runs(after).find(|(_, run)| *run == ticks)
+            continue;
+        }
+        let escaped = (before.len() - before.trim_end_matches('\\').len()) % 2;
+        out.push_str(&shown[..escaped]);
+        let ticks = &run[escaped..];
+        let after = &paragraph[before.len() + run.len()..];
+        if !ticks.is_empty()
+            && shown == run
+            && let Some((code, _)) = backtick_runs(after).find(|(_, other)| *other == ticks)
         {
-            open = Some((prefix, ticks.len(), code));
+            open = Some((out.len(), ticks.len(), code));
+            out.push_str(ticks);
+        } else {
+            // A stray run could otherwise pair with backticks in the next block.
+            out.push_str(&"\\`".repeat(shown.len() - escaped));
         }
     }
-    open
+    if let Some((start, width, code)) = open {
+        out.truncate(start);
+        return (out, Some((width, code)));
+    }
+    out.push_str(&flat[copied..]);
+    (out, None)
 }
 
 /// `1 message`, `3 messages`.
@@ -547,7 +629,10 @@ mod tests {
             "Don`t merge yet, {}",
             "the totals still drift by one cent. ".repeat(6)
         );
-        assert_eq!(thread_preview(&source), super::preview(&source, 180));
+        assert_eq!(
+            thread_preview(&source),
+            super::preview(&source.replace('`', "\\`"), 180)
+        );
     }
 
     #[test]
@@ -555,7 +640,7 @@ mod tests {
         let source = format!("Run `cargo test and then:\n```\n{}\n```", "x".repeat(200));
         assert_eq!(
             thread_preview(&source),
-            format!("Run `cargo test and then: ``` {}… ```", "x".repeat(145))
+            format!("Run \\`cargo test and then: ``` {}… ```", "x".repeat(144))
         );
     }
 
@@ -564,10 +649,80 @@ mod tests {
         let prose = "More words here. ".repeat(12);
         for tail in ["\n\nand `bar` too.", "\n~~~\n`bar`\n~~~", "``"] {
             let source = format!("See `foo\n{prose}{tail}");
-            assert_eq!(thread_preview(&source), super::preview(&source, 180));
+            assert_eq!(
+                thread_preview(&source),
+                super::preview(&source.replacen('`', "\\`", 1), 180)
+            );
         }
         let source = format!("See `foo\n{prose}` too.");
         assert!(thread_preview(&source).ends_with("… `"));
+    }
+
+    #[test]
+    fn thread_preview_stops_inline_matching_at_block_starts() {
+        let prose = format!(
+            "Is `parse really needed? {}",
+            "The totals drift by one cent here. ".repeat(5)
+        );
+        for marker in [
+            "- ",
+            "  * ",
+            "+ ",
+            "1. ",
+            "1) ",
+            "# ",
+            "   ###### ",
+            "> ",
+            "***\n",
+            "---\n",
+            "___\n",
+            " * * *\n",
+        ] {
+            let source = format!("{prose}\n{marker}use `try_parse` instead");
+            let card = thread_preview(&source);
+            assert!(
+                card.starts_with("Is \\`parse really needed? "),
+                "{marker:?}: {card}"
+            );
+            assert!(card.ends_with('…'));
+        }
+        for continuation in ["2. ", "#tag ", "    - ", "**bold** "] {
+            let source = format!("{prose}\n{continuation}parse` instead");
+            assert!(thread_preview(&source).ends_with("… `"), "{continuation}");
+        }
+    }
+
+    #[test]
+    fn thread_preview_distinguishes_sibling_items_from_a_wrapped_quote() {
+        assert_eq!(
+            thread_preview("1. Don`t do this\n2. Use `parse` instead."),
+            "1. Don\\`t do this 2. Use `parse` instead."
+        );
+        assert_eq!(
+            thread_preview("> Try `foo\n> bar` instead."),
+            "> Try `foo bar` instead."
+        );
+    }
+
+    #[test]
+    fn thread_preview_keeps_stray_runs_literal_across_blocks() {
+        let source = format!(
+            "Don`t do this:\n```js\nconst s = `hello ${{name}}`;\n{}\n```",
+            "x".repeat(200)
+        );
+        let card = thread_preview(&source);
+        assert!(
+            card.starts_with("Don\\`t do this: ``` const s = `hello ${name}`; "),
+            "{card}"
+        );
+        assert!(card.ends_with("… ```"));
+        assert_eq!(card.chars().count(), 180);
+        assert_eq!(thread_preview("P `a b\n\nc d `e`"), "P \\`a b c d `e`");
+        let prefix = "界".repeat(179);
+        assert_eq!(
+            thread_preview(&format!("{prefix}`more\n\nNext paragraph")),
+            format!("{prefix}…")
+        );
     }
 
     #[test]
@@ -605,7 +760,7 @@ mod tests {
     fn thread_preview_keeps_block_delimiters_distinct_from_stray_runs() {
         assert_eq!(
             thread_preview("Use ``` here:\n~~~\ncode\n~~~"),
-            "Use ``` here: ```` code ````"
+            "Use \\`\\`\\` here: ``` code ```"
         );
     }
 
@@ -646,7 +801,10 @@ mod tests {
             format!("``` show ```` here {}… ```", "x".repeat(156))
         );
         let inline = format!("```show ```` here\n{}", "x".repeat(200));
-        assert_eq!(thread_preview(&inline), super::preview(&inline, 180));
+        assert_eq!(
+            thread_preview(&inline),
+            super::preview(&inline.replace('`', "\\`"), 180)
+        );
         assert_eq!(
             thread_preview(&format!("{inline}```")),
             thread_preview(&source)
@@ -684,11 +842,15 @@ mod tests {
     }
 
     #[test]
-    fn thread_preview_leaves_short_markdown_alone() {
-        assert_eq!(
-            thread_preview("Try this:\n```rust\nlet x = 1;\n```"),
-            "Try this: ```rust let x = 1; ```"
-        );
+    fn thread_preview_omits_labels_on_short_fences_but_keeps_inline_code() {
+        for fence in ["```", "~~~"] {
+            assert_eq!(
+                thread_preview(&format!("Try this:\n{fence}rust\nlet x = 1;\n{fence}")),
+                "Try this: ``` let x = 1; ```"
+            );
+        }
+        let short = "Try `foo` or ``a ` b`` here.";
+        assert_eq!(thread_preview(short), short);
     }
 
     #[test]
