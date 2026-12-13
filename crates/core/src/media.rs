@@ -9,6 +9,7 @@
 pub mod animation;
 mod gif;
 mod reduction;
+pub mod video;
 mod webp;
 
 use crate::provider::Cancellation;

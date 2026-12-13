@@ -667,6 +667,12 @@ fn run(activation_token: Option<String>) -> Result<()> {
                     .unwrap_or_else(|e| format!("missing ({e})"))
             ));
         }
+        let video = if diffz_adapters::video::decoder().is_some() {
+            "found"
+        } else {
+            "unavailable"
+        };
+        report.push_str(&format!("ffmpeg (optional): {video}\n"));
         let registry = diffz_core::registry::Registry::installed();
         report.push_str(&format!(
             "extension contract: {}.{} wasm_feature={}\n",

@@ -1,0 +1,357 @@
+//! One synchronous owner for the whole child lifetime. No pipe pump or waiter
+//! survives its caller. Only stdout depends on presentation credit.
+use super::{Result, stream::Output};
+use diffz_core::media::video::{FRAME_BYTES, Failure::*, HEIGHT, WIDTH};
+use std::{
+    ffi::CString,
+    io::{self, Read, Write},
+    os::{
+        fd::{AsRawFd, RawFd},
+        unix::process::CommandExt,
+    },
+    path::Path,
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+
+const STDERR_LIMIT: usize = 32 * 1024;
+const STALL: Duration = Duration::from_millis(2500);
+
+fn spawn(program: &Path, start: Option<usize>) -> io::Result<Child> {
+    let filter = format!(
+        "trim=start_frame={},scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease,pad={WIDTH}:{HEIGHT}:(ow-iw)/2:(oh-ih)/2,setsar=1",
+        start.unwrap_or(0)
+    );
+    let mut cmd = Command::new(program);
+    cmd.env_clear()
+        .current_dir("/")
+        .process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // No probe fallback. Older tools that lack a mandatory limit must fail.
+    cmd.args([
+        "-hide_banner",
+        "-v",
+        "error",
+        "-nostdin",
+        "-xerror",
+        "-max_alloc",
+        "33554432",
+        "-cpucount",
+        "1",
+        "-filter_threads",
+        "1",
+        "-filter_buffered_frames",
+        "4",
+        "-protocol_whitelist",
+        "pipe",
+        "-format_whitelist",
+        "mov",
+        "-codec_whitelist",
+        "h264",
+        "-f",
+        "mov",
+        "-enable_drefs",
+        "0",
+        "-use_absolute_path",
+        "0",
+        "-ignore_editlist",
+        "1",
+        "-max_streams",
+        "1",
+        "-analyzeduration",
+        "1000000",
+        "-probesize",
+        "1048576",
+        "-max_pixels",
+        "1048576",
+        "-thread_queue_size",
+        "1",
+        "-threads:v",
+        "1",
+        "-c:v",
+        "h264",
+        "-noautorotate",
+        "-err_detect",
+        "explode",
+        "-an",
+        "-sn",
+        "-dn",
+        "-i",
+        "pipe:0",
+        "-map",
+        "0:V:0",
+        "-an",
+        "-sn",
+        "-dn",
+        "-map_metadata",
+        "-1",
+        "-map_chapters",
+        "-1",
+        "-vf",
+        &filter,
+        "-fps_mode",
+        "passthrough",
+        "-enc_time_base:v",
+        "1:1000",
+        "-c:v",
+        "rawvideo",
+        "-pix_fmt",
+        "bgra",
+        "-thread_queue_size",
+        "1",
+        "-max_muxing_queue_size",
+        "4",
+        "-muxing_queue_data_threshold",
+        "0",
+        "-threads:v",
+        "1",
+    ]);
+    if start.is_none() {
+        cmd.args(["-frames:v", "1"]);
+    }
+    cmd.args(["-f", "rawvideo", "-protocol_whitelist", "pipe", "pipe:1"]);
+    // Command's execvp can retry an unrecognized executable with /bin/sh,
+    // even for an absolute path. Prepare everything for execve before forking.
+    let args = std::iter::once(cmd.get_program())
+        .chain(cmd.get_args())
+        .map(|arg| CString::new(arg.as_encoded_bytes()))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    const ARGV_SLOTS: usize = 128;
+    if args.len() >= ARGV_SLOTS {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    // SAFETY: the child allocates nothing. The captured strings outlive execve,
+    // both arrays end in null, and every failure returns errno to spawn for reap.
+    unsafe {
+        cmd.pre_exec(move || {
+            for (resource, max) in [
+                (libc::RLIMIT_AS, 768 << 20),
+                (libc::RLIMIT_CPU, 6),
+                (libc::RLIMIT_CORE, 0),
+                (libc::RLIMIT_FSIZE, 0),
+            ] {
+                let limit = libc::rlimit {
+                    rlim_cur: max,
+                    rlim_max: max,
+                };
+                if libc::setrlimit(resource, &limit) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            let mut argv = [std::ptr::null(); ARGV_SLOTS];
+            for (slot, arg) in argv.iter_mut().zip(&args) {
+                *slot = arg.as_ptr();
+            }
+            libc::execve(argv[0], argv.as_ptr(), [std::ptr::null()].as_ptr());
+            Err(io::Error::last_os_error())
+        });
+    }
+    cmd.spawn()
+}
+
+struct Owner {
+    child: Child,
+    reaped: bool,
+}
+impl Drop for Owner {
+    fn drop(&mut self) {
+        if !self.reaped {
+            // SAFETY: process_group(0) made this still-owned PID the group leader.
+            unsafe {
+                libc::kill(-(self.child.id() as i32), libc::SIGKILL);
+            }
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+fn pipe(pipe: &impl AsRawFd) -> Result<RawFd> {
+    let fd = pipe.as_raw_fd();
+    // SAFETY: fd belongs to the live pipe. Preserve all other file status flags.
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        if flags < 0 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
+            return Err(Unavailable);
+        }
+    }
+    Ok(fd)
+}
+fn watch(fd: RawFd, events: i16) -> libc::pollfd {
+    libc::pollfd {
+        fd,
+        events,
+        revents: 0,
+    }
+}
+fn pending(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+    )
+}
+
+fn control(output: &mut Output, credit: &mut bool) -> Result<()> {
+    match output {
+        Output::Poster(cancel) if cancel.cancelled() => Err(Cancelled),
+        Output::Poster(_) => Ok(()),
+        Output::Stream(pass, _) => match pass.control.read(&mut [0]) {
+            Ok(1) if !*credit => {
+                *credit = true;
+                Ok(())
+            }
+            Err(e) if pending(&e) => Ok(()),
+            _ => Err(Cancelled),
+        },
+    }
+}
+
+pub(super) fn decode(program: &Path, bytes: &[u8], output: Output) -> Result<Box<[u8]>> {
+    let start = Instant::now();
+    let mut bytes = bytes;
+    let mut output = output;
+    let mut credit = true;
+    control(&mut output, &mut credit)?;
+    let (first, duration, control_fd) = match &output {
+        Output::Poster(_) => (None, Duration::ZERO, -1),
+        Output::Stream(pass, times) => (
+            Some(pass.index),
+            Duration::from_millis(u64::from(times[times.len() - 1])),
+            pass.control.as_raw_fd(),
+        ),
+    };
+    let end = start + duration + Duration::from_secs(3);
+    let mut deadline = start + STALL;
+    let mut owner = Owner {
+        child: spawn(program, first).map_err(|_| Unavailable)?,
+        reaped: false,
+    };
+    #[cfg(test)]
+    eprintln!("decoder pid {}", owner.child.id());
+    let mut input = owner.child.stdin.take();
+    let mut out = owner.child.stdout.take().ok_or(Unavailable)?;
+    let mut err = owner.child.stderr.take().ok_or(Unavailable)?;
+    let mut stdin = pipe(input.as_ref().ok_or(Unavailable)?)?;
+    let mut stdout = pipe(&out)?;
+    let mut stderr = pipe(&err)?;
+    let mut noise = 0;
+    let mut pixels = Box::default();
+    let mut filled = 0;
+    loop {
+        control(&mut output, &mut credit)?;
+        let now = Instant::now();
+        let Some(mut wait) = end.min(deadline).checked_duration_since(now) else {
+            return Err(Timeout);
+        };
+        if bytes.is_empty() {
+            input.take();
+            stdin = -1;
+        }
+        if stdin < 0 && stdout < 0 && stderr < 0 {
+            if let Some(status) = owner.child.try_wait().map_err(|_| Decoder)? {
+                owner.reaped = true;
+                if !status.success() || noise != 0 {
+                    return Err(Decoder);
+                }
+                return Ok(pixels);
+            }
+            wait = wait.min(Duration::from_millis(5));
+        } else if control_fd < 0 {
+            // The existing poster cancellation token has no wake descriptor.
+            wait = wait.min(Duration::from_millis(25));
+        }
+        let mut fds = [
+            watch(stdin, libc::POLLOUT),
+            watch(if credit { stdout } else { -1 }, libc::POLLIN),
+            watch(stderr, libc::POLLIN),
+            watch(control_fd, libc::POLLIN),
+        ];
+        // SAFETY: poll receives exactly the initialized array, with negative
+        // descriptors for closed pipes and for stdout while waiting for credit.
+        if unsafe {
+            libc::poll(
+                fds.as_mut_ptr(),
+                fds.len() as _,
+                wait.as_millis() as i32 + 1,
+            )
+        } < 0
+        {
+            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(Decoder);
+        }
+        if fds[3].revents != 0 {
+            continue;
+        }
+        if Instant::now() >= end.min(deadline) {
+            return Err(Timeout);
+        }
+        if fds[2].revents != 0 {
+            let mut discard = [0; 4096];
+            let cap = discard.len().min(STDERR_LIMIT + 1 - noise);
+            match err.read(&mut discard[..cap]) {
+                Ok(0) => stderr = -1,
+                Ok(n) => {
+                    noise += n;
+                    if noise > STDERR_LIMIT {
+                        return Err(Limit);
+                    }
+                }
+                Err(e) if pending(&e) => (),
+                _ => return Err(Decoder),
+            }
+        }
+        if fds[0].revents != 0
+            && let Some(writer) = &mut input
+        {
+            match writer.write(bytes) {
+                Ok(0) => return Err(Decoder),
+                Ok(n) => bytes = &bytes[n..],
+                Err(e) if pending(&e) => (),
+                // Only a deliberate first-frame stop may close stdin early.
+                Err(e) if e.kind() == io::ErrorKind::BrokenPipe && first.is_none() => {
+                    input.take();
+                    stdin = -1;
+                }
+                _ => return Err(Decoder),
+            }
+        }
+        if fds[1].revents == 0 {
+            continue;
+        }
+        if filled == FRAME_BYTES {
+            match out.read(&mut [0]) {
+                Ok(0) => stdout = -1,
+                Ok(_) => return Err(Limit),
+                Err(e) if pending(&e) => (),
+                _ => return Err(Decoder),
+            }
+            continue;
+        }
+        if pixels.is_empty() {
+            pixels = vec![0; FRAME_BYTES].into_boxed_slice();
+        }
+        match out.read(&mut pixels[filled..]) {
+            Ok(0) => return Err(Decoder),
+            Ok(n) => filled += n,
+            Err(e) if pending(&e) => continue,
+            _ => return Err(Decoder),
+        }
+        if filled == FRAME_BYTES {
+            deadline = Instant::now() + STALL;
+            if let Output::Stream(pass, times) = &mut output
+                && pass.index + 2 < times.len()
+            {
+                if noise != 0 {
+                    return Err(Decoder);
+                }
+                pass.send(times, std::mem::take(&mut pixels))?;
+                filled = 0;
+                credit = false;
+            }
+        }
+    }
+}
