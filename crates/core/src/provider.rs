@@ -1,5 +1,5 @@
 //! The GUI receives typed services instead of subprocesses or SQL handles.
-use crate::review_details::description::{Access, Failure, Source};
+use crate::review_details::description::{Access, Failure, Source, VideoPrompt, VideoSource};
 use crate::scope::{
     LocalAction, ReviewScope, ScopeOptions, ScopeResult, ScopedComparison, Unavailable,
 };
@@ -191,6 +191,22 @@ pub trait WorkbenchServices: Send + Sync {
     /// Cache only for rendering and dispatch. Never start or wait for a probe.
     fn video_decoder(&self) -> Option<Arc<dyn crate::media::video::Decoder>> {
         None
+    }
+
+    /// Discover the tool and classify this literal without DNS.
+    fn video_prompt(&self, _: &Arc<Snapshot>, _: &VideoSource) -> Option<VideoPrompt> {
+        None
+    }
+
+    /// A response is not a preview until the byte decoder admits it.
+    fn read_video_poster(
+        &self,
+        _: &Arc<Snapshot>,
+        _: &VideoSource,
+        _: VideoPrompt,
+        _: Cancellation,
+    ) -> Result<crate::media::video::Poster, crate::review_details::description::VideoFailure> {
+        Err(crate::review_details::description::VideoFailure::Request)
     }
 
     /// Classify without DNS. Show the exact host in `Access::Load` before requesting consent.

@@ -16,7 +16,9 @@ use diffz_core::{
     patch::{ParseLimits, parse_patch},
     provider::*,
     review::*,
-    review_details::description::{Access, Failure, Source},
+    review_details::description::{
+        Access, Failure, Source, VideoFailure, VideoPrompt, VideoSource,
+    },
     revisions::{self, BlobRead, FileRead},
     scope::{LocalAction, ReviewScope, ScopeOptions, ScopeResult, ScopedComparison},
 };
@@ -286,6 +288,32 @@ impl WorkbenchServices for Services {
 
     fn video_decoder(&self) -> Option<Arc<dyn diffz_core::media::video::Decoder>> {
         crate::video::decoder()
+    }
+
+    fn video_prompt(&self, current: &Arc<Snapshot>, source: &VideoSource) -> Option<VideoPrompt> {
+        let prompt = attachments::video_prompt(current, source)?;
+        self.video_decoder()?;
+        Some(prompt)
+    }
+
+    fn read_video_poster(
+        &self,
+        current: &Arc<Snapshot>,
+        source: &VideoSource,
+        approved: VideoPrompt,
+        cancel: Cancellation,
+    ) -> std::result::Result<diffz_core::media::video::Poster, VideoFailure> {
+        use diffz_core::media::video::Failure as Decode;
+        let decoder = self
+            .video_decoder()
+            .ok_or(VideoFailure::Preview(Decode::Unavailable))?;
+        let bytes = self
+            .attachments
+            .fetch_video(current, source, approved, &cancel)
+            .map_err(|_| VideoFailure::Request)?;
+        decoder
+            .poster(bytes, &cancel)
+            .map_err(VideoFailure::Preview)
     }
 
     fn description_access(&self, current: &Arc<Snapshot>, source: &Source) -> Access {

@@ -1,3 +1,4 @@
+mod video;
 use super::*;
 use crate::{fake_cli::write_executable, github::attachments::Client};
 use diffz_core::review_details::description::{self, Access, Block, Failure, Source};

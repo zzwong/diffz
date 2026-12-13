@@ -3,6 +3,7 @@ mod evidence;
 mod foreground;
 mod geometry;
 mod mixed;
+mod posters;
 mod reading;
 mod refresh;
 mod video;

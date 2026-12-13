@@ -5,7 +5,10 @@ mod comparison;
 mod description;
 use super::Workbench;
 use crate::media::{ImageKey, ImageState};
-use diffz_core::review_details::description::{Access, Failure, Source};
+use diffz_core::media::video as film;
+use diffz_core::review_details::description::{
+    Access, Failure, Source, VideoFailure, VideoPrompt, VideoRoute, VideoSource,
+};
 use diffz_core::{
     domain::*, export::ContextExport, patch::parse_patch, provider::*, registry::Registry,
     review::*, revisions::BlobRead,
@@ -30,6 +33,8 @@ const WEBP: &[u8] = include_bytes!("../../gallery/night.webp");
 #[derive(Default)]
 struct Blobs {
     animation: Mutex<Option<Vec<u8>>>,
+    videos: Mutex<Vec<usize>>,
+    with_decoder: bool,
     unavailable: Mutex<Option<String>>,
     images: Mutex<Vec<Source>>,
     reads: Mutex<Vec<(String, Side)>>,
@@ -55,6 +60,53 @@ impl WorkbenchServices for Blobs {
                 .expect("unexpected preview"),
             drafts: vec![],
             view: SavedView::default(),
+        })
+    }
+    fn video_prompt(&self, snapshot: &Arc<Snapshot>, source: &VideoSource) -> Option<VideoPrompt> {
+        (self.with_decoder && source.address(snapshot)?.ends_with(".mp4")).then(|| VideoPrompt {
+            source: source.clone(),
+            route: VideoRoute {
+                host: "github.com",
+                redirects: &[
+                    "private-user-images.githubusercontent.com",
+                    "user-images.githubusercontent.com",
+                ],
+            },
+        })
+    }
+    fn read_video_poster(
+        &self,
+        snapshot: &Arc<Snapshot>,
+        source: &VideoSource,
+        prompt: VideoPrompt,
+        cancel: Cancellation,
+    ) -> Result<film::Poster, VideoFailure> {
+        assert!(!cancel.cancelled());
+        assert!(self.video_prompt(snapshot, source) == Some(prompt));
+        self.videos.lock().unwrap().push(source.offset());
+        if source
+            .address(snapshot)
+            .unwrap()
+            .ends_with("unsupported.mp4")
+        {
+            return Err(VideoFailure::Preview(film::Failure::Unsupported));
+        }
+        struct Timed;
+        impl film::Clip for Timed {
+            fn source_capacity(&self) -> usize {
+                film::INPUT_LIMIT
+            }
+            fn boundaries_ms(&self) -> &[u32] {
+                &[0, 250]
+            }
+            fn open(self: Arc<Self>) -> Box<dyn film::Playback> {
+                panic!("poster started playback")
+            }
+        }
+        let clip = (source.number() == 1).then(|| Arc::new(Timed) as Arc<dyn film::Clip>);
+        Ok(film::Poster {
+            clip,
+            bgra: vec![255; film::FRAME_BYTES].into_boxed_slice(),
         })
     }
     fn description_access(&self, snapshot: &Arc<Snapshot>, source: &Source) -> Access {

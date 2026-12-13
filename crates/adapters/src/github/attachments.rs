@@ -10,9 +10,10 @@ use diffz_core::{
     domain::Snapshot,
     media::Budget,
     provider::Cancellation,
-    review_details::description::{Access, Failure, Source},
+    review_details::description::{Access, Failure, Source, VideoPrompt, VideoSource},
 };
-pub(crate) use policy::access;
+pub(crate) use policy::{access, video_prompt};
+use response::Kind;
 use std::{
     net::IpAddr,
     path::PathBuf,
@@ -39,12 +40,23 @@ impl Default for Client {
 }
 
 struct Read<'a> {
+    kind: Kind,
     cancel: &'a Cancellation,
     deadline: Instant,
     headers: usize,
     bytes: usize,
 }
-impl Read<'_> {
+impl<'a> Read<'a> {
+    fn new(cancel: &'a Cancellation, kind: Kind) -> Self {
+        Self {
+            kind,
+            cancel,
+            deadline: Instant::now() + Duration::from_secs(20),
+            headers: 32 * 1024,
+            bytes: Budget::default().source_bytes as usize,
+        }
+    }
+
     fn remaining(&self) -> Result<Duration, Failure> {
         if self.cancel.cancelled() {
             return Err(Failure::Cancelled);
@@ -56,7 +68,11 @@ impl Read<'_> {
 
     fn run(&self, mut request: ProcessRequest) -> Result<ProcessOutput, Failure> {
         request.deadline = request.deadline.min(self.remaining()?);
-        let result = Runner::run_isolated(request, self.cancel.clone());
+        let run = match self.kind {
+            Kind::Video => Runner::run_video_isolated,
+            Kind::Image => Runner::run_isolated,
+        };
+        let result = run(request, self.cancel.clone());
         self.remaining()?;
         result
             .ok()
@@ -150,11 +166,33 @@ impl Read<'_> {
         let output = self.run(req)?;
         self.headers -= output.stderr.len();
         self.bytes -= output.stdout.len();
-        response::parse(&output.stderr, output.stdout)
+        response::parse_for(self.kind, &output.stderr, output.stdout)
     }
 }
 
 impl Client {
+    pub(crate) fn fetch_video(
+        &self,
+        current: &Arc<Snapshot>,
+        source: &VideoSource,
+        approved: VideoPrompt,
+        cancel: &Cancellation,
+    ) -> Result<Vec<u8>, Failure> {
+        let mut read = Read::new(cancel, Kind::Video);
+        read.remaining()?;
+        let prompt = video_prompt(current, source).ok_or(Failure::Blocked)?;
+        if approved != prompt {
+            return Err(Failure::ConsentRequired);
+        }
+        let initial = source.address(current).ok_or(Failure::Blocked)?;
+        walk(
+            &mut read,
+            initial,
+            !prompt.route.redirects.is_empty(),
+            |read, name, url| read.get(self, name, url),
+        )
+    }
+
     pub(crate) fn fetch(
         &self,
         current: &Arc<Snapshot>,
@@ -162,12 +200,7 @@ impl Client {
         load: Option<Access>,
         cancel: Cancellation,
     ) -> Result<Vec<u8>, Failure> {
-        let mut read = Read {
-            cancel: &cancel,
-            deadline: Instant::now() + Duration::from_secs(20),
-            headers: 32 * 1024,
-            bytes: Budget::default().source_bytes as usize,
-        };
+        let mut read = Read::new(&cancel, Kind::Image);
         read.remaining()?;
         let allow_redirect = match access(current, source) {
             Access::Blocked => return Err(Failure::Blocked),
@@ -203,7 +236,7 @@ fn walk(
         let reply = get(read, name, &next);
         read.remaining()?;
         match reply? {
-            response::Reply::Image(bytes) => return Ok(bytes),
+            response::Reply::Body(bytes) => return Ok(bytes),
             response::Reply::Redirect(location) => {
                 seen.push(next);
                 next = location;

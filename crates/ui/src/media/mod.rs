@@ -183,7 +183,7 @@ fn dimensions(facts: &ImageFacts) -> String {
 pub(crate) fn sentence(state: &ImageState, side: MediaSide, path: &str) -> Option<String> {
     let budget = Budget::default();
     Some(match state {
-        ImageState::Pending | ImageState::Ready(_) => return None,
+        ImageState::Pending | ImageState::Ready(_) | ImageState::Poster(_) => return None,
         ImageState::Missing => match side {
             MediaSide::Before => "No earlier version".into(),
             MediaSide::After => "No later version".into(),
@@ -448,6 +448,7 @@ pub(crate) struct MediaView {
     pub store: Option<MediaStore>,
     compare: comparison::Comparison,
     slots: DecodeSlots,
+    video_budget: VideoBudget,
     pub description: Option<Description>,
     pub description_epoch: u64,
     generation: u64,
@@ -480,6 +481,7 @@ impl MediaView {
             description: None,
             description_epoch: 0,
             slots: cx.default_global::<DecodeSlots>().clone(),
+            video_budget: Default::default(),
             generation: 0,
             viewer: None,
             load_focus: cx.focus_handle(),
@@ -595,8 +597,11 @@ impl MediaView {
             self.close();
         }
         let (generation, limit) = (self.generation, self.limit);
-        self.store
-            .get_or_insert_with(|| MediaStore::new(snapshot.id.clone(), generation, limit))
+        self.store.get_or_insert_with(|| {
+            let mut store = MediaStore::new(snapshot.id.clone(), generation, limit);
+            store.video_budget = self.video_budget.clone();
+            store
+        })
     }
 
     /// Hands back every image retired since the last call, so the caller can remove it from
@@ -605,6 +610,7 @@ impl MediaView {
         let mut out = std::mem::take(&mut self.retired);
         if let Some(store) = &mut self.store {
             self.compare.retire_failed(store);
+            store.retire_failed_posters();
             out.extend(store.take_retired());
         }
         out

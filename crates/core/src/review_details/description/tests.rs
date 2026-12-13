@@ -30,7 +30,7 @@ fn only_bare_upload_lines_become_video_names() {
     };
     let [
         Passage::Text(a),
-        Passage::Video { offset, name },
+        Passage::Video { offset, name, .. },
         Passage::Text(b),
         Passage::Video { name: second, .. },
         Passage::Video { name: third, .. },

@@ -2,7 +2,7 @@
 //! normalize it. DNS is a separate, later check, even for the two download hosts.
 use diffz_core::{
     domain::Snapshot,
-    review_details::description::{Access, Source},
+    review_details::description::{Access, Source, VideoPrompt, VideoRoute, VideoSource},
 };
 use std::{net::IpAddr, sync::Arc};
 
@@ -84,17 +84,45 @@ pub(super) fn redirect_host(raw: &str) -> Option<&str> {
     host(raw).filter(|name| DOWNLOAD.contains(name))
 }
 
-pub(crate) fn access(current: &Arc<Snapshot>, source: &Source) -> Access {
-    let Some(target) = &current.remote else {
-        return Access::Blocked;
-    };
-    if !target.provider.is_github()
-        || target.repository.host != "github.com"
-        || target.pr == 0
-        || target.compare.is_some()
-        || target.entire.is_some()
-        || current.local.is_some()
+fn github_pr(current: &Snapshot) -> bool {
+    current.local.is_none()
+        && current.remote.as_ref().is_some_and(|target| {
+            target.provider.is_github()
+                && target.repository.host == "github.com"
+                && target.pr != 0
+                && target.compare.is_none()
+                && target.entire.is_none()
+        })
+}
+
+/// VideoSource already requires a named literal upload or a numeric-ID download.
+/// Intersect that grammar with the transport's ASCII policy, never image consent.
+pub(crate) fn video_prompt(current: &Arc<Snapshot>, source: &VideoSource) -> Option<VideoPrompt> {
+    let raw = source.address(current)?;
+    if !github_pr(current)
+        || !raw.to_ascii_lowercase().ends_with(".mp4")
+        || raw.contains(['?', '#'])
     {
+        return None;
+    }
+    let route = match host(raw)? {
+        "github.com" => VideoRoute {
+            host: "github.com",
+            redirects: &DOWNLOAD,
+        },
+        name => VideoRoute {
+            host: DOWNLOAD.into_iter().find(|s| *s == name)?,
+            redirects: &[],
+        },
+    };
+    Some(VideoPrompt {
+        source: source.clone(),
+        route,
+    })
+}
+
+pub(crate) fn access(current: &Arc<Snapshot>, source: &Source) -> Access {
+    if !github_pr(current) {
         return Access::Blocked;
     }
     let Some(raw) = source.address(current) else {

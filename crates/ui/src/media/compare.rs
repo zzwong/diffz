@@ -667,6 +667,11 @@ impl Workbench {
         for job in jobs {
             let slots = self.media.slots.clone();
             let read = self.media.read(&job.key);
+            let video = self
+                .media
+                .store
+                .as_mut()
+                .and_then(|store| store.take_video(&job.key));
             let services = self.services.clone();
             let snapshot = snapshot.clone();
             cx.spawn(async move |this, cx| {
@@ -676,6 +681,10 @@ impl Workbench {
                         slots
                             .run(|| match &work.key {
                                 ImageKey::File { .. } => load(&*services, &snapshot, &work),
+                                ImageKey::Video(..) => match video {
+                                    Some(load) => load.run(&*services, &snapshot, &work),
+                                    None => Outcome::Cancelled,
+                                },
                                 ImageKey::Description(_) => match read {
                                     Some(read) => read.run(&*services, &snapshot, &work),
                                     None => Outcome::Failed("Image unavailable.".into()),
@@ -700,6 +709,12 @@ impl Workbench {
             .as_mut()
             .filter(|store| store.generation() == job.generation)
         else {
+            // A cancelled poster can release the last charge blocking a
+            // displaced picture in the replacement review.
+            if matches!(job.key, ImageKey::Video(..)) {
+                drop(outcome);
+                cx.notify();
+            }
             return;
         };
         let compare = &mut self.media.compare;

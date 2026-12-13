@@ -6,8 +6,8 @@ If the probe fails or neither decoder appears, the report shows the path
 followed by `(decoder not available)`. A missing tool and other platforms
 report `unavailable`.
 The report escapes control and non-ASCII bytes and shortens the escaped
-path after 512 characters. Review cards still open the pull request. They do
-not fetch video or call the decoder.
+path after 512 characters. Without a listed decoder, Description keeps the
+link card and never fetches video.
 
 Use a trusted `PATH`. `--doctor` runs `ffmpeg -hide_banner -decoders` explicitly.
 Desktop startup does not look for `ffmpeg` or schedule a probe. Only the first
@@ -21,6 +21,44 @@ diffz to check again after changing the installation.
 A listing does not test the decoder, runtime libraries or required command
 options. A decode can still fail. Neither a failed probe nor a failed decode
 tries another executable, decoder or set of options.
+
+## Load a preview
+
+In a GitHub pull request, choose **Load** on one video in Description.
+The card shows the first frame, with the duration only when the timing
+checks below pass. There is no player. **Open in Browser** opens the pull
+request, including after a refusal. It never opens the upload address.
+
+Only existing bare, named MP4 cards in a github.com pull request qualify.
+The address must use literal ASCII HTTPS and one of these paths:
+
+- `github.com/user-attachments/assets/NAME.mp4` can redirect up to three
+  times, only to the two hosts below. The card names both before Load.
+- `user-images.githubusercontent.com/ID/NAME.mp4` and
+  `private-user-images.githubusercontent.com/ID/NAME.mp4` require a numeric
+  ID and cannot redirect.
+
+The extension is case insensitive. No query, fragment, credentials or escapes
+are allowed on an initial address. An opaque upload ID, a filename in link
+text, MOV and WebM do not grant access. Videos are not Evidence pictures.
+
+Load applies once to one occurrence in the current description. Identical
+addresses have separate controls. Refreshing or reopening a saved review
+starts over, even for identical text. Scrolling a pending card out of view
+or leaving the panel cancels its request. A refused preview stays unavailable;
+there is no automatic retry. Eviction removes the whole preview and restores
+Load. Neither the bytes, a redirect destination nor the choice is saved.
+The original stable address remains part of the Markdown.
+
+The attachment reader resolves and pins each HTTPS hop only after Load.
+Every returned address must be public. It uses isolated resolver and curl
+processes without ambient credentials, proxies or automatic redirects.
+The entire walk has 20 seconds, 32 KiB of headers and 16 MiB of bodies,
+including redirects. A final response must be one HTTP/1.1 200 with
+`video/mp4`, the exact Content-Length and no encoding, transfer coding,
+trailer, content range or redirect. The decoder checks the bytes separately.
+A host that needs authentication or serves a different response cannot
+provide a preview here.
 
 ## Input and timing
 
@@ -123,6 +161,22 @@ maps only video and strips metadata and chapters.
 - One poster or the remaining pictures of a pass, 921,600 bytes each. Stderr
   is discarded, never interpreted or logged. Any error output prevents success;
   a byte beyond 32 KiB stops the child immediately.
+
+## Review budget
+
+The two shared read and decode slots include poster work through child
+cleanup. The review’s 192 MiB retention limit includes a 26 MiB reservation
+per poster job. The transport grows one body buffer in powers of two up to
+the remaining allowance. A moving resize can briefly hold 8 + 16 MiB.
+Decoding instead holds one input, 921,600 raw bytes and a 929,616-byte
+texture. The renderer copies BGRA directly with a one-texel border.
+
+A timed poster keeps the source allocation at its actual capacity, the
+boundary table and the texture. An untimed poster keeps only the texture.
+Each adds 4 KiB for bookkeeping. Cancellation does not release a running
+worker’s charge. Retired posters retain their texture charge until the last
+reference drops. This is not a bound on allocator overhead, pipes, child
+processes, renderer allocations or GPU memory.
 
 ## Offline checks
 

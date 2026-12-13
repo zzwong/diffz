@@ -77,13 +77,27 @@ impl Drop for ChildGuard {
         }
     }
 }
+// Video admission charges even cancelled pipe buffers until the worker returns.
+// Drop after ChildGuard so blocked readers have EOF before we join them.
+#[derive(Default)]
+struct VideoDrains(Vec<thread::JoinHandle<()>>);
+impl Drop for VideoDrains {
+    fn drop(&mut self) {
+        for handle in self.0.drain(..) {
+            let _ = handle.join();
+        }
+    }
+}
+
 fn drain(
     mut pipe: impl Read + Send + 'static,
     cap: usize,
     overflow: Arc<AtomicBool>,
+    drains: Option<&mut VideoDrains>,
 ) -> mpsc::Receiver<std::io::Result<Vec<u8>>> {
     let (tx, rx) = mpsc::sync_channel(1);
-    thread::spawn(move || {
+    let bounded = drains.is_some();
+    let handle = thread::spawn(move || {
         let result = (|| {
             let mut out = Vec::new();
             let mut buf = [0; 8192];
@@ -96,12 +110,25 @@ fn drain(
                     overflow.store(true, Ordering::SeqCst);
                     return Err(std::io::Error::other("output limit"));
                 }
+                // Grow in powers of two up to the exact remaining cap. Even a
+                // moving final realloc overlaps at most 8 MiB of old video data.
+                if bounded && out.len() + n > out.capacity() {
+                    let size = (out.len() + n).max(buf.len()).next_power_of_two().min(cap);
+                    out.try_reserve_exact(size - out.len())
+                        .map_err(std::io::Error::other)?;
+                    if out.capacity() != size {
+                        return Err(std::io::Error::other("output capacity"));
+                    }
+                }
                 out.extend_from_slice(&buf[..n]);
             }
             Ok(out)
         })();
         let _ = tx.send(result);
     });
+    if let Some(drains) = drains {
+        drains.0.push(handle);
+    }
     rx
 }
 const OUTPUT_LIMIT: &str = "process output limit exceeded; response was not truncated into success";
@@ -116,7 +143,7 @@ impl Runner {
         request: ProcessRequest,
         cancel: Cancellation,
     ) -> Result<ProcessOutput> {
-        Self::execute(request, cancel, true)?.ok_or_else(|| OUTPUT_LIMIT.into())
+        Self::execute(request, cancel, true, false)?.ok_or_else(|| OUTPUT_LIMIT.into())
     }
 
     /// `None` means stdout alone exceeded its cap. No truncated output escapes.
@@ -124,13 +151,21 @@ impl Runner {
         request: ProcessRequest,
         cancel: Cancellation,
     ) -> Result<Option<ProcessOutput>> {
-        Self::execute(request, cancel, false)
+        Self::execute(request, cancel, false, false)
+    }
+
+    pub(crate) fn run_video_isolated(
+        request: ProcessRequest,
+        cancel: Cancellation,
+    ) -> Result<ProcessOutput> {
+        Self::execute(request, cancel, true, true)?.ok_or_else(|| OUTPUT_LIMIT.into())
     }
 
     fn execute(
         request: ProcessRequest,
         cancel: Cancellation,
         isolated: bool,
+        video: bool,
     ) -> Result<Option<ProcessOutput>> {
         if cancel.cancelled() {
             return Err("process cancelled".into());
@@ -167,6 +202,7 @@ impl Runner {
             use std::os::unix::process::CommandExt;
             cmd.process_group(0);
         }
+        let mut drains = video.then(VideoDrains::default);
         let mut child = ChildGuard(cmd.spawn().map_err(|e| {
             AdapterError::Message(format!("configured executable could not start: {e}"))
         })?);
@@ -176,11 +212,13 @@ impl Runner {
             child.0.stdout.take().ok_or("stdout pipe unavailable")?,
             request.stdout_limit,
             stdout_overflow.clone(),
+            drains.as_mut(),
         );
         let stderr = drain(
             child.0.stderr.take().ok_or("stderr pipe unavailable")?,
             request.stderr_limit,
             stderr_overflow.clone(),
+            drains.as_mut(),
         );
         let mut stdin = child.0.stdin.take().ok_or("stdin pipe unavailable")?;
         let (tx, rx) = mpsc::sync_channel(1);

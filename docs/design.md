@@ -607,11 +607,25 @@ state directory and opens no review.
   addresses split by Markdown or surrounded by Unicode whitespace or
   character references. A space written as a character reference inside a
   query does not split the address. Code and
-  ordinary HTML examples do not become cards. A card contains no download
-  address or player and starts no read. Each description shows at most 32
+  ordinary HTML examples do not become cards. A card contains no player
+  and starts no read on its own. Each description shows at most 32
   video cards. Later uploads say “Video unavailable” in the surrounding prose
   without adding controls. The video limit is separate from the picture limit.
   Pictures keep their occurrence indices and independent Load choices.
+
+- `media/description/poster.rs`: With an optional Linux decoder, Description
+  offers Load for named MP4 uploads on the [supported routes](video.md).
+  All other videos keep the link card. `PosterCard` puts the occurrence
+  number in the Video chip and the filename beside it. Caption lines name
+  the host and each possible redirect host. A long host wraps between DNS
+  labels without losing letters. The whole card must remain visible from
+  press through release. Tab and Shift-Tab reveal the two Quiet actions.
+  Scrolling, resizing or overlapping activation keys interrupt a press.
+  Load moves focus to Open in Browser, which still opens only the review.
+  The fitted first frame on Base has no action. Only a checked duration
+  appears beside Open in Browser. A refusal replaces the frame with a
+  reason in words. The Media gallery uses a bundled still to show the
+  difference between a preview with and without known timing.
 - Evidence lists the supported description occurrences and verified changed
   image files. Its selector count includes both pictures in a labelled pair
   but only one entry for a file with two revisions. Each description card
@@ -628,15 +642,17 @@ state directory and opens no review.
   description projection always retires its old source and mat handles. Listing
   a file does not load either revision or accept the GitHub CLI warning.
   The two panels share one texture and one Load decision per occurrence.
-  Scrolling requests only visible permitted mats. A displaced picture
-  retries when it returns to view or when its last texture fits without
-  displacing another visible image. Switching files alone does not trigger
-  a retry. The store waits for pending reads to settle and counts both
-  retained textures and reservations. It can reuse space from offscreen
-  images and retired comparison results. Read, decode and device failures
-  do not get this retry. An identical address in another occurrence or a
-  replacement description grants no permission. This rule covers still
-  previews only. An evicted video would need fresh approval.
+  Scrolling requests only visible permitted mats. A displaced picture can
+  retry when it returns to view or when space frees up and its last texture
+  fits without displacing another visible image. The store waits for pending
+  reads to settle and counts retained textures and reservations. Leaving a
+  loaded image file for text makes its pair reclaimable. Under pressure,
+  that step can fetch approved pictures over the network again and evict
+  the pair. Returning to the image can read both sides again. Each round
+  trip can repeat those reads. Approval still covers only that occurrence,
+  not another copy of its address or a replacement description. Read, decode
+  and device failures do not get this retry. An evicted video always needs
+  a fresh Load.
 
   Only adjacent Before and After labels pair: matching heading levels,
   standalone labels or the two image labels. Neither filenames nor order
