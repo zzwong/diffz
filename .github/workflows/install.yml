@@ -1,0 +1,80 @@
+name: Release installer
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/install.sh'
+      - 'packaging/site/**'
+      - '.github/workflows/install.yml'
+      - '.github/workflows/pages.yml'
+  push:
+    paths:
+      - 'scripts/install.sh'
+      - 'packaging/site/**'
+      - '.github/workflows/install.yml'
+      - '.github/workflows/pages.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  shellcheck:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          dash -n scripts/install.sh
+          docker run --rm -i koalaman/shellcheck:v0.11.0 -s sh - < scripts/install.sh
+
+  install:
+    needs: shellcheck
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['fedora:44', 'debian:12', 'debian:13', 'ubuntu:24.04', 'ubuntu:26.04', 'archlinux:latest']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the latest release and check the package
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          docker run --rm -i -v "$PWD/scripts/install.sh:/install.sh:ro" "$IMAGE" sh -se <<'SH'
+          . /etc/os-release
+          case "$ID" in
+            debian|ubuntu)
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update
+              apt-get install -y --no-install-recommends ca-certificates curl ;;
+            arch) pacman -Syu --noconfirm ;;
+          esac
+          sh < /install.sh
+          case "$ID" in
+            fedora) rpm -q diffz ;;
+            debian|ubuntu) dpkg-query -W -f='${Status}\n' diffz | grep -x 'install ok installed' ;;
+            arch) pacman -Q diffz ;;
+          esac
+          test -x /usr/bin/diffz
+          /usr/bin/diffz --version
+
+          # The tarball uses the Fedora runtime libraries installed with the RPM.
+          if [ "$ID" = fedora ]; then
+            useradd -m tester
+            HOME=/home/tester chroot --userspec=tester / sh -ec '
+              test "$(id -u)" != 0
+              sh -s -- --user < /install.sh
+              test -f "$HOME/.local/share/applications/io.github.zzwong.Diffz.desktop"
+              test -x "$HOME/.local/bin/diffz"
+              "$HOME/.local/bin/diffz" --version
+            '
+            printf 'ID=unsupported\n' > /etc/os-release
+            preview=$(sh -s -- --dry-run < /install.sh 2>&1)
+            printf '%s\n' "$preview" | grep -E '^diffz-.*-linux-x86_64\.tar\.gz$'
+            test ! -e "$HOME/.local/bin/diffz"
+          fi
+          SH
