@@ -184,12 +184,13 @@ the artwork even there, on a patch of Surface. **Never** keeps the row's
 mask ink throughout. Folders and toolbar glyphs stay masks. Try all three
 in Rows in the gallery.
 
-The file browser resolves `AppIcon::for_path` when it builds the rows. A
-generated mapping can replace that lookup and the asset table together:
-keep a stable asset path for each distinct bundled SVG and expose the same
-bytes to both the mask and colour paths. See `THIRD_PARTY_NOTICES.md` for
-the Material Icon Theme source. GPUI draws the first colour frame at the
-exact device size. One application cache holds up to 256 asset and pixel-size
+The file browser resolves `AppIcon::for_path` when it builds the rows.
+The [built-in mapping](../crates/ui/icons/README.md) gives each file icon a
+stable asset path and serves the same bytes to the mask and colour paths.
+See `THIRD_PARTY_NOTICES.md` for the Material Icon Theme source.
+
+GPUI draws the first colour frame at the exact device size.
+One application cache holds up to 256 asset and pixel-size
 pairs, separate from review images. Eviction removes the image from every
 window's atlas. If Selected shows only masks on the first frame, the next
 frame draws one file icon at zero opacity to initialise the window's colour
