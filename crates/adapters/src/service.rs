@@ -18,6 +18,7 @@ use diffz_core::{
     review::*,
     review_details::description::{Access, Failure, Source},
     revisions::{self, BlobRead, FileRead},
+    scope::{LocalAction, ReviewScope, ScopeOptions, ScopeResult, ScopedComparison},
 };
 use std::{
     collections::HashMap,
@@ -31,6 +32,7 @@ use std::{
 
 #[cfg(all(test, unix))]
 mod attachment_tests;
+mod scope;
 
 pub struct Services {
     attachments: attachments::Client,
@@ -639,6 +641,29 @@ impl WorkbenchServices for Services {
             return Err("Refresh cancelled.".into());
         }
         Ok(opened)
+    }
+    fn scope_options(
+        &self,
+        snapshot: &Snapshot,
+        cancel: Cancellation,
+    ) -> ScopeResult<ScopeOptions> {
+        self.options(snapshot, &cancel)
+    }
+    fn compare_scope(
+        &self,
+        snapshot: &Snapshot,
+        scope: ReviewScope,
+        cancel: Cancellation,
+    ) -> ScopeResult<Option<ScopedComparison>> {
+        self.compare(snapshot, scope, &cancel)
+    }
+    fn local_review(
+        &self,
+        snapshot: &Snapshot,
+        action: LocalAction,
+        cancel: Cancellation,
+    ) -> ScopeResult<()> {
+        self.local_action(snapshot, action, &cancel)
     }
     fn save_refresh(
         &self,

@@ -3,6 +3,7 @@ pub(crate) mod attachments;
 mod blob;
 pub(crate) mod description;
 mod placement;
+pub(crate) mod scope;
 
 use crate::{
     AdapterError, Result,
@@ -507,6 +508,9 @@ impl GithubReader {
         let a = PrAddress::from_target(t);
         let account = self.account(&a.host, cancel.clone())?;
         let meta = self.metadata(&a, cancel.clone())?;
+        if number(&meta, "/number")? != a.number {
+            return Err("GitHub returned another pull request".into());
+        }
         let base = oid(&meta, "/base/sha")?;
         let head = oid(&meta, "/head/sha")?;
         let comparison = self.get_json(
@@ -1449,6 +1453,9 @@ impl GithubProvider {
     }
 }
 impl ReviewProvider for GithubProvider {
+    fn github_scope_reader(&self) -> Option<&GithubReader> {
+        self.reader.as_deref()
+    }
     fn rules(&self) -> Arc<dyn ReviewRules> {
         Arc::new(GithubRules)
     }

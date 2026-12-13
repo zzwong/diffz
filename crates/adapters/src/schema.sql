@@ -69,4 +69,28 @@ CREATE TABLE IF NOT EXISTS home_cache (
  data TEXT NOT NULL,
  updated_at INTEGER NOT NULL DEFAULT (unixepoch())
 );
+-- Operation order, not callback time, determines the last confirmed head.
+CREATE TABLE IF NOT EXISTS github_sends (
+ sequence INTEGER PRIMARY KEY,
+ operation TEXT UNIQUE NOT NULL REFERENCES outbox(id),
+ host TEXT NOT NULL, repository TEXT NOT NULL, pr TEXT NOT NULL, reviewer TEXT NOT NULL,
+ ordered INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS github_change ON github_sends(host,repository,pr,reviewer,sequence);
+CREATE TABLE IF NOT EXISTS github_completions (
+ sequence INTEGER PRIMARY KEY REFERENCES github_sends(sequence),
+ head TEXT NOT NULL
+);
+-- A chain is named by its first Done. Neither events nor links own a session.
+CREATE TABLE IF NOT EXISTS local_completions (
+ sequence INTEGER PRIMARY KEY,
+ chain INTEGER REFERENCES local_completions(sequence),
+ head TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS local_chain ON local_completions(coalesce(chain,sequence),sequence);
+CREATE TABLE IF NOT EXISTS local_links (
+ root BLOB NOT NULL, base TEXT NOT NULL, head TEXT NOT NULL,
+ chain INTEGER NOT NULL REFERENCES local_completions(sequence),
+ PRIMARY KEY(root,base,head)
+);
 PRAGMA user_version = 1;
