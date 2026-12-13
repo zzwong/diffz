@@ -69,7 +69,7 @@ pub(super) struct Picker {
     options: Option<ScopeOptions>,
     page: Page,
     message: Option<String>,
-    error: Option<Unavailable>,
+    error: Option<String>,
     rows: Vec<Row>,
     cursor: usize,
     scroll: ScrollHandle,
@@ -98,8 +98,12 @@ impl Picker {
         self.rows = vec![everything()];
     }
 
-    pub(super) fn failed(&mut self, reason: Unavailable) {
-        self.error = Some(reason);
+    pub(super) fn failed(&mut self, reason: Unavailable, saving_history: bool) {
+        let mut message = reason.to_string();
+        if saving_history && reason == Unavailable::Unverified {
+            message.push_str(" Restore the original Git settings or open a fresh comparison.");
+        }
+        self.error = Some(message);
     }
 
     pub(super) fn loaded(&mut self, options: ScopeResult<ScopeOptions>, saved: bool) {
@@ -356,10 +360,9 @@ impl Workbench {
         if let Some(message) = &picker.message {
             info = info.child(design::note("scope-status", message.clone(), skin, ground));
         }
-        if let Some(error) = picker.error {
+        if let Some(error) = &picker.error {
             info = info.child(
-                design::notice("scope-error", NoticeTone::Warning, error.to_string(), skin)
-                    .on(ground),
+                design::notice("scope-error", NoticeTone::Warning, error.clone(), skin).on(ground),
             );
         }
         let view = cx.entity().downgrade();

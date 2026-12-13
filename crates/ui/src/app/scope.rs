@@ -325,14 +325,16 @@ impl Workbench {
                     {
                         app.display_scope(choice, from, to, snapshot, w, cx);
                     }
-                    Ok(Response::Compared(..)) => app.scope.picker.failed(Unavailable::Changed),
+                    Ok(Response::Compared(..)) => {
+                        app.scope.picker.failed(Unavailable::Changed, false)
+                    }
                     Ok(Response::Options(options)) => {
                         app.scope.picker.loaded(options, local);
                         app.resume_scope_navigation(w, cx);
                     }
                     Err(error) => {
                         app.scope_request(Request::Options, w, cx);
-                        app.scope.picker.failed(error);
+                        app.scope.picker.failed(error, local);
                     }
                 }
                 cx.notify();

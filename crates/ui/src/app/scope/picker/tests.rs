@@ -27,6 +27,33 @@ fn graph(count: usize) -> ScopeOptions {
 }
 
 #[test]
+fn git_failures_leave_everything_available_and_explain_the_failed_request() {
+    for reason in [Unavailable::GitVersion, Unavailable::Read] {
+        let mut picker = Picker::default();
+        picker.loaded(Err(reason), false);
+        assert!(picker.rows[0].pick == Some(Pick::Compare(ReviewScope::Everything)));
+        assert_eq!(picker.rows.len(), 3);
+        for row in &picker.rows[1..] {
+            assert!(row.pick.is_none());
+            assert_eq!(row.detail, reason.to_string());
+        }
+        for saving in [false, true] {
+            picker.failed(reason, saving);
+            assert_eq!(picker.error, Some(reason.to_string()));
+        }
+    }
+    let mut picker = Picker::default();
+    picker.failed(Unavailable::Unverified, true);
+    picker.loaded(Ok(local_graph()), false);
+    assert!(
+        picker
+            .error
+            .unwrap()
+            .contains("Restore the original Git settings")
+    );
+}
+
+#[test]
 fn an_incomplete_graph_does_not_hide_a_verified_completion() {
     let mut opts = graph(2);
     let event = Completion {
