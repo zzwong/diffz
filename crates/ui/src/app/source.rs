@@ -410,7 +410,33 @@ impl Workbench {
             });
         })
         .detach();
-        cx.notify();
+        // A loading-only Home frame can consume the inactive window's next
+        // paint slot. Let a quick local open paint the review directly. The
+        // completion above always notifies immediately, including on failure.
+        if self.showing_home
+            && matches!(
+                self.loading_request,
+                Some(
+                    OpenRequest::LocalGit { .. }
+                        | OpenRequest::LocalIndex(_)
+                        | OpenRequest::LocalWorktree(_)
+                )
+            )
+        {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+                let _ = this.update(cx, |app, cx| {
+                    if app.loading && app.open_generation == generation {
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        } else {
+            cx.notify();
+        }
     }
     pub(crate) fn return_to_reader(&mut self, cx: &mut Context<Self>) {
         self.set_panel(Panel::None);

@@ -489,3 +489,42 @@ fn context_expands_after_a_cancelled_load_leaves_the_review_open(cx: &mut TestAp
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn home_defers_only_the_loading_frame_for_local_git(cx: &mut TestAppContext) {
+    let (window, workbench) = offline_workbench(cx);
+    cx.run_until_parked();
+    let notifications = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = notifications.clone();
+    let _watch = cx.update(|cx| cx.observe(&workbench, move |_, _| count.set(count.get() + 1)));
+    let (send, receive) = smol::channel::bounded(1);
+    cx.update_window(window, |_, _, cx| {
+        workbench.update(cx, |app, cx| {
+            app.showing_home = true;
+            let task = cx.background_spawn(async move { receive.recv().await.unwrap() });
+            app.open_pending(
+                OpenRequest::LocalWorktree("/repo".into()),
+                false,
+                Some((Cancellation::default(), task)),
+                cx,
+            );
+            assert!(app.loading);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(notifications.get(), 0);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(50));
+    cx.run_until_parked();
+    assert_eq!(notifications.get(), 1);
+    send.try_send(Err(ServiceError::from("read failed")))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, _, cx| {
+        let app = workbench.read(cx);
+        assert!(!app.loading);
+        assert_eq!(app.status, "read failed");
+    })
+    .unwrap();
+}
