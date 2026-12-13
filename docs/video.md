@@ -9,10 +9,10 @@ The report escapes control and non-ASCII bytes and shortens the escaped
 path after 512 characters. Review cards still open the pull request. They do
 not fetch video or call the decoder.
 
-Use a trusted `PATH`. Both `--doctor` and the process that opens the desktop
-run `ffmpeg -hide_banner -decoders` once, before any review renders. Only the
-first regular `ffmpeg` the current user can execute in an absolute `PATH`
-directory qualifies. The probe gets no media or standard input. It allows
+Use a trusted `PATH`. `--doctor` runs `ffmpeg -hide_banner -decoders` explicitly.
+Desktop startup does not look for `ffmpeg` or schedule a probe. Only the first
+regular `ffmpeg` the current user can execute in an absolute `PATH` directory
+qualifies. The probe gets no media or standard input. It allows
 one second, 128 KiB of standard output, no diagnostic output and only a
 successful exit. It looks for video decoder names, preferring `h264` over
 `libopenh264`. The process remembers the result, including failure. Restart
@@ -24,8 +24,11 @@ tries another executable, decoder or set of options.
 
 ## Input and timing
 
-`WorkbenchServices::video_decoder` reads the cached `media::video::Decoder`
-if available. Discovery is not permission to read anything. `poster` takes
+Call `WorkbenchServices::discover_video_decoder` on a worker only after a
+video qualifies for a preview. It can start the probe or wait for another
+worker to finish it. For rendering and dispatch, read only the cache with
+`WorkbenchServices::video_decoder`. It returns `None` before or during discovery
+and after failure. Discovery grants no permission to fetch media. `poster` takes
 ownership of one already approved `Vec<u8>` with length and capacity at most
 16 MiB. It accepts neither paths nor addresses. No media goes into saved
 state or temporary files.
@@ -42,12 +45,16 @@ The adapter checks a narrow subset before starting a decode:
   changes. The reader checks headers, not the compressed macroblocks.
 - At most 300 pictures and 15 seconds. Each sample lasts 20–1000 ms, with
   one exception for posters: exactly 1/60 second. The time-to-sample table
-  must cover the sample sizes exactly. Its total must agree with each known
-  movie, track and media duration after timescale conversion. A missing
-  header or disagreement rules out even a poster.
+  must cover the sample sizes exactly. Its total must match any known media
+  duration exactly. A missing header or a known movie or track duration that
+  differs from the total by at least one movie tick rules out even a poster.
 
-A fractional millisecond sample or a zero or all-ones header duration permits
-only a poster. The adapter returns no clip, duration or playback in that case.
+A nonzero difference of less than one movie tick permits only a poster, as
+does a fractional millisecond sample or a zero or all-ones header duration.
+For example, 100 frames at 30 fps span 3333⅓ ticks on a 1000 Hz movie clock.
+A muxer can write 3334 ticks in the movie and track headers. The adapter
+returns no clip, duration or playback.
+
 At 30 or 60 fps, each picture lasts 33⅓ or 16⅔ ms. Neither gives a playback
 timeline, even when the recording lasts exactly one second. The adapter never
 rounds frame times. A 25 fps recording (40 ms per picture) or a variable-rate
@@ -58,7 +65,7 @@ out a preview.
 `Unsupported` means the decoder cannot use the layout or timing. For example,
 320 × 240 samples with 2:1 pixels can have a 640 × 240 display size. The
 adapter rejects non-square pixels and track scaling rather than stretching the
-picture. It also rejects a movie clock that cannot represent the exact end.
+picture.
 `Limit` marks a bound such as the maximum picture count. `Corrupt` indicates
 structural damage, such as a truncated sample or conflicting counts. `Decoder`
 can mean that `ffmpeg` lacks a codec. It does not diagnose the recording.
@@ -131,8 +138,9 @@ cargo test --locked -p diffz-adapters --lib video::real:: -- --ignored --nocaptu
 ```
 
 The generator muxes synthetic pictures into anonymous memory. The tests check
-30 and 60 fps stills, poster identity, constant and varying timing, suffix
-hashes after restarts, reader shutdown and a minute of paced replacements.
+30 and 60 fps stills with exact and rounded movie ends, poster identity,
+constant and varying timing, suffix hashes after restarts, reader shutdown
+and a minute of paced replacements.
 RSS samples separate the Rust test process from its child. Live counts cover
 consumer-owned raw buffers, not allocator overhead, pipes, textures or a
 running desktop viewer.

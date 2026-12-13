@@ -2,8 +2,8 @@
 use diffz_core::media::video::Decoder;
 use std::sync::Arc;
 
-/// Probe once before launching the desktop, or for `--doctor`. A tool can be
-/// present without listing a usable decoder. Do not call from the UI thread.
+/// Blocking probe for `--doctor` or the first eligible video on a worker.
+/// The process caches even a missing tool or an unusable decoder listing.
 pub fn discover() -> Option<(&'static std::path::Path, Option<&'static str>)> {
     #[cfg(target_os = "linux")]
     return probe::PROBE.discover(&std::env::var_os("PATH").unwrap_or_default());

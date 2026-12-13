@@ -48,7 +48,7 @@ fn atom(tag: &[u8; 4], body: &[u8]) -> Vec<u8> {
 fn put(bytes: &mut [u8], at: usize, value: u32) {
     bytes[at..at + 4].copy_from_slice(&value.to_be_bytes());
 }
-fn find(bytes: &[u8], tag: &[u8; 4]) -> usize {
+pub(super) fn find(bytes: &[u8], tag: &[u8; 4]) -> usize {
     bytes.windows(4).position(|w| w == tag).unwrap() + 4
 }
 
@@ -244,17 +244,37 @@ fn extended_boxes_and_media_padding_are_not_truncation() {
 }
 
 #[test]
-fn movie_clock_must_represent_the_exact_duration() {
-    let bytes = clip();
+fn adjacent_movie_ticks_allow_only_a_still_even_with_whole_millisecond_samples() {
+    let mut bytes = clip();
     let movie = find(&bytes, b"mvhd");
     let track = find(&bytes, b"tkhd");
-    // A 200 ms clip spans 4.8 ticks at 24 Hz. Neither adjacent tick is exact.
-    for (ticks, error) in [(4, Unsupported), (5, Unsupported), (6, Corrupt)] {
+    // At 25 Hz the end is exactly five ticks. At 24 Hz it falls at 4.8.
+    put(&mut bytes, movie + 12, 25);
+    put(&mut bytes, movie + 16, 5);
+    put(&mut bytes, track + 20, 5);
+    assert_eq!(inspect(&bytes).unwrap().unwrap().as_ref(), [0, 40, 200]);
+    for at in [movie + 16, track + 20] {
+        for ticks in [4, 6] {
+            let mut b = bytes.clone();
+            put(&mut b, at, ticks);
+            assert_eq!(inspect(&b), Err(Corrupt));
+        }
+    }
+    put(&mut bytes, movie + 12, 24);
+    for ticks in [4, 5] {
+        put(&mut bytes, movie + 16, ticks);
+        put(&mut bytes, track + 20, ticks);
+        assert_eq!(inspect(&bytes), Ok(None));
+    }
+    for (tag, offset, value) in [
+        (b"mvhd", 16, 3),
+        (b"tkhd", 20, 6),
+        (b"mdhd", 16, 1999),
+        (b"mdat", 8, u32::MAX),
+    ] {
         let mut b = bytes.clone();
-        put(&mut b, movie + 12, 24);
-        put(&mut b, movie + 16, ticks);
-        put(&mut b, track + 20, ticks);
-        assert_eq!(inspect(&b), Err(error));
+        put(&mut b, find(&bytes, tag) + offset, value);
+        assert_eq!(inspect(&b), Err(Corrupt), "{tag:?}");
     }
 }
 

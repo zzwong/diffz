@@ -276,14 +276,14 @@ fn timing(
             timed = false;
             continue;
         }
-        // A coarse movie clock can place the end between ticks. Refuse either
-        // adjacent tick without rounding or claiming the clocks contradict.
+        // A muxer can round the end to an adjacent movie tick. That is enough
+        // for a still, not a timeline. A media-clock mismatch is at least one tick.
         // The sum of media ticks times a second 32-bit clock can exceed u64.
         let difference = (u128::from(duration) * u128::from(media_scale))
             .abs_diff(u128::from(total) * u128::from(scale));
         match difference {
             0 => (),
-            d if d < u128::from(media_scale) => return Err(Unsupported),
+            d if d < u128::from(media_scale) => timed = false,
             _ => return Err(Corrupt),
         }
     }
