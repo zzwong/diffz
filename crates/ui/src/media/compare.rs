@@ -396,12 +396,14 @@ impl Workbench {
         let skin = self.skin();
         let painted = self.comparison_foreground();
         let visit = self.media.compare.epoch;
+        let exposure = self.media.file_exposure;
         let selected = file.id.clone();
         let current = move |app: &Self, window: &Window| {
             painted
                 && window.is_window_active()
                 && app.comparison_foreground()
                 && app.media.compare.epoch == visit
+                && app.media.file_exposure == exposure
                 && app
                     .viewport
                     .as_ref()
@@ -446,20 +448,21 @@ impl Workbench {
             if !painted || !copy {
                 press.interrupt();
             }
-            if matches!(state, ImageState::Ready(_)) {
+            if let ImageState::Ready(ready) = state {
                 let file = file.id.clone();
-                let presentation =
-                    self.media
-                        .store
-                        .as_ref()
-                        .unwrap()
-                        .presentation(&ImageKey::File {
-                            file: file.clone(),
-                            side,
-                        });
+                let key = ImageKey::File {
+                    file: file.clone(),
+                    side,
+                };
+                let id = ready.image.id;
+                let presentation = self.media.store.as_ref().unwrap().presentation(&key);
                 card.presentation(presentation)
                     .on_open(cx.listener(move |this, _, window, cx| {
-                        if current(this, window) {
+                        if current(this, window)
+                            && this.media.store.as_ref().is_some_and(|store| {
+                                store.ready(&key).is_some_and(|r| r.image.id == id)
+                            })
+                        {
                             this.open_viewer(file.clone(), side, window, cx)
                         }
                     }))
@@ -497,8 +500,9 @@ impl Workbench {
             }))
             .child(
                 div()
-                    // A new file must not inherit a pending click or Copied label.
-                    .id(("comparison-visit", visit))
+                    // GPUI keeps a pending pointer click by ID. Even a brief
+                    // modal must end the press on the old card.
+                    .id(format!("comparison-visit-{visit}-{exposure}"))
                     .flex()
                     .flex_col()
                     .px(layout.inset)

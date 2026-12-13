@@ -439,10 +439,11 @@ state directory and opens no review.
   containing Copy Path. Esc returns to the opener. If the cards stack or
   Before grows as it loads, the focused card stays in view. Scrolling with
   the wheel still lets you move away. If the card is taller than the pane,
-  its heading comes into view. If scrolling hides the focused picture or
-  clips a notice with Copy Path, Enter or Space reveals the card. Release
-  the key and press again to open the picture or copy the path. A click
-  on a clipped Copy Path also reveals the notice without copying. The
+  its heading comes into view. Enter or Space opens the focused picture
+  from memory even after scrolling it out of view. Clicking the visible
+  part of a picture also opens it. If scrolling clips a notice with Copy
+  Path, Enter or Space reveals it. Release the key and press again to copy
+  the path. A click on a clipped Copy Path also reveals it without copying. The
   whole notice, including the button and room for its focus ring, must
   stay visible through release.
   A different file or snapshot
@@ -578,9 +579,10 @@ state directory and opens no review.
   panel change or inactive window interrupts the press. Activating a clipped
   prompt only focuses it and brings it into view. Holding Enter or Space
   continues an accepted press without counting as another one. Each action has its own focus stop. Resizing or reflow reveals the
-  focused item without reversing ordinary scrolling. Enter or a click on a
-  picture opens the fitted viewer without comparison controls. Esc reveals the
-  same picture again. A caption inside the reserved mat and in the viewer
+  focused item without reversing ordinary scrolling. In Description, click a
+  ready picture or press Enter or Space to open it from memory, even after
+  scrolling the focused picture out of view. The viewer has no comparison
+  controls. Esc reveals the same picture again. A caption inside the reserved mat and in the viewer
   identifies an animation’s first frame or APNG default image. A reduced
   preview keeps its original dimensions in the viewer. A device refusal
   follows that occurrence between the mat and viewer, not other pictures

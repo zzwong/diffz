@@ -271,7 +271,11 @@ impl Workbench {
                         Some(side) => format!("{n}. {side}"),
                         None => format!("Image {n}"),
                     });
-                    let ready = matches!(mat, ImageMat::Ready(_));
+                    let texture = match &mat {
+                        ImageMat::Ready(picture) => Some(picture.image.id),
+                        _ => None,
+                    };
+                    let ready = texture.is_some();
                     let paired = (evidence && self.media.approved_pair(i).is_some() && ready)
                         .then(|| format!("Before and After · {title}"));
                     let load = matches!(mat, ImageMat::Load(..));
@@ -295,7 +299,11 @@ impl Workbench {
                     };
                     let handle = p.focus.clone();
                     let click = cx.listener(move |app, event, window, cx| {
-                        if accepted(app, event, window, &handle) {
+                        if accepted(app, event, window, &handle)
+                            && texture.is_none_or(|id| {
+                                matches!(app.media.image_state(i), Some(ImageState::Ready(r)) if r.image.id == id)
+                            })
+                        {
                             app.activate_picture(i, load, window, cx);
                         }
                     });
@@ -308,12 +316,18 @@ impl Workbench {
                         eligible.push((mat, i));
                     }
                     let requested = reveal.as_ref().is_some_and(|(f, _)| f == &p.focus);
+                    // A new texture at the same occurrence must not inherit a
+                    // pending click from the previous one.
+                    let block = match texture {
+                        Some(id) => block.id(("picture-texture", id.0)).into_any_element(),
+                        None => block.into_any_element(),
+                    };
                     let item = list
                         .item(("description-item", i), block)
                         .destination(&p.focus, requested);
-                    // Load guards its disclosure, which can fit even when the
-                    // mat does not. A ready picture is itself the action.
-                    let item = if ready {
+                    // Evidence can read a partner. Description only pins its
+                    // ready picture, and Load guards its own disclosure.
+                    let item = if ready && evidence {
                         item.focus_list_when_hidden()
                     } else {
                         item.guarded_by_child()

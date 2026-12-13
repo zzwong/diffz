@@ -18,7 +18,16 @@ fn narrow_files(
     title: &str,
     files: &[String],
 ) -> (Entity<Workbench>, VisualTestContext) {
-    let (window, view) = workbench(cx, Arc::new(Blobs::default()));
+    narrow_with_blobs(cx, title, files, Arc::new(Blobs::default()))
+}
+
+fn narrow_with_blobs(
+    cx: &mut TestAppContext,
+    title: &str,
+    files: &[String],
+    blobs: Arc<Blobs>,
+) -> (Entity<Workbench>, VisualTestContext) {
+    let (window, view) = workbench(cx, blobs);
     cx.update(crate::commands::bind);
     let mut cx = VisualTestContext::from_window(window, cx);
     cx.simulate_resize(size(px(900.), px(620.)));
@@ -119,10 +128,11 @@ fn resizing_reveals_after_without_another_key_but_wheel_scroll_wins(cx: &mut Tes
 }
 
 #[gpui_kit::test]
-fn hidden_card_needs_a_fresh_press_after_reveal(cx: &mut TestAppContext) {
+fn hidden_ready_card_opens_on_the_first_press_without_rereading(cx: &mut TestAppContext) {
     use gpui_kit::{KeyDownEvent, ScrollDelta, ScrollEvent, point};
     for title in ["growing", "shrinking"] {
-        let (view, mut cx) = narrow_with(cx, title, 1);
+        let blobs = Arc::new(Blobs::default());
+        let (view, mut cx) = narrow_with_blobs(cx, title, &names("shot", 1), blobs.clone());
         let frame = paint_cards;
         for (side, selector, key, dy) in [
             (Side::Left, "media-card-before", "enter", -1000.),
@@ -142,8 +152,15 @@ fn hidden_card_needs_a_fresh_press_after_reveal(cx: &mut TestAppContext) {
             frame(&mut cx);
             let hidden = cx.debug_bounds(selector).unwrap();
             assert!(!pane.intersects(&hidden), "{hidden:?} in {pane:?}");
+            let id = |cx: &VisualTestContext| {
+                view.read_with(cx, |app, _| {
+                    let store = app.media.store.as_ref().unwrap();
+                    store.ready(&super::key(app, side)).unwrap().image.id
+                })
+            };
+            let original = id(&cx);
             let keystroke = Keystroke::parse(key).unwrap();
-            for is_held in [false, true, true, false] {
+            for is_held in [false, true, true] {
                 cx.simulate_event(KeyDownEvent {
                     keystroke: keystroke.clone(),
                     is_held,
@@ -155,19 +172,25 @@ fn hidden_card_needs_a_fresh_press_after_reveal(cx: &mut TestAppContext) {
                 keystroke: keystroke.clone(),
             });
             frame(&mut cx);
-            cx.update(|w, c| {
-                let media = &view.read(c).media;
-                assert!(media.viewer.is_none(), "hidden {side:?} opened");
-                assert!(media.card_focus(side).is_focused(w));
-            });
-            let revealed = cx.debug_bounds(selector).unwrap();
-            assert!(revealed.top() >= pane.top() && revealed.top() < pane.center().y);
-            cx.simulate_keystrokes(key);
-            cx.simulate_event(KeyUpEvent { keystroke });
             cx.update(|_, c| assert_eq!(viewer_sides(view.read(c)), (side, side)));
+            assert_eq!(id(&cx), original);
             cx.simulate_keystrokes("escape");
             frame(&mut cx);
-            cx.update(|w, c| assert!(view.read(c).media.card_focus(side).is_focused(w)));
+            let revealed = cx.debug_bounds(selector).unwrap();
+            assert!(revealed.top() >= pane.top() && revealed.top() < pane.center().y);
+            cx.simulate_event(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: true,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(KeyUpEvent { keystroke });
+            cx.update(|w, c| {
+                let media = &view.read(c).media;
+                assert!(media.viewer.is_none());
+                assert!(media.card_focus(side).is_focused(w));
+            });
+            assert_eq!(id(&cx), original);
+            assert_eq!(blobs.reads.lock().unwrap().len(), 2);
         }
     }
 }
@@ -598,7 +621,31 @@ fn reader_copy_cannot_act_behind_a_palette(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn clipped_or_covered_card_does_not_open(cx: &mut TestAppContext) {
+fn a_ready_file_press_cannot_survive_an_interruption(cx: &mut TestAppContext) {
+    use crate::commands::Command;
+    use gpui_kit::MouseButton;
+    let blobs = Arc::new(Blobs::default());
+    let (view, mut cx) = narrow_with_blobs(cx, "first", &names("shot", 2), blobs.clone());
+    cx.simulate_keystrokes("tab");
+    paint_cards(&mut cx);
+    let at = cx.debug_bounds("media-card-before").unwrap().center();
+    cx.simulate_mouse_down(at, MouseButton::Left, Default::default());
+    cx.update(|w, c| {
+        view.update(c, |app, c| {
+            app.command(Command::Palette, w, c);
+            app.command(Command::Cancel, w, c);
+        });
+    });
+    paint_cards(&mut cx);
+    cx.simulate_mouse_up(at, MouseButton::Left, Default::default());
+    assert!(view.read_with(&cx, |app, _| app.media.viewer.is_none()));
+    cx.simulate_click(at, Default::default());
+    cx.update(|_, c| assert_eq!(viewer_sides(view.read(c)), (Side::Left, Side::Left)));
+    assert_eq!(blobs.reads.lock().unwrap().len(), 2);
+}
+
+#[gpui_kit::test]
+fn clipped_card_opens_but_a_modal_still_blocks_it(cx: &mut TestAppContext) {
     use gpui_kit::{ScrollDelta, ScrollEvent, point};
     let (view, mut cx) = narrow(cx);
     cx.simulate_keystrokes("tab");
@@ -612,6 +659,20 @@ fn clipped_or_covered_card_does_not_open(cx: &mut TestAppContext) {
     let card = cx.debug_bounds("media-card-before").unwrap();
     assert!(card.top() < pane.top() && card.bottom() > pane.top());
     enter(&mut cx);
+    cx.update(|_, c| assert_eq!(viewer_sides(view.read(c)), (Side::Left, Side::Left)));
+    cx.simulate_keystrokes("escape");
+    paint_cards(&mut cx);
+    cx.simulate_event(ScrollEvent {
+        position: pane.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-80.))),
+        ..Default::default()
+    });
+    paint_cards(&mut cx);
+    let card = cx.debug_bounds("media-card-before").unwrap();
+    assert!(card.top() < pane.top());
+    cx.simulate_click(pane.intersect(&card).center(), Default::default());
+    cx.update(|_, c| assert_eq!(viewer_sides(view.read(c)), (Side::Left, Side::Left)));
+    cx.simulate_keystrokes("escape");
     cx.update(|w, c| {
         w.render_frame(c);
         assert!(view.read(c).media.viewer.is_none());
