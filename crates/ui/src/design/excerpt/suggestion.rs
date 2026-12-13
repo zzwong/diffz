@@ -113,7 +113,7 @@ impl Proposal {
             return;
         }
         let cost = self.text.len() + 4 * self.text.lines().count();
-        let Some(slot) = cache.reserve(cost) else {
+        let Some(slot) = cache.reserve(cost, cx) else {
             return;
         };
         let cancel = self.demand.insert(Demand::default()).0.clone();
@@ -121,7 +121,6 @@ impl Proposal {
         let path = self.path.clone();
         let text = self.text.clone();
         cx.spawn(async move |this, cx| {
-            let _slot = slot;
             let job = cancel.clone();
             let spans = cx
                 .background_spawn(async move {
@@ -132,6 +131,7 @@ impl Proposal {
                         .collect()
                 })
                 .await;
+            slot.finish(cx);
             let _ = this.update(cx, |state, cx| {
                 if job.load(Ordering::Relaxed) == 0 {
                     state.spans = Some(spans);
@@ -295,7 +295,7 @@ impl RenderOnce for SuggestedChange {
             .overflow_hidden()
             .rounded(RADIUS_SM)
             .bg(skin.base)
-            .ty(Role::Body)
+            .ty(Role::Caption)
             .child(
                 div()
                     .px(SPACE_6)
@@ -417,6 +417,39 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn suggestion_syntax_retries_when_both_holders_disappear(cx: &mut TestAppContext) {
+        let cache = ExcerptCache::default();
+        let registry = Arc::new(Registry::default());
+        let (waiting, _observe) = cx.update(|cx| {
+            let proposal = || Proposal {
+                text: "let a = 1;\n".into(),
+                path: "a.rs".into(),
+                review: Rc::downgrade(&cache.spent),
+                demand: None,
+                spans: None,
+            };
+            let holders = [cx.new(|_| proposal()), cx.new(|_| proposal())];
+            let waiting = cx.new(|_| proposal());
+            for p in holders.iter().chain([&waiting, &waiting]) {
+                p.update(cx, |p, cx| p.request(&cache, &registry, cx));
+            }
+            assert_eq!(cache.jobs.get(), MAX_JOBS);
+            assert!(waiting.read(cx).demand.is_none());
+            drop(holders);
+            // Only a notification of the waiting reader can trigger another request.
+            let cache = cache.clone();
+            let observe = cx.observe(&waiting, move |p, cx| {
+                p.update(cx, |p, cx| p.request(&cache, &registry, cx));
+            });
+            (waiting, observe)
+        });
+        cx.run_until_parked();
+        assert!(waiting.read_with(cx, |p, _| p.spans.is_some()));
+        assert_eq!(cache.jobs.get(), 0);
+        assert_eq!(cache.spent.get(), 3 * 15);
+    }
+
+    #[gpui_kit::test]
     fn suggestion_syntax_is_visible_only_cancellable_and_charged_to_the_review(
         cx: &mut TestAppContext,
     ) {
@@ -472,6 +505,9 @@ mod tests {
             assert_eq!(calls.load(Ordering::Relaxed), 1);
             assert_eq!(cache.spent.get(), 30);
         }
-        assert!(cache.reserve(WORK_BUDGET).is_none());
+        visual.update(|_, cx| {
+            cx.new(|cx| assert!(cache.reserve(WORK_BUDGET, cx).is_none()));
+            assert!(cache.waiting.borrow().is_empty());
+        });
     }
 }
