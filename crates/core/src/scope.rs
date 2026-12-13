@@ -18,6 +18,8 @@ pub enum Unavailable {
     Changed,
     #[error("No earlier review of this change.")]
     NoCompletion,
+    #[error("The earlier completion is unavailable. Restore its commit locally to use it.")]
+    MissingCompletion,
     #[error("The commit list is incomplete.")]
     Incomplete,
     #[error("The earlier head is not an ancestor of this revision.")]
@@ -146,6 +148,8 @@ pub struct LocalDisclosure {
     pub expected: Option<Completion>,
     /// Includes siblings so a concurrent change in ancestry cannot escape the write check.
     pub tips: Vec<Completion>,
+    /// Sequence numbers within `tips` whose commits were missing during the check.
+    pub missing_tips: Vec<i64>,
     pub changes: Vec<HiddenPointer>,
 }
 

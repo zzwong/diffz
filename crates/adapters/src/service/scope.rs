@@ -44,6 +44,7 @@ impl Source<'_> {
             Self::Local(git, pins) => {
                 let local = store.local_options(pins).map_err(|_| Storage)?;
                 let since = local.linked.clone().ok_or(NoCompletion).and_then(|c| {
+                    git.require_completion(pins, &c.head, cancel)?;
                     git.prove(pins, &c.head, &pins.head, cancel)?;
                     Ok(c)
                 });
@@ -79,7 +80,10 @@ impl Source<'_> {
                 }
                 let to = match self {
                     Self::Github(gh, _) => Oid::parse(&gh.target.head)?,
-                    Self::Local(_, pins) => pins.head.clone(),
+                    Self::Local(git, pins) => {
+                        git.require_completion(pins, &c.head, cancel)?;
+                        pins.head.clone()
+                    }
                 };
                 (c.head.clone(), to, Some(c), None)
             }
@@ -234,6 +238,7 @@ impl Services {
                     {
                         return Err(Stale);
                     }
+                    git.require_completion(&pins, &prior.head, cancel)?;
                     git.prove(&pins, &prior.head, &pins.head, cancel)?;
                 }
                 LocalAction::Done {
@@ -249,6 +254,7 @@ impl Services {
                     {
                         return Err(Stale);
                     }
+                    git.require_completion(&pins, &prior.head, cancel)?;
                     git.prove(&pins, &prior.head, &pins.head, cancel)?;
                 }
                 LocalAction::Acknowledge(_) => unreachable!(),
@@ -268,7 +274,7 @@ impl Services {
             }
             drop(patch);
             if let LocalAction::Done { expected } = &action {
-                let changes =
+                let (changes, missing_tips) =
                     git.missing_gitlinks(&pins, snapshot, expected.as_ref(), &tips, cancel)?;
                 if !changes.is_empty() || approval.is_some() {
                     let evidence = LocalDisclosure {
@@ -278,6 +284,7 @@ impl Services {
                         head: pins.head.clone(),
                         expected: expected.clone(),
                         tips: tips.clone(),
+                        missing_tips,
                         changes,
                     };
                     if std::time::Instant::now() >= git.deadline() {
