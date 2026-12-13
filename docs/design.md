@@ -627,6 +627,11 @@ state directory and opens no review.
   returns before the next frame. Resizing or overlapping activation keys
   also interrupt a press.
   Load moves focus to Open in Browser, which still opens only the review.
+  Once accepted, the request continues even if you hide the window, open a
+  menu or leave the panel. Refreshing or closing the review cancels it.
+  Each Load covers one read of this occurrence. If the preview cannot fit
+  in memory, Load returns when space frees up or the card comes back into
+  view. Only a new press can start another read.
   The fitted first frame on Base has no action. Only a checked duration
   appears beside Open in Browser. A refusal replaces the frame with a
   reason in words. The Media gallery uses a bundled still to show the

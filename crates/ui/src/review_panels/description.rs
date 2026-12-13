@@ -391,7 +391,7 @@ impl Workbench {
                         let _ = this.update(cx, |app, cx| {
                             if current(app, window) {
                                 // A clipped activation can reveal a card before an older
-                                // scroll measurement runs. Don't cancel a fresh Load.
+                                // scroll measurement runs. Keep the newer exposure.
                                 if videos_changed && scroll.offset() == offset {
                                     app.media.description.as_mut().unwrap().visible_videos =
                                         visible_videos.clone();

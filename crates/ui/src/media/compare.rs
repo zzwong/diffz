@@ -680,6 +680,33 @@ impl Workbench {
         jobs: Vec<Job>,
         cx: &mut Context<Self>,
     ) {
+        // A hidden window might not paint again. Drain its retired atlas keys
+        // outside the window update, then check the original approval once.
+        if let Some(key) = self.media.store.as_mut().and_then(MediaStore::video_check) {
+            let epoch = self.media.description_epoch;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(25))
+                    .await;
+                let _ = this.update(cx, |app, cx| {
+                    if app.media.description_epoch != epoch {
+                        return;
+                    }
+                    let Some(active) = &app.active else { return };
+                    let snapshot = active.snapshot.clone();
+                    for image in app.media.take_retired() {
+                        cx.drop_image(image, None);
+                    }
+                    let Some(store) = &mut app.media.store else {
+                        return;
+                    };
+                    let jobs = store.resume_video(&key);
+                    app.run_media_jobs(&snapshot, jobs, cx);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         for job in jobs {
             let slots = self.media.slots.clone();
             let read = self.media.read(&job.key);

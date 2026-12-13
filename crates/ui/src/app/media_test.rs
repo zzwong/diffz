@@ -36,6 +36,7 @@ struct Blobs {
     projected_videos: Mutex<Vec<usize>>,
     discoveries: Mutex<usize>,
     videos: Mutex<Vec<usize>>,
+    video_gate: Mutex<Option<VideoGate>>,
     with_decoder: bool,
     unavailable: Mutex<Option<String>>,
     images: Mutex<Vec<Source>>,
@@ -45,6 +46,11 @@ struct Blobs {
     /// Cancelled from inside the first read, as closing the review would.
     close_during_read: Mutex<Option<Cancellation>>,
 }
+struct VideoGate {
+    started: std::sync::mpsc::Sender<Cancellation>,
+    release: std::sync::mpsc::Receiver<()>,
+}
+
 impl WorkbenchServices for Blobs {
     fn providers(&self) -> Vec<Arc<dyn diffz_core::provider::ReviewRules>> {
         vec![Arc::new(diffz_adapters::github::GithubRules)]
@@ -97,29 +103,42 @@ impl WorkbenchServices for Blobs {
         assert!(!cancel.cancelled());
         assert!(self.video_prompt(snapshot, source) == Some(prompt));
         self.videos.lock().unwrap().push(source.offset());
-        if source
+        if let Some(gate) = self.video_gate.lock().unwrap().take() {
+            gate.started.send(cancel).unwrap();
+            gate.release.recv().unwrap();
+        }
+        let name = source
             .address(snapshot)
             .unwrap()
-            .ends_with("unsupported.mp4")
-        {
+            .rsplit('/')
+            .next()
+            .unwrap();
+        if name == "unsupported.mp4" {
             return Err(VideoFailure::Preview(film::Failure::Unsupported));
         }
-        struct Timed;
+        struct Timed(usize, &'static [u32]);
         impl film::Clip for Timed {
             fn source_capacity(&self) -> usize {
-                film::INPUT_LIMIT
+                self.0
             }
             fn boundaries_ms(&self) -> &[u32] {
-                &[0, 250]
+                self.1
             }
             fn open(self: Arc<Self>) -> Box<dyn film::Playback> {
                 panic!("poster started playback")
             }
         }
-        let clip = (source.number() == 1).then(|| Arc::new(Timed) as Arc<dyn film::Clip>);
+        let timed = match name {
+            "capacity.mp4" => Timed(film::INPUT_LIMIT + 1, &[0, 250]),
+            "short.mp4" => Timed(1, &[0]),
+            "long.mp4" => Timed(1, &[0; 302]),
+            _ => Timed(film::INPUT_LIMIT, &[0, 250]),
+        };
+        let clip = (source.number() == 1).then(|| Arc::new(timed) as Arc<dyn film::Clip>);
         Ok(film::Poster {
             clip,
-            bgra: vec![255; film::FRAME_BYTES].into_boxed_slice(),
+            bgra: vec![255; film::FRAME_BYTES - usize::from(name == "pixels.mp4")]
+                .into_boxed_slice(),
         })
     }
     fn description_access(&self, snapshot: &Arc<Snapshot>, source: &Source) -> Access {

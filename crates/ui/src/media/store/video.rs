@@ -22,30 +22,47 @@ use std::{
 // instead shares one input, plus a raw canvas and one bordered texture.
 const JOB_BYTES: u64 = 26 << 20;
 const BOOKKEEPING: u64 = 4096;
+const RETIRE_CHECKS: u8 = 4;
 const PRESSURE: &str = "The video preview would exceed the memory limit.";
 const DEVICE: &str = "This device couldn’t display the preview.";
 
-type Retired = Vec<(Weak<RenderImage>, u64)>;
+struct Retired {
+    image: Weak<RenderImage>,
+    bytes: u64,
+    poster: bool,
+}
 
 /// A replacement review can start before the old worker returns or the
 /// renderer lets go of its last reference. Both still count against the limit.
 #[derive(Clone, Default)]
 pub(crate) struct VideoBudget {
     busy: Arc<AtomicU64>,
-    retired: Rc<RefCell<Retired>>,
+    retired: Rc<RefCell<Vec<Retired>>>,
 }
 
 impl VideoBudget {
     pub(super) fn outstanding(&self) -> u64 {
-        let mut retired = self.retired.borrow_mut();
-        retired.retain(|(image, _)| image.strong_count() != 0);
-        self.busy.load(Ordering::Acquire) + retired.iter().map(|(_, bytes)| bytes).sum::<u64>()
+        // Still replacements can reuse the outgoing still's space. A new
+        // poster transfer must wait for all outgoing textures instead.
+        self.busy.load(Ordering::Acquire) + self.retired_bytes(true)
     }
 
-    pub(super) fn retiring(&self, image: &Arc<RenderImage>) {
-        self.retired
-            .borrow_mut()
-            .push((Arc::downgrade(image), held(image)));
+    fn retired_bytes(&self, posters_only: bool) -> u64 {
+        let mut retired = self.retired.borrow_mut();
+        retired.retain(|r| r.image.strong_count() != 0);
+        retired
+            .iter()
+            .filter(|r| !posters_only || r.poster)
+            .map(|r| r.bytes)
+            .sum()
+    }
+
+    pub(super) fn retiring(&self, image: &Arc<RenderImage>, poster: bool) {
+        self.retired.borrow_mut().push(Retired {
+            image: Arc::downgrade(image),
+            bytes: held(image),
+            poster,
+        });
     }
 }
 
@@ -63,6 +80,8 @@ pub(crate) struct VideoLoad {
     source: VideoSource,
     approved: VideoPrompt,
     charge: Option<Charge>,
+    checks: u8,
+    sleeping: bool,
 }
 
 impl VideoLoad {
@@ -99,7 +118,9 @@ impl VideoLoad {
             Err(error) => Outcome::Failed(reason(error).into()),
             Ok(poster) => match StoredPoster::new(poster) {
                 Some(poster) => Outcome::Poster(VideoResult { poster, charge }),
-                None => Outcome::Failed(PRESSURE.into()),
+                None => {
+                    Outcome::Failed(reason(VideoFailure::Preview(video::Failure::Decoder)).into())
+                }
             },
         }
     }
@@ -202,41 +223,116 @@ impl MediaStore {
                 source: source.clone(),
                 approved,
                 charge: None,
+                checks: 0,
+                sleeping: false,
             },
         );
         self.request(key);
         self.start()
     }
 
+    fn cold_media(&self) -> impl Iterator<Item = (&ImageKey, u64, u64)> {
+        self.entries.iter().filter_map(|(key, e)| {
+            let bytes = match &e.state {
+                ImageState::Poster(p) => p.bytes,
+                ImageState::Ready(r) => held(&r.image),
+                _ => return None,
+            };
+            (!self.needed(key)).then_some((key, e.shown, bytes))
+        })
+    }
+
+    // Plan with the bytes that retirement can release, but never start a
+    // transfer on that estimate. Atlas owners can outlive the store entry.
+    fn video_demand(&self) -> u64 {
+        self.retained + self.reserved + self.video_budget.busy.load(Ordering::Acquire) + JOB_BYTES
+    }
+
+    fn fits_after_retirement(&self) -> bool {
+        self.video_demand() <= self.limit
+    }
+
+    fn video_fits(&self, reclaimable: u64) -> bool {
+        self.video_demand() + self.video_budget.retired_bytes(false) <= self.limit + reclaimable
+    }
+
     pub(super) fn reserve_video(&mut self, key: &ImageKey) -> bool {
-        // Retiring a poster releases the clip now, but not the texture. Never
-        // count a still or an atlas reference as free space for a new read.
-        let reclaimable = self
-            .entries
-            .values()
-            .filter_map(|e| match &e.state {
-                ImageState::Poster(p) => Some(p.bytes - held(&p.image)),
-                _ => None,
-            })
-            .sum::<u64>();
-        if self.used() - reclaimable + JOB_BYTES > self.limit {
-            self.video_loads.remove(key);
-            self.entries.get_mut(key).unwrap().state = ImageState::Failed(PRESSURE.into());
+        if self.video_loads[key].sleeping {
             return false;
         }
-        while self.used() + JOB_BYTES > self.limit {
-            let cold = self
-                .entries
-                .iter()
-                .filter(|(_, e)| matches!(e.state, ImageState::Poster(_)))
-                .min_by_key(|(key, entry)| (self.needed(key), entry.shown))
-                .map(|(key, _)| key.clone());
-            self.retire(&cold.expect("reclaimable poster"));
+        if !self.fits_after_retirement() {
+            let mut cold: Vec<_> = self
+                .cold_media()
+                .map(|(k, shown, bytes)| (k.clone(), shown, bytes))
+                .collect();
+            // Don't displace anything if even the entire cold set falls short.
+            if self.video_demand()
+                <= self.limit + cold.iter().map(|(_, _, bytes)| bytes).sum::<u64>()
+            {
+                cold.sort_unstable_by_key(|(_, shown, _)| *shown);
+                for (key, _, _) in cold {
+                    if self.fits_after_retirement() {
+                        break;
+                    }
+                    self.evict(key);
+                }
+            }
+        }
+        if !self.video_fits(0) {
+            if self.fits_after_retirement() && self.video_loads[key].checks < RETIRE_CHECKS {
+                self.video_loads.get_mut(key).unwrap().checks += 1;
+                return false;
+            }
+            self.video_loads.remove(key);
+            if self.needed(key) {
+                self.pressure.insert(key.clone(), JOB_BYTES);
+                self.entries.get_mut(key).unwrap().state = ImageState::Failed(PRESSURE.into());
+            } else {
+                self.entries.remove(key);
+            }
+            return false;
         }
         let busy = &self.video_budget.busy;
         busy.fetch_add(JOB_BYTES, Ordering::AcqRel);
         self.video_loads.get_mut(key).unwrap().charge = Some(Charge(busy.clone()));
         true
+    }
+
+    pub(crate) fn video_check(&mut self) -> Option<ImageKey> {
+        let key = self.waiting.front()?;
+        let load = self.video_loads.get_mut(key)?;
+        if load.checks == 0 || load.sleeping {
+            return None;
+        }
+        load.sleeping = true;
+        Some(key.clone())
+    }
+
+    pub(crate) fn resume_video(&mut self, key: &ImageKey) -> Vec<Job> {
+        if let Some(load) = self.video_loads.get_mut(key)
+            && load.sleeping
+        {
+            load.sleeping = false;
+            return self.start();
+        }
+        vec![]
+    }
+
+    pub fn reoffer_videos(&mut self) {
+        if self
+            .pressure
+            .keys()
+            .any(|key| matches!(key, ImageKey::Video(..)))
+            && self.video_fits(self.cold_media().map(|(_, _, bytes)| bytes).sum())
+        {
+            self.pressure.retain(|key, _| {
+                if matches!(key, ImageKey::Video(..)) {
+                    self.entries.remove(key);
+                    return false;
+                }
+                true
+            });
+        }
     }
 
     pub fn take_video(&mut self, key: &ImageKey) -> Option<VideoLoad> {
@@ -255,7 +351,7 @@ impl MediaStore {
                 && entry.presentation.failed()
             {
                 self.retained -= p.bytes;
-                self.video_budget.retiring(&p.image);
+                self.video_budget.retiring(&p.image, true);
                 self.retired.push(p.image.clone());
                 entry.state = ImageState::Failed(DEVICE.into());
             }
