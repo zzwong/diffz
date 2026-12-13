@@ -87,6 +87,181 @@ fn marker_range_stops_once_in_each_direction_and_joins_other_endpoints(cx: &mut 
 }
 
 #[gpui_kit::test]
+fn marker_range_tracks_the_last_projected_line_as_context_loads(cx: &mut TestAppContext) {
+    let (app, cx) = setup(cx);
+    let mut opened = review();
+    opened.snapshot.comments.clear();
+    let mut report = finding(Right, 22, 30, Severity::Warning);
+    report.source = "check".into();
+    install(&app, cx, opened, vec![report]);
+    cx.update(|w, c| {
+        let view = app.read(c).viewport.as_ref().unwrap().clone();
+        for (start, count, stop) in [(25, 0, 24), (25, 3, 27), (28, 5, 30)] {
+            if count > 0 {
+                view.borrow_mut().insert_context(
+                    0,
+                    false,
+                    start - 11,
+                    start,
+                    vec!["more".into(); count],
+                );
+            }
+            for key in ["m", "m", "shift-m"] {
+                w.press(key, c);
+                let v = view.borrow();
+                assert_eq!(v.selection.as_ref().unwrap().end.line, stop);
+                assert_eq!(v.last.as_ref().unwrap().markers.len(), 1);
+                assert!(v.marker_label().unwrap().contains("1 annotation, Warning"));
+            }
+            w.press("enter", c);
+            let a = app.read(c);
+            let panel = a.marker_panel.as_ref().unwrap();
+            assert_eq!(panel.report, (stop > 24).then_some(0));
+            assert!(
+                a.marker_name(&panel.choices[0])
+                    .unwrap()
+                    .1
+                    .ends_with(&Right.span(22, 30))
+            );
+            w.press("escape", c);
+            assert!(app.read(c).diff_focus.is_focused(w));
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn marker_enter_reads_an_unmarked_line_with_or_without_the_report_end(cx: &mut TestAppContext) {
+    let (app, cx) = setup(cx);
+    for end in [24, 30] {
+        install(
+            &app,
+            cx,
+            review(),
+            vec![finding(Right, 22, end, Severity::Info)],
+        );
+        cx.update(|w, c| {
+            let view = app.read(c).viewport.as_ref().unwrap().clone();
+            w.press("m", c);
+            w.press("shift-down", c);
+            assert!(!view.borrow().selected_marker());
+            w.press("enter", c);
+            let a = app.read(c);
+            assert_eq!(
+                a.marker_panel.as_ref().unwrap().choices,
+                [Target::Report(0), Target::NewComment(Right, 22)]
+            );
+            w.press("enter", c);
+            assert_eq!(app.read(c).marker_panel.as_ref().unwrap().report, Some(0));
+            w.press("escape", c);
+            assert!(app.read(c).diff_focus.is_focused(w));
+            w.press("c", c);
+            let s = app.read(c).line_context.as_ref().unwrap();
+            assert_eq!((s.start.line, s.end.line), (21, 22));
+            w.press("escape", c);
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn marker_range_spans_gaps_without_borrowing_an_adjacent_line_or_lane(cx: &mut TestAppContext) {
+    let (app, cx) = setup(cx);
+    let mut opened = review();
+    let patch = concat!(
+        "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n",
+        "@@ -11,2 +22,2 @@\n-old\n+new\n first\n",
+        "@@ -19,2 +30,2 @@\n-last\n+next\n end\n",
+    );
+    opened.snapshot = Snapshot::new(
+        "Two hunks".into(),
+        parse_patch(patch.as_bytes(), Default::default()).unwrap(),
+        None,
+        vec![],
+    );
+    install(
+        &app,
+        cx,
+        opened,
+        vec![
+            finding(Right, 24, 29, Severity::Error),
+            finding(Right, 32, u32::MAX, Severity::Error),
+            finding(Left, 13, 18, Severity::Error),
+        ],
+    );
+    cx.update(|_, c| {
+        app.update(c, |a, _| {
+            assert!(!a.viewport.as_ref().unwrap().borrow().has_markers());
+            a.annotator_results = vec![
+                finding(Left, 11, u32::MAX, Severity::Warning),
+                finding(Right, 22, 29, Severity::Info),
+            ];
+            a.merge_annotations();
+        });
+    });
+    cx.update(|_, c| {
+        let mut v = app.read(c).viewport.as_ref().unwrap().borrow_mut();
+        for split in [false, true] {
+            v.configure(split, true, 14.);
+            v.selection = None;
+            for (side, line) in [(Right, 23), (Left, 20), (Right, 23)] {
+                v.step_marker(true).unwrap();
+                let end = &v.selection.as_ref().unwrap().end;
+                assert_eq!((end.side, end.line), (side, line));
+                let expected = match (side, split) {
+                    (Left, _) => vec![Target::Report(0)],
+                    (Right, true) => vec![Target::Report(1)],
+                    (Right, false) => vec![Target::Report(0), Target::Report(1)],
+                };
+                assert_eq!(v.marker_targets(), expected);
+                let count = if expected.len() == 2 {
+                    "2 items"
+                } else {
+                    "1 item"
+                };
+                assert!(v.marker_label().unwrap().contains(count));
+            }
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn marker_discard_repaints_the_revealed_opener_without_opening_a_panel(cx: &mut TestAppContext) {
+    let (app, cx) = setup(cx);
+    let mut opened = long_review(false);
+    saved(&mut opened, 25);
+    let draft = &opened.drafts[0];
+    let pending = (draft.snapshot.clone(), draft.id.clone());
+    install(&app, cx, opened, vec![]);
+    let notified = std::rc::Rc::new(std::cell::Cell::new(false));
+    let _observer = cx.update(|w, c| {
+        w.press("m", c);
+        app.update(c, |a, _| {
+            a.pending_discard = Some(pending);
+            a.viewport.as_ref().unwrap().borrow_mut().scroll(0., 900.);
+        });
+        w.render_frame(c);
+        assert!(
+            !app.read(c)
+                .viewport
+                .as_ref()
+                .unwrap()
+                .borrow()
+                .marker_visible()
+        );
+        let observed = notified.clone();
+        w.observe(&app, c, move |_, _, _| observed.set(true))
+    });
+    cx.update(|w, c| app.update(c, |a, c| assert!(a.open_marker(w, c))));
+    assert!(notified.get());
+    cx.update(|w, c| {
+        w.render_frame(c);
+        let a = app.read(c);
+        assert_eq!(a.panel, Panel::None);
+        assert!(a.diff_focus.is_focused(w));
+        assert!(a.viewport.as_ref().unwrap().borrow().marker_visible());
+    });
+}
+
+#[gpui_kit::test]
 fn marker_information_names_the_report_and_the_stop(cx: &mut TestAppContext) {
     let (app, cx) = setup(cx);
     let report = finding(Right, 10, 80, Severity::Info);

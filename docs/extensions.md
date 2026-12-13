@@ -233,7 +233,8 @@ pub trait Annotator: Send + Sync {
 
 Surfaces:
 
-- A severity-coloured bar at the left edge of each annotated line.
+- One [gutter marker](design.md#line-markers) at the last line of the range
+  shown on that side of the diff. Enter opens annotations from any covered line.
 - Annotations covering the selected lines, listed in the line panel above the
   draft box; file annotations show with file comments.
 - A severity-coloured count badge per file in the file tree.

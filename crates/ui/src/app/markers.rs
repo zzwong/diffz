@@ -127,7 +127,9 @@ impl Workbench {
         if choices.is_empty() {
             return false;
         }
-        v.reveal_marker_opener();
+        if v.reveal_marker_opener() {
+            cx.notify();
+        }
         let direct = matches!(choices.as_slice(), [Target::Draft(_) | Target::Thread(_)]);
         if !direct {
             choices.extend(v.comment_choices());
