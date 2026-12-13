@@ -93,7 +93,7 @@ impl Workbench {
                 let focused = self.panel_focus.is_focused(window);
                 let layout = (window.viewport_size(), focused);
                 if self.appearance_layout.replace(layout) != Some(layout) && focused {
-                    self.reveal_appearance(window, cx);
+                    self.reveal_appearance();
                 }
                 self.appearance_panel(&mut body, focused, skin, cx)
             }
@@ -125,7 +125,14 @@ impl Workbench {
             _ => Modal::Sheet,
         };
         let this = cx.entity().downgrade();
-        let mut frame = modal("panel", title, width, skin)
+        // GPUI keeps a pending pointer press by element ID. A reopened picker
+        // can have a different theme at the same row before the next frame.
+        let id = if self.panel == Panel::Themes {
+            ElementId::from(("appearance-panel", self.appearance_generation))
+        } else {
+            ElementId::from("panel")
+        };
+        let mut frame = modal(id, title, width, skin)
             .focus(&self.panel_focus)
             // The workbench turns Esc into Cancel, which also puts focus back.
             .esc_handled_elsewhere()
@@ -339,6 +346,7 @@ impl Workbench {
                         .bg(theme.accent),
                 )
         };
+        let generation = self.appearance_generation;
         let choice = |index: usize, label: SharedString, active: bool| {
             list_row(("appearance", index), label, skin)
                 .on(ON)
@@ -347,7 +355,11 @@ impl Workbench {
                 .cursor(focused && self.appearance_index == index)
                 .current(active)
                 .checked(active)
-                .on_click(cx.listener(move |a, _, w, c| a.choose_appearance(index, w, c)))
+                .on_click(cx.listener(move |a, _, w, c| {
+                    if a.appearance_generation == generation {
+                        a.choose_appearance(index, w, c);
+                    }
+                }))
         };
         body.push(
             section_label("file-icon-color", "Use Color for File Icons", skin, ON)
