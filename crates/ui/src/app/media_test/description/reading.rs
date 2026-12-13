@@ -82,31 +82,158 @@ fn panel_reading_mouse_load_keeps_the_disclosed_picture_in_place(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
-fn panel_reading_source_reveals_once_and_wheel_hidden_pictures_are_inert(cx: &mut TestAppContext) {
+fn panel_reading_wheel_hidden_picture_opens_from_memory_on_first_press(cx: &mut TestAppContext) {
     let body = "![Lake](https://example.org/lake)\n\n".repeat(14);
-    let (app, v) = open(cx, &body, Arc::new(Blobs::default()));
+    let blobs = Arc::new(Blobs::default());
+    let (app, v) = open(cx, &body, blobs.clone());
     v.update(|w, c| {
         w.press("end", c);
         w.press("left", c);
         w.click(("evidence-source", 0usize), c);
     });
     settle(v);
+    let id = |v: &VisualTestContext| {
+        app.read_with(v, |a, _| a.media.picture_preview(0).unwrap().image.id)
+    };
+    let original = id(v);
+    for key in ["enter", "space"] {
+        v.update(|w, c| {
+            revealed(w, 0);
+            w.scroll(
+                DESCRIPTION,
+                ScrollDelta::Pixels(point(px(0.), px(-1800.))),
+                c,
+            );
+        });
+        settle(v);
+        let reads = blobs.images.lock().unwrap().len();
+        v.update(|w, c| {
+            let image = w.find(("description-image", 0usize));
+            assert!(!image.visible());
+            assert_eq!(image.focused(), Some(true));
+            w.press(key, c);
+            assert!(app.read(c).media.viewer_focus.is_focused(w));
+        });
+        settle(v);
+        assert_eq!(id(v), original);
+        v.update(|w, c| w.press("escape", c));
+        settle(v);
+        v.update(|w, _| revealed(w, 0));
+        assert_eq!(id(v), original);
+        assert_eq!(blobs.images.lock().unwrap().len(), reads);
+    }
+}
+
+#[gpui_kit::test]
+fn hidden_evidence_single_opens_once_from_memory_and_escape_reveals_it(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let body = format!(
+        "![Sunset](https://example.org/sky)\n\n{}",
+        "![Map](https://images.example.org/map)\n\n".repeat(8)
+    );
+    let (app, v) = open(cx, &body, blobs.clone());
+    let image = ("description-image", 0usize);
+    let original = v.update(|w, c| {
+        w.press("left", c);
+        for _ in 0..3 {
+            w.press("tab", c);
+        }
+        app.read(c).media.picture_preview(0).unwrap().image.id
+    });
+    for key in ["enter", "space"] {
+        v.update(|w, c| w.press("end", c));
+        settle(v);
+        v.update(|w, c| {
+            assert_eq!(w.find(image).focused(), Some(true));
+            assert!(!w.find(image).visible());
+            w.press(key, c);
+            assert!(app.read(c).media.viewer_focus.is_focused(w));
+            assert_eq!(
+                app.read(c).media.store.as_ref().unwrap().viewer_pair(),
+                None
+            );
+        });
+        settle(v);
+        v.update(|w, c| w.press("escape", c));
+        settle(v);
+        v.update(|w, c| {
+            let mat = w.find(image);
+            assert_eq!(mat.focused(), Some(true));
+            let ring = mat.bounds().dilate(px(3.));
+            assert_eq!(w.find(EVIDENCE).bounds().intersect(&ring), ring);
+            assert_eq!(
+                app.read(c).media.picture_preview(0).unwrap().image.id,
+                original
+            );
+        });
+        assert_eq!(blobs.images.lock().unwrap().len(), 1);
+        assert!(blobs.reads.lock().unwrap().is_empty());
+    }
+}
+
+#[gpui_kit::test]
+fn wheel_hidden_evidence_pair_still_requires_a_visible_opener(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let body = format!(
+        "![Before](https://example.org/a)\n\n![After](https://example.org/b)\n\n{}",
+        "![Map](https://images.example.org/map)\n\n".repeat(8)
+    );
+    let (app, v) = open(cx, &body, blobs.clone());
     v.update(|w, c| {
-        revealed(w, 0);
-        w.scroll(
-            DESCRIPTION,
-            ScrollDelta::Pixels(point(px(0.), px(-1800.))),
-            c,
-        );
+        w.press("left", c);
+        for _ in 0..3 {
+            w.press("tab", c);
+        }
+        assert_eq!(app.read(c).media.approved_pair(0), Some([0, 1]));
+        w.press("end", c);
     });
     settle(v);
+    let reads = blobs.images.lock().unwrap().len();
     v.update(|w, c| {
-        let image = ("description-image", 0usize);
-        assert!(!w.find(image).visible());
+        let image = w.find(("description-image", 0usize));
+        assert_eq!(image.focused(), Some(true));
+        assert!(!image.visible());
         w.press("enter", c);
         assert!(app.read(c).media.viewer.is_none());
-        assert!(!w.find(image).visible());
     });
+    settle(v);
+    assert_eq!(blobs.images.lock().unwrap().len(), reads);
+}
+
+#[gpui_kit::test]
+fn a_ready_picture_press_cannot_cross_panels_or_transfer_to_a_new_texture(cx: &mut TestAppContext) {
+    let blobs = Arc::new(Blobs::default());
+    let body = "![Lake](https://example.org/lake)";
+    let (app, v) = open(cx, body, blobs.clone());
+    let image = ("description-image", 0usize);
+    let (at, original) = v.update(|w, c| {
+        first_picture(w, c);
+        geometry::down(w, c, "enter", false);
+        let id = app.read(c).media.picture_preview(0).unwrap().image.id;
+        app.update(c, |a, c| {
+            a.choose_kind(ContextKind::Evidence, w, c);
+            a.choose_kind(ContextKind::Description, w, c);
+        });
+        first_picture(w, c);
+        geometry::up(w, c, "enter");
+        assert!(app.read(c).media.viewer.is_none());
+        (w.find(image).bounds().center(), id)
+    });
+    assert_eq!(blobs.images.lock().unwrap().len(), 1);
+    v.simulate_mouse_down(at, MouseButton::Left, Default::default());
+    refresh_pr(v, &app, &blobs, review(body).snapshot);
+    settle(v);
+    v.simulate_mouse_up(at, MouseButton::Left, Default::default());
+    v.update(|w, c| {
+        assert_eq!(w.find(image).bounds().center(), at);
+        assert!(app.read(c).media.viewer.is_none());
+        let next = app.read(c).media.picture_preview(0).unwrap().image.id;
+        assert_ne!(original, next);
+        w.click(image, c);
+        assert!(app.read(c).media.viewer_focus.is_focused(w));
+        assert_eq!(app.read(c).media.picture_preview(0).unwrap().image.id, next);
+    });
+    assert_eq!(blobs.images.lock().unwrap().len(), 2);
 }
 
 #[gpui_kit::test]

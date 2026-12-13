@@ -159,8 +159,11 @@ The complete option list is `diffz --help`; `diffz --doctor` reports which
 external tools the machine has. On Linux it reports the path to optional
 `ffmpeg` and the H.264 decoder it lists. Use a trusted `PATH`: `--doctor` runs
 `ffmpeg -hide_banner -decoders` to check the list, not whether decoding works.
-Desktop startup does not look for `ffmpeg`. The [video decoder](docs/video.md)
-accepts only in-memory bytes. Review cards still link to the pull request.
+The desktop runs that check in the background for the first eligible GitHub
+MP4 upload, not at startup. With a listed decoder, Description offers **Load**
+for each eligible upload. The [video decoder](docs/video.md) reads only in-memory
+bytes and shows a still for supported recordings. **Open in Browser** opens the
+pull request, not the upload.
 
 diffz treats repository contents as read-only. It never checks out, stages, or
 writes to them. Network requests run through external tools: `gh` and `glab`

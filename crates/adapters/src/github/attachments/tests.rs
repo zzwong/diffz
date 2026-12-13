@@ -6,6 +6,7 @@ use response::{Reply, parse};
 fn stops_between_hops_and_before_an_expired_read() {
     let cancel = Cancellation::default();
     let mut read = Read {
+        kind: Kind::Image,
         cancel: &cancel,
         deadline: Instant::now() + Duration::from_secs(1),
         bytes: 100,
@@ -150,7 +151,7 @@ fn framing_status_type_magic_and_size_must_agree() {
         )
     };
     let head = format!("200 OK\r\n{valid}");
-    assert!(matches!(reply(&head, jpeg), Ok(Reply::Image(_))));
+    assert!(matches!(reply(&head, jpeg), Ok(Reply::Body(_))));
     assert!(reply(&head, b"<html>oops!").is_err());
     assert!(reply(&head, b"\xff\xd8\xff\xc0\0\x07\x08\xff\x02\0\x03").is_err());
     for status in [

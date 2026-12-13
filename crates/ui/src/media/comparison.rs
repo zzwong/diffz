@@ -167,7 +167,6 @@ impl Comparison {
     }
 
     /// A reversal makes the displayed blend the requested result again.
-    /// Keep it and the cancelled worker's charge until that worker returns.
     pub(super) fn make_room(&mut self, store: &mut MediaStore, bytes: u64) {
         if let Some(old) = &self.displayed
             && Some(old.op) != self.mode.operation(self.percent)

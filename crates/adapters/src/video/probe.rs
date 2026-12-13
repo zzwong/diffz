@@ -1,6 +1,6 @@
 //! Only discovery waits for initialization. A cache read can miss an in-flight probe.
 use super::{ffmpeg_in, process, stream::Ffmpeg};
-use diffz_core::media::video::Decoder;
+use diffz_core::{media::video::Decoder, provider::Cancellation};
 use std::{
     ffi::OsStr,
     path::{Path, PathBuf},
@@ -18,12 +18,20 @@ struct Installation {
 }
 
 impl Probe {
-    pub(super) fn discover(&self, path: &OsStr) -> Option<(&Path, Option<&'static str>)> {
+    pub(super) fn pending(&self) -> bool {
+        self.0.get().is_none()
+    }
+
+    pub(super) fn discover(
+        &self,
+        path: &OsStr,
+        shutdown: &Cancellation,
+    ) -> Option<(&Path, Option<&'static str>)> {
         let found = self
             .0
             .get_or_init(|| {
                 let path = ffmpeg_in(path)?;
-                let decoder = process::decoders(&path)
+                let decoder = process::decoders(&path, shutdown)
                     .ok()
                     .and_then(|list| select(&list))
                     .map(|codec| {

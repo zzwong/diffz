@@ -30,7 +30,7 @@ fn only_bare_upload_lines_become_video_names() {
     };
     let [
         Passage::Text(a),
-        Passage::Video { offset, name },
+        Passage::Video { offset, name, .. },
         Passage::Text(b),
         Passage::Video { name: second, .. },
         Passage::Video { name: third, .. },
@@ -570,19 +570,23 @@ fn withheld_references_survive_a_video_between_label_and_definition() {
         "[![Still](https://example.org/preview.png?jwt=X)][guide]\n\n{VIDEO}\n\n[guide]: {guide} \"Guide <!--version-->\""
     );
     let stored = filter_media(&raw, |url| url.contains("?jwt="));
-    let parts = blocks(&review(&stored));
+    let snapshot = review(&stored);
+    let parts = blocks(&snapshot);
     let [Block::WithVideos(passages)] = parts.as_slice() else {
         panic!()
     };
     let [
         Passage::Text(label),
-        Passage::Video { offset, .. },
+        Passage::Video { offset, source, .. },
         Passage::Text(tail),
     ] = passages.as_slice()
     else {
         panic!()
     };
     assert_eq!(*offset, stored.find(VIDEO).unwrap());
+    assert_eq!(source.offset(), *offset);
+    assert_eq!(source.number(), 1);
+    assert_eq!(source.address(&snapshot), Some(VIDEO));
     let parse = |s| markdown::to_mdast(s, &markdown::ParseOptions::gfm()).unwrap();
     let tree = parse(label);
     assert_eq!(preview_destinations(&tree), [guide]);

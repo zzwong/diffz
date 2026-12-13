@@ -1,9 +1,12 @@
 use super::{ContextKind, PanelList};
 use crate::{
     app::Workbench,
-    design::{DescriptionImage, ImageMat, SPACE_8, Shown, description_text, description_video},
+    design::{
+        DescriptionImage, ImageMat, PosterAction, PosterCard, SPACE_8, Shown, description_text,
+        description_video,
+    },
     media::{
-        Description, ImageKey, ImageState, Occurrence, Part, Section, ViewerAt, project,
+        Description, ImageKey, ImageState, Occurrence, Part, Section, ViewerAt,
         projects_description,
     },
     theme::Ground,
@@ -86,17 +89,18 @@ impl Workbench {
         }
         self.media.store_for(&snapshot);
         self.media.description = Some(Description::new());
-        let services = self.services.clone();
+        let projection =
+            self.media
+                .project_description(snapshot.clone(), self.services.clone(), cx);
+        let epoch = self.media.description_epoch;
         cx.spawn(async move |this, cx| {
-            let current = snapshot.clone();
-            let parts = cx
-                .background_spawn(async move { project(&snapshot, &*services) })
-                .await;
+            let parts = projection.await;
             let _ = this.update(cx, |app, cx| {
                 if app
                     .active
                     .as_ref()
-                    .is_some_and(|a| Arc::ptr_eq(&a.snapshot, &current))
+                    .is_some_and(|a| Arc::ptr_eq(&a.snapshot, &snapshot))
+                    && app.media.description_epoch == epoch
                     && let Some(d) = &mut app.media.description
                 {
                     d.install(parts, cx);
@@ -173,6 +177,7 @@ impl Workbench {
             .flex_col()
             .gap(SPACE_8);
         let mut eligible = Vec::new();
+        let mut videos = Vec::new();
         let evidence = self.shown_kind() == ContextKind::Evidence;
         let indices = description.pictures.as_deref().unwrap_or_default();
         let parts = description
@@ -202,7 +207,28 @@ impl Workbench {
                             Section::Video {
                                 offset,
                                 name,
+                                poster: Some(offer),
+                                ..
+                            } => {
+                                let epoch = self.media.description_epoch;
+                                let key = ImageKey::Video(epoch, *offset);
+                                let anchor = crate::design::AnchorSlot::new();
+                                videos.push((anchor.clone(), key));
+                                let card = self
+                                    .poster_card(name, offer, list, frame, cx)
+                                    .relative()
+                                    .child(anchor.probe())
+                                    .test_support();
+                                group.child(
+                                    list.item(("description-video", *offset), card)
+                                        .guarded_by_child(),
+                                )
+                            }
+                            Section::Video {
+                                offset,
+                                name,
                                 focus,
+                                poster: None,
                                 press: exposure,
                             } => {
                                 let handle = focus.clone();
@@ -244,9 +270,17 @@ impl Workbench {
                         Some(side) => format!("{n}. {side}"),
                         None => format!("Image {n}"),
                     });
-                    let ready = matches!(mat, ImageMat::Ready(_));
-                    let paired = (evidence && self.media.approved_pair(i).is_some() && ready)
-                        .then(|| format!("Before and After · {title}"));
+                    let texture = match &mat {
+                        ImageMat::Ready(picture) => Some(picture.image.id),
+                        _ => None,
+                    };
+                    let ready = texture.is_some();
+                    let pair = if evidence && ready {
+                        self.media.approved_pair(i)
+                    } else {
+                        None
+                    };
+                    let paired = pair.map(|_| format!("Before and After · {title}"));
                     let load = matches!(mat, ImageMat::Load(..));
                     let image = DescriptionImage {
                         index: i,
@@ -268,8 +302,12 @@ impl Workbench {
                     };
                     let handle = p.focus.clone();
                     let click = cx.listener(move |app, event, window, cx| {
-                        if accepted(app, event, window, &handle) {
-                            app.activate_picture(i, load, window, cx);
+                        if accepted(app, event, window, &handle)
+                            && texture.is_none_or(|id| {
+                                matches!(app.media.image_state(i), Some(ImageState::Ready(r)) if r.image.id == id)
+                            })
+                        {
+                            app.activate_picture(i, load, pair, window, cx);
                         }
                     });
                     let mut block = image
@@ -281,12 +319,18 @@ impl Workbench {
                         eligible.push((mat, i));
                     }
                     let requested = reveal.as_ref().is_some_and(|(f, _)| f == &p.focus);
+                    // A new texture at the same occurrence must not inherit a
+                    // pending click from the previous one.
+                    let block = match texture {
+                        Some(id) => block.id(("picture-texture", id.0)).into_any_element(),
+                        None => block.into_any_element(),
+                    };
                     let item = list
                         .item(("description-item", i), block)
                         .destination(&p.focus, requested);
-                    // Load guards its disclosure, which can fit even when the
-                    // mat does not. A ready picture is itself the action.
-                    let item = if ready {
+                    // An Evidence pair can read its partner. Keep the guard even
+                    // while approval is pending. An unpaired opener only pins memory.
+                    let item = if ready && evidence && description.pair(i).is_some() {
                         item.focus_list_when_hidden()
                     } else {
                         item.guarded_by_child()
@@ -305,7 +349,7 @@ impl Workbench {
         }
         // The scroll clip, not the preferred panel width or an estimated row
         // count, determines demand. Query after layout on every scroll frame.
-        // A comparison can release space without moving a single mat.
+        // Space can free up without moving a single mat.
         let previous = description.visible.clone();
         let retry = self.media.store.as_ref().is_some_and(|store| {
             previous.iter().any(|&i| {
@@ -313,6 +357,8 @@ impl Workbench {
                 store.state(&key).is_none() || store.can_retry(&key)
             })
         });
+        let previous_videos = description.visible_videos.clone();
+        let scroll = list.scroll.clone();
         let this = cx.weak_entity();
         column
             .on_key_down(cx.listener(move |app, event, window, _| {
@@ -329,12 +375,36 @@ impl Workbench {
                     .iter()
                     .filter_map(|(mat, i)| mat.bounds()?.intersects(&clip).then_some(*i))
                     .collect();
-                if previous != visible || retry {
+                let visible_videos: Vec<_> = videos
+                    .iter()
+                    .filter(|(anchor, _)| anchor.bounds().is_some_and(|b| b.intersects(&clip)))
+                    .map(|(_, key)| key.clone())
+                    .collect();
+                let pictures_changed = previous != visible || retry;
+                let videos_changed = previous_videos != visible_videos;
+                if pictures_changed || videos_changed {
                     let this = this.clone();
+                    let scroll = scroll.clone();
+                    let offset = scroll.offset();
                     window.defer(cx, move |window, cx| {
                         let _ = this.update(cx, |app, cx| {
                             if current(app, window) {
-                                let jobs = app.media.panel_jobs(visible);
+                                // A clipped activation can reveal a card before an older
+                                // scroll measurement runs. Don't cancel a fresh Load.
+                                if videos_changed && scroll.offset() == offset {
+                                    app.media.description.as_mut().unwrap().visible_videos =
+                                        visible_videos.clone();
+                                    app.media
+                                        .store
+                                        .as_mut()
+                                        .unwrap()
+                                        .visible_videos(visible_videos);
+                                }
+                                let jobs = if pictures_changed {
+                                    app.media.panel_jobs(visible)
+                                } else {
+                                    vec![]
+                                };
                                 let snapshot = app.active.as_ref().unwrap().snapshot.clone();
                                 app.run_media_jobs(&snapshot, jobs, cx);
                                 cx.notify();
@@ -344,6 +414,108 @@ impl Workbench {
                 }
             })
             .into_any_element()
+    }
+
+    fn poster_card(
+        &self,
+        name: &str,
+        offer: &crate::media::PosterOffer,
+        list: &PanelList,
+        frame: Option<(u64, u64)>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let current = move |app: &Self, window: &Window| {
+            frame.is_some()
+                && app.description_frame(window) == frame
+                && app.shown_kind() == ContextKind::Description
+        };
+        let press = cx.listener(move |app, handle: &FocusHandle, w, _| {
+            if current(app, w)
+                && let Some(d) = &mut app.media.description
+            {
+                d.press(handle);
+            }
+        });
+        let prompt = offer.prompt.clone();
+        let load = offer.actions.load.clone();
+        let open = offer.actions.open.clone();
+        let click = cx.listener(
+            move |app, (action, event): &(PosterAction, ClickEvent), w, cx| {
+                let handle = match action {
+                    PosterAction::Load => &load,
+                    PosterAction::Open => &open,
+                };
+                if !current(app, w)
+                    || !app
+                        .media
+                        .description
+                        .as_mut()
+                        .is_some_and(|d| d.accepts(event, handle))
+                {
+                    return;
+                }
+                let Some(url) = ReviewUrl::current(app) else {
+                    return;
+                };
+                open.focus(w, cx);
+                match action {
+                    PosterAction::Open => url.open(cx),
+                    PosterAction::Load => app.load_poster(&prompt, cx),
+                }
+            },
+        );
+        let mat = self
+            .media
+            .store
+            .as_ref()
+            .unwrap()
+            .poster(self.media.description_epoch, &offer.prompt);
+        PosterCard {
+            offset: offer.prompt.source.offset(),
+            number: offer.prompt.source.number(),
+            name,
+            actions: &offer.actions,
+            mat,
+        }
+        .draw(
+            &list.scroll,
+            self.skin(),
+            press,
+            move |action, event, w, cx| click(&(action, event.clone()), w, cx),
+        )
+    }
+
+    fn load_poster(
+        &mut self,
+        prompt: &diffz_core::review_details::description::VideoPrompt,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(snapshot) = self.active.as_ref().map(|a| a.snapshot.clone()) else {
+            return;
+        };
+        let epoch = self.media.description_epoch;
+        let Some(description) = &self.media.description else {
+            return;
+        };
+        let Some(offer) = description.posters().find(|o| &o.prompt == prompt) else {
+            return;
+        };
+        let source = &offer.prompt.source;
+        if source.address(&snapshot).is_none()
+            || !description
+                .visible_videos
+                .contains(&ImageKey::Video(epoch, source.offset()))
+        {
+            return;
+        }
+        let jobs = self
+            .media
+            .store
+            .as_mut()
+            .unwrap()
+            .approve_video(epoch, source, prompt.clone());
+        self.run_media_jobs(&snapshot, jobs, cx);
+        cx.notify();
     }
 
     fn image_mat(&self, i: usize, image: &Occurrence, scroll: &ScrollHandle) -> ImageMat {
@@ -367,6 +539,7 @@ impl Workbench {
         &mut self,
         i: usize,
         load: bool,
+        painted_pair: Option<[usize; 2]>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -386,6 +559,10 @@ impl Workbench {
                 .media
                 .approved_pair(i)
                 .filter(|_| self.shown_kind() == ContextKind::Evidence);
+            // Never turn a single-picture press into a partner request on release.
+            if pair != painted_pair {
+                return;
+            }
             let store = self.media.store.as_mut().unwrap();
             if let Some(pair) = pair {
                 let jobs = store.pin_pair(pair);

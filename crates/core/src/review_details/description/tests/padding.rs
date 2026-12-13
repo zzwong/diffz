@@ -136,7 +136,7 @@ fn padded_lines_keep_paragraphs_and_original_image_and_card_offsets() {
         panic!("expected two pictures with prose between them")
     };
     assert!(
-        matches!(&prose[..], [Passage::Text(t), Passage::Video { offset, name }]
+        matches!(&prose[..], [Passage::Text(t), Passage::Video { offset, name, .. }]
         if t == "\n\nÉté.\r\nVideo unavailable\r\nAfter.\r\n"
             && *offset == raw.rfind(VIDEO).unwrap() && name == "sunset.mp4")
     );

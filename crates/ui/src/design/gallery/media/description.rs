@@ -29,6 +29,69 @@ impl Gallery {
         )
     }
 
+    pub(super) fn poster_specimen(&self, picture: &Picture, cx: &mut Context<Self>) -> Div {
+        use diffz_core::review_details::description::VideoRoute;
+        let skin = self.skin();
+        let samples = self
+            .posters
+            .iter()
+            .enumerate()
+            .map(|(index, (actions, anchor))| {
+                let mat = match index {
+                    0 if !self.poster_loaded => PosterMat::Load(VideoRoute {
+                        host: "github.com",
+                        redirects: &[
+                            "user-images.githubusercontent.com",
+                            "private-user-images.githubusercontent.com",
+                        ],
+                    }),
+                    2 => PosterMat::Failed("This video format or timing isn’t supported.".into()),
+                    _ => PosterMat::Ready {
+                        image: picture.image.clone(),
+                        preview: picture.preview,
+                        presentation: Default::default(),
+                        duration: (index == 1).then_some(4250),
+                    },
+                };
+                let press = Self::act(cx, move |g, action, w, cx| {
+                    match action {
+                        PosterAction::Load => g.poster_loaded = true,
+                        PosterAction::Open => g.poster_opened = true,
+                    }
+                    g.posters[index].0.open.focus(w, cx);
+                });
+                let card = PosterCard {
+                    offset: index + 1,
+                    number: index + 1,
+                    name: "sunset.mp4",
+                    actions,
+                    mat,
+                };
+                pane(
+                    skin,
+                    MEDIA_STACK_BELOW / 2.,
+                    card.draw(
+                        &self.scroll,
+                        skin,
+                        |_, _, _| {},
+                        move |action, _, w, c| press(action, w, c),
+                    ),
+                )
+                .relative()
+                .child(anchor.probe())
+            });
+        specimen(
+            "Video previews",
+            Some(if self.poster_opened {
+                "Action received. No browser opened."
+            } else {
+                "Load uses a bundled still. Only the second video has a known duration."
+            }),
+            skin,
+            div().flex().flex_wrap().gap(SPACE_12).children(samples),
+        )
+    }
+
     pub(super) fn description_specimen(&self, picture: &Picture, cx: &mut Context<Self>) -> Div {
         let skin = self.skin();
         let ready = || ImageMat::Ready(picture.description_preview());

@@ -249,6 +249,7 @@ impl Prose {
 
     pub fn video(
         &mut self,
+        review: &super::Arc<super::Snapshot>,
         body: &str,
         text: &mut String,
         offset: usize,
@@ -279,6 +280,13 @@ impl Prose {
         self.parts.push(Passage::Video {
             offset,
             name: name.into(),
+            source: super::VideoSource {
+                literal: super::Source {
+                    review: super::Arc::downgrade(review),
+                    address: offset..video.end,
+                },
+                number: self.cards,
+            },
         });
         let tail = &body[video.end..paragraph_end];
         let rest = tail.trim_start_matches([' ', '\t', '\r', '\n']);

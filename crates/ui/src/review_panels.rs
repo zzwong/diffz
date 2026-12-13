@@ -226,6 +226,15 @@ impl Workbench {
         } else {
             (Vec::new(), None)
         };
+        // Opposite scroll inputs can restore the painted offset before the
+        // next frame. Cancel the press on input, not just on a layout change.
+        let interrupt_posters = move |app: &Self| {
+            if shown == ContextKind::Description
+                && let Some(d) = &app.media.description
+            {
+                d.interrupt_posters();
+            }
+        };
         let key_list = list.cloned();
         div()
             .id("review-overview")
@@ -259,6 +268,7 @@ impl Workbench {
                         if e.keystroke.modifiers.modified() || !list.scroll_key(key, w, c) {
                             return;
                         }
+                        interrupt_posters(a);
                     }
                 }
                 c.stop_propagation();
@@ -282,6 +292,7 @@ impl Workbench {
                     .min_h_0()
                     .overflow_y_scroll()
                     .test_support()
+                    .on_scroll(cx.listener(move |app, _, _, _| interrupt_posters(app)))
                     .when_some(list, |d, list| {
                         list.track_input(d.track_scroll(&list.scroll).track_focus(&list.focus))
                     })

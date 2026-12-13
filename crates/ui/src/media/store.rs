@@ -11,6 +11,7 @@
 //! File keys use a side, not a blob's object ID: Git records no object ID for a renamed
 //! file whose content is unchanged or for an untracked file, and the blob read does not
 //! report the ID it resolved. The store belongs to one snapshot, so the key needs no snapshot.
+mod video;
 use diffz_core::{
     domain::{FileId, Side, SnapshotId},
     media::{ImageFacts, ImageFormat, MediaError, PreviewSize},
@@ -21,6 +22,7 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::Arc,
 };
+pub(crate) use video::*;
 
 /// Decoded pixels a review keeps before it retires the image shown least recently.
 pub(crate) const RETAINED_BYTES: u64 = 192 * 1024 * 1024;
@@ -33,6 +35,8 @@ pub(crate) const MAX_IN_FLIGHT: usize = 2;
 pub(super) struct DecodeSlots {
     permits: Arc<smol::lock::Semaphore>,
     running: Arc<std::sync::RwLock<()>>,
+    // Discovery is cached process-wide. Closing one review must not cancel it for another.
+    pub(super) shutdown: Cancellation,
 }
 
 impl gpui_kit::Global for DecodeSlots {}
@@ -42,6 +46,7 @@ impl Default for DecodeSlots {
         Self {
             permits: Arc::new(smol::lock::Semaphore::new(MAX_IN_FLIGHT)),
             running: Arc::default(),
+            shutdown: Cancellation::default(),
         }
     }
 }
@@ -90,6 +95,8 @@ pub(crate) enum ImageKey {
     },
     /// Index in this generation's projection, never an address or file path.
     Description(usize),
+    /// Description epoch and original Markdown byte offset.
+    Video(u64, usize),
 }
 
 /// A decoded image ready to paint.
@@ -117,6 +124,7 @@ impl Ready {
 pub(crate) enum ImageState {
     Pending,
     Ready(Ready),
+    Poster(StoredPoster),
     /// The file does not exist on this side.
     Missing,
     /// The file is over a limit or is not a drawable image. `bytes` is its size when known,
@@ -139,6 +147,7 @@ pub(crate) enum ImageState {
 #[derive(Debug)]
 pub(crate) enum Outcome {
     Decoded(Ready),
+    Poster(VideoResult),
     Missing,
     Refused {
         error: MediaError,
@@ -179,6 +188,9 @@ pub(crate) struct MediaStore {
     entries: HashMap<ImageKey, Entry>,
     /// Padded bytes of displaced stills. Read and device failures never enter here.
     pressure: HashMap<ImageKey, u64>,
+    pub(super) video_budget: VideoBudget,
+    video_loads: HashMap<ImageKey, VideoLoad>,
+    video_visible: Vec<ImageKey>,
     allowed: HashSet<FileId>,
     waiting: VecDeque<ImageKey>,
     // Keep the key reserved until the runner returns, even after invalidation.
@@ -203,6 +215,9 @@ impl MediaStore {
             reserved: 0,
             entries: HashMap::new(),
             pressure: HashMap::new(),
+            video_budget: Default::default(),
+            video_loads: HashMap::new(),
+            video_visible: Vec::new(),
             allowed: HashSet::new(),
             waiting: VecDeque::new(),
             in_flight: HashMap::new(),
@@ -247,7 +262,7 @@ impl MediaStore {
             self.selection.cancel();
             self.selection = Cancellation::default();
             self.waiting
-                .retain(|key| matches!(key, ImageKey::Description(_)));
+                .retain(|key| !matches!(key, ImageKey::File { .. }));
         }
         for side in [Side::Left, Side::Right] {
             self.retire(&ImageKey::File {
@@ -303,6 +318,7 @@ impl MediaStore {
         match key {
             ImageKey::File { file, .. } => self.on_screen.as_ref() == Some(file),
             ImageKey::Description(i) => self.visible.contains(i) || self.viewer.contains(i),
+            ImageKey::Video(..) => self.video_visible.contains(key),
         }
     }
 
@@ -320,10 +336,11 @@ impl MediaStore {
                 self.waiting.push_back(key);
             } else {
                 self.entries.remove(&key);
+                self.video_loads.remove(&key);
             }
         }
         for (key, cancel) in &self.in_flight {
-            if matches!(key, ImageKey::Description(_)) && !self.needed(key) {
+            if !matches!(key, ImageKey::File { .. }) && !self.needed(key) {
                 cancel.cancel();
             }
         }
@@ -343,7 +360,13 @@ impl MediaStore {
     }
 
     fn request(&mut self, key: ImageKey) {
-        if self.can_retry(&key) {
+        // Visibility is never demand for a video. Only a fresh Load can
+        // supply this single-use approval, even after memory becomes free.
+        if matches!(key, ImageKey::Video(..)) {
+            if !self.video_loads.contains_key(&key) {
+                return;
+            }
+        } else if self.can_retry(&key) {
             self.retire(&key);
         }
         self.entries
@@ -388,6 +411,7 @@ impl MediaStore {
 
     pub fn suspend_panel(&mut self) {
         self.visible.clear();
+        self.video_visible.clear();
         self.prune();
     }
 
@@ -397,7 +421,7 @@ impl MediaStore {
         let pictures: Vec<_> = self
             .entries
             .keys()
-            .filter(|key| matches!(key, ImageKey::Description(_)))
+            .filter(|key| !matches!(key, ImageKey::File { .. }))
             .cloned()
             .collect();
         for key in pictures {
@@ -427,7 +451,8 @@ impl MediaStore {
             };
             let (cancel, selection) = match key {
                 ImageKey::File { .. } => (self.cancel.clone(), self.selection.clone()),
-                ImageKey::Description(_) => {
+                ImageKey::Video(..) if !self.reserve_video(&key) => continue,
+                ImageKey::Description(_) | ImageKey::Video(..) => {
                     let token = Cancellation::default();
                     (token.clone(), token)
                 }
@@ -466,14 +491,18 @@ impl MediaStore {
         };
         // A refresh can remove the pending entry before the old read returns.
         if !self.entries.contains_key(key) {
+            drop(outcome);
             return self.start();
         }
         let outcome = if token.cancelled() || self.cancel.cancelled() {
+            drop(outcome);
             Outcome::Cancelled
         } else {
             outcome
         };
         let state = match outcome {
+            Outcome::Poster(result) => Some(self.publish(result)),
+            Outcome::Cancelled if matches!(key, ImageKey::Video(..)) => None,
             Outcome::Decoded(ready) => {
                 let bytes = held(&ready.image);
                 if matches!(key, ImageKey::Description(_)) && self.needed(key) {
@@ -549,8 +578,12 @@ impl MediaStore {
         true
     }
 
+    fn used(&self) -> u64 {
+        self.retained + self.reserved + self.video_budget.outstanding()
+    }
+
     fn over_limit(&self) -> bool {
-        self.retained + self.reserved > self.limit
+        self.used() > self.limit
     }
 
     // Capacity after reclaiming unpinned textures, before playback. A new stream
@@ -574,20 +607,23 @@ impl MediaStore {
         let evictable: u64 = self
             .entries
             .iter()
-            .filter_map(|(key, entry)| {
-                let ImageState::Ready(ready) = &entry.state else {
-                    return None;
-                };
-                (!protect(self, key)).then(|| held(&ready.image))
+            .filter(|(key, _)| !protect(self, key))
+            .filter_map(|(_, entry)| match &entry.state {
+                ImageState::Ready(ready) => Some(held(&ready.image)),
+                // Retiring the source leaves the texture charged until its last paint.
+                ImageState::Poster(p) => Some(p.bytes - held(&p.image)),
+                _ => None,
             })
             .sum();
-        self.limit.saturating_sub(self.retained - evictable)
+        self.limit
+            .saturating_sub(self.retained - evictable + self.video_budget.outstanding())
     }
 
     fn pinned(&self, key: &ImageKey) -> bool {
         match key {
             ImageKey::File { .. } => self.needed(key),
             ImageKey::Description(i) => self.viewer.contains(i),
+            ImageKey::Video(..) => false,
         }
     }
 
@@ -598,17 +634,17 @@ impl MediaStore {
             let oldest = self
                 .entries
                 .iter()
-                .filter_map(|(key, entry)| match &entry.state {
-                    ImageState::Ready(ready) => Some((key, entry, ready)),
-                    _ => None,
+                .filter(|(_, entry)| {
+                    matches!(entry.state, ImageState::Ready(_) | ImageState::Poster(_))
                 })
-                .min_by_key(|(key, entry, _)| {
+                .min_by_key(|(key, entry)| {
                     // Keep an existing picture over a late sibling. A panel
                     // frame stamps all its pictures with the same clock, so
                     // prefer earlier occurrences when a pin forces eviction.
                     let (viewer, position) = match key {
                         ImageKey::Description(i) => (self.viewer.contains(i), *i),
                         ImageKey::File { side, .. } => (false, *side as usize),
+                        ImageKey::Video(_, offset) => (false, *offset),
                     };
                     (
                         self.needed(key),
@@ -619,10 +655,15 @@ impl MediaStore {
                         std::cmp::Reverse(position),
                     )
                 });
-            let Some((key, entry, ready)) = oldest else {
+            let Some((key, entry)) = oldest else {
                 break;
             };
             let key = key.clone();
+            let ImageState::Ready(ready) = &entry.state else {
+                // Eviction restores Load, never a retryable pressure notice.
+                self.retire(&key);
+                continue;
+            };
             let bytes = held(&ready.image);
             let rejection = entry.presentation.failed().then(|| match key {
                 ImageKey::File { .. } => ImageState::DeviceRejected {
@@ -630,6 +671,7 @@ impl MediaStore {
                     bytes: ready.bytes,
                 },
                 ImageKey::Description(_) => ImageState::Failed(crate::design::DEVICE_NOTICE.into()),
+                ImageKey::Video(..) => unreachable!("video is not a still"),
             });
             self.retire(&key);
             let state = if let Some(failure) = rejection {
@@ -653,13 +695,17 @@ impl MediaStore {
 
     fn retire(&mut self, key: &ImageKey) {
         self.pressure.remove(key);
-        if let Some(Entry {
-            state: ImageState::Ready(ready),
-            ..
-        }) = self.entries.remove(key)
-        {
-            self.retained -= held(&ready.image);
-            self.retired.push(ready.image);
+        match self.entries.remove(key).map(|entry| entry.state) {
+            Some(ImageState::Ready(ready)) => {
+                self.retained -= held(&ready.image);
+                self.retired.push(ready.image);
+            }
+            Some(ImageState::Poster(p)) => {
+                self.retained -= p.bytes;
+                self.video_budget.retiring(&p.image);
+                self.retired.push(p.image);
+            }
+            _ => (),
         }
     }
 
@@ -711,7 +757,7 @@ impl MediaStore {
     pub fn live(&self) -> usize {
         self.entries
             .values()
-            .filter(|entry| matches!(entry.state, ImageState::Ready(_)))
+            .filter(|entry| matches!(entry.state, ImageState::Ready(_) | ImageState::Poster(_)))
             .count()
     }
 
@@ -740,16 +786,22 @@ impl MediaStore {
         self.allowed.clear();
         self.pressure.clear();
         for (key, token) in self.in_flight.drain() {
-            if matches!(key, ImageKey::Description(_)) {
+            if !matches!(key, ImageKey::File { .. }) {
                 token.cancel();
             }
         }
         self.waiting.clear();
+        self.video_loads.clear();
         self.reserved = 0;
         let mut out = std::mem::take(&mut self.retired);
         for (_, entry) in self.entries.drain() {
-            if let ImageState::Ready(ready) = entry.state {
-                out.push(ready.image);
+            match entry.state {
+                ImageState::Ready(ready) => out.push(ready.image),
+                ImageState::Poster(p) => {
+                    self.video_budget.retiring(&p.image);
+                    out.push(p.image);
+                }
+                _ => (),
             }
         }
         self.retained = 0;
@@ -776,7 +828,7 @@ mod tests {
         }
     }
 
-    fn picture(width: u32, height: u32) -> Outcome {
+    pub(super) fn picture(width: u32, height: u32) -> Outcome {
         let decoded = diffz_core::media::Decoded {
             facts: ImageFacts {
                 format: ImageFormat::Png,
