@@ -62,21 +62,28 @@ fn snapshot_title(snapshot: &Snapshot) -> ReviewTitle<'_> {
     ReviewTitle::Text(text)
 }
 
+// A control can keep a press while the pointer moves to the byline. Moving
+// the pointer also hides keyboard rings, so input modality alone is not enough.
+#[derive(Default)]
+pub(crate) struct BylinePress {
+    enter: bool,
+    space: bool,
+    pointer: bool,
+}
+
 fn review_heading(
     title: ReviewTitle<'_>,
     author: Option<SharedString>,
     skin: Skin,
     toolbar_height: Pixels,
-    active: bool,
+    tip_context: u64,
+    allow_tip: bool,
 ) -> impl IntoElement {
     let fill = skin.ground(Ground::Surface);
     // Only the space left after badges, counts and actions is shared. A short
     // byline takes its natural width; a long one leaves most of it to the title.
     div()
-        .id((
-            ElementId::from("review-heading"),
-            author.clone().unwrap_or_default(),
-        ))
+        .id(("review-heading", tip_context))
         .h_flex()
         .flex_1()
         .min_w_0()
@@ -99,7 +106,7 @@ fn review_heading(
                     .ty(Ty::Caption)
                     .text_color(skin.ink(Ink::Muted, fill))
                     .child(label)
-                    .when(active, |el| {
+                    .when(allow_tip, |el| {
                         with_title_bar_tooltip(el, author, skin, toolbar_height)
                     })
                     .test_support(),
@@ -247,6 +254,41 @@ pub(crate) fn footer_hints(ctx: HintContext) -> &'static [Hint] {
 }
 
 impl Workbench {
+    pub(crate) fn track_byline_press(
+        &mut self,
+        key: Option<&str>,
+        down: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let held = match key {
+            Some("enter") => &mut self.byline_press.enter,
+            Some("space") => &mut self.byline_press.space,
+            Some(_) => return,
+            None => &mut self.byline_press.pointer,
+        };
+        if std::mem::replace(held, down) != down
+            && !self.showing_home
+            && self
+                .active
+                .as_ref()
+                .is_some_and(|a| a.snapshot.overview.author.is_some())
+        {
+            cx.notify();
+        }
+    }
+
+    fn allow_byline_tip(&self, window: &Window, cx: &App) -> bool {
+        window.is_window_active()
+            && self.panel == Panel::None
+            && !self.context_menu
+            && !self.byline_press.enter
+            && !self.byline_press.space
+            && !self.byline_press.pointer
+            && (self.diff_focus.is_focused(window)
+                || self.root_focus.is_focused(window)
+                || window.focused(cx).is_none())
+    }
+
     pub(crate) fn topbar(
         &self,
         window: &Window,
@@ -290,6 +332,16 @@ impl Workbench {
                     .sum::<usize>(),
             )
         });
+        // GPUI retains the hover timer and the positioned card by element ID.
+        // A new layout or review must not reuse either one.
+        let tip_context = gpui_kit::hash(&(
+            self.active.as_ref().map(|a| &a.snapshot.id),
+            &author,
+            window.viewport_size(),
+            toolbar_height,
+            self.inspector_visible,
+            self.dark,
+        ));
         let mut titlebar = TitleBar::new();
         if let Some(inset) = titlebar_left_inset(cfg!(target_os = "macos"), window.is_fullscreen())
         {
@@ -428,7 +480,8 @@ impl Workbench {
                                 author,
                                 skin,
                                 toolbar_height,
-                                window.is_window_active(),
+                                tip_context,
+                                self.allow_byline_tip(window, cx),
                             ))
                             .when_some(decision, |d, decision| {
                                 use diffz_core::review_details::ReviewDecision;

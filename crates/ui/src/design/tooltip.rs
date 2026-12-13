@@ -150,7 +150,8 @@ impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let card = match &self.text {
             TipText::Hint(text) => tooltip_card("tooltip", text, self.skin),
-            TipText::Label(text) => label_tooltip_card("tooltip", text, self.skin),
+            // A press can arrive over the card without a preceding pointer move.
+            TipText::Label(text) => label_tooltip_card("tooltip", text, self.skin).occlude(),
         };
         // The wrapper keeps the size GPUI measures; the card moves inside it.
         div().child(

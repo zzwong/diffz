@@ -171,6 +171,7 @@ pub(crate) struct Workbench {
     pub export_input: Entity<InputState>,
     pub diff_focus: FocusHandle,
     pub root_focus: FocusHandle,
+    pub byline_press: crate::chrome::BylinePress,
     pub panel: Panel,
     pub source_mode: SourceMode,
     /// The tab last chosen by hand, which the Open panel returns to when the text stops matching.
@@ -481,6 +482,7 @@ impl Workbench {
                 app.media.suspend_panel();
             }
             // A key may have been released in another window.
+            app.byline_press = Default::default();
             app.media.file_keys = Default::default();
             if let Some(d) = &mut app.media.description {
                 d.keys = Default::default();
@@ -545,6 +547,7 @@ impl Workbench {
             export_input,
             diff_focus: cx.focus_handle().tab_stop(true),
             root_focus: cx.focus_handle(),
+            byline_press: Default::default(),
             panel: Panel::None,
             chosen_mode: source_mode.clone(),
             source_mode,

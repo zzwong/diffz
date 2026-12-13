@@ -6,7 +6,8 @@ use super::{
 use crate::{chrome::footer_hints, commands::Command};
 use diffz_core::domain::{LocalCapture, LocalRepository, Side, SourcePoint};
 use gpui_kit::{
-    AppContext, Element, Focusable, Role, TestAppContext, accesskit, px, size, test::TestWindowExt,
+    AppContext, Element, Entity, Focusable, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, Role,
+    TestAppContext, VisualTestContext, accesskit, px, size, test::TestWindowExt,
 };
 
 #[gpui_kit::test]
@@ -205,21 +206,9 @@ fn a_short_byline_keeps_its_width_and_no_byline_leaves_no_gap(cx: &mut TestAppCo
 
 #[gpui_kit::test]
 fn the_author_tooltip_wraps_the_complete_name_until_deactivation(cx: &mut TestAppContext) {
-    let (view, cx) = rooted_workbench(cx);
+    let (_view, cx) = byline_review(cx);
     let author = "W".repeat(96);
-    cx.simulate_resize(size(px(780.), px(520.)));
-    cx.update(|window, _| window.activate_window());
-    let pointer = cx.update(|window, cx| {
-        view.update(cx, |app, cx| {
-            let mut review = super::conversation::workbench_tests::entire_review();
-            review.snapshot.overview.author = Some(author.clone());
-            app.install(review, vec![], cx);
-            app.showing_home = false;
-        });
-        window.render_frame(cx);
-        window.find("review-author").bounds().center()
-    });
-    cx.run_until_parked();
+    let pointer = cx.update(|w, _| w.find("review-author").bounds().center());
     cx.simulate_mouse_move(pointer, None, Default::default());
     cx.executor()
         .advance_clock(std::time::Duration::from_secs(1));
@@ -241,6 +230,182 @@ fn the_author_tooltip_wraps_the_complete_name_until_deactivation(cx: &mut TestAp
                 assert!(bounds.size.height > px(crate::design::Role::Caption.line_height()));
             }
         });
+    }
+}
+
+fn byline_review(cx: &mut TestAppContext) -> (Entity<Workbench>, &mut VisualTestContext) {
+    let (view, cx) = rooted_workbench(cx);
+    cx.simulate_resize(size(px(780.), px(520.)));
+    cx.update(|window, cx| {
+        window.activate_window();
+        view.update(cx, |app, cx| {
+            let mut review = super::conversation::workbench_tests::entire_review();
+            review.snapshot.remote.as_mut().unwrap().provider =
+                diffz_core::domain::ProviderId::GITLAB;
+            review.snapshot.overview.decision =
+                Some(diffz_core::review_details::ReviewDecision::ChangesRequested);
+            review.snapshot.overview.author = Some("W".repeat(96));
+            app.install(review, vec![], cx);
+            app.showing_home = false;
+            app.inspector_visible = true;
+            app.overview_width = 280.;
+            app.diff_focus.focus(window, cx);
+        });
+        window.render_frame(cx);
+    });
+    cx.run_until_parked();
+    (view, cx)
+}
+
+fn byline_tip(cx: &mut VisualTestContext) -> bool {
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let author = "W".repeat(96);
+        gpui_kit::base::test_support::texts(window)
+            .iter()
+            .any(|t| t.visible() && t.text() == author)
+    })
+}
+
+#[gpui_kit::test]
+fn the_byline_tip_does_not_pass_a_press_through_to_close(cx: &mut TestAppContext) {
+    let (view, cx) = byline_review(cx);
+    let pointer = cx.update(|w, _| {
+        // Keep the card just inside the right edge so it opens over Close
+        // regardless of the platform's title bar inset.
+        let mut point = w.find("review-author").bounds().center();
+        point.x = w.viewport_size().width - crate::design::ANCHORED_MAX_WIDTH - px(2.);
+        point
+    });
+    cx.simulate_mouse_move(pointer, None, Default::default());
+    assert!(byline_tip(cx));
+    let close = cx.update(|w, _| {
+        let close = w.find("close").bounds().center();
+        let author = "W".repeat(96);
+        let text = gpui_kit::base::test_support::texts(w);
+        let card = text.iter().find(|t| t.text() == author).unwrap().bounds();
+        assert!(card.contains(&close), "{card:?} vs {close:?}");
+        close
+    });
+    // No intervening move to dismiss the tip before the press.
+    for visible in [true, false] {
+        cx.simulate_mouse_down(close, MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(close, MouseButton::Left, Default::default());
+        cx.update(|_, cx| assert_eq!(view.read(cx).inspector_visible, visible));
+    }
+}
+
+fn hold_key(cx: &mut VisualTestContext, key: &'static str) -> Keystroke {
+    let keystroke = Keystroke::parse(key).unwrap();
+    cx.simulate_event(KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    keystroke
+}
+
+#[gpui_kit::test]
+fn the_byline_never_covers_a_focused_or_pressed_close_button(cx: &mut TestAppContext) {
+    let (view, cx) = byline_review(cx);
+    let pointer = cx.update(|w, _| w.find("review-author").bounds().center());
+    for key in ["enter", "space"] {
+        for hover_first in [false, true] {
+            cx.update(|w, cx| {
+                view.update(cx, |app, cx| {
+                    app.inspector_visible = true;
+                    app.context_selector.focus(w, cx);
+                });
+                w.render_frame(cx);
+            });
+            cx.simulate_keystrokes("tab");
+            cx.update(|w, _| assert!(w.find("close").visible()));
+            if hover_first {
+                cx.simulate_mouse_move(pointer, None, Default::default());
+                assert!(!byline_tip(cx));
+            }
+            let keystroke = hold_key(cx, key);
+            cx.simulate_mouse_move(pointer, None, Default::default());
+            assert!(!byline_tip(cx), "held {key}");
+            cx.update(|_, cx| assert!(view.read(cx).inspector_visible));
+            cx.simulate_event(KeyUpEvent { keystroke });
+            cx.update(|_, cx| assert!(!view.read(cx).inspector_visible));
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn the_byline_dismisses_on_focus_change_and_does_not_open_during_a_drag(cx: &mut TestAppContext) {
+    let (view, cx) = byline_review(cx);
+    let pointer = cx.update(|w, _| w.find("review-author").bounds().center());
+    cx.simulate_mouse_move(pointer, None, Default::default());
+    assert!(byline_tip(cx));
+    cx.update(|w, cx| view.read(cx).context_selector.clone().focus(w, cx));
+    assert!(!byline_tip(cx));
+    cx.update(|w, cx| view.read(cx).diff_focus.clone().focus(w, cx));
+    let button = MouseButton::Left;
+    let close = cx.update(|w, _| w.find("close").bounds().center());
+    cx.simulate_mouse_move(close, None, Default::default());
+    cx.simulate_mouse_down(close, button, Default::default());
+    cx.simulate_mouse_move(pointer, button, Default::default());
+    assert!(!byline_tip(cx));
+    cx.simulate_mouse_up(pointer, button, Default::default());
+    cx.update(|_, cx| assert!(view.read(cx).inspector_visible));
+    cx.simulate_mouse_move(pointer, None, Default::default());
+    assert!(byline_tip(cx));
+}
+
+#[gpui_kit::test]
+fn the_byline_waits_for_key_release_after_focus_returns_to_the_diff(cx: &mut TestAppContext) {
+    let (view, cx) = byline_review(cx);
+    let pointer = cx.update(|w, _| w.find("review-author").bounds().center());
+    for key in ["enter", "space"] {
+        cx.update(|w, cx| view.read(cx).context_selector.clone().focus(w, cx));
+        cx.simulate_keystrokes("tab");
+        let keystroke = hold_key(cx, key);
+        cx.update(|w, cx| view.read(cx).diff_focus.clone().focus(w, cx));
+        cx.simulate_mouse_move(pointer, None, Default::default());
+        assert!(!byline_tip(cx));
+        cx.simulate_event(KeyUpEvent { keystroke });
+        cx.update(|_, cx| assert!(view.read(cx).inspector_visible));
+        cx.simulate_mouse_move(pointer, None, Default::default());
+        assert!(byline_tip(cx));
+    }
+}
+
+#[gpui_kit::test]
+fn the_byline_retires_visible_and_pending_tips_when_the_toolbar_reflows(cx: &mut TestAppContext) {
+    let (view, cx) = byline_review(cx);
+    cx.simulate_resize(size(px(900.), px(620.)));
+    // Resize the file tree: a simulated window resize resets the test pointer to (0, 0).
+    for visible in [true, false] {
+        for width in [342., 282.] {
+            let pointer = cx.update(|w, cx| {
+                w.render_frame(cx);
+                w.find("review-author").bounds().center()
+            });
+            cx.simulate_mouse_move(pointer, None, Default::default());
+            if visible {
+                assert!(byline_tip(cx));
+            } else {
+                cx.executor()
+                    .advance_clock(std::time::Duration::from_millis(100));
+            }
+            let before = cx.debug_bounds("toolbar").unwrap();
+            cx.update(|w, cx| {
+                view.update(cx, |app, _| app.files_width = width);
+                w.render_frame(cx);
+                assert_eq!(w.mouse_position(), pointer);
+            });
+            assert_ne!(
+                cx.debug_bounds("toolbar").unwrap().size.height,
+                before.size.height
+            );
+            assert!(!byline_tip(cx), "files: {width}, visible: {visible}");
+        }
     }
 }
 
