@@ -8,7 +8,19 @@ use gpui_kit::test::{TestEventExt, TestWindowExt};
 
 impl ScopeState {
     pub(in crate::app) fn assert_pointer(&self, index: usize, offset: usize) {
-        assert!(self.picker.page == Page::Pointer { index, offset });
+        let Page::Pointer {
+            index: at,
+            offset: start,
+            evidence,
+        } = &self.picker.page
+        else {
+            panic!("expected a pointer disclosure");
+        };
+        assert_eq!((*at, *start), (index, offset));
+        assert!(Arc::ptr_eq(
+            evidence,
+            self.picker.evidence.as_ref().unwrap()
+        ));
         assert!(
             self.picker.visible(1),
             "painted {:?}, row {:?}, offset {:?}",
@@ -90,6 +102,58 @@ fn git_failures_leave_everything_available_and_explain_the_failed_request() {
         assert_eq!(picker.error, Some(reason.to_string()));
         assert_eq!(picker.message, None);
         assert!(picker.rows[0].pick == Some(Pick::Compare(ReviewScope::Everything)));
+    }
+}
+
+#[test]
+fn an_empty_disclosure_offers_a_new_check_not_an_acknowledgment() {
+    let mut picker = Picker::default();
+    let opts = local_graph();
+    let empty = LocalDisclosure {
+        source: SnapshotId("demo".into()),
+        root: "demo".into(),
+        base: opts.base.clone(),
+        head: opts.head.clone(),
+        expected: None,
+        tips: vec![],
+        missing_tips: vec![],
+        changes: vec![],
+    };
+    picker.refused(Arc::new(empty), opts);
+    assert!(picker.page == Page::Main && picker.evidence.is_none());
+    assert_eq!(picker.error, Some(Unavailable::Unverified.to_string()));
+    assert!(matches!(
+        picker.rows.last().unwrap().pick,
+        Some(Pick::Page(Page::Confirm(LocalAction::Done { .. })))
+    ));
+}
+
+#[test]
+fn endpoint_subjects_escape_controls_without_disguising_literal_escapes() {
+    let padding = " ".repeat(160);
+    for mut options in [graph(4), local_graph()] {
+        let commits = options.commits.as_mut().unwrap();
+        commits[0].subject =
+            "Café e\u{301} 東京 'fix' \u{202e}x\u{202c}\u{2066}y\u{2069}\\u{202e}".into();
+        commits[1].subject =
+            "\0\t\n\u{7f}\u{85}\u{61c}\u{200b}\u{200e}\u{2028}\u{2060}\u{feff}".into();
+        commits[2].subject = format!("{padding}Keep the heading");
+        commits[3].subject = format!("Update{padding}the\u{2003}file  ");
+        let mut picker = Picker::default();
+        picker.loaded(Ok(options), false);
+        for page in [Page::From, Page::To(oid(1))] {
+            picker.page(page);
+            assert_eq!(
+                picker.rows[2].label,
+                r"Café é 東京 'fix' \u{202e}x\u{202c}\u{2066}y\u{2069}\\u{202e}"
+            );
+            assert_eq!(
+                picker.rows[3].label,
+                r"\u{0}\u{9}\u{a}\u{7f}\u{85}\u{61c}\u{200b}\u{200e}\u{2028}\u{2060}\u{feff}"
+            );
+            assert_eq!(picker.rows[4].label, "Keep the heading");
+            assert_eq!(picker.rows[5].label, "Update the file");
+        }
     }
 }
 

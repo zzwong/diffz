@@ -1062,6 +1062,88 @@ fn skipped_continue_checks_all_ancestors_even_behind_a_newer_sibling() {
 }
 
 #[test]
+fn a_pruned_tip_blocks_continue_but_not_a_separate_review_or_a_live_reversion() {
+    let f = Fixture::setup("sha1", &["renames"]);
+    let s = f.services(false);
+    let old = f.local(&s, "J", "P");
+    done(&s, &old, None).unwrap();
+    let tip = since(&s, &old);
+    let live = f.local(&s, "J", "K");
+    done(&s, &live, None).unwrap();
+    drop(s);
+
+    f.git(&["update-ref", "refs/heads/P", "K"]);
+    f.git(&["reflog", "expire", "--expire=now", "--all"]);
+    f.git(&["gc", "--prune=now", "--quiet"]);
+    let s = f.services(false);
+    let separate = f.local(&s, "J", "Still");
+    let error = s
+        .local_review(&separate, LocalAction::Continue(tip.clone()), cancel())
+        .unwrap_err();
+    assert_eq!(error, MissingCompletion);
+    assert_eq!(
+        error.to_string(),
+        "The earlier completion is unavailable. Restore its commit locally to use it."
+    );
+    assert_eq!(
+        s.scope_options(&separate, cancel()).unwrap().since,
+        Err(NoCompletion)
+    );
+    let stop = cancel();
+    stop.cancel();
+    assert_eq!(
+        s.local_review(&separate, LocalAction::Done { expected: None }, stop),
+        Err(Cancelled)
+    );
+    let mut changed = separate.clone();
+    changed.local_head = Some(tip.head.as_str().into());
+    assert_eq!(done(&s, &changed, None), Err(Changed));
+    done(&s, &separate, None).unwrap();
+    assert_eq!(since(&s, &separate).head, f.oid("Still"));
+
+    let reverted = f.local(&s, "J", "Reverted");
+    let evidence = refused(&s, &reverted, None);
+    assert_eq!(evidence.tips.len(), 3);
+    assert!(evidence.tips.contains(&tip));
+    assert_eq!(evidence.missing_tips, [tip.sequence]);
+    assert_eq!(evidence.changes.len(), 1);
+    assert_eq!(evidence.changes[0].prior, Some(since(&s, &live)));
+    s.local_review(&reverted, LocalAction::Acknowledge(evidence), cancel())
+        .unwrap();
+    assert_eq!(since(&s, &live).head, f.oid("K"));
+    assert!(!f.path("calls").exists());
+}
+
+#[test]
+fn a_missing_linked_completion_cannot_supply_since_or_advance_the_chain() {
+    let f = Fixture::new("sha256");
+    let s = f.services(false);
+    let first = f.local(&s, "A", "B");
+    let later = f.local(&s, "A", "C");
+    done(&s, &first, None).unwrap();
+    let tip = since(&s, &first);
+    s.local_review(&later, LocalAction::Continue(tip.clone()), cancel())
+        .unwrap();
+    done(&s, &later, Some(tip)).unwrap();
+    let linked = since(&s, &later);
+    let id = linked.head.as_str();
+    fs::remove_file(f.path(&format!("repo/.git/objects/{}/{}", &id[..2], &id[2..]))).unwrap();
+    let error = s
+        .scope_options(&first, cancel())
+        .unwrap()
+        .since
+        .unwrap_err();
+    assert_eq!(error, MissingCompletion);
+    assert_eq!(
+        s.compare_scope(&first, ReviewScope::Since(linked.clone()), cancel())
+            .unwrap_err(),
+        error
+    );
+    assert_eq!(done(&s, &first, Some(linked)), Err(error));
+    assert_eq!(done(&s, &later, None), Err(Changed));
+}
+
+#[test]
 fn the_picker_cutoff_cannot_hide_an_ancestor_or_a_missing_prior_object() {
     let f = Fixture::setup("sha1", &["branches", "renames"]);
     let s = f.services(false);

@@ -25,6 +25,15 @@ if test -f "$0.version"; then
             2.39.*:--attr-source=*) exit 129 ;;
             2.39.*Apple*:--no-lazy-fetch|2.43.0:--no-lazy-fetch|2.44.0:--no-lazy-fetch) exit 129 ;;
             2.45.0.blocked:--version|2.45.0.denied:rev-parse) exit 128 ;;
+            *:cat-file)
+                case "$version" in
+                    failed) read -r oid; echo "$oid missing"; exit 1 ;;
+                    noisy) read -r oid; echo "$oid missing"; echo error >&2; exit 0 ;;
+                    wrong) read -r oid; echo "$oid blob"; exit 0 ;;
+                    partial) echo missing; exit 0 ;;
+                    mismatch) read -r oid; printf '%040d missing\n' 0; exit 0 ;;
+                esac ;;
+            traversal:--is-ancestor) echo error >&2; exit 1 ;;
             *:--version) echo "git version $version"; exit 0 ;;
         esac
     done
@@ -171,6 +180,68 @@ fn rejected_reads_and_cancellation_are_not_version_errors() {
     }
     cancel.cancel();
     assert_eq!(s.scope_options(&shot, cancel).unwrap_err(), Cancelled);
+}
+
+#[test]
+fn only_a_clean_missing_tip_response_allows_a_separate_completion() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (s, first) = capture(root);
+    let cancel = Cancellation::default;
+    let done = || LocalAction::Done { expected: None };
+    s.local_review(&first, done(), cancel()).unwrap();
+    let next = s
+        .open(
+            OpenRequest::LocalGit {
+                root: root.join("repo"),
+                base: "A".into(),
+                head: "X".into(),
+            },
+            cancel(),
+        )
+        .unwrap()
+        .snapshot;
+    for (fault, error) in [
+        ("failed", Read),
+        ("noisy", Read),
+        ("wrong", Unverified),
+        ("partial", Unverified),
+        ("mismatch", Unverified),
+        ("traversal", Unverified),
+    ] {
+        fs::write(root.join("git.version"), fault).unwrap();
+        assert_eq!(
+            s.local_review(&next, done(), cancel()),
+            Err(error),
+            "{fault}"
+        );
+        assert_eq!(
+            s.scope_options(&next, cancel()).unwrap().since,
+            Err(NoCompletion)
+        );
+    }
+    fs::remove_file(root.join("git.version")).unwrap();
+    let oid = first.local_head.as_deref().unwrap();
+    fs::remove_file(root.join(format!("repo/.git/objects/{}/{}", &oid[..2], &oid[2..]))).unwrap();
+    for (key, value) in [
+        ("remote.origin.url", "../absent"),
+        ("remote.origin.promisor", "true"),
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(root.join("repo"))
+                .args(["config", key, value])
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let trace = root.join("git.trace");
+    fs::remove_file(&trace).unwrap();
+    s.local_review(&next, done(), cancel()).unwrap();
+    let events = fs::read_to_string(trace).unwrap();
+    assert!(events.contains("\"cat-file\""));
+    assert!(!events.contains("\"fetch\""));
 }
 
 #[test]
