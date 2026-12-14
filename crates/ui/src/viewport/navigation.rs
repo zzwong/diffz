@@ -33,68 +33,44 @@ impl Viewport {
             .map(|s| s.end.clone())
             .or_else(|| self.anchor.as_ref().map(|a| a.point.clone()));
         let side = current.as_ref().map_or(Side::Right, |p| p.side);
-        let cells: Vec<_> = self
-            .rows
-            .iter()
-            .filter_map(|row| match row {
-                DisplayRow::Line {
-                    left,
-                    right,
-                    unified,
-                    old_number,
-                } => {
-                    let (number, cell) = if side == Side::Left {
-                        if let Some(cell) = left {
-                            (cell.number, cell)
-                        } else if *unified
-                            && let Some(cell) = right
-                            && cell.kind == RowKind::Context
-                        {
-                            // Unified context paints one RIGHT cell but belongs to both sides.
-                            ((*old_number)?, cell)
-                        } else {
-                            return None;
-                        }
-                    } else {
-                        let cell = right.as_ref()?;
-                        (cell.number, cell)
-                    };
-                    Some((number, cell.text.as_ref()))
-                }
-                _ => None,
-            })
-            .collect();
-        if cells.is_empty() {
+        let Some(first) = self.rows.next(side, 0) else {
             return;
-        }
-        let mut at = current
+        };
+        let mut line = current
             .as_ref()
-            .and_then(|p| cells.iter().position(|(number, _)| *number == p.line))
-            .unwrap_or(0);
+            .map(|p| p.line)
+            .filter(|&n| self.rows.position(side, n).is_some())
+            .unwrap_or(first);
+        let text = |n| self.rows.text(&self.snapshot, side, n).unwrap_or_default();
+        let prev = line
+            .checked_sub(1)
+            .and_then(|n| self.rows.previous(side, n));
+        let next = line.checked_add(1).and_then(|n| self.rows.next(side, n));
         let mut column = current
             .as_ref()
             .map_or(0, |p| p.byte_column)
-            .min(cells[at].1.len());
+            .min(text(line).len());
         match motion {
-            Motion::Up => at = at.saturating_sub(1),
-            Motion::Down => at = (at + 1).min(cells.len() - 1),
+            Motion::Up => line = prev.unwrap_or(line),
+            Motion::Down => line = next.unwrap_or(line),
             Motion::Home => column = 0,
-            Motion::End => column = cells[at].1.len(),
+            Motion::End => column = text(line).len(),
             Motion::First => {
-                at = 0;
+                line = first;
                 column = 0;
             }
             Motion::Last => {
-                at = cells.len() - 1;
-                column = cells[at].1.len();
+                line = self.rows.previous(side, u32::MAX).unwrap_or(line);
+                column = text(line).len();
             }
             Motion::Left => {
-                if column == 0 && at > 0 {
-                    at -= 1;
-                    column = cells[at].1.len();
+                if column == 0
+                    && let Some(n) = prev
+                {
+                    line = n;
+                    column = text(line).len();
                 } else {
-                    column = cells[at]
-                        .1
+                    column = text(line)
                         .grapheme_indices(true)
                         .map(|(i, _)| i)
                         .take_while(|i| *i < column)
@@ -103,25 +79,26 @@ impl Viewport {
                 }
             }
             Motion::Right => {
-                if column >= cells[at].1.len() && at + 1 < cells.len() {
-                    at += 1;
+                if column >= text(line).len()
+                    && let Some(n) = next
+                {
+                    line = n;
                     column = 0;
                 } else {
-                    column = cells[at]
-                        .1
+                    column = text(line)
                         .grapheme_indices(true)
                         .map(|(i, _)| i)
                         .find(|i| *i > column)
-                        .unwrap_or(cells[at].1.len());
+                        .unwrap_or(text(line).len());
                 }
             }
         }
-        column = diffz_core::layout::snap_grapheme(cells[at].1, column);
+        column = diffz_core::layout::snap_grapheme(text(line), column);
         let end = SourcePoint {
             snapshot: self.snapshot.id.clone(),
             file: self.file.clone(),
             side,
-            line: cells[at].0,
+            line,
             byte_column: column,
         };
         let start = if extend {
@@ -275,7 +252,8 @@ impl Viewport {
             return None;
         }
         let h = self
-            .hunk_rows
+            .rows
+            .headers
             .partition_point(|&header| header <= row)
             .saturating_sub(1);
         let file = self.snapshot.file(&self.file)?;
@@ -325,37 +303,22 @@ impl Viewport {
         new: u32,
         lines: Vec<String>,
     ) {
-        let Some(&header) = self.hunk_rows.get(hunk) else {
+        if hunk >= self.rows.headers.len() {
             return;
-        };
-        let index = if above {
-            header + 1
-        } else {
-            self.hunk_rows
-                .get(hunk + 1)
-                .copied()
-                .unwrap_or(self.rows.len())
-        };
+        }
         let count = lines.len() as u32;
-        let rows = lines.into_iter().enumerate().map(|(i, text)| {
-            let cell = |number| Cell {
-                number,
-                text: text.as_str().into(),
+        let rows = lines
+            .into_iter()
+            .enumerate()
+            .map(|(i, text)| diffz_core::patch::PatchRow {
+                old_line: Some(old + i as u32),
+                new_line: Some(new + i as u32),
+                text: text.into(),
                 ending: LineEnding::Lf,
                 kind: RowKind::Context,
-                intra: vec![],
-            };
-            DisplayRow::Line {
-                left: self.split.then(|| cell(old + i as u32)),
-                right: Some(cell(new + i as u32)),
-                unified: !self.split,
-                old_number: Some(old + i as u32),
-            }
-        });
-        Arc::make_mut(&mut self.rows).splice(index..index, rows);
-        for header in &mut self.hunk_rows[hunk + 1..] {
-            *header += count as usize;
-        }
+            })
+            .collect();
+        self.rows.insert(&self.snapshot, hunk, above, rows);
         let entry = self.expanded.entry(hunk).or_default();
         if above {
             entry.0 += count;
@@ -373,18 +336,20 @@ impl Viewport {
             return true;
         }
         let h = self
-            .hunk_rows
+            .rows
+            .headers
             .partition_point(|&header| header <= index)
             .saturating_sub(1);
         let Some(&(before, after)) = self.expanded.get(&h) else {
             return true;
         };
         let end = self
-            .hunk_rows
+            .rows
+            .headers
             .get(h + 1)
             .copied()
             .unwrap_or(self.rows.len());
-        index > self.hunk_rows[h] + before as usize && index < end - after as usize
+        index > self.rows.headers[h] + before as usize && index < end - after as usize
     }
     pub fn comment_hit(&self, position: Point<Pixels>) -> Option<SourcePoint> {
         if self.scoped {

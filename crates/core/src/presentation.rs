@@ -1,6 +1,6 @@
 //! Presentation rows support lookup only; durable source coordinates live elsewhere.
 use crate::{domain::*, patch::*};
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cell {
     pub number: u32,
     pub text: std::sync::Arc<str>,
@@ -9,7 +9,7 @@ pub struct Cell {
     pub intra: Vec<std::ops::Range<usize>>,
 }
 impl Cell {
-    fn from(r: &PatchRow, side: Side) -> Option<Self> {
+    pub fn from(r: &PatchRow, side: Side) -> Option<Self> {
         Some(Self {
             number: r.number(side)?,
             text: r.text.clone(),
@@ -19,7 +19,7 @@ impl Cell {
         })
     }
 }
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DisplayRow {
     Hunk {
         label: String,
@@ -49,14 +49,7 @@ impl DisplayRow {
             .position(|r| r.cell(side).is_some_and(|c| c.number == line))
     }
 }
-/// Project source rows without computing inline word marks. Use `WordRuns` to
-/// decorate individual rows as they enter the viewport.
-pub fn unmarked_rows(file: &FileChange, split: bool) -> Vec<DisplayRow> {
-    // A file with no hunks has one note, `FileChange::empty_note`, in place of rows.
-    if file.hunks.is_empty() {
-        return vec![];
-    }
-    let mut out = vec![];
+pub fn mode_notice(file: &FileChange) -> Option<DisplayRow> {
     if file.old_mode != file.new_mode {
         let label = match file.kind {
             ChangeKind::Added => {
@@ -77,25 +70,42 @@ pub fn unmarked_rows(file: &FileChange, split: bool) -> Vec<DisplayRow> {
                 ),
             },
         };
-        out.push(DisplayRow::Notice(label));
+        Some(DisplayRow::Notice(label))
+    } else {
+        None
     }
+}
+
+pub fn hunk_header(h: &Hunk) -> DisplayRow {
+    DisplayRow::Hunk {
+        label: format!(
+            "@@ -{},{} +{},{} @@ {}",
+            h.old_start, h.old_count, h.new_start, h.new_count, h.section
+        ),
+        source_line: if h.new_count > 0 {
+            h.new_start
+        } else {
+            h.old_start
+        },
+        side: if h.new_count > 0 {
+            Side::Right
+        } else {
+            Side::Left
+        },
+    }
+}
+
+/// Project source rows without computing inline word marks. Use `WordRuns` to
+/// decorate individual rows as they enter the viewport.
+pub fn unmarked_rows(file: &FileChange, split: bool) -> Vec<DisplayRow> {
+    // A file with no hunks has one note, `FileChange::empty_note`, in place of rows.
+    if file.hunks.is_empty() {
+        return vec![];
+    }
+    let mut out = vec![];
+    out.extend(mode_notice(file));
     for h in &file.hunks {
-        out.push(DisplayRow::Hunk {
-            label: format!(
-                "@@ -{},{} +{},{} @@ {}",
-                h.old_start, h.old_count, h.new_start, h.new_count, h.section
-            ),
-            source_line: if h.new_count > 0 {
-                h.new_start
-            } else {
-                h.old_start
-            },
-            side: if h.new_count > 0 {
-                Side::Right
-            } else {
-                Side::Left
-            },
-        });
+        out.push(hunk_header(h));
         if !split {
             for r in &h.rows {
                 out.push(DisplayRow::Line {
@@ -235,7 +245,16 @@ impl WordRuns {
 
     /// Clone only the requested row. Word ranges live in the measured row cache.
     pub fn marked_row(&self, rows: &[DisplayRow], index: usize) -> Option<DisplayRow> {
-        let mut row = rows.get(index)?.clone();
+        self.marked_row_with(index, |i| rows.get(i).cloned())
+    }
+
+    /// Look up a replacement partner even when its row is outside the viewport.
+    pub fn marked_row_with(
+        &self,
+        index: usize,
+        get: impl Fn(usize) -> Option<DisplayRow>,
+    ) -> Option<DisplayRow> {
+        let mut row = get(index)?;
         if let DisplayRow::Line {
             left,
             right,
@@ -261,8 +280,20 @@ impl WordRuns {
             } else {
                 index.checked_sub(distance)?
             };
-            let a = rows.get(old)?.cell(Side::Left)?;
-            let b = rows.get(old + distance)?.cell(Side::Right)?;
+            let old_row;
+            let new_row;
+            let a = if let Some(cell) = left.as_ref() {
+                cell
+            } else {
+                old_row = get(old)?;
+                old_row.cell(Side::Left)?
+            };
+            let b = if let Some(cell) = right.as_ref() {
+                cell
+            } else {
+                new_row = get(old + distance)?;
+                new_row.cell(Side::Right)?
+            };
             let (removed, added) = crate::inline::word_diff(&a.text, &b.text);
             if let Some(c) = left {
                 c.intra = removed;

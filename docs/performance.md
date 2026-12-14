@@ -601,3 +601,25 @@ Check the ranges on both sides against the eager projection, including
 after switching layouts and inserting context. Measure file selection
 through paint, then scroll into uncached rows. Include dense lines and
 report comparison counts, time in word diffs and peak memory separately.
+
+### Virtual source rows and scrollbar heights
+
+The source viewport indexes runs of consecutive context, added and removed
+lines on each side. It creates a display row when layout requests it. The
+two sides of a replacement share display positions in split view. Unified
+context keeps both source coordinates and paints one cell. Selection and
+marker placement use the same index. Expanding context rebuilds the index
+and preserves the fetched text across automatic layout changes.
+
+The scrollbar starts with a uniform estimated height. Measurements that
+differ from the estimate allocate pages of 128 rows. A Fenwick tree stores
+corrections within the pages and in a separate map for larger intervals.
+Pages survive measured-row cache eviction until layout resets the geometry.
+
+Keep the screen size fixed and vary both file length and edit frequency.
+Compare a long addition, short replacement groups and alternating single
+edits. Check a small file for fixed costs. Time file switches, one-line
+scrolls and distant scrollbar jumps through paint. Compare row counts,
+visible cells, word marks, glyph positions and scrollbar geometry after
+timing. A sparse index can grow as more pages are visited. Measure process
+memory after the jumps as well as peak memory during the replay.

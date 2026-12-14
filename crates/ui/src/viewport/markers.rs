@@ -134,20 +134,6 @@ pub(crate) struct MarkerIndex {
     stops: Vec<Stop>,
 }
 
-fn source_line(row: &DisplayRow, side: Side) -> Option<u32> {
-    match (row, side) {
-        (
-            DisplayRow::Line {
-                unified: true,
-                old_number,
-                ..
-            },
-            Side::Left,
-        ) => *old_number,
-        _ => Some(row.cell(side)?.number),
-    }
-}
-
 impl MarkerIndex {
     // Store two events per range, not one copy per covered line. A provider
     // range can span a large unloaded gap or overlap many other ranges.
@@ -168,39 +154,20 @@ impl MarkerIndex {
         }
         totals
     }
-    fn stop_sources(&self, rows: &[DisplayRow]) -> HashSet<Source> {
-        let (mut left, mut right) = (None, None);
-        let mut stops = HashSet::new();
-        for a in &self.items {
-            if !matches!(a.kind, Kind::Report(..)) || a.start == a.end {
-                stops.insert((a.side, a.end));
-                continue;
-            }
-            // A report can cross several unloaded gaps. Index each needed side
-            // once and move only the stop, never the range used for counts or Enter.
-            let side = if a.side == Side::Left {
-                &mut left
-            } else {
-                &mut right
-            };
-            let lines = side.get_or_insert_with(|| {
-                let mut lines: Vec<_> = rows
-                    .iter()
-                    .filter_map(|row| source_line(row, a.side))
-                    .collect();
-                lines.sort_unstable();
-                lines
-            });
-            let end = lines.partition_point(|&n| n <= a.end);
-            if let Some(&line) = lines[..end].last()
-                && line >= a.start
-            {
-                stops.insert((a.side, line));
-            }
-        }
-        stops
+    fn stop_sources(&self, rows: &SourceRows) -> HashSet<Source> {
+        self.items
+            .iter()
+            .filter_map(|a| {
+                let line = if matches!(a.kind, Kind::Report(..)) && a.start != a.end {
+                    rows.previous(a.side, a.end).filter(|n| *n >= a.start)?
+                } else {
+                    a.end
+                };
+                Some((a.side, line))
+            })
+            .collect()
     }
-    pub(super) fn project(&mut self, rows: &[DisplayRow]) {
+    pub(super) fn project(&mut self, rows: &SourceRows) {
         self.stops.clear();
         self.positions.clear();
         if self.items.is_empty() {
@@ -219,48 +186,50 @@ impl MarkerIndex {
                 .map(|(_, t)| *t)
                 .unwrap_or_default()
         };
-        for (i, row) in rows.iter().enumerate() {
-            let DisplayRow::Line {
-                left,
-                right,
-                unified,
-                old_number,
-            } = row
-            else {
+        // Only endpoints can create a stop. Unified context endpoints on
+        // either side can refer to the same painted position.
+        let mut positions: Vec<_> = ends
+            .iter()
+            .filter_map(|&(side, line)| {
+                let (i, painted) = rows.position(side, line)?;
+                Some((i, painted == Side::Right))
+            })
+            .collect();
+        positions.sort_unstable();
+        positions.dedup();
+        for position @ (i, is_right) in positions {
+            let side = if is_right { Side::Right } else { Side::Left };
+            let Some(number) = rows.number(side, i) else {
                 continue;
             };
-            for (side, cell) in [(Side::Left, left), (Side::Right, right)] {
-                let Some(cell) = cell else { continue };
-                let position = (i, side == Side::Right);
-                let source = (side, cell.number);
-                let other = if *unified && cell.kind == RowKind::Context {
-                    old_number.map(|n| (Side::Left, n))
-                } else {
-                    None
-                };
-                self.positions.insert(source, position);
-                if let Some(old) = other {
-                    self.positions.insert(old, position);
-                }
-                // Use a side that still has a stop when returning to split.
-                let (source, other) = if ends.contains(&source) {
-                    (source, other)
-                } else if let Some(old) = other.filter(|old| ends.contains(old)) {
-                    (old, Some(source))
-                } else {
-                    continue;
-                };
-                let mut tally = at(source);
-                if let Some(other) = other {
-                    tally = tally.combine(at(other));
-                }
-                self.stops.push(Stop {
-                    position,
-                    source,
-                    other,
-                    tally,
-                });
+            let source = (side, number);
+            let other = if !rows.split && is_right {
+                rows.number(Side::Left, i).map(|n| (Side::Left, n))
+            } else {
+                None
+            };
+            self.positions.insert(source, position);
+            if let Some(old) = other {
+                self.positions.insert(old, position);
             }
+            // Use a side that still has a stop when returning to split.
+            let (source, other) = if ends.contains(&source) {
+                (source, other)
+            } else if let Some(old) = other.filter(|old| ends.contains(old)) {
+                (old, Some(source))
+            } else {
+                continue;
+            };
+            let mut tally = at(source);
+            if let Some(other) = other {
+                tally = tally.combine(at(other));
+            }
+            self.stops.push(Stop {
+                position,
+                source,
+                other,
+                tally,
+            });
         }
     }
     fn get(&self, position: Position) -> Option<&Stop> {
@@ -364,12 +333,6 @@ impl Viewport {
         }
     }
 
-    pub(super) fn indexed_source(&self, side: Side, line: u32) -> Option<(usize, Side)> {
-        self.markers
-            .positions
-            .get(&(side, line))
-            .map(|&(i, right)| (i, if right { Side::Right } else { Side::Left }))
-    }
     pub(crate) fn has_markers(&self) -> bool {
         !self.markers.stops.is_empty()
     }
@@ -384,7 +347,9 @@ impl Viewport {
         if p.file != self.file || p.snapshot != self.snapshot.id {
             return None;
         }
-        self.markers.positions.get(&(p.side, p.line)).copied()
+        self.rows
+            .position(p.side, p.line)
+            .map(|(i, side)| (i, side == Side::Right))
     }
     pub(crate) fn selected_marker(&self) -> bool {
         self.selected_position()
@@ -406,7 +371,7 @@ impl Viewport {
         if self.split && right != (side == Side::Right) {
             return None;
         }
-        source_line(&self.rows[index], side)
+        self.rows.number(side, index)
     }
     pub(crate) fn marker_targets(&self) -> Vec<Target> {
         let left = self.marker_line(Side::Left);
