@@ -317,23 +317,7 @@ impl Workbench {
             .as_ref()
             .and_then(|a| a.snapshot.overview.decision);
         let scope = self.scope.display.as_ref();
-        let totals = self.active.as_ref().map(|a| {
-            let snapshot = scope.map_or(&a.snapshot, |d| &d.snapshot);
-            (
-                snapshot
-                    .patch
-                    .files
-                    .iter()
-                    .map(|f| f.additions())
-                    .sum::<usize>(),
-                snapshot
-                    .patch
-                    .files
-                    .iter()
-                    .map(|f| f.deletions())
-                    .sum::<usize>(),
-            )
-        });
+        let totals = self.displayed_stats().map(|stats| stats.totals);
         // GPUI retains the hover timer and the positioned card by element ID.
         // A new layout or review must not reuse either one.
         let tip_context = gpui_kit::hash(&(
@@ -635,15 +619,16 @@ impl Workbench {
             .displayed_viewport()
             .map(|v| {
                 let v = v.borrow();
-                let file = v.snapshot.file(&v.file);
+                let stats = self.displayed_stats().and_then(|s| s.files.get(&v.file));
+                let file = stats.and_then(|s| v.snapshot.patch.files.get(s.index));
                 (
                     v.wrap,
                     self.preferred_split(),
                     v.font_size,
                     file.as_ref().map_or(String::new(), |f| f.display_path()),
                     file.as_ref().and_then(|f| f.move_label()),
-                    file.as_ref()
-                        .and_then(|f| files::line_counts(f.content, f.additions(), f.deletions())),
+                    file.zip(stats)
+                        .and_then(|(f, s)| files::line_counts(f.content, s.added, s.removed)),
                 )
             })
             .unwrap_or((true, false, 14., String::new(), None, None));

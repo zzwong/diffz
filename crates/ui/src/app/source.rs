@@ -803,6 +803,7 @@ impl Workbench {
             });
         }
         self.active = Some(Active {
+            stats: PatchStats::new(&opened.snapshot),
             progress: Active::count_progress(&opened.snapshot, &opened.view),
             threads: diffz_core::review_details::ThreadIndex::new(&opened.snapshot),
             excerpts: Default::default(),

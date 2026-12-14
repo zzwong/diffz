@@ -459,3 +459,19 @@ scenario: about 0.5% CPU with 300 switches a second, or close to zero with about
 one. Which group a run lands in is not yet explained (the window being key and
 the display link running are the suspects in #69 and #76), so compare CPU only
 between runs that land in the same group, and read it from the raw `top.txt`.
+
+## Scrolling and switching files
+
+The title bar shows totals across the displayed patch, including files hidden
+by a filter. The toolbar and file list show counts for individual files.
+`PatchStats` indexes those counts when the app installs a review or opens a
+scoped comparison. The index belongs to the patch that defines the file order.
+Refreshing metadata for that same patch can reuse it. Returning to Everything
+restores the original index.
+
+To check for regressions, keep the visible rows fixed and grow the rest of
+the patch. Measure wheel input and file stepping separately through the first
+paint that reflects each action. Check the selected file and first visible row
+on every paint. Report first paint after opening as well, since it includes
+index construction. A faster count lookup alone cannot establish a change in
+scroll latency or display refresh rate.
