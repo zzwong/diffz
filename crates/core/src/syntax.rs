@@ -61,7 +61,7 @@ impl Token {
         }
     }
 }
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Span {
     pub bytes: Range<usize>,
     pub token: Token,
@@ -128,6 +128,9 @@ impl LanguageProvider for BuiltinGrammars {
         }
     }
 }
+#[cfg(feature = "syntax")]
+mod json;
+
 #[cfg(feature = "syntax")]
 mod enabled {
     use super::{Span, Token};
@@ -433,7 +436,16 @@ mod enabled {
     }
 
     pub fn run(path: &str, source: &str, cancel: &AtomicUsize) -> Option<Vec<Vec<Span>>> {
-        let config = language_for_path(path)?.config();
+        let language = language_for_path(path)?;
+        if language.name == "json" {
+            if let Some(lines) = super::json::highlight(source, cancel) {
+                return Some(lines);
+            }
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) != 0 {
+                return None;
+            }
+        }
+        let config = language.config();
         // Keep one idle native parser, not one per executor thread. Never
         // hold the lock while parsing or resume a cancelled parse on new input.
         static IDLE: std::sync::Mutex<Option<Highlighter>> = std::sync::Mutex::new(None);
@@ -515,6 +527,47 @@ mod enabled {
             cursor = bounds[line + 1].0;
             line += 1;
         }
+    }
+
+    #[test]
+    fn complete_json_matches_the_bundled_query() {
+        let cancel = AtomicUsize::new(0);
+        let dense = format!("[{}0]", "1,".repeat(4096));
+        for source in [
+            r#"{"count":-1.3e-2,"":true,"other":[null,false,"café 😃",{}]}"#,
+            " [\r\n  0, -0, 12.34, 2E3, 35e-9, 1e9999,\n\n \"[1],true\" ]\n",
+            r#"{"same":"foo","same":"bar"}"#,
+            "true",
+            "\"\"",
+            "[]",
+            &dense,
+        ] {
+            let direct = super::json::highlight(source, &cancel).unwrap();
+            let native = spans(&mut Highlighter::new(), JSON.config(), source, &cancel).unwrap();
+            assert_eq!(direct, native, "{source}");
+        }
+    }
+
+    #[test]
+    fn uncertain_json_keeps_grammar_recovery() {
+        let cancel = AtomicUsize::new(0);
+        for text in [
+            "",
+            "1, 2,",
+            "{\"x\":",
+            "[1,]",
+            "01",
+            "1e+2",
+            "/*x*/true",
+            r#""a\nb""#,
+            "false\ntrue",
+        ] {
+            assert!(super::json::highlight(text, &cancel).is_none(), "{text}");
+            let native = spans(&mut Highlighter::new(), JSON.config(), text, &cancel).unwrap();
+            let result = run("file.JSON", text, &cancel).unwrap();
+            assert_eq!(result, native, "{text}");
+        }
+        assert!(run("file.json", "[1]", &AtomicUsize::new(1)).is_none());
     }
 
     #[cfg(feature = "wasm")]
