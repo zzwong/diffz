@@ -531,3 +531,20 @@ file separately. Count switches that already have colors on the first paint.
 Check the installed spans in the paint callback, since a check during view
 construction can miss results that arrive during layout. Include a slower
 grammar to exercise the later redraw and check cancellation on rapid changes.
+
+### Preparing the adjacent Rust file
+
+After a file step or an edge scroll, the reader may prepare one more visible
+file in that direction. Reversing direction skips the prediction. The first
+step is cold. A prediction that is unfinished or belongs to another file or
+snapshot is discarded without waiting. Only the built-in Rust provider opts in.
+
+The reader admits at most 16 hunks and 16 KiB of source for prediction.
+Context counts on both sides. The single saved result can contain up to
+128 KiB of line entries and token spans. This limit excludes parser scratch
+space, allocator overhead and the selected file's active colors.
+
+Keep the cold switch in timing samples. Compare consecutive steps with
+repeated reversals and files above the input limit. Report p95, first-paint
+coverage and completed jobs, including unused work. Sample process memory
+after the last prediction has had time to finish.
