@@ -517,3 +517,17 @@ paint. Replay distinct files and compare the installed spans on every row,
 including rows outside the viewport. Record peak RSS and end-of-run PSS and
 private dirty memory. A drop in process footprint alone cannot tell which
 allocations were live or retained by the allocator.
+
+### First paint after switching files
+
+File selection starts background highlighting immediately so the worker can
+run during layout. Just before painting the source pane, the viewport checks
+for a completed result without waiting. Colors cannot change measured text
+geometry. If the result arrives later, the UI callback installs it and asks
+for a redraw. Both paths consume the same pending result at most once.
+
+Record the first content paint and the first highlighted paint of the new
+file separately. Count switches that already have colors on the first paint.
+Check the installed spans in the paint callback, since a check during view
+construction can miss results that arrive during layout. Include a slower
+grammar to exercise the later redraw and check cancellation on rapid changes.
