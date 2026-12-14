@@ -475,3 +475,17 @@ paint that reflects each action. Check the selected file and first visible row
 on every paint. Report first paint after opening as well, since it includes
 index construction. A faster count lookup alone cannot establish a change in
 scroll latency or display refresh rate.
+
+### Wrapped source text
+
+Markdown wraps by default in Source view. Turn off Rich view in the disposable
+reader settings before measuring source layout. Rich view paints blocks and
+does not use the source viewport. Compare long wrapped lines with short plain
+text that fits without wrapping. Keep the font and pane width fixed.
+
+The viewport retains measured rows, so an action may need no new text layout.
+Time native shaping separately from splitting a shaped line at wrap boundaries.
+Include actions with no splits in the average cost per action. After stopping
+the paint timer, compare visible text, row offsets, fragment byte ranges,
+widths and glyph positions. A matching snapshot alone cannot detect a changed
+line break.
