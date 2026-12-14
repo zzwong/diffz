@@ -81,8 +81,7 @@ impl Workbench {
         let files = &self.tree().visible_files;
         let file = files[index].clone();
         let neighbor = adjacent_file_index(index, files.len(), forward);
-        self.select_file(file.clone(), cx);
-        self.prepare_neighbor(neighbor, forward, cx);
+        self.select_with_lookahead(file.clone(), neighbor, forward, cx);
         file
     }
 

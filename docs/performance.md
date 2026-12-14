@@ -535,7 +535,8 @@ grammar to exercise the later redraw and check cancellation on rapid changes.
 ### Preparing the adjacent Rust file
 
 After a file step or an edge scroll, the reader may prepare one more visible
-file in that direction. Reversing direction skips the prediction. The first
+file in that direction. When the user reverses direction, the same slot
+can save the colors of the file they just left for a return trip. The first
 step is cold. A prediction that is unfinished or belongs to another file or
 snapshot is discarded without waiting. Only the built-in Rust provider opts in.
 

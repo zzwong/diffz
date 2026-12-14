@@ -35,7 +35,7 @@ fn fits(file: &FileChange) -> bool {
     left < SOURCE_LIMIT
 }
 
-fn pack(spans: Decorations) -> Option<Packed> {
+fn pack(spans: &Decorations) -> Option<Packed> {
     let bytes = spans.len() * size_of::<Line>()
         + spans
             .values()
@@ -46,8 +46,8 @@ fn pack(spans: Decorations) -> Option<Packed> {
     }
     Some(
         spans
-            .into_iter()
-            .map(|(key, v)| (key, v.into_boxed_slice()))
+            .iter()
+            .map(|(&key, v)| (key, Box::from(v.as_slice())))
             .collect(),
     )
 }
@@ -95,38 +95,60 @@ impl Prediction {
 }
 
 impl Workbench {
-    pub(crate) fn prepare_neighbor(
+    pub(crate) fn select_with_lookahead(
         &mut self,
+        selected: FileId,
         index: Option<usize>,
         forward: bool,
         cx: &mut Context<Self>,
     ) {
-        // Reversals often mean the reader is comparing two files.
-        if self
+        // When comparing two files, save the colors we just displayed instead
+        // of guessing a third file. Keep only one result in either case.
+        let reversing = self
             .lookahead
             .forward
             .replace(forward)
-            .is_some_and(|old| old != forward)
-            || self.lookahead.worker.upgrade().is_some()
-        {
+            .is_some_and(|old| old != forward);
+        let previous = if reversing {
+            self.displayed_viewport().map(|v| {
+                let v = v.borrow();
+                (
+                    v.file.clone(),
+                    v.decorations.clone(),
+                    Arc::downgrade(&v.snapshot),
+                )
+            })
+        } else {
+            None
+        };
+        self.select_file(selected, cx);
+        if self.lookahead.worker.upgrade().is_some() {
             return;
         }
-        let Some(id) = index.and_then(|i| self.tree().visible_files.get(i)) else {
-            return;
-        };
         let Some(view) = self.displayed_viewport() else {
             return;
         };
         let snapshot = view.borrow().snapshot.clone();
-        let Some(stats) = self.displayed_stats().and_then(|s| s.files.get(id)) else {
+        let (id, reuse) = match previous {
+            Some((id, spans, source)) if source.ptr_eq(&Arc::downgrade(&snapshot)) => {
+                (id, Some(spans))
+            }
+            Some(_) => return,
+            None => {
+                let Some(id) = index.and_then(|i| self.tree().visible_files.get(i)) else {
+                    return;
+                };
+                (id.clone(), None)
+            }
+        };
+        let Some(stats) = self.displayed_stats().and_then(|s| s.files.get(&id)) else {
             return;
         };
         let file = &snapshot.patch.files[stats.index];
         if !self.registry.can_prefetch_highlights(&file.display_path()) || !fits(file) {
             return;
         }
-        let file = id.clone();
-        let registry = self.registry.clone();
+        let file = id;
         let cancel = Arc::new(AtomicUsize::new(0));
         let (tx, result) = smol::channel::bounded(1);
         let snapshot = Arc::downgrade(&snapshot);
@@ -137,6 +159,13 @@ impl Workbench {
             cancel: cancel.clone(),
             result,
         });
+        if let Some(spans) = reuse {
+            if let Some(lines) = pack(&spans) {
+                let _ = tx.try_send(lines);
+            }
+            return;
+        }
+        let registry = self.registry.clone();
         // Leave the first turn to the selected file. Cancelled jobs publish
         // nothing, even if the parser completed just as the reader moved on.
         cx.spawn(async move |_, cx| {
@@ -149,7 +178,7 @@ impl Workbench {
                 };
                 let spans = highlight_file(&registry, &snapshot, &file, &cancel);
                 if cancel.load(Ordering::Relaxed) == 0
-                    && let Some(lines) = pack(spans)
+                    && let Some(lines) = pack(&spans)
                 {
                     let _ = tx.try_send(lines);
                 }
@@ -188,9 +217,9 @@ mod tests {
         };
         let limit = (TOKEN_LIMIT - size_of::<Line>()) / size_of::<Span>();
         let data = |n| [((Side::Right, 1), vec![span.clone(); n])].into();
-        assert!(pack(data(limit)).is_some());
-        assert!(pack(data(limit + 1)).is_none());
-        assert!(pack(Decorations::new()).is_none());
+        assert!(pack(&data(limit)).is_some());
+        assert!(pack(&data(limit + 1)).is_none());
+        assert!(pack(&Decorations::new()).is_none());
     }
 
     #[test]
@@ -207,7 +236,7 @@ mod tests {
         .into();
         let ready = || {
             let (tx, result) = smol::channel::bounded(1);
-            tx.try_send(pack(data.clone()).unwrap()).unwrap();
+            tx.try_send(pack(&data).unwrap()).unwrap();
             Prediction {
                 snapshot: Arc::downgrade(&s),
                 file: file.clone(),
