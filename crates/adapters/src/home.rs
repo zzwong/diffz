@@ -548,7 +548,7 @@ pub fn check_health(
             fix_command: Some("gh auth login".into()),
         },
         Some(prog) => {
-            let mut req = ProcessRequest::new(prog.to_path_buf()).args([
+            let mut req = ProcessRequest::github(prog.to_path_buf(), "github.com").args([
                 "auth",
                 "status",
                 "--hostname",

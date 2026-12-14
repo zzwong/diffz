@@ -99,6 +99,16 @@ to them. All network requests go through `gh`, `glab`, `entire`, or `curl`. Run
 including optional `ffmpeg` on Linux for GitHub MP4 previews
 ([silent video decoder](docs/video.md)).
 
+For github.com, diffz uses your `gh` login or the usual `GH_TOKEN` or
+`GITHUB_TOKEN` environment variable. For other GitHub hosts, sign in with
+`gh auth login --hostname HOST`. The GitHub adapter uses the stored login for
+that host and ignores token environment variables. Other adapter commands
+do not receive the four GitHub CLI token variables.
+
+Concurrent GitHub API reads and writes share six slots per reader. When
+GitHub reports a rate limit, diffz pauses new requests for that quota or
+host. Wait for the indicated interval before trying again.
+
 To narrow a GitHub pull request or local Git comparison by commit range or
 since your last review, press `S` in the diff or choose **Everything…**
 (**All…** when space is tight) in the title bar. Press `F1` anywhere (`?` from

@@ -51,6 +51,7 @@ fn fail(check: &str, why: impl std::fmt::Display) -> ! {
 fn reason(error: &AdapterError) -> String {
     match error {
         AdapterError::Message(message) => message.clone(),
+        AdapterError::GithubLimited(_) => error.to_string(),
         AdapterError::Choices { .. } => "the address needs an explicit Change".into(),
         AdapterError::Io(_) => "an I/O operation failed".into(),
         AdapterError::Sql(_) => "a store operation failed".into(),

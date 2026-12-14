@@ -1,6 +1,7 @@
 //! gh CLI transport: fixed host and account, capped pagination, immutable PR snapshots that stay coherent.
 pub(crate) mod attachments;
 mod blob;
+mod budget;
 pub(crate) mod description;
 mod placement;
 pub(crate) mod scope;
@@ -342,10 +343,14 @@ const ACCEPT_DIFF: &str = "Accept: application/vnd.github.diff";
 #[derive(Clone)]
 pub struct GithubReader {
     program: PathBuf,
+    budget: Arc<budget::Budget>,
 }
 impl GithubReader {
     pub fn new(program: PathBuf) -> Self {
-        Self { program }
+        Self {
+            program,
+            budget: Default::default(),
+        }
     }
     pub fn program(&self) -> &std::path::Path {
         &self.program
@@ -364,8 +369,11 @@ impl GithubReader {
             r.args.extend(["--input".into(), "-".into()]);
             r.stdin = serde_json::to_vec(body)?;
         }
+        let permit = self
+            .budget
+            .acquire(host, endpoint, &cancel, &mut r.deadline)?;
         let output = Runner::run(r, cancel)?;
-        decode_http(&output.stdout).map_err(|_| {
+        let response = decode_http(&output.stdout).map_err(|_| {
             // A failed metadata request can echo the unfiltered description on stderr.
             if endpoint.contains("/pulls/")
                 && endpoint
@@ -382,7 +390,12 @@ impl GithubReader {
             } else {
                 incomplete_http("gh", &output)
             }
-        })
+        })?;
+        let limits = permit.observe(&response);
+        if method == "GET" || endpoint == "graphql" {
+            limits?;
+        }
+        Ok(response)
     }
     fn api_command(
         &self,
@@ -395,7 +408,7 @@ impl GithubReader {
         if endpoint.starts_with('-') || endpoint.starts_with('/') || endpoint.contains("://") {
             return Err("invalid relative GitHub API endpoint".into());
         }
-        let mut r = ProcessRequest::new(self.program.clone()).args([
+        let mut r = ProcessRequest::github(self.program.clone(), host).args([
             "api",
             "--hostname",
             host,
@@ -647,6 +660,10 @@ impl GithubReader {
             let before = self.metadata(a, cancel.clone())?;
             let base = oid(&before, "/base/sha")?;
             let head = oid(&before, "/head/sha")?;
+            // The counts can be absent on older hosts. Only skip a list
+            // for an explicit zero, and verify that zero again at the end.
+            let no_threads = attempt == 0 && before["review_comments"].as_u64() == Some(0);
+            let no_conversation = attempt == 0 && before["comments"].as_u64() == Some(0);
             let (first_account, raw, files, comments, reviews, conversation) =
                 std::thread::scope(|s| {
                     let account =
@@ -656,26 +673,59 @@ impl GithubReader {
                     });
                     let files =
                         s.spawn(|| self.pages(&a.host, &format!("{root}/files"), cancel.clone()));
-                    let comments = s
-                        .spawn(|| self.pages(&a.host, &format!("{root}/comments"), cancel.clone()));
+                    let comments = (!no_threads).then(|| {
+                        s.spawn(|| self.pages(&a.host, &format!("{root}/comments"), cancel.clone()))
+                    });
                     let reviews =
                         s.spawn(|| self.pages(&a.host, &format!("{root}/reviews"), cancel.clone()));
-                    let conversation =
-                        s.spawn(|| self.pages(&a.host, &issue_comments, cancel.clone()));
+                    let conversation = (!no_conversation)
+                        .then(|| s.spawn(|| self.pages(&a.host, &issue_comments, cancel.clone())));
                     (
                         account.map(joined),
                         joined(raw),
                         joined(files),
-                        joined(comments),
+                        comments.map(joined),
                         joined(reviews),
-                        joined(conversation),
+                        conversation.map(joined).unwrap_or_else(|| Ok(Vec::new())),
                     )
                 });
             if let Some(first_account) = first_account {
                 account = first_account?;
             }
-            let (compare, mut overview) =
-                self.snapshot_details(a, &base, &head, conversation, &cancel);
+            let files = files?;
+            let raw = raw?;
+            let reviews = reviews?;
+            let pending = reviews
+                .iter()
+                .any(|r| r["state"] == "PENDING" && r["user"]["login"] == account);
+            // A pending review can have private comments outside the public count.
+            let comments = match comments {
+                Some(result) => result?,
+                None if pending => {
+                    self.pages(&a.host, &format!("{root}/comments"), cancel.clone())?
+                }
+                None => Vec::new(),
+            };
+            // All PR-number reads are complete. The remaining details use
+            // pinned SHAs, so overlap them with the closing identity checks.
+            let ((compare, mut overview), after, still) = std::thread::scope(|s| {
+                let still = s.spawn(|| self.account(&a.host, cancel.clone()));
+                let after = s.spawn(|| self.metadata(a, cancel.clone()));
+                let details = self.snapshot_details(a, &base, &head, conversation, &cancel);
+                (details, joined(after), joined(still))
+            });
+            let after = after?;
+            if still? != account {
+                return Err("the GitHub account changed while the snapshot was captured".into());
+            }
+            if base != oid(&after, "/base/sha")?
+                || head != oid(&after, "/head/sha")?
+                || before["base"]["repo"]["id"] != after["base"]["repo"]["id"]
+                || (no_threads && !pending && after["review_comments"].as_u64() != Some(0))
+                || (no_conversation && after["comments"].as_u64() != Some(0))
+            {
+                continue;
+            }
             let compare = compare?;
             let mut remote = target(
                 a,
@@ -683,8 +733,6 @@ impl GithubReader {
                 account.clone(),
                 oid(&compare, "/merge_base_commit/sha")?,
             )?;
-            let files = files?;
-            let raw = raw?;
             let from_files = raw.status == 406;
             let body = match raw.status {
                 200 => raw.body,
@@ -699,29 +747,10 @@ impl GithubReader {
             };
             let patch = parse_patch(&body, ParseLimits::default())?;
             drop(body);
-            let comments = comments?;
-            let reviews = reviews?;
-            remote.pending_review = reviews
-                .iter()
-                .any(|r| r["state"] == "PENDING" && r["user"]["login"] == account);
-            let (after, still) = std::thread::scope(|s| {
-                let still = s.spawn(|| self.account(&a.host, cancel.clone()));
-                (self.metadata(a, cancel.clone()), joined(still))
-            });
-            let after = after?;
-            if base != oid(&after, "/base/sha")?
-                || head != oid(&after, "/head/sha")?
-                || before["base"]["repo"]["id"] != after["base"]["repo"]["id"]
-            {
-                continue;
-            }
+            remote.pending_review = pending;
             remote.open = after["state"] == "open";
             remote.draft = after["draft"] == true;
             remote.merged = is_merged(&after);
-            // Which account was used is frozen into the review identity too.
-            if still? != account {
-                return Err("the GitHub account changed while the snapshot was captured".into());
-            }
             let listing = blob::unique_entries(&patch.files, &files);
             let threads = placement::checked_threads(&comments, &patch, &listing, from_files)?;
             let mut s = Snapshot::new(
@@ -1568,6 +1597,8 @@ impl ReviewRemote for GithubWriter {
                 "the write got HTTP {}; retrying it automatically is not safe",
                 r.status
             )),
+            // A local cooldown prevented spawning gh. No POST was issued.
+            Err(AdapterError::GithubLimited(_)) => SendOutcome::Rejected(429),
             Err(e) => SendOutcome::Unknown(e.to_string()),
         }
     }
