@@ -8,6 +8,7 @@ mod markers;
 mod navigation;
 pub(crate) use markers::Target;
 mod paint;
+mod rows;
 use crate::{
     native_text::{NativeLine, label_width, paint_label},
     theme::{Ink, Skin, Tone},
@@ -21,6 +22,7 @@ use diffz_core::{
     syntax::Span,
 };
 use gpui_kit::*;
+pub use rows::SourceRows;
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
 const PAD: f32 = 1.0;
@@ -172,7 +174,7 @@ fn reveal_horizontal(current: f32, x1: f32, x2: f32, visible: f32) -> f32 {
 pub struct Viewport {
     pub snapshot: Arc<Snapshot>,
     pub file: FileId,
-    pub rows: Arc<Vec<DisplayRow>>,
+    pub rows: SourceRows,
     word_runs: presentation::WordRuns,
     pub split: bool,
     pub wrap: bool,
@@ -210,16 +212,8 @@ pub struct Viewport {
     digits: usize,
     gutter: f32,
     stacked_numbers: bool,
-    /// Display-row positions of hunk headers, kept in sync when rows change.
-    hunk_rows: Vec<usize>,
     /// Byte range on the anchored line to reveal horizontally; `restore_anchor` clears it.
     focus: Option<Range<usize>>,
-}
-fn hunk_rows(rows: &[DisplayRow]) -> Vec<usize> {
-    rows.iter()
-        .enumerate()
-        .filter_map(|(i, row)| matches!(row, DisplayRow::Hunk { .. }).then_some(i))
-        .collect()
 }
 impl Viewport {
     // An active preview and the next file share the same payload budget.
@@ -280,21 +274,12 @@ impl Viewport {
         family: String,
         anchor: Option<ViewportAnchor>,
     ) -> Self {
-        let change = snapshot.file(&file);
-        let rows =
-            Arc::new(change.map_or_else(Vec::new, |f| presentation::unmarked_rows(f, split)));
-        let word_runs = change.map(presentation::WordRuns::new).unwrap_or_default();
-        let digits = change.map_or(3, |f| {
-            f.hunks
-                .iter()
-                .flat_map(|h| h.rows.iter().flat_map(|r| [r.old_line, r.new_line]))
-                .flatten()
-                .max()
-                .unwrap_or(1)
-                .to_string()
-                .len()
-                .max(3)
-        });
+        let rows = SourceRows::new(&snapshot, &file, split);
+        let word_runs = snapshot
+            .file(&file)
+            .map(presentation::WordRuns::new)
+            .unwrap_or_default();
+        let digits = rows.digits();
         Self {
             expanded: HashMap::new(),
             scoped: false,
@@ -305,7 +290,6 @@ impl Viewport {
             gutter: 0.,
             stacked_numbers: false,
             word_runs,
-            hunk_rows: hunk_rows(&rows),
             height_index: HeightIndex::new(rows.len(), 28.0),
             snapshot,
             file,
@@ -354,6 +338,7 @@ impl Viewport {
     pub fn configure(&mut self, split: bool, wrap: bool, font_size: f32) {
         if split != self.split {
             self.expanded.clear();
+            self.rows.clear_context();
         }
         self.reflow(split, wrap, font_size);
     }
@@ -371,15 +356,7 @@ impl Viewport {
         self.anchor_visible_selection();
         if split != self.split {
             self.hunk_target = None;
-            let mut rows = self
-                .snapshot
-                .file(&self.file)
-                .map_or_else(Vec::new, |f| presentation::unmarked_rows(f, split));
-            if !self.expanded.is_empty() {
-                self.restore_context(&mut rows, split);
-            }
-            self.rows = Arc::new(rows);
-            self.hunk_rows = hunk_rows(&self.rows);
+            self.rows.rebuild(&self.snapshot, split);
             self.markers.project(&self.rows);
         }
         if wrap && !self.wrap {
@@ -435,7 +412,7 @@ impl Viewport {
     }
     /// Start a newly selected file at its first hunk, ignoring any saved anchor.
     pub fn jump_first_hunk(&mut self) {
-        self.hunk_target = self.hunk_rows.first().copied();
+        self.hunk_target = self.rows.headers.first().copied();
         self.cursor = self
             .hunk_target
             .map_or_else(Cursor::default, |row| Cursor { row, offset: 0. });
@@ -447,13 +424,14 @@ impl Viewport {
     pub fn next_hunk(&mut self, forward: bool) -> Option<(usize, usize)> {
         let current = self.hunk_target.unwrap_or(self.cursor.row);
         let index = if forward {
-            self.hunk_rows.partition_point(|&row| row <= current)
+            self.rows.headers.partition_point(|&row| row <= current)
         } else {
-            self.hunk_rows
+            self.rows
+                .headers
                 .partition_point(|&row| row < current)
                 .checked_sub(1)?
         };
-        let target = *self.hunk_rows.get(index)?;
+        let target = *self.rows.headers.get(index)?;
         self.hunk_target = Some(target);
         self.cursor = Cursor {
             row: target,
@@ -461,7 +439,7 @@ impl Viewport {
         };
         self.anchor = None;
         self.pending_scroll = 0.;
-        Some((index + 1, self.hunk_rows.len()))
+        Some((index + 1, self.rows.headers.len()))
     }
     pub fn hit(&self, position: Point<Pixels>) -> Option<SourcePoint> {
         let frame = self.last.as_ref()?;
@@ -701,17 +679,14 @@ mod note_test;
 #[cfg(test)]
 mod hunk_navigation_tests {
     use super::{Cursor, Viewport};
-    use diffz_core::{
-        domain::{Side, Snapshot},
-        presentation::DisplayRow,
-    };
+    use diffz_core::domain::Snapshot;
     use std::sync::Arc;
     #[test]
     fn hunk_navigation_advances_even_when_layout_clamps_the_top_row() {
         let snapshot = Arc::new(Snapshot::new(
             "test".into(),
             diffz_core::patch::parse_patch(
-                include_bytes!("../../../fixtures/split-asymmetric/change.patch"),
+                b"diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n one\n@@ -4 +4 @@\n two\n@@ -8 +8 @@\n three\n",
                 Default::default(),
             )
             .unwrap(),
@@ -720,19 +695,7 @@ mod hunk_navigation_tests {
         ));
         let file = snapshot.patch.files[0].id.clone();
         let mut v = Viewport::new(snapshot, file, false, false, 14., "Menlo".into(), None);
-        let hunk = || DisplayRow::Hunk {
-            label: "@@".into(),
-            source_line: 1,
-            side: Side::Right,
-        };
-        v.rows = Arc::new(vec![
-            hunk(),
-            DisplayRow::Notice("context".into()),
-            hunk(),
-            DisplayRow::Notice("context".into()),
-            hunk(),
-        ]);
-        v.hunk_rows = super::hunk_rows(&v.rows);
+        assert_eq!(v.rows.headers, [0, 2, 4]);
         assert_eq!(v.next_hunk(true), Some((2, 3)));
         v.cursor = Cursor::default(); // A short file remains scrolled to the top.
         assert_eq!(v.next_hunk(true), Some((3, 3)));
@@ -843,8 +806,8 @@ mod first_hunk_reset_tests {
     #[test]
     fn reset_jumps_to_first_hunk_and_discards_stale_anchor_state() {
         let mut v = viewport_with_hunks();
-        let first = v.hunk_rows[0];
-        let second = v.hunk_rows[1];
+        let first = v.rows.headers[0];
+        let second = v.rows.headers[1];
         v.cursor = Cursor {
             row: second,
             offset: 19.,
@@ -877,10 +840,7 @@ mod first_hunk_reset_tests {
     #[test]
     fn reset_falls_back_to_the_top_when_no_hunk_exists() {
         let mut v = viewport_with_hunks();
-        v.rows = Arc::new(vec![diffz_core::presentation::DisplayRow::Notice(
-            "plain file".into(),
-        )]);
-        v.hunk_rows.clear();
+        v.rows = Default::default();
         v.cursor = Cursor {
             row: 12,
             offset: 9.,
@@ -994,19 +954,14 @@ mod context_tests {
         for split in [false, true, false] {
             v.configure(split, false, 14.0);
             v.insert_context(0, true, 17, 17, vec!["context".into(); 3]);
-            let second = v
-                .rows
-                .iter()
-                .position(|r| {
-                    matches!(
-                        r,
-                        diffz_core::presentation::DisplayRow::Hunk {
-                            source_line: 35,
-                            ..
-                        }
-                    )
+            let second = v.rows.headers[1];
+            assert!(matches!(
+                v.rows.get(&v.snapshot, second),
+                Some(diffz_core::presentation::DisplayRow::Hunk {
+                    source_line: 35,
+                    ..
                 })
-                .unwrap();
+            ));
             assert_eq!(
                 v.plan_for_row(second, ContextRequest::Above),
                 Some((1, 25, 25, 10))
@@ -1105,14 +1060,7 @@ mod context_tests {
         );
         assert_eq!(v.context_plan(ContextRequest::Above), None);
         assert_eq!(v.context_plan(ContextRequest::All), None);
-        let second_header = v
-            .rows
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| matches!(r, diffz_core::presentation::DisplayRow::Hunk { .. }))
-            .nth(1)
-            .map(|(i, _)| i)
-            .unwrap();
+        let second_header = v.rows.headers[1];
         v.hunk_target = Some(second_header);
         assert_eq!(v.context_plan(ContextRequest::All), Some((1, 21, 21, 14)));
         assert_eq!(v.context_plan(ContextRequest::Above), Some((1, 25, 25, 10)));
