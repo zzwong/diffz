@@ -194,6 +194,9 @@ fn two_confirmations_narrow_to_the_latest_head_without_touching_the_saved_review
             let display = a.scope.display.as_ref().expect("Since comparison");
             assert_eq!(display.snapshot.patch.files.len(), 1);
             assert_eq!(display.snapshot.patch.files[0].display_path(), "last");
+            assert!(Rc::ptr_eq(a.displayed_stats().unwrap(), &display.stats));
+            let file = &display.snapshot.patch.files[0];
+            assert_eq!(display.stats.totals, (file.additions(), file.deletions()));
             assert!(matches!(display.choice, ReviewScope::Since(_)));
             assert!(a.diff_focus.is_focused(w));
             assert!(!a.displayed_viewport().unwrap().borrow().has_markers());
@@ -235,6 +238,10 @@ fn two_confirmations_narrow_to_the_latest_head_without_touching_the_saved_review
         let a = app.read(c);
         assert!(!a.scoped() && a.diff_focus.is_focused(w));
         assert!(Rc::ptr_eq(&original, a.viewport.as_ref().unwrap()));
+        assert!(Rc::ptr_eq(
+            a.displayed_stats().unwrap(),
+            &a.active.as_ref().unwrap().stats
+        ));
         let restored = original.borrow().selection.clone().unwrap();
         assert_eq!(restored.start, selected.start);
         assert_eq!(restored.end, selected.end);

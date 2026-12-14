@@ -38,6 +38,7 @@ impl Drop for ScopeState {
 }
 
 pub(crate) struct Projection {
+    pub stats: Rc<PatchStats>,
     pub snapshot: Arc<Snapshot>,
     pub choice: ReviewScope,
     pub from: Oid,
@@ -206,6 +207,14 @@ impl Request {
 impl Workbench {
     pub(crate) fn scoped(&self) -> bool {
         self.scope.display.is_some()
+    }
+
+    pub(crate) fn displayed_stats(&self) -> Option<&Rc<PatchStats>> {
+        self.scope
+            .display
+            .as_ref()
+            .map(|d| &d.stats)
+            .or_else(|| self.active.as_ref().map(|a| &a.stats))
     }
 
     pub(crate) fn displayed_viewport(&self) -> Option<Rc<RefCell<Viewport>>> {
@@ -486,6 +495,7 @@ impl Workbench {
         ];
         let first = snapshot.patch.files.first().map(|f| f.id.clone());
         let mut display = Projection {
+            stats: PatchStats::new(&snapshot),
             snapshot,
             choice,
             from,

@@ -411,6 +411,7 @@ impl Workbench {
     pub(crate) fn files(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let tree = self.tree();
         let rows = tree.rows.clone();
+        let stats = self.displayed_stats().cloned();
         let icons = tree.icons.clone();
         let icon_color = self.settings.file_icon_color;
         let scope: SharedString = if let Some(d) = &self.scope.display {
@@ -723,7 +724,11 @@ impl Workbench {
                     let Some(row) = rows.get(index) else {
                         return div().into_any_element();
                     };
-                    let file = row.file.as_ref().and_then(|id| snapshot.as_ref()?.file(id));
+                    let stat = row
+                        .file
+                        .as_ref()
+                        .and_then(|id| stats.as_ref()?.files.get(id));
+                    let file = stat.and_then(|s| snapshot.as_ref()?.patch.files.get(s.index));
                     let current = row
                         .file
                         .as_ref()
@@ -795,7 +800,8 @@ impl Workbench {
                             .unwrap_or(0),
                         findings: file.and_then(|f| marks.get(&f.display_path()).copied()),
                         counts: file
-                            .and_then(|f| line_counts(f.content, f.additions(), f.deletions())),
+                            .zip(stat)
+                            .and_then(|(f, s)| line_counts(f.content, s.added, s.removed)),
                         kind: file.map(|f| f.kind),
                     };
                     let activate = |commit_index| {
