@@ -2,6 +2,7 @@
 pub(crate) mod attachments;
 mod blob;
 mod budget;
+mod capture;
 pub(crate) mod description;
 mod placement;
 pub(crate) mod scope;
@@ -577,10 +578,11 @@ impl GithubReader {
         &self,
         a: &PrAddress,
         base: &str,
+        base_is_parent: bool,
         head: &str,
         conversation: Result<Vec<Value>>,
         cancel: &Cancellation,
-    ) -> (Result<Value>, diffz_core::review_details::Overview) {
+    ) -> (Result<String>, diffz_core::review_details::Overview) {
         use diffz_core::review_details::*;
         let mut overview = Overview {
             captured_at: Some(
@@ -592,13 +594,16 @@ impl GithubReader {
             ..Default::default()
         };
         let repo = format!("repos/{}/{}", a.owner, a.repo);
-        let (compare, checks) = std::thread::scope(|s| {
-            let compare = s.spawn(|| {
-                self.get_json(
-                    &a.host,
-                    &format!("{repo}/compare/{base}...{head}"),
-                    cancel.clone(),
-                )
+        let (merge_base, checks) = std::thread::scope(|s| {
+            let compare = (!base_is_parent).then(|| {
+                s.spawn(|| {
+                    self.get_json(
+                        &a.host,
+                        &format!("{repo}/compare/{base}...{head}"),
+                        cancel.clone(),
+                    )
+                    .and_then(|data| oid(&data, "/merge_base_commit/sha"))
+                })
             });
             let checks = [
                 (
@@ -623,7 +628,10 @@ impl GithubReader {
                 (kind, rows)
             })
             .map(|(kind, rows)| (kind, joined(rows)));
-            (joined(compare), checks)
+            (
+                compare.map(joined).unwrap_or_else(|| Ok(base.to_owned())),
+                checks,
+            )
         });
         overview.check_collection = Some(CheckCollection::Complete);
         for (kind, rows) in checks {
@@ -648,7 +656,7 @@ impl GithubReader {
             }
             Err(e) => overview.notices.push(read_failure("Conversation", e)),
         }
-        (compare, overview)
+        (merge_base, overview)
     }
     pub fn snapshot(&self, a: &PrAddress, cancel: Cancellation) -> Result<Snapshot> {
         let mut account = String::new();
@@ -657,7 +665,19 @@ impl GithubReader {
         for attempt in 0..3 {
             // These endpoints follow the PR number, not a pinned commit. If the
             // diff starts first, both metadata reads can miss a push after it.
-            let before = self.metadata(a, cancel.clone())?;
+            // Retry with full REST lists after any inconsistent read.
+            let opening = (attempt == 0)
+                .then(|| self.capture(a, false, cancel.clone()))
+                .flatten();
+            let batched = opening.is_some();
+            let base_is_parent = opening.as_ref().is_some_and(|c| c.base_is_parent);
+            let no_reviews = opening.as_ref().is_some_and(|c| c.no_reviews);
+            let before = if let Some(capture) = opening {
+                account = capture.account;
+                capture.metadata
+            } else {
+                self.metadata(a, cancel.clone())?
+            };
             let base = oid(&before, "/base/sha")?;
             let head = oid(&before, "/head/sha")?;
             // The counts can be absent on older hosts. Only skip a list
@@ -666,8 +686,8 @@ impl GithubReader {
             let no_conversation = attempt == 0 && before["comments"].as_u64() == Some(0);
             let (first_account, raw, files, comments, reviews, conversation) =
                 std::thread::scope(|s| {
-                    let account =
-                        (attempt == 0).then(|| s.spawn(|| self.account(&a.host, cancel.clone())));
+                    let account = (attempt == 0 && !batched)
+                        .then(|| s.spawn(|| self.account(&a.host, cancel.clone())));
                     let raw = s.spawn(|| {
                         self.request(&a.host, &root, "GET", None, ACCEPT_DIFF, cancel.clone())
                     });
@@ -676,8 +696,9 @@ impl GithubReader {
                     let comments = (!no_threads).then(|| {
                         s.spawn(|| self.pages(&a.host, &format!("{root}/comments"), cancel.clone()))
                     });
-                    let reviews =
-                        s.spawn(|| self.pages(&a.host, &format!("{root}/reviews"), cancel.clone()));
+                    let reviews = (!no_reviews).then(|| {
+                        s.spawn(|| self.pages(&a.host, &format!("{root}/reviews"), cancel.clone()))
+                    });
                     let conversation = (!no_conversation)
                         .then(|| s.spawn(|| self.pages(&a.host, &issue_comments, cancel.clone())));
                     (
@@ -685,7 +706,7 @@ impl GithubReader {
                         joined(raw),
                         joined(files),
                         comments.map(joined),
-                        joined(reviews),
+                        reviews.map(joined).unwrap_or_else(|| Ok(Vec::new())),
                         conversation.map(joined).unwrap_or_else(|| Ok(Vec::new())),
                     )
                 });
@@ -708,31 +729,27 @@ impl GithubReader {
             };
             // All PR-number reads are complete. The remaining details use
             // pinned SHAs, so overlap them with the closing identity checks.
-            let ((compare, mut overview), after, still) = std::thread::scope(|s| {
-                let still = s.spawn(|| self.account(&a.host, cancel.clone()));
-                let after = s.spawn(|| self.metadata(a, cancel.clone()));
-                let details = self.snapshot_details(a, &base, &head, conversation, &cancel);
-                (details, joined(after), joined(still))
+            let ((merge_base, mut overview), closing) = std::thread::scope(|s| {
+                let closing = s.spawn(|| self.close_capture(a, batched, &cancel));
+                let details =
+                    self.snapshot_details(a, &base, base_is_parent, &head, conversation, &cancel);
+                (details, joined(closing))
             });
-            let after = after?;
-            if still? != account {
+            let closing = closing?;
+            let after = closing.metadata;
+            if closing.account != account {
                 return Err("the GitHub account changed while the snapshot was captured".into());
             }
             if base != oid(&after, "/base/sha")?
                 || head != oid(&after, "/head/sha")?
                 || before["base"]["repo"]["id"] != after["base"]["repo"]["id"]
+                || (no_reviews && !closing.no_reviews)
                 || (no_threads && !pending && after["review_comments"].as_u64() != Some(0))
                 || (no_conversation && after["comments"].as_u64() != Some(0))
             {
                 continue;
             }
-            let compare = compare?;
-            let mut remote = target(
-                a,
-                &before,
-                account.clone(),
-                oid(&compare, "/merge_base_commit/sha")?,
-            )?;
+            let mut remote = target(a, &before, account.clone(), merge_base?)?;
             let from_files = raw.status == 406;
             let body = match raw.status {
                 200 => raw.body,
