@@ -111,6 +111,10 @@ if [ -f limited ]; then
 fi
 case "$*" in
     *application/vnd.github.diff*)
+        if [ -f pinned ] && [ "${endpoint#*/commits/}" != "$endpoint" ]; then
+            if [ ! -s pinned ]; then printf 'HTTP/2 406\r\n\r\n{}'; exit 1; fi
+            printf 'HTTP/2 200\r\n\r\n'; cat pinned; exit
+        fi
         if [ ! -s diff ]; then printf 'HTTP/2 406\r\n\r\n{}'; exit 1; fi
         printf 'HTTP/2 200\r\n\r\n'; cat diff; exit ;;
 esac
@@ -119,6 +123,7 @@ case "$endpoint" in
     graphql)
         query=$(cat)
         case "$query" in
+            *DiffzSnapshot*'"files":true'*) cat with-files ;;
             *DiffzSnapshot*'"details":true'*) cat closing ;;
             *DiffzSnapshot*'"details":false'*) cat opening ;;
             *) exit 1 ;;
@@ -319,6 +324,103 @@ fn snapshot_batches_only_confirmed_empty_reviews_and_checks_both_identities() {
                 snapshot.overview.description.as_deref(),
                 Some("Description")
             );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn pinned_patch_needs_an_exact_pr_listing_and_an_unchanged_capture() {
+    use diffz_core::provider::Cancellation;
+    use serde_json::json;
+    use std::fs::{read_to_string, write};
+    let address = PrAddress::parse("o/r#1").unwrap();
+    let head = "b".repeat(40);
+    let response = json!({"data":{
+        "viewer":{"login":"demo"},
+        "repository":{"name":"r","databaseId":1,"owner":{"login":"o"},"pullRequest":{
+            "number":1,"baseRefOid":"a".repeat(40),"headRefOid":head,
+            "comments":{"totalCount":0},"reviewThreads":{"totalCount":0},
+            "reviews":{"totalCount":0},"pending":{"totalCount":0},
+            "commits":{"totalCount":1,"nodes":[{"commit":{"oid":head,
+                "parents":{"totalCount":1,"nodes":[{"oid":"a".repeat(40)}]}}}]},
+            "title":"Demo","body":"Description","author":{"login":"author"},
+            "state":"OPEN","isDraft":false,"merged":false,"changedFiles":1,
+            "files":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[
+                {"path":"f","changeType":"MODIFIED","additions":1,"deletions":1}]}
+        }}
+    }});
+    let patch = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n same\n-old\n+new\n";
+    for mode in [
+        "exact", "merge", "multiple", "large", "partial", "path", "kind", "lines", "missing",
+        "binary", "failed", "account", "pushed", "review", "repo",
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let reader = review_reader(dir);
+        write(dir.join("trace"), "").unwrap();
+        write(dir.join("comments"), "[]").unwrap();
+        write(dir.join("reviews"), "[]").unwrap();
+        write(dir.join("diff"), patch).unwrap();
+        write(dir.join("pinned"), patch.replace("+new", "+candidate")).unwrap();
+        let mut opening = response.clone();
+        let first = &mut opening["data"]["repository"]["pullRequest"];
+        let mut last = response.clone();
+        let pr = &mut last["data"]["repository"]["pullRequest"];
+        match mode {
+            "merge" => first["commits"]["nodes"][0]["commit"]["parents"]["totalCount"] = json!(2),
+            "multiple" => first["commits"]["totalCount"] = json!(2),
+            "large" => first["changedFiles"] = json!(101),
+            "partial" => pr["files"]["pageInfo"]["hasNextPage"] = json!(true),
+            "path" => pr["files"]["nodes"][0]["path"] = json!("other"),
+            "kind" => pr["files"]["nodes"][0]["changeType"] = json!("RENAMED"),
+            "lines" => pr["files"]["nodes"][0]["deletions"] = json!(2),
+            "missing" => pr["files"] = json!(null),
+            "failed" => write(dir.join("pinned"), "").unwrap(),
+            "binary" => write(
+                dir.join("pinned"),
+                "diff --git a/f b/f\nBinary files a/f and b/f differ\n",
+            )
+            .unwrap(),
+            "account" => last["data"]["viewer"]["login"] = json!("other"),
+            "pushed" => pr["headRefOid"] = json!("c".repeat(40)),
+            "repo" => last["data"]["repository"]["databaseId"] = json!(2),
+            "review" => pr["pending"]["totalCount"] = json!(1),
+            _ => {}
+        }
+        write(dir.join("opening"), opening.to_string()).unwrap();
+        write(dir.join("closing"), response.to_string()).unwrap();
+        write(dir.join("with-files"), last.to_string()).unwrap();
+        let result = reader.snapshot(&address, Cancellation::default());
+        let trace = read_to_string(dir.join("trace")).unwrap();
+        let pinned = trace
+            .lines()
+            .any(|l| l == format!("repos/o/r/commits/{head}"));
+        assert_eq!(
+            pinned,
+            !matches!(mode, "merge" | "multiple" | "large"),
+            "{mode}: {trace}"
+        );
+        if mode == "account" {
+            assert!(result.unwrap_err().to_string().contains("account changed"));
+            continue;
+        }
+        let snapshot = result.unwrap();
+        assert_eq!(
+            snapshot.patch.files[0].hunks[0].rows[2].text.as_ref(),
+            if mode == "exact" { "candidate" } else { "new" },
+            "{mode}: {trace}"
+        );
+        assert_eq!(
+            trace.contains("/pulls/1/files?"),
+            mode != "exact",
+            "{mode}: {trace}"
+        );
+        assert_eq!(trace.matches("/check-runs?").count(), 1, "{mode}: {trace}");
+        if mode == "exact" {
+            assert_eq!(trace.lines().count(), 6, "{trace}");
+            assert_eq!(trace.lines().filter(|l| *l == "graphql").count(), 2);
+            assert!(!trace.contains("/pulls/"));
         }
     }
 }
