@@ -97,7 +97,10 @@ impl Services {
             gh_reader: gh.clone(),
             glab_reader: glab.clone(),
         };
-        services.register(Arc::new(GithubProvider::new(gh)), writes);
+        services.register(
+            Arc::new(GithubProvider::new(gh).with_store(services.store.clone())),
+            writes,
+        );
         services.register(Arc::new(GitlabProvider::new(glab)), gitlab_writes);
         services.register(Arc::new(EntireProvider::new(entire)), false);
         Ok(services)

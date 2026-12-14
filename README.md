@@ -105,13 +105,16 @@ For github.com, diffz uses your `gh` login or the usual `GH_TOKEN` or
 that host and ignores token environment variables. Other adapter commands
 do not receive the four GitHub CLI token variables.
 
-On github.com, diffz uses read-only GraphQL queries through `gh` to
-check the account and pull request twice. For a single commit directly
-on the base tip with no discussion, diffz can fetch its diff by commit
-ID while checking the PR file list. It accepts up to 100 text files
-when their paths, change types and line counts match. Other changes
-use the PR diff and file list. REST also supplies metadata when
-GraphQL is unavailable.
+On github.com, diffz checks the account and PR with read-only GraphQL
+queries through `gh`. A single commit directly on the base tip with no
+discussion and up to 100 text files can open from a commit diff. When you
+open it again, diffz can reuse the saved patch after checking the account,
+repository, revisions, ancestry and full file list against GitHub. It
+refreshes the description, review state and checks on each open. To read
+a saved snapshot offline, resume it from Home.
+
+Other changes use the PR diff and file list. REST also supplies metadata
+when GraphQL is unavailable.
 
 Concurrent GitHub API reads and writes share six slots per reader. When
 GitHub reports a rate limit, diffz pauses new requests for that quota or

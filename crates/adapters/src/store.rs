@@ -18,10 +18,15 @@ use std::{
     time::Duration,
 };
 
-fn encode_snapshot(s: &Snapshot) -> Result<Vec<u8>> {
+fn verify_snapshot(s: &Snapshot) -> Result<()> {
     if !s.verify_identity() {
         return Err("snapshot identity and its source data do not agree".into());
     }
+    Ok(())
+}
+
+fn encode_snapshot(s: &Snapshot) -> Result<Vec<u8>> {
+    verify_snapshot(s)?;
     // Opening a review waits for this write before the first content frame.
     // Batch serde's small writes without keeping a second, uncompressed snapshot.
     // Level 2 keeps match searching, which matters for repeated row fields.
@@ -197,6 +202,25 @@ impl Store {
         initial: Option<&SavedView>,
         cancel: &Cancellation,
     ) -> Result<()> {
+        if cancel.cancelled() {
+            return Err("Opening cancelled.".into());
+        }
+        // An installed snapshot keeps its metadata until the new reader
+        // takes ownership. Avoid compressing a value we would discard.
+        let installed: bool = self.db()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM snapshots s WHERE s.id=?1 AND NOT EXISTS
+                (SELECT 1 FROM staged_snapshots WHERE snapshot_id=s.id))",
+            [&s.id.0],
+            |row| row.get(0),
+        )?;
+        if installed {
+            verify_snapshot(s)?;
+            if cancel.cancelled() {
+                return Err("Opening cancelled.".into());
+            }
+            return Ok(());
+        }
+        // Recheck inside the transaction after encoding outside the lock.
         self.write_snapshot(s, SnapshotWrite::Stage(initial, cancel))
     }
     pub(crate) fn install_snapshot(&self, s: &Snapshot) -> Result<()> {
@@ -355,12 +379,24 @@ impl Store {
             c.query_row("SELECT data FROM snapshots WHERE id=?1", [&id.0], |r| {
                 r.get(0)
             })?;
+        Self::decode_snapshot(id, raw, u64::MAX)
+    }
+    fn decode_snapshot(
+        id: &SnapshotId,
+        raw: rusqlite::types::Value,
+        max_json: u64,
+    ) -> Result<Snapshot> {
         let s: Snapshot = match raw {
             rusqlite::types::Value::Text(json) => serde_json::from_str(&json)?,
             rusqlite::types::Value::Blob(packed) => {
                 use std::io::Read;
                 let mut json = Vec::with_capacity(packed.len() * 8);
-                flate2::read::ZlibDecoder::new(packed.as_slice()).read_to_end(&mut json)?;
+                flate2::read::ZlibDecoder::new(packed.as_slice())
+                    .take(max_json.saturating_add(1))
+                    .read_to_end(&mut json)?;
+                if json.len() as u64 > max_json {
+                    return Err("saved snapshot exceeds the reopen limit".into());
+                }
                 serde_json::from_slice(&json)?
             }
             _ => return Err("saved snapshot has an unknown encoding".into()),
@@ -369,6 +405,32 @@ impl Store {
             return Err("saved snapshot integrity check failed".into());
         }
         Ok(s)
+    }
+    /// Try one recent review as a hint. The caller still verifies the live PR and viewer.
+    pub(crate) fn github_reopen(&self, slug: &str, pr: u64) -> Result<Option<Snapshot>> {
+        let Ok(pr) = i64::try_from(pr) else {
+            return Ok(None);
+        };
+        let candidate = self
+            .db()?
+            .query_row(
+                "SELECT id, data FROM snapshots
+             WHERE id = (
+                SELECT s.id FROM snapshot_recency s
+                JOIN snapshot_meta m ON m.snapshot_id = s.id
+                WHERE m.provider = ?1 AND m.repo_slug = ?2 COLLATE NOCASE AND m.pr_number = ?3
+                AND m.file_count BETWEEN 1 AND 100
+                AND s.id NOT IN (SELECT snapshot_id FROM hidden_recents)
+                AND s.id NOT IN (SELECT snapshot_id FROM staged_snapshots)
+                ORDER BY s.updated_at DESC, s.sequence DESC, s.saved_order DESC LIMIT 1
+             ) AND octet_length(data) <= ?4",
+                params![ProviderId::GITHUB.as_str(), slug, pr, 1 << 20],
+                |r| Ok((SnapshotId(r.get(0)?), r.get(1)?)),
+            )
+            .optional()?;
+        // Release the store lock before inflating the patch. A damaged or oversized
+        // snapshot is a miss and must not prevent a fresh read.
+        Ok(candidate.and_then(|(id, raw)| Self::decode_snapshot(&id, raw, 8 << 20).ok()))
     }
     pub fn snapshot(&self, id: &SnapshotId) -> Result<Snapshot> {
         let c = self.db()?;
@@ -774,6 +836,45 @@ impl Store {
         }
         Ok(())
     }
+}
+
+#[test]
+fn github_reopen_tries_only_the_latest_visible_candidate_and_bounds_decoding() {
+    use diffz_core::patch::{ParseLimits, parse_patch};
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let review = |head: &str| {
+        let remote = serde_json::from_value(serde_json::json!({
+            "repository": {"host":"github.com", "id":5, "owner":"Demo", "name":"Repo"},
+            "pr":7, "account":"viewer", "target_tip":"a".repeat(40),
+            "comparison_base":"a".repeat(40), "head":head.repeat(40),
+            "open":true, "pending_review":false
+        }))
+        .unwrap();
+        let patch = parse_patch(
+            b"diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-old\n+new\n",
+            ParseLimits::default(),
+        )
+        .unwrap();
+        Snapshot::new("Review".into(), patch, Some(remote), vec![])
+    };
+    let older = review("b");
+    let mut newer = review("c");
+    let candidate = || store.github_reopen("demo/repo", 7).unwrap().map(|s| s.id);
+    store.put_snapshot(&older).unwrap();
+    store
+        .stage_snapshot(&newer, None, &Cancellation::default())
+        .unwrap();
+    assert_eq!(candidate(), Some(older.id.clone()));
+    store.install_snapshot(&newer).unwrap();
+    assert_eq!(candidate(), Some(newer.id.clone()));
+    store.hide_recent(Some(&newer.id)).unwrap();
+    assert_eq!(candidate(), Some(older.id));
+    store.show_recent(&newer.id).unwrap();
+    newer.title = "x".repeat(8 << 20);
+    store.put_snapshot(&newer).unwrap();
+    assert_eq!(candidate(), None);
+    assert_eq!(store.snapshot(&newer.id).unwrap().title.len(), 8 << 20);
 }
 
 #[test]
