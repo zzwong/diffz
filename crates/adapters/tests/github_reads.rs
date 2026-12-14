@@ -103,6 +103,7 @@ fn review_reader(dir: &std::path::Path) -> diffz_adapters::github::GithubReader 
 set -eu
 cd "$(dirname "$0")"
 for endpoint do :; done
+if [ "$endpoint" = "-" ]; then endpoint=graphql; fi
 if [ -f trace ]; then printf '%s\n' "$endpoint" >>trace; fi
 if [ -f limited ]; then
     printf 'HTTP/2 429\r\nRetry-After: 300\r\n\r\n{}'
@@ -115,6 +116,14 @@ case "$*" in
 esac
 printf 'HTTP/2 200\r\n\r\n'
 case "$endpoint" in
+    graphql)
+        query=$(cat)
+        case "$query" in
+            *DiffzSnapshot*'"details":true'*) cat closing ;;
+            *DiffzSnapshot*'"details":false'*) cat opening ;;
+            *) exit 1 ;;
+        esac
+        exit ;;
     */pulls/1)
         if [ -s metadata ]; then
             cat metadata
@@ -140,10 +149,10 @@ esac
 
 #[cfg(unix)]
 #[test]
-fn only_confirmed_empty_comment_lists_are_skipped() {
+fn rest_fallback_skips_only_confirmed_empty_comment_lists() {
     use diffz_core::provider::Cancellation;
     use std::fs::{read_to_string, write};
-    let address = PrAddress::parse("o/r#1").unwrap();
+    let address = PrAddress::parse("https://git.example.org/o/r/pull/1").unwrap();
     let meta = |count| {
         serde_json::json!({
             "title":"Test", "changed_files":1, "state":"open", "comments":count,
@@ -195,6 +204,121 @@ fn only_confirmed_empty_comment_lists_are_skipped() {
         );
         if mode == "empty" {
             assert_eq!(trace.lines().count(), 11);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn snapshot_batches_only_confirmed_empty_reviews_and_checks_both_identities() {
+    use diffz_core::provider::Cancellation;
+    use serde_json::json;
+    use std::fs::{read_to_string, write};
+    let address = PrAddress::parse("o/r#1").unwrap();
+    let response = json!({"data":{
+        "viewer":{"login":"demo"},
+        "repository":{"name":"r","databaseId":1,"owner":{"login":"o"},"pullRequest":{
+            "number":1,"baseRefOid":"a".repeat(40),"headRefOid":"b".repeat(40),
+            "comments":{"totalCount":0},"reviewThreads":{"totalCount":0},
+            "reviews":{"totalCount":0},"pending":{"totalCount":0},
+            "title":"Demo","body":"Description","author":{"login":"author"},
+            "state":"MERGED","isDraft":false,"merged":true,"changedFiles":1
+        }}
+    }});
+    for mode in [
+        "empty",
+        "direct",
+        "diverged",
+        "wrong-head",
+        "pending",
+        "new",
+        "account",
+        "partial",
+        "missing",
+        "head",
+        "denied",
+        "closing-error",
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let reader = review_reader(dir);
+        write(dir.join("trace"), "").unwrap();
+        write(dir.join("comments"), "[]").unwrap();
+        let empty = matches!(mode, "empty" | "direct" | "diverged" | "wrong-head");
+        let mut first = response.clone();
+        if matches!(mode, "direct" | "diverged" | "wrong-head") {
+            let head = if mode == "wrong-head" { "c" } else { "b" };
+            let parent = if mode == "diverged" { "d" } else { "a" };
+            first["data"]["repository"]["pullRequest"]["commits"] = json!({
+                "nodes":[{"commit":{"oid":head.repeat(40),"parents":{"nodes":[{"oid":parent.repeat(40)}]}}}]
+            });
+        }
+        let mut last = response.clone();
+        let pr = &mut last["data"]["repository"]["pullRequest"];
+        match mode {
+            "pending" => {
+                first["data"]["repository"]["pullRequest"]["pending"]["totalCount"] = json!(1);
+                pr["pending"]["totalCount"] = json!(1);
+            }
+            "new" => pr["reviews"]["totalCount"] = json!(1),
+            "head" => pr["headRefOid"] = json!("c".repeat(40)),
+            "account" => last["data"]["viewer"]["login"] = json!("other"),
+            "partial" => first["errors"] = json!([{"message":"partial"}]),
+            "missing" => first["data"]["repository"]["pullRequest"]["reviews"] = json!(null),
+            "denied" => first = json!({"errors":[{"message":"unavailable"}]}),
+            "closing-error" => last = json!({"errors":[{"message":"unavailable"}]}),
+            _ => {}
+        }
+        if !empty {
+            write(
+                dir.join("reviews"),
+                r#"[{"state":"PENDING","user":{"login":"demo"}}]"#,
+            )
+            .unwrap();
+        }
+        write(dir.join("opening"), first.to_string()).unwrap();
+        write(dir.join("closing"), last.to_string()).unwrap();
+        let result = reader.snapshot(&address, Cancellation::default());
+        let trace = read_to_string(dir.join("trace")).unwrap();
+        let calls = |s: &str| trace.lines().filter(|l| l.starts_with(s)).count();
+        assert_eq!(
+            calls("graphql"),
+            if matches!(mode, "partial" | "missing" | "denied") {
+                1
+            } else {
+                2
+            },
+            "{mode}: {trace}"
+        );
+        if mode == "account" {
+            assert!(result.unwrap_err().to_string().contains("account changed"));
+            continue;
+        }
+        let snapshot = result.unwrap();
+        let remote = snapshot.remote.unwrap();
+        assert_eq!(remote.account, "demo");
+        assert_eq!(remote.pending_review, !empty, "{mode}: {trace}");
+        assert_eq!(calls("repos/o/r/pulls/1/reviews?"), usize::from(!empty));
+        assert_eq!(calls("repos/o/r/pulls/1/comments?"), usize::from(!empty));
+        if empty {
+            assert_eq!(
+                calls("repos/o/r/compare/"),
+                usize::from(mode != "direct"),
+                "{mode}: {trace}"
+            );
+            assert_eq!(remote.comparison_base, "a".repeat(40));
+            assert_eq!(
+                trace.lines().count(),
+                if mode == "direct" { 7 } else { 8 },
+                "{trace}"
+            );
+            assert_eq!(calls("user"), 0);
+            assert!(remote.merged && !remote.open);
+            assert_eq!(snapshot.overview.author.as_deref(), Some("author"));
+            assert_eq!(
+                snapshot.overview.description.as_deref(),
+                Some("Description")
+            );
         }
     }
 }
