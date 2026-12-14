@@ -49,7 +49,9 @@ impl DisplayRow {
             .position(|r| r.cell(side).is_some_and(|c| c.number == line))
     }
 }
-pub fn rows(file: &FileChange, split: bool) -> Vec<DisplayRow> {
+/// Project source rows without computing inline word marks. Use `WordRuns` to
+/// decorate individual rows as they enter the viewport.
+pub fn unmarked_rows(file: &FileChange, split: bool) -> Vec<DisplayRow> {
     // A file with no hunks has one note, `FileChange::empty_note`, in place of rows.
     if file.hunks.is_empty() {
         return vec![];
@@ -153,6 +155,12 @@ pub fn rows(file: &FileChange, split: bool) -> Vec<DisplayRow> {
             }
         }
     }
+    out
+}
+
+/// Eager projection for callers that need the entire decorated file.
+pub fn rows(file: &FileChange, split: bool) -> Vec<DisplayRow> {
+    let mut out = unmarked_rows(file, split);
     // Optional word decoration stays bounded; line identity and hunk eligibility are unaffected.
     let mut words = std::collections::HashMap::new();
     for h in &file.hunks {
@@ -179,6 +187,10 @@ pub fn rows(file: &FileChange, split: bool) -> Vec<DisplayRow> {
 }
 /// Only short, balanced replacement runs have a corresponding line for word marks.
 pub fn word_pairs(hunk: &Hunk) -> impl Iterator<Item = (&PatchRow, &PatchRow)> {
+    replacement_runs(hunk).flat_map(|(old, new)| old.iter().zip(new))
+}
+
+fn replacement_runs(hunk: &Hunk) -> impl Iterator<Item = (&[PatchRow], &[PatchRow])> {
     hunk.rows
         .chunk_by(|a, b| {
             matches!(
@@ -189,9 +201,78 @@ pub fn word_pairs(hunk: &Hunk) -> impl Iterator<Item = (&PatchRow, &PatchRow)> {
         })
         .filter_map(|run| {
             let (old, new) = run.split_at(run.partition_point(|row| row.kind == RowKind::Removed));
-            (old.len() == new.len() && old.len() <= 32).then(|| old.iter().zip(new))
+            (old.len() == new.len() && old.len() <= 32).then_some((old, new))
         })
-        .flatten()
+}
+
+/// Source line numbers survive reflow and inserting context at hunk edges.
+/// Hunks are ordered and non-overlapping on both sides.
+#[derive(Default)]
+pub struct WordRuns(Vec<WordRun>);
+
+struct WordRun {
+    old: u32,
+    new: u32,
+    len: u32,
+}
+
+impl WordRuns {
+    pub fn new(file: &FileChange) -> Self {
+        Self(
+            file.hunks
+                .iter()
+                .flat_map(replacement_runs)
+                .filter_map(|(old, new)| {
+                    Some(WordRun {
+                        old: old.first()?.old_line?,
+                        new: new.first()?.new_line?,
+                        len: old.len() as u32,
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    /// Clone only the requested row. Word ranges live in the measured row cache.
+    pub fn marked_row(&self, rows: &[DisplayRow], index: usize) -> Option<DisplayRow> {
+        let mut row = rows.get(index)?.clone();
+        if let DisplayRow::Line {
+            left,
+            right,
+            unified,
+            ..
+        } = &mut row
+        {
+            let (side, line) = match (&left, &right) {
+                (Some(c), _) if c.kind == RowKind::Removed => (Side::Left, c.number),
+                (_, Some(c)) if c.kind == RowKind::Added => (Side::Right, c.number),
+                _ => return Some(row),
+            };
+            let start = |r: &WordRun| if side == Side::Left { r.old } else { r.new };
+            let end = self.0.partition_point(|r| start(r) <= line);
+            let Some(run) = self.0[..end].last().filter(|r| line - start(r) < r.len) else {
+                return Some(row);
+            };
+            // Unified rows list all removals then all additions. Split rows
+            // already place each pair on the same row.
+            let distance = if *unified { run.len as usize } else { 0 };
+            let old = if side == Side::Left {
+                index
+            } else {
+                index.checked_sub(distance)?
+            };
+            let a = rows.get(old)?.cell(Side::Left)?;
+            let b = rows.get(old + distance)?.cell(Side::Right)?;
+            let (removed, added) = crate::inline::word_diff(&a.text, &b.text);
+            if let Some(c) = left {
+                c.intra = removed;
+            }
+            if let Some(c) = right {
+                c.intra = added;
+            }
+        }
+        Some(row)
+    }
 }
 
 pub fn default_wrap(path: &str) -> bool {
