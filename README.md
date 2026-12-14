@@ -105,6 +105,11 @@ For github.com, diffz uses your `gh` login or the usual `GH_TOKEN` or
 that host and ignores token environment variables. Other adapter commands
 do not receive the four GitHub CLI token variables.
 
+On github.com, diffz uses two read-only GraphQL queries through `gh` to
+check the account and pull request before and after fetching the diff.
+It uses REST for the diff, file list and checks, and falls back to REST
+for metadata when GraphQL is unavailable.
+
 Concurrent GitHub API reads and writes share six slots per reader. When
 GitHub reports a rate limit, diffz pauses new requests for that quota or
 host. Wait for the indicated interval before trying again.
