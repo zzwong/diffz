@@ -29,6 +29,7 @@ impl LineFill {
 
 impl Viewport {
     pub fn paint(&self, frame: &Frame, skin: Skin, window: &mut Window, cx: &mut App) {
+        let colors = self.paint_colors();
         window.paint_quad(fill(frame.bounds, skin.base));
         // Hit bounds are in display order, including the two cells of a split row.
         let mut markers = frame.markers.iter().peekable();
@@ -271,8 +272,7 @@ impl Viewport {
                                 ));
                             }
                         }
-                        let spans: Vec<_> = self
-                            .decorations
+                        let spans: Vec<_> = colors
                             .line(cell.side, cell.cell.number)
                             .map(|s| (s.bytes, skin.token(s.token)))
                             .collect();

@@ -4,7 +4,8 @@ use super::{Decorations, Side, Span};
 use diffz_core::syntax::Token;
 use std::sync::Arc;
 
-const TOKEN_LIMIT: usize = 128 * 1024;
+pub(crate) const TOKEN_LIMIT: usize = 128 * 1024;
+pub(crate) const PREVIEW_LIMIT: usize = 32 * 1024;
 
 pub(crate) enum Highlights {
     Full(Decorations),
@@ -43,17 +44,18 @@ impl Packed {
 }
 
 impl Highlights {
-    pub(crate) fn for_prediction(self: &Arc<Self>) -> Option<Arc<Self>> {
+    pub(crate) fn for_prediction(self: &Arc<Self>, limit: usize) -> Option<Arc<Self>> {
         match &**self {
-            Self::Full(data) => Self::pack(data),
-            Self::Packed(_) => Some(self.clone()),
+            Self::Full(data) => Self::pack(data, limit),
+            Self::Packed(data) => (size_of_val(&*data.lines) + size_of_val(&*data.spans) <= limit)
+                .then(|| self.clone()),
         }
     }
 
-    pub(crate) fn pack(data: &Decorations) -> Option<Arc<Self>> {
+    pub(crate) fn pack(data: &Decorations, limit: usize) -> Option<Arc<Self>> {
         let count = data.values().map(Vec::len).sum::<usize>();
         let bytes = data.len() * size_of::<Line>() + count * size_of::<ShortSpan>();
-        if data.is_empty() || bytes > TOKEN_LIMIT {
+        if data.is_empty() || bytes > limit.min(TOKEN_LIMIT) {
             return None;
         }
         let mut lines = Vec::with_capacity(data.len());
@@ -129,14 +131,17 @@ mod tests {
             ),
         ]
         .into();
-        let packed = Highlights::pack(&data).unwrap();
+        let packed = Highlights::pack(&data, TOKEN_LIMIT).unwrap();
         let full = Highlights::Full(data.clone());
         for (&(side, n), expected) in &data {
             assert!(packed.line(side, n).eq(expected.iter().cloned()));
             assert!(full.line(side, n).eq(packed.line(side, n)));
         }
         assert!(packed.line(Side::Right, u32::MAX).next().is_none());
-        assert!(Arc::ptr_eq(&packed, &packed.for_prediction().unwrap()));
+        assert!(Arc::ptr_eq(
+            &packed,
+            &packed.for_prediction(TOKEN_LIMIT).unwrap()
+        ));
     }
 
     #[test]
@@ -155,9 +160,11 @@ mod tests {
             )]
             .into()
         };
-        assert!(Highlights::pack(&data(limit, 1)).is_some());
-        assert!(Highlights::pack(&data(limit + 1, 1)).is_none());
-        assert!(Highlights::pack(&data(1, 65536)).is_none());
-        assert!(Highlights::pack(&Decorations::new()).is_none());
+        let large = Highlights::pack(&data(limit, 1), TOKEN_LIMIT).unwrap();
+        assert!(large.for_prediction(TOKEN_LIMIT - PREVIEW_LIMIT).is_none());
+        assert!(Highlights::pack(&data(limit, 1), PREVIEW_LIMIT).is_none());
+        assert!(Highlights::pack(&data(limit + 1, 1), TOKEN_LIMIT).is_none());
+        assert!(Highlights::pack(&data(1, 65536), TOKEN_LIMIT).is_none());
+        assert!(Highlights::pack(&Decorations::new(), TOKEN_LIMIT).is_none());
     }
 }
