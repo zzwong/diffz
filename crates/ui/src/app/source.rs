@@ -32,7 +32,7 @@ impl Active {
         // The same patch can return with different comments on refresh.
         self.threads = diffz_core::review_details::ThreadIndex::new(&snapshot);
         self.snapshot = snapshot;
-        self.blame = blame;
+        self.blame = Rc::new(blame);
     }
 }
 
@@ -815,7 +815,7 @@ impl Workbench {
             checks_list: crate::review_panels::PanelList::new(cx),
             sessions_list: crate::review_panels::PanelList::new(cx),
             comments_list: crate::review_panels::PanelList::comments(cx),
-            blame,
+            blame: Rc::new(blame),
             drafts: opened.drafts,
             view: opened.view,
             view_ack: ack,
@@ -1151,9 +1151,10 @@ impl Workbench {
         self.cancel_scroll_gesture();
         self.remember_anchor();
         let Some(a) = &mut self.active else { return };
-        let Some(file) = a.snapshot.file(&id) else {
+        let Some(stats) = a.stats.files.get(&id) else {
             return;
         };
+        let file = &a.snapshot.patch.files[stats.index];
         self.media.select(&id);
         // Keep same-file list state, but do not retain copied prose after
         // leaving that file (including a switch to a non-rich view).
@@ -1170,10 +1171,10 @@ impl Workbench {
             .unwrap_or_else(|| presentation::default_wrap(&file.display_path()));
         let anchor = a.view.anchors.get(&id.0).cloned();
         a.view.selected_file = Some(id.clone());
-        let viewport = Viewport::new(
+        let viewport = Viewport::from_rows(
             a.snapshot.clone(),
             id.clone(),
-            self.settings.split,
+            stats.source_rows(self.settings.split),
             wrap,
             self.settings.font_size,
             self.font_family.clone(),
@@ -1337,10 +1338,13 @@ impl Workbench {
             .iter()
             .chain(&files[start..])
             .take(AHEAD + 1)
-            .filter_map(|id| a.snapshot.file(id))
-            .filter(|f| !a.blame.contains_key(&f.display_path()))
-            .filter(|f| diffz_core::review_details::blame_span(&a.snapshot.overview, f).is_some())
-            .map(|f| f.display_path())
+            .filter_map(|id| a.stats.files.get(id))
+            .filter(|stats| stats.added > 0)
+            .map(|stats| a.snapshot.patch.files[stats.index].display_path())
+            .filter(|path| {
+                !a.blame.contains_key(path)
+                    && diffz_core::review_details::needs_blame(&a.snapshot.overview, path)
+            })
             .collect();
         if paths.is_empty() {
             return;
@@ -1371,7 +1375,7 @@ impl Workbench {
                         }) =>
                     {
                         if let Some(a) = &mut app.active {
-                            a.blame.extend(found.clone());
+                            Rc::make_mut(&mut a.blame).extend(found.clone());
                         }
                         app.mark_releases();
                         let services = app.services.clone();
@@ -1406,67 +1410,49 @@ impl Workbench {
         })
         .detach();
     }
-    /// Marks the shown file's changed lines with the release each came from, as far as is known.
+    /// Share the sorted blame ranges. Only a hovered line or the inspector
+    /// needs a formatted commit label.
     fn mark_releases(&mut self) {
-        use diffz_core::{patch::RowKind, review_details::*};
+        use diffz_core::review_details::*;
         let (Some(a), Some(v)) = (&self.active, &self.viewport) else {
             return;
         };
         let mut v = v.borrow_mut();
-        v.releases.clear();
+        v.releases = None;
         let s = &a.snapshot;
         let releases = &s.overview.releases;
-        let Some(file) = s.file(&v.file).filter(|_| releases.len() >= 2) else {
+        if releases.len() < 2 {
+            return;
+        }
+        let Some(stats) = a.stats.files.get(&v.file) else {
             return;
         };
-        let head = s
-            .remote
-            .as_ref()
-            .and_then(|t| t.compare.as_ref())
-            .map_or("head", |c| c.head.as_str());
-        let path = file.display_path();
-        let touched = releases_by_path(releases)
-            .remove(path.as_str())
-            .unwrap_or_default();
-        let names: Vec<&str> = touched.iter().map(|&i| releases[i].name(head)).collect();
-        let removed = removed_in(&names);
+        let path = s.patch.files[stats.index].display_path();
         let focus = self.release_filter;
-        for row in file.hunks.iter().flat_map(|h| &h.rows) {
-            let (key, mark) = match (row.kind, row.old_line, row.new_line) {
-                (RowKind::Added, _, Some(line)) => {
-                    let Some(b) = diffz_core::review_details::row_release(&a.blame, &path, row)
-                    else {
-                        continue;
-                    };
-                    let Some(release) = releases.get(b.release) else {
-                        continue;
-                    };
-                    (
-                        (Side::Right, line),
-                        crate::viewport::ReleaseMark {
-                            release: Some(b.release),
-                            label: format!(
-                                "Changed in {} · {}",
-                                release.name(head),
-                                &b.commit[..b.commit.len().min(7)]
-                            ),
-                            dim: focus.is_some_and(|f| f != b.release),
-                        },
-                    )
-                }
-                // Blame at the head cannot see a removal, so only a file one release touched names it.
-                (RowKind::Removed, Some(line), _) => (
-                    (Side::Left, line),
-                    crate::viewport::ReleaseMark {
-                        release: (touched.len() == 1).then(|| touched[0]),
-                        label: removed.clone(),
-                        dim: focus.is_some_and(|f| !touched.contains(&f)),
-                    },
-                ),
-                _ => continue,
-            };
-            v.releases.insert(key, mark);
-        }
+        let removed = if stats.removed > 0 {
+            let head = s
+                .remote
+                .as_ref()
+                .and_then(|t| t.compare.as_ref())
+                .map_or("head", |c| c.head.as_str());
+            let touched = releases_by_path(releases)
+                .remove(path.as_str())
+                .unwrap_or_default();
+            let names: Vec<_> = touched.iter().map(|&i| releases[i].name(head)).collect();
+            Some(crate::viewport::ReleaseMark {
+                release: (touched.len() == 1).then(|| touched[0]),
+                label: removed_in(&names),
+                dim: focus.is_some_and(|f| !touched.contains(&f)),
+            })
+        } else {
+            None
+        };
+        v.releases = Some(crate::viewport::ReleaseMarks {
+            path,
+            focus,
+            removed,
+            blame: Rc::downgrade(&a.blame),
+        });
     }
     /// Builds the one list the gutter, the file badges and the Annotations tab read: the
     /// annotators' results, the flags of each lens that is not switched off, then the Entire
@@ -1813,7 +1799,7 @@ mod tests {
                 app.install_review(first, vec![], Installation::Resume, cx);
                 if matches!(demand, Demand::Selected | Demand::During) {
                     assert!(app.blame_demand.is_none());
-                    app.active.as_mut().unwrap().blame.clear();
+                    std::rc::Rc::make_mut(&mut app.active.as_mut().unwrap().blame).clear();
                 }
                 if demand == Demand::Selected {
                     // Isolate the selection read from the view save, which blocks refresh.
@@ -1890,7 +1876,10 @@ mod tests {
                 fs::read_to_string(&calls).unwrap(),
                 format!("{prior}graphql\n")
             );
-            assert!(!view.releases.is_empty());
+            assert!(
+                view.release_mark(diffz_core::domain::Side::Right, 1)
+                    .is_some()
+            );
         })
         .unwrap();
         assert_eq!(
@@ -2026,7 +2015,14 @@ mod tests {
             cx.update_window(window, |_, _, cx| {
                 workbench.update(cx, |app, cx| {
                     assert!(app.active.as_ref().unwrap().blame.is_empty());
-                    assert!(app.viewport.as_ref().unwrap().borrow().releases.is_empty());
+                    assert!(
+                        app.viewport
+                            .as_ref()
+                            .unwrap()
+                            .borrow()
+                            .release_mark(diffz_core::domain::Side::Right, 1)
+                            .is_none()
+                    );
                     assert_eq!(app.loading, !cancelled);
                     if cancelled {
                         assert_eq!(fs::read_to_string(&calls).unwrap(), "");
@@ -2057,7 +2053,12 @@ mod tests {
             let current = OpenRequest::Resume(app.active.as_ref().unwrap().snapshot.id.clone());
             assert_eq!(current, if cancelled { original } else { replacement });
             assert_eq!(
-                app.viewport.as_ref().unwrap().borrow().releases.is_empty(),
+                app.viewport
+                    .as_ref()
+                    .unwrap()
+                    .borrow()
+                    .release_mark(diffz_core::domain::Side::Right, 1)
+                    .is_none(),
                 matches!(switch, Switch::Local)
             );
         })
@@ -2146,7 +2147,7 @@ mod tests {
                 assert!(app.view_task.is_none());
                 let viewport = app.viewport.as_ref().unwrap().borrow();
                 assert_eq!(viewport.file, file);
-                let mark = viewport.releases.get(&(Side::Right, 1));
+                let mark = viewport.release_mark(Side::Right, 1);
                 assert_eq!(mark.and_then(|m| m.release), has_releases.then_some(0));
             })
             .unwrap();

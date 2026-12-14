@@ -588,8 +588,11 @@ to a saved location or starting in the middle of a long item.
 
 ### Word marks in the source viewport
 
-The reader indexes short, balanced replacement runs by source line. It
-computes changed word ranges when measuring an uncached row. Split view
+When measuring an uncached row, the reader checks for a short, balanced
+replacement around its patch offset. It reads up to 33 rows in each
+direction from the boundary to reject either side above the 32-line
+limit. It keeps no file-wide list of word pairs.
+Split view
 uses both results together. In unified view the partner can be offscreen,
 and measuring both rows can compare the same pair twice. The measured
 row cache charges the capacity of the range vectors against its budget.
@@ -604,12 +607,30 @@ report comparison counts, time in word diffs and peak memory separately.
 
 ### Virtual source rows and scrollbar heights
 
-The source viewport indexes runs of consecutive context, added and removed
-lines on each side. It creates a display row when layout requests it. The
-two sides of a replacement share display positions in split view. Unified
-context keeps both source coordinates and paints one cell. Selection and
-marker placement use the same index. Expanding context rebuilds the index
-and preserves the fetched text across automatic layout changes.
+The reader builds both layouts while counting changes in `PatchStats`.
+Each block of 64 display positions has one bitmap and one running line
+count per side, or 24 bytes per layout block. Each hunk also needs its
+header positions, source ranges and syntax eligibility. A line has the
+same ordinal on its side in both layouts. The reader uses that ordinal
+to resolve a split cell to a patch offset. Unified context keeps both
+source coordinates and paints one cell.
+
+Switching files shares this index. Selection, markers and layout use the
+same mapping. Expanding context builds a private index for that viewport.
+Automatic layout changes keep the extra text. A scoped comparison owns
+its own index.
+
+The counting pass also measures the text on each side of each hunk.
+The syntax worker skips empty sides and those over the provider limit.
+Eligible sides still require parsing. Prediction uses the file total,
+including a newline per source line. Release comparisons resolve visible
+marks from the blame ranges and format commit labels on demand.
+
+Time the initial counting pass, launch through first content, the
+synchronous file step and the first paint after that step. These timers
+overlap. Report retained memory with the whole patch open, including
+files never visited. A constructor timing excludes the initial indexing
+work and can approach clock overhead.
 
 The scrollbar starts with a uniform estimated height. Measurements that
 differ from the estimate allocate pages of 128 rows. A Fenwick tree stores
