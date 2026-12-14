@@ -4,31 +4,43 @@ use super::{Cancellation, GithubReader, PrAddress, Result, Value, joined, oid};
 use serde_json::json;
 
 const QUERY: &str = r#"
-query DiffzSnapshot($owner:String!, $name:String!, $number:Int!, $details:Boolean!) {
+query DiffzSnapshot($owner:String!, $name:String!, $number:Int!, $details:Boolean!, $files:Boolean!) {
   viewer { login }
   repository(owner:$owner, name:$name) {
     databaseId name owner { login }
     pullRequest(number:$number) {
-      number baseRefOid headRefOid
+      number baseRefOid headRefOid changedFiles
       comments { totalCount }
       reviewThreads { totalCount }
       reviews { totalCount }
       pending: reviews(states:[PENDING]) { totalCount }
       commits(last:1) @skip(if:$details) {
-        nodes { commit { oid parents(first:1) { nodes { oid } } } }
+        totalCount nodes { commit { oid parents(first:1) { totalCount nodes { oid } } } }
+      }
+      files(first:100) @include(if:$files) {
+        totalCount pageInfo { hasNextPage }
+        nodes { path changeType additions deletions }
       }
       ... @include(if:$details) {
-        title body author { login } state merged isDraft changedFiles
+        title body author { login } state merged isDraft
       }
     }
   }
 }"#;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Query {
+    Open,
+    Close,
+    CloseWithFiles,
+}
 
 pub(super) struct Capture {
     pub account: String,
     pub metadata: Value,
     pub no_reviews: bool,
     pub base_is_parent: bool,
+    pub single_commit: bool,
 }
 
 impl GithubReader {
@@ -38,7 +50,7 @@ impl GithubReader {
         batched: bool,
         cancel: &Cancellation,
     ) -> Result<Capture> {
-        if batched && let Some(c) = self.capture(a, true, cancel.clone()) {
+        if batched && let Some(c) = self.capture(a, Query::Close, cancel.clone()) {
             return Ok(c);
         }
         std::thread::scope(|s| {
@@ -49,6 +61,7 @@ impl GithubReader {
                 // REST metadata alone cannot attest to an empty review list.
                 no_reviews: false,
                 base_is_parent: false,
+                single_commit: false,
             })
         })
     }
@@ -56,14 +69,16 @@ impl GithubReader {
     pub(super) fn capture(
         &self,
         a: &PrAddress,
-        details: bool,
+        query: Query,
         cancel: Cancellation,
     ) -> Option<Capture> {
         if a.host != "github.com" || a.number > i32::MAX as u64 {
             return None;
         }
+        let details = query != Query::Open;
         let body = json!({"query": QUERY, "variables": {
             "owner":a.owner,"name":a.repo,"number":a.number,"details":details,
+            "files":query == Query::CloseWithFiles,
         }});
         let response = self
             .request(
@@ -109,6 +124,9 @@ fn parse(a: &PrAddress, details: bool, mut v: Value) -> Option<Capture> {
     let commit = &pr["commits"]["nodes"][0]["commit"];
     let base_is_parent = commit["oid"] == pr["headRefOid"]
         && commit["parents"]["nodes"][0]["oid"] == pr["baseRefOid"];
+    let single_commit = base_is_parent
+        && pr["commits"]["totalCount"].as_u64() == Some(1)
+        && commit["parents"]["totalCount"].as_u64() == Some(1);
     let no_reviews =
         pr["reviews"]["totalCount"].as_u64()? == 0 && pr["pending"]["totalCount"].as_u64()? == 0;
     // A thread count is only useful for proving zero. The REST endpoint
@@ -117,6 +135,7 @@ fn parse(a: &PrAddress, details: bool, mut v: Value) -> Option<Capture> {
         "base": {"repo":{"id":id, "owner":{"login":owner}, "name":name},
                  "sha":oid(pr,"/baseRefOid").ok()?},
         "head": {"sha":oid(pr,"/headRefOid").ok()?},
+        "changed_files":pr["changedFiles"],
         "comments":pr["comments"]["totalCount"].as_u64()?,
         "review_comments":pr["reviewThreads"]["totalCount"].as_u64()?,
     });
@@ -134,11 +153,15 @@ fn parse(a: &PrAddress, details: bool, mut v: Value) -> Option<Capture> {
         metadata["user"] = json!({"login":pr["author"]["login"].as_str()?});
         pr["body"].as_str()?;
         metadata["body"] = repo["pullRequest"]["body"].take();
+        if let Some(files) = repo["pullRequest"].get_mut("files") {
+            metadata["files"] = files.take();
+        }
     }
     Some(Capture {
         account,
         metadata,
         no_reviews,
         base_is_parent,
+        single_commit,
     })
 }

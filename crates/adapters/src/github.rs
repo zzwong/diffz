@@ -4,6 +4,7 @@ mod blob;
 mod budget;
 mod capture;
 pub(crate) mod description;
+mod pinned;
 mod placement;
 pub(crate) mod scope;
 
@@ -667,8 +668,34 @@ impl GithubReader {
             // diff starts first, both metadata reads can miss a push after it.
             // Retry with full REST lists after any inconsistent read.
             let opening = (attempt == 0)
-                .then(|| self.capture(a, false, cancel.clone()))
+                .then(|| self.capture(a, capture::Query::Open, cancel.clone()))
                 .flatten();
+            // The check collections belong to the pinned head. If we need
+            // the PR diff after all, keep them for this attempt only.
+            let earlier_details = if let Some(start) = opening.as_ref().filter(|c| c.can_pin()) {
+                let base = oid(&start.metadata, "/base/sha")?;
+                let head = oid(&start.metadata, "/head/sha")?;
+                let (pinned, details) = std::thread::scope(|s| {
+                    let pinned = s.spawn(|| self.pinned_patch(a, start, &cancel));
+                    let details =
+                        self.snapshot_details(a, &base, true, &head, Ok(Vec::new()), &cancel);
+                    (joined(pinned), details)
+                });
+                if let Some((patch, end)) = pinned? {
+                    let remote = target(a, &start.metadata, end.account, details.0?)?;
+                    return captured_snapshot(
+                        a,
+                        &end.metadata,
+                        remote,
+                        patch,
+                        Vec::new(),
+                        details.1,
+                    );
+                }
+                Some(details)
+            } else {
+                None
+            };
             let batched = opening.is_some();
             let base_is_parent = opening.as_ref().is_some_and(|c| c.base_is_parent);
             let no_reviews = opening.as_ref().is_some_and(|c| c.no_reviews);
@@ -729,10 +756,11 @@ impl GithubReader {
             };
             // All PR-number reads are complete. The remaining details use
             // pinned SHAs, so overlap them with the closing identity checks.
-            let ((merge_base, mut overview), closing) = std::thread::scope(|s| {
+            let ((merge_base, overview), closing) = std::thread::scope(|s| {
                 let closing = s.spawn(|| self.close_capture(a, batched, &cancel));
-                let details =
-                    self.snapshot_details(a, &base, base_is_parent, &head, conversation, &cancel);
+                let details = earlier_details.unwrap_or_else(|| {
+                    self.snapshot_details(a, &base, base_is_parent, &head, conversation, &cancel)
+                });
                 (details, joined(closing))
             });
             let closing = closing?;
@@ -765,23 +793,9 @@ impl GithubReader {
             let patch = parse_patch(&body, ParseLimits::default())?;
             drop(body);
             remote.pending_review = pending;
-            remote.open = after["state"] == "open";
-            remote.draft = after["draft"] == true;
-            remote.merged = is_merged(&after);
             let listing = blob::unique_entries(&patch.files, &files);
             let threads = placement::checked_threads(&comments, &patch, &listing, from_files)?;
-            let mut s = Snapshot::new(
-                format!(
-                    "{} · {}/{} #{}",
-                    text(&after, "/title")?,
-                    a.owner,
-                    a.repo,
-                    a.number
-                ),
-                patch,
-                Some(remote),
-                threads,
-            );
+            let mut s = captured_snapshot(a, &after, remote, patch, threads, overview)?;
             blob::match_images(&mut s, &listing, from_files);
             if from_files {
                 let omitted = files
@@ -792,9 +806,6 @@ impl GithubReader {
                     "GitHub serves no unified diff past 300 files. This review then comes via the per-file endpoint, and GitHub had already omitted the text for {omitted} of those files."
                 ));
             }
-            overview.description = after["body"].as_str().map(description::for_storage);
-            overview.author = after["user"]["login"].as_str().map(str::to_owned);
-            s.overview = overview;
             s.overview.decision = diffz_core::review_details::review_decision(
                 reviews
                     .iter()
@@ -856,6 +867,31 @@ impl GithubReader {
         )
     }
 }
+fn captured_snapshot(
+    a: &PrAddress,
+    after: &Value,
+    mut remote: RemoteTarget,
+    patch: diffz_core::patch::PatchReport,
+    threads: Vec<ThreadComment>,
+    mut overview: diffz_core::review_details::Overview,
+) -> Result<Snapshot> {
+    remote.open = after["state"] == "open";
+    remote.draft = after["draft"] == true;
+    remote.merged = is_merged(after);
+    let title = format!(
+        "{} · {}/{} #{}",
+        text(after, "/title")?,
+        a.owner,
+        a.repo,
+        a.number
+    );
+    let mut snapshot = Snapshot::new(title, patch, Some(remote), threads);
+    overview.description = after["body"].as_str().map(description::for_storage);
+    overview.author = after["user"]["login"].as_str().map(str::to_owned);
+    snapshot.overview = overview;
+    Ok(snapshot)
+}
+
 /// A compare is read-only: it has no PR, account, or reviews, only two resolved commits.
 impl GithubReader {
     pub fn compare(&self, a: &CompareAddress, cancel: Cancellation) -> Result<Snapshot> {
