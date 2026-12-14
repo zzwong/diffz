@@ -108,7 +108,47 @@ pub(crate) struct DescriptionCommits {
     pub stops: HashMap<String, FocusHandle>,
 }
 
+/// Counts belong to the immutable patch. Filtering, folding and metadata
+/// refreshes do not change them. A scoped comparison owns its own index.
+pub(crate) struct PatchStats {
+    pub totals: (usize, usize),
+    pub files: HashMap<FileId, FileStats>,
+}
+
+pub(crate) struct FileStats {
+    pub index: usize,
+    pub added: usize,
+    pub removed: usize,
+}
+
+impl PatchStats {
+    fn new(snapshot: &Snapshot) -> Rc<Self> {
+        use diffz_core::patch::RowKind;
+        let mut totals = (0, 0);
+        let mut files = HashMap::with_capacity(snapshot.patch.files.len());
+        for (index, file) in snapshot.patch.files.iter().enumerate() {
+            let mut stats = FileStats {
+                index,
+                added: 0,
+                removed: 0,
+            };
+            for row in file.hunks.iter().flat_map(|h| &h.rows) {
+                match row.kind {
+                    RowKind::Added => stats.added += 1,
+                    RowKind::Removed => stats.removed += 1,
+                    RowKind::Context => {}
+                }
+            }
+            totals.0 += stats.added;
+            totals.1 += stats.removed;
+            files.insert(file.id.clone(), stats);
+        }
+        Rc::new(Self { totals, files })
+    }
+}
+
 pub(crate) struct Active {
+    pub stats: Rc<PatchStats>,
     pub snapshot: Arc<Snapshot>,
     pub threads: diffz_core::review_details::ThreadIndex,
     pub excerpts: crate::design::ExcerptCache,
@@ -1217,6 +1257,24 @@ mod performance_tests {
             None,
             vec![],
         )
+    }
+
+    #[::core::prelude::v1::test]
+    fn patch_stats_preserve_counts_and_file_order() {
+        let data = b"diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,2 +1,3 @@\n context\n-old\n+new\n+more\n@@ -9 +10,0 @@\n-gone\ndiff --git a/b b/b\n--- a/b\n+++ b/b\n@@ -0,0 +1 @@\n+extra\n";
+        let s = Snapshot::new(
+            "counts".into(),
+            diffz_core::patch::parse_patch(data, Default::default()).unwrap(),
+            None,
+            vec![],
+        );
+        let stats = PatchStats::new(&s);
+        assert_eq!(stats.totals, (3, 2));
+        for (i, f) in s.patch.files.iter().enumerate() {
+            let entry = &stats.files[&f.id];
+            assert_eq!(entry.index, i);
+            assert_eq!((entry.added, entry.removed), (f.additions(), f.deletions()));
+        }
     }
 
     #[::core::prelude::v1::test]
