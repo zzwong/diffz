@@ -1025,19 +1025,19 @@ impl Workbench {
         *token = Default::default();
         let cancel = token.clone();
         let registry = self.registry.clone();
+        // Dispatch before returning to GPUI so highlighting can overlap layout.
+        let pending = viewport.borrow_mut().begin_highlight(cancel.clone());
+        let job_cancel = cancel.clone();
+        let task = cx.background_spawn(async move {
+            pending.publish(highlight_file(&registry, &snapshot, &file, &job_cancel));
+        });
         cx.spawn(async move |this, cx| {
-            let job_file = file.clone();
-            let job_cancel = cancel.clone();
-            let spans = cx
-                .background_spawn(async move {
-                    highlight_file(&registry, &snapshot, &job_file, &job_cancel)
-                })
-                .await;
+            task.await;
             let _ = this.update(cx, |_, cx| {
                 if cancel.load(std::sync::atomic::Ordering::Relaxed) == 0
                     && let Some(v) = target.upgrade()
+                    && v.borrow_mut().install_highlight()
                 {
-                    v.borrow_mut().decorations = Arc::new(spans);
                     cx.notify();
                 }
             });

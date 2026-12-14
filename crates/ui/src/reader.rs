@@ -607,6 +607,8 @@ impl Workbench {
                         frame
                     },
                     move |_, frame, window, cx| {
+                        // Color changes do not affect the geometry measured above.
+                        paint.borrow_mut().install_highlight();
                         window.with_content_mask(
                             Some(ContentMask {
                                 bounds: frame.bounds,

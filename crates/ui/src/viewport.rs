@@ -123,6 +123,19 @@ impl Cursor {
     }
 }
 pub type Decorations = HashMap<(Side, u32), Vec<Span>>;
+/// The worker can finish while GPUI lays out the first frame. The painter
+/// and the normal UI completion callback both check this slot without waiting.
+pub(crate) struct PendingHighlight {
+    cancel: Arc<std::sync::atomic::AtomicUsize>,
+    spans: std::sync::OnceLock<Arc<Decorations>>,
+}
+
+impl PendingHighlight {
+    pub(crate) fn publish(&self, spans: Decorations) {
+        let _ = self.spans.set(Arc::new(spans));
+    }
+}
+
 /// What the gutter says about the release of one changed line in a compare.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReleaseMark {
@@ -158,6 +171,7 @@ pub struct Viewport {
     pub selection: Option<SourceSelection>,
     pub active_search: Option<SourceSelection>,
     pub decorations: Arc<Decorations>,
+    pending_highlight: Option<Arc<PendingHighlight>>,
     pub anchor: Option<ViewportAnchor>,
     pub last: Option<Frame>,
     pub expanded: HashMap<usize, (u32, u32)>,
@@ -198,6 +212,36 @@ fn hunk_rows(rows: &[DisplayRow]) -> Vec<usize> {
         .collect()
 }
 impl Viewport {
+    pub(crate) fn begin_highlight(
+        &mut self,
+        cancel: Arc<std::sync::atomic::AtomicUsize>,
+    ) -> Arc<PendingHighlight> {
+        let pending = Arc::new(PendingHighlight {
+            cancel,
+            spans: Default::default(),
+        });
+        self.pending_highlight = Some(pending.clone());
+        pending
+    }
+
+    /// Only the first consumer installs the result. If paint wins, the
+    /// completion callback has no reason to schedule another frame.
+    pub(crate) fn install_highlight(&mut self) -> bool {
+        let Some(pending) = &self.pending_highlight else {
+            return false;
+        };
+        if pending.cancel.load(std::sync::atomic::Ordering::Relaxed) != 0 {
+            self.pending_highlight = None;
+            return false;
+        }
+        let Some(spans) = pending.spans.get() else {
+            return false;
+        };
+        self.decorations = spans.clone();
+        self.pending_highlight = None;
+        true
+    }
+
     pub fn new(
         snapshot: Arc<Snapshot>,
         file: FileId,
@@ -244,6 +288,7 @@ impl Viewport {
             selection: None,
             active_search: None,
             decorations: Arc::new(HashMap::new()),
+            pending_highlight: None,
             anchor,
             last: None,
             horizontal: 0.0,
@@ -694,6 +739,36 @@ mod first_hunk_reset_tests {
         );
         let file = snapshot.patch.files[0].id.clone();
         Viewport::new(snapshot, file, false, false, 14., "Menlo".into(), None)
+    }
+
+    #[test]
+    fn highlighting_is_installed_once_whether_early_or_late() {
+        let mut v = viewport_with_hunks();
+        let job = v.begin_highlight(Default::default());
+        assert!(!v.install_highlight());
+        job.publish([((Side::Right, 1), vec![])].into());
+        assert!(v.install_highlight());
+        assert!(v.decorations.contains_key(&(Side::Right, 1)));
+        assert!(!v.install_highlight());
+        v.begin_highlight(Default::default())
+            .publish(Default::default());
+        assert!(v.install_highlight());
+        assert!(v.decorations.is_empty());
+        assert!(!v.install_highlight());
+    }
+
+    #[test]
+    fn cancelled_and_superseded_jobs_cannot_install_colors() {
+        let mut v = viewport_with_hunks();
+        let stale = v.begin_highlight(Default::default());
+        let cancel = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let current = v.begin_highlight(cancel.clone());
+        stale.publish([((Side::Left, 1), vec![])].into());
+        assert!(!v.install_highlight());
+        current.publish([((Side::Right, 1), vec![])].into());
+        cancel.store(1, std::sync::atomic::Ordering::Relaxed);
+        assert!(!v.install_highlight());
+        assert!(v.decorations.is_empty());
     }
 
     #[test]
