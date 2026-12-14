@@ -211,8 +211,42 @@ fn replacement_runs(hunk: &Hunk) -> impl Iterator<Item = (&[PatchRow], &[PatchRo
         })
         .filter_map(|run| {
             let (old, new) = run.split_at(run.partition_point(|row| row.kind == RowKind::Removed));
-            (old.len() == new.len() && old.len() <= 32).then_some((old, new))
+            (old.len() == new.len() && old.len() <= WORD_LIMIT).then_some((old, new))
         })
+}
+
+const WORD_LIMIT: usize = 32;
+
+/// Find the same pair as `word_pairs` without indexing the rest of the hunk.
+/// Only the boundary between removals and additions can be a match. Read
+/// one extra row on either side to reject runs longer than the limit.
+pub fn word_pair_at(rows: &[PatchRow], i: usize) -> Option<(&PatchRow, &PatchRow)> {
+    let leading = |start: usize, kind| {
+        rows[start..]
+            .iter()
+            .take(WORD_LIMIT + 1)
+            .take_while(|r| r.kind == kind)
+            .count()
+    };
+    let trailing = |end: usize, kind| {
+        rows[..end]
+            .iter()
+            .rev()
+            .take(WORD_LIMIT + 1)
+            .take_while(|r| r.kind == kind)
+            .count()
+    };
+    let mid = match rows.get(i)?.kind {
+        RowKind::Context => return None,
+        RowKind::Removed => i + leading(i, RowKind::Removed),
+        RowKind::Added => i + 1 - trailing(i + 1, RowKind::Added),
+    };
+    let len = trailing(mid, RowKind::Removed);
+    if len == 0 || len > WORD_LIMIT || leading(mid, RowKind::Added) != len {
+        return None;
+    }
+    let old = if i < mid { i } else { i - len };
+    Some((&rows[old], &rows[old + len]))
 }
 
 /// Source line numbers survive reflow and inserting context at hunk edges.

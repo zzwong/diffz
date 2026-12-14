@@ -117,29 +117,30 @@ pub(crate) struct PatchStats {
 }
 
 pub(crate) struct FileStats {
+    rows: Arc<crate::viewport::RowIndex>,
     pub index: usize,
     pub added: usize,
     pub removed: usize,
 }
 
+impl FileStats {
+    fn source_rows(&self, split: bool) -> crate::viewport::SourceRows {
+        crate::viewport::SourceRows::indexed(self.index, self.rows.clone(), split)
+    }
+}
+
 impl PatchStats {
     fn new(snapshot: &Snapshot) -> Rc<Self> {
-        use diffz_core::patch::RowKind;
         let mut totals = (0, 0);
         let mut files = HashMap::with_capacity(snapshot.patch.files.len());
         for (index, file) in snapshot.patch.files.iter().enumerate() {
-            let mut stats = FileStats {
+            let rows = Arc::new(crate::viewport::RowIndex::new(file));
+            let stats = FileStats {
                 index,
-                added: 0,
-                removed: 0,
+                added: rows.added,
+                removed: rows.removed,
+                rows,
             };
-            for row in file.hunks.iter().flat_map(|h| &h.rows) {
-                match row.kind {
-                    RowKind::Added => stats.added += 1,
-                    RowKind::Removed => stats.removed += 1,
-                    RowKind::Context => {}
-                }
-            }
             totals.0 += stats.added;
             totals.1 += stats.removed;
             files.insert(file.id.clone(), stats);
@@ -160,7 +161,7 @@ pub(crate) struct Active {
     pub checks_list: crate::review_panels::PanelList,
     pub sessions_list: crate::review_panels::PanelList,
     pub comments_list: crate::review_panels::PanelList,
-    pub blame: diffz_core::review_details::BlameRead,
+    pub blame: Rc<diffz_core::review_details::BlameRead>,
     pub drafts: Vec<Draft>,
     pub view: SavedView,
     pub view_ack: u64,
@@ -1031,26 +1032,36 @@ impl Workbench {
             return;
         }
         let cancel = token.clone();
+        let Some(stats) = self.displayed_stats().and_then(|s| s.files.get(&file)) else {
+            return;
+        };
+        let index = stats.index;
+        let rows = stats.rows.clone();
+        if !rows.has_highlight {
+            return;
+        }
         let registry = self.registry.clone();
         // Dispatch before returning to GPUI so highlighting can overlap layout.
         let pending = viewport.borrow_mut().begin_highlight(cancel.clone());
         let job_cancel = cancel.clone();
         let task = cx.background_spawn(async move {
-            if let Some(change) = snapshot.file(&file)
-                && let Some(hunk) = change.hunks.first()
+            let change = &snapshot.patch.files[index];
+            if let Some(hunk) = change.hunks.first()
                 && hunk.rows.len() >= 256
             {
                 let path = change.display_path();
                 let mut preview = Decorations::new();
                 for side in [Side::Left, Side::Right] {
-                    if let Some(lines) = registry.preview_highlights(&path, hunk, side, &job_cancel)
+                    if rows.highlight[0][side as usize]
+                        && let Some(lines) =
+                            registry.preview_highlights(&path, hunk, side, &job_cancel)
                     {
                         preview.extend(lines.into_iter().map(|(n, spans)| ((side, n), spans)));
                     }
                 }
                 pending.preview(&preview);
             }
-            pending.publish(highlight_file(&registry, &snapshot, &file, &job_cancel));
+            pending.publish(highlight_file(&registry, change, &rows, &job_cancel));
         });
         cx.spawn(async move |this, cx| {
             task.await;
@@ -1068,20 +1079,20 @@ impl Workbench {
 }
 fn highlight_file(
     registry: &Registry,
-    snapshot: &Snapshot,
-    id: &FileId,
+    file: &diffz_core::patch::FileChange,
+    rows: &crate::viewport::RowIndex,
     cancel: &std::sync::atomic::AtomicUsize,
 ) -> Decorations {
     let mut out = HashMap::new();
-    let Some(file) = snapshot.file(id) else {
-        return out;
-    };
     let path = file.display_path();
     if registry.language_name(&path).is_none() {
         return out;
     }
-    for h in &file.hunks {
+    for (h, eligible) in file.hunks.iter().zip(&rows.highlight) {
         for side in [Side::Left, Side::Right] {
+            if !eligible[side as usize] {
+                continue;
+            }
             if cancel.load(std::sync::atomic::Ordering::Relaxed) != 0 {
                 return HashMap::new();
             }
@@ -1304,8 +1315,8 @@ mod performance_tests {
         assert!(
             highlight_file(
                 &Registry::builtin(),
-                &s,
-                &s.patch.files[0].id,
+                &s.patch.files[0],
+                &crate::viewport::RowIndex::new(&s.patch.files[0]),
                 &std::sync::atomic::AtomicUsize::new(0)
             )
             .is_empty()
@@ -1318,8 +1329,8 @@ mod performance_tests {
         assert!(
             highlight_file(
                 &Registry::builtin(),
-                &s,
-                &s.patch.files[0].id,
+                &s.patch.files[0],
+                &crate::viewport::RowIndex::new(&s.patch.files[0]),
                 &std::sync::atomic::AtomicUsize::new(1)
             )
             .is_empty()
@@ -1332,8 +1343,8 @@ mod performance_tests {
         let s = snapshot("a.rs", "+fn main() {}\n+\n", 2);
         let decorations = highlight_file(
             &Registry::builtin(),
-            &s,
-            &s.patch.files[0].id,
+            &s.patch.files[0],
+            &crate::viewport::RowIndex::new(&s.patch.files[0]),
             &std::sync::atomic::AtomicUsize::new(0),
         );
         assert!(!decorations[&(Side::Right, 1)].is_empty());

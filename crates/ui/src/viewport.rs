@@ -22,6 +22,7 @@ use diffz_core::{
     syntax::Span,
 };
 use gpui_kit::*;
+pub(crate) use rows::RowIndex;
 pub use rows::SourceRows;
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
@@ -157,6 +158,65 @@ pub struct ReleaseMark {
     /// Faded because the view is narrowed to another release.
     pub dim: bool,
 }
+
+pub(crate) struct ReleaseMarks {
+    pub path: String,
+    pub focus: Option<usize>,
+    pub removed: Option<ReleaseMark>,
+    pub blame: std::rc::Weak<diffz_core::review_details::BlameRead>,
+}
+
+impl Viewport {
+    pub fn release_mark(&self, side: Side, line: u32) -> Option<ReleaseMark> {
+        self.releases.as_ref()?;
+        let (index, _) = self.rows.position(side, line)?;
+        let (rows, offset) = self.rows.source(&self.snapshot, side, index)?;
+        self.line_release(rows.get(offset)?.kind, line, true)
+    }
+
+    fn line_release(&self, kind: RowKind, line: u32, label: bool) -> Option<ReleaseMark> {
+        let marks = self.releases.as_ref()?;
+        match kind {
+            RowKind::Context => return None,
+            RowKind::Removed => {
+                let removed = marks.removed.as_ref()?;
+                return Some(ReleaseMark {
+                    release: removed.release,
+                    dim: removed.dim,
+                    label: if label {
+                        removed.label.clone()
+                    } else {
+                        String::new()
+                    },
+                });
+            }
+            RowKind::Added => {}
+        }
+        let blame = marks.blame.upgrade()?;
+        let b = diffz_core::review_details::blamed(&blame, &marks.path, line)?;
+        let release = self.snapshot.overview.releases.get(b.release)?;
+        let label = if label {
+            let head = self
+                .snapshot
+                .remote
+                .as_ref()
+                .and_then(|t| t.compare.as_ref())
+                .map_or("head", |c| c.head.as_str());
+            format!(
+                "Changed in {} · {}",
+                release.name(head),
+                &b.commit[..b.commit.len().min(7)]
+            )
+        } else {
+            String::new()
+        };
+        Some(ReleaseMark {
+            release: Some(b.release),
+            label,
+            dim: marks.focus.is_some_and(|f| f != b.release),
+        })
+    }
+}
 /// Horizontal padding that keeps a revealed match away from the text boundary.
 const REVEAL_MARGIN: f32 = 24.0;
 /// Find the smallest change to `current` that places `x1..x2` in the visible-width
@@ -175,7 +235,6 @@ pub struct Viewport {
     pub snapshot: Arc<Snapshot>,
     pub file: FileId,
     pub rows: SourceRows,
-    word_runs: presentation::WordRuns,
     pub split: bool,
     pub wrap: bool,
     pub font_size: f32,
@@ -204,7 +263,7 @@ pub struct Viewport {
     cache: HashMap<usize, Arc<MeasuredRow>>,
     cache_bytes: usize,
     pub hovered: Option<SourcePoint>,
-    pub releases: HashMap<(Side, u32), ReleaseMark>,
+    pub(crate) releases: Option<ReleaseMarks>,
     pub hover_cursor: CursorStyle,
     /// Edge being pulled to turn the file (`0` for none) and how far, 0 to 1.
     pub pull: (i8, f32),
@@ -275,10 +334,19 @@ impl Viewport {
         anchor: Option<ViewportAnchor>,
     ) -> Self {
         let rows = SourceRows::new(&snapshot, &file, split);
-        let word_runs = snapshot
-            .file(&file)
-            .map(presentation::WordRuns::new)
-            .unwrap_or_default();
+        Self::from_rows(snapshot, file, rows, wrap, font_size, family, anchor)
+    }
+
+    pub(crate) fn from_rows(
+        snapshot: Arc<Snapshot>,
+        file: FileId,
+        rows: SourceRows,
+        wrap: bool,
+        font_size: f32,
+        family: String,
+        anchor: Option<ViewportAnchor>,
+    ) -> Self {
+        let split = rows.split;
         let digits = rows.digits();
         Self {
             expanded: HashMap::new(),
@@ -289,7 +357,6 @@ impl Viewport {
             digits,
             gutter: 0.,
             stacked_numbers: false,
-            word_runs,
             height_index: HeightIndex::new(rows.len(), 28.0),
             snapshot,
             file,
@@ -318,7 +385,7 @@ impl Viewport {
             cache: HashMap::new(),
             cache_bytes: 0,
             hovered: None,
-            releases: HashMap::new(),
+            releases: None,
             hover_cursor: CursorStyle::Arrow,
             pull: (0, 0.),
         }
@@ -356,7 +423,7 @@ impl Viewport {
         self.anchor_visible_selection();
         if split != self.split {
             self.hunk_target = None;
-            self.rows.rebuild(&self.snapshot, split);
+            self.rows.split = split;
             self.markers.project(&self.rows);
         }
         if wrap && !self.wrap {
@@ -412,7 +479,7 @@ impl Viewport {
     }
     /// Start a newly selected file at its first hunk, ignoring any saved anchor.
     pub fn jump_first_hunk(&mut self) {
-        self.hunk_target = self.rows.headers.first().copied();
+        self.hunk_target = self.rows.headers().first().copied();
         self.cursor = self
             .hunk_target
             .map_or_else(Cursor::default, |row| Cursor { row, offset: 0. });
@@ -424,14 +491,14 @@ impl Viewport {
     pub fn next_hunk(&mut self, forward: bool) -> Option<(usize, usize)> {
         let current = self.hunk_target.unwrap_or(self.cursor.row);
         let index = if forward {
-            self.rows.headers.partition_point(|&row| row <= current)
+            self.rows.headers().partition_point(|&row| row <= current)
         } else {
             self.rows
-                .headers
+                .headers()
                 .partition_point(|&row| row < current)
                 .checked_sub(1)?
         };
-        let target = *self.rows.headers.get(index)?;
+        let target = *self.rows.headers().get(index)?;
         self.hunk_target = Some(target);
         self.cursor = Cursor {
             row: target,
@@ -439,7 +506,7 @@ impl Viewport {
         };
         self.anchor = None;
         self.pending_scroll = 0.;
-        Some((index + 1, self.rows.headers.len()))
+        Some((index + 1, self.rows.headers().len()))
     }
     pub fn hit(&self, position: Point<Pixels>) -> Option<SourcePoint> {
         let frame = self.last.as_ref()?;
@@ -695,7 +762,7 @@ mod hunk_navigation_tests {
         ));
         let file = snapshot.patch.files[0].id.clone();
         let mut v = Viewport::new(snapshot, file, false, false, 14., "Menlo".into(), None);
-        assert_eq!(v.rows.headers, [0, 2, 4]);
+        assert_eq!(v.rows.headers(), [0, 2, 4]);
         assert_eq!(v.next_hunk(true), Some((2, 3)));
         v.cursor = Cursor::default(); // A short file remains scrolled to the top.
         assert_eq!(v.next_hunk(true), Some((3, 3)));
@@ -806,8 +873,8 @@ mod first_hunk_reset_tests {
     #[test]
     fn reset_jumps_to_first_hunk_and_discards_stale_anchor_state() {
         let mut v = viewport_with_hunks();
-        let first = v.rows.headers[0];
-        let second = v.rows.headers[1];
+        let first = v.rows.headers()[0];
+        let second = v.rows.headers()[1];
         v.cursor = Cursor {
             row: second,
             offset: 19.,
@@ -954,7 +1021,7 @@ mod context_tests {
         for split in [false, true, false] {
             v.configure(split, false, 14.0);
             v.insert_context(0, true, 17, 17, vec!["context".into(); 3]);
-            let second = v.rows.headers[1];
+            let second = v.rows.headers()[1];
             assert!(matches!(
                 v.rows.get(&v.snapshot, second),
                 Some(diffz_core::presentation::DisplayRow::Hunk {
@@ -1060,7 +1127,7 @@ mod context_tests {
         );
         assert_eq!(v.context_plan(ContextRequest::Above), None);
         assert_eq!(v.context_plan(ContextRequest::All), None);
-        let second_header = v.rows.headers[1];
+        let second_header = v.rows.headers()[1];
         v.hunk_target = Some(second_header);
         assert_eq!(v.context_plan(ContextRequest::All), Some((1, 21, 21, 14)));
         assert_eq!(v.context_plan(ContextRequest::Above), Some((1, 25, 25, 10)));

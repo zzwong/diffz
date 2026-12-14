@@ -10,27 +10,9 @@ use std::sync::{
 
 const SOURCE_LIMIT: usize = 32 * 1024;
 
-fn fits(file: &FileChange) -> bool {
-    // Many tiny hunks would mean many separate parser calls.
-    if file.hunks.len() > 16 {
-        return false;
-    }
-    let mut left = SOURCE_LIMIT;
-    for hunk in &file.hunks {
-        for row in &hunk.rows {
-            // Context is parsed on both sides. Charge a newline per row.
-            let copies = if row.old_line.is_some() && row.new_line.is_some() {
-                2
-            } else {
-                1
-            };
-            let Some(rest) = left.checked_sub((row.text.len() + 1) * copies) else {
-                return false;
-            };
-            left = rest;
-        }
-    }
-    left < SOURCE_LIMIT
+fn fits(file: &FileChange, syntax_bytes: usize) -> bool {
+    // Each hunk can require a parser call. Context is charged on both sides.
+    file.hunks.len() <= 16 && (1..=SOURCE_LIMIT).contains(&syntax_bytes)
 }
 
 #[derive(Default)]
@@ -124,17 +106,20 @@ impl Workbench {
             return;
         };
         let file = &snapshot.patch.files[stats.index];
-        if !self.registry.can_prefetch_highlights(&file.display_path()) || !fits(file) {
+        if !self.registry.can_prefetch_highlights(&file.display_path())
+            || !fits(file, stats.rows.syntax_bytes)
+        {
             return;
         }
-        let file = id;
+        let index = stats.index;
+        let rows = stats.rows.clone();
         let cancel = Arc::new(AtomicUsize::new(0));
         let (tx, result) = smol::channel::bounded(1);
         let snapshot = Arc::downgrade(&snapshot);
         self.lookahead.worker = Arc::downgrade(&cancel);
         self.lookahead.slot = Some(Prediction {
             snapshot: snapshot.clone(),
-            file: file.clone(),
+            file: id,
             cancel: cancel.clone(),
             result,
         });
@@ -155,7 +140,7 @@ impl Workbench {
                 let Some(snapshot) = snapshot.upgrade() else {
                     return;
                 };
-                let spans = highlight_file(&registry, &snapshot, &file, &cancel);
+                let spans = highlight_file(&registry, &snapshot.patch.files[index], &rows, &cancel);
                 if cancel.load(Ordering::Relaxed) == 0
                     && let Some(lines) = Highlights::pack(&spans, limit)
                 {
@@ -190,9 +175,15 @@ mod tests {
     fn both_sides_count_against_the_source_limit() {
         let mut file = snapshot().patch.files[0].clone();
         file.hunks[0].rows[0].text = "x".repeat(SOURCE_LIMIT / 2 - 1).into();
-        assert!(fits(&file));
+        assert!(fits(
+            &file,
+            crate::viewport::RowIndex::new(&file).syntax_bytes
+        ));
         file.hunks[0].rows[0].text = "x".repeat(SOURCE_LIMIT / 2).into();
-        assert!(!fits(&file));
+        assert!(!fits(
+            &file,
+            crate::viewport::RowIndex::new(&file).syntax_bytes
+        ));
     }
 
     #[test]
