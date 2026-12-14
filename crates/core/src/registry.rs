@@ -16,12 +16,22 @@ use std::{
     },
 };
 
-const HIGHLIGHT_LIMIT: usize = 256 * 1024;
+pub(crate) const HIGHLIGHT_LIMIT: usize = 256 * 1024;
 
 pub trait LanguageProvider: Send + Sync {
     /// May the reader request colors for an adjacent file before selection?
     fn allows_prefetch(&self, _language: &str) -> bool {
         false
+    }
+    /// Optional provisional colors for the beginning of a large hunk.
+    fn preview(
+        &self,
+        _path: &str,
+        _hunk: &crate::patch::Hunk,
+        _side: crate::domain::Side,
+        _cancel: &AtomicUsize,
+    ) -> Option<Vec<(u32, Vec<Span>)>> {
+        None
     }
     fn claim(&self, path: &str) -> Option<(&str, u8)>;
     fn highlight(&self, path: &str, source: &str, cancel: &AtomicUsize) -> Option<Vec<Vec<Span>>>;
@@ -239,6 +249,16 @@ impl Registry {
             }
         }
         best.map(|(provider, name, _)| (provider, name))
+    }
+
+    pub fn preview_highlights(
+        &self,
+        path: &str,
+        hunk: &crate::patch::Hunk,
+        side: crate::domain::Side,
+        cancel: &AtomicUsize,
+    ) -> Option<Vec<(u32, Vec<Span>)>> {
+        self.language(path)?.0.preview(path, hunk, side, cancel)
     }
 
     pub fn can_prefetch_highlights(&self, path: &str) -> bool {

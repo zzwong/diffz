@@ -85,7 +85,7 @@ pub fn highlight_hunk(
         .map(|(_, text)| text.len() + 1)
         .sum::<usize>()
         .saturating_sub(1);
-    let spans = if bytes > 256 * 1024 {
+    let spans = if bytes > crate::registry::HIGHLIGHT_LIMIT {
         Vec::new()
     } else {
         let mut source = String::with_capacity(bytes);
@@ -105,6 +105,20 @@ pub struct BuiltinGrammars;
 pub use enabled::WasmGrammar;
 
 impl LanguageProvider for BuiltinGrammars {
+    #[cfg(feature = "syntax")]
+    fn preview(
+        &self,
+        path: &str,
+        hunk: &crate::patch::Hunk,
+        side: crate::domain::Side,
+        cancel: &AtomicUsize,
+    ) -> Option<Vec<(u32, Vec<Span>)>> {
+        if enabled::language_for_path(path)?.name != "rust" {
+            return None;
+        }
+        preview::preview(path, hunk, side, cancel)
+    }
+
     fn allows_prefetch(&self, language: &str) -> bool {
         language == "rust"
     }
@@ -134,6 +148,8 @@ impl LanguageProvider for BuiltinGrammars {
 }
 #[cfg(feature = "syntax")]
 mod json;
+#[cfg(feature = "syntax")]
+mod preview;
 
 #[cfg(feature = "syntax")]
 mod enabled {

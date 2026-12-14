@@ -106,6 +106,7 @@ impl Workbench {
         let Some(view) = self.displayed_viewport() else {
             return;
         };
+        let limit = view.borrow().prediction_budget();
         let snapshot = view.borrow().snapshot.clone();
         let (id, reuse) = match previous {
             Some((id, spans, source)) if source.ptr_eq(&Arc::downgrade(&snapshot)) => {
@@ -138,7 +139,7 @@ impl Workbench {
             result,
         });
         if let Some(spans) = reuse {
-            if let Some(lines) = spans.for_prediction() {
+            if let Some(lines) = spans.for_prediction(limit) {
                 let _ = tx.try_send(lines);
             }
             return;
@@ -156,7 +157,7 @@ impl Workbench {
                 };
                 let spans = highlight_file(&registry, &snapshot, &file, &cancel);
                 if cancel.load(Ordering::Relaxed) == 0
-                    && let Some(lines) = Highlights::pack(&spans)
+                    && let Some(lines) = Highlights::pack(&spans, limit)
                 {
                     let _ = tx.try_send(lines);
                 }
@@ -208,7 +209,8 @@ mod tests {
         .into();
         let ready = || {
             let (tx, result) = smol::channel::bounded(1);
-            tx.try_send(Highlights::pack(&data).unwrap()).unwrap();
+            tx.try_send(Highlights::pack(&data, crate::viewport::TOKEN_LIMIT).unwrap())
+                .unwrap();
             Prediction {
                 snapshot: Arc::downgrade(&s),
                 file: file.clone(),

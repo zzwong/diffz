@@ -1036,6 +1036,20 @@ impl Workbench {
         let pending = viewport.borrow_mut().begin_highlight(cancel.clone());
         let job_cancel = cancel.clone();
         let task = cx.background_spawn(async move {
+            if let Some(change) = snapshot.file(&file)
+                && let Some(hunk) = change.hunks.first()
+                && hunk.rows.len() >= 256
+            {
+                let path = change.display_path();
+                let mut preview = Decorations::new();
+                for side in [Side::Left, Side::Right] {
+                    if let Some(lines) = registry.preview_highlights(&path, hunk, side, &job_cancel)
+                    {
+                        preview.extend(lines.into_iter().map(|(n, spans)| ((side, n), spans)));
+                    }
+                }
+                pending.preview(&preview);
+            }
             pending.publish(highlight_file(&registry, &snapshot, &file, &job_cancel));
         });
         cx.spawn(async move |this, cx| {

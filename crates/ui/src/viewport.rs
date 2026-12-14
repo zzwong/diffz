@@ -2,7 +2,7 @@
 //! Row numbers can change; a source point and viewport offset survive remeasurement.
 //! GPUI measures and paints text. Prefix height estimates serve the scrollbar only.
 mod highlights;
-pub(crate) use highlights::Highlights;
+pub(crate) use highlights::{Highlights, PREVIEW_LIMIT, TOKEN_LIMIT};
 mod layout;
 mod markers;
 mod navigation;
@@ -129,10 +129,17 @@ pub type Decorations = HashMap<(Side, u32), Vec<Span>>;
 /// and the normal UI completion callback both check this slot without waiting.
 pub(crate) struct PendingHighlight {
     cancel: Arc<std::sync::atomic::AtomicUsize>,
+    preview: std::sync::OnceLock<Arc<Highlights>>,
     spans: std::sync::OnceLock<Arc<Highlights>>,
 }
 
 impl PendingHighlight {
+    pub(crate) fn preview(&self, spans: &Decorations) {
+        if let Some(colors) = Highlights::pack(spans, PREVIEW_LIMIT) {
+            let _ = self.preview.set(colors);
+        }
+    }
+
     pub(crate) fn publish(&self, spans: Decorations) {
         let _ = self.spans.set(Arc::new(Highlights::Full(spans)));
     }
@@ -214,12 +221,31 @@ fn hunk_rows(rows: &[DisplayRow]) -> Vec<usize> {
         .collect()
 }
 impl Viewport {
+    // An active preview and the next file share the same payload budget.
+    pub(crate) fn prediction_budget(&self) -> usize {
+        if self.pending_highlight.is_some() {
+            TOKEN_LIMIT - PREVIEW_LIMIT
+        } else {
+            TOKEN_LIMIT
+        }
+    }
+
+    // Never expose provisional colors to the lookahead or save them on a reversal.
+    fn paint_colors(&self) -> &Arc<Highlights> {
+        self.pending_highlight
+            .as_ref()
+            .filter(|p| p.cancel.load(std::sync::atomic::Ordering::Relaxed) == 0)
+            .and_then(|p| p.preview.get())
+            .unwrap_or(&self.decorations)
+    }
+
     pub(crate) fn begin_highlight(
         &mut self,
         cancel: Arc<std::sync::atomic::AtomicUsize>,
     ) -> Arc<PendingHighlight> {
         let pending = Arc::new(PendingHighlight {
             cancel,
+            preview: Default::default(),
             spans: Default::default(),
         });
         self.pending_highlight = Some(pending.clone());
@@ -741,6 +767,40 @@ mod first_hunk_reset_tests {
         );
         let file = snapshot.patch.files[0].id.clone();
         Viewport::new(snapshot, file, false, false, 14., "Menlo".into(), None)
+    }
+
+    #[test]
+    fn provisional_colors_are_for_paint_only_and_share_the_budget() {
+        use diffz_core::syntax::{Span, Token};
+        let mut v = viewport_with_hunks();
+        let data = [(
+            (Side::Right, 1),
+            vec![Span {
+                bytes: 0..2,
+                token: Token::Keyword,
+            }],
+        )]
+        .into();
+        let token = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let early = v.begin_highlight(token.clone());
+        assert_eq!(
+            v.prediction_budget() + super::PREVIEW_LIMIT,
+            super::TOKEN_LIMIT
+        );
+        early.preview(&data);
+        assert_eq!(v.paint_colors().line(Side::Right, 1).count(), 1);
+        assert_eq!(v.decorations.line(Side::Right, 1).count(), 0);
+        assert!(!v.install_highlight());
+        token.store(1, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(v.paint_colors().line(Side::Right, 1).count(), 0);
+        let current = v.begin_highlight(Default::default());
+        early.publish(data.clone());
+        assert!(!v.install_highlight());
+        current.preview(&data);
+        current.publish(Default::default());
+        assert!(v.install_highlight());
+        assert_eq!(v.paint_colors().line(Side::Right, 1).count(), 0);
+        assert_eq!(v.prediction_budget(), super::TOKEN_LIMIT);
     }
 
     #[test]

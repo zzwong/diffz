@@ -562,3 +562,26 @@ Keep the cold switch in timing samples. Compare consecutive steps with
 repeated reversals and files above the input limit. Report p95, first-paint
 coverage and completed jobs, including unused work. Sample process memory
 after the last prediction has had time to finish.
+
+### First-screen Rust colors on a prediction miss
+
+If the first hunk has at least 256 rows, the built-in Rust provider can
+prepare a preview on the same worker before highlighting the full file.
+Each side starts at the beginning of the hunk and reads up to 80 lines
+and 8 KiB for the preview. Tree-sitter identifies an item ending at a
+line boundary before any parse error. The preview stops there. Sides
+above the normal 256 KiB limit stay plain.
+
+The painter can use the preview while a complete result is pending.
+It never waits. The preview cannot be saved as a return-trip prediction.
+While the active highlight is pending, up to 32 KiB of the 128 KiB
+packed payload budget is reserved for the preview. The remaining 96 KiB
+is available for the next file. These limits exclude temporary parser
+allocations and the normal full result.
+
+Time first content, first correct visible colors and the frame with the
+complete map separately. Hash the ranges actually used by the painter.
+Compare the preview with the final visible cells and verify all offscreen
+tokens after completion. Include an initial switch, a reversal and a file
+too large for prediction. A preview may miss the viewport when jumping
+to a saved location or starting in the middle of a long item.
