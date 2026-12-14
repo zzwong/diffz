@@ -23,56 +23,14 @@ impl Viewport {
             .ceil()
     }
 
-    // A narrower window changes columns, not which context the reader loaded.
-    // Restore the fetched rows before reindexing the new projection once.
-    pub(super) fn restore_context(&self, rows: &mut Vec<DisplayRow>, split: bool) {
-        let headers = hunk_rows(rows);
-        let mut source = std::mem::take(rows).into_iter();
-        let mut copied = 0;
-        for (h, &header) in headers.iter().enumerate() {
-            let Some(&(before, after)) = self.expanded.get(&h) else {
-                continue;
-            };
-            let end = headers.get(h + 1).copied().unwrap_or(source.len() + copied);
-            let old_end = self
-                .hunk_rows
-                .get(h + 1)
-                .copied()
-                .unwrap_or(self.rows.len());
-            for (at, start, count) in [
-                (header + 1, self.hunk_rows[h] + 1, before),
-                (end, old_end - after as usize, after),
-            ] {
-                rows.extend(source.by_ref().take(at - copied));
-                copied = at;
-                for row in &self.rows[start..start + count as usize] {
-                    if let DisplayRow::Line {
-                        old_number: Some(old),
-                        right: Some(new),
-                        ..
-                    } = row
-                    {
-                        rows.push(DisplayRow::Line {
-                            left: split.then(|| Cell {
-                                number: *old,
-                                ..new.clone()
-                            }),
-                            right: Some(new.clone()),
-                            old_number: Some(*old),
-                            unified: !split,
-                        });
-                    }
-                }
-            }
-        }
-        rows.extend(source);
-    }
-
     fn measure(&mut self, index: usize, window: &mut Window) -> Arc<MeasuredRow> {
         if let Some(row) = self.cache.get(&index) {
             return row.clone();
         }
-        let Some(source) = self.word_runs.marked_row(&self.rows, index) else {
+        let Some(source) = self
+            .word_runs
+            .marked_row_with(index, |i| self.rows.get(&self.snapshot, i))
+        else {
             return Arc::new(MeasuredRow {
                 cells: vec![],
                 label: None,
@@ -244,28 +202,7 @@ impl Viewport {
         if anchor.point.snapshot != self.snapshot.id || anchor.point.file != self.file {
             return;
         }
-        let (mut side, mut number) = (anchor.point.side, anchor.point.line);
-        // Unified context paints one cell. LEFT coordinates map to the row's RIGHT
-        // coordinates, while saved drafts and selections keep their original values.
-        let indexed = self.indexed_source(side, number);
-        if let Some((_, displayed)) = indexed {
-            side = displayed;
-        } else if !self.split
-            && side == Side::Left
-            && let Some(row) = self
-                .snapshot
-                .file(&self.file)
-                .and_then(|f| f.line(side, number))
-            && row.kind == RowKind::Context
-            && let Some(new) = row.new_line
-        {
-            side = Side::Right;
-            number = new;
-        }
-        if let Some(index) = indexed
-            .map(|(i, _)| i)
-            .or_else(|| DisplayRow::find_source(&self.rows, side, number))
-        {
+        if let Some((index, side)) = self.rows.position(anchor.point.side, anchor.point.line) {
             let row = self.measure(index, window);
             if let Some(cell) = row.cells.iter().find(|c| c.side == side)
                 && let Ok(line) = &cell.native
