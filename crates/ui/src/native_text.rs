@@ -2,11 +2,7 @@
 //! Apply colors during painting so highlighting changes cannot alter measured geometry.
 use diffz_core::layout::{DisplayText, snap_grapheme};
 use gpui_kit::*;
-use std::{
-    collections::{BTreeMap, HashSet},
-    ops::Range,
-    sync::Arc,
-};
+use std::{collections::HashSet, ops::Range, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
 
 mod bidi;
@@ -46,6 +42,14 @@ pub fn measured_breaks(
     preferred: &HashSet<usize>,
     width: Option<f32>,
 ) -> Vec<Range<usize>> {
+    break_ranges(clusters, width, |i| preferred.contains(&i))
+}
+
+fn break_ranges(
+    clusters: &[(usize, f32)],
+    width: Option<f32>,
+    preferred: impl Fn(usize) -> bool,
+) -> Vec<Range<usize>> {
     let end = clusters.last().map_or(0, |p| p.0);
     let Some(width) = width else {
         return std::iter::once(0..end).collect();
@@ -62,7 +66,7 @@ pub fn measured_breaks(
         let mut last_preferred = None;
         while j < clusters.len() && clusters[j].1 - clusters[start].1 <= width {
             last_fit = j;
-            if preferred.contains(&clusters[j].0) {
+            if preferred(clusters[j].0) {
                 last_preferred = Some(j)
             }
             j += 1;
@@ -81,6 +85,37 @@ pub fn measured_breaks(
     }
     parts
 }
+/// Keep the first native origin per byte, including the synthetic origin at
+/// zero. Native runs usually arrive in byte order. A stable sort preserves
+/// the first glyph of a cluster when a fallback run arrives out of order.
+fn wrap_clusters(text: &str, layout: &LineLayout) -> Vec<(usize, f32)> {
+    if text.is_empty() {
+        return vec![(0, f32::from(layout.width))];
+    }
+    let mut points =
+        Vec::with_capacity(2 + layout.runs.iter().map(|r| r.glyphs.len()).sum::<usize>());
+    points.push((0, 0.0));
+    for glyph in layout.runs.iter().flat_map(|run| &run.glyphs) {
+        if glyph.index < text.len() {
+            points.push((glyph.index, f32::from(glyph.position.x)));
+        }
+    }
+    points.sort_by_key(|p| p.0);
+    points.dedup_by_key(|p| p.0);
+    // CRLF is the only multi-byte grapheme in ASCII.
+    if !text.is_ascii() || text.contains('\r') {
+        let mut boundaries = text.grapheme_indices(true).map(|(i, _)| i).peekable();
+        points.retain(|&(i, _)| {
+            while boundaries.peek().is_some_and(|&b| b < i) {
+                boundaries.next();
+            }
+            boundaries.peek() == Some(&i)
+        });
+    }
+    points.push((text.len(), f32::from(layout.width)));
+    points
+}
+
 /// Split an already shaped LTR line without changing native glyphs or clusters.
 fn ltr_fragments(
     text: &str,
@@ -112,36 +147,25 @@ fn ltr_fragments(
             }]);
         }
     }
-    let mut positions: BTreeMap<usize, f32> = BTreeMap::new();
-    positions.insert(0, 0.0);
-    for r in &layout.runs {
-        for g in &r.glyphs {
-            positions.entry(g.index).or_insert(f32::from(g.position.x));
-        }
-    }
-    positions.insert(text.len(), f32::from(layout.width));
-    let mut valid: HashSet<usize> = text.grapheme_indices(true).map(|(i, _)| i).collect();
-    valid.insert(text.len());
-    let clusters: Vec<_> = positions
-        .into_iter()
-        .filter(|(i, _)| valid.contains(i))
-        .collect();
+    let clusters = wrap_clusters(text, &layout);
     if clusters.windows(2).any(|w| w[1].1 + 0.01 < w[0].1) {
         return Err(ShapeError(
             "native glyph order needs bidi support; this line was neither reordered nor clipped"
                 .into(),
         ));
     }
-    let preferred: HashSet<_> = unicode_linebreak::linebreaks(text)
-        .map(|(i, _)| i)
-        .collect();
-    let ranges = measured_breaks(&clusters, &preferred, width);
+    let mut preferred = vec![false; text.len() + 1];
+    for (i, _) in unicode_linebreak::linebreaks(text) {
+        preferred[i] = true;
+    }
+    let ranges = break_ranges(&clusters, width, |i| preferred[i]);
     let x_at = |i: usize| {
         clusters
             .binary_search_by_key(&i, |p| p.0)
             .ok()
             .map_or(f32::from(layout.width), |n| clusters[n].1)
     };
+    let origins: Vec<_> = ranges.iter().map(|r| px(x_at(r.start))).collect();
     let mut layouts: Vec<LineLayout> = ranges
         .iter()
         .map(|range| LineLayout {
@@ -163,7 +187,7 @@ fn ltr_fragments(
             }
             let mut g = glyph.clone();
             g.index -= ranges[ix].start;
-            g.position.x -= px(x_at(ranges[ix].start));
+            g.position.x -= origins[ix];
             buckets[ix].push(g);
         }
         for (i, glyphs) in buckets.into_iter().enumerate() {
@@ -495,6 +519,31 @@ mod tests {
             line_height: 20.0,
             height: 20.0,
             width,
+        }
+    }
+
+    #[test]
+    fn wrap_origins_preserve_native_clusters_and_graphemes() {
+        for (text, glyphs, expected) in [
+            (
+                "abc",
+                vec![(2, 20.), (1, 10.), (1, 11.), (0, 2.), (3, 99.)],
+                vec![(0, 0.), (1, 10.), (2, 20.), (3, 30.)],
+            ),
+            (
+                "a\r\nb",
+                vec![(1, 10.), (2, 11.), (3, 20.)],
+                vec![(0, 0.), (1, 10.), (3, 20.), (4, 30.)],
+            ),
+            (
+                "e\u{301}fi",
+                vec![(1, 5.), (3, 10.)],
+                vec![(0, 0.), (3, 10.), (5, 30.)],
+            ),
+            ("", vec![], vec![(0, 30.)]),
+        ] {
+            let native = line(text, &glyphs, 30.);
+            assert_eq!(wrap_clusters(text, &native.fragments[0].layout), expected);
         }
     }
 
