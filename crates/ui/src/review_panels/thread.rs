@@ -238,7 +238,7 @@ impl Workbench {
             .and_then(|(side, line, _)| {
                 let v = self.viewport.as_ref()?.borrow();
                 (v.file == source?.start.file)
-                    .then(|| v.releases.get(&(side, line)).cloned())
+                    .then(|| v.release_mark(side, line))
                     .flatten()
             });
         let (path_label, detail) = match (range, path.as_deref()) {

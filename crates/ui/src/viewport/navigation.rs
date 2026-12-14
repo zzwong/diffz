@@ -253,7 +253,7 @@ impl Viewport {
         }
         let h = self
             .rows
-            .headers
+            .headers()
             .partition_point(|&header| header <= row)
             .saturating_sub(1);
         let file = self.snapshot.file(&self.file)?;
@@ -303,7 +303,7 @@ impl Viewport {
         new: u32,
         lines: Vec<String>,
     ) {
-        if hunk >= self.rows.headers.len() {
+        if hunk >= self.rows.headers().len() {
             return;
         }
         let count = lines.len() as u32;
@@ -337,7 +337,7 @@ impl Viewport {
         }
         let h = self
             .rows
-            .headers
+            .headers()
             .partition_point(|&header| header <= index)
             .saturating_sub(1);
         let Some(&(before, after)) = self.expanded.get(&h) else {
@@ -345,11 +345,11 @@ impl Viewport {
         };
         let end = self
             .rows
-            .headers
+            .headers()
             .get(h + 1)
             .copied()
             .unwrap_or(self.rows.len());
-        index > self.rows.headers[h] + before as usize && index < end - after as usize
+        index > self.rows.headers()[h] + before as usize && index < end - after as usize
     }
     pub fn comment_hit(&self, position: Point<Pixels>) -> Option<SourcePoint> {
         if self.scoped {

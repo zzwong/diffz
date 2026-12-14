@@ -16,7 +16,7 @@ use std::{
     },
 };
 
-pub(crate) const HIGHLIGHT_LIMIT: usize = 256 * 1024;
+pub const HIGHLIGHT_LIMIT: usize = 256 * 1024;
 
 pub trait LanguageProvider: Send + Sync {
     /// May the reader request colors for an adjacent file before selection?

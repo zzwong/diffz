@@ -240,14 +240,18 @@ pub fn attribute(releases: &[Release], ranges: &[(u32, u32, String)]) -> Vec<Bla
 }
 /// Opens the one warning that names every file whose blame could not be read.
 pub const UNBLAMED: &str = "Release attribution is unavailable for";
+/// Whether this comparison can attribute additions to releases.
+pub fn needs_blame(overview: &Overview, path: &str) -> bool {
+    overview.releases.len() >= 2
+        && overview.releases.iter().any(|r| !r.shas.is_empty())
+        && !overview.blame.contains_key(path)
+}
+
 /// Head lines `first..=last` around `file`'s added lines, while a compare of two releases or
 /// more has not yet read that file's blame. Files without added lines need none, and neither
 /// do releases saved before they carried their commits, since no line could be attributed.
 pub fn blame_span(overview: &Overview, file: &crate::patch::FileChange) -> Option<(u32, u32)> {
-    if overview.releases.len() < 2
-        || overview.releases.iter().all(|r| r.shas.is_empty())
-        || overview.blame.contains_key(&file.display_path())
-    {
+    if !needs_blame(overview, &file.display_path()) {
         return None;
     }
     file.hunks

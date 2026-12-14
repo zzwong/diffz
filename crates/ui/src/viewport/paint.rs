@@ -102,7 +102,12 @@ impl Viewport {
                 let caret = self.selection.as_ref().is_some_and(|s| {
                     s.start == s.end && p.row.source_number(cell, s.end.side) == Some(s.end.line)
                 });
-                let release = self.releases.get(&(cell.side, cell.cell.number));
+                let hover = self
+                    .hovered
+                    .as_ref()
+                    .is_some_and(|p| p.side == cell.side && p.line == cell.cell.number);
+                let mark = self.line_release(cell.cell.kind, cell.cell.number, hover);
+                let release = mark.as_ref();
                 let line =
                     LineFill::new(skin, cell.cell.kind, caret, release.is_some_and(|r| r.dim));
                 let bg = line.base;
@@ -121,10 +126,6 @@ impl Viewport {
                 }
 
                 let number = self.number_label(&p.row, cell);
-                let hover = self
-                    .hovered
-                    .as_ref()
-                    .is_some_and(|p| p.side == cell.side && p.line == cell.cell.number);
                 let add_comment = !self.scoped
                     && hover
                     && self.original_row(p.index)

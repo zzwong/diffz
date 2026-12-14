@@ -27,10 +27,7 @@ impl Viewport {
         if let Some(row) = self.cache.get(&index) {
             return row.clone();
         }
-        let Some(source) = self
-            .word_runs
-            .marked_row_with(index, |i| self.rows.get(&self.snapshot, i))
-        else {
+        let Some(source) = self.rows.get(&self.snapshot, index) else {
             return Arc::new(MeasuredRow {
                 cells: vec![],
                 label: None,

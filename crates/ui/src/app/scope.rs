@@ -525,9 +525,10 @@ impl Workbench {
         let Some(display) = &mut self.scope.display else {
             return;
         };
-        let Some(file) = display.snapshot.file(&id) else {
+        let Some(stats) = display.stats.files.get(&id) else {
             return;
         };
+        let file = &display.snapshot.patch.files[stats.index];
         let wrap = self
             .settings
             .wrap
@@ -544,10 +545,10 @@ impl Workbench {
             display.rebuild(cx);
         }
         display.browser.reveal(&id);
-        let mut viewport = Viewport::new(
+        let mut viewport = Viewport::from_rows(
             display.snapshot.clone(),
             id.clone(),
-            split,
+            display.stats.files[&id].source_rows(split),
             wrap,
             font,
             self.font_family.clone(),
