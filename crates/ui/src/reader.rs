@@ -77,6 +77,14 @@ fn adjacent_file_index(index: usize, len: usize, forward: bool) -> Option<usize>
 }
 
 impl Workbench {
+    fn select_adjacent(&mut self, index: usize, forward: bool, cx: &mut Context<Self>) -> FileId {
+        let files = &self.tree().visible_files;
+        let file = files[index].clone();
+        let neighbor = adjacent_file_index(index, files.len(), forward);
+        self.select_with_lookahead(file.clone(), neighbor, forward, cx);
+        file
+    }
+
     /// Select the next or previous visible file at its first hunk, as `]` and `[` do.
     /// Returns false when there is no current file or no file in that direction.
     pub(crate) fn step_file(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
@@ -87,14 +95,14 @@ impl Workbench {
         let current = viewport.borrow().file.clone();
         // Filtering can leave the reader outside the list. Re-enter only on a navigation key.
         let next = match files.iter().position(|id| id == &current) {
-            Some(at) => adjacent_file_index(at, files.len(), forward).map(|i| &files[i]),
-            None if forward => files.first(),
-            None => files.last(),
+            Some(at) => adjacent_file_index(at, files.len(), forward),
+            None if forward => (!files.is_empty()).then_some(0),
+            None => files.len().checked_sub(1),
         };
-        let Some(next) = next.cloned() else {
+        let Some(index) = next else {
             return false;
         };
-        self.select_file(next.clone(), cx);
+        let next = self.select_adjacent(index, forward, cx);
         self.tree_mut().reveal(&next);
         if let Some(v) = self.displayed_viewport() {
             v.borrow_mut().jump_first_hunk();
@@ -118,7 +126,7 @@ impl Workbench {
             self.reader_status("End of the changed-file list".into());
             return;
         };
-        self.select_file(self.tree().visible_files[next].clone(), cx);
+        self.select_adjacent(next, direction > 0, cx);
         if let Some(v) = self.displayed_viewport() {
             v.borrow_mut().jump_edge(direction < 0);
         }

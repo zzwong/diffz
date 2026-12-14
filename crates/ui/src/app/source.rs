@@ -824,6 +824,7 @@ impl Workbench {
         self.rich_cache = None;
         self.media.close();
         self.lens_reports = reports;
+        self.lookahead = Default::default();
         self.viewport = None;
         self.selected_draft = None;
         self.discard_candidate = None;

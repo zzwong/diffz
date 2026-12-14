@@ -105,6 +105,10 @@ pub struct BuiltinGrammars;
 pub use enabled::WasmGrammar;
 
 impl LanguageProvider for BuiltinGrammars {
+    fn allows_prefetch(&self, language: &str) -> bool {
+        language == "rust"
+    }
+
     fn claim(&self, path: &str) -> Option<(&str, u8)> {
         #[cfg(feature = "syntax")]
         {

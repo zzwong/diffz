@@ -1,6 +1,7 @@
 mod activation;
 mod appearance;
 pub(crate) mod conversation;
+mod lookahead;
 mod markers;
 mod profile;
 mod review_flow;
@@ -328,6 +329,7 @@ pub(crate) struct Workbench {
     pub source_choice_scroll: ScrollHandle,
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     pub allocator_trim_cancel: Cancellation,
+    lookahead: lookahead::Lookahead,
     highlight_cancel: Arc<std::sync::atomic::AtomicUsize>,
     /// Built by `merge_annotations`; indexes into it name an entry in the Annotations tab.
     pub annotations: Arc<Vec<diffz_core::annotation::Annotation>>,
@@ -715,6 +717,7 @@ impl Workbench {
             source_choice_scroll: ScrollHandle::new(),
             #[cfg(all(target_os = "linux", target_env = "gnu"))]
             allocator_trim_cancel: Cancellation::default(),
+            lookahead: Default::default(),
             highlight_cancel: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             annotations: Arc::default(),
             annotator_results: vec![],
@@ -1023,6 +1026,10 @@ impl Workbench {
         };
         token.store(1, std::sync::atomic::Ordering::Relaxed);
         *token = Default::default();
+        if let Some(spans) = self.lookahead.take(&snapshot, &file) {
+            viewport.borrow_mut().decorations = Arc::new(spans);
+            return;
+        }
         let cancel = token.clone();
         let registry = self.registry.clone();
         // Dispatch before returning to GPUI so highlighting can overlap layout.

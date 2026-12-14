@@ -19,6 +19,10 @@ use std::{
 const HIGHLIGHT_LIMIT: usize = 256 * 1024;
 
 pub trait LanguageProvider: Send + Sync {
+    /// May the reader request colors for an adjacent file before selection?
+    fn allows_prefetch(&self, _language: &str) -> bool {
+        false
+    }
     fn claim(&self, path: &str) -> Option<(&str, u8)>;
     fn highlight(&self, path: &str, source: &str, cancel: &AtomicUsize) -> Option<Vec<Vec<Span>>>;
 }
@@ -237,6 +241,11 @@ impl Registry {
         best.map(|(provider, name, _)| (provider, name))
     }
 
+    pub fn can_prefetch_highlights(&self, path: &str) -> bool {
+        self.language(path)
+            .is_some_and(|(provider, language)| provider.allows_prefetch(language))
+    }
+
     pub fn language_name(&self, path: &str) -> Option<&str> {
         self.language(path).map(|(_, name)| name)
     }
@@ -335,6 +344,16 @@ mod tests {
                     .collect(),
             )
         }
+    }
+
+    #[cfg(feature = "syntax")]
+    #[test]
+    fn only_the_selected_provider_can_opt_into_prefetch() {
+        let mut registry = Registry::builtin();
+        assert!(registry.can_prefetch_highlights("a.RS"));
+        assert!(!registry.can_prefetch_highlights("a.json"));
+        registry.add_language(Arc::new(Fixed("rust", 10)));
+        assert!(!registry.can_prefetch_highlights("a.x"));
     }
 
     #[test]
