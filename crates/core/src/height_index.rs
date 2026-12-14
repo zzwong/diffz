@@ -35,7 +35,7 @@ impl HeightIndex {
 
     // Only the difference from the implicit uniform tree needs storage.
     fn sum(&self, i: usize) -> f64 {
-        let width = i & i.wrapping_neg();
+        let width = i.isolate_lowest_one();
         let delta = if width >= PAGE {
             self.ancestors.get(&i).copied().unwrap_or_default()
         } else {
@@ -70,7 +70,7 @@ impl HeightIndex {
             } else {
                 block.sums[i % PAGE] += delta;
             }
-            let Some(next) = i.checked_add(i & i.wrapping_neg()) else {
+            let Some(next) = i.checked_add(i.isolate_lowest_one()) else {
                 break;
             };
             i = next;
