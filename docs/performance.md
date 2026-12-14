@@ -502,3 +502,18 @@ The source painter fills gaps between ordered syntax spans with the base
 color. If clipped spans overlap or go backwards, the first matching span
 wins. Test the emitted lengths and colors independently of the replay's
 geometry and token checks. Those checks alone cannot catch a wrong color.
+
+### JSON highlighting across file switches
+
+The built-in JSON provider checks whether each hunk side contains a complete
+document. For simple documents it reads token offsets from the source without
+building a syntax tree. Partial hunks, escapes and explicit positive exponents
+take the Tree-sitter path. A valid document and a fragment of that document
+can therefore have very different costs. Check both against the bundled
+grammar when changing the token rules.
+
+Measure the background job separately from selection through highlighted
+paint. Replay distinct files and compare the installed spans on every row,
+including rows outside the viewport. Record peak RSS and end-of-run PSS and
+private dirty memory. A drop in process footprint alone cannot tell which
+allocations were live or retained by the allocator.
