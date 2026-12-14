@@ -243,6 +243,16 @@ impl GithubReader {
         // over the cap too, but never infer the size of a terminated response.
         let cap = cap.min(Budget::default().source_bytes);
         request.stdout_limit = cap as usize + 64 * 1024;
+        let permit = match self.budget.acquire(
+            &target.repository.host,
+            &endpoint,
+            &cancel,
+            &mut request.deadline,
+        ) {
+            Ok(p) => p,
+            Err(_) if cancel.cancelled() => return BlobRead::Cancelled,
+            Err(e) => return BlobRead::Unavailable(e.to_string()),
+        };
         let output = match Runner::run_capped(request, cancel.clone()) {
             _ if cancel.cancelled() => return BlobRead::Cancelled,
             Ok(None) => {
@@ -257,6 +267,9 @@ impl GithubReader {
         let Ok(response) = decode_http(&output.stdout) else {
             return failed();
         };
+        if let Err(e) = permit.observe(&response) {
+            return BlobRead::Unavailable(e.to_string());
+        }
         match response.status {
             401 | 403 => BlobRead::Unavailable("GitHub denied access to this image.".into()),
             404 => {

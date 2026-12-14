@@ -94,10 +94,22 @@ impl GithubScope<'_> {
         if accept != ACCEPT_DIFF {
             request.stdout_limit = 8 * 1024 * 1024;
         }
+        let permit = self
+            .reader
+            .budget
+            .acquire(
+                &self.target.repository.host,
+                path,
+                self.cancel,
+                &mut request.deadline,
+            )
+            .map_err(|_| Read)?;
         let output = Runner::run_capped(request, self.cancel.clone())
             .map_err(|_| Read)?
             .ok_or(Limit)?;
         let response = decode_http(&output.stdout).map_err(|_| Read)?;
+        permit.observe(&response).map_err(|_| Read)?;
+        drop(permit);
         if !output.status.success() || response.status != 200 {
             return Err(Read);
         }

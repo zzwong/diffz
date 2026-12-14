@@ -21,6 +21,7 @@ pub struct ProcessRequest {
     pub cwd: Option<PathBuf>,
     pub env: BTreeMap<OsString, OsString>,
     pub env_remove: Vec<OsString>,
+    github_com: bool,
     pub stdin: Vec<u8>,
     pub deadline: Duration,
     pub stdout_limit: usize,
@@ -34,11 +35,31 @@ impl ProcessRequest {
             cwd: None,
             env: BTreeMap::new(),
             env_remove: vec![],
+            github_com: false,
             stdin: vec![],
             deadline: Duration::from_secs(30),
             stdout_limit: 32 * 1024 * 1024,
             stderr_limit: 64 * 1024,
         }
+    }
+    /// Only the public GitHub CLI transport accepts an ambient GitHub token.
+    /// Other GitHub hosts use the login stored for that exact host.
+    pub(crate) fn github(executable: PathBuf, host: &str) -> Self {
+        let mut request = Self::new(executable);
+        request.github_com = host.eq_ignore_ascii_case("github.com");
+        request.env_remove.extend(
+            [
+                "GH_DEBUG",
+                "GH_HOST",
+                "ENTIRE_TOKEN",
+                "GITLAB_TOKEN",
+                "GITLAB_ACCESS_TOKEN",
+                "GLAB_TOKEN",
+                "OAUTH_TOKEN",
+            ]
+            .map(OsString::from),
+        );
+        request
     }
     pub fn args(mut self, args: impl IntoIterator<Item = impl Into<OsString>>) -> Self {
         self.args = args.into_iter().map(Into::into).collect();
@@ -276,6 +297,13 @@ impl Runner {
             cmd.current_dir(cwd);
         }
         cmd.envs(&request.env);
+        // Apply after per-command overrides. Never pass a host-independent
+        // enterprise token to a server selected by a pasted URL.
+        cmd.env_remove("GH_ENTERPRISE_TOKEN")
+            .env_remove("GITHUB_ENTERPRISE_TOKEN");
+        if !request.github_com {
+            cmd.env_remove("GH_TOKEN").env_remove("GITHUB_TOKEN");
+        }
         for k in &request.env_remove {
             cmd.env_remove(k);
         }
@@ -527,6 +555,33 @@ mod tests {
     fn executable(path: &Path, script: &str) {
         crate::fake_cli::write_executable(path, script);
     }
+    #[test]
+    #[cfg(unix)]
+    fn github_credentials_are_scoped_to_the_transport_and_host() {
+        // Synthetic presence checks only, independent of the test runner's login.
+        let cmd = PathBuf::from("/bin/sh");
+        for (mut req, expected) in [
+            (ProcessRequest::github(cmd.clone(), "GitHub.com"), "xx"),
+            (ProcessRequest::github(cmd.clone(), "git.example.org"), ""),
+            (ProcessRequest::new(cmd), "xxx"),
+        ] {
+            for name in [
+                "GH_TOKEN",
+                "GITHUB_TOKEN",
+                "GH_ENTERPRISE_TOKEN",
+                "GITHUB_ENTERPRISE_TOKEN",
+                "GITLAB_TOKEN",
+                "ENTIRE_TOKEN",
+                "GH_DEBUG",
+            ] {
+                req.env.insert(name.into(), "fixture".into());
+            }
+            let result = Runner::run(req.args(["-c",
+                r#"printf '%s' "${GH_TOKEN+x}${GITHUB_TOKEN+x}${GH_ENTERPRISE_TOKEN+x}${GITHUB_ENTERPRISE_TOKEN+x}${GITLAB_TOKEN+x}${ENTIRE_TOKEN+x}${GH_DEBUG+x}""#]), Cancellation::default()).unwrap();
+            assert_eq!(result.stdout, expected.as_bytes());
+        }
+    }
+
     #[test]
     #[cfg(unix)]
     fn symlinked_multicall_tool_keeps_its_own_name() {
