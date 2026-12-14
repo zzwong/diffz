@@ -540,10 +540,23 @@ can save the colors of the file they just left for a return trip. The first
 step is cold. A prediction that is unfinished or belongs to another file or
 snapshot is discarded without waiting. Only the built-in Rust provider opts in.
 
-The reader admits at most 16 hunks and 16 KiB of source for prediction.
+The reader admits at most 16 hunks and 32 KiB of source for prediction.
 Context counts on both sides. The single saved result can contain up to
 128 KiB of line entries and token spans. This limit excludes parser scratch
-space, allocator overhead and the selected file's active colors.
+space, the worker's temporary map, allocator overhead and the selected
+file's active colors.
+
+The parser sees each full hunk side so a viewport can start inside a
+multiline token. A prediction stores a sorted index by side and source line
+and one array of spans. Byte offsets within a line and indices into the
+span array must fit in 16 bits. Source line numbers keep all 32 bits.
+The painter widens offsets only for the cells it draws. A return trip can
+share the packed result. If packing fails, normal highlighting still runs
+on selection.
+
+Scroll after switching into a predicted file to measure lookup as new
+rows appear. Compare visible tokens and the full set of ranges after
+timing. Include a file small enough for the old prediction limit.
 
 Keep the cold switch in timing samples. Compare consecutive steps with
 repeated reversals and files above the input limit. Report p95, first-paint

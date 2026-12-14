@@ -273,10 +273,8 @@ impl Viewport {
                         }
                         let spans: Vec<_> = self
                             .decorations
-                            .get(&(cell.side, cell.cell.number))
-                            .into_iter()
-                            .flatten()
-                            .map(|s| (s.bytes.clone(), skin.token(s.token)))
+                            .line(cell.side, cell.cell.number)
+                            .map(|s| (s.bytes, skin.token(s.token)))
                             .collect();
                         line.paint(origin, text_bounds, skin.text, &spans, window, cx);
                         if let Some((dx, dy)) = self.note_offset(cell) {

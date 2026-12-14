@@ -1,16 +1,14 @@
 //! One best-effort prediction per reader. Never wait for a prediction or
 //! keep an old review alive just to reuse its syntax colors.
 use super::*;
-use diffz_core::{patch::FileChange, syntax::Span};
+use crate::viewport::Highlights;
+use diffz_core::patch::FileChange;
 use std::sync::{
     Weak,
     atomic::{AtomicUsize, Ordering},
 };
 
-const SOURCE_LIMIT: usize = 16 * 1024;
-const TOKEN_LIMIT: usize = 128 * 1024;
-type Line = ((Side, u32), Box<[Span]>);
-type Packed = Box<[Line]>;
+const SOURCE_LIMIT: usize = 32 * 1024;
 
 fn fits(file: &FileChange) -> bool {
     // Many tiny hunks would mean many separate parser calls.
@@ -35,23 +33,6 @@ fn fits(file: &FileChange) -> bool {
     left < SOURCE_LIMIT
 }
 
-fn pack(spans: &Decorations) -> Option<Packed> {
-    let bytes = spans.len() * size_of::<Line>()
-        + spans
-            .values()
-            .map(|v| size_of_val(v.as_slice()))
-            .sum::<usize>();
-    if spans.is_empty() || bytes > TOKEN_LIMIT {
-        return None;
-    }
-    Some(
-        spans
-            .iter()
-            .map(|(&key, v)| (key, Box::from(v.as_slice())))
-            .collect(),
-    )
-}
-
 #[derive(Default)]
 pub(super) struct Lookahead {
     slot: Option<Prediction>,
@@ -60,7 +41,11 @@ pub(super) struct Lookahead {
 }
 
 impl Lookahead {
-    pub(super) fn take(&mut self, snapshot: &Arc<Snapshot>, file: &FileId) -> Option<Decorations> {
+    pub(super) fn take(
+        &mut self,
+        snapshot: &Arc<Snapshot>,
+        file: &FileId,
+    ) -> Option<Arc<Highlights>> {
         self.slot.take()?.take(snapshot, file)
     }
 }
@@ -69,7 +54,7 @@ struct Prediction {
     snapshot: Weak<Snapshot>,
     file: FileId,
     cancel: Arc<AtomicUsize>,
-    result: smol::channel::Receiver<Packed>,
+    result: smol::channel::Receiver<Arc<Highlights>>,
 }
 
 impl Drop for Prediction {
@@ -79,18 +64,11 @@ impl Drop for Prediction {
 }
 
 impl Prediction {
-    fn take(self, snapshot: &Arc<Snapshot>, file: &FileId) -> Option<Decorations> {
+    fn take(self, snapshot: &Arc<Snapshot>, file: &FileId) -> Option<Arc<Highlights>> {
         if &self.file != file || !self.snapshot.ptr_eq(&Arc::downgrade(snapshot)) {
             return None;
         }
-        let lines = self.result.try_recv().ok()?;
-        Some(
-            lines
-                .into_vec()
-                .into_iter()
-                .map(|(key, v)| (key, v.into_vec()))
-                .collect(),
-        )
+        self.result.try_recv().ok()
     }
 }
 
@@ -160,7 +138,7 @@ impl Workbench {
             result,
         });
         if let Some(spans) = reuse {
-            if let Some(lines) = pack(&spans) {
+            if let Some(lines) = spans.for_prediction() {
                 let _ = tx.try_send(lines);
             }
             return;
@@ -178,7 +156,7 @@ impl Workbench {
                 };
                 let spans = highlight_file(&registry, &snapshot, &file, &cancel);
                 if cancel.load(Ordering::Relaxed) == 0
-                    && let Some(lines) = pack(&spans)
+                    && let Some(lines) = Highlights::pack(&spans)
                 {
                     let _ = tx.try_send(lines);
                 }
@@ -193,7 +171,10 @@ impl Workbench {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
-    use diffz_core::{patch::parse_patch, syntax::Token};
+    use diffz_core::{
+        patch::parse_patch,
+        syntax::{Span, Token},
+    };
 
     fn snapshot() -> Arc<Snapshot> {
         let patch = parse_patch(
@@ -205,21 +186,12 @@ mod tests {
     }
 
     #[test]
-    fn both_sides_and_retained_ranges_count_against_the_limits() {
+    fn both_sides_count_against_the_source_limit() {
         let mut file = snapshot().patch.files[0].clone();
         file.hunks[0].rows[0].text = "x".repeat(SOURCE_LIMIT / 2 - 1).into();
         assert!(fits(&file));
         file.hunks[0].rows[0].text = "x".repeat(SOURCE_LIMIT / 2).into();
         assert!(!fits(&file));
-        let span = Span {
-            bytes: 0..1,
-            token: Token::Number,
-        };
-        let limit = (TOKEN_LIMIT - size_of::<Line>()) / size_of::<Span>();
-        let data = |n| [((Side::Right, 1), vec![span.clone(); n])].into();
-        assert!(pack(&data(limit)).is_some());
-        assert!(pack(&data(limit + 1)).is_none());
-        assert!(pack(&Decorations::new()).is_none());
     }
 
     #[test]
@@ -236,7 +208,7 @@ mod tests {
         .into();
         let ready = || {
             let (tx, result) = smol::channel::bounded(1);
-            tx.try_send(pack(&data).unwrap()).unwrap();
+            tx.try_send(Highlights::pack(&data).unwrap()).unwrap();
             Prediction {
                 snapshot: Arc::downgrade(&s),
                 file: file.clone(),
@@ -248,7 +220,13 @@ mod tests {
             slot: Some(ready()),
             ..Default::default()
         };
-        assert_eq!(state.take(&s, file), Some(data.clone()));
+        assert!(
+            state
+                .take(&s, file)
+                .unwrap()
+                .line(Side::Right, 1)
+                .eq(data[&(Side::Right, 1)].iter().cloned())
+        );
         assert!(state.take(&s, file).is_none());
         assert!(ready().take(&snapshot(), file).is_none());
         let stale = ready();

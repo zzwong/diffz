@@ -1,6 +1,8 @@
 //! Native viewport with variable row heights anchored to source locations.
 //! Row numbers can change; a source point and viewport offset survive remeasurement.
 //! GPUI measures and paints text. Prefix height estimates serve the scrollbar only.
+mod highlights;
+pub(crate) use highlights::Highlights;
 mod layout;
 mod markers;
 mod navigation;
@@ -127,12 +129,12 @@ pub type Decorations = HashMap<(Side, u32), Vec<Span>>;
 /// and the normal UI completion callback both check this slot without waiting.
 pub(crate) struct PendingHighlight {
     cancel: Arc<std::sync::atomic::AtomicUsize>,
-    spans: std::sync::OnceLock<Arc<Decorations>>,
+    spans: std::sync::OnceLock<Arc<Highlights>>,
 }
 
 impl PendingHighlight {
     pub(crate) fn publish(&self, spans: Decorations) {
-        let _ = self.spans.set(Arc::new(spans));
+        let _ = self.spans.set(Arc::new(Highlights::Full(spans)));
     }
 }
 
@@ -170,7 +172,7 @@ pub struct Viewport {
     pub family: String,
     pub selection: Option<SourceSelection>,
     pub active_search: Option<SourceSelection>,
-    pub decorations: Arc<Decorations>,
+    pub(crate) decorations: Arc<Highlights>,
     pending_highlight: Option<Arc<PendingHighlight>>,
     pub anchor: Option<ViewportAnchor>,
     pub last: Option<Frame>,
@@ -287,7 +289,7 @@ impl Viewport {
             family,
             selection: None,
             active_search: None,
-            decorations: Arc::new(HashMap::new()),
+            decorations: Arc::new(Highlights::Full(HashMap::new())),
             pending_highlight: None,
             anchor,
             last: None,
@@ -716,7 +718,7 @@ mod hunk_navigation_tests {
 
 #[cfg(test)]
 mod first_hunk_reset_tests {
-    use super::{Cursor, Viewport};
+    use super::{Cursor, Highlights, Viewport};
     use diffz_core::{
         anchor::ViewportAnchor,
         domain::{Side, Snapshot, SourcePoint},
@@ -748,12 +750,14 @@ mod first_hunk_reset_tests {
         assert!(!v.install_highlight());
         job.publish([((Side::Right, 1), vec![])].into());
         assert!(v.install_highlight());
-        assert!(v.decorations.contains_key(&(Side::Right, 1)));
+        assert!(
+            matches!(&*v.decorations, Highlights::Full(data) if data.contains_key(&(Side::Right, 1)))
+        );
         assert!(!v.install_highlight());
         v.begin_highlight(Default::default())
             .publish(Default::default());
         assert!(v.install_highlight());
-        assert!(v.decorations.is_empty());
+        assert!(matches!(&*v.decorations, Highlights::Full(data) if data.is_empty()));
         assert!(!v.install_highlight());
     }
 
@@ -768,7 +772,7 @@ mod first_hunk_reset_tests {
         current.publish([((Side::Right, 1), vec![])].into());
         cancel.store(1, std::sync::atomic::Ordering::Relaxed);
         assert!(!v.install_highlight());
-        assert!(v.decorations.is_empty());
+        assert!(matches!(&*v.decorations, Highlights::Full(data) if data.is_empty()));
     }
 
     #[test]
