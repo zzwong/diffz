@@ -72,7 +72,7 @@ impl Viewport {
         if let Some(row) = self.cache.get(&index) {
             return row.clone();
         }
-        let Some(source) = self.rows.get(index).cloned() else {
+        let Some(source) = self.word_runs.marked_row(&self.rows, index) else {
             return Arc::new(MeasuredRow {
                 cells: vec![],
                 label: None,

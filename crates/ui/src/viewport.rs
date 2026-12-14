@@ -173,6 +173,7 @@ pub struct Viewport {
     pub snapshot: Arc<Snapshot>,
     pub file: FileId,
     pub rows: Arc<Vec<DisplayRow>>,
+    word_runs: presentation::WordRuns,
     pub split: bool,
     pub wrap: bool,
     pub font_size: f32,
@@ -279,12 +280,11 @@ impl Viewport {
         family: String,
         anchor: Option<ViewportAnchor>,
     ) -> Self {
-        let rows = Arc::new(
-            snapshot
-                .file(&file)
-                .map_or_else(Vec::new, |f| presentation::rows(f, split)),
-        );
-        let digits = snapshot.file(&file).map_or(3, |f| {
+        let change = snapshot.file(&file);
+        let rows =
+            Arc::new(change.map_or_else(Vec::new, |f| presentation::unmarked_rows(f, split)));
+        let word_runs = change.map(presentation::WordRuns::new).unwrap_or_default();
+        let digits = change.map_or(3, |f| {
             f.hunks
                 .iter()
                 .flat_map(|h| h.rows.iter().flat_map(|r| [r.old_line, r.new_line]))
@@ -304,6 +304,7 @@ impl Viewport {
             digits,
             gutter: 0.,
             stacked_numbers: false,
+            word_runs,
             hunk_rows: hunk_rows(&rows),
             height_index: HeightIndex::new(rows.len(), 28.0),
             snapshot,
@@ -373,7 +374,7 @@ impl Viewport {
             let mut rows = self
                 .snapshot
                 .file(&self.file)
-                .map_or_else(Vec::new, |f| presentation::rows(f, split));
+                .map_or_else(Vec::new, |f| presentation::unmarked_rows(f, split));
             if !self.expanded.is_empty() {
                 self.restore_context(&mut rows, split);
             }
@@ -673,7 +674,11 @@ impl MeasuredRow {
             + self
                 .cells
                 .iter()
-                .map(|c| c.cell.text.len() + c.native.as_ref().map_or(0, |n| n.estimated_bytes()))
+                .map(|c| {
+                    c.cell.text.len()
+                        + c.cell.intra.capacity() * size_of::<Range<usize>>()
+                        + c.native.as_ref().map_or(0, |n| n.estimated_bytes())
+                })
                 .sum::<usize>()
     }
 }

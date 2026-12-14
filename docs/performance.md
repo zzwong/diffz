@@ -585,3 +585,19 @@ Compare the preview with the final visible cells and verify all offscreen
 tokens after completion. Include an initial switch, a reversal and a file
 too large for prediction. A preview may miss the viewport when jumping
 to a saved location or starting in the middle of a long item.
+
+### Word marks in the source viewport
+
+The reader indexes short, balanced replacement runs by source line. It
+computes changed word ranges when measuring an uncached row. Split view
+uses both results together. In unified view the partner can be offscreen,
+and measuring both rows can compare the same pair twice. The measured
+row cache charges the capacity of the range vectors against its budget.
+
+To exercise this path, repeat runs of up to 32 removals followed by the
+same number of additions, separated by context. An added file or a
+single larger run produces no word comparisons. Keep those as controls.
+Check the ranges on both sides against the eager projection, including
+after switching layouts and inserting context. Measure file selection
+through paint, then scroll into uncached rows. Include dense lines and
+report comparison counts, time in word diffs and peak memory separately.
