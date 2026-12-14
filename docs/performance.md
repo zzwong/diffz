@@ -489,3 +489,16 @@ Include actions with no splits in the average cost per action. After stopping
 the paint timer, compare visible text, row offsets, fragment byte ranges,
 widths and glyph positions. A matching snapshot alone cannot detect a changed
 line break.
+
+### Syntax colors at paint time
+
+Compare short highlighted lines with dense lines that contain many tokens.
+Keep each source hunk within the syntax budget (256 KiB per side) and verify
+that the foreground file actually receives spans. A file switch can paint
+plain text before the background highlighter finishes. Record whether the
+timer ends at that first paint or at the first highlighted paint.
+
+The source painter fills gaps between ordered syntax spans with the base
+color. If clipped spans overlap or go backwards, the first matching span
+wins. Test the emitted lengths and colors independently of the replay's
+geometry and token checks. Those checks alone cannot catch a wrong color.

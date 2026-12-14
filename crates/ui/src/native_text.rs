@@ -373,6 +373,54 @@ impl NativeLine {
         }
         rects
     }
+    fn decorations(
+        &self,
+        fragment: &Range<usize>,
+        base: Hsla,
+        spans: &[(Range<usize>, Hsla)],
+    ) -> Vec<DecorationRun> {
+        let clipped = spans.iter().filter_map(|(range, color)| {
+            let lo = self.display.display_byte(range.start).max(fragment.start);
+            let hi = self.display.display_byte(range.end).min(fragment.end);
+            (lo < hi).then_some((lo..hi, *color))
+        });
+        // Tree-sitter emits disjoint source ranges in order. Fill gaps as
+        // we go instead of searching all earlier spans for every boundary.
+        let mut runs = Vec::with_capacity(fragment.len().min(2 * spans.len() + 1));
+        let mut cursor = fragment.start;
+        for (range, color) in clipped.clone() {
+            if range.start < cursor {
+                // Other providers may overlap or return ranges out of order.
+                // Preserve the first matching color at each boundary.
+                let mapped: Vec<_> = clipped.collect();
+                let mut boundaries = vec![fragment.start, fragment.end];
+                for (r, _) in &mapped {
+                    boundaries.extend([r.start, r.end]);
+                }
+                boundaries.sort_unstable();
+                boundaries.dedup();
+                runs.clear();
+                for w in boundaries.windows(2) {
+                    let color = mapped
+                        .iter()
+                        .find(|(r, _)| r.contains(&w[0]))
+                        .map_or(base, |(_, c)| *c);
+                    runs.push(decoration(w[1] - w[0], color));
+                }
+                return runs;
+            }
+            if range.start > cursor {
+                runs.push(decoration(range.start - cursor, base));
+            }
+            runs.push(decoration(range.len(), color));
+            cursor = range.end;
+        }
+        if cursor < fragment.end {
+            runs.push(decoration(fragment.end - cursor, base));
+        }
+        runs
+    }
+
     pub fn paint(
         &self,
         origin: Point<Pixels>,
@@ -387,42 +435,24 @@ impl NativeLine {
             if y + px(self.line_height) < clip.top() || y > clip.bottom() {
                 continue;
             }
-            let mut boundaries = vec![0, part.display.len()];
-            let mut mapped = vec![];
-            for (range, color) in spans {
-                let lo = self
-                    .display
-                    .display_byte(range.start)
-                    .max(part.display.start);
-                let hi = self.display.display_byte(range.end).min(part.display.end);
-                if lo < hi {
-                    let r = lo - part.display.start..hi - part.display.start;
-                    boundaries.extend([r.start, r.end]);
-                    mapped.push((r, *color));
-                }
-            }
-            boundaries.sort_unstable();
-            boundaries.dedup();
-            let decorations: Vec<DecorationRun> = boundaries
-                .windows(2)
-                .map(|w| DecorationRun {
-                    len: (w[1] - w[0]) as u32,
-                    color: mapped
-                        .iter()
-                        .find(|(r, _)| r.contains(&w[0]))
-                        .map_or(base, |(_, c)| *c),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                })
-                .collect();
+            let plain;
+            let styled;
+            let decorations: &[DecorationRun] = if part.display.is_empty() {
+                &[]
+            } else if spans.is_empty() {
+                plain = decoration(part.display.len(), base);
+                std::slice::from_ref(&plain)
+            } else {
+                styled = self.decorations(&part.display, base, spans);
+                &styled
+            };
             // Report paint errors without changing measured height or source positions.
             if let Err(error) = part.layout.paint(
                 point(origin.x, y),
                 px(self.line_height),
                 TextAlign::Left,
                 None,
-                &decorations,
+                decorations,
                 window,
                 cx,
             ) {
@@ -431,6 +461,16 @@ impl NativeLine {
         }
     }
 }
+fn decoration(len: usize, color: Hsla) -> DecorationRun {
+    DecorationRun {
+        len: len as u32,
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    }
+}
+
 pub fn paint_label(
     text: &str,
     origin: Point<Pixels>,
@@ -446,13 +486,7 @@ pub fn paint_label(
         &[run(text.len(), family, color)],
         None,
     );
-    let decorations = [DecorationRun {
-        len: text.len() as u32,
-        color,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    }];
+    let decorations = [decoration(text.len(), color)];
     let _ = layout.paint(
         origin,
         px(font_size * 1.4),
@@ -520,6 +554,39 @@ mod tests {
             height: 20.0,
             width,
         }
+    }
+
+    #[test]
+    fn decorations_preserve_gaps_clipping_and_first_match() {
+        let native = line("a\tbéxyz", &[], 80.);
+        let base = rgb(0).into();
+        let red = rgb(0xff0000).into();
+        let blue = rgb(0xff).into();
+        let runs = |fragment, spans: &[(Range<usize>, Hsla)]| {
+            native
+                .decorations(&fragment, base, spans)
+                .into_iter()
+                .map(|r| (r.len, r.color))
+                .collect::<Vec<_>>()
+        };
+        assert!(runs(0..0, &[]).is_empty());
+        assert_eq!(runs(1..6, &[]), vec![(5, base)]);
+        assert_eq!(
+            runs(0..8, &[(1..2, red), (2..3, blue), (3..3, red), (5..6, red)]),
+            vec![(1, base), (3, red), (1, blue), (2, base), (1, red)]
+        );
+        assert_eq!(
+            runs(2..7, &[(0..2, red), (3..8, blue)]),
+            vec![(2, red), (1, base), (2, blue)]
+        );
+        assert_eq!(
+            runs(0..8, &[(2..5, red), (1..6, blue)]),
+            vec![(1, base), (3, blue), (3, red), (1, blue)]
+        );
+        assert_eq!(
+            runs(0..7, &[(3..5, blue), (0..1, red)]),
+            vec![(1, red), (4, base), (2, blue)]
+        );
     }
 
     #[test]
