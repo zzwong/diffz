@@ -103,6 +103,11 @@ fn review_reader(dir: &std::path::Path) -> diffz_adapters::github::GithubReader 
 set -eu
 cd "$(dirname "$0")"
 for endpoint do :; done
+if [ -f trace ]; then printf '%s\n' "$endpoint" >>trace; fi
+if [ -f limited ]; then
+    printf 'HTTP/2 429\r\nRetry-After: 300\r\n\r\n{}'
+    exit 1
+fi
 case "$*" in
     *application/vnd.github.diff*)
         if [ ! -s diff ]; then printf 'HTTP/2 406\r\n\r\n{}'; exit 1; fi
@@ -110,7 +115,14 @@ case "$*" in
 esac
 printf 'HTTP/2 200\r\n\r\n'
 case "$endpoint" in
-    */pulls/1) if [ -s metadata ]; then cat metadata; exit; fi ;;
+    */pulls/1)
+        if [ -s metadata ]; then
+            cat metadata
+            if [ -s changed ]; then mv changed metadata; fi
+            exit
+        fi ;;
+    */pulls/1/reviews\?*) if [ -s reviews ]; then cat reviews; exit; fi ;;
+    */issues/1/comments\?*) if [ -s issues ]; then cat issues; exit; fi ;;
     */files\?*) if [ -s files ]; then cat files; exit; fi ;;
 esac
 case "$endpoint" in
@@ -124,6 +136,89 @@ esac
 "#,
     );
     diffz_adapters::github::GithubReader::new(gh)
+}
+
+#[cfg(unix)]
+#[test]
+fn only_confirmed_empty_comment_lists_are_skipped() {
+    use diffz_core::provider::Cancellation;
+    use std::fs::{read_to_string, write};
+    let address = PrAddress::parse("o/r#1").unwrap();
+    let meta = |count| {
+        serde_json::json!({
+            "title":"Test", "changed_files":1, "state":"open", "comments":count,
+            "review_comments":count, "head":{"sha":"b".repeat(40)},
+            "base":{"sha":"a".repeat(40),"repo":{"name":"r","id":1,"owner":{"login":"o"}}}
+        })
+        .to_string()
+    };
+    for mode in ["empty", "missing", "new", "pending"] {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let reader = review_reader(dir);
+        write(dir.join("trace"), "").unwrap();
+        write(dir.join("comments"), "[]").unwrap();
+        if mode != "missing" {
+            write(dir.join("metadata"), meta(0)).unwrap();
+        }
+        if mode == "pending" {
+            write(
+                dir.join("reviews"),
+                r#"[{"state":"PENDING","user":{"login":"demo"}}]"#,
+            )
+            .unwrap();
+        }
+        if mode == "new" {
+            write(dir.join("changed"), meta(1)).unwrap();
+            write(
+                dir.join("issues"),
+                r#"[{"id":1,"body":"hello","user":{"login":"reviewer"}}]"#,
+            )
+            .unwrap();
+        }
+        let snapshot = reader.snapshot(&address, Cancellation::default()).unwrap();
+        let trace = read_to_string(dir.join("trace")).unwrap();
+        let count = |path: &str| trace.lines().filter(|l| l.starts_with(path)).count();
+        assert_eq!(
+            count("repos/o/r/pulls/1/comments?"),
+            usize::from(mode != "empty")
+        );
+        assert_eq!(
+            count("repos/o/r/issues/1/comments?"),
+            usize::from(matches!(mode, "missing" | "new"))
+        );
+        assert_eq!(count("user"), if mode == "new" { 3 } else { 2 });
+        assert_eq!(snapshot.remote.unwrap().pending_review, mode == "pending");
+        assert_eq!(
+            snapshot.overview.conversation.len(),
+            usize::from(mode == "new")
+        );
+        if mode == "empty" {
+            assert_eq!(trace.lines().count(), 11);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn rate_limited_reader_clones_do_not_launch_more_commands() {
+    use diffz_core::provider::Cancellation;
+    let temp = tempfile::tempdir().unwrap();
+    let reader = review_reader(temp.path());
+    let copy = reader.clone();
+    for name in ["trace", "limited"] {
+        std::fs::write(temp.path().join(name), "").unwrap();
+    }
+    for r in [&reader, &copy] {
+        let err = r
+            .account("github.com", Cancellation::default())
+            .unwrap_err();
+        assert!(err.to_string().contains("rate limit"));
+    }
+    assert_eq!(
+        std::fs::read_to_string(temp.path().join("trace")).unwrap(),
+        "user\n"
+    );
 }
 
 #[test]

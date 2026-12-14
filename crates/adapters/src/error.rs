@@ -30,6 +30,8 @@ fn read_failure_preserves_existing_sentence_endings() {
 
 #[derive(Debug, thiserror::Error)]
 pub enum AdapterError {
+    #[error("GitHub rate limit reached. Try again in {0} seconds.")]
+    GithubLimited(u64),
     #[error("{0}")]
     Message(String),
     #[error("{message}")]
