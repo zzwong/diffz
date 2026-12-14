@@ -1027,7 +1027,7 @@ impl Workbench {
         token.store(1, std::sync::atomic::Ordering::Relaxed);
         *token = Default::default();
         if let Some(spans) = self.lookahead.take(&snapshot, &file) {
-            viewport.borrow_mut().decorations = Arc::new(spans);
+            viewport.borrow_mut().decorations = spans;
             return;
         }
         let cancel = token.clone();
