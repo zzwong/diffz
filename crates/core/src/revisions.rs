@@ -202,7 +202,7 @@ pub fn from_patch(file: &FileChange, side: Side) -> Option<FileRead> {
         return None;
     }
     let mut text = String::new();
-    for row in &hunk.rows {
+    for row in hunk.rows.iter() {
         text.push_str(row.text());
         text.push_str(std::str::from_utf8(row.ending.bytes()).unwrap_or_default());
     }

@@ -1,5 +1,5 @@
 //! Source identity stays fixed and carries no UI, filesystem, network, clock, or credential state.
-use crate::patch::{PatchReport, PatchRow};
+use crate::patch::PatchReport;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -506,7 +506,7 @@ pub struct GitlabRefs {
 }
 
 impl GitlabRefs {
-    pub(crate) fn matches_code(path: &[u8], row: &crate::patch::PatchRow, code: &str) -> bool {
+    pub(crate) fn matches_code(path: &[u8], row: crate::patch::RowRef<'_>, code: &str) -> bool {
         let Some((hash, lines)) = code.split_once('_') else {
             return false;
         };
@@ -525,7 +525,7 @@ impl GitlabRefs {
     }
 
     /// GitLab uses the listed path even on an old-side range of a rename.
-    pub fn code(path: &[u8], row: &crate::patch::PatchRow) -> String {
+    pub fn code(path: &[u8], row: crate::patch::RowRef<'_>) -> String {
         use sha1::{Digest, Sha1};
         let hash = Sha1::digest(path)
             .iter()
@@ -711,7 +711,7 @@ impl Snapshot {
     pub fn file(&self, id: &FileId) -> Option<&crate::patch::FileChange> {
         self.patch.files.iter().find(|f| &f.id == id)
     }
-    pub fn validate_point(&self, p: &SourcePoint) -> Result<&PatchRow, String> {
+    pub fn validate_point(&self, p: &SourcePoint) -> Result<crate::patch::RowRef<'_>, String> {
         if self.id != p.snapshot {
             return Err("source point comes from a different snapshot".into());
         }
@@ -884,6 +884,7 @@ mod side_tests {
 #[cfg(test)]
 mod digest_tests {
     use super::*;
+    use crate::patch::PatchRow;
 
     #[test]
     fn streamed_identity_matches_length_prefixed_json() {
@@ -912,13 +913,13 @@ mod digest_tests {
         file.old_path = None;
         file.new_path = Some(RepoPath::new(vec![0xff]).unwrap());
         let mut empty = file.hunks[0].clone();
-        empty.rows.clear();
+        empty.rows.make_mut().clear();
         file.hunks.push(empty.clone());
         for (i, n) in [0, 1, 9, 10, 99, 100, 999_999, u32::MAX]
             .into_iter()
             .enumerate()
         {
-            empty.rows.push(PatchRow::new(
+            empty.rows.make_mut().push(PatchRow::new(
                 Some(n),
                 Some(n),
                 match i {

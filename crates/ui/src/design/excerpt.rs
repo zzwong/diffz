@@ -4,7 +4,7 @@ use crate::theme::{Ink, Skin, Tone};
 use diffz_core::{
     domain::{FileId, Side, Snapshot},
     layout::DisplayText,
-    patch::{PatchRow, RowKind, SideRows},
+    patch::{RowKind, RowRef, SideRows},
     presentation,
     registry::Registry,
     syntax::{self, Span},
@@ -183,10 +183,10 @@ impl Drop for Demand {
 }
 
 impl Located {
-    fn rows<'a>(&'a self, snapshot: &'a Snapshot) -> impl Iterator<Item = &'a PatchRow> {
+    fn rows<'a>(&'a self, snapshot: &'a Snapshot) -> impl Iterator<Item = RowRef<'a>> {
         let (file, hunk, _) = self.key;
         let rows = &snapshot.patch.files[file].hunks[hunk].rows;
-        self.offsets.iter().map(|&i| &rows[i])
+        self.offsets.iter().map(|&i| rows.at(i))
     }
 }
 
@@ -416,7 +416,7 @@ impl Highlights {
 
 /// Bound shaping independently of the size of an individual patch line.
 const MAX_BYTES: usize = 512;
-fn code(row: &PatchRow, decoration: &Decoration, fill: Hsla, skin: Skin) -> StyledText {
+fn code(row: RowRef<'_>, decoration: &Decoration, fill: Hsla, skin: Skin) -> StyledText {
     let display = display_line(row.text());
     let styles = code_styles(
         row.text(),
@@ -856,7 +856,7 @@ mod tests {
         }
         assert_eq!(cache.sides.borrow().len(), MAX_SIDES);
         assert_eq!(cache.sides.borrow()[0].key.1, 1);
-        patch.files[0].hunks[0].rows[0].set_new_line(Some(2));
+        patch.files[0].hunks[0].rows.make_mut()[0].set_new_line(Some(2));
         assert!(locate(&ExcerptCache::default(), patch.clone(), 1).is_none());
         patch.files[0].hunks[0].new_start = 2;
         assert!(locate(&ExcerptCache::default(), patch, 2).is_none());

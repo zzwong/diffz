@@ -332,7 +332,7 @@ pub fn blame_span(overview: &Overview, file: &crate::patch::FileChange) -> Optio
     }
     file.hunks
         .iter()
-        .flat_map(|h| &h.rows)
+        .flat_map(|h| h.rows.iter())
         .filter(|r| r.kind == crate::patch::RowKind::Added)
         .filter_map(|r| r.new_line())
         .fold(None, |span, n| {
@@ -366,7 +366,7 @@ impl Overview {
     }
     /// The release an added row of `path` came from. Removed and unchanged rows have none:
     /// blame at the head cannot see a removal, and context predates the range.
-    pub fn row_release(&self, path: &str, row: &crate::patch::PatchRow) -> Option<&Blamed> {
+    pub fn row_release(&self, path: &str, row: crate::patch::RowRef<'_>) -> Option<&Blamed> {
         row_release(&self.blame, path, row)
     }
 }
@@ -404,7 +404,7 @@ pub fn blamed<'a>(blame: &'a BlameRead, path: &str, line: u32) -> Option<&'a Bla
 pub fn row_release<'a>(
     blame: &'a BlameRead,
     path: &str,
-    row: &crate::patch::PatchRow,
+    row: crate::patch::RowRef<'_>,
 ) -> Option<&'a Blamed> {
     if row.kind != crate::patch::RowKind::Added {
         return None;
@@ -825,7 +825,7 @@ fn resolve(
                     || refs.other_path.is_none()
                     || comment.start_line.is_some()
                     || refs.other_start_line.is_some()
-                    || rows[end].kind != RowKind::Added
+                    || rows.at(end).kind != RowKind::Added
                     || file.range_hunk(Side::Left, start, start) != Some(hunk)
                 {
                     return ThreadLocation::Outdated;
@@ -835,7 +835,7 @@ fn resolve(
                 let Some(i) = offset(Side::Left, start) else {
                     return ThreadLocation::Outdated;
                 };
-                if i >= end || end - i > 10_000 || rows[i].kind != RowKind::Removed {
+                if i >= end || end - i > 10_000 || rows.at(i).kind != RowKind::Removed {
                     return ThreadLocation::Outdated;
                 }
                 Some(i)
@@ -854,7 +854,7 @@ fn resolve(
                 let Some(i) = here else {
                     return ThreadLocation::Outdated;
                 };
-                let row = &rows[i];
+                let row = rows.at(i);
                 if code
                     .as_ref()
                     .is_some_and(|code| !GitlabRefs::matches_code(file.path().bytes(), row, code))
@@ -868,7 +868,7 @@ fn resolve(
                 }
             }
         }
-        *end_kind = Some(file.hunks[hunk].rows[end].kind);
+        *end_kind = Some(file.hunks[hunk].rows.at(end).kind);
         return ThreadLocation::Line(SourcePoint {
             snapshot: snapshot.id.clone(),
             file: file.id.clone(),

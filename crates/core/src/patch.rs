@@ -1,8 +1,10 @@
 //! Parser for counted unified patches. Bad or unsupported input cannot become an empty success.
+mod pages;
 mod row;
 mod text;
 use crate::domain::*;
-pub use row::PatchRow;
+pub use pages::PatchRows;
+pub use row::{PatchRow, RowRef};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 pub use text::{RowBuilder, RowText};
@@ -66,7 +68,7 @@ pub struct Hunk {
         serialize_with = "crate::domain::serialize_rows",
         deserialize_with = "text::deserialize_rows"
     )]
-    pub rows: Vec<PatchRow>,
+    pub rows: PatchRows,
 }
 /// Physical row offsets for the consecutive source lines on one side of a hunk.
 /// An inconsistent header or duplicate coordinate cannot prove an anchor.
@@ -114,8 +116,13 @@ impl Hunk {
 
     /// Both cursors must meet at the same row boundary. A run of additions
     /// or removals can leave one cursor unchanged for many rows.
-    fn boundary(rows: &[PatchRow], mut at: (u32, u32), end: (u32, u32)) -> Option<usize> {
-        for (i, row) in rows.iter().enumerate() {
+    fn boundary<'a>(
+        rows: impl ExactSizeIterator<Item = RowRef<'a>>,
+        mut at: (u32, u32),
+        end: (u32, u32),
+    ) -> Option<usize> {
+        let len = rows.len();
+        for (i, row) in rows.enumerate() {
             if at == end {
                 return Some(i);
             }
@@ -125,7 +132,7 @@ impl Hunk {
             at.0 = row.old_line().unwrap_or(at.0);
             at.1 = row.new_line().unwrap_or(at.1);
         }
-        (at == end).then_some(rows.len())
+        (at == end).then_some(len)
     }
 
     /// GitHub can stop the comment's unified hunk at the anchor, before
@@ -154,16 +161,17 @@ impl Hunk {
         };
         let start = header.cursors();
         let end = header.end_cursors();
-        let Some(offset) = Self::boundary(&self.rows, self.cursors(), start) else {
+        let Some(offset) = Self::boundary(self.rows.iter(), self.cursors(), start) else {
             return false;
         };
-        let mut rows = &self.rows[offset..];
+        let rows = self.rows.iter().skip(offset);
+        let mut count = rows.len();
         let last = self.end_cursors();
         if end.0 < last.0 || end.1 < last.1 {
-            let Some(limit) = Self::boundary(rows, start, end) else {
+            let Some(limit) = Self::boundary(rows.clone(), start, end) else {
                 return false;
             };
-            rows = &rows[..limit];
+            count = limit;
         } else if end != last
             && (!self.can_continue_to(later, end)
                 || (end.0 > last.0 && known_end(Side::Left).is_some_and(|n| end.0 > n))
@@ -171,7 +179,7 @@ impl Hunk {
         {
             return false;
         }
-        let mut rows = rows.iter();
+        let mut rows = rows.take(count);
         let mut anchored = false;
         let mut eof_allowed = false;
         for text in lines {
@@ -214,7 +222,7 @@ impl Hunk {
         };
         let start = next.cursors();
         if end.0 >= start.0 && end.1 >= start.1 {
-            return Self::boundary(&next.rows, start, end).is_some();
+            return Self::boundary(next.rows.iter(), start, end).is_some();
         }
         // Omitted context advances both sides together. A range cannot
         // enter the next hunk on one side while still in the gap on the other.
@@ -453,23 +461,23 @@ impl FileChange {
             },
         }
     }
-    pub fn line(&self, side: Side, line: u32) -> Option<&PatchRow> {
+    pub fn line(&self, side: Side, line: u32) -> Option<RowRef<'_>> {
         self.hunks
             .iter()
-            .flat_map(|h| &h.rows)
+            .flat_map(|h| h.rows.iter())
             .find(|r| r.number(side) == Some(line))
     }
     pub fn additions(&self) -> usize {
         self.hunks
             .iter()
-            .flat_map(|h| &h.rows)
+            .flat_map(|h| h.rows.iter())
             .filter(|r| r.kind == RowKind::Added)
             .count()
     }
     pub fn deletions(&self) -> usize {
         self.hunks
             .iter()
-            .flat_map(|h| &h.rows)
+            .flat_map(|h| h.rows.iter())
             .filter(|r| r.kind == RowKind::Removed)
             .count()
     }
@@ -564,12 +572,11 @@ impl Hunk {
         // A header predicts a physical offset for uninterrupted runs. Check
         // every coordinate before accepting, even on a deserialized patch.
         if let Some(offset) = start.checked_sub(self.extent(side).0)
-            && let Some(rows) = self
+            && offset as usize <= self.rows.len() - count
+            && self
                 .rows
-                .get(offset as usize..)
-                .and_then(|r| r.get(..count))
-            && rows
                 .iter()
+                .skip(offset as usize)
                 .zip(start..=end)
                 .all(|(r, n)| r.number(side) == Some(n))
         {
@@ -586,7 +593,7 @@ impl Hunk {
     fn contains_lines(&self, side: Side, start: u32, end: u32) -> bool {
         let mut seen = [0u64; (MAX_COMMENT_LINES as usize).div_ceil(64)];
         let mut missing = end - start + 1;
-        for row in &self.rows {
+        for row in self.rows.iter() {
             let Some(n) = row.number(side) else { continue };
             if !(start..=end).contains(&n) {
                 continue;
@@ -783,7 +790,7 @@ fn hunk_header(v: &[u8], line: usize) -> Result<Hunk, PatchError> {
         new_start,
         new_count,
         section: section.trim_start().into(),
-        rows: vec![],
+        rows: PatchRows::default(),
     })
 }
 pub fn parse_patch(bytes: &[u8], limits: ParseLimits) -> Result<PatchReport, PatchError> {

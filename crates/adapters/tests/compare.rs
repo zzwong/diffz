@@ -529,7 +529,7 @@ mod loaded {
             .unwrap();
         file.hunks
             .iter()
-            .flat_map(|h| &h.rows)
+            .flat_map(|h| h.rows.iter())
             .filter_map(|row| {
                 let release = s.overview.row_release(path, row).map(|b| b.release);
                 match row.kind {

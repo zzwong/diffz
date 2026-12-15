@@ -129,7 +129,7 @@ fn check_long_author(cx: &mut TestAppContext, provider: ProviderId) {
                     remote.provider = provider.clone();
                     remote.draft = draft;
                     if draft {
-                        let rows = &mut review.snapshot.patch.files[0].hunks[0].rows;
+                        let rows = review.snapshot.patch.files[0].hunks[0].rows.make_mut();
                         let change = rows.clone();
                         for _ in 1..100 {
                             rows.extend_from_slice(&change);

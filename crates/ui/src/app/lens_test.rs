@@ -103,7 +103,7 @@ impl Lens for Flagger {
         let run = self.0.fetch_add(1, Ordering::Relaxed) + 1;
         let mut marks = vec![];
         for file in &s.patch.files {
-            for row in file.hunks.iter().flat_map(|h| &h.rows) {
+            for row in file.hunks.iter().flat_map(|h| h.rows.iter()) {
                 if let Some(line) = row.new_line()
                     && row.text() == "flag me"
                 {

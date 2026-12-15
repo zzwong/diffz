@@ -170,10 +170,11 @@ mod tests {
     fn streamed_rows_match_serde_across_chunk_boundaries() {
         let mut s = fixture();
         s.title = r#"a fake ,"rows":[ and ]} in metadata"#.into();
-        s.patch.files[0].hunks[0].rows[1].set_text("a\t\\\"雪😀\n,\"rows\":[{}]\0".into());
-        s.patch.files[0].hunks[1].rows[0].set_old_line(Some(u32::MAX));
+        s.patch.files[0].hunks[0].rows.make_mut()[1]
+            .set_text("a\t\\\"雪😀\n,\"rows\":[{}]\0".into());
+        s.patch.files[0].hunks[1].rows.make_mut()[0].set_old_line(Some(u32::MAX));
         let mut empty = s.patch.files[0].hunks[1].clone();
-        empty.rows.clear();
+        empty.rows.make_mut().clear();
         s.patch.files[0].hunks.insert(1, empty);
         let json = serde_json::to_vec(&s).unwrap();
         for size in [1, 2, 7, 8, 9, 11, 63, 256, 1024, WINDOW] {
@@ -201,7 +202,7 @@ mod tests {
     #[test]
     fn a_long_row_can_span_windows_and_legacy_text_still_loads() {
         let mut s = fixture();
-        s.patch.files[0].hunks[0].rows[0].set_text(
+        s.patch.files[0].hunks[0].rows.make_mut()[0].set_text(
             (0..32_000)
                 .map(|i| format!("{i:08x}"))
                 .collect::<String>()
@@ -238,9 +239,9 @@ mod tests {
         let mut s = fixture();
         let h = &mut s.patch.files[0].hunks[0];
         for i in 0..20_000 {
-            let mut r = h.rows[0].clone();
+            let mut r = h.rows.at(0).into_owned();
             r.set_text(format!("changed {i}").into());
-            h.rows.push(r);
+            h.rows.make_mut().push(r);
         }
         let s = Snapshot::new("large".into(), s.patch, None, vec![]);
         let packed = encode_snapshot(&s).unwrap();

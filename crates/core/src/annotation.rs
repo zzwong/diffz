@@ -115,7 +115,7 @@ impl Annotator for DiffCheck {
                 return Err("cancelled".into());
             }
             let path = file.display_path();
-            for row in file.hunks.iter().flat_map(|h| &h.rows) {
+            for row in file.hunks.iter().flat_map(|h| h.rows.iter()) {
                 let (RowKind::Added, Some(line)) = (row.kind, row.new_line()) else {
                     continue;
                 };

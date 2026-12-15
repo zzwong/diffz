@@ -149,7 +149,7 @@ fn entire_remotes_review_all_local_modes_without_touching_repository_state() {
             assert!(
                 file.hunks
                     .iter()
-                    .flat_map(|h| &h.rows)
+                    .flat_map(|h| h.rows.iter())
                     .any(|row| { row.kind == RowKind::Added && row.text() == expected })
             );
             assert_eq!(repository_files(root), before, "{forge}: {expected}");
@@ -1333,7 +1333,7 @@ exec git "$@"
             );
         } else {
             let s = result.unwrap();
-            assert_eq!(s.patch.files[0].hunks[0].rows[1].text(), "stable");
+            assert_eq!(s.patch.files[0].hunks[0].rows.at(1).text(), "stable");
         }
         assert_eq!(
             std::fs::read_to_string(count).unwrap().lines().count(),
