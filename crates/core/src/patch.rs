@@ -164,7 +164,7 @@ impl Hunk {
         let Some(offset) = Self::boundary(self.rows.iter(), self.cursors(), start) else {
             return false;
         };
-        let rows = self.rows.iter().skip(offset);
+        let rows = (offset..self.rows.len()).map(|i| self.rows.at(i));
         let mut count = rows.len();
         let last = self.end_cursors();
         if end.0 < last.0 || end.1 < last.1 {
@@ -573,12 +573,9 @@ impl Hunk {
         // every coordinate before accepting, even on a deserialized patch.
         if let Some(offset) = start.checked_sub(self.extent(side).0)
             && offset as usize <= self.rows.len() - count
-            && self
-                .rows
-                .iter()
-                .skip(offset as usize)
-                .zip(start..=end)
-                .all(|(r, n)| r.number(side) == Some(n))
+            && (start..=end)
+                .enumerate()
+                .all(|(i, n)| self.rows.at(offset as usize + i).number(side) == Some(n))
         {
             return true;
         }

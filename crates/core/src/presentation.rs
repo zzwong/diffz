@@ -228,22 +228,34 @@ const WORD_LIMIT: usize = 32;
 /// Only the boundary between removals and additions can be a match. Read
 /// one extra row on either side to reject runs longer than the limit.
 pub fn word_pair_at(rows: &PatchRows, i: usize) -> Option<(RowRef<'_>, RowRef<'_>)> {
+    let (old, new) = word_pair_offsets(rows.len(), i, |n| rows.at(n).kind)?;
+    Some((rows.at(old), rows.at(new)))
+}
+
+fn word_pair_offsets(
+    len: usize,
+    i: usize,
+    kind_at: impl Fn(usize) -> RowKind,
+) -> Option<(usize, usize)> {
+    if i >= len {
+        return None;
+    }
+    // Bound the indices before decoding. Reversing take(end) over a
+    // mapped iterator can evaluate the entire suffix just to skip it.
     let leading = |start: usize, kind| {
-        rows.iter()
-            .skip(start)
+        (start..len)
             .take(WORD_LIMIT + 1)
-            .take_while(|r| r.kind == kind)
+            .take_while(|&n| kind_at(n) == kind)
             .count()
     };
     let trailing = |end: usize, kind| {
-        rows.iter()
-            .take(end)
+        (0..end)
             .rev()
             .take(WORD_LIMIT + 1)
-            .take_while(|r| r.kind == kind)
+            .take_while(|&n| kind_at(n) == kind)
             .count()
     };
-    let mid = match rows.get(i)?.kind {
+    let mid = match kind_at(i) {
         RowKind::Context => return None,
         RowKind::Removed => i + leading(i, RowKind::Removed),
         RowKind::Added => i + 1 - trailing(i + 1, RowKind::Added),
@@ -253,7 +265,23 @@ pub fn word_pair_at(rows: &PatchRows, i: usize) -> Option<(RowRef<'_>, RowRef<'_
         return None;
     }
     let old = if i < mid { i } else { i - len };
-    Some((rows.at(old), rows.at(old + len)))
+    Some((old, old + len))
+}
+
+#[test]
+fn word_pair_work_is_bounded_at_either_end_of_a_large_hunk() {
+    for i in [0, 12, 249_999, 499_999] {
+        for kind in [RowKind::Removed, RowKind::Added] {
+            let calls = std::cell::Cell::new(0);
+            let pair = word_pair_offsets(500_000, i, |n| {
+                calls.set(calls.get() + 1);
+                assert!(i.abs_diff(n) <= 2 * WORD_LIMIT + 1);
+                kind
+            });
+            assert_eq!(pair, None);
+            assert!(calls.get() <= 1 + 3 * (WORD_LIMIT + 1));
+        }
+    }
 }
 
 /// Source line numbers survive reflow and inserting context at hunk edges.
