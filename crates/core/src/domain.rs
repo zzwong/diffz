@@ -592,7 +592,10 @@ pub struct Snapshot {
     pub patch: PatchReport,
     pub remote: Option<RemoteTarget>,
     pub comments: Vec<ThreadComment>,
-    #[serde(default)]
+    #[serde(
+        default,
+        serialize_with = "crate::review_details::Overview::serialize_snapshot"
+    )]
     pub overview: crate::review_details::Overview,
     /// Provider patch/file listing may be incomplete; full blobs are not promised.
     pub warnings: Vec<String>,

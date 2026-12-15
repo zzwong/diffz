@@ -403,6 +403,26 @@ settling (`-`, `idle` or `handoff`). Add the token to `source_args`, and a row t
 the table above. Keep names stable: `--compare` matches scenarios by name, and a
 renamed scenario loses its history.
 
+## Timing a GitHub review handoff
+
+Start the receiving window on another review. With `DIFFZ_TIMING=1`, measure
+from launching the second process through these paint callbacks in the
+receiver. Check that the sender reports `handed_off`. Ignore the initial
+review's markers.
+
+- `saved excerpt paint` shows read-only lines when a saved public review
+  qualifies for a preview.
+- `installed review paint` shows the editable review after live verification.
+- `review with checks paint` is the first frame with the check read finished.
+  The Checks panel may be closed. Inspect the saved collection separately
+  for partial failures.
+
+An exact saved patch can become editable while checks for its head are
+still loading. Compare the final snapshot after the last paint and any
+queued save. Include a push, a new discussion and a slow workflow response.
+Record peak memory through the final save and count all `gh api` calls,
+including reads for a head that changed.
+
 ## A/B protocol for pull requests
 
 A change that claims a memory or CPU effect carries a comparison in its PR:

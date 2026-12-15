@@ -17,6 +17,7 @@ authors.workspace = true
 features = ["syntax"]
 
 [dependencies]
+event-listener = "5"
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
 sha1 = { workspace = true }

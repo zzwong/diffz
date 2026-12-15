@@ -720,3 +720,54 @@ fn github_loading_frame_yields_to_saved_lines_but_has_a_deadline(cx: &mut TestAp
     drop(done);
     cx.run_until_parked();
 }
+
+#[gpui_kit::test]
+fn late_checks_cannot_overwrite_a_second_install_of_the_same_revision(cx: &mut TestAppContext) {
+    use diffz_adapters::service::Services;
+    use diffz_core::{provider::WorkbenchServices, review_details::PendingChecks};
+    use std::sync::Arc;
+
+    let state = tempfile::tempdir().unwrap();
+    let services = Arc::new(Services::new(state.path(), false).unwrap());
+    let make_review = || {
+        services
+            .preview(OpenRequest::Fixture("F18".into()), Default::default())
+            .unwrap()
+    };
+    let mut first = make_review();
+    let mut second = make_review();
+    let id = first.snapshot.id.clone();
+    assert_eq!(id, second.snapshot.id);
+    second.snapshot.title = "New capture".into();
+    let pending = Arc::new(PendingChecks::default());
+    first.snapshot.overview.pending_checks = Some(pending.clone());
+    let (window, app) = offline_workbench(cx);
+    cx.update_window(window, |_, _, cx| {
+        app.update(cx, |app, cx| {
+            app.services = services.clone();
+            app.install(first, vec![], cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let keep_first = cx
+        .update_window(window, |_, _, cx| {
+            app.update(cx, |app, cx| {
+                // Simulate an outstanding reader that still owns the old snapshot.
+                let old = app.active.as_ref().unwrap().snapshot.clone();
+                app.install(second, vec![], cx);
+                old
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    pending.finish(Default::default());
+    cx.run_until_parked();
+    let saved = services
+        .preview(OpenRequest::Resume(id), Default::default())
+        .unwrap()
+        .snapshot;
+    assert_eq!(saved.title, "New capture");
+    assert!(!saved.overview.checks.is_empty());
+    drop(keep_first);
+}

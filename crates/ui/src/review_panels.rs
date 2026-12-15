@@ -102,7 +102,7 @@ impl Workbench {
             ContextKind::Description => None,
             ContextKind::Evidence => self.evidence_count(),
             ContextKind::Comments => Some(self.comment_total()),
-            ContextKind::Checks => Some(overview.checks.len()),
+            ContextKind::Checks => overview.check_results().map(|v| v.checks.len()),
             ContextKind::Annotations => Some(self.annotations.len()),
             ContextKind::Sessions => overview.sessions.as_ref().map(|s| s.rows.len()),
         }
