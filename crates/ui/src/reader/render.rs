@@ -645,7 +645,7 @@ impl Workbench {
                 RowKind::Added => ("+", skin.added),
                 RowKind::Removed => ("-", skin.removed),
             };
-            let line = row.new_line.or(row.old_line).unwrap_or_default();
+            let line = row.new_line().or(row.old_line()).unwrap_or_default();
             pane = pane.child(
                 div()
                     .flex_none()
@@ -655,7 +655,7 @@ impl Workbench {
                     .bg(fill)
                     .text_color(skin.on(fill))
                     .truncate()
-                    .child(format!("{line:>5}  {sign} {}", row.text)),
+                    .child(format!("{line:>5}  {sign} {}", row.text())),
             );
         }
         if diffz_core::timing::enabled() {

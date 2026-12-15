@@ -24,11 +24,11 @@ impl RowConflicts {
         // A context row asserts a pair. Either coordinate can contradict
         // that pair even when the listing omits the other coordinate.
         for row in raw.hunks.iter().flat_map(|h| &h.rows) {
-            if row.old_line.is_some_and(|n| no_old || left(n, row))
-                || row.new_line.is_some_and(|n| no_new || right(n, row))
+            if row.old_line().is_some_and(|n| no_old || left(n, row))
+                || row.new_line().is_some_and(|n| no_new || right(n, row))
             {
-                conflicts.left.extend(row.old_line);
-                conflicts.right.extend(row.new_line);
+                conflicts.left.extend(row.old_line());
+                conflicts.right.extend(row.new_line());
             }
         }
         conflicts
@@ -103,9 +103,9 @@ fn compare(
         while rows.next_if(|&(n, _)| n < line).is_some() {}
         rows.next_if(|&(n, _)| n == line).is_some_and(|(_, row)| {
             row.kind != raw.kind
-                || row.old_line != raw.old_line
-                || row.new_line != raw.new_line
-                || row.text != raw.text
+                || row.old_line() != raw.old_line()
+                || row.new_line() != raw.new_line()
+                || row.text() != raw.text()
         })
     }
 }

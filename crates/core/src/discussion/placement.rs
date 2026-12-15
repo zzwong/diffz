@@ -198,7 +198,7 @@ fn matches_rows(file: &FileChange, start: u32, end: u32, selected: &str) -> bool
         if n > start {
             rows.push('\n');
         }
-        rows.push_str(&row.text);
+        rows.push_str(row.text());
     }
     rows == selected
 }
@@ -559,7 +559,7 @@ mod tests {
                             .find(|c| c.new_path.as_ref().is_some_and(|p| p.display() == path));
                         let rows: Option<Vec<&str>> = file.and_then(|file| {
                             (start.max(1)..=end)
-                                .map(|n| file.line(Side::Right, n as u32).map(|r| &*r.text))
+                                .map(|n| file.line(Side::Right, n as u32).map(|r| r.text()))
                                 .collect()
                         });
                         let all_pass = review == "review_head"

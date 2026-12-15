@@ -116,10 +116,10 @@ impl Annotator for DiffCheck {
             }
             let path = file.display_path();
             for row in file.hunks.iter().flat_map(|h| &h.rows) {
-                let (RowKind::Added, Some(line)) = (row.kind, row.new_line) else {
+                let (RowKind::Added, Some(line)) = (row.kind, row.new_line()) else {
                     continue;
                 };
-                let Some((severity, title)) = Self::problem(&row.text) else {
+                let Some((severity, title)) = Self::problem(row.text()) else {
                     continue;
                 };
                 if let Some(Annotation {

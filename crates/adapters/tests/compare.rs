@@ -533,10 +533,10 @@ mod loaded {
             .filter_map(|row| {
                 let release = s.overview.row_release(path, row).map(|b| b.release);
                 match row.kind {
-                    RowKind::Added => Some(('+', row.new_line?, release)),
-                    RowKind::Removed => Some(('-', row.old_line?, release)),
+                    RowKind::Added => Some(('+', row.new_line()?, release)),
+                    RowKind::Removed => Some(('-', row.old_line()?, release)),
                     RowKind::Context => {
-                        assert_eq!(release, None, "context line {:?}", row.new_line);
+                        assert_eq!(release, None, "context line {:?}", row.new_line());
                         None
                     }
                 }

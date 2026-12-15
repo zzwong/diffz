@@ -1203,8 +1203,8 @@ impl GitlabRangeLine {
         Self {
             line_code: GitlabRefs::code(path.as_bytes(), row),
             side: if side == Side::Right { "new" } else { "old" }.into(),
-            old_line: row.old_line,
-            new_line: row.new_line,
+            old_line: row.old_line(),
+            new_line: row.new_line(),
         }
     }
 }
@@ -1324,8 +1324,8 @@ impl ReviewRules for GitlabRules {
                 .line(d.side, d.line)
                 .ok_or_else(|| fail("the draft holds no source line to post to GitLab"))?;
             position.position_type = "text".into();
-            position.old_line = row.old_line;
-            position.new_line = row.new_line;
+            position.old_line = row.old_line();
+            position.new_line = row.new_line();
             if d.start_line != d.line {
                 let start = f
                     .line(d.side, d.start_line)

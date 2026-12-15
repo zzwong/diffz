@@ -302,7 +302,7 @@ impl ExcerptCache {
                     source.snapshot.patch.files[file].hunks[hunk]
                         .rows
                         .iter()
-                        .map(|row| row.text.len() + 4)
+                        .map(|row| row.text().len() + 4)
                         .sum()
                 });
                 if let Some(slot) = self.reserve(cost, cx) {
@@ -389,7 +389,8 @@ impl Highlights {
                         }
                         let row = if side == Side::Left { old } else { new };
                         if let Some(line) = row.number(side).and_then(|n| out.get_mut(&n)) {
-                            let (left, right) = diffz_core::inline::word_diff(&old.text, &new.text);
+                            let (left, right) =
+                                diffz_core::inline::word_diff(old.text(), new.text());
                             line.words = if side == Side::Left { left } else { right };
                         }
                     }
@@ -416,9 +417,9 @@ impl Highlights {
 /// Bound shaping independently of the size of an individual patch line.
 const MAX_BYTES: usize = 512;
 fn code(row: &PatchRow, decoration: &Decoration, fill: Hsla, skin: Skin) -> StyledText {
-    let display = display_line(&row.text);
+    let display = display_line(row.text());
     let styles = code_styles(
-        &row.text,
+        row.text(),
         &display,
         &decoration.spans,
         &decoration.words,
@@ -431,7 +432,7 @@ fn code(row: &PatchRow, decoration: &Decoration, fill: Hsla, skin: Skin) -> Styl
         skin,
     );
     let mut text = display.text;
-    if row.text.len() > MAX_BYTES {
+    if row.text().len() > MAX_BYTES {
         text.push('…');
     }
     StyledText::new(text).with_highlights(styles)
@@ -855,7 +856,7 @@ mod tests {
         }
         assert_eq!(cache.sides.borrow().len(), MAX_SIDES);
         assert_eq!(cache.sides.borrow()[0].key.1, 1);
-        patch.files[0].hunks[0].rows[0].new_line = Some(2);
+        patch.files[0].hunks[0].rows[0].set_new_line(Some(2));
         assert!(locate(&ExcerptCache::default(), patch.clone(), 1).is_none());
         patch.files[0].hunks[0].new_start = 2;
         assert!(locate(&ExcerptCache::default(), patch, 2).is_none());
@@ -879,7 +880,7 @@ mod tests {
             source.locate().map(|location| {
                 location
                     .rows(&snapshot)
-                    .map(|row| row.text.to_string())
+                    .map(|row| row.text().to_string())
                     .collect::<Vec<_>>()
             })
         };

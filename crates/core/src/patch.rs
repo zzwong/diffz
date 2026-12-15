@@ -1,6 +1,8 @@
 //! Parser for counted unified patches. Bad or unsupported input cannot become an empty success.
+mod row;
 mod text;
 use crate::domain::*;
+pub use row::PatchRow;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 pub use text::{RowBuilder, RowText};
@@ -52,22 +54,6 @@ pub enum RowKind {
     Context,
     Added,
     Removed,
-}
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PatchRow {
-    pub old_line: Option<u32>,
-    pub new_line: Option<u32>,
-    pub text: RowText,
-    pub ending: LineEnding,
-    pub kind: RowKind,
-}
-impl PatchRow {
-    pub fn number(&self, side: Side) -> Option<u32> {
-        match side {
-            Side::Left => self.old_line,
-            Side::Right => self.new_line,
-        }
-    }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hunk {
@@ -136,8 +122,8 @@ impl Hunk {
             if at.0 > end.0 || at.1 > end.1 {
                 return None;
             }
-            at.0 = row.old_line.unwrap_or(at.0);
-            at.1 = row.new_line.unwrap_or(at.1);
+            at.0 = row.old_line().unwrap_or(at.0);
+            at.1 = row.new_line().unwrap_or(at.1);
         }
         (at == end).then_some(rows.len())
     }
@@ -207,7 +193,7 @@ impl Hunk {
             if row.ending == LineEnding::CrLf {
                 source = source.strip_suffix('\r').unwrap_or(source);
             }
-            if source != &*row.text {
+            if source != row.text() {
                 return false;
             }
             eof_allowed = row.ending == LineEnding::None;
@@ -698,10 +684,10 @@ fn mark_no_final_newline(row: &mut PatchRow, line: usize) -> Result<(), PatchErr
     match row.ending {
         LineEnding::None => return Err(bad(line, "duplicate EOF marker")),
         LineEnding::CrLf => {
-            let mut text = String::with_capacity(row.text.len() + 1);
-            text.push_str(&row.text);
+            let mut text = String::with_capacity(row.text().len() + 1);
+            text.push_str(row.text());
             text.push('\r');
-            row.text = text.into();
+            row.set_text(text.into());
         }
         LineEnding::Lf => {}
     }

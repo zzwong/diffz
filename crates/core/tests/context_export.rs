@@ -25,7 +25,7 @@ fn selection(snapshot: &Snapshot, side: Side) -> SourceSelection {
     };
     SourceSelection {
         start: point(0),
-        end: point(row.text.len()),
+        end: point(row.text().len()),
     }
 }
 

@@ -150,7 +150,7 @@ fn entire_remotes_review_all_local_modes_without_touching_repository_state() {
                 file.hunks
                     .iter()
                     .flat_map(|h| &h.rows)
-                    .any(|row| { row.kind == RowKind::Added && row.text.as_ref() == expected })
+                    .any(|row| { row.kind == RowKind::Added && row.text() == expected })
             );
             assert_eq!(repository_files(root), before, "{forge}: {expected}");
         }
@@ -187,8 +187,8 @@ fn assert_blank_context_survives_config(
     let blank_context: Vec<_> = control.patch.files[0].hunks[0]
         .rows
         .iter()
-        .filter(|row| row.kind == RowKind::Context && row.text.is_empty())
-        .map(|row| (row.old_line, row.new_line))
+        .filter(|row| row.kind == RowKind::Context && row.text().is_empty())
+        .map(|row| (row.old_line(), row.new_line()))
         .collect();
     assert_eq!(blank_context, [(Some(2), Some(2)), (Some(4), Some(4))]);
 
@@ -1333,7 +1333,7 @@ exec git "$@"
             );
         } else {
             let s = result.unwrap();
-            assert_eq!(&*s.patch.files[0].hunks[0].rows[1].text, "stable");
+            assert_eq!(s.patch.files[0].hunks[0].rows[1].text(), "stable");
         }
         assert_eq!(
             std::fs::read_to_string(count).unwrap().lines().count(),

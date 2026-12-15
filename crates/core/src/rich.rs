@@ -142,7 +142,7 @@ fn build_side(
     let mut nums = vec![];
     for row in &hunk.rows {
         if keep(row.kind) {
-            lines.push(row.text.as_ref());
+            lines.push(row.text());
             // A kept row carries only its own side's line number.
             nums.push(num(row).unwrap_or(0));
         }
@@ -204,8 +204,8 @@ fn block(kind: RichKind, old: Option<(usize, &Side)>, new: Option<(usize, &Side)
 }
 
 fn emit_hunk(hunk: &Hunk, out: &mut Vec<RichItem>) {
-    let old = build_side(hunk, |k| k != RowKind::Added, |r| r.old_line);
-    let new = build_side(hunk, |k| k != RowKind::Removed, |r| r.new_line);
+    let old = build_side(hunk, |k| k != RowKind::Added, |r| r.old_line());
+    let new = build_side(hunk, |k| k != RowKind::Removed, |r| r.new_line());
     let Some(matches) = lcs(&old, &new) else {
         // Pairing too large: each old block becomes Removed, each new one Added.
         for i in 0..old.blocks.len() {
@@ -331,13 +331,13 @@ pub fn rich_diff(file: &FileChange) -> Vec<RichItem> {
         prev_old_end = hunk
             .rows
             .iter()
-            .filter_map(|r| r.old_line)
+            .filter_map(|r| r.old_line())
             .max()
             .unwrap_or(prev_old_end);
         prev_new_end = hunk
             .rows
             .iter()
-            .filter_map(|r| r.new_line)
+            .filter_map(|r| r.new_line())
             .max()
             .unwrap_or(prev_new_end);
     }

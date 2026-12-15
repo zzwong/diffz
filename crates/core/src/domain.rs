@@ -533,8 +533,8 @@ impl GitlabRefs {
             .collect::<String>();
         format!(
             "{hash}_{}_{}",
-            row.old_line.unwrap_or(0),
-            row.new_line.unwrap_or(0)
+            row.old_line().unwrap_or(0),
+            row.new_line().unwrap_or(0)
         )
     }
 }
@@ -719,7 +719,7 @@ impl Snapshot {
             .file(&p.file)
             .and_then(|f| f.line(p.side, p.line))
             .ok_or("source line is not loaded")?;
-        if !r.text.is_char_boundary(p.byte_column) {
+        if !r.text().is_char_boundary(p.byte_column) {
             return Err("invalid UTF-8 source column".into());
         }
         Ok(r)
@@ -748,9 +748,9 @@ impl Snapshot {
             let hi = if n == b.line {
                 b.byte_column
             } else {
-                row.text.len()
+                row.text().len()
             };
-            out.push_str(row.text.get(lo..hi).ok_or("invalid source selection")?);
+            out.push_str(row.text().get(lo..hi).ok_or("invalid source selection")?);
             if n != b.line {
                 out.push_str(std::str::from_utf8(row.ending.bytes()).expect("ASCII line ending"));
             }
@@ -918,18 +918,18 @@ mod digest_tests {
             .into_iter()
             .enumerate()
         {
-            empty.rows.push(PatchRow {
-                old_line: Some(n),
-                new_line: Some(n),
-                text: match i {
+            empty.rows.push(PatchRow::new(
+                Some(n),
+                Some(n),
+                match i {
                     0 => "".into(),
                     1 => "λ\r\n\t\"\\\u{0}\u{1f}".into(),
                     2 => "😀".repeat(65_537).into(),
                     _ => "text".into(),
                 },
-                ending: [LineEnding::None, LineEnding::Lf, LineEnding::CrLf][i % 3],
-                kind: RowKind::Context,
-            });
+                [LineEnding::None, LineEnding::Lf, LineEnding::CrLf][i % 3],
+                RowKind::Context,
+            ));
         }
         file.hunks.push(empty);
         patch.files.push(patch.files[0].clone());
