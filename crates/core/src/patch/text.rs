@@ -1,7 +1,7 @@
 //! Hunk-local storage for immutable source text.
 use super::{
     LineEnding, PatchRow, PatchRows, RowKind,
-    pages::{PAGE, Page},
+    pages::{PAGE, Page, Spans},
 };
 use serde::{Deserialize, Serialize};
 use std::{borrow::Borrow, fmt, ops::Deref, sync::Arc};
@@ -117,6 +117,26 @@ impl RowBuilder {
         self.first = self.rows.len();
     }
 
+    fn push_page(&mut self) {
+        // A single pending block needs just one Arc. Decide before
+        // attaching an owner to every row and immediately dropping it.
+        let page = if self.first == 0
+            && let Some(spans) = Spans::pending(&self.rows)
+        {
+            self.rows.truncate(1);
+            self.seal();
+            Page::Run {
+                first: self.rows.pop().unwrap(),
+                spans,
+            }
+        } else {
+            self.seal();
+            Page::Literal(std::mem::take(&mut self.rows).into_boxed_slice())
+        };
+        self.pages.push(page);
+        self.first = 0;
+    }
+
     pub fn push(
         &mut self,
         old_line: Option<u32>,
@@ -128,9 +148,7 @@ impl RowBuilder {
         // Keep the last row mutable until the following line excludes
         // a no-newline marker, including at an exact page boundary.
         if self.rows.len() == PAGE {
-            self.seal();
-            self.pages.push(Page::seal(&mut self.rows));
-            self.first = 0;
+            self.push_page();
         }
         let text = if text.is_empty() {
             RowText::default()
@@ -170,8 +188,13 @@ impl RowBuilder {
     }
 
     pub fn finish(mut self) -> PatchRows {
-        self.seal();
-        PatchRows::finish(self.pages, self.rows)
+        if self.pages.is_empty() {
+            self.seal();
+            return self.rows.into();
+        }
+        let len = self.pages.len() * PAGE + self.rows.len();
+        self.push_page();
+        PatchRows::paged(self.pages, len)
     }
 }
 

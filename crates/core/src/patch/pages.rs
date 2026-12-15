@@ -2,7 +2,7 @@
 //! identity check or a jump to the last line costs no extra resident rows.
 use super::{PatchRow, RowRef, text::Span};
 use serde::Serialize;
-use std::{fmt, sync::Arc};
+use std::fmt;
 
 pub(super) const PAGE: usize = 1024;
 
@@ -28,11 +28,14 @@ pub(super) enum Spans {
     Variable(Box<[Span]>),
 }
 
-impl Page {
+impl Spans {
     // Never infer coordinates from a header or kind. Saved rows can have
     // independent, absent, duplicate or out-of-order line numbers.
-    pub(super) fn seal(rows: &mut Vec<PatchRow>) -> Self {
+    pub(super) fn pending(rows: &[PatchRow]) -> Option<Self> {
         let first = &rows[0];
+        if first.block.is_some() {
+            return None;
+        }
         let follows = |start: Option<u32>, actual, i| match start {
             Some(n) => n.checked_add(i).is_some_and(|v| Some(v) == actual),
             None => actual.is_none(),
@@ -41,35 +44,32 @@ impl Page {
         let mut fixed = true;
         let width = first.span.end - first.span.start;
         for (i, row) in rows.iter().enumerate().skip(1) {
-            let shares = match (&first.block, &row.block) {
-                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                (None, None) => true,
-                _ => false,
-            };
-            if !shares
+            // A row without an end offset has no slice. Never borrow
+            // another row's pending block for an empty or oversized line.
+            if row.block.is_some()
+                || (row.span.end == 0) != (first.span.end == 0)
                 || row.kind != first.kind
                 || row.ending != first.ending
                 || !follows(first.old_line(), row.old_line(), i as u32)
                 || !follows(first.new_line(), row.new_line(), i as u32)
             {
-                return Self::Literal(std::mem::take(rows).into_boxed_slice());
+                return None;
             }
             same &= row.span == first.span;
             fixed &=
                 row.span.start == rows[i - 1].span.end && row.span.end - row.span.start == width;
         }
-        let spans = if same {
+        Some(if same {
             Spans::Same
         } else if fixed {
             Spans::Fixed(width)
         } else {
             Spans::Variable(rows.iter().map(|r| r.span).collect())
-        };
-        let first = rows.swap_remove(0);
-        rows.clear();
-        Self::Run { first, spans }
+        })
     }
+}
 
+impl Page {
     #[inline]
     fn at(&self, i: usize) -> RowRef<'_> {
         match self {
@@ -94,14 +94,7 @@ impl Page {
 }
 
 impl PatchRows {
-    pub(super) fn finish(mut pages: Vec<Page>, mut tail: Vec<PatchRow>) -> Self {
-        if pages.is_empty() {
-            return tail.into();
-        }
-        let len = pages.len() * PAGE + tail.len();
-        if !tail.is_empty() {
-            pages.push(Page::seal(&mut tail));
-        }
+    pub(super) fn paged(pages: Vec<Page>, len: usize) -> Self {
         Self(Storage::Paged { pages, len })
     }
 
@@ -185,6 +178,31 @@ mod tests {
         domain::LineEnding,
         patch::{Hunk, RowBuilder, RowKind, parse_patch},
     };
+
+    #[test]
+    fn a_page_cannot_reuse_a_pending_block_for_a_different_owner() {
+        let mut builder = RowBuilder::default();
+        let mut flat = Vec::new();
+        for i in 0..PAGE * 3 {
+            let text = match i / PAGE {
+                0 if i == 0 => String::new(),
+                1 if i % PAGE == PAGE - 1 => String::new(),
+                2 => format!("{i:080}"),
+                _ => "abc".to_owned(),
+            };
+            let line = Some(i as u32);
+            builder.push(line, None, &text, LineEnding::Lf, RowKind::Removed);
+            flat.push(PatchRow::new(
+                line,
+                None,
+                text.into(),
+                LineEnding::Lf,
+                RowKind::Removed,
+            ));
+        }
+        let rows = builder.finish();
+        assert_eq!(rows, PatchRows::from(flat));
+    }
 
     #[test]
     fn borrowed_pages_match_flat_rows_in_both_directions_and_after_editing() {
