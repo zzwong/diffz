@@ -170,8 +170,8 @@ mod tests {
     fn streamed_rows_match_serde_across_chunk_boundaries() {
         let mut s = fixture();
         s.title = r#"a fake ,"rows":[ and ]} in metadata"#.into();
-        s.patch.files[0].hunks[0].rows[1].text = "a\t\\\"雪😀\n,\"rows\":[{}]\0".into();
-        s.patch.files[0].hunks[1].rows[0].old_line = Some(u32::MAX);
+        s.patch.files[0].hunks[0].rows[1].set_text("a\t\\\"雪😀\n,\"rows\":[{}]\0".into());
+        s.patch.files[0].hunks[1].rows[0].set_old_line(Some(u32::MAX));
         let mut empty = s.patch.files[0].hunks[1].clone();
         empty.rows.clear();
         s.patch.files[0].hunks.insert(1, empty);
@@ -201,10 +201,12 @@ mod tests {
     #[test]
     fn a_long_row_can_span_windows_and_legacy_text_still_loads() {
         let mut s = fixture();
-        s.patch.files[0].hunks[0].rows[0].text = (0..32_000)
-            .map(|i| format!("{i:08x}"))
-            .collect::<String>()
-            .into();
+        s.patch.files[0].hunks[0].rows[0].set_text(
+            (0..32_000)
+                .map(|i| format!("{i:08x}"))
+                .collect::<String>()
+                .into(),
+        );
         let s = Snapshot::new("long".into(), s.patch, None, vec![]);
         let packed = encode_snapshot(&s).unwrap();
         assert!(packed.len() >= 32 * 1024);
@@ -237,7 +239,7 @@ mod tests {
         let h = &mut s.patch.files[0].hunks[0];
         for i in 0..20_000 {
             let mut r = h.rows[0].clone();
-            r.text = format!("changed {i}").into();
+            r.set_text(format!("changed {i}").into());
             h.rows.push(r);
         }
         let s = Snapshot::new("large".into(), s.patch, None, vec![]);

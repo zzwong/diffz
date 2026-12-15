@@ -334,7 +334,7 @@ pub fn blame_span(overview: &Overview, file: &crate::patch::FileChange) -> Optio
         .iter()
         .flat_map(|h| &h.rows)
         .filter(|r| r.kind == crate::patch::RowKind::Added)
-        .filter_map(|r| r.new_line)
+        .filter_map(|r| r.new_line())
         .fold(None, |span, n| {
             Some(span.map_or((n, n), |(first, last): (u32, u32)| {
                 (first.min(n), last.max(n))
@@ -409,7 +409,7 @@ pub fn row_release<'a>(
     if row.kind != crate::patch::RowKind::Added {
         return None;
     }
-    blamed(blame, path, row.new_line?)
+    blamed(blame, path, row.new_line()?)
 }
 /// What can be said of a removed line, given the names of the releases that touched its file.
 pub fn removed_in(names: &[&str]) -> String {

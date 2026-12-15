@@ -503,13 +503,19 @@ fn scan(file: &FileChange, files: Files) -> Vec<(Side, u32, String)> {
         let mut places: [Place; 2] = Default::default();
         for (r, row) in hunk.rows.iter().enumerate() {
             let code = if yaml {
-                yaml_code(&row.text)
+                yaml_code(row.text())
             } else {
-                &row.text[..]
+                row.text()
             };
             let (sides, place) = match row.kind {
-                RowKind::Removed => (0..1, row.old_line.map(|n| (Side::Left, n, Change::Removed))),
-                RowKind::Added => (1..2, row.new_line.map(|n| (Side::Right, n, Change::Added))),
+                RowKind::Removed => (
+                    0..1,
+                    row.old_line().map(|n| (Side::Left, n, Change::Removed)),
+                ),
+                RowKind::Added => (
+                    1..2,
+                    row.new_line().map(|n| (Side::Right, n, Change::Added)),
+                ),
                 RowKind::Context => (0..2, None),
             };
             let (mut above, mut chain, mut here) = (vec![], vec![], String::new());
@@ -519,7 +525,7 @@ fn scan(file: &FileChange, files: Files) -> Vec<(Side, u32, String)> {
                 } else {
                     chain = opens[i].stack.clone();
                     here = opens[i].here();
-                    opens[i].track(&row.text, r);
+                    opens[i].track(row.text(), r);
                 }
             }
             let Some((side, number, change)) = place else {

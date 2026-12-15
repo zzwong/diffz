@@ -17,10 +17,10 @@ fn display_rows_share_immutable_source_allocations() {
                         .iter()
                         .find(|r| r.number(side) == Some(cell.number))
                         .unwrap();
-                    assert_eq!(&*cell.text, &*source.text);
+                    assert_eq!(&*cell.text, source.text());
                     assert_eq!(
                         cell.text.as_ptr(),
-                        source.text.as_ptr(),
+                        source.text().as_ptr(),
                         "display must share source bytes"
                     );
                 }

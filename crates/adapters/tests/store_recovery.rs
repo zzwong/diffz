@@ -330,7 +330,7 @@ fn unindexable_rows_still_use_the_frozen_patch() {
     let mut patch = snapshot().patch;
     let rows = &mut patch.files[0].hunks[0].rows;
     let mut extra = rows[1].clone();
-    extra.new_line = Some(3);
+    extra.set_new_line(Some(3));
     rows.push(extra);
     let s = Snapshot::new("gap".into(), patch, None, vec![]);
     db.put_snapshot(&s).unwrap();

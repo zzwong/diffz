@@ -219,12 +219,12 @@ fn consistent_ranges(file: &FileChange, entry: &Value) -> bool {
             return false;
         }
         for row in &h.rows {
-            if (old_end && row.old_line.is_some()) || (new_end && row.new_line.is_some()) {
+            if (old_end && row.old_line().is_some()) || (new_end && row.new_line().is_some()) {
                 return false;
             }
             if row.ending == LineEnding::None {
-                old_end |= row.old_line.is_some();
-                new_end |= row.new_line.is_some();
+                old_end |= row.old_line().is_some();
+                new_end |= row.new_line().is_some();
             }
         }
         old = a + h.old_count;
@@ -241,7 +241,7 @@ fn consistent_ranges(file: &FileChange, entry: &Value) -> bool {
     let sha = entry["sha"].as_str().unwrap();
     let mut bytes = Vec::new();
     for row in file.hunks.iter().flat_map(|h| &h.rows) {
-        bytes.extend_from_slice(row.text.as_bytes());
+        bytes.extend_from_slice(row.text().as_bytes());
         bytes.extend_from_slice(row.ending.bytes());
     }
     crate::local_git::blob_id(&bytes, sha.len()).eq_ignore_ascii_case(sha)
@@ -262,12 +262,12 @@ fn consistent_gitlink(file: &FileChange, listed: &str) -> bool {
             continue;
         }
         let Some(row) = rows.next() else { return false };
-        let Some(id) = row.text.strip_prefix("Subproject commit ") else {
+        let Some(id) = row.text().strip_prefix("Subproject commit ") else {
             return false;
         };
         if mode.as_deref() != Some("160000")
-            || row.old_line != old.then_some(1)
-            || row.new_line != (!old).then_some(1)
+            || row.old_line() != old.then_some(1)
+            || row.new_line() != (!old).then_some(1)
             || row.ending.bytes() != b"\n"
             || id.len() != listed.len()
             || Oid::parse(id).is_err()

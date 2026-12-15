@@ -123,8 +123,8 @@ fn counted_hunk_ignores_header_looking_source() {
         ParseLimits::default(),
     )
     .unwrap();
-    assert_eq!(p.files[0].hunks[0].rows[0].text.as_ref(), "-- source");
-    assert_eq!(p.files[0].hunks[0].rows[1].text.as_ref(), "++ source");
+    assert_eq!(p.files[0].hunks[0].rows[0].text(), "-- source");
+    assert_eq!(p.files[0].hunks[0].rows[1].text(), "++ source");
 }
 #[test]
 fn duplicate_paths_are_rejected() {
@@ -163,8 +163,8 @@ fn side_coordinate_is_source_not_visual_index() {
     let f = &p.files[0];
     for h in &f.hunks {
         for r in &h.rows {
-            if let Some(n) = r.new_line {
-                assert_eq!(f.line(Side::Right, n).unwrap().text, r.text);
+            if let Some(n) = r.new_line() {
+                assert_eq!(f.line(Side::Right, n).unwrap().text(), r.text());
             }
         }
     }
@@ -375,7 +375,7 @@ fn terminal_cr_patch_rows_match_source_bytes() {
             for row in rows {
                 let line = row.number(side).unwrap();
                 assert_eq!(
-                    row.text.as_ref(),
+                    row.text(),
                     original.line_text(line).unwrap(),
                     "{name}: {side:?} line {line}"
                 );
@@ -384,7 +384,7 @@ fn terminal_cr_patch_rows_match_source_bytes() {
                     original.lines()[line as usize - 1].ending,
                     "{name}: {side:?}"
                 );
-                reconstructed.extend_from_slice(row.text.as_bytes());
+                reconstructed.extend_from_slice(row.text().as_bytes());
                 reconstructed.extend_from_slice(row.ending.bytes());
             }
             assert_eq!(reconstructed, expected, "{name}: {side:?}");
@@ -413,7 +413,7 @@ fn copy_selection_keeps_terminal_cr() {
         };
         let selection = SourceSelection {
             start: point(0),
-            end: point(row.text.len()),
+            end: point(row.text().len()),
         };
         assert_eq!(
             snapshot.copy_selection(&selection).unwrap().as_bytes(),
@@ -453,8 +453,8 @@ fn comment_ranges_require_every_coordinate_in_one_hunk() {
         assert!(!f.eligible(side, 3, 8));
     }
     // Never use an untrusted extent alone, or count duplicates as a missing line.
-    f.hunks[0].rows[2].new_line = Some(1);
-    f.hunks[1].rows[1].new_line = Some(2);
+    f.hunks[0].rows[2].set_new_line(Some(1));
+    f.hunks[1].rows[1].set_new_line(Some(2));
     assert!(!f.eligible(Side::Right, 1, 3));
     assert!(f.eligible(Side::Left, 1, 3));
     f.content = ContentKind::Binary;
@@ -477,14 +477,14 @@ fn comment_range_matches_row_membership_for_sparse_and_unordered_rows() {
             .map(|i| {
                 let n = (mask >> (2 * i)) & 3u32;
                 let mut row = template.clone();
-                row.new_line = (n != 0).then_some(n);
+                row.set_new_line((n != 0).then_some(n));
                 row
             })
             .collect();
         for start in 1..=3 {
             for end in start..=3 {
                 let expected =
-                    (start..=end).all(|n| f.hunks[0].rows.iter().any(|r| r.new_line == Some(n)));
+                    (start..=end).all(|n| f.hunks[0].rows.iter().any(|r| r.new_line() == Some(n)));
                 assert_eq!(
                     f.eligible(Side::Right, start, end),
                     expected,
@@ -498,13 +498,13 @@ fn comment_range_matches_row_membership_for_sparse_and_unordered_rows() {
         .rev()
         .map(|n| {
             let mut row = template.clone();
-            row.new_line = Some(n);
+            row.set_new_line(Some(n));
             row
         })
         .collect();
     assert!(f.eligible(Side::Right, 1, 10_001));
     assert!(!f.eligible(Side::Right, 1, 10_002));
-    f.hunks[0].rows[0].new_line = Some(u32::MAX);
-    f.hunks[0].rows[1].new_line = Some(u32::MAX - 1);
+    f.hunks[0].rows[0].set_new_line(Some(u32::MAX));
+    f.hunks[0].rows[1].set_new_line(Some(u32::MAX - 1));
     assert!(f.eligible(Side::Right, u32::MAX - 1, u32::MAX));
 }

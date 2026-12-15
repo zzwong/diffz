@@ -432,7 +432,7 @@ fn pinned_patch_needs_an_exact_pr_listing_and_an_unchanged_capture() {
         }
         let snapshot = result.unwrap();
         assert_eq!(
-            snapshot.patch.files[0].hunks[0].rows[2].text.as_ref(),
+            snapshot.patch.files[0].hunks[0].rows[2].text(),
             if mode == "exact" { "candidate" } else { "new" },
             "{mode}: {trace}"
         );
@@ -552,7 +552,7 @@ fn reopening_a_pinned_pr_reuses_only_the_patch_after_a_live_proof() {
         );
         if mode != "hit" {
             assert_eq!(
-                current.patch.files[0].hunks[0].rows[2].text.as_ref(),
+                current.patch.files[0].hunks[0].rows[2].text(),
                 "fresh",
                 "{mode}: {trace}"
             );
@@ -704,7 +704,7 @@ fn web_threads_follow_the_current_github_line_after_a_push_and_resume() {
                 panic!("missing line {line}")
             };
             assert_eq!((point.side, point.line), (Side::Right, line));
-            assert_eq!(&*review.validate_point(&point).unwrap().text, "price");
+            assert_eq!(review.validate_point(&point).unwrap().text(), "price");
             assert_eq!(index.roots_at(review, &point), [1]);
             assert_eq!(index.markers(&point.file), [(Side::Right, line)].into());
             for id in 2..=9 {
@@ -802,7 +802,7 @@ fn stable_head_rejects_only_threads_on_conflicting_blobs_even_after_resume() {
                     line,
                     byte_column: 0,
                 };
-                assert_eq!(&*review.validate_point(&point).unwrap().text, text);
+                assert_eq!(review.validate_point(&point).unwrap().text(), text);
                 if placed {
                     assert_eq!(index.location(id), ThreadLocation::Line(point.clone()));
                     assert_eq!(index.markers(&file.id), [(side, line)].into());
@@ -914,7 +914,7 @@ mod stable_listing {
                         } else {
                             "    final_price()"
                         };
-                        assert_eq!(&*review.validate_point(&point).unwrap().text, expected);
+                        assert_eq!(review.validate_point(&point).unwrap().text(), expected);
                     }
                 } else {
                     assert_eq!(
@@ -1179,7 +1179,7 @@ fn check_push_during_capture(after_files: bool) {
         assert_eq!((point.side, point.line), (Side::Right, 3));
         assert_eq!(index.markers(&point.file), [(Side::Right, 3)].into());
         assert_eq!(index.roots_at(review, &point), [11]);
-        assert_eq!(&*review.validate_point(&point).unwrap().text, "    price()");
+        assert_eq!(review.validate_point(&point).unwrap().text(), "    price()");
     }
     let samples = |name| fs::read_to_string(dir.join(name)).unwrap();
     assert_eq!(samples("heads"), "bccc");
@@ -1523,14 +1523,14 @@ fn saved_excerpt_needs_public_visibility_and_does_not_replace_fresh_capture() {
         };
         assert!(!current.overview.github_public);
         assert_eq!(current.title, "Changed · o/r #1");
-        assert_eq!(current.patch.files[0].hunks[0].rows[1].text.as_ref(), long);
+        assert_eq!(current.patch.files[0].hunks[0].rows[1].text(), long);
         if visible {
             let preview = rx.try_recv().unwrap();
             assert_eq!(preview.revision, "o/r #1 · bbbbbbbb");
             assert_eq!(preview.path, "f");
             assert_eq!(preview.rows.len(), 40);
-            assert!(preview.rows[1].text.ends_with('…'));
-            assert!(preview.rows[1].text.len() <= 515);
+            assert!(preview.rows[1].text().ends_with('…'));
+            assert!(preview.rows[1].text().len() <= 515);
         } else {
             assert!(rx.try_recv().is_err());
         }

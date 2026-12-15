@@ -215,9 +215,9 @@ fn review(snapshot: &Snapshot) -> wit::Review {
                                     RowKind::Added => wit::RowKind::Added,
                                     RowKind::Removed => wit::RowKind::Removed,
                                 },
-                                old_line: r.old_line,
-                                new_line: r.new_line,
-                                text: r.text.to_string(),
+                                old_line: r.old_line(),
+                                new_line: r.new_line(),
+                                text: r.text().to_string(),
                             })
                             .collect(),
                     })

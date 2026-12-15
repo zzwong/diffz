@@ -56,9 +56,9 @@ pub(super) fn candidate(
     {
         let mut rows = hunk.rows.iter().take(40).cloned().collect::<Vec<_>>();
         for row in &mut rows {
-            if row.text.len() > 512 {
-                let end = row.text.floor_char_boundary(512);
-                row.text = format!("{}…", &row.text[..end]).into();
+            if row.text().len() > 512 {
+                let end = row.text().floor_char_boundary(512);
+                row.set_text(format!("{}…", &row.text()[..end]).into());
             }
         }
         send(diffz_core::provider::SavedExcerpt {

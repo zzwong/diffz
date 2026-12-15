@@ -37,32 +37,22 @@ impl<'a, I: Iterator<Item = &'a [PatchRow]>> serde_json::ser::Formatter for Sour
         }
         let rows = self.0.next().expect("one group per hunk");
         w.write_all(b"[")?;
-        for (
-            i,
-            PatchRow {
-                old_line,
-                new_line,
-                text,
-                ending,
-                kind,
-            },
-        ) in rows.iter().enumerate()
-        {
+        for (i, row) in rows.iter().enumerate() {
             if i != 0 {
                 w.write_all(b",")?;
             }
             w.write_all(br#"{"old_line":"#)?;
-            serde_json::to_writer(&mut *w, old_line)?;
+            serde_json::to_writer(&mut *w, &row.old_line())?;
             w.write_all(br#","new_line":"#)?;
-            serde_json::to_writer(&mut *w, new_line)?;
+            serde_json::to_writer(&mut *w, &row.new_line())?;
             w.write_all(br#","text":"#)?;
-            serde_json::to_writer(&mut *w, text)?;
-            w.write_all(match ending {
+            serde_json::to_writer(&mut *w, row.text())?;
+            w.write_all(match row.ending {
                 LineEnding::Lf => br#","ending":"Lf""#,
                 LineEnding::CrLf => br#","ending":"CrLf""#,
                 LineEnding::None => br#","ending":"None""#,
             })?;
-            w.write_all(match kind {
+            w.write_all(match row.kind {
                 RowKind::Added => br#","kind":"Added"}"#,
                 RowKind::Context => br#","kind":"Context"}"#,
                 RowKind::Removed => br#","kind":"Removed"}"#,

@@ -104,8 +104,8 @@ impl Lens for Flagger {
         let mut marks = vec![];
         for file in &s.patch.files {
             for row in file.hunks.iter().flat_map(|h| &h.rows) {
-                if let Some(line) = row.new_line
-                    && &*row.text == "flag me"
+                if let Some(line) = row.new_line()
+                    && row.text() == "flag me"
                 {
                     marks.push(Mark::Flag(Annotation {
                         anchor: Anchor::Lines {
