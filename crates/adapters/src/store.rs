@@ -3,6 +3,7 @@ mod draft_index;
 mod history;
 #[cfg(test)]
 mod history_tests;
+mod snapshot_rows;
 use crate::{AdapterError, Result};
 use diffz_core::{
     domain::*,
@@ -476,15 +477,22 @@ impl Store {
         let s: Snapshot = match raw {
             rusqlite::types::Value::Text(json) => serde_json::from_str(&json)?,
             rusqlite::types::Value::Blob(packed) => {
-                use std::io::Read;
-                let mut json = Vec::with_capacity(packed.len() * 8);
-                flate2::read::ZlibDecoder::new(packed.as_slice())
-                    .take(max_json.saturating_add(1))
-                    .read_to_end(&mut json)?;
-                if json.len() as u64 > max_json {
-                    return Err("saved snapshot exceeds the reopen limit".into());
+                if max_json == u64::MAX
+                    && packed.len() >= 32 * 1024
+                    && let Some(s) = snapshot_rows::decode(&packed)
+                {
+                    s
+                } else {
+                    use std::io::Read;
+                    let mut json = Vec::with_capacity(packed.len() * 8);
+                    flate2::read::ZlibDecoder::new(packed.as_slice())
+                        .take(max_json.saturating_add(1))
+                        .read_to_end(&mut json)?;
+                    if json.len() as u64 > max_json {
+                        return Err("saved snapshot exceeds the reopen limit".into());
+                    }
+                    serde_json::from_slice(&json)?
                 }
-                serde_json::from_slice(&json)?
             }
             _ => return Err("saved snapshot has an unknown encoding".into()),
         };
