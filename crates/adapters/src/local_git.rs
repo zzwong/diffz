@@ -678,24 +678,24 @@ impl LocalGit {
                     return Err("an untracked source line is over 1 MiB".into());
                 }
                 if !d.lines().is_empty() {
+                    let mut rows = RowBuilder::default();
+                    for (i, l) in d.lines().iter().enumerate() {
+                        let n = i as u32 + 1;
+                        rows.push(
+                            None,
+                            Some(n),
+                            d.line_text(n).unwrap_or_default(),
+                            l.ending,
+                            RowKind::Added,
+                        );
+                    }
                     f.hunks.push(Hunk {
                         old_start: 0,
                         old_count: 0,
                         new_start: 1,
                         new_count: d.lines().len() as u32,
                         section: String::new(),
-                        rows: d
-                            .lines()
-                            .iter()
-                            .enumerate()
-                            .map(|(i, l)| PatchRow {
-                                old_line: None,
-                                new_line: Some(i as u32 + 1),
-                                text: d.line_text(i as u32 + 1).unwrap_or_default().into(),
-                                ending: l.ending,
-                                kind: RowKind::Added,
-                            })
-                            .collect(),
+                        rows: rows.finish(),
                     });
                 }
             } else {

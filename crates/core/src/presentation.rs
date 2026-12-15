@@ -3,7 +3,7 @@ use crate::{domain::*, patch::*};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cell {
     pub number: u32,
-    pub text: std::sync::Arc<str>,
+    pub text: RowText,
     pub ending: LineEnding,
     pub kind: RowKind,
     pub intra: Vec<std::ops::Range<usize>>,
