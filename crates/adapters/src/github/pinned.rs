@@ -6,13 +6,73 @@ use super::{
     capture::{Capture, Query},
     joined, oid, parse_patch,
 };
-use diffz_core::patch::{ChangeKind, ContentKind, PatchReport};
+use diffz_core::{
+    domain::RemoteTarget,
+    patch::{ChangeKind, ContentKind, FileChange, PatchReport},
+};
+
+/// Never send a saved SHA to a host selected from the new request alone.
+/// The index narrows the search. Only the verified snapshot binds identity.
+pub(super) fn candidate(
+    store: &crate::store::Store,
+    a: &PrAddress,
+) -> Option<(RemoteTarget, PatchReport)> {
+    if a.host != "github.com" || a.number > i32::MAX as u64 {
+        return None;
+    }
+    let snapshot = store
+        .github_reopen(&format!("{}/{}", a.owner, a.repo), a.number)
+        .ok()??;
+    let prior = snapshot.remote?;
+    if !prior.provider.is_github()
+        || prior.repository.host != a.host
+        || !prior.repository.owner.eq_ignore_ascii_case(&a.owner)
+        || !prior.repository.name.eq_ignore_ascii_case(&a.repo)
+        || prior.pr != a.number
+        || prior.compare.is_some()
+        || prior.entire.is_some()
+        || prior.target_tip != prior.comparison_base
+        || !matches!(prior.head.len(), 40 | 64)
+        || !prior.head.bytes().all(|b| b.is_ascii_hexdigit())
+        || prior.pending_review
+        || !snapshot.comments.is_empty()
+        || !snapshot.overview.conversation.is_empty()
+        || snapshot.overview.decision.is_some()
+        || !snapshot.warnings.is_empty()
+        || snapshot.origin != "patch-bytes"
+        || !matches!(snapshot.patch.files.len(), 1..=100)
+        || !snapshot.patch.files.iter().all(plain)
+    {
+        return None;
+    }
+    Some((prior, snapshot.patch))
+}
+
+fn plain(file: &FileChange) -> bool {
+    file.content == ContentKind::Text
+        && !file.hunks.is_empty()
+        && matches!(
+            file.kind,
+            ChangeKind::Modified | ChangeKind::Added | ChangeKind::Deleted
+        )
+}
 
 fn empty(c: &Capture) -> bool {
     c.no_reviews && c.metadata["comments"] == 0 && c.metadata["review_comments"] == 0
 }
 
 impl Capture {
+    pub(super) fn matches_target(&self, prior: &RemoteTarget) -> bool {
+        let repo = &self.metadata["base"]["repo"];
+        self.base_is_parent
+            && self.account == prior.account
+            && repo["id"] == prior.repository.id
+            && repo["name"] == prior.repository.name
+            && repo["owner"]["login"] == prior.repository.owner
+            && self.metadata["base"]["sha"] == prior.target_tip
+            && self.metadata["head"]["sha"] == prior.head
+    }
+
     pub(super) fn can_pin(&self) -> bool {
         self.single_commit
             && empty(self)
@@ -66,7 +126,7 @@ impl GithubReader {
     }
 }
 
-fn matches_files(patch: &PatchReport, after: &Value) -> bool {
+pub(super) fn matches_files(patch: &PatchReport, after: &Value) -> bool {
     let listing = &after["files"];
     let Some(nodes) = listing["nodes"].as_array() else {
         return false;
@@ -90,11 +150,7 @@ fn matches_files(patch: &PatchReport, after: &Value) -> bool {
             ChangeKind::Deleted => "DELETED",
             _ => return false,
         };
-        if file.content != ContentKind::Text
-            || file.hunks.is_empty()
-            || !seen.insert(path)
-            || node["path"] != path
-            || node["changeType"] != kind
+        if !plain(file) || !seen.insert(path) || node["path"] != path || node["changeType"] != kind
         {
             return false;
         }
@@ -103,6 +159,9 @@ fn matches_files(patch: &PatchReport, after: &Value) -> bool {
         let (mut additions, mut deletions) = (0, 0);
         for h in &file.hunks {
             let rows = h.rows.len() as u64;
+            if rows < u64::from(h.old_count.max(h.new_count)) {
+                return false;
+            }
             additions += rows - u64::from(h.old_count);
             deletions += rows - u64::from(h.new_count);
         }

@@ -123,7 +123,12 @@ case "$endpoint" in
     graphql)
         query=$(cat)
         case "$query" in
-            *DiffzSnapshot*'"files":true'*) cat with-files ;;
+            *DiffzSnapshot*'"files":true'*)
+                case "$query" in
+                    *'"details":false'*) exit 1 ;;
+                    *'"parents":true'*) cat combined ;;
+                    *) cat with-files ;;
+                esac ;;
             *DiffzSnapshot*'"details":true'*) cat closing ;;
             *DiffzSnapshot*'"details":false'*) cat opening ;;
             *) exit 1 ;;
@@ -138,6 +143,9 @@ case "$endpoint" in
     */pulls/1/reviews\?*) if [ -s reviews ]; then cat reviews; exit; fi ;;
     */issues/1/comments\?*) if [ -s issues ]; then cat issues; exit; fi ;;
     */files\?*) if [ -s files ]; then cat files; exit; fi ;;
+    */check-runs\?*) if [ -s checks ]; then cat checks; exit; fi ;;
+    */actions/runs\?*) echo '{"workflow_runs":[]}'; exit ;;
+    */status\?*) echo '{"statuses":[]}'; exit ;;
 esac
 case "$endpoint" in
     user) echo '{"login":"demo"}' ;;
@@ -329,14 +337,14 @@ fn snapshot_batches_only_confirmed_empty_reviews_and_checks_both_identities() {
 }
 
 #[cfg(unix)]
-#[test]
-fn pinned_patch_needs_an_exact_pr_listing_and_an_unchanged_capture() {
-    use diffz_core::provider::Cancellation;
+const TEXT_PATCH: &str =
+    "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n same\n-old\n+new\n";
+
+#[cfg(unix)]
+fn pinned_response() -> serde_json::Value {
     use serde_json::json;
-    use std::fs::{read_to_string, write};
-    let address = PrAddress::parse("o/r#1").unwrap();
     let head = "b".repeat(40);
-    let response = json!({"data":{
+    json!({"data":{
         "viewer":{"login":"demo"},
         "repository":{"name":"r","databaseId":1,"owner":{"login":"o"},"pullRequest":{
             "number":1,"baseRefOid":"a".repeat(40),"headRefOid":head,
@@ -349,8 +357,19 @@ fn pinned_patch_needs_an_exact_pr_listing_and_an_unchanged_capture() {
             "files":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[
                 {"path":"f","changeType":"MODIFIED","additions":1,"deletions":1}]}
         }}
-    }});
-    let patch = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n same\n-old\n+new\n";
+    }})
+}
+
+#[cfg(unix)]
+#[test]
+fn pinned_patch_needs_an_exact_pr_listing_and_an_unchanged_capture() {
+    use diffz_core::provider::Cancellation;
+    use serde_json::json;
+    use std::fs::{read_to_string, write};
+    let address = PrAddress::parse("o/r#1").unwrap();
+    let head = "b".repeat(40);
+    let response = pinned_response();
+    let patch = TEXT_PATCH;
     for mode in [
         "exact", "merge", "multiple", "large", "partial", "path", "kind", "lines", "missing",
         "binary", "failed", "account", "pushed", "review", "repo",
@@ -423,6 +442,175 @@ fn pinned_patch_needs_an_exact_pr_listing_and_an_unchanged_capture() {
             assert!(!trace.contains("/pulls/"));
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn reopening_a_pinned_pr_reuses_only_the_patch_after_a_live_proof() {
+    use diffz_adapters::{github::GithubProvider, provider::ReviewProvider, store::Store};
+    use diffz_core::{provider::Cancellation, review_details::CheckCollection};
+    use serde_json::json;
+    use std::{
+        fs::{read_to_string, write},
+        sync::Arc,
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let store = Arc::new(Store::open(dir).unwrap());
+    let provider =
+        GithubProvider::new(Some(Arc::new(review_reader(dir)))).with_store(store.clone());
+    let open = || provider.open("o/r#1", Cancellation::default()).unwrap();
+    let checks = |name| {
+        write(
+            dir.join("checks"),
+            json!({"check_runs":[
+                {"id":1,"name":name,"status":"queued"}
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+    };
+    for file in ["opening", "with-files"] {
+        write(dir.join(file), pinned_response().to_string()).unwrap();
+    }
+    write(dir.join("pinned"), TEXT_PATCH).unwrap();
+    checks("Old");
+    let saved = open();
+    assert_eq!(saved.overview.checks[0].name, "Old");
+    store.put_snapshot(&saved).unwrap();
+
+    // A fresh diff is deliberately distinguishable even with identical line counts.
+    for file in ["pinned", "diff"] {
+        write(dir.join(file), TEXT_PATCH.replace("+new", "+fresh")).unwrap();
+    }
+    checks("Live");
+    write(dir.join("comments"), "[]").unwrap();
+    write(
+        dir.join("reviews"),
+        r#"[{"state":"PENDING","user":{"login":"demo"}}]"#,
+    )
+    .unwrap();
+    write(
+        dir.join("issues"),
+        r#"[{"id":2,"user":{"login":"demo"},"body":"Reply"}]"#,
+    )
+    .unwrap();
+    for mode in [
+        "hit", "repo", "viewer", "head", "partial", "parent", "pending", "reply",
+    ] {
+        let mut response = pinned_response();
+        let pr = &mut response["data"]["repository"]["pullRequest"];
+        pr["title"] = json!("Updated");
+        pr["body"] = json!("Current description");
+        pr["isDraft"] = json!(true);
+        match mode {
+            "repo" => response["data"]["repository"]["databaseId"] = json!(2),
+            "viewer" => response["data"]["viewer"]["login"] = json!("other"),
+            "head" => {
+                pr["headRefOid"] = json!("c".repeat(40));
+                pr["commits"]["nodes"][0]["commit"]["oid"] = json!("c".repeat(40));
+            }
+            "partial" => pr["files"]["pageInfo"]["hasNextPage"] = json!(true),
+            "parent" => pr["commits"]["nodes"][0]["commit"]["parents"]["totalCount"] = json!(2),
+            "pending" => pr["pending"]["totalCount"] = json!(1),
+            "reply" => pr["comments"]["totalCount"] = json!(1),
+            _ => {}
+        }
+        write(dir.join("combined"), response.to_string()).unwrap();
+        if mode != "hit" {
+            for file in ["opening", "closing", "with-files"] {
+                write(dir.join(file), response.to_string()).unwrap();
+            }
+        }
+        write(dir.join("trace"), "").unwrap();
+        let current = open();
+        let trace = read_to_string(dir.join("trace")).unwrap();
+        let target = current.remote.as_ref().unwrap();
+        assert!(current.verify_identity());
+        assert_eq!(
+            target.repository.id,
+            response["data"]["repository"]["databaseId"]
+        );
+        assert_eq!(target.account, response["data"]["viewer"]["login"]);
+        let head = &target.head;
+        assert_eq!(
+            target.head,
+            response["data"]["repository"]["pullRequest"]["headRefOid"]
+        );
+        assert!(trace.contains(&format!("/commits/{head}/check-runs?")));
+        assert_eq!(target.pending_review, mode == "pending", "{mode}: {trace}");
+        assert_eq!(
+            current.overview.conversation.len(),
+            usize::from(mode == "reply")
+        );
+        if mode != "hit" {
+            assert_eq!(
+                current.patch.files[0].hunks[0].rows[2].text.as_ref(),
+                "fresh",
+                "{mode}: {trace}"
+            );
+            continue;
+        }
+        assert_eq!(current.id, saved.id);
+        assert_eq!(current.patch, saved.patch);
+        assert!(target.draft);
+        assert_eq!(current.title, "Updated · o/r #1");
+        assert_eq!(
+            current.overview.description.as_deref(),
+            Some("Current description")
+        );
+        assert_eq!(
+            current.overview.check_collection,
+            Some(CheckCollection::Complete)
+        );
+        assert_eq!(current.overview.checks.len(), 1);
+        assert_eq!(current.overview.checks[0].name, "Live");
+        assert_eq!(trace.lines().count(), 4, "{trace}");
+        assert!(trace.lines().any(|l| l == "graphql"));
+        assert!(trace.contains(&format!("/commits/{head}/status?")));
+        assert!(trace.contains(&format!("/actions/runs?head_sha={head}")));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn github_com_never_uses_an_enterprise_head_for_the_same_slug_and_number() {
+    use diffz_adapters::{github::GithubProvider, provider::ReviewProvider, store::Store};
+    use diffz_core::provider::Cancellation;
+    use std::{
+        fs::{read_to_string, write},
+        sync::Arc,
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let store = Arc::new(Store::open(dir).unwrap());
+    let provider =
+        GithubProvider::new(Some(Arc::new(review_reader(dir)))).with_store(store.clone());
+    write(dir.join("diff"), TEXT_PATCH).unwrap();
+    write(dir.join("comments"), "[]").unwrap();
+    let enterprise = provider
+        .open(
+            "https://git.example.org/o/r/pull/1",
+            Cancellation::default(),
+        )
+        .unwrap();
+    store.put_snapshot(&enterprise).unwrap();
+    let private_head = enterprise.remote.unwrap().head;
+    let public_head = "c".repeat(40);
+    let response = pinned_response()
+        .to_string()
+        .replace(&private_head, &public_head);
+    for file in ["combined", "opening", "with-files"] {
+        write(dir.join(file), &response).unwrap();
+    }
+    write(dir.join("pinned"), TEXT_PATCH).unwrap();
+    write(dir.join("trace"), "").unwrap();
+    let current = provider.open("o/r#1", Cancellation::default()).unwrap();
+    assert_eq!(current.remote.unwrap().head, public_head);
+    let trace = read_to_string(dir.join("trace")).unwrap();
+    assert!(!trace.contains(&private_head), "{trace}");
 }
 
 #[cfg(unix)]
