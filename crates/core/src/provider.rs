@@ -360,6 +360,14 @@ pub trait WorkbenchServices: Send + Sync {
     ) -> ScopeResult<LocalOutcome> {
         Err(Unavailable::Unsupported)
     }
+    /// Finish a pending check collection without retaining the review patch.
+    fn save_checks(
+        &self,
+        _id: &SnapshotId,
+        _pending: &crate::review_details::PendingChecks,
+    ) -> Result<(), ServiceError> {
+        Ok(())
+    }
     /// Replace metadata for the active snapshot only. In-memory sources need no write.
     fn save_refresh(
         &self,

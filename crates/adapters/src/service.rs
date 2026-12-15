@@ -751,6 +751,13 @@ impl WorkbenchServices for Services {
     ) -> ScopeResult<LocalOutcome> {
         self.local_action(snapshot, action, &cancel)
     }
+    fn save_checks(
+        &self,
+        id: &SnapshotId,
+        pending: &diffz_core::review_details::PendingChecks,
+    ) -> std::result::Result<(), ServiceError> {
+        self.store.save_checks(id, pending).map_err(Into::into)
+    }
     fn save_refresh(
         &self,
         current: &SnapshotId,
