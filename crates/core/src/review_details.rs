@@ -11,6 +11,9 @@ pub use suggestions::{Replacement, ThreadPart};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Overview {
+    /// Only an explicit PUBLIC response permits showing an excerpt before a live open.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub github_public: bool,
     pub description: Option<String>,
     /// Username of whoever created the merge or pull request.
     #[serde(default)]

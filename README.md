@@ -113,6 +113,13 @@ repository, revisions, ancestry and full file list against GitHub. It
 refreshes the description, review state and checks on each open. To read
 a saved snapshot offline, resume it from Home.
 
+When a new window opens a PR saved from a public github.com repository,
+it can show the first 40 lines of the first saved hunk while GitHub
+responds. The read-only preview shows the saved revision. It can be out
+of date, including if the repository has since become private. The live
+review replaces it when ready. A failed open clears the preview. Private
+and older snapshots without a public visibility record skip this step.
+
 Other changes use the PR diff and file list. REST also supplies metadata
 when GraphQL is unavailable.
 

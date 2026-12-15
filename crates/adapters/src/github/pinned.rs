@@ -16,6 +16,7 @@ use diffz_core::{
 pub(super) fn candidate(
     store: &crate::store::Store,
     a: &PrAddress,
+    excerpt: Option<diffz_core::provider::ExcerptSink>,
 ) -> Option<(RemoteTarget, PatchReport)> {
     if a.host != "github.com" || a.number > i32::MAX as u64 {
         return None;
@@ -44,6 +45,33 @@ pub(super) fn candidate(
         || !snapshot.patch.files.iter().all(plain)
     {
         return None;
+    }
+    // Never send the UI a second patch or any viewer-specific metadata.
+    if snapshot.overview.github_public
+        && let Some(send) = excerpt
+        && let Some(file) = snapshot.patch.files.first()
+        && let Some(path) = file.new_path.as_ref().or(file.old_path.as_ref())
+        && let Some(hunk) = file.hunks.first()
+        && !hunk.rows.is_empty()
+    {
+        let mut rows = hunk.rows.iter().take(40).cloned().collect::<Vec<_>>();
+        for row in &mut rows {
+            if row.text.len() > 512 {
+                let end = row.text.floor_char_boundary(512);
+                row.text = format!("{}…", &row.text[..end]).into();
+            }
+        }
+        send(diffz_core::provider::SavedExcerpt {
+            revision: format!(
+                "{}/{} #{} · {}",
+                a.owner,
+                a.repo,
+                a.number,
+                &prior.head[..8]
+            ),
+            path: path.display().chars().take(512).collect(),
+            rows,
+        });
     }
     Some((prior, snapshot.patch))
 }

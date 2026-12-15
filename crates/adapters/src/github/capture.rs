@@ -7,7 +7,7 @@ const QUERY: &str = r#"
 query DiffzSnapshot($owner:String!, $name:String!, $number:Int!, $details:Boolean!, $files:Boolean!, $parents:Boolean!) {
   viewer { login }
   repository(owner:$owner, name:$name) {
-    databaseId name owner { login }
+    databaseId name owner { login } visibility @include(if:$details)
     pullRequest(number:$number) {
       number baseRefOid headRefOid changedFiles
       comments { totalCount }
@@ -142,6 +142,7 @@ fn parse(a: &PrAddress, details: bool, mut v: Value) -> Option<Capture> {
         "review_comments":pr["reviewThreads"]["totalCount"].as_u64()?,
     });
     if details {
+        metadata["github_public"] = (repo["visibility"] == "PUBLIC").into();
         metadata["state"] = match pr["state"].as_str()? {
             "OPEN" => "open",
             "CLOSED" | "MERGED" => "closed",

@@ -261,6 +261,7 @@ pub(crate) struct Workbench {
     pub themes: Vec<ThemeEntry>,
     pub theme_task: Option<Task<()>>,
     pub loading: bool,
+    pub(crate) saved_excerpt: Option<SavedExcerpt>,
     pub(crate) loading_request: Option<OpenRequest>,
     /// Why the last open failed while no review was on screen, so the body can say so.
     pub(crate) open_failure: Option<OpenFailure>,
@@ -658,6 +659,7 @@ impl Workbench {
             themes: vec![],
             theme_task: None,
             loading: false,
+            saved_excerpt: None,
             loading_request: None,
             open_failure: None,
             busy: false,
@@ -1134,9 +1136,17 @@ pub fn launch(services: Arc<dyn WorkbenchServices>, mut options: LaunchOptions) 
             let initial_cancel = Cancellation::default();
             let cancel = initial_cancel.clone();
             let initial_services = services.clone();
+            let mut excerpt_rx = None;
             let initial_task = options.initial.clone().map(|request| {
-                cx.background_executor()
-                    .spawn(async move { initial_services.preview(request, cancel) })
+                let excerpt = matches!(&request, OpenRequest::Remote { provider, .. } if provider.is_github())
+                    .then(|| {
+                        let (tx, rx) = smol::channel::bounded(1);
+                        excerpt_rx = Some(rx);
+                        Box::new(move |lines| { let _ = tx.try_send(lines); }) as ExcerptSink
+                    });
+                cx.background_executor().spawn(async move {
+                    initial_services.preview_with_excerpt(request, cancel, excerpt)
+                })
             });
             gpui_kit::init(cx);
             commands::bind(cx);
@@ -1187,6 +1197,9 @@ pub fn launch(services: Arc<dyn WorkbenchServices>, mut options: LaunchOptions) 
                                         Some((initial_cancel, task)),
                                         cx,
                                     );
+                                    if let Some(rx) = excerpt_rx {
+                                        app.watch_excerpt(rx, cx);
+                                    }
                                 });
                                 view.read(cx).diff_focus.clone().focus(window, cx);
                             }

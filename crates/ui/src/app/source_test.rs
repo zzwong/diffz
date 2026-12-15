@@ -528,3 +528,64 @@ fn home_defers_only_the_loading_frame_for_local_git(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn saved_excerpt_never_installs_and_retires_on_failure_or_supersession(cx: &mut TestAppContext) {
+    let (window, workbench) = offline_workbench(cx);
+    let lines = || diffz_core::provider::SavedExcerpt {
+        path: "f".into(),
+        revision: "o/r #1 · 12345678".into(),
+        rows: opened("f", "saved").snapshot.patch.files[0].hunks[0]
+            .rows
+            .clone(),
+    };
+    let request = |pr| OpenRequest::Remote {
+        provider: ProviderId::GITHUB,
+        address: format!("o/r#{pr}"),
+    };
+    let failed = || {
+        Some((
+            Cancellation::default(),
+            Task::ready(Err(ServiceError::from("unavailable"))),
+        ))
+    };
+    cx.update_window(window, |_, _, cx| {
+        workbench.update(cx, |app, cx| {
+            app.open_pending(request(1), false, failed(), cx);
+            let (tx, rx) = smol::channel::bounded(1);
+            tx.try_send(lines()).unwrap();
+            app.watch_excerpt(rx, cx);
+            assert!(app.saved_excerpt.is_some());
+            assert!(app.active.is_none() && app.viewport.is_none());
+            assert!(app.loading && app.last_request.is_none());
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, _, cx| {
+        workbench.update(cx, |app, cx| {
+            assert!(app.saved_excerpt.is_none() && app.active.is_none());
+            assert!(app.open_failure.is_some());
+            app.open_pending(request(1), false, failed(), cx);
+            let (tx, rx) = smol::channel::bounded(1);
+            app.watch_excerpt(rx, cx);
+            app.open_pending(request(2), false, failed(), cx);
+            tx.try_send(lines()).unwrap();
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, _, cx| {
+        workbench.update(cx, |app, cx| {
+            assert!(app.saved_excerpt.is_none() && app.active.is_none());
+            app.open_pending(request(1), false, failed(), cx);
+            let (tx, rx) = smol::channel::bounded(1);
+            tx.try_send(lines()).unwrap();
+            app.watch_excerpt(rx, cx);
+            assert!(app.saved_excerpt.is_some());
+            app.cancel_source_selection();
+            assert!(app.saved_excerpt.is_none() && app.active.is_none());
+        });
+    })
+    .unwrap();
+}

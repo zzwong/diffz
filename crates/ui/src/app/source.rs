@@ -172,6 +172,40 @@ impl Workbench {
         }
     }
 
+    /// The excerpt never becomes an active reader, so it cannot acquire drafts,
+    /// change recency, run lenses or supply a target to a review command.
+    pub(super) fn watch_excerpt(
+        &mut self,
+        rx: smol::channel::Receiver<SavedExcerpt>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.loading || self.active.is_some() || self.open_cancel.cancelled() {
+            return;
+        }
+        // The background open often wins the race with window creation.
+        // Include its lines in the first frame without waiting on the UI thread.
+        if let Ok(lines) = rx.try_recv() {
+            self.saved_excerpt = Some(lines);
+            return;
+        }
+        let generation = self.open_generation;
+        cx.spawn(async move |this, cx| {
+            if let Ok(lines) = rx.recv().await {
+                let _ = this.update(cx, |app, cx| {
+                    if app.loading
+                        && app.open_generation == generation
+                        && !app.open_cancel.cancelled()
+                        && app.active.is_none()
+                    {
+                        app.saved_excerpt = Some(lines);
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
     pub(super) fn open_pending(
         &mut self,
         request: OpenRequest,
@@ -227,6 +261,7 @@ impl Workbench {
             self.blame_deferred = self.active.as_ref().map(|a| a.snapshot.id.clone());
         }
         self.open_cancel.cancel();
+        self.saved_excerpt = None;
         self.source_choices = None;
         self.source_choice_index = 0;
         let (cancel, pending) = match pending {
@@ -327,6 +362,7 @@ impl Workbench {
                     }
                     other => other,
                 };
+                app.saved_excerpt = None;
                 app.loading = false;
                 app.loading_request = None;
                 // The old editor stays live while the source and lenses load. A choice
@@ -607,6 +643,7 @@ impl Workbench {
     /// the picker. Closing a panel must never install a late source response.
     pub(crate) fn cancel_source_selection(&mut self) {
         self.open_cancel.cancel();
+        self.saved_excerpt = None;
         // Context and blame reads of the review still on screen take this token.
         self.open_cancel = Cancellation::default();
         self.open_generation += 1;
