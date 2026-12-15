@@ -403,7 +403,13 @@ impl Workbench {
         let Some(active) = &self.active else {
             return Vec::new();
         };
-        let overview = &active.snapshot.overview;
+        let Some(overview) = active.snapshot.overview.check_results() else {
+            return vec![
+                panel_loading("checks-loading", "Loading checks…", skin, on)
+                    .test_support()
+                    .into_any_element(),
+            ];
+        };
         let compare = active
             .snapshot
             .remote

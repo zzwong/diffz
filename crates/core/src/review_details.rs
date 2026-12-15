@@ -11,6 +11,10 @@ pub use suggestions::{Replacement, ThreadPart};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Overview {
+    /// An installed desktop review can finish its SHA-bound checks after
+    /// verification. This slot belongs to one capture, never a cache key.
+    #[serde(skip)]
+    pub pending_checks: Option<std::sync::Arc<PendingChecks>>,
     /// Only an explicit PUBLIC response permits showing an excerpt before a live open.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub github_public: bool,
@@ -56,6 +60,64 @@ pub struct Overview {
     /// including reviews saved before diffz read them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewers: Option<Vec<crate::trail::Reviewer>>,
+}
+
+/// One completion per capture. A listener never blocks a thread or keeps the
+/// review patch alive while a check provider responds.
+#[derive(Debug, Default)]
+pub struct PendingChecks {
+    result: std::sync::OnceLock<Overview>,
+    ready: event_listener::Event,
+}
+
+impl PendingChecks {
+    pub fn finish(&self, result: Overview) {
+        if self.result.set(result).is_ok() {
+            self.ready.notify(usize::MAX);
+        }
+    }
+
+    pub fn get(&self) -> Option<&Overview> {
+        self.result.get()
+    }
+
+    pub fn into_inner(self) -> Option<Overview> {
+        self.result.into_inner()
+    }
+
+    pub async fn wait(&self) {
+        let listener = self.ready.listen();
+        if self.get().is_none() {
+            listener.await;
+        }
+    }
+}
+
+impl Overview {
+    /// While pending, no old results or "no checks" count may be shown.
+    pub fn check_results(&self) -> Option<&Self> {
+        match &self.pending_checks {
+            Some(slot) => slot.get(),
+            None => Some(self),
+        }
+    }
+
+    /// Preserve the original on-disk representation. Resolve only the overview,
+    /// never clone the patch or wait for network I/O inside a store operation.
+    pub(crate) fn serialize_snapshot<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let Some(result) = self.pending_checks.as_ref().and_then(|slot| slot.get()) else {
+            return self.serialize(serializer);
+        };
+        let mut complete = self.clone();
+        complete.pending_checks = None;
+        complete.checks.clone_from(&result.checks);
+        complete.notices.clone_from(&result.notices);
+        complete.check_collection = result.check_collection;
+        complete.serialize(serializer)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
