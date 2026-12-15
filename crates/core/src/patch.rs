@@ -531,11 +531,7 @@ impl FileChange {
             }
             _ => {}
         }
-        if self.content != ContentKind::Text
-            || start == 0
-            || start > end
-            || end - start >= MAX_COMMENT_LINES
-        {
+        if self.content != ContentKind::Text || !valid_comment_range(start, end) {
             return None;
         }
         let mut found = None;
@@ -552,11 +548,7 @@ impl FileChange {
         found
     }
     pub fn eligible(&self, side: Side, start: u32, end: u32) -> bool {
-        if self.content != ContentKind::Text
-            || start == 0
-            || start > end
-            || end - start >= MAX_COMMENT_LINES
-        {
+        if self.content != ContentKind::Text || !valid_comment_range(start, end) {
             return false;
         }
         self.hunks.iter().any(|h| h.covers_range(side, start, end))
@@ -565,6 +557,11 @@ impl FileChange {
 
 // Comment ranges include both endpoints and may span a difference of 10,000.
 const MAX_COMMENT_LINES: u32 = 10_001;
+
+/// Inclusive bounds shared by full patches and compact draft indexes.
+pub fn valid_comment_range(start: u32, end: u32) -> bool {
+    start > 0 && start <= end && end - start < MAX_COMMENT_LINES
+}
 
 impl Hunk {
     fn covers_range(&self, side: Side, start: u32, end: u32) -> bool {
