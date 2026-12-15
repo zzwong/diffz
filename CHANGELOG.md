@@ -18,6 +18,13 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   lines no longer appear in the Checks tab. "Open Change in Entire" opens the
   Change on Entire, where the full session records live.
 
+### Changed
+
+- Large reviews share source text across rows to reduce memory use. In
+  `diffz-core`, `PatchRow::text` and `presentation::Cell::text` now use
+  `patch::RowText` in place of `Arc<str>`. Read it as `&str` or construct it
+  from a string with `.into()`. Existing saves keep the same format and IDs.
+
 ## [0.4.2] - 2026-12-06
 
 ### Changed

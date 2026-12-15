@@ -108,13 +108,13 @@ fn is_heading(line: &str) -> bool {
 }
 
 /// One hunk side: kept rows plus their line numbers, grouped as blocks.
-struct Side {
-    lines: Vec<std::sync::Arc<str>>,
+struct Side<'a> {
+    lines: Vec<&'a str>,
     nums: Vec<u32>,
     blocks: Vec<Range<usize>>,
 }
 
-impl Side {
+impl Side<'_> {
     fn text(&self, idx: usize) -> String {
         let r = &self.blocks[idx];
         self.lines[r.clone()].join("\n")
@@ -137,18 +137,17 @@ fn build_side(
     hunk: &Hunk,
     keep: impl Fn(RowKind) -> bool,
     num: impl Fn(&PatchRow) -> Option<u32>,
-) -> Side {
+) -> Side<'_> {
     let mut lines = vec![];
     let mut nums = vec![];
     for row in &hunk.rows {
         if keep(row.kind) {
-            lines.push(row.text.clone());
+            lines.push(row.text.as_ref());
             // A kept row carries only its own side's line number.
             nums.push(num(row).unwrap_or(0));
         }
     }
-    let refs: Vec<&str> = lines.iter().map(|line| line.as_ref()).collect();
-    let blocks = blocks(&refs);
+    let blocks = blocks(&lines);
     Side {
         lines,
         nums,
