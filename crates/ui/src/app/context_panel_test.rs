@@ -481,6 +481,29 @@ fn a_compare_without_checks_is_not_an_empty_provider_report(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
+fn delayed_checks_show_loading_until_the_installed_capture_finishes(cx: &mut TestAppContext) {
+    use diffz_core::review_details::PendingChecks;
+    use std::sync::Arc;
+    let pending = Arc::new(PendingChecks::default());
+    let mut review = linked_checks("a.rs", &[]);
+    review.snapshot.overview.pending_checks = Some(pending.clone());
+    let (app, visual) = narrow_checks(review, cx);
+    visual.update(|window, cx| {
+        assert_eq!(app.read(cx).kind_count(ContextKind::Checks), None);
+        assert!(window.try_find("checks-loading").is_some());
+        assert!(window.try_find("checks-empty").is_none());
+    });
+    pending.finish(linked_checks("a.rs", &["failure"]).snapshot.overview);
+    visual.run_until_parked();
+    visual.update(|window, cx| {
+        settle(window, cx);
+        assert_eq!(app.read(cx).kind_count(ContextKind::Checks), Some(1));
+        assert!(window.try_find("checks-loading").is_none());
+        assert!(window.find(("check-details", 0usize)).visible());
+    });
+}
+
+#[gpui_kit::test]
 fn empty_checks_follow_the_collection_result_not_the_notice_text(cx: &mut TestAppContext) {
     use diffz_core::review_details::{CheckCollection, ReviewNotice};
     for (collection, empty) in [

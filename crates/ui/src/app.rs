@@ -152,6 +152,7 @@ impl PatchStats {
 pub(crate) struct Active {
     /// The startup marker is process-wide. Handoffs need the first paint of each install.
     pub(crate) installed_paint: Option<Rc<std::sync::Once>>,
+    pub(crate) checks_paint: Option<Rc<std::sync::Once>>,
     pub stats: Rc<PatchStats>,
     pub snapshot: Arc<Snapshot>,
     pub threads: diffz_core::review_details::ThreadIndex,

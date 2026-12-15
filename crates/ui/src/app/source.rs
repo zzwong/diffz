@@ -586,7 +586,9 @@ impl Workbench {
         a.evidence_files = files;
         // A provider index can now name a different Details button.
         // Check focus while the old list still owns its controls.
-        if a.snapshot.overview.checks != snapshot.overview.checks {
+        if a.snapshot.overview.check_results().map(|o| &o.checks)
+            != snapshot.overview.check_results().map(|o| &o.checks)
+        {
             cx.with_window(cx.entity_id(), |window, cx| {
                 a.checks_list
                     .return_focus(&self.context_selector, window, cx);
@@ -870,6 +872,7 @@ impl Workbench {
             });
         }
         self.active = Some(Active {
+            checks_paint: diffz_core::timing::enabled().then(|| Rc::new(std::sync::Once::new())),
             installed_paint: diffz_core::timing::enabled().then(|| Rc::new(std::sync::Once::new())),
             stats: PatchStats::new(&opened.snapshot),
             progress: Active::count_progress(&opened.snapshot, &opened.view),
@@ -938,6 +941,7 @@ impl Workbench {
         self.annotate(cx);
         self.read_revisions(cx);
         // Release and attribution saves must follow the install that replaces their metadata.
+        self.watch_checks(cx);
         self.promote_active(installation, cx);
         // Resume keeps the saved release list, but an earlier attribution read may not have finished.
         if installation == Installation::Resume {
@@ -960,6 +964,48 @@ impl Workbench {
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
         self.trim_allocator_after_switch(cx);
     }
+    // A checks-only refresh can finish after a second open of the same ID.
+    // Only the installed capture may publish it. Never queue a network wait
+    // ahead of an edit, another open or window shutdown.
+    fn watch_checks(&self, cx: &mut Context<Self>) {
+        let Some(active) = &self.active else { return };
+        let Some(slot) = active.snapshot.overview.pending_checks.clone() else {
+            return;
+        };
+        if slot.get().is_some() {
+            return; // The initial install will already serialize the result.
+        }
+        let installed = Arc::downgrade(&active.snapshot);
+        let generation = self.open_generation;
+        cx.spawn(async move |this, cx| {
+            slot.wait().await;
+            let _ = this.update(cx, |app, cx| {
+                let Some(snapshot) = installed.upgrade() else {
+                    return;
+                };
+                if app.open_generation != generation
+                    || app.open_cancel.cancelled()
+                    || !app
+                        .active
+                        .as_ref()
+                        .is_some_and(|a| Arc::ptr_eq(&snapshot, &a.snapshot))
+                {
+                    return;
+                }
+                app.queue_write(
+                    move |services| {
+                        services.save_refresh(&snapshot.id, &snapshot, &Cancellation::default())
+                    },
+                    None,
+                    "Could not save checks",
+                    cx,
+                );
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn install_failed(&self) -> bool {
         self.promotion_failed
             .load(std::sync::atomic::Ordering::Acquire)

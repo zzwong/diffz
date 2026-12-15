@@ -556,7 +556,7 @@ impl GithubReader {
         let mut bytes = 0;
         for page in 1..=10 {
             let sep = if endpoint.contains('?') { "&" } else { "?" };
-            let v = self.get_json(
+            let mut v = self.get_json(
                 host,
                 &format!("{endpoint}{sep}per_page=100&page={page}"),
                 cancel.clone(),
@@ -565,11 +565,13 @@ impl GithubReader {
             if bytes > 16 * 1024 * 1024 {
                 return Err("check metadata exceeds 16 MiB".into());
             }
-            let rows = v[field]
-                .as_array()
+            let rows = v
+                .get_mut(field)
+                .and_then(Value::as_array_mut)
                 .ok_or("missing check metadata collection")?;
-            all.extend(rows.iter().cloned());
-            if rows.len() < 100 {
+            let last = rows.len() < 100;
+            all.append(rows);
+            if last {
                 return Ok(all);
             }
         }
@@ -643,7 +645,7 @@ impl GithubReader {
         (merge_base, overview)
     }
     pub fn snapshot(&self, a: &PrAddress, cancel: Cancellation) -> Result<Snapshot> {
-        self.snapshot_with_previous(a, cancel, None)
+        self.snapshot_with_previous(a, cancel, None, false)
     }
 
     fn snapshot_with_previous(
@@ -651,6 +653,7 @@ impl GithubReader {
         a: &PrAddress,
         cancel: Cancellation,
         saved: Option<(RemoteTarget, diffz_core::patch::PatchReport)>,
+        progressive: bool,
     ) -> Result<Snapshot> {
         let mut account = String::new();
         let root = a.root();
@@ -659,26 +662,55 @@ impl GithubReader {
         // complete file list together while refreshing the SHA-bound checks.
         let mut checks = None;
         let mut first = if let Some((prior, patch)) = saved {
-            let (live, details) = std::thread::scope(|s| {
-                let live = s.spawn(|| self.capture(a, capture::Query::Reopen, cancel.clone()));
-                let details =
-                    self.snapshot_details(a, &prior.target_tip, true, &prior.head, &cancel);
-                (live.join().ok().flatten(), details)
-            });
-            if let Some(current) = &live
-                && current.matches_target(&prior)
+            let reader = self.clone();
+            let address = a.clone();
+            let head = prior.head.clone();
+            let base = prior.target_tip.clone();
+            let token = cancel.clone();
+            let slot = Arc::new(diffz_core::review_details::PendingChecks::default());
+            let output = slot.clone();
+            // The worker owns only the pinned identity, never the saved patch.
+            let worker = std::thread::Builder::new().spawn(move || {
+                let result = std::panic::catch_unwind(|| {
+                    reader
+                        .snapshot_details(&address, &base, true, &head, &token)
+                        .1
+                })
+                .unwrap_or_else(|_| incomplete_checks("GitHub check reads stopped unexpectedly."));
+                output.finish(result);
+            })?;
+            let live = self.capture(a, capture::Query::Reopen, cancel.clone());
+            let same = live.as_ref().filter(|c| c.matches_target(&prior));
+            let verified =
+                same.filter(|c| c.can_pin() && pinned::matches_files(&patch, &c.metadata));
+            if let Some(current) = verified
+                && progressive
+                && slot.get().is_none()
             {
-                if current.can_pin() && pinned::matches_files(&patch, &current.metadata) {
+                let mut overview = incomplete_checks(
+                    "Checks were still loading when this review was saved. Reload it for current results.",
+                );
+                overview.pending_checks = Some(slot);
+                return captured_snapshot(a, &current.metadata, prior, patch, Vec::new(), overview);
+            }
+            worker
+                .join()
+                .map_err(|_| "GitHub check reads stopped unexpectedly")?;
+            if same.is_some() {
+                let details = Arc::into_inner(slot)
+                    .and_then(|s| s.into_inner())
+                    .ok_or("Missing GitHub check results")?;
+                if let Some(current) = verified {
                     return captured_snapshot(
                         a,
                         &current.metadata,
                         prior,
                         patch,
                         Vec::new(),
-                        details.1,
+                        details,
                     );
                 }
-                checks = Some(details);
+                checks = Some((Ok(prior.target_tip), details));
             }
             live
         } else {
@@ -903,6 +935,21 @@ impl GithubReader {
         )
     }
 }
+fn incomplete_checks(message: &str) -> diffz_core::review_details::Overview {
+    use diffz_core::review_details::{CheckCollection, Overview, ReviewNotice};
+    Overview {
+        check_collection: Some(CheckCollection::Incomplete),
+        captured_at: Some(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+        ),
+        notices: vec![ReviewNotice::Fact(message.into())],
+        ..Default::default()
+    }
+}
+
 fn captured_snapshot(
     a: &PrAddress,
     after: &Value,
@@ -1582,13 +1629,16 @@ impl GithubProvider {
         match GithubTarget::parse(address)? {
             GithubTarget::Pr(a) => {
                 let reader = self.reader()?;
+                // Only interactive opens subscribe to late checks. Inspect and
+                // explicit refresh need a complete, synchronous capture.
+                let progressive = excerpt.is_some();
                 let saved = self.store.as_ref().and_then(|store| {
                     if cancel.cancelled() {
                         return None;
                     }
                     pinned::candidate(store, &a, excerpt)
                 });
-                reader.snapshot_with_previous(&a, cancel, saved)
+                reader.snapshot_with_previous(&a, cancel, saved, progressive)
             }
             GithubTarget::Compare(a) => self.reader()?.compare(&a, cancel),
         }

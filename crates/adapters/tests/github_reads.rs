@@ -143,7 +143,13 @@ case "$endpoint" in
     */pulls/1/reviews\?*) if [ -s reviews ]; then cat reviews; exit; fi ;;
     */issues/1/comments\?*) if [ -s issues ]; then cat issues; exit; fi ;;
     */files\?*) if [ -s files ]; then cat files; exit; fi ;;
-    */check-runs\?*) if [ -s checks ]; then cat checks; exit; fi ;;
+    */check-runs\?*)
+        i=0
+        while [ -f hold-checks ] && [ "$i" -lt 500 ]; do
+            sleep .01
+            i=$((i+1))
+        done
+        if [ -s checks ]; then cat checks; exit; fi ;;
     */actions/runs\?*) echo '{"workflow_runs":[]}'; exit ;;
     */status\?*) echo '{"statuses":[]}'; exit ;;
 esac
@@ -1528,5 +1534,79 @@ fn saved_excerpt_needs_public_visibility_and_does_not_replace_fresh_capture() {
         } else {
             assert!(rx.try_recv().is_err());
         }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn verified_reopen_saves_only_current_check_results_even_when_they_arrive_late() {
+    use diffz_adapters::{
+        github::GithubProvider,
+        provider::{ProviderOpen, ReviewProvider},
+        store::Store,
+    };
+    use diffz_core::review_details::CheckCollection;
+    use std::{
+        fs::{remove_file, write},
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let store = Arc::new(Store::open(dir).unwrap());
+    let provider =
+        GithubProvider::new(Some(Arc::new(review_reader(dir)))).with_store(store.clone());
+    let mut response = pinned_response();
+    for file in ["opening", "with-files"] {
+        write(dir.join(file), response.to_string()).unwrap();
+    }
+    write(dir.join("pinned"), TEXT_PATCH).unwrap();
+    write(
+        dir.join("checks"),
+        r#"{"check_runs":[{"id":1,"name":"Old","status":"queued"}]}"#,
+    )
+    .unwrap();
+    let saved = provider.open("o/r#1", Default::default()).unwrap();
+    assert_eq!(saved.overview.checks[0].name, "Old");
+    store.put_snapshot(&saved).unwrap();
+    response["data"]["repository"]["pullRequest"]["title"] = "Fresh".into();
+    write(dir.join("combined"), response.to_string()).unwrap();
+    for (extra, collection) in [
+        ("", CheckCollection::Complete),
+        (",null", CheckCollection::Incomplete),
+    ] {
+        let rows = r#"{"check_runs":[{"id":2,"name":"New","status":"queued"}EXTRA]}"#;
+        write(dir.join("checks"), rows.replace("EXTRA", extra)).unwrap();
+        write(dir.join("hold-checks"), "").unwrap();
+        let ProviderOpen::Snapshot(current) = provider
+            .open_with_excerpt("o/r#1", Default::default(), Some(Box::new(|_| {})))
+            .unwrap()
+        else {
+            panic!("expected snapshot")
+        };
+        assert_eq!(current.id, saved.id);
+        assert_eq!(current.title, "Fresh · o/r #1");
+        assert!(current.overview.check_results().is_none());
+        store.put_snapshot(&current).unwrap();
+        let pending = store.snapshot(&current.id).unwrap().overview;
+        assert!(pending.pending_checks.is_none() && pending.checks.is_empty());
+        assert_eq!(pending.check_collection, Some(CheckCollection::Incomplete));
+        assert!(!pending.notices.is_empty());
+
+        remove_file(dir.join("hold-checks")).unwrap();
+        let start = Instant::now();
+        while current.overview.check_results().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        store.put_snapshot(&current).unwrap();
+        let resolved = store.snapshot(&current.id).unwrap().overview;
+        assert!(resolved.pending_checks.is_none());
+        assert_eq!(resolved.checks.len(), 1);
+        assert_eq!(resolved.checks[0].name, "New");
+        assert_eq!(resolved.check_collection, Some(collection));
+        assert_eq!(resolved.notices.is_empty(), extra.is_empty());
+        assert_eq!(resolved.description, saved.overview.description);
     }
 }

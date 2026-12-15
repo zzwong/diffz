@@ -354,11 +354,20 @@ impl Render for Workbench {
             );
         }
         if let Some(installed) = self.active.as_ref().and_then(|a| a.installed_paint.clone()) {
+            let checks_ready = self
+                .active
+                .as_ref()
+                .filter(|a| a.snapshot.overview.check_results().is_some())
+                .and_then(|a| a.checks_paint.clone());
             body = body.child(
                 canvas(
                     |_, _, _| (),
                     move |_, _, _, _| {
                         installed.call_once(|| diffz_core::timing::mark("installed review paint"));
+                        if let Some(ready) = checks_ready {
+                            ready
+                                .call_once(|| diffz_core::timing::mark("review with checks paint"));
+                        }
                         static FIRST_PAINT: std::sync::Once = std::sync::Once::new();
                         FIRST_PAINT.call_once(|| diffz_core::timing::mark("first content paint"));
                     },
