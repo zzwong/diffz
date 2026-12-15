@@ -126,8 +126,8 @@ case "$endpoint" in
             *DiffzSnapshot*'"files":true'*)
                 case "$query" in
                     *'"details":false'*) exit 1 ;;
-                    *'"parents":true'*) cat combined ;;
-                    *) cat with-files ;;
+                    *'"parents":true'*) echo full >>parent-reads; cat combined ;;
+                    *) echo listing >>parent-reads; cat with-files ;;
                 esac ;;
             *DiffzSnapshot*'"details":true'*) cat closing ;;
             *DiffzSnapshot*'"details":false'*) cat opening ;;
@@ -483,6 +483,10 @@ fn reopening_a_pinned_pr_reuses_only_the_patch_after_a_live_proof() {
     write(dir.join("pinned"), TEXT_PATCH).unwrap();
     checks("Old");
     let saved = open();
+    assert_eq!(
+        saved.overview.github_single_parent.as_ref(),
+        Some(&saved.id)
+    );
     assert_eq!(saved.overview.checks[0].name, "Old");
     store.put_snapshot(&saved).unwrap();
 
@@ -523,6 +527,16 @@ fn reopening_a_pinned_pr_reuses_only_the_patch_after_a_live_proof() {
             "reply" => pr["comments"]["totalCount"] = json!(1),
             _ => {}
         }
+        // A shortened query returns no commit information. An unexpected
+        // contradictory parent response must still revoke the fast path.
+        if mode != "parent" {
+            response["data"]["repository"]["pullRequest"]
+                .as_object_mut()
+                .unwrap()
+                .remove("commits");
+        }
+        write(dir.join("parent-reads"), "").unwrap();
+        write(dir.join("with-files"), response.to_string()).unwrap();
         write(dir.join("combined"), response.to_string()).unwrap();
         if mode != "hit" {
             for file in ["opening", "closing", "with-files"] {
@@ -531,6 +545,11 @@ fn reopening_a_pinned_pr_reuses_only_the_patch_after_a_live_proof() {
         }
         write(dir.join("trace"), "").unwrap();
         let current = open();
+        assert!(
+            read_to_string(dir.join("parent-reads"))
+                .unwrap()
+                .starts_with("listing\n")
+        );
         let trace = read_to_string(dir.join("trace")).unwrap();
         let target = current.remote.as_ref().unwrap();
         assert!(current.verify_identity());
@@ -558,6 +577,10 @@ fn reopening_a_pinned_pr_reuses_only_the_patch_after_a_live_proof() {
             );
             continue;
         }
+        assert_eq!(
+            current.overview.github_single_parent.as_ref(),
+            Some(&saved.id)
+        );
         assert_eq!(current.id, saved.id);
         assert_eq!(current.patch, saved.patch);
         assert!(target.draft);
@@ -576,6 +599,40 @@ fn reopening_a_pinned_pr_reuses_only_the_patch_after_a_live_proof() {
         assert!(trace.lines().any(|l| l == "graphql"));
         assert!(trace.contains(&format!("/commits/{head}/status?")));
         assert!(trace.contains(&format!("/actions/runs?head_sha={head}")));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn unknown_or_mismatched_parent_proof_needs_the_full_query() {
+    use diffz_adapters::{github::GithubProvider, provider::ReviewProvider, store::Store};
+    use std::{
+        fs::{read_to_string, write},
+        sync::Arc,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let store = Arc::new(Store::open(dir).unwrap());
+    let provider =
+        GithubProvider::new(Some(Arc::new(review_reader(dir)))).with_store(store.clone());
+    for file in ["opening", "with-files", "combined"] {
+        write(dir.join(file), pinned_response().to_string()).unwrap();
+    }
+    write(dir.join("pinned"), TEXT_PATCH).unwrap();
+    let open = || provider.open("o/r#1", Default::default()).unwrap();
+    let mut saved = open();
+    let mut wrong = saved.id.clone();
+    wrong.0.push('0');
+    for proof in [None, Some(wrong)] {
+        saved.overview.github_single_parent = proof;
+        store.put_snapshot(&saved).unwrap();
+        write(dir.join("parent-reads"), "").unwrap();
+        let current = open();
+        assert_eq!(read_to_string(dir.join("parent-reads")).unwrap(), "full\n");
+        assert_eq!(
+            current.overview.github_single_parent.as_ref(),
+            Some(&saved.id)
+        );
     }
 }
 
@@ -1505,7 +1562,7 @@ fn saved_excerpt_needs_public_visibility_and_does_not_replace_fresh_capture() {
     let mut private = public.clone();
     private["data"]["repository"]["visibility"] = "PRIVATE".into();
     private["data"]["repository"]["pullRequest"]["title"] = "Changed".into();
-    write(dir.join("combined"), private.to_string()).unwrap();
+    write(dir.join("with-files"), private.to_string()).unwrap();
 
     for visible in [true, false] {
         saved.overview.github_public = visible;
@@ -1571,7 +1628,7 @@ fn verified_reopen_saves_only_current_check_results_even_when_they_arrive_late()
     assert_eq!(saved.overview.checks[0].name, "Old");
     store.put_snapshot(&saved).unwrap();
     response["data"]["repository"]["pullRequest"]["title"] = "Fresh".into();
-    write(dir.join("combined"), response.to_string()).unwrap();
+    write(dir.join("with-files"), response.to_string()).unwrap();
     for (extra, collection) in [
         ("", CheckCollection::Complete),
         (",null", CheckCollection::Incomplete),

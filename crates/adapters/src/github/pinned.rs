@@ -11,13 +11,19 @@ use diffz_core::{
     patch::{ChangeKind, ContentKind, FileChange, PatchReport},
 };
 
+pub(super) struct Saved {
+    pub prior: RemoteTarget,
+    pub patch: PatchReport,
+    pub single_parent: bool,
+}
+
 /// Never send a saved SHA to a host selected from the new request alone.
 /// The index narrows the search. Only the verified snapshot binds identity.
 pub(super) fn candidate(
     store: &crate::store::Store,
     a: &PrAddress,
     excerpt: Option<diffz_core::provider::ExcerptSink>,
-) -> Option<(RemoteTarget, PatchReport)> {
+) -> Option<Saved> {
     if a.host != "github.com" || a.number > i32::MAX as u64 {
         return None;
     }
@@ -73,7 +79,11 @@ pub(super) fn candidate(
             rows,
         });
     }
-    Some((prior, snapshot.patch))
+    Some(Saved {
+        prior,
+        patch: snapshot.patch,
+        single_parent: snapshot.overview.github_single_parent.as_ref() == Some(&snapshot.id),
+    })
 }
 
 fn plain(file: &FileChange) -> bool {
@@ -92,8 +102,7 @@ fn empty(c: &Capture) -> bool {
 impl Capture {
     pub(super) fn matches_target(&self, prior: &RemoteTarget) -> bool {
         let repo = &self.metadata["base"]["repo"];
-        self.base_is_parent
-            && self.account == prior.account
+        self.account == prior.account
             && repo["id"] == prior.repository.id
             && repo["name"] == prior.repository.name
             && repo["owner"]["login"] == prior.repository.owner

@@ -15,6 +15,10 @@ pub struct Overview {
     /// verification. This slot belongs to one capture, never a cache key.
     #[serde(skip)]
     pub pending_checks: Option<std::sync::Arc<PendingChecks>>,
+    /// A single commit with exactly the base as its only parent was verified
+    /// for this snapshot ID. Never infer this from a matching merge base.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github_single_parent: Option<crate::domain::SnapshotId>,
     /// Only an explicit PUBLIC response permits showing an excerpt before a live open.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub github_public: bool,
