@@ -3,7 +3,7 @@
 //! the ordinary serde reader. The caller always verifies the snapshot ID.
 use diffz_core::{
     domain::{LineEnding, Snapshot},
-    patch::{PatchRow, RowKind},
+    patch::{RowBuilder, RowKind},
 };
 use std::io::Read;
 
@@ -22,6 +22,7 @@ fn read(mut input: impl Read) -> Option<Snapshot> {
     let mut window = vec![0; WINDOW];
     let mut metadata = Vec::new();
     let mut groups = Vec::new();
+    let mut rows = RowBuilder::default();
     let mut in_rows = false;
     let mut left = 0;
     loop {
@@ -49,21 +50,19 @@ fn read(mut input: impl Read) -> Option<Snapshot> {
                 };
                 metadata.extend_from_slice(&bytes[..i + ROWS.len()]);
                 bytes = &bytes[i + ROWS.len()..];
-                groups.push(Vec::new());
                 in_rows = true;
             }
             if let Some(rest) = bytes.strip_prefix(b"]") {
+                groups.push(std::mem::take(&mut rows).finish());
                 metadata.push(b']');
                 bytes = rest;
                 in_rows = false;
                 continue;
             }
-            let rows = groups.last_mut()?;
-            let Some((row, rest)) = row(bytes, rows.is_empty()) else {
+            let Some(rest) = row(bytes, &mut rows) else {
                 // Retry a partial row once its remaining bytes have arrived.
                 break;
             };
-            rows.push(row);
             bytes = rest;
         }
         left = bytes.len();
@@ -110,8 +109,8 @@ fn coordinate(bytes: &[u8]) -> Option<(Option<u32>, &[u8])> {
 
 // Recognize only the exact field order written by PatchRow. Leave string
 // escapes, control character rejection and UTF-8 validation to serde_json.
-fn row(mut bytes: &[u8], first: bool) -> Option<(PatchRow, &[u8])> {
-    if !first {
+fn row<'a>(mut bytes: &'a [u8], rows: &mut RowBuilder) -> Option<&'a [u8]> {
+    if !rows.is_empty() {
         bytes = bytes.strip_prefix(b",")?;
     }
     let (old_line, bytes) = coordinate(bytes.strip_prefix(br#"{"old_line":"#)?)?;
@@ -120,7 +119,7 @@ fn row(mut bytes: &[u8], first: bool) -> Option<(PatchRow, &[u8])> {
     #[derive(serde::Deserialize)]
     struct Text<'a>(#[serde(borrow)] std::borrow::Cow<'a, str>);
     let mut strings = serde_json::Deserializer::from_slice(bytes).into_iter::<Text>();
-    let text = strings.next()?.ok()?.0.into();
+    let text = strings.next()?.ok()?.0;
     let bytes = bytes[strings.byte_offset()..].strip_prefix(br#","ending":""#)?;
     let (ending, bytes) = if let Some(rest) = bytes.strip_prefix(b"Lf") {
         (LineEnding::Lf, rest)
@@ -137,16 +136,10 @@ fn row(mut bytes: &[u8], first: bool) -> Option<(PatchRow, &[u8])> {
     } else {
         (RowKind::Context, bytes.strip_prefix(b"Context")?)
     };
-    Some((
-        PatchRow {
-            old_line,
-            new_line,
-            text,
-            ending,
-            kind,
-        },
-        bytes.strip_prefix(br#""}"#)?,
-    ))
+    // A short read retries this row. Commit only after the closing brace.
+    let rest = bytes.strip_prefix(br#""}"#)?;
+    rows.push(old_line, new_line, &text, ending, kind);
+    Some(rest)
 }
 
 #[cfg(test)]

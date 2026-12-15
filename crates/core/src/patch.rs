@@ -1,7 +1,9 @@
 //! Parser for counted unified patches. Bad or unsupported input cannot become an empty success.
+mod text;
 use crate::domain::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+pub use text::{RowBuilder, RowText};
 use thiserror::Error;
 #[derive(Debug, Clone, Copy)]
 pub struct ParseLimits {
@@ -55,7 +57,7 @@ pub enum RowKind {
 pub struct PatchRow {
     pub old_line: Option<u32>,
     pub new_line: Option<u32>,
-    pub text: std::sync::Arc<str>,
+    pub text: RowText,
     pub ending: LineEnding,
     pub kind: RowKind,
 }
@@ -74,7 +76,10 @@ pub struct Hunk {
     pub new_start: u32,
     pub new_count: u32,
     pub section: String,
-    #[serde(serialize_with = "crate::domain::serialize_rows")]
+    #[serde(
+        serialize_with = "crate::domain::serialize_rows",
+        deserialize_with = "text::deserialize_rows"
+    )]
     pub rows: Vec<PatchRow>,
 }
 /// Physical row offsets for the consecutive source lines on one side of a hunk.
@@ -853,6 +858,7 @@ pub fn parse_patch(bytes: &[u8], limits: ParseLimits) -> Result<PatchReport, Pat
             let l = lines[i];
             if l.starts_with(b"@@ ") {
                 let mut h = hunk_header(l, i)?;
+                let mut rows = RowBuilder::default();
                 i += 1;
                 let (mut old, mut new) = (0u32, 0u32);
                 if let Some(prev) = f.hunks.last() {
@@ -869,10 +875,7 @@ pub fn parse_patch(bytes: &[u8], limits: ParseLimits) -> Result<PatchReport, Pat
                     }
                     let l = lines[i];
                     if l == b"\\ No newline at end of file" {
-                        let last = h
-                            .rows
-                            .last_mut()
-                            .ok_or_else(|| bad(i, "orphan EOF marker"))?;
+                        let last = rows.last_mut().ok_or_else(|| bad(i, "orphan EOF marker"))?;
                         mark_no_final_newline(last, i)?;
                         i += 1;
                         continue;
@@ -921,23 +924,15 @@ pub fn parse_patch(bytes: &[u8], limits: ParseLimits) -> Result<PatchReport, Pat
                     if total_rows > limits.max_rows {
                         return Err(PatchError::Limit("source row count".into()));
                     }
-                    h.rows.push(PatchRow {
-                        old_line,
-                        new_line,
-                        text: utf8(text, i)?.into(),
-                        ending,
-                        kind,
-                    });
+                    rows.push(old_line, new_line, utf8(text, i)?, ending, kind);
                     i += 1;
                 }
                 if i < lines.len() && lines[i] == b"\\ No newline at end of file" {
-                    let last = h
-                        .rows
-                        .last_mut()
-                        .ok_or_else(|| bad(i, "orphan EOF marker"))?;
+                    let last = rows.last_mut().ok_or_else(|| bad(i, "orphan EOF marker"))?;
                     mark_no_final_newline(last, i)?;
                     i += 1;
                 }
+                h.rows = rows.finish();
                 f.hunks.push(h);
                 continue;
             }
