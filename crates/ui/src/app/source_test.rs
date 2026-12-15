@@ -537,7 +537,9 @@ fn saved_excerpt_never_installs_and_retires_on_failure_or_supersession(cx: &mut 
         revision: "o/r #1 · 12345678".into(),
         rows: opened("f", "saved").snapshot.patch.files[0].hunks[0]
             .rows
-            .clone(),
+            .iter()
+            .map(|r| r.into_owned())
+            .collect(),
     };
     let request = |pr| OpenRequest::Remote {
         provider: ProviderId::GITHUB,
@@ -630,7 +632,9 @@ fn handoff_excerpt_keeps_the_current_reader_and_focus_until_install(cx: &mut Tes
         path: "saved.rs".into(),
         rows: opened("saved.rs", "preview").snapshot.patch.files[0].hunks[0]
             .rows
-            .clone(),
+            .iter()
+            .map(|r| r.into_owned())
+            .collect(),
     });
     cx.run_until_parked();
     cx.update(|w, c| {
@@ -686,7 +690,9 @@ fn github_loading_frame_yields_to_saved_lines_but_has_a_deadline(cx: &mut TestAp
         path: "saved.rs".into(),
         rows: opened("saved.rs", "saved").snapshot.patch.files[0].hunks[0]
             .rows
-            .clone(),
+            .iter()
+            .map(|r| r.into_owned())
+            .collect(),
     });
     cx.run_until_parked();
     assert_eq!(notifications.get(), 1);

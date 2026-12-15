@@ -889,18 +889,20 @@ fn only_added_rows_take_a_release() {
     };
     let added = row(RowKind::Added, None, Some(3));
     assert_eq!(
-        overview.row_release("f.rs", &added).map(|b| b.release),
+        overview
+            .row_release("f.rs", added.view())
+            .map(|b| b.release),
         Some(1)
     );
     // Blame at the head covers context too, and cannot see removals.
     assert!(
         overview
-            .row_release("f.rs", &row(RowKind::Context, Some(3), Some(4)))
+            .row_release("f.rs", row(RowKind::Context, Some(3), Some(4)).view())
             .is_none()
     );
     assert!(
         overview
-            .row_release("f.rs", &row(RowKind::Removed, Some(3), None))
+            .row_release("f.rs", row(RowKind::Removed, Some(3), None).view())
             .is_none()
     );
     assert_eq!(removed_in(&[]), "Removed in this range");
@@ -938,7 +940,7 @@ fn blame_is_wanted_once_per_file_and_only_across_releases() {
     let added: Vec<u32> = file
         .hunks
         .iter()
-        .flat_map(|h| &h.rows)
+        .flat_map(|h| h.rows.iter())
         .filter(|r| r.kind == diffz_core::patch::RowKind::Added)
         .filter_map(|r| r.new_line())
         .collect();

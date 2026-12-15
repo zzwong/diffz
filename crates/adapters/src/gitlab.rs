@@ -1199,7 +1199,7 @@ pub struct GitlabRangeLine {
 }
 
 impl GitlabRangeLine {
-    fn new(path: &str, side: Side, row: &diffz_core::patch::PatchRow) -> Self {
+    fn new(path: &str, side: Side, row: diffz_core::patch::RowRef<'_>) -> Self {
         Self {
             line_code: GitlabRefs::code(path.as_bytes(), row),
             side: if side == Side::Right { "new" } else { "old" }.into(),

@@ -96,7 +96,7 @@ fn eof_metadata_survives() {
         p.files[0]
             .hunks
             .iter()
-            .flat_map(|h| &h.rows)
+            .flat_map(|h| h.rows.iter())
             .any(|r| r.ending == LineEnding::None)
     );
 }
@@ -123,8 +123,8 @@ fn counted_hunk_ignores_header_looking_source() {
         ParseLimits::default(),
     )
     .unwrap();
-    assert_eq!(p.files[0].hunks[0].rows[0].text(), "-- source");
-    assert_eq!(p.files[0].hunks[0].rows[1].text(), "++ source");
+    assert_eq!(p.files[0].hunks[0].rows.at(0).text(), "-- source");
+    assert_eq!(p.files[0].hunks[0].rows.at(1).text(), "++ source");
 }
 #[test]
 fn duplicate_paths_are_rejected() {
@@ -162,7 +162,7 @@ fn side_coordinate_is_source_not_visual_index() {
     let p = parse_patch(&fixture("markdown-prose"), ParseLimits::default()).unwrap();
     let f = &p.files[0];
     for h in &f.hunks {
-        for r in &h.rows {
+        for r in h.rows.iter() {
             if let Some(n) = r.new_line() {
                 assert_eq!(f.line(Side::Right, n).unwrap().text(), r.text());
             }
@@ -453,8 +453,8 @@ fn comment_ranges_require_every_coordinate_in_one_hunk() {
         assert!(!f.eligible(side, 3, 8));
     }
     // Never use an untrusted extent alone, or count duplicates as a missing line.
-    f.hunks[0].rows[2].set_new_line(Some(1));
-    f.hunks[1].rows[1].set_new_line(Some(2));
+    f.hunks[0].rows.make_mut()[2].set_new_line(Some(1));
+    f.hunks[1].rows.make_mut()[1].set_new_line(Some(2));
     assert!(!f.eligible(Side::Right, 1, 3));
     assert!(f.eligible(Side::Left, 1, 3));
     f.content = ContentKind::Binary;
@@ -470,7 +470,7 @@ fn comment_range_matches_row_membership_for_sparse_and_unordered_rows() {
     .unwrap()
     .files
     .remove(0);
-    let template = f.hunks[0].rows[1].clone();
+    let template = f.hunks[0].rows.at(1).into_owned();
     // Exhaust all four-row sequences over an absent coordinate and lines 1..=3.
     for mask in 0u32..256 {
         f.hunks[0].rows = (0..4)
@@ -504,7 +504,7 @@ fn comment_range_matches_row_membership_for_sparse_and_unordered_rows() {
         .collect();
     assert!(f.eligible(Side::Right, 1, 10_001));
     assert!(!f.eligible(Side::Right, 1, 10_002));
-    f.hunks[0].rows[0].set_new_line(Some(u32::MAX));
-    f.hunks[0].rows[1].set_new_line(Some(u32::MAX - 1));
+    f.hunks[0].rows.make_mut()[0].set_new_line(Some(u32::MAX));
+    f.hunks[0].rows.make_mut()[1].set_new_line(Some(u32::MAX - 1));
     assert!(f.eligible(Side::Right, u32::MAX - 1, u32::MAX));
 }

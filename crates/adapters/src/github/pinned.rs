@@ -54,7 +54,12 @@ pub(super) fn candidate(
         && let Some(hunk) = file.hunks.first()
         && !hunk.rows.is_empty()
     {
-        let mut rows = hunk.rows.iter().take(40).cloned().collect::<Vec<_>>();
+        let mut rows = hunk
+            .rows
+            .iter()
+            .take(40)
+            .map(|r| r.into_owned())
+            .collect::<Vec<_>>();
         for row in &mut rows {
             if row.text().len() > 512 {
                 let end = row.text().floor_char_boundary(512);

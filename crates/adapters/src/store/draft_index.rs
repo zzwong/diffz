@@ -26,7 +26,7 @@ impl Lines {
             left: (0, 0),
             right: (0, 0),
         };
-        for row in &hunk.rows {
+        for row in hunk.rows.iter() {
             if let Some(n) = row.old_line() {
                 extend(&mut lines.left, n)?;
             }
@@ -178,7 +178,7 @@ mod tests {
         let (s, _) = sample();
         for n in [0, 1, 3, u32::MAX] {
             let mut bad = s.clone();
-            bad.patch.files[0].hunks[0].rows[2].set_new_line(Some(n));
+            bad.patch.files[0].hunks[0].rows.make_mut()[2].set_new_line(Some(n));
             assert!(DraftIndex::new(&bad).is_none());
         }
         let mut many = s.clone();

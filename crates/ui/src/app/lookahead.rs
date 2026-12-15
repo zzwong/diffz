@@ -174,12 +174,12 @@ mod tests {
     #[test]
     fn both_sides_count_against_the_source_limit() {
         let mut file = snapshot().patch.files[0].clone();
-        file.hunks[0].rows[0].set_text("x".repeat(SOURCE_LIMIT / 2 - 1).into());
+        file.hunks[0].rows.make_mut()[0].set_text("x".repeat(SOURCE_LIMIT / 2 - 1).into());
         assert!(fits(
             &file,
             crate::viewport::RowIndex::new(&file).syntax_bytes
         ));
-        file.hunks[0].rows[0].set_text("x".repeat(SOURCE_LIMIT / 2).into());
+        file.hunks[0].rows.make_mut()[0].set_text("x".repeat(SOURCE_LIMIT / 2).into());
         assert!(!fits(
             &file,
             crate::viewport::RowIndex::new(&file).syntax_bytes

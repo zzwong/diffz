@@ -218,7 +218,7 @@ fn consistent_ranges(file: &FileChange, entry: &Value) -> bool {
         {
             return false;
         }
-        for row in &h.rows {
+        for row in h.rows.iter() {
             if (old_end && row.old_line().is_some()) || (new_end && row.new_line().is_some()) {
                 return false;
             }
@@ -240,7 +240,7 @@ fn consistent_ranges(file: &FileChange, entry: &Value) -> bool {
     }
     let sha = entry["sha"].as_str().unwrap();
     let mut bytes = Vec::new();
-    for row in file.hunks.iter().flat_map(|h| &h.rows) {
+    for row in file.hunks.iter().flat_map(|h| h.rows.iter()) {
         bytes.extend_from_slice(row.text().as_bytes());
         bytes.extend_from_slice(row.ending.bytes());
     }

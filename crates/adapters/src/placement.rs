@@ -2,7 +2,7 @@
 //! only counted rows, not hunk boundaries or the amount of omitted text.
 use diffz_core::{
     domain::{LineEnding, Side},
-    patch::{FileChange, ParseLimits, PatchRow, is_empty_blob, parse_patch},
+    patch::{FileChange, ParseLimits, RowRef, is_empty_blob, parse_patch},
 };
 
 #[derive(Default)]
@@ -23,7 +23,7 @@ impl RowConflicts {
         let mut conflicts = Self::default();
         // A context row asserts a pair. Either coordinate can contradict
         // that pair even when the listing omits the other coordinate.
-        for row in raw.hunks.iter().flat_map(|h| &h.rows) {
+        for row in raw.hunks.iter().flat_map(|h| h.rows.iter()) {
             if row.old_line().is_some_and(|n| no_old || left(n, row))
                 || row.new_line().is_some_and(|n| no_new || right(n, row))
             {
@@ -70,7 +70,7 @@ fn contradicted_end(raw: &FileChange, listed: Option<&FileChange>, side: Side) -
     for row in std::iter::once(raw)
         .chain(listed)
         .flat_map(|file| &file.hunks)
-        .flat_map(|h| &h.rows)
+        .flat_map(|h| h.rows.iter())
     {
         if let Some(n) = row.number(side) {
             last = last.max(n);
@@ -88,12 +88,12 @@ fn compare(
     raw: &FileChange,
     listed: Option<&FileChange>,
     side: Side,
-) -> impl FnMut(u32, &PatchRow) -> bool {
+) -> impl FnMut(u32, RowRef<'_>) -> bool {
     let conflict_from = contradicted_end(raw, listed, side);
     let mut rows = listed
         .into_iter()
         .flat_map(|file| &file.hunks)
-        .flat_map(|h| &h.rows)
+        .flat_map(|h| h.rows.iter())
         .filter_map(move |row| Some((row.number(side)?, row)))
         .peekable();
     move |line, raw| {
