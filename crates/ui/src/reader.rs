@@ -305,8 +305,11 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(v) = self.displayed_viewport() else {
-            if let Some(excerpt) = &self.saved_excerpt {
-                return self.saved_lines(excerpt);
+            if self.active.is_none()
+                && !self.showing_home
+                && let Some(excerpt) = &self.saved_excerpt
+            {
+                return self.saved_lines(excerpt, false);
             }
             let empty = match &self.scope.display {
                 Some(display)

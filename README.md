@@ -120,6 +120,12 @@ of date, including if the repository has since become private. The live
 review replaces it when ready. A failed open clears the preview. Private
 and older snapshots without a public visibility record skip this step.
 
+When an existing window switches to a different eligible PR, a small
+read-only card can show up to eight saved lines while GitHub responds.
+The current review keeps keyboard focus and remains the target of review
+commands until the switch completes. Refreshing the review on screen
+skips the card.
+
 Other changes use the PR diff and file list. REST also supplies metadata
 when GraphQL is unavailable.
 

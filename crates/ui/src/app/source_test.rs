@@ -589,3 +589,69 @@ fn saved_excerpt_never_installs_and_retires_on_failure_or_supersession(cx: &mut 
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn handoff_excerpt_keeps_the_current_reader_and_focus_until_install(cx: &mut TestAppContext) {
+    use super::rich_ownership_test::rooted_workbench;
+    use diffz_core::provider::SavedExcerpt;
+    let (view, cx) = rooted_workbench(cx);
+    let old = opened("old.rs", "original");
+    let old_id = old.snapshot.id.clone();
+    let request = OpenRequest::Remote {
+        provider: ProviderId::GITHUB,
+        address: "owner/repo#123".into(),
+    };
+    cx.update(|w, c| {
+        view.update(c, |app, c| {
+            w.activate_window();
+            app.install(old, vec![], c);
+            app.diff_focus.focus(w, c);
+        })
+    });
+    cx.run_until_parked();
+    let (send, receive) = smol::channel::bounded(1);
+    let (emit, rx) = super::source::excerpt_channel(&request).unwrap();
+    cx.update(|_, c| {
+        view.update(c, |app, c| {
+            let active = app.active.as_mut().unwrap();
+            active.view_ack = active.view.revision;
+            let task = c.background_spawn(async move { receive.recv().await.unwrap() });
+            app.open_pending(
+                request.clone(),
+                false,
+                Some((Cancellation::default(), task)),
+                c,
+            );
+            app.watch_excerpt(rx, c);
+        })
+    });
+    emit(SavedExcerpt {
+        revision: "owner/repo #123 · 12345678".into(),
+        path: "saved.rs".into(),
+        rows: opened("saved.rs", "preview").snapshot.patch.files[0].hunks[0]
+            .rows
+            .clone(),
+    });
+    cx.run_until_parked();
+    cx.update(|w, c| {
+        let app = view.read(c);
+        assert!(app.is_opening(&request));
+        assert_eq!(app.active.as_ref().unwrap().snapshot.id, old_id);
+        assert!(app.diff_focus.is_focused(w));
+    });
+    let bounds = cx.debug_bounds("opening-saved-preview").unwrap();
+    assert!(
+        bounds.size.height > gpui_kit::px(80.) && bounds.size.width > gpui_kit::px(300.),
+        "{bounds:?}"
+    );
+    let live = opened("current.rs", "pushed");
+    let id = live.snapshot.id.clone();
+    send.try_send(Ok(live)).unwrap();
+    cx.run_until_parked();
+    cx.update(|_, c| {
+        let app = view.read(c);
+        assert_eq!(app.active.as_ref().unwrap().snapshot.id, id);
+        assert!(app.saved_excerpt.is_none() && !app.loading);
+    });
+    assert!(cx.debug_bounds("opening-saved-preview").is_none());
+}

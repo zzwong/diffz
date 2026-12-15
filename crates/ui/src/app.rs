@@ -150,6 +150,8 @@ impl PatchStats {
 }
 
 pub(crate) struct Active {
+    /// The startup marker is process-wide. Handoffs need the first paint of each install.
+    pub(crate) installed_paint: Option<Rc<std::sync::Once>>,
     pub stats: Rc<PatchStats>,
     pub snapshot: Arc<Snapshot>,
     pub threads: diffz_core::review_details::ThreadIndex,
@@ -1138,12 +1140,8 @@ pub fn launch(services: Arc<dyn WorkbenchServices>, mut options: LaunchOptions) 
             let initial_services = services.clone();
             let mut excerpt_rx = None;
             let initial_task = options.initial.clone().map(|request| {
-                let excerpt = matches!(&request, OpenRequest::Remote { provider, .. } if provider.is_github())
-                    .then(|| {
-                        let (tx, rx) = smol::channel::bounded(1);
-                        excerpt_rx = Some(rx);
-                        Box::new(move |lines| { let _ = tx.try_send(lines); }) as ExcerptSink
-                    });
+                let (excerpt, rx) = source::excerpt_channel(&request).unzip();
+                excerpt_rx = rx;
                 cx.background_executor().spawn(async move {
                     initial_services.preview_with_excerpt(request, cancel, excerpt)
                 })
