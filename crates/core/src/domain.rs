@@ -36,30 +36,9 @@ fn digest_part(h: &mut Sha256, bytes: &[u8]) {
     h.update(bytes);
 }
 
-// The on-disk identity format prefixes each part with its byte length.
-// Count the same deterministic JSON first so hashing needs only a small buffer.
-fn digest_json_part(h: &mut Sha256, value: &impl Serialize) {
-    use std::io::{self, Write};
-
-    struct Sink<F>(F);
-    impl<F: FnMut(&[u8])> Write for Sink<F> {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            (self.0)(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    let mut len = 0_u64;
-    serde_json::to_writer(Sink(|b: &[u8]| len += b.len() as u64), value)
-        .expect("serializing only string/integer source data");
-    h.update(len.to_le_bytes());
-    let mut writer = io::BufWriter::with_capacity(64 * 1024, Sink(|b: &[u8]| h.update(b)));
-    serde_json::to_writer(&mut writer, value).expect("serializing only string/integer source data");
-    writer.flush().expect("hashing cannot fail");
-}
+mod identity;
+use identity::digest_json_part;
+pub(crate) use identity::serialize_rows;
 
 fn finish_digest(h: Sha256) -> String {
     let mut hex = String::with_capacity(64);
@@ -702,21 +681,17 @@ impl Snapshot {
         );
         let mut h = Sha256::new();
         digest_part(&mut h, &tag);
-        let source = (
-            origin,
-            patch,
-            remote.map(|r| {
-                (
-                    &r.repository,
-                    r.pr,
-                    &r.target_tip,
-                    &r.comparison_base,
-                    &r.head,
-                    &r.account,
-                )
-            }),
-        );
-        with_identity_encoding(|| digest_json_part(&mut h, &source));
+        let remote_source = remote.map(|r| {
+            (
+                &r.repository,
+                r.pr,
+                &r.target_tip,
+                &r.comparison_base,
+                &r.head,
+                &r.account,
+            )
+        });
+        digest_json_part(&mut h, origin, patch, &remote_source);
         // Preserve all pre-Entire snapshot IDs and review fingerprints byte for byte.
         // Entire's opaque identities are independently bound, even if a stored origin
         // or a numeric placeholder is reused or edited.
@@ -913,14 +888,60 @@ mod digest_tests {
     #[test]
     fn streamed_identity_matches_length_prefixed_json() {
         for n in [0, 1, 65_536] {
-            let value = ("é\n\"".repeat(n), vec![1, 2, 3]);
+            let patch = PatchReport { files: vec![] };
+            let value = ("é\n\"".repeat(n), &patch, vec![1, 2, 3]);
             let bytes = serde_json::to_vec(&value).unwrap();
             let mut h = Sha256::new();
             digest_part(&mut h, b"tag");
-            digest_json_part(&mut h, &value);
+            digest_json_part(&mut h, &value.0, &patch, &value.2);
             digest_part(&mut h, b"suffix");
             assert_eq!(finish_digest(h), digest(&[b"tag", &bytes, b"suffix"]));
         }
+    }
+
+    #[test]
+    fn row_encoding_matches_derived_json() {
+        use crate::patch::{ParseLimits, RowKind, parse_patch};
+        let mut patch = parse_patch(
+            b"diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-a\n+b\n",
+            ParseLimits::default(),
+        )
+        .unwrap();
+        let file = &mut patch.files[0];
+        // Both encodings use byte arrays for non-UTF-8 paths.
+        file.old_path = None;
+        file.new_path = Some(RepoPath::new(vec![0xff]).unwrap());
+        let mut empty = file.hunks[0].clone();
+        empty.rows.clear();
+        file.hunks.push(empty.clone());
+        for (i, n) in [0, 1, 9, 10, 99, 100, 999_999, u32::MAX]
+            .into_iter()
+            .enumerate()
+        {
+            empty.rows.push(PatchRow {
+                old_line: Some(n),
+                new_line: Some(n),
+                text: match i {
+                    0 => "".into(),
+                    1 => "λ\r\n\t\"\\\u{0}\u{1f}".into(),
+                    2 => "😀".repeat(65_537).into(),
+                    _ => "text".into(),
+                },
+                ending: [LineEnding::None, LineEnding::Lf, LineEnding::CrLf][i % 3],
+                kind: RowKind::Context,
+            });
+        }
+        file.hunks.push(empty);
+        patch.files.push(patch.files[0].clone());
+        patch.files[1].hunks.reverse();
+        let value = ("origin", &patch, "remote");
+        let bytes = serde_json::to_vec(&value).unwrap();
+        let mut h = Sha256::new();
+        digest_part(&mut h, b"tag");
+        digest_json_part(&mut h, value.0, &patch, &value.2);
+        digest_part(&mut h, b"suffix");
+        assert_eq!(finish_digest(h), digest(&[b"tag", &bytes, b"suffix"]));
+        assert_eq!(serde_json::to_vec(&value).unwrap(), bytes);
     }
 
     #[test]
