@@ -655,3 +655,68 @@ fn handoff_excerpt_keeps_the_current_reader_and_focus_until_install(cx: &mut Tes
     });
     assert!(cx.debug_bounds("opening-saved-preview").is_none());
 }
+
+#[gpui_kit::test]
+fn github_loading_frame_yields_to_saved_lines_but_has_a_deadline(cx: &mut TestAppContext) {
+    use std::{cell::Cell, rc::Rc, time::Duration};
+    let (window, workbench) = offline_workbench(cx);
+    cx.run_until_parked();
+    let notifications = Rc::new(Cell::new(0));
+    let count = notifications.clone();
+    let _watch = cx.update(|cx| cx.observe(&workbench, move |_, _| count.set(count.get() + 1)));
+    // Hold the source read behind a pending write so the timer is deterministic.
+    let (pending, done) = smol::channel::bounded(1);
+    let request = OpenRequest::Remote {
+        provider: ProviderId::GITHUB,
+        address: "owner/repo#123".into(),
+    };
+    let (send, rx) = super::source::excerpt_channel(&request).unwrap();
+    cx.update_window(window, |_, _, cx| {
+        workbench.update(cx, |app, cx| {
+            app.recent_write = Some(pending);
+            app.open(request.clone(), false, cx);
+            app.watch_excerpt(rx, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(notifications.get(), 0);
+    send(diffz_core::provider::SavedExcerpt {
+        revision: "owner/repo #123 · 12345678".into(),
+        path: "saved.rs".into(),
+        rows: opened("saved.rs", "saved").snapshot.patch.files[0].hunks[0]
+            .rows
+            .clone(),
+    });
+    cx.run_until_parked();
+    assert_eq!(notifications.get(), 1);
+    cx.executor().advance_clock(Duration::from_millis(50));
+    cx.run_until_parked();
+    assert_eq!(
+        notifications.get(),
+        1,
+        "no redundant loading frame after saved lines"
+    );
+    cx.update_window(window, |_, _, cx| {
+        workbench.update(cx, |app, cx| {
+            app.cancel_source_selection();
+            app.open(request, false, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(notifications.get(), 1);
+    cx.executor().advance_clock(Duration::from_millis(50));
+    cx.run_until_parked();
+    assert_eq!(
+        notifications.get(),
+        2,
+        "show progress if no excerpt arrives"
+    );
+    cx.update_window(window, |_, _, cx| {
+        workbench.update(cx, |app, _| app.cancel_source_selection());
+    })
+    .unwrap();
+    drop(done);
+    cx.run_until_parked();
+}

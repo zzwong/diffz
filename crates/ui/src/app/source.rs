@@ -316,6 +316,7 @@ impl Workbench {
         } else {
             None
         };
+        let awaiting_excerpt = excerpt.is_some();
         let writes = self.wait_for_installation();
         cx.spawn(async move |this, cx| {
             let saved = writes.await;
@@ -472,10 +473,10 @@ impl Workbench {
             });
         })
         .detach();
-        // A loading-only Home frame can consume the inactive window's next
-        // paint slot. Let a quick local open paint the review directly. The
-        // completion above always notifies immediately, including on failure.
-        if self.showing_home
+        // A loading-only frame can consume the inactive window's next paint
+        // slot. Let saved lines or a quick local review use that slot. Neither
+        // their arrival nor the final result waits for this fallback timer.
+        let local_home = self.showing_home
             && matches!(
                 self.loading_request,
                 Some(
@@ -483,14 +484,17 @@ impl Workbench {
                         | OpenRequest::LocalIndex(_)
                         | OpenRequest::LocalWorktree(_)
                 )
-            )
-        {
+            );
+        if awaiting_excerpt || local_home {
             cx.spawn(async move |this, cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(50))
                     .await;
                 let _ = this.update(cx, |app, cx| {
-                    if app.loading && app.open_generation == generation {
+                    if app.loading
+                        && app.open_generation == generation
+                        && app.saved_excerpt.is_none()
+                    {
                         cx.notify();
                     }
                 });
