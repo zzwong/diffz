@@ -74,6 +74,7 @@ pub struct Hunk {
     pub new_start: u32,
     pub new_count: u32,
     pub section: String,
+    #[serde(serialize_with = "crate::domain::serialize_rows")]
     pub rows: Vec<PatchRow>,
 }
 /// Physical row offsets for the consecutive source lines on one side of a hunk.
