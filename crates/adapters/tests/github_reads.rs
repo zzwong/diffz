@@ -1460,3 +1460,73 @@ esac
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn saved_excerpt_needs_public_visibility_and_does_not_replace_fresh_capture() {
+    use diffz_adapters::{
+        github::GithubProvider,
+        provider::{ProviderOpen, ReviewProvider},
+        store::Store,
+    };
+    use std::{
+        fs::write,
+        sync::{Arc, mpsc},
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let store = Arc::new(Store::open(dir).unwrap());
+    let provider =
+        GithubProvider::new(Some(Arc::new(review_reader(dir)))).with_store(store.clone());
+    let long = "中".repeat(200);
+    let mut public = pinned_response();
+    public["data"]["repository"]["visibility"] = "PUBLIC".into();
+    public["data"]["repository"]["pullRequest"]["files"]["nodes"][0]["additions"] = 51.into();
+    write(
+        dir.join("pinned"),
+        format!(
+            "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1,51 @@\n-old\n+{long}\n{}",
+            "+row\n".repeat(50)
+        ),
+    )
+    .unwrap();
+    for file in ["opening", "with-files"] {
+        write(dir.join(file), public.to_string()).unwrap();
+    }
+    let mut saved = provider.open("o/r#1", Default::default()).unwrap();
+    assert!(saved.overview.github_public);
+    let mut private = public.clone();
+    private["data"]["repository"]["visibility"] = "PRIVATE".into();
+    private["data"]["repository"]["pullRequest"]["title"] = "Changed".into();
+    write(dir.join("combined"), private.to_string()).unwrap();
+
+    for visible in [true, false] {
+        saved.overview.github_public = visible;
+        store.put_snapshot(&saved).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let current = provider
+            .open_with_excerpt(
+                "o/r#1",
+                Default::default(),
+                Some(Box::new(move |excerpt| tx.send(excerpt).unwrap())),
+            )
+            .unwrap();
+        let ProviderOpen::Snapshot(current) = current else {
+            panic!("expected a snapshot")
+        };
+        assert!(!current.overview.github_public);
+        assert_eq!(current.title, "Changed · o/r #1");
+        assert_eq!(current.patch.files[0].hunks[0].rows[1].text.as_ref(), long);
+        if visible {
+            let preview = rx.try_recv().unwrap();
+            assert_eq!(preview.revision, "o/r #1 · bbbbbbbb");
+            assert_eq!(preview.path, "f");
+            assert_eq!(preview.rows.len(), 40);
+            assert!(preview.rows[1].text.ends_with('…'));
+            assert!(preview.rows[1].text.len() <= 515);
+        } else {
+            assert!(rx.try_recv().is_err());
+        }
+    }
+}

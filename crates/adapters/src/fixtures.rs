@@ -38,6 +38,7 @@ pub fn decorate(snapshot: &mut diffz_core::domain::Snapshot, id: &str) {
     }
     use diffz_core::{domain::*, review_details::*};
     snapshot.overview=Overview {
+        github_public:false,
         description:Some("## Sample offline review walkthrough\n\nA **synthetic** fixture covering line threads, check status, compact rows, and scrolling across file boundaries.\n\n- Open the line 12 thread.\n- Keep scrolling when a file boundary arrives; the view continues past it.\n- Nothing here touches the network or performs a remote operation.".into()),
         captured_at:Some(0),
         check_collection:Some(CheckCollection::Complete),

@@ -549,6 +549,87 @@ impl Render for Workbench {
     }
 }
 
+impl Workbench {
+    pub(super) fn saved_lines(&self, excerpt: &diffz_core::provider::SavedExcerpt) -> AnyElement {
+        use diffz_core::patch::RowKind;
+        let skin = self.skin();
+        let mut pane = div()
+            .track_focus(&self.diff_focus)
+            .relative()
+            .v_flex()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .child(
+                div().flex_none().p(SPACE_8).child(
+                    notice(
+                        "saved-excerpt",
+                        NoticeTone::Accent,
+                        "Saved preview · Read only · Checking GitHub for changes…",
+                        skin,
+                    )
+                    .on(Ground::Base),
+                ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .h_flex()
+                    .gap(SPACE_12)
+                    .px(SPACE_12)
+                    .py(SPACE_8)
+                    .bg(skin.surface)
+                    .text_color(skin.text)
+                    .child(
+                        div()
+                            .ty(Ty::CaptionStrong)
+                            .truncate()
+                            .child(excerpt.revision.clone()),
+                    )
+                    .child(
+                        div()
+                            .ty(Ty::BodyMedium)
+                            .mono()
+                            .truncate()
+                            .child(excerpt.path.clone()),
+                    ),
+            );
+        for row in &excerpt.rows {
+            let (sign, fill) = match row.kind {
+                RowKind::Context => (" ", skin.base),
+                RowKind::Added => ("+", skin.added),
+                RowKind::Removed => ("-", skin.removed),
+            };
+            let line = row.new_line.or(row.old_line).unwrap_or_default();
+            pane = pane.child(
+                div()
+                    .flex_none()
+                    .px(SPACE_12)
+                    .ty(Ty::Body)
+                    .mono()
+                    .bg(fill)
+                    .text_color(skin.on(fill))
+                    .truncate()
+                    .child(format!("{line:>5}  {sign} {}", row.text)),
+            );
+        }
+        if diffz_core::timing::enabled() {
+            pane = pane.child(
+                canvas(
+                    |_, _, _| (),
+                    |_, _, _, _| {
+                        static FIRST: std::sync::Once = std::sync::Once::new();
+                        FIRST.call_once(|| diffz_core::timing::mark("saved excerpt paint"));
+                    },
+                )
+                .absolute()
+                .size(px(1.)),
+            );
+        }
+        pane.into_any_element()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::find_count;

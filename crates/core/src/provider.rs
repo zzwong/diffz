@@ -42,6 +42,16 @@ pub enum OpenRequest {
     LocalWorktree(PathBuf),
     Resume(SnapshotId),
 }
+/// A bounded, display-only excerpt. It cannot represent a review or a write target.
+#[derive(Debug)]
+pub struct SavedExcerpt {
+    pub revision: String,
+    pub path: String,
+    pub rows: Vec<crate::patch::PatchRow>,
+}
+
+pub type ExcerptSink = Box<dyn FnOnce(SavedExcerpt) + Send>;
+
 /// A source recognized in free text, with the name to show for what was recognized.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Detected {
@@ -302,6 +312,15 @@ pub trait WorkbenchServices: Send + Sync {
         _cancel: Cancellation,
     ) -> Result<Opened, ServiceError> {
         Err("This source cannot preview revisions.".into())
+    }
+    /// A startup reader may paint saved lines while the ordinary open continues.
+    fn preview_with_excerpt(
+        &self,
+        request: OpenRequest,
+        cancel: Cancellation,
+        _excerpt: Option<ExcerptSink>,
+    ) -> Result<Opened, ServiceError> {
+        self.preview(request, cancel)
     }
     fn scope_options(
         &self,

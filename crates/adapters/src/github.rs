@@ -922,6 +922,7 @@ fn captured_snapshot(
         a.number
     );
     let mut snapshot = Snapshot::new(title, patch, Some(remote), threads);
+    overview.github_public = after["github_public"] == true;
     overview.description = after["body"].as_str().map(description::for_storage);
     overview.author = after["user"]["login"].as_str().map(str::to_owned);
     snapshot.overview = overview;
@@ -1572,6 +1573,26 @@ impl GithubProvider {
         self.store = Some(store);
         self
     }
+    fn read(
+        &self,
+        address: &str,
+        cancel: Cancellation,
+        excerpt: Option<diffz_core::provider::ExcerptSink>,
+    ) -> Result<Snapshot> {
+        match GithubTarget::parse(address)? {
+            GithubTarget::Pr(a) => {
+                let reader = self.reader()?;
+                let saved = self.store.as_ref().and_then(|store| {
+                    if cancel.cancelled() {
+                        return None;
+                    }
+                    pinned::candidate(store, &a, excerpt)
+                });
+                reader.snapshot_with_previous(&a, cancel, saved)
+            }
+            GithubTarget::Compare(a) => self.reader()?.compare(&a, cancel),
+        }
+    }
     fn reader(&self) -> Result<&Arc<GithubReader>> {
         self.reader
             .as_ref()
@@ -1586,19 +1607,17 @@ impl ReviewProvider for GithubProvider {
         Arc::new(GithubRules)
     }
     fn open(&self, address: &str, cancel: Cancellation) -> Result<Snapshot> {
-        match GithubTarget::parse(address)? {
-            GithubTarget::Pr(a) => {
-                let reader = self.reader()?;
-                let saved = self.store.as_ref().and_then(|store| {
-                    if cancel.cancelled() {
-                        return None;
-                    }
-                    pinned::candidate(store, &a)
-                });
-                reader.snapshot_with_previous(&a, cancel, saved)
-            }
-            GithubTarget::Compare(a) => self.reader()?.compare(&a, cancel),
-        }
+        self.read(address, cancel, None)
+    }
+    fn open_with_excerpt(
+        &self,
+        address: &str,
+        cancel: Cancellation,
+        excerpt: Option<diffz_core::provider::ExcerptSink>,
+    ) -> Result<crate::provider::ProviderOpen> {
+        self.read(address, cancel, excerpt)
+            .map(Box::new)
+            .map(crate::provider::ProviderOpen::Snapshot)
     }
     fn accepts(&self, address: &str) -> bool {
         GithubTarget::parse(address).is_ok()
