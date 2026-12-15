@@ -9,6 +9,9 @@ use std::io::Read;
 
 const ROWS: &[u8] = br#","rows":["#;
 const WINDOW: usize = 128 * 1024;
+// A source line can be 1 MiB and a JSON escape can take six bytes.
+// Grow only for a row that fills the window, never for the whole file.
+const MAX_WINDOW: usize = 8 * 1024 * 1024;
 const MAX_METADATA: usize = 1024 * 1024;
 
 pub(super) fn decode(packed: &[u8]) -> Option<Snapshot> {
@@ -22,8 +25,11 @@ fn read(mut input: impl Read) -> Option<Snapshot> {
     let mut in_rows = false;
     let mut left = 0;
     loop {
-        if left == WINDOW || metadata.len() > MAX_METADATA {
+        if left == MAX_WINDOW || metadata.len() > MAX_METADATA {
             return None;
+        }
+        if left == window.len() {
+            window.resize(left * 2, 0);
         }
         let n = input.read(&mut window[left..]).ok()?;
         let end = left + n;
@@ -200,7 +206,7 @@ mod tests {
     }
 
     #[test]
-    fn long_rows_and_old_json_fall_back_without_losing_data() {
+    fn a_long_row_can_span_windows_and_legacy_text_still_loads() {
         let mut s = fixture();
         s.patch.files[0].hunks[0].rows[0].text = (0..32_000)
             .map(|i| format!("{i:08x}"))
@@ -209,7 +215,7 @@ mod tests {
         let s = Snapshot::new("long".into(), s.patch, None, vec![]);
         let packed = encode_snapshot(&s).unwrap();
         assert!(packed.len() >= 32 * 1024);
-        assert!(decode(&packed).is_none());
+        assert_eq!(decode(&packed).unwrap().patch, s.patch);
         let loaded = Store::decode_snapshot(&s.id, Value::Blob(packed), u64::MAX).unwrap();
         assert_eq!(s.patch, loaded.patch);
         let old = serde_json::to_string_pretty(&s).unwrap();
@@ -219,6 +225,17 @@ mod tests {
                 .unwrap()
                 .patch
         );
+    }
+
+    #[test]
+    fn oversized_metadata_falls_back_to_the_full_reader() {
+        let mut s = fixture();
+        s.overview.description = Some((0..160_000).map(|i| format!("{i:08x}")).collect());
+        let packed = encode_snapshot(&s).unwrap();
+        assert!(packed.len() >= 32 * 1024);
+        assert!(decode(&packed).is_none());
+        let restored = Store::decode_snapshot(&s.id, Value::Blob(packed), u64::MAX).unwrap();
+        assert_eq!(restored.overview.description, s.overview.description);
     }
 
     #[test]
