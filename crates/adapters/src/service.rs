@@ -146,7 +146,12 @@ impl Services {
         *count += 1;
         Ok(Permit(reads))
     }
-    fn load(&self, request: OpenRequest, cancel: Cancellation) -> Result<Opened> {
+    fn load(
+        &self,
+        request: OpenRequest,
+        cancel: Cancellation,
+        excerpt: Option<ExcerptSink>,
+    ) -> Result<Opened> {
         let _permit = self.permit(&cancel)?;
         if cancel.cancelled() {
             return Err("read cancelled".into());
@@ -185,7 +190,7 @@ impl Services {
             OpenRequest::Remote { provider, address } => {
                 match self
                     .provider_for(&provider)?
-                    .open_or_select(&address, cancel)?
+                    .open_with_excerpt(&address, cancel, excerpt)?
                 {
                     ProviderOpen::Snapshot(snapshot) => *snapshot,
                     ProviderOpen::Choices(choices) => {
@@ -677,7 +682,7 @@ impl WorkbenchServices for Services {
     }
     fn open(&self, r: OpenRequest, c: Cancellation) -> std::result::Result<Opened, ServiceError> {
         let resume = matches!(r, OpenRequest::Resume(_));
-        let opened = self.load(r, c.clone())?;
+        let opened = self.load(r, c.clone(), None)?;
         if c.cancelled() {
             return Err("Opening cancelled.".into());
         }
@@ -709,7 +714,15 @@ impl WorkbenchServices for Services {
         r: OpenRequest,
         c: Cancellation,
     ) -> std::result::Result<Opened, ServiceError> {
-        let opened = self.load(r, c.clone())?;
+        self.preview_with_excerpt(r, c, None)
+    }
+    fn preview_with_excerpt(
+        &self,
+        r: OpenRequest,
+        c: Cancellation,
+        excerpt: Option<ExcerptSink>,
+    ) -> std::result::Result<Opened, ServiceError> {
+        let opened = self.load(r, c.clone(), excerpt)?;
         if c.cancelled() {
             return Err("Refresh cancelled.".into());
         }

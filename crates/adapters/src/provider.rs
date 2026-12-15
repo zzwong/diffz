@@ -60,6 +60,14 @@ pub trait ReviewProvider: Send + Sync {
             .map(Box::new)
             .map(ProviderOpen::Snapshot)
     }
+    fn open_with_excerpt(
+        &self,
+        address: &str,
+        cancel: Cancellation,
+        _excerpt: Option<diffz_core::provider::ExcerptSink>,
+    ) -> Result<ProviderOpen> {
+        self.open_or_select(address, cancel)
+    }
     /// Whether `open` would take this address. Only parses; nothing runs.
     fn accepts(&self, address: &str) -> bool;
     fn source(
