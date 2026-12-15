@@ -438,3 +438,73 @@ fn orphan_and_duplicate_eof_markers_remain_malformed() {
         ));
     }
 }
+
+#[test]
+fn comment_ranges_require_every_coordinate_in_one_hunk() {
+    let mut f = parse_patch(
+        b"diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n@@ -8 +8 @@\n-z\n+Z\n",
+        ParseLimits::default(),
+    ).unwrap().files.remove(0);
+    for side in [Side::Left, Side::Right] {
+        assert!(f.eligible(side, 1, 3));
+        assert!(f.eligible(side, 8, 8));
+        assert!(!f.eligible(side, 0, 1));
+        assert!(!f.eligible(side, 3, 2));
+        assert!(!f.eligible(side, 3, 8));
+    }
+    // Never use an untrusted extent alone, or count duplicates as a missing line.
+    f.hunks[0].rows[2].new_line = Some(1);
+    f.hunks[1].rows[1].new_line = Some(2);
+    assert!(!f.eligible(Side::Right, 1, 3));
+    assert!(f.eligible(Side::Left, 1, 3));
+    f.content = ContentKind::Binary;
+    assert!(!f.eligible(Side::Left, 1, 3));
+}
+
+#[test]
+fn comment_range_matches_row_membership_for_sparse_and_unordered_rows() {
+    let mut f = parse_patch(
+        b"diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-x\n+y\n",
+        ParseLimits::default(),
+    )
+    .unwrap()
+    .files
+    .remove(0);
+    let template = f.hunks[0].rows[1].clone();
+    // Exhaust all four-row sequences over an absent coordinate and lines 1..=3.
+    for mask in 0u32..256 {
+        f.hunks[0].rows = (0..4)
+            .map(|i| {
+                let n = (mask >> (2 * i)) & 3u32;
+                let mut row = template.clone();
+                row.new_line = (n != 0).then_some(n);
+                row
+            })
+            .collect();
+        for start in 1..=3 {
+            for end in start..=3 {
+                let expected =
+                    (start..=end).all(|n| f.hunks[0].rows.iter().any(|r| r.new_line == Some(n)));
+                assert_eq!(
+                    f.eligible(Side::Right, start, end),
+                    expected,
+                    "{mask} {start}..={end}"
+                );
+            }
+        }
+    }
+    // Reverse order forces the bounded fallback even for a full-length selection.
+    f.hunks[0].rows = (1..=10_002)
+        .rev()
+        .map(|n| {
+            let mut row = template.clone();
+            row.new_line = Some(n);
+            row
+        })
+        .collect();
+    assert!(f.eligible(Side::Right, 1, 10_001));
+    assert!(!f.eligible(Side::Right, 1, 10_002));
+    f.hunks[0].rows[0].new_line = Some(u32::MAX);
+    f.hunks[0].rows[1].new_line = Some(u32::MAX - 1);
+    assert!(f.eligible(Side::Right, u32::MAX - 1, u32::MAX));
+}

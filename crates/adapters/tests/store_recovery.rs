@@ -258,3 +258,50 @@ fn embedded_blame_from_an_older_database_remains_readable() {
         "legacy"
     );
 }
+
+#[test]
+fn repeated_edits_recheck_draft_identity_and_external_snapshot_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Store::open(dir.path()).unwrap();
+    let s = snapshot();
+    db.put_snapshot(&s).unwrap();
+    let mut edit = draft(&s);
+    db.save_draft(edit.clone()).unwrap();
+    edit.version += 1;
+    edit.body = "revised".into();
+    db.save_draft(edit.clone()).unwrap();
+    edit.version += 1;
+    let mut changed = edit.clone();
+    changed.file_level = true;
+    assert!(db.save_draft(changed).is_err());
+    let mut changed = edit.clone();
+    changed.line += 1;
+    assert!(db.save_draft(changed).is_err());
+    let mut changed = edit.clone();
+    changed.published = true;
+    assert!(db.save_draft(changed).is_err());
+    let other = rusqlite::Connection::open(dir.path().join("review.sqlite3")).unwrap();
+    other
+        .execute("UPDATE snapshots SET data='{}' WHERE id=?1", [&s.id.0])
+        .unwrap();
+    assert!(db.save_draft(edit.clone()).is_err());
+    assert_eq!(db.drafts(&s.id).unwrap()[0].version, edit.version - 1);
+    db.put_snapshot(&s).unwrap();
+    assert_eq!(db.save_draft(edit.clone()).unwrap(), edit.version);
+}
+
+#[test]
+fn discarded_draft_cannot_authorize_an_invalid_new_range() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Store::open(dir.path()).unwrap();
+    let s = snapshot();
+    db.put_snapshot(&s).unwrap();
+    let mut d = draft(&s);
+    db.save_draft(d.clone()).unwrap();
+    db.discard_draft(&d.id, d.version).unwrap();
+    d.start_line = 2;
+    d.line = 2;
+    d.version += 1;
+    assert!(db.save_draft(d).is_err());
+    assert!(db.drafts(&s.id).unwrap().is_empty());
+}
