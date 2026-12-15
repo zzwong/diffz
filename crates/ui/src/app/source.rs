@@ -992,10 +992,9 @@ impl Workbench {
                 {
                     return;
                 }
+                let id = snapshot.id.clone();
                 app.queue_write(
-                    move |services| {
-                        services.save_refresh(&snapshot.id, &snapshot, &Cancellation::default())
-                    },
+                    move |services| services.save_checks(&id, &slot),
                     None,
                     "Could not save checks",
                     cx,
