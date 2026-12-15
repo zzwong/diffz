@@ -4,7 +4,7 @@ use super::{Cancellation, GithubReader, PrAddress, Result, Value, joined, oid};
 use serde_json::json;
 
 const QUERY: &str = r#"
-query DiffzSnapshot($owner:String!, $name:String!, $number:Int!, $details:Boolean!, $files:Boolean!) {
+query DiffzSnapshot($owner:String!, $name:String!, $number:Int!, $details:Boolean!, $files:Boolean!, $parents:Boolean!) {
   viewer { login }
   repository(owner:$owner, name:$name) {
     databaseId name owner { login }
@@ -14,7 +14,7 @@ query DiffzSnapshot($owner:String!, $name:String!, $number:Int!, $details:Boolea
       reviewThreads { totalCount }
       reviews { totalCount }
       pending: reviews(states:[PENDING]) { totalCount }
-      commits(last:1) @skip(if:$details) {
+      commits(last:1) @include(if:$parents) {
         totalCount nodes { commit { oid parents(first:1) { totalCount nodes { oid } } } }
       }
       files(first:100) @include(if:$files) {
@@ -33,6 +33,7 @@ pub(super) enum Query {
     Open,
     Close,
     CloseWithFiles,
+    Reopen,
 }
 
 pub(super) struct Capture {
@@ -78,7 +79,8 @@ impl GithubReader {
         let details = query != Query::Open;
         let body = json!({"query": QUERY, "variables": {
             "owner":a.owner,"name":a.repo,"number":a.number,"details":details,
-            "files":query == Query::CloseWithFiles,
+            "files":matches!(query, Query::CloseWithFiles | Query::Reopen),
+            "parents":matches!(query, Query::Open | Query::Reopen),
         }});
         let response = self
             .request(

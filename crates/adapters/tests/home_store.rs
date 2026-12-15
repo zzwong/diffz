@@ -483,6 +483,16 @@ fn staging_normal_opens_neither_replaces_metadata_nor_reorders_saved_sessions() 
         [&a.snapshot.id.0],
     )
     .unwrap();
+    let mut forged = a.clone();
+    forged.snapshot.patch.files.clear();
+    assert!(
+        services
+            .stage_source(&mut forged, &Default::default())
+            .is_err()
+    );
+    let cancelled = diffz_core::provider::Cancellation::default();
+    cancelled.cancel();
+    assert!(services.stage_source(&mut a, &cancelled).is_err());
     services.stage_source(&mut a, &Default::default()).unwrap();
     let staged = services.recent().unwrap();
     assert_eq!(staged[0].id, b.snapshot.id);

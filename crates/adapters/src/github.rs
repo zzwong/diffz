@@ -581,7 +581,6 @@ impl GithubReader {
         base: &str,
         base_is_parent: bool,
         head: &str,
-        conversation: Result<Vec<Value>>,
         cancel: &Cancellation,
     ) -> (Result<String>, diffz_core::review_details::Overview) {
         use diffz_core::review_details::*;
@@ -641,35 +640,55 @@ impl GithubReader {
             });
             overview.checks.extend(checks);
         }
-        match conversation {
-            Ok(rows) => {
-                overview.conversation = rows
-                    .iter()
-                    .filter_map(|v| {
-                        Some(ConversationComment {
-                            id: v["id"].as_u64()?,
-                            author: v["user"]["login"].as_str()?.into(),
-                            body: v["body"].as_str()?.into(),
-                            created_at: v["created_at"].as_str().map(Into::into),
-                        })
-                    })
-                    .collect()
-            }
-            Err(e) => overview.notices.push(read_failure("Conversation", e)),
-        }
         (merge_base, overview)
     }
     pub fn snapshot(&self, a: &PrAddress, cancel: Cancellation) -> Result<Snapshot> {
+        self.snapshot_with_previous(a, cancel, None)
+    }
+
+    fn snapshot_with_previous(
+        &self,
+        a: &PrAddress,
+        cancel: Cancellation,
+        saved: Option<(RemoteTarget, diffz_core::patch::PatchReport)>,
+    ) -> Result<Snapshot> {
         let mut account = String::new();
         let root = a.root();
         let issue_comments = format!("repos/{}/{}/issues/{}/comments", a.owner, a.repo, a.number);
+        // A saved head is only a scheduling hint. Check the viewer, PR and
+        // complete file list together while refreshing the SHA-bound checks.
+        let mut checks = None;
+        let mut first = if let Some((prior, patch)) = saved {
+            let (live, details) = std::thread::scope(|s| {
+                let live = s.spawn(|| self.capture(a, capture::Query::Reopen, cancel.clone()));
+                let details =
+                    self.snapshot_details(a, &prior.target_tip, true, &prior.head, &cancel);
+                (live.join().ok().flatten(), details)
+            });
+            if let Some(current) = &live
+                && current.matches_target(&prior)
+            {
+                if current.can_pin() && pinned::matches_files(&patch, &current.metadata) {
+                    return captured_snapshot(
+                        a,
+                        &current.metadata,
+                        prior,
+                        patch,
+                        Vec::new(),
+                        details.1,
+                    );
+                }
+                checks = Some(details);
+            }
+            live
+        } else {
+            self.capture(a, capture::Query::Open, cancel.clone())
+        };
         for attempt in 0..3 {
-            // These endpoints follow the PR number, not a pinned commit. If the
-            // diff starts first, both metadata reads can miss a push after it.
-            // Retry with full REST lists after any inconsistent read.
-            let opening = (attempt == 0)
-                .then(|| self.capture(a, capture::Query::Open, cancel.clone()))
-                .flatten();
+            // Every PR-number read must follow the opening identity check.
+            // Retry with full REST lists after an inconsistent capture.
+            let opening = first.take();
+            let cached_checks = checks.take();
             // The check collections belong to the pinned head. If we need
             // the PR diff after all, keep them for this attempt only.
             let earlier_details = if let Some(start) = opening.as_ref().filter(|c| c.can_pin()) {
@@ -677,8 +696,8 @@ impl GithubReader {
                 let head = oid(&start.metadata, "/head/sha")?;
                 let (pinned, details) = std::thread::scope(|s| {
                     let pinned = s.spawn(|| self.pinned_patch(a, start, &cancel));
-                    let details =
-                        self.snapshot_details(a, &base, true, &head, Ok(Vec::new()), &cancel);
+                    let details = cached_checks
+                        .unwrap_or_else(|| self.snapshot_details(a, &base, true, &head, &cancel));
                     (joined(pinned), details)
                 });
                 if let Some((patch, end)) = pinned? {
@@ -694,7 +713,7 @@ impl GithubReader {
                 }
                 Some(details)
             } else {
-                None
+                cached_checks
             };
             let batched = opening.is_some();
             let base_is_parent = opening.as_ref().is_some_and(|c| c.base_is_parent);
@@ -756,10 +775,10 @@ impl GithubReader {
             };
             // All PR-number reads are complete. The remaining details use
             // pinned SHAs, so overlap them with the closing identity checks.
-            let ((merge_base, overview), closing) = std::thread::scope(|s| {
+            let ((merge_base, mut overview), closing) = std::thread::scope(|s| {
                 let closing = s.spawn(|| self.close_capture(a, batched, &cancel));
                 let details = earlier_details.unwrap_or_else(|| {
-                    self.snapshot_details(a, &base, base_is_parent, &head, conversation, &cancel)
+                    self.snapshot_details(a, &base, base_is_parent, &head, &cancel)
                 });
                 (details, joined(closing))
             });
@@ -776,6 +795,23 @@ impl GithubReader {
                 || (no_conversation && after["comments"].as_u64() != Some(0))
             {
                 continue;
+            }
+            use diffz_core::review_details::ConversationComment;
+            match conversation {
+                Ok(rows) => {
+                    overview.conversation = rows
+                        .iter()
+                        .filter_map(|v| {
+                            Some(ConversationComment {
+                                id: v["id"].as_u64()?,
+                                author: v["user"]["login"].as_str()?.into(),
+                                body: v["body"].as_str()?.into(),
+                                created_at: v["created_at"].as_str().map(Into::into),
+                            })
+                        })
+                        .collect()
+                }
+                Err(e) => overview.notices.push(read_failure("Conversation", e)),
             }
             let mut remote = target(a, &before, account.clone(), merge_base?)?;
             let from_files = raw.status == 406;
@@ -1522,11 +1558,19 @@ impl ReviewRules for GithubRules {
 }
 
 pub struct GithubProvider {
+    store: Option<Arc<crate::store::Store>>,
     reader: Option<Arc<GithubReader>>,
 }
 impl GithubProvider {
     pub fn new(reader: Option<Arc<GithubReader>>) -> Self {
-        Self { reader }
+        Self {
+            reader,
+            store: None,
+        }
+    }
+    pub fn with_store(mut self, store: Arc<crate::store::Store>) -> Self {
+        self.store = Some(store);
+        self
     }
     fn reader(&self) -> Result<&Arc<GithubReader>> {
         self.reader
@@ -1543,7 +1587,16 @@ impl ReviewProvider for GithubProvider {
     }
     fn open(&self, address: &str, cancel: Cancellation) -> Result<Snapshot> {
         match GithubTarget::parse(address)? {
-            GithubTarget::Pr(a) => self.reader()?.snapshot(&a, cancel),
+            GithubTarget::Pr(a) => {
+                let reader = self.reader()?;
+                let saved = self.store.as_ref().and_then(|store| {
+                    if cancel.cancelled() {
+                        return None;
+                    }
+                    pinned::candidate(store, &a)
+                });
+                reader.snapshot_with_previous(&a, cancel, saved)
+            }
             GithubTarget::Compare(a) => self.reader()?.compare(&a, cancel),
         }
     }
