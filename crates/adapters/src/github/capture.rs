@@ -42,7 +42,6 @@ pub(super) struct Capture {
     pub no_reviews: bool,
     pub base_is_parent: bool,
     pub single_commit: bool,
-    pub received_commits: bool,
 }
 
 impl GithubReader {
@@ -64,7 +63,6 @@ impl GithubReader {
                 no_reviews: false,
                 base_is_parent: false,
                 single_commit: false,
-                received_commits: false,
             })
         })
     }
@@ -125,7 +123,6 @@ fn parse(a: &PrAddress, details: bool, mut v: Value) -> Option<Capture> {
     }
     // A direct parent is necessarily the merge base. A sole PR commit
     // without this exact parent proof is insufficient on a diverged base.
-    let received_commits = pr.get("commits").is_some();
     let commit = &pr["commits"]["nodes"][0]["commit"];
     let base_is_parent = commit["oid"] == pr["headRefOid"]
         && commit["parents"]["nodes"][0]["oid"] == pr["baseRefOid"];
@@ -169,6 +166,5 @@ fn parse(a: &PrAddress, details: bool, mut v: Value) -> Option<Capture> {
         no_reviews,
         base_is_parent,
         single_commit,
-        received_commits,
     })
 }

@@ -652,7 +652,7 @@ impl GithubReader {
         &self,
         a: &PrAddress,
         cancel: Cancellation,
-        saved: Option<pinned::Saved>,
+        saved: Option<(RemoteTarget, diffz_core::patch::PatchReport)>,
         progressive: bool,
     ) -> Result<Snapshot> {
         let mut account = String::new();
@@ -661,12 +661,7 @@ impl GithubReader {
         // A saved head is only a scheduling hint. Check the viewer, PR and
         // complete file list together while refreshing the SHA-bound checks.
         let mut checks = None;
-        let mut first = if let Some(pinned::Saved {
-            prior,
-            patch,
-            single_parent,
-        }) = saved
-        {
+        let mut first = if let Some((prior, patch)) = saved {
             let reader = self.clone();
             let address = a.clone();
             let head = prior.head.clone();
@@ -684,25 +679,8 @@ impl GithubReader {
                 .unwrap_or_else(|_| incomplete_checks("GitHub check reads stopped unexpectedly."));
                 output.finish(result);
             })?;
-            // The parents of a commit cannot change under its object ID.
-            // Still read the live viewer, refs, file listing and discussion.
-            let query = if single_parent {
-                capture::Query::CloseWithFiles
-            } else {
-                capture::Query::Reopen
-            };
-            let mut live = self.capture(a, query, cancel.clone());
-            if single_parent
-                && let Some(current) = &mut live
-                && !current.received_commits
-                && current.matches_target(&prior)
-            {
-                current.base_is_parent = true;
-                current.single_commit = true;
-            }
-            let same = live
-                .as_ref()
-                .filter(|c| c.base_is_parent && c.matches_target(&prior));
+            let live = self.capture(a, capture::Query::Reopen, cancel.clone());
+            let same = live.as_ref().filter(|c| c.matches_target(&prior));
             let verified =
                 same.filter(|c| c.can_pin() && pinned::matches_files(&patch, &c.metadata));
             if let Some(current) = verified
@@ -713,7 +691,7 @@ impl GithubReader {
                     "Checks were still loading when this review was saved. Reload it for current results.",
                 );
                 overview.pending_checks = Some(slot);
-                return pinned_snapshot(a, &current.metadata, prior, patch, overview);
+                return captured_snapshot(a, &current.metadata, prior, patch, Vec::new(), overview);
             }
             worker
                 .join()
@@ -723,7 +701,14 @@ impl GithubReader {
                     .and_then(|s| s.into_inner())
                     .ok_or("Missing GitHub check results")?;
                 if let Some(current) = verified {
-                    return pinned_snapshot(a, &current.metadata, prior, patch, details);
+                    return captured_snapshot(
+                        a,
+                        &current.metadata,
+                        prior,
+                        patch,
+                        Vec::new(),
+                        details,
+                    );
                 }
                 checks = Some((Ok(prior.target_tip), details));
             }
@@ -749,7 +734,14 @@ impl GithubReader {
                 });
                 if let Some((patch, end)) = pinned? {
                     let remote = target(a, &start.metadata, end.account, details.0?)?;
-                    return pinned_snapshot(a, &end.metadata, remote, patch, details.1);
+                    return captured_snapshot(
+                        a,
+                        &end.metadata,
+                        remote,
+                        patch,
+                        Vec::new(),
+                        details.1,
+                    );
                 }
                 Some(details)
             } else {
@@ -956,20 +948,6 @@ fn incomplete_checks(message: &str) -> diffz_core::review_details::Overview {
         notices: vec![ReviewNotice::Fact(message.into())],
         ..Default::default()
     }
-}
-
-// Only an exact, single-parent capture can establish or renew this proof.
-// The snapshot ID binds the repository, PR, viewer, both refs and patch.
-fn pinned_snapshot(
-    a: &PrAddress,
-    after: &Value,
-    remote: RemoteTarget,
-    patch: diffz_core::patch::PatchReport,
-    overview: diffz_core::review_details::Overview,
-) -> Result<Snapshot> {
-    let mut snapshot = captured_snapshot(a, after, remote, patch, Vec::new(), overview)?;
-    snapshot.overview.github_single_parent = Some(snapshot.id.clone());
-    Ok(snapshot)
 }
 
 fn captured_snapshot(
