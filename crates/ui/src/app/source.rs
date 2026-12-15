@@ -4,6 +4,21 @@ use diffz_core::{
     commits::group_by_commit_at_base, file_tree::RowGroup, lens::Report, review_details::Release,
 };
 
+pub(super) fn excerpt_channel(
+    request: &OpenRequest,
+) -> Option<(ExcerptSink, smol::channel::Receiver<SavedExcerpt>)> {
+    if !matches!(request, OpenRequest::Remote { provider, .. } if provider.is_github()) {
+        return None;
+    }
+    let (tx, rx) = smol::channel::bounded(1);
+    Some((
+        Box::new(move |lines| {
+            let _ = tx.try_send(lines);
+        }),
+        rx,
+    ))
+}
+
 impl Active {
     // The listing can lose a file without changing the patch. Keep live row
     // handles by file ID; the handles left over belong to expired sources.
@@ -179,7 +194,7 @@ impl Workbench {
         rx: smol::channel::Receiver<SavedExcerpt>,
         cx: &mut Context<Self>,
     ) {
-        if !self.loading || self.active.is_some() || self.open_cancel.cancelled() {
+        if !self.loading || self.open_cancel.cancelled() {
             return;
         }
         // The background open often wins the race with window creation.
@@ -195,7 +210,6 @@ impl Workbench {
                     if app.loading
                         && app.open_generation == generation
                         && !app.open_cancel.cancelled()
-                        && app.active.is_none()
                     {
                         app.saved_excerpt = Some(lines);
                         cx.notify();
@@ -292,6 +306,16 @@ impl Workbench {
         self.open_failure = None;
         self.status = Self::opening_status(&request);
         self.loading_request = Some(request.clone());
+        // Pending tasks own their own source read. Never start a second one
+        // or bypass the ordered save wait to fetch an excerpt.
+        let excerpt = if pending.is_none() && !refresh && (!same_request || self.showing_home) {
+            excerpt_channel(&request).map(|(send, rx)| {
+                self.watch_excerpt(rx, cx);
+                send
+            })
+        } else {
+            None
+        };
         let writes = self.wait_for_installation();
         cx.spawn(async move |this, cx| {
             let saved = writes.await;
@@ -302,8 +326,10 @@ impl Workbench {
                 (Err(error), _) => Err(error),
                 (Ok(()), Some(task)) => task.await,
                 (Ok(()), None) => {
-                    cx.background_spawn(async move { services.preview(job, cancel) })
-                        .await
+                    cx.background_spawn(async move {
+                        services.preview_with_excerpt(job, cancel, excerpt)
+                    })
+                    .await
                 }
             };
             diffz_core::timing::mark("snapshot opened");
@@ -840,6 +866,7 @@ impl Workbench {
             });
         }
         self.active = Some(Active {
+            installed_paint: diffz_core::timing::enabled().then(|| Rc::new(std::sync::Once::new())),
             stats: PatchStats::new(&opened.snapshot),
             progress: Active::count_progress(&opened.snapshot, &opened.view),
             threads: diffz_core::review_details::ThreadIndex::new(&opened.snapshot),

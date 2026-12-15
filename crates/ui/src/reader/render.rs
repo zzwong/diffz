@@ -325,11 +325,40 @@ impl Render for Workbench {
                 );
             }
         }
-        if diffz_core::timing::enabled() && self.active.is_some() {
+        // Keep the current editor, selection and focus live until installation.
+        // This card has no review commands and cannot take a click meant for a row.
+        if !covered
+            && !scoped
+            && (self.showing_home || self.active.is_some())
+            && let Some(excerpt) = &self.saved_excerpt
+        {
+            body = body.child(
+                div()
+                    .id("opening-saved-preview")
+                    .debug_selector(|| "opening-saved-preview".into())
+                    .absolute()
+                    .right(SPACE_12)
+                    .bottom(SPACE_12)
+                    .w(floating_width(width * 0.65))
+                    .max_h(relative(0.55))
+                    .v_flex()
+                    .overflow_hidden()
+                    .rounded(crate::design::RADIUS_LG)
+                    .shadow(crate::design::floating_card_shadow())
+                    .border_1()
+                    .border_color(skin.border)
+                    .bg(skin.base)
+                    .occlude()
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
+                    .child(self.saved_lines(excerpt, true)),
+            );
+        }
+        if let Some(installed) = self.active.as_ref().and_then(|a| a.installed_paint.clone()) {
             body = body.child(
                 canvas(
                     |_, _, _| (),
-                    |_, _, _, _| {
+                    move |_, _, _, _| {
+                        installed.call_once(|| diffz_core::timing::mark("installed review paint"));
                         static FIRST_PAINT: std::sync::Once = std::sync::Once::new();
                         FIRST_PAINT.call_once(|| diffz_core::timing::mark("first content paint"));
                     },
@@ -550,14 +579,17 @@ impl Render for Workbench {
 }
 
 impl Workbench {
-    pub(super) fn saved_lines(&self, excerpt: &diffz_core::provider::SavedExcerpt) -> AnyElement {
+    pub(super) fn saved_lines(
+        &self,
+        excerpt: &diffz_core::provider::SavedExcerpt,
+        card: bool,
+    ) -> AnyElement {
         use diffz_core::patch::RowKind;
         let skin = self.skin();
         let mut pane = div()
-            .track_focus(&self.diff_focus)
+            .when(!card, |pane| pane.track_focus(&self.diff_focus).flex_1())
             .relative()
             .v_flex()
-            .flex_1()
             .min_h_0()
             .overflow_hidden()
             .child(
@@ -594,7 +626,11 @@ impl Workbench {
                             .child(excerpt.path.clone()),
                     ),
             );
-        for row in &excerpt.rows {
+        for row in excerpt
+            .rows
+            .iter()
+            .take(if card { 8 } else { excerpt.rows.len() })
+        {
             let (sign, fill) = match row.kind {
                 RowKind::Context => (" ", skin.base),
                 RowKind::Added => ("+", skin.added),
