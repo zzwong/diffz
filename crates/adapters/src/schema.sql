@@ -35,6 +35,17 @@ CREATE TABLE IF NOT EXISTS snapshot_file_ids (
  ids TEXT NOT NULL
 );
 -- Additive schema: older binaries ignore these rows and still read snapshots.
+-- A delayed checks read completes a single installation. Older clients see
+-- the incomplete notice in the snapshot. Even their writes invalidate this row.
+CREATE TABLE IF NOT EXISTS snapshot_checks (
+ snapshot_id TEXT PRIMARY KEY NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE,
+ capture INTEGER NOT NULL,
+ data BLOB
+);
+CREATE TRIGGER IF NOT EXISTS clear_snapshot_checks AFTER UPDATE OF data ON snapshots
+BEGIN
+ DELETE FROM snapshot_checks WHERE snapshot_id=OLD.id;
+END;
 CREATE TABLE IF NOT EXISTS snapshot_blame (
  snapshot_id TEXT NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE,
  path TEXT NOT NULL,

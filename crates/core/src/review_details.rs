@@ -66,11 +66,22 @@ pub struct Overview {
 /// review patch alive while a check provider responds.
 #[derive(Debug, Default)]
 pub struct PendingChecks {
+    capture: std::sync::OnceLock<i64>,
     result: std::sync::OnceLock<Overview>,
     ready: event_listener::Event,
 }
 
 impl PendingChecks {
+    /// Distinguish overlapping reads of the same snapshot. Only the live
+    /// process holding the store's writer lock can complete a read.
+    pub fn capture_id(&self) -> i64 {
+        use std::sync::atomic::{AtomicI64, Ordering};
+        static NEXT: AtomicI64 = AtomicI64::new(1);
+        *self
+            .capture
+            .get_or_init(|| NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+
     pub fn finish(&self, result: Overview) {
         if self.result.set(result).is_ok() {
             self.ready.notify(usize::MAX);

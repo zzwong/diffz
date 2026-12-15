@@ -7,7 +7,7 @@ use diffz_core::{
     domain::*,
     provider::{Cancellation, Opened, RecentSession, ReviewRules, SavedView},
     review::*,
-    review_details::{BlameRead, Blamed, releases_key, reviewed_progress},
+    review_details::{BlameRead, Blamed, PendingChecks, releases_key, reviewed_progress},
 };
 use fs2::FileExt;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -265,6 +265,13 @@ impl Store {
         Ok(())
     }
     fn write_snapshot(&self, s: &Snapshot, write: SnapshotWrite<'_>) -> Result<()> {
+        // Check before encoding. A completion during serialization can be
+        // saved twice, but a pending capture can never lose its reservation.
+        let pending = s
+            .overview
+            .pending_checks
+            .as_ref()
+            .filter(|p| p.get().is_none());
         // Encoding a large patch must not hold up settings and other readers of the store.
         let data = encode_snapshot(s)?;
         let mut c = self.db()?;
@@ -287,6 +294,12 @@ impl Store {
         }
         tx.execute("DELETE FROM snapshot_blame WHERE snapshot_id=?1", [&s.id.0])?;
         tx.execute("INSERT INTO snapshots(id,title,data) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET title=excluded.title,data=excluded.data",params![s.id.0,s.title,data])?;
+        if let Some(pending) = pending {
+            tx.execute(
+                "INSERT INTO snapshot_checks(snapshot_id,capture) VALUES(?1,?2)",
+                params![s.id.0, pending.capture_id()],
+            )?;
+        }
         if let SnapshotWrite::Stage(initial, _) = write {
             tx.execute(
                 "INSERT OR IGNORE INTO staged_snapshots VALUES(?1)",
@@ -374,12 +387,34 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+    /// Update only the result reserved by this install. A newer capture,
+    /// full refresh or prune makes the late completion a no-op.
+    pub(crate) fn save_checks(&self, id: &SnapshotId, pending: &PendingChecks) -> Result<()> {
+        let result = pending.get().ok_or("Checks have not finished")?;
+        let data = serde_json::to_vec(&(&result.checks, result.check_collection, &result.notices))?;
+        self.db()?.execute(
+            "UPDATE snapshot_checks SET data=?3 WHERE snapshot_id=?1 AND capture=?2 AND data IS NULL",
+            params![id.0, pending.capture_id(), data],
+        )?;
+        Ok(())
+    }
+
     fn read_snapshot(c: &Connection, id: &SnapshotId) -> Result<Snapshot> {
         let raw: rusqlite::types::Value =
             c.query_row("SELECT data FROM snapshots WHERE id=?1", [&id.0], |r| {
                 r.get(0)
             })?;
-        Self::decode_snapshot(id, raw, u64::MAX)
+        let mut snapshot = Self::decode_snapshot(id, raw, u64::MAX)?;
+        let mut statement = c.prepare_cached(
+            "SELECT data FROM snapshot_checks WHERE snapshot_id=?1 AND data IS NOT NULL",
+        )?;
+        let mut rows = statement.query([&id.0])?;
+        if let Some(row) = rows.next()? {
+            let overview = &mut snapshot.overview;
+            (overview.checks, overview.check_collection, overview.notices) =
+                serde_json::from_slice(row.get_ref(0)?.as_blob().map_err(rusqlite::Error::from)?)?;
+        }
+        Ok(snapshot)
     }
     fn decode_snapshot(
         id: &SnapshotId,
@@ -908,4 +943,88 @@ fn cancelling_while_sqlite_is_busy_rolls_back_visibility_and_order() {
         .query_row("SELECT COUNT(*) FROM snapshot_opens", [], |r| r.get(0))
         .unwrap();
     assert_eq!(opens, 0);
+}
+
+#[test]
+fn late_checks_survive_restart_without_writing_the_snapshot_again() {
+    use diffz_core::{
+        patch::{ParseLimits, parse_patch},
+        review_details::{CheckCollection, Overview, ReviewNotice},
+    };
+    use std::sync::Arc;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let patch = parse_patch(
+        b"diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-old\n+new\n",
+        ParseLimits::default(),
+    )
+    .unwrap();
+    let mut snapshot = Snapshot::new("Review".into(), patch, None, vec![]);
+    let result = Overview {
+        checks: vec![diffz_core::review_details::Check {
+            name: "Build".into(),
+            status: "queued".into(),
+            kind: "Check".into(),
+            conclusion: None,
+            url: None,
+        }],
+        check_collection: Some(CheckCollection::Incomplete),
+        notices: vec![ReviewNotice::Error("One page failed".into())],
+        ..Default::default()
+    };
+    let first = Arc::new(PendingChecks::default());
+    let second = Arc::new(PendingChecks::default());
+    for pending in [&first, &second] {
+        snapshot.overview = Overview {
+            pending_checks: Some(pending.clone()),
+            description: Some("Keep this".into()),
+            check_collection: Some(CheckCollection::Incomplete),
+            notices: vec![ReviewNotice::Fact("Loading".into())],
+            ..Default::default()
+        };
+        store.install_snapshot(&snapshot).unwrap();
+    }
+    let id = &snapshot.id;
+    let order = || {
+        store
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT sequence FROM snapshot_opens WHERE snapshot_id=?1",
+                [&id.0],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+    };
+    let sequence = order();
+    store
+        .db()
+        .unwrap()
+        .execute_batch(
+            "CREATE TEMP TRIGGER forbid_rewrite BEFORE UPDATE ON snapshots
+         BEGIN SELECT RAISE(ABORT, 'unexpected snapshot update'); END;",
+        )
+        .unwrap();
+    first.finish(Overview::default());
+    store.save_checks(id, &first).unwrap();
+    assert_eq!(store.snapshot(id).unwrap().overview.notices.len(), 1);
+    second.finish(result.clone());
+    store.save_checks(id, &second).unwrap();
+    assert_eq!(order(), sequence);
+    drop(store);
+
+    let store = Store::open(dir.path()).unwrap();
+    let saved = store.snapshot(id).unwrap().overview;
+    assert_eq!(saved.checks, result.checks);
+    assert!(!saved.checks.is_empty());
+    assert_eq!(saved.description.as_deref(), Some("Keep this"));
+    assert_eq!(saved.check_collection, Some(CheckCollection::Incomplete));
+    assert!(matches!(saved.notices.as_slice(), [ReviewNotice::Error(_)]));
+    snapshot.overview = Overview::default();
+    store
+        .refresh_snapshot(&snapshot, &Cancellation::default())
+        .unwrap();
+    store.save_checks(id, &second).unwrap();
+    let refreshed = store.snapshot(id).unwrap().overview;
+    assert!(refreshed.checks.is_empty() && refreshed.notices.is_empty());
 }
