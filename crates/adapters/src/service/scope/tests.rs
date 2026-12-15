@@ -37,7 +37,7 @@ if test -f "$0.version"; then
                     failed) read -r oid; echo "$oid missing"; exit 1 ;;
                     noisy) read -r oid; echo "$oid missing"; echo error >&2; exit 0 ;;
                     wrong) read -r oid; echo "$oid blob"; exit 0 ;;
-                    partial) echo missing; exit 0 ;;
+                    partial) read -r oid; echo missing; exit 0 ;;
                     mismatch) read -r oid; printf '%040d missing\n' 0; exit 0 ;;
                 esac ;;
             warning:--is-ancestor) echo 'warning: optional config ignored' >&2 ;;

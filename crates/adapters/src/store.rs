@@ -70,7 +70,16 @@ enum SnapshotWrite<'a> {
     Install(&'a Cancellation),
 }
 
+// Keep only one draft ID, never the body or snapshot. The previous row
+// supplies the exact range and must still pass every edit check.
+struct ValidatedDraft {
+    id: DraftId,
+    changes: u64,
+    data_version: i64,
+}
+
 pub struct Store {
+    validated_draft: Mutex<Option<ValidatedDraft>>,
     conn: Mutex<Connection>,
     _lock: File,
     pub directory: PathBuf,
@@ -147,6 +156,7 @@ impl Store {
         history::migrate(&tx)?;
         tx.commit()?;
         let s = Self {
+            validated_draft: Mutex::new(None),
             conn: Mutex::new(c),
             _lock: lock,
             directory: dir.to_path_buf(),
@@ -468,8 +478,11 @@ impl Store {
         Ok(candidate.and_then(|(id, raw)| Self::decode_snapshot(&id, raw, 8 << 20).ok()))
     }
     pub fn snapshot(&self, id: &SnapshotId) -> Result<Snapshot> {
-        let c = self.db()?;
-        let mut s = Self::read_snapshot(&c, id)?;
+        Self::snapshot_with_blame(&*self.db()?, id)
+    }
+
+    fn snapshot_with_blame(c: &Connection, id: &SnapshotId) -> Result<Snapshot> {
+        let mut s = Self::read_snapshot(c, id)?;
         let key = releases_key(&s.overview.releases);
         let mut q = c.prepare(
             "SELECT path,data FROM snapshot_blame WHERE snapshot_id=?1 AND releases_key=?2",
@@ -489,11 +502,6 @@ impl Store {
         if d.version == 0 || d.version > i64::MAX as u64 || d.body.len() > 1024 * 1024 {
             return Err("draft metadata fails version or size checks".into());
         }
-        let s = self.snapshot(&d.snapshot)?;
-        let f = s.file(&d.file).ok_or("draft file is absent")?;
-        if !d.is_file_level() && !f.eligible(d.side, d.start_line, d.line) {
-            return Err("the draft range does not exist in the frozen patch".into());
-        }
         let mut c = self.db()?;
         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let old: Option<String> = tx
@@ -501,9 +509,11 @@ impl Store {
                 r.get(0)
             })
             .optional()?;
-        if let Some(old) = old {
-            let p: Draft = serde_json::from_str(&old)?;
-            if p.snapshot != d.snapshot
+        if let Some(old) = &old {
+            let p: Draft = serde_json::from_str(old)?;
+            if p.id != d.id
+                || p.file_level != d.file_level
+                || p.snapshot != d.snapshot
                 || p.file != d.file
                 || p.side != d.side
                 || p.start_line != d.start_line
@@ -524,11 +534,37 @@ impl Store {
         if d.published {
             return Err("only confirmed outbox evidence may mark a draft published".into());
         }
+        // Take the writer lock before checking either counter. total_changes
+        // covers writes on this connection, data_version commits by others.
+        // A miss validates the frozen source in this same transaction.
+        let data_version: i64 = tx.pragma_query_value(None, "data_version", |r| r.get(0))?;
+        let mut validated = self
+            .validated_draft
+            .lock()
+            .map_err(|_| "draft validation lock was poisoned")?;
+        let hit = old.is_some()
+            && validated.as_ref().is_some_and(|previous| {
+                previous.id == d.id
+                    && previous.changes == tx.total_changes()
+                    && previous.data_version == data_version
+            });
+        if !hit {
+            let s = Self::snapshot_with_blame(&tx, &d.snapshot)?;
+            let f = s.file(&d.file).ok_or("draft file is absent")?;
+            if !d.is_file_level() && !f.eligible(d.side, d.start_line, d.line) {
+                return Err("the draft range does not exist in the frozen patch".into());
+            }
+        }
         d.saved_version = d.version;
         let raw = serde_json::to_string(&d)?;
         tx.execute("INSERT INTO drafts(id,snapshot_id,version,data,published) VALUES(?1,?2,?3,?4,0) ON CONFLICT(id) DO UPDATE SET version=excluded.version,data=excluded.data",params![d.id.0,d.snapshot.0,d.version as i64,raw])?;
         Self::keep_session(&tx, &d.snapshot)?;
         tx.commit()?;
+        *validated = Some(ValidatedDraft {
+            id: d.id,
+            changes: c.total_changes(),
+            data_version,
+        });
         Ok(d.version)
     }
     pub fn discard_draft(&self, id: &DraftId, version: u64) -> Result<()> {
