@@ -205,7 +205,7 @@ fn unknown_outcome_never_becomes_prepared_automatically() {
 fn same_visible_text_different_endings_has_different_snapshot() {
     let s = snapshot();
     let mut p = s.patch.clone();
-    p.files[0].hunks[0].rows[1].ending = LineEnding::None;
+    p.files[0].hunks[0].rows.make_mut()[1].ending = LineEnding::None;
     let changed = Snapshot::new("test".into(), p, s.remote.clone(), vec![]);
     assert_ne!(s.id, changed.id);
 }

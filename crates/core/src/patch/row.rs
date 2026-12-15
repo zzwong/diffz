@@ -37,12 +37,15 @@ impl PatchRow {
             kind,
         }
     }
+    #[inline]
     pub fn old_line(&self) -> Option<u32> {
         self.has_old.then_some(self.old)
     }
+    #[inline]
     pub fn new_line(&self) -> Option<u32> {
         self.has_new.then_some(self.new)
     }
+    #[inline]
     pub fn number(&self, side: Side) -> Option<u32> {
         match side {
             Side::Left => self.old_line(),
@@ -58,6 +61,7 @@ impl PatchRow {
         self.new = line.unwrap_or_default();
     }
     /// Borrow the visible UTF-8 slice without cloning its shared owner.
+    #[inline]
     pub fn text(&self) -> &str {
         self.block.as_ref().map_or("", |s| self.span.get(s))
     }
@@ -72,7 +76,63 @@ impl PatchRow {
         self.block = text.block;
         self.span = text.span;
     }
-    fn wire(&self) -> WireRow<&str> {
+    #[inline]
+    pub fn view(&self) -> RowRef<'_> {
+        RowRef::offset(self, 0, self.span)
+    }
+}
+
+/// A borrowed source row. Offsets share the page's immutable text owner.
+#[derive(Clone, Copy)]
+pub struct RowRef<'a> {
+    source: &'a PatchRow,
+    delta: u32,
+    span: Span,
+    pub ending: LineEnding,
+    pub kind: RowKind,
+}
+impl<'a> RowRef<'a> {
+    pub(super) fn offset(source: &'a PatchRow, delta: u32, span: Span) -> Self {
+        Self {
+            source,
+            delta,
+            span,
+            ending: source.ending,
+            kind: source.kind,
+        }
+    }
+    #[inline]
+    pub fn old_line(self) -> Option<u32> {
+        self.source.old_line().map(|n| n + self.delta)
+    }
+    #[inline]
+    pub fn new_line(self) -> Option<u32> {
+        self.source.new_line().map(|n| n + self.delta)
+    }
+    #[inline]
+    pub fn number(self, side: Side) -> Option<u32> {
+        self.source.number(side).map(|n| n + self.delta)
+    }
+    #[inline]
+    pub fn text(self) -> &'a str {
+        self.source.block.as_ref().map_or("", |s| self.span.get(s))
+    }
+    pub fn shared_text(self) -> RowText {
+        RowText {
+            block: self.source.block.clone(),
+            span: self.span,
+        }
+    }
+    pub fn into_owned(self) -> PatchRow {
+        PatchRow::new(
+            self.old_line(),
+            self.new_line(),
+            self.shared_text(),
+            self.ending,
+            self.kind,
+        )
+    }
+    fn wire(self) -> WireRow<&'a str> {
         WireRow {
             old_line: self.old_line(),
             new_line: self.new_line(),
@@ -82,6 +142,22 @@ impl PatchRow {
         }
     }
 }
+impl Serialize for RowRef<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.wire().serialize(s)
+    }
+}
+impl fmt::Debug for RowRef<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.wire().fmt(f)
+    }
+}
+impl PartialEq for RowRef<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.wire() == other.wire()
+    }
+}
+impl Eq for RowRef<'_> {}
 
 // Compare and serialize the visible slice, never the backing block. Keep
 // field order identical to the historical derived PatchRow encoding.
@@ -101,17 +177,17 @@ impl From<WireRow<RowText>> for PatchRow {
 }
 impl Serialize for PatchRow {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        self.wire().serialize(s)
+        self.view().wire().serialize(s)
     }
 }
 impl fmt::Debug for PatchRow {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.wire().fmt(f)
+        self.view().wire().fmt(f)
     }
 }
 impl PartialEq for PatchRow {
     fn eq(&self, other: &Self) -> bool {
-        self.wire() == other.wire()
+        self.view().wire() == other.view().wire()
     }
 }
 impl Eq for PatchRow {}
@@ -155,7 +231,8 @@ mod tests {
         for text in ["neighbor", "雪", "next"] {
             builder.push(None, Some(1), text, LineEnding::Lf, RowKind::Added);
         }
-        let mut rows = builder.finish();
+        let mut finished = builder.finish();
+        let rows = finished.make_mut();
         let standalone = PatchRow::new(None, Some(1), "雪".into(), LineEnding::Lf, RowKind::Added);
         assert_eq!(rows[1], standalone);
         assert!(!format!("{:?}", rows[1]).contains("neighbor"));
@@ -163,7 +240,7 @@ mod tests {
         rows[1].set_text("x".repeat(65536).into());
         assert_eq!(rows[1].text().len(), 65536);
         assert_eq!(rows[0].text(), "neighbor");
-        drop(rows);
+        drop(finished);
         assert_eq!(saved.as_ref(), "雪");
     }
 }

@@ -328,7 +328,7 @@ fn unindexable_rows_still_use_the_frozen_patch() {
     let dir = tempfile::tempdir().unwrap();
     let db = Store::open(dir.path()).unwrap();
     let mut patch = snapshot().patch;
-    let rows = &mut patch.files[0].hunks[0].rows;
+    let rows = patch.files[0].hunks[0].rows.make_mut();
     let mut extra = rows[1].clone();
     extra.set_new_line(Some(3));
     rows.push(extra);

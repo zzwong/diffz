@@ -94,7 +94,7 @@ mod tests {
             old_count: rows.len() as u32,
             new_count: rows.len() as u32,
             section: String::new(),
-            rows,
+            rows: rows.into(),
         }
     }
 

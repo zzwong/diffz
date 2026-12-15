@@ -1,7 +1,7 @@
 //! Rich diff at block level for Markdown prose. Splits the rows of a patch into whole
 //! paragraph blocks a renderer draws using the states unchanged, added, removed, and changed.
 
-use crate::patch::{FileChange, Hunk, PatchRow, RowKind};
+use crate::patch::{FileChange, Hunk, RowKind, RowRef};
 use std::ops::Range;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,11 +136,11 @@ impl Side<'_> {
 fn build_side(
     hunk: &Hunk,
     keep: impl Fn(RowKind) -> bool,
-    num: impl Fn(&PatchRow) -> Option<u32>,
+    num: impl Fn(RowRef<'_>) -> Option<u32>,
 ) -> Side<'_> {
     let mut lines = vec![];
     let mut nums = vec![];
-    for row in &hunk.rows {
+    for row in hunk.rows.iter() {
         if keep(row.kind) {
             lines.push(row.text());
             // A kept row carries only its own side's line number.

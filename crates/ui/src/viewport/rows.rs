@@ -2,7 +2,7 @@
 //! records occupied positions and how many lines precede it. This costs
 //! 24 bytes per 64 positions, even when every line changes direction.
 use super::*;
-use diffz_core::patch::{FileChange, PatchRow};
+use diffz_core::patch::{FileChange, PatchRow, PatchRows};
 
 #[derive(Default, Clone)]
 struct Block {
@@ -81,7 +81,7 @@ impl Span {
     }
 }
 
-type Extra = HashMap<(usize, bool), Vec<PatchRow>>;
+type Extra = HashMap<(usize, bool), PatchRows>;
 
 #[derive(Default)]
 pub(crate) struct RowIndex {
@@ -120,10 +120,10 @@ impl RowIndex {
             let before = totals;
             let mut bytes = [0usize; 2];
             let mut first = [None, None];
-            let edge = |above| extra.get(&(h, above)).into_iter().flatten();
+            let edge = |above| extra.get(&(h, above)).into_iter().flat_map(PatchRows::iter);
             let mut overlap = 0;
             let mut previous = RowKind::Context;
-            for row in edge(true).chain(&hunk.rows).chain(edge(false)) {
+            for row in edge(true).chain(hunk.rows.iter()).chain(edge(false)) {
                 for (s, n) in [row.old_line(), row.new_line()].into_iter().enumerate() {
                     if let Some(line) = n {
                         first[s].get_or_insert(line);
@@ -258,7 +258,7 @@ impl SourceRows {
     ) {
         let extra = self.extra.entry((h, above)).or_default();
         let at = if above { 0 } else { extra.len() };
-        extra.splice(at..at, lines);
+        extra.make_mut().splice(at..at, lines);
         self.expanded = self
             .file(snapshot)
             .map(|f| Box::new(RowIndex::build(f, &self.extra)));
@@ -309,7 +309,7 @@ impl SourceRows {
         snapshot: &'a Snapshot,
         side: Side,
         index: usize,
-    ) -> Option<(&'a [PatchRow], usize)> {
+    ) -> Option<(&'a PatchRows, usize)> {
         let n = self.layout().ordinal(side, index)?;
         let unified = &self.index().unified;
         let row = if self.split {
@@ -393,6 +393,25 @@ mod tests {
     use diffz_core::patch::parse_patch;
 
     #[test]
+    fn distant_jump_and_word_pair_crossing_page_boundary() {
+        let body =
+            "+added\n".repeat(1024) + &" same\n".repeat(1023) + "-let x = old;\n+let x = new;\n";
+        let input = format!("diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,1024 +1,2048 @@\n{body}");
+        let patch = parse_patch(input.as_bytes(), Default::default()).unwrap();
+        let snapshot = Snapshot::new("test".into(), patch, None, vec![]);
+        let file = &snapshot.patch.files[0];
+        for split in [true, false] {
+            let source = SourceRows::new(&snapshot, &file.id, split);
+            let expected = presentation::rows(file, split);
+            let last = expected.len() - 1;
+            assert!(!expected[last].cell(Side::Right).unwrap().intra.is_empty());
+            for i in [last, 1, 1024, last - 1, 1025, last] {
+                assert_eq!(source.get(&snapshot, i).unwrap(), expected[i]);
+            }
+        }
+    }
+
+    #[test]
     fn distant_cells_survive_empty_blocks_and_changes_in_direction() {
         let mut body = String::new();
         let (mut old, mut new) = (0, 0);
@@ -438,13 +457,13 @@ mod tests {
         let patch = parse_patch(b"diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,2 +1,2 @@\n x\n-old\n+new\n@@ -5,0 +5,1 @@\n+only\n", Default::default()).unwrap();
         let mut file = patch.files.into_iter().next().unwrap();
         let limit = diffz_core::registry::HIGHLIGHT_LIMIT;
-        file.hunks[0].rows[1].set_text("a".repeat(limit - 2).into());
-        file.hunks[0].rows[2].set_text("b".repeat(limit - 1).into());
+        file.hunks[0].rows.make_mut()[1].set_text("a".repeat(limit - 2).into());
+        file.hunks[0].rows.make_mut()[2].set_text("b".repeat(limit - 1).into());
         let rows = super::RowIndex::new(&file);
         assert_eq!(rows.highlight, [[true, false], [false, true]]);
         assert_eq!(rows.syntax_bytes, 2 * limit + 8);
         assert!(rows.has_highlight);
-        file.hunks[0].rows[1].set_text("a".repeat(limit).into());
+        file.hunks[0].rows.make_mut()[1].set_text("a".repeat(limit).into());
         file.hunks.truncate(1);
         assert!(!super::RowIndex::new(&file).has_highlight);
     }

@@ -1,17 +1,21 @@
 //! Hunk-local storage for immutable source text.
-use super::{LineEnding, PatchRow, RowKind};
+use super::{
+    LineEnding, PatchRow, PatchRows, RowKind,
+    pages::{PAGE, Page, Spans},
+};
 use serde::{Deserialize, Serialize};
 use std::{borrow::Borrow, fmt, ops::Deref, sync::Arc};
 
 // Every nonempty slice ends at a positive offset. A zero end denotes
 // standalone text of any length, including lines larger than a block.
 const BLOCK: usize = u16::MAX as usize;
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Span {
-    start: u16,
-    end: u16,
+    pub(super) start: u16,
+    pub(super) end: u16,
 }
 impl Span {
+    #[inline]
     pub(super) fn get(self, block: &str) -> &str {
         if self.end == 0 {
             block
@@ -89,13 +93,14 @@ impl<'de> Deserialize<'de> for RowText {
 /// string. Attach its shared owner before exposing any rows to callers.
 #[derive(Default)]
 pub struct RowBuilder {
+    pages: Vec<Page>,
     rows: Vec<PatchRow>,
     bytes: String,
     first: usize,
 }
 impl RowBuilder {
     pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
+        self.pages.is_empty() && self.rows.is_empty()
     }
 
     fn seal(&mut self) {
@@ -112,6 +117,26 @@ impl RowBuilder {
         self.first = self.rows.len();
     }
 
+    fn push_page(&mut self) {
+        // A single pending block needs just one Arc. Decide before
+        // attaching an owner to every row and immediately dropping it.
+        let page = if self.first == 0
+            && let Some(spans) = Spans::pending(&self.rows)
+        {
+            self.rows.truncate(1);
+            self.seal();
+            Page::Run {
+                first: self.rows.pop().unwrap(),
+                spans,
+            }
+        } else {
+            self.seal();
+            Page::Literal(std::mem::take(&mut self.rows).into_boxed_slice())
+        };
+        self.pages.push(page);
+        self.first = 0;
+    }
+
     pub fn push(
         &mut self,
         old_line: Option<u32>,
@@ -120,6 +145,11 @@ impl RowBuilder {
         ending: LineEnding,
         kind: RowKind,
     ) {
+        // Keep the last row mutable until the following line excludes
+        // a no-newline marker, including at an exact page boundary.
+        if self.rows.len() == PAGE {
+            self.push_page();
+        }
         let text = if text.is_empty() {
             RowText::default()
         } else if text.len() > BLOCK {
@@ -157,9 +187,14 @@ impl RowBuilder {
         self.rows.last_mut()
     }
 
-    pub fn finish(mut self) -> Vec<PatchRow> {
-        self.seal();
-        self.rows
+    pub fn finish(mut self) -> PatchRows {
+        if self.pages.is_empty() {
+            self.seal();
+            return self.rows.into();
+        }
+        let len = self.pages.len() * PAGE + self.rows.len();
+        self.push_page();
+        PatchRows::paged(self.pages, len)
     }
 }
 
@@ -167,10 +202,10 @@ impl RowBuilder {
 // release the individual strings as they go. Reuse PatchRow's schema.
 pub(super) fn deserialize_rows<'de, D: serde::Deserializer<'de>>(
     d: D,
-) -> Result<Vec<PatchRow>, D::Error> {
+) -> Result<PatchRows, D::Error> {
     struct Rows;
     impl<'de> serde::de::Visitor<'de> for Rows {
-        type Value = Vec<PatchRow>;
+        type Value = PatchRows;
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             f.write_str("an array of patch rows")
         }
@@ -208,7 +243,8 @@ mod tests {
                 RowKind::Added,
             );
         }
-        let rows = builder.finish();
+        let mut finished = builder.finish();
+        let rows = finished.make_mut();
         assert_eq!(rows.len(), lines.len());
         for (row, line) in rows.iter().zip(lines) {
             assert_eq!(row.text(), line);
@@ -227,7 +263,7 @@ mod tests {
         assert!(!Arc::ptr_eq(owner(6), owner(7)));
         assert_eq!(owner(7).len(), "β雪".len());
         let slice = rows[2].shared_text();
-        drop(rows);
+        drop(finished);
         assert_eq!(slice.as_ref(), "β");
     }
 
@@ -253,11 +289,11 @@ mod tests {
         let saved = serde_json::to_vec(&h).unwrap();
         let restored: Hunk = serde_json::from_slice(&saved).unwrap();
         assert_eq!(h, restored);
-        assert_eq!(restored.rows[0].text(), "different");
-        assert_eq!(restored.rows[1].text(), "same");
+        assert_eq!(restored.rows.at(0).text(), "different");
+        assert_eq!(restored.rows.at(1).text(), "same");
         assert_eq!(
-            restored.rows[1].text().as_ptr(),
-            restored.rows[2].text().as_ptr()
+            restored.rows.at(1).text().as_ptr(),
+            restored.rows.at(2).text().as_ptr()
         );
         assert_eq!(serde_json::to_vec(&restored).unwrap(), saved);
     }

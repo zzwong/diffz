@@ -432,7 +432,7 @@ fn pinned_patch_needs_an_exact_pr_listing_and_an_unchanged_capture() {
         }
         let snapshot = result.unwrap();
         assert_eq!(
-            snapshot.patch.files[0].hunks[0].rows[2].text(),
+            snapshot.patch.files[0].hunks[0].rows.at(2).text(),
             if mode == "exact" { "candidate" } else { "new" },
             "{mode}: {trace}"
         );
@@ -552,7 +552,7 @@ fn reopening_a_pinned_pr_reuses_only_the_patch_after_a_live_proof() {
         );
         if mode != "hit" {
             assert_eq!(
-                current.patch.files[0].hunks[0].rows[2].text(),
+                current.patch.files[0].hunks[0].rows.at(2).text(),
                 "fresh",
                 "{mode}: {trace}"
             );
@@ -1523,7 +1523,7 @@ fn saved_excerpt_needs_public_visibility_and_does_not_replace_fresh_capture() {
         };
         assert!(!current.overview.github_public);
         assert_eq!(current.title, "Changed · o/r #1");
-        assert_eq!(current.patch.files[0].hunks[0].rows[1].text(), long);
+        assert_eq!(current.patch.files[0].hunks[0].rows.at(1).text(), long);
         if visible {
             let preview = rx.try_recv().unwrap();
             assert_eq!(preview.revision, "o/r #1 · bbbbbbbb");

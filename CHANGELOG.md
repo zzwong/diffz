@@ -20,6 +20,12 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Large, regular hunks reconstruct source rows on demand. Saved patches
+  keep their format. In `diffz-core`, `Hunk::rows` and `RowBuilder::finish`
+  now use `PatchRows`. Use `.into()` on an existing row vector. Access
+  borrowed `RowRef` values with `iter()`, `get(i)` or `at(i)`. Use
+  `row.into_owned()` to keep one row, `PatchRow::view()` to borrow one,
+  and `rows.make_mut()` to expand a hunk for editing.
 - Large reviews use less memory by sharing source text and compacting each
   patch row. Existing saves keep the same format and IDs. In `diffz-core`,
   construct rows with `PatchRow::new` and read them with `old_line()`,

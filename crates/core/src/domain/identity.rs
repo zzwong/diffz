@@ -1,6 +1,6 @@
 //! Stream canonical snapshot IDs. Only hunk rows use a specialized encoder.
-use super::{LineEnding, PatchRow, Serialize, Sha256};
-use crate::patch::{PatchReport, RowKind};
+use super::{LineEnding, Serialize, Sha256};
+use crate::patch::{PatchReport, PatchRows, RowKind};
 use sha2::Digest;
 use std::io::{self, Write};
 
@@ -20,7 +20,7 @@ impl<F: FnMut(&[u8])> Write for Sink<F> {
 // still use the normal JSON encoding. Ordinary saves always derive the rows.
 const ROWS: &[u8] = b"diffz.hunk.rows";
 pub(crate) fn serialize_rows<S: serde::Serializer>(
-    rows: &[PatchRow],
+    rows: &PatchRows,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     if super::serializing_identity() {
@@ -30,7 +30,7 @@ pub(crate) fn serialize_rows<S: serde::Serializer>(
 }
 
 struct Source<I>(I);
-impl<'a, I: Iterator<Item = &'a [PatchRow]>> serde_json::ser::Formatter for Source<I> {
+impl<'a, I: Iterator<Item = &'a PatchRows>> serde_json::ser::Formatter for Source<I> {
     fn write_byte_array<W: ?Sized + Write>(&mut self, w: &mut W, value: &[u8]) -> io::Result<()> {
         if value != ROWS {
             return serde_json::ser::CompactFormatter.write_byte_array(w, value);
@@ -74,7 +74,7 @@ pub(super) fn digest_json_part(
         let mut groups = patch
             .files
             .iter()
-            .flat_map(|f| f.hunks.iter().map(|h| h.rows.as_slice()));
+            .flat_map(|f| f.hunks.iter().map(|h| &h.rows));
         let mut serializer = serde_json::Serializer::with_formatter(writer, Source(&mut groups));
         (origin, patch, remote)
             .serialize(&mut serializer)

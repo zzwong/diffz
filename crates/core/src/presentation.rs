@@ -9,7 +9,7 @@ pub struct Cell {
     pub intra: Vec<std::ops::Range<usize>>,
 }
 impl Cell {
-    pub fn from(r: &PatchRow, side: Side) -> Option<Self> {
+    pub fn from(r: RowRef<'_>, side: Side) -> Option<Self> {
         Some(Self {
             number: r.number(side)?,
             text: r.shared_text(),
@@ -107,7 +107,7 @@ pub fn unmarked_rows(file: &FileChange, split: bool) -> Vec<DisplayRow> {
     for h in &file.hunks {
         out.push(hunk_header(h));
         if !split {
-            for r in &h.rows {
+            for r in h.rows.iter() {
                 out.push(DisplayRow::Line {
                     left: if r.kind == RowKind::Removed {
                         Cell::from(r, Side::Left)
@@ -126,26 +126,26 @@ pub fn unmarked_rows(file: &FileChange, split: bool) -> Vec<DisplayRow> {
         } else {
             let mut i = 0;
             while i < h.rows.len() {
-                let r = &h.rows[i];
+                let r = h.rows.at(i);
                 if r.kind == RowKind::Removed {
                     let start = i;
-                    while i < h.rows.len() && h.rows[i].kind == RowKind::Removed {
+                    while i < h.rows.len() && h.rows.at(i).kind == RowKind::Removed {
                         i += 1
                     }
                     let mid = i;
-                    while i < h.rows.len() && h.rows[i].kind == RowKind::Added {
+                    while i < h.rows.len() && h.rows.at(i).kind == RowKind::Added {
                         i += 1
                     }
                     let end = i;
                     for p in 0..(mid - start).max(end - mid) {
                         out.push(DisplayRow::Line {
                             left: if start + p < mid {
-                                Cell::from(&h.rows[start + p], Side::Left)
+                                Cell::from(h.rows.at(start + p), Side::Left)
                             } else {
                                 None
                             },
                             right: if mid + p < end {
-                                Cell::from(&h.rows[mid + p], Side::Right)
+                                Cell::from(h.rows.at(mid + p), Side::Right)
                             } else {
                                 None
                             },
@@ -196,23 +196,30 @@ pub fn rows(file: &FileChange, split: bool) -> Vec<DisplayRow> {
     out
 }
 /// Only short, balanced replacement runs have a corresponding line for word marks.
-pub fn word_pairs(hunk: &Hunk) -> impl Iterator<Item = (&PatchRow, &PatchRow)> {
-    replacement_runs(hunk).flat_map(|(old, new)| old.iter().zip(new))
+pub fn word_pairs(hunk: &Hunk) -> impl Iterator<Item = (RowRef<'_>, RowRef<'_>)> {
+    replacement_runs(hunk).flat_map(move |(start, len)| {
+        (start..start + len).map(move |i| (hunk.rows.at(i), hunk.rows.at(i + len)))
+    })
 }
 
-fn replacement_runs(hunk: &Hunk) -> impl Iterator<Item = (&[PatchRow], &[PatchRow])> {
-    hunk.rows
-        .chunk_by(|a, b| {
-            matches!(
-                (a.kind, b.kind),
-                (RowKind::Removed, RowKind::Removed | RowKind::Added)
-                    | (RowKind::Added, RowKind::Added)
-            )
-        })
-        .filter_map(|run| {
-            let (old, new) = run.split_at(run.partition_point(|row| row.kind == RowKind::Removed));
-            (old.len() == new.len() && old.len() <= WORD_LIMIT).then_some((old, new))
-        })
+fn replacement_runs(hunk: &Hunk) -> impl Iterator<Item = (usize, usize)> + '_ {
+    let mut rows = hunk.rows.iter().enumerate().peekable();
+    std::iter::from_fn(move || {
+        loop {
+            let (start, _) = rows.find(|(_, r)| r.kind == RowKind::Removed)?;
+            let mut removed = 1;
+            while rows.next_if(|(_, r)| r.kind == RowKind::Removed).is_some() {
+                removed += 1;
+            }
+            let mut added = 0;
+            while rows.next_if(|(_, r)| r.kind == RowKind::Added).is_some() {
+                added += 1;
+            }
+            if removed == added && removed <= WORD_LIMIT {
+                return Some((start, removed));
+            }
+        }
+    })
 }
 
 const WORD_LIMIT: usize = 32;
@@ -220,23 +227,35 @@ const WORD_LIMIT: usize = 32;
 /// Find the same pair as `word_pairs` without indexing the rest of the hunk.
 /// Only the boundary between removals and additions can be a match. Read
 /// one extra row on either side to reject runs longer than the limit.
-pub fn word_pair_at(rows: &[PatchRow], i: usize) -> Option<(&PatchRow, &PatchRow)> {
+pub fn word_pair_at(rows: &PatchRows, i: usize) -> Option<(RowRef<'_>, RowRef<'_>)> {
+    let (old, new) = word_pair_offsets(rows.len(), i, |n| rows.at(n).kind)?;
+    Some((rows.at(old), rows.at(new)))
+}
+
+fn word_pair_offsets(
+    len: usize,
+    i: usize,
+    kind_at: impl Fn(usize) -> RowKind,
+) -> Option<(usize, usize)> {
+    if i >= len {
+        return None;
+    }
+    // Bound the indices before decoding. Reversing take(end) over a
+    // mapped iterator can evaluate the entire suffix just to skip it.
     let leading = |start: usize, kind| {
-        rows[start..]
-            .iter()
+        (start..len)
             .take(WORD_LIMIT + 1)
-            .take_while(|r| r.kind == kind)
+            .take_while(|&n| kind_at(n) == kind)
             .count()
     };
     let trailing = |end: usize, kind| {
-        rows[..end]
-            .iter()
+        (0..end)
             .rev()
             .take(WORD_LIMIT + 1)
-            .take_while(|r| r.kind == kind)
+            .take_while(|&n| kind_at(n) == kind)
             .count()
     };
-    let mid = match rows.get(i)?.kind {
+    let mid = match kind_at(i) {
         RowKind::Context => return None,
         RowKind::Removed => i + leading(i, RowKind::Removed),
         RowKind::Added => i + 1 - trailing(i + 1, RowKind::Added),
@@ -246,7 +265,23 @@ pub fn word_pair_at(rows: &[PatchRow], i: usize) -> Option<(&PatchRow, &PatchRow
         return None;
     }
     let old = if i < mid { i } else { i - len };
-    Some((&rows[old], &rows[old + len]))
+    Some((old, old + len))
+}
+
+#[test]
+fn word_pair_work_is_bounded_at_either_end_of_a_large_hunk() {
+    for i in [0, 12, 249_999, 499_999] {
+        for kind in [RowKind::Removed, RowKind::Added] {
+            let calls = std::cell::Cell::new(0);
+            let pair = word_pair_offsets(500_000, i, |n| {
+                calls.set(calls.get() + 1);
+                assert!(i.abs_diff(n) <= 2 * WORD_LIMIT + 1);
+                kind
+            });
+            assert_eq!(pair, None);
+            assert!(calls.get() <= 1 + 3 * (WORD_LIMIT + 1));
+        }
+    }
 }
 
 /// Source line numbers survive reflow and inserting context at hunk edges.
@@ -265,12 +300,13 @@ impl WordRuns {
         Self(
             file.hunks
                 .iter()
-                .flat_map(replacement_runs)
-                .filter_map(|(old, new)| {
-                    Some(WordRun {
-                        old: old.first()?.old_line()?,
-                        new: new.first()?.new_line()?,
-                        len: old.len() as u32,
+                .flat_map(|h| {
+                    replacement_runs(h).filter_map(move |(start, len)| {
+                        Some(WordRun {
+                            old: h.rows.at(start).old_line()?,
+                            new: h.rows.at(start + len).new_line()?,
+                            len: len as u32,
+                        })
                     })
                 })
                 .collect(),
@@ -358,7 +394,7 @@ pub fn find(snapshot: &Snapshot, query: &str, limit: usize) -> Vec<SearchHit> {
     let mut out = vec![];
     for f in &snapshot.patch.files {
         for h in &f.hunks {
-            for r in &h.rows {
+            for r in h.rows.iter() {
                 let side = if r.kind == RowKind::Removed {
                     Side::Left
                 } else {
