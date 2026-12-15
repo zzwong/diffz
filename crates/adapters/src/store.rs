@@ -1,4 +1,5 @@
 //! SQLite stores durable acknowledgements. One file lock keeps concurrent UI writers apart.
+mod draft_index;
 mod history;
 #[cfg(test)]
 mod history_tests;
@@ -9,6 +10,7 @@ use diffz_core::{
     review::*,
     review_details::{BlameRead, Blamed, PendingChecks, releases_key, reviewed_progress},
 };
+use draft_index::DraftIndex;
 use fs2::FileExt;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::{
@@ -70,16 +72,18 @@ enum SnapshotWrite<'a> {
     Install(&'a Cancellation),
 }
 
-// Keep only one draft ID, never the body or snapshot. The previous row
-// supplies the exact range and must still pass every edit check.
-struct ValidatedDraft {
-    id: DraftId,
+// Access only while holding the connection lock. Neither the previous draft
+// body nor a second copy of the frozen snapshot stays in memory.
+#[derive(Default)]
+struct DraftValidation {
+    draft: Option<DraftId>,
+    index: Option<DraftIndex>,
     changes: u64,
     data_version: i64,
 }
 
 pub struct Store {
-    validated_draft: Mutex<Option<ValidatedDraft>>,
+    validation: Mutex<DraftValidation>,
     conn: Mutex<Connection>,
     _lock: File,
     pub directory: PathBuf,
@@ -156,7 +160,7 @@ impl Store {
         history::migrate(&tx)?;
         tx.commit()?;
         let s = Self {
-            validated_draft: Mutex::new(None),
+            validation: Mutex::default(),
             conn: Mutex::new(c),
             _lock: lock,
             directory: dir.to_path_buf(),
@@ -203,6 +207,44 @@ impl Store {
             .lock()
             .map_err(|_| "draft store lock was poisoned".into())
     }
+    fn validation(&self) -> Result<std::sync::MutexGuard<'_, DraftValidation>> {
+        self.validation
+            .lock()
+            .map_err(|_| "draft validation lock was poisoned".into())
+    }
+
+    // Bind the index to the transaction that verified its source. Publish
+    // only after a successful commit, still under the connection lock.
+    fn commit_snapshot(
+        &self,
+        tx: rusqlite::Transaction<'_>,
+        index: Option<DraftIndex>,
+    ) -> Result<()> {
+        let data_version = tx.pragma_query_value(None, "data_version", |r| r.get(0))?;
+        let changes = tx.total_changes();
+        let mut validation = self.validation()?;
+        tx.commit()?;
+        *validation = DraftValidation {
+            index,
+            changes,
+            data_version,
+            draft: None,
+        };
+        Ok(())
+    }
+
+    // Promotion and view saves change recency or marks, never patch data.
+    // Carry a current index across these writes without reviving a stale one.
+    fn commit_view(&self, tx: rusqlite::Transaction<'_>, before: u64) -> Result<()> {
+        let mut validation = self.validation()?;
+        let changes = tx.total_changes();
+        tx.commit()?;
+        if validation.changes == before {
+            validation.changes = changes;
+        }
+        Ok(())
+    }
+
     pub fn put_snapshot(&self, s: &Snapshot) -> Result<()> {
         self.write_snapshot(s, SnapshotWrite::Save)
     }
@@ -284,6 +326,7 @@ impl Store {
             .filter(|p| p.get().is_none());
         // Encoding a large patch must not hold up settings and other readers of the store.
         let data = encode_snapshot(s)?;
+        let index = DraftIndex::new(s);
         let mut c = self.db()?;
         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
         // Even a session without a view owns its metadata. An interrupted first open,
@@ -365,8 +408,7 @@ impl Store {
         {
             return Err("Opening cancelled.".into());
         }
-        tx.commit()?;
-        Ok(())
+        self.commit_snapshot(tx, index)
     }
     fn index_files(c: &Connection, s: &Snapshot) -> Result<()> {
         let ids: Vec<_> = s.patch.files.iter().map(|f| &f.id.0).collect();
@@ -478,7 +520,11 @@ impl Store {
         Ok(candidate.and_then(|(id, raw)| Self::decode_snapshot(&id, raw, 8 << 20).ok()))
     }
     pub fn snapshot(&self, id: &SnapshotId) -> Result<Snapshot> {
-        Self::snapshot_with_blame(&*self.db()?, id)
+        let mut c = self.db()?;
+        let tx = c.transaction()?;
+        let s = Self::snapshot_with_blame(&tx, id)?;
+        self.commit_snapshot(tx, DraftIndex::new(&s))?;
+        Ok(s)
     }
 
     fn snapshot_with_blame(c: &Connection, id: &SnapshotId) -> Result<Snapshot> {
@@ -497,6 +543,17 @@ impl Store {
                 .insert(path, Some(serde_json::from_str::<Vec<Blamed>>(&data)?));
         }
         Ok(s)
+    }
+    fn validate_location(c: &Connection, index: Option<&DraftIndex>, d: &Draft) -> Result<()> {
+        if index.is_some_and(|index| index.covers(d)) {
+            return Ok(());
+        }
+        let s = Self::snapshot_with_blame(c, &d.snapshot)?;
+        let f = s.file(&d.file).ok_or("draft file is absent")?;
+        if !d.is_file_level() && !f.eligible(d.side, d.start_line, d.line) {
+            return Err("the draft range does not exist in the frozen patch".into());
+        }
+        Ok(())
     }
     pub fn save_draft(&self, mut d: Draft) -> Result<u64> {
         if d.version == 0 || d.version > i64::MAX as u64 || d.body.len() > 1024 * 1024 {
@@ -538,33 +595,22 @@ impl Store {
         // covers writes on this connection, data_version commits by others.
         // A miss validates the frozen source in this same transaction.
         let data_version: i64 = tx.pragma_query_value(None, "data_version", |r| r.get(0))?;
-        let mut validated = self
-            .validated_draft
-            .lock()
-            .map_err(|_| "draft validation lock was poisoned")?;
-        let hit = old.is_some()
-            && validated.as_ref().is_some_and(|previous| {
-                previous.id == d.id
-                    && previous.changes == tx.total_changes()
-                    && previous.data_version == data_version
-            });
+        let mut validation = self.validation()?;
+        if validation.changes != tx.total_changes() || validation.data_version != data_version {
+            *validation = DraftValidation::default();
+        }
+        let hit = old.is_some() && validation.draft.as_ref() == Some(&d.id);
         if !hit {
-            let s = Self::snapshot_with_blame(&tx, &d.snapshot)?;
-            let f = s.file(&d.file).ok_or("draft file is absent")?;
-            if !d.is_file_level() && !f.eligible(d.side, d.start_line, d.line) {
-                return Err("the draft range does not exist in the frozen patch".into());
-            }
+            Self::validate_location(&tx, validation.index.as_ref(), &d)?;
         }
         d.saved_version = d.version;
         let raw = serde_json::to_string(&d)?;
         tx.execute("INSERT INTO drafts(id,snapshot_id,version,data,published) VALUES(?1,?2,?3,?4,0) ON CONFLICT(id) DO UPDATE SET version=excluded.version,data=excluded.data",params![d.id.0,d.snapshot.0,d.version as i64,raw])?;
         Self::keep_session(&tx, &d.snapshot)?;
         tx.commit()?;
-        *validated = Some(ValidatedDraft {
-            id: d.id,
-            changes: c.total_changes(),
-            data_version,
-        });
+        validation.draft = Some(d.id);
+        validation.changes = c.total_changes();
+        validation.data_version = data_version;
         Ok(d.version)
     }
     pub fn discard_draft(&self, id: &DraftId, version: u64) -> Result<()> {
@@ -590,10 +636,10 @@ impl Store {
     pub fn save_view(&self, id: &SnapshotId, v: &SavedView) -> Result<()> {
         let mut c = self.db()?;
         let tx = c.transaction()?;
+        let before = tx.total_changes();
         tx.execute("INSERT INTO views(snapshot_id,revision,data) VALUES(?1,?2,?3) ON CONFLICT(snapshot_id) DO UPDATE SET revision=excluded.revision,data=excluded.data WHERE excluded.revision >= views.revision",params![id.0,v.revision.min(i64::MAX as u64) as i64,serde_json::to_string(v)?])?;
         Self::keep_session(&tx, id)?;
-        tx.commit()?;
-        Ok(())
+        self.commit_view(tx, before)
     }
     pub fn view(&self, id: &SnapshotId) -> Result<SavedView> {
         let raw: Option<String> = self
@@ -675,13 +721,13 @@ impl Store {
     ) -> Result<()> {
         let mut c = self.db()?;
         let tx = c.transaction()?;
+        let before = tx.total_changes();
         Self::record_open(&tx, id)?;
         // The write can wait for SQLite after the snapshot has already loaded.
         if cancel.cancelled() {
             return Err("Opening cancelled.".into());
         }
-        tx.commit()?;
-        Ok(())
+        self.commit_view(tx, before)
     }
     // An acknowledged edit belongs to an installed reader even if its ordered
     // recency write failed. Never prune or reseed that session as a preview.

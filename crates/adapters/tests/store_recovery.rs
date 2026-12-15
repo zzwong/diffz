@@ -305,3 +305,50 @@ fn discarded_draft_cannot_authorize_an_invalid_new_range() {
     assert!(db.save_draft(d).is_err());
     assert!(db.drafts(&s.id).unwrap().is_empty());
 }
+
+#[test]
+fn first_save_after_resume_detects_external_damage_even_after_view_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = snapshot();
+    Store::open(dir.path()).unwrap().put_snapshot(&s).unwrap();
+    let db = Store::open(dir.path()).unwrap();
+    let loaded = db.snapshot(&s.id).unwrap();
+    rusqlite::Connection::open(dir.path().join("review.sqlite3"))
+        .unwrap()
+        .execute("UPDATE snapshots SET data='{}' WHERE id=?1", [&s.id.0])
+        .unwrap();
+    db.show_recent(&s.id).unwrap();
+    db.save_view(&s.id, &Default::default()).unwrap();
+    assert!(db.save_draft(draft(&loaded)).is_err());
+    assert!(db.drafts(&s.id).unwrap().is_empty());
+}
+
+#[test]
+fn unindexable_rows_still_use_the_frozen_patch() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Store::open(dir.path()).unwrap();
+    let mut patch = snapshot().patch;
+    let rows = &mut patch.files[0].hunks[0].rows;
+    let mut extra = rows[1].clone();
+    extra.new_line = Some(3);
+    rows.push(extra);
+    let s = Snapshot::new("gap".into(), patch, None, vec![]);
+    db.put_snapshot(&s).unwrap();
+    let mut d = draft(&s);
+    d.line = 3;
+    assert!(db.save_draft(d.clone()).is_err());
+    d.start_line = 3;
+    db.save_draft(d).unwrap();
+}
+
+#[test]
+fn pruning_before_first_save_invalidates_the_location() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Store::open(dir.path()).unwrap();
+    let s = snapshot();
+    db.put_snapshot(&s).unwrap();
+    assert_eq!(db.prune(0).unwrap(), 1);
+    assert!(db.save_draft(draft(&s)).is_err());
+    db.put_snapshot(&s).unwrap();
+    db.save_draft(draft(&s)).unwrap();
+}
