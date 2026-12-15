@@ -12,7 +12,7 @@ impl Cell {
     pub fn from(r: &PatchRow, side: Side) -> Option<Self> {
         Some(Self {
             number: r.number(side)?,
-            text: r.text.clone(),
+            text: r.shared_text(),
             ending: r.ending,
             kind: r.kind,
             intra: vec![],
@@ -120,7 +120,7 @@ pub fn unmarked_rows(file: &FileChange, split: bool) -> Vec<DisplayRow> {
                         None
                     },
                     unified: true,
-                    old_number: r.old_line,
+                    old_number: r.old_line(),
                 });
             }
         } else {
@@ -175,11 +175,11 @@ pub fn rows(file: &FileChange, split: bool) -> Vec<DisplayRow> {
     let mut words = std::collections::HashMap::new();
     for h in &file.hunks {
         for (old, new) in word_pairs(h) {
-            let (left, right) = crate::inline::word_diff(&old.text, &new.text);
-            if let Some(n) = old.old_line {
+            let (left, right) = crate::inline::word_diff(old.text(), new.text());
+            if let Some(n) = old.old_line() {
                 words.insert((Side::Left, n), left);
             }
-            if let Some(n) = new.new_line {
+            if let Some(n) = new.new_line() {
                 words.insert((Side::Right, n), right);
             }
         }
@@ -268,8 +268,8 @@ impl WordRuns {
                 .flat_map(replacement_runs)
                 .filter_map(|(old, new)| {
                     Some(WordRun {
-                        old: old.first()?.old_line?,
-                        new: new.first()?.new_line?,
+                        old: old.first()?.old_line()?,
+                        new: new.first()?.new_line()?,
                         len: old.len() as u32,
                     })
                 })
@@ -365,7 +365,7 @@ pub fn find(snapshot: &Snapshot, query: &str, limit: usize) -> Vec<SearchHit> {
                     Side::Right
                 };
                 let Some(line) = r.number(side) else { continue };
-                for (i, _) in r.text.match_indices(query) {
+                for (i, _) in r.text().match_indices(query) {
                     out.push(SearchHit {
                         file: f.id.clone(),
                         side,

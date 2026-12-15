@@ -78,7 +78,7 @@ pub fn highlight_hunk(
     let rows = hunk
         .rows
         .iter()
-        .filter_map(move |row| row.number(side).map(|n| (n, &*row.text)));
+        .filter_map(move |row| row.number(side).map(|n| (n, row.text())));
     // Apply the syntax budget before joining source lines into another buffer.
     let bytes = rows
         .clone()

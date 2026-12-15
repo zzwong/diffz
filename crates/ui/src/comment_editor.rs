@@ -247,7 +247,7 @@ impl Workbench {
             "> {}:{}\n> {}\n\n",
             file.display_path(),
             selection.end.line,
-            row.text.trim_end()
+            row.text().trim_end()
         );
         let at = quote.len();
         self.insert_slash_edit(Edit::caret(quote, at), window, cx);

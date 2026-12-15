@@ -124,11 +124,11 @@ impl RowIndex {
             let mut overlap = 0;
             let mut previous = RowKind::Context;
             for row in edge(true).chain(&hunk.rows).chain(edge(false)) {
-                for (s, n) in [row.old_line, row.new_line].into_iter().enumerate() {
+                for (s, n) in [row.old_line(), row.new_line()].into_iter().enumerate() {
                     if let Some(line) = n {
                         first[s].get_or_insert(line);
                         totals[s] += 1;
-                        bytes[s] += row.text.len() + 1;
+                        bytes[s] += row.text().len() + 1;
                     }
                 }
                 index.unified.put(index.unified.len, row.kind);
@@ -342,7 +342,7 @@ impl SourceRows {
     ) -> Option<&'a str> {
         let (i, _) = self.position(side, line)?;
         let (rows, offset) = self.source(snapshot, side, i)?;
-        Some(&rows.get(offset)?.text)
+        Some(rows.get(offset)?.text())
     }
 
     pub(super) fn get(&self, snapshot: &Snapshot, index: usize) -> Option<DisplayRow> {
@@ -366,7 +366,7 @@ impl SourceRows {
         if let Some((rows, i)) = left_source.or(right_source)
             && let Some((old, new)) = presentation::word_pair_at(rows, i)
         {
-            let (removed, added) = diffz_core::inline::word_diff(&old.text, &new.text);
+            let (removed, added) = diffz_core::inline::word_diff(old.text(), new.text());
             if let Some(c) = &mut left {
                 c.intra = removed;
             }
@@ -438,13 +438,13 @@ mod tests {
         let patch = parse_patch(b"diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,2 +1,2 @@\n x\n-old\n+new\n@@ -5,0 +5,1 @@\n+only\n", Default::default()).unwrap();
         let mut file = patch.files.into_iter().next().unwrap();
         let limit = diffz_core::registry::HIGHLIGHT_LIMIT;
-        file.hunks[0].rows[1].text = "a".repeat(limit - 2).into();
-        file.hunks[0].rows[2].text = "b".repeat(limit - 1).into();
+        file.hunks[0].rows[1].set_text("a".repeat(limit - 2).into());
+        file.hunks[0].rows[2].set_text("b".repeat(limit - 1).into());
         let rows = super::RowIndex::new(&file);
         assert_eq!(rows.highlight, [[true, false], [false, true]]);
         assert_eq!(rows.syntax_bytes, 2 * limit + 8);
         assert!(rows.has_highlight);
-        file.hunks[0].rows[1].text = "a".repeat(limit).into();
+        file.hunks[0].rows[1].set_text("a".repeat(limit).into());
         file.hunks.truncate(1);
         assert!(!super::RowIndex::new(&file).has_highlight);
     }

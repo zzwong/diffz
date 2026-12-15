@@ -22,7 +22,7 @@ pub(super) fn preview(
     let rows = hunk
         .rows
         .iter()
-        .filter_map(|r| r.number(side).map(|n| (n, &*r.text)));
+        .filter_map(|r| r.number(side).map(|n| (n, r.text())));
     // Never show colors for a side excluded from the final highlight pass.
     let mut remaining = crate::registry::HIGHLIGHT_LIMIT + 1;
     for (_, text) in rows.clone() {
@@ -78,12 +78,14 @@ mod tests {
         let rows = text
             .lines()
             .enumerate()
-            .map(|(i, line)| PatchRow {
-                old_line: Some(70_000 + i as u32),
-                new_line: Some(100 + i as u32),
-                text: line.into(),
-                ending: LineEnding::Lf,
-                kind: RowKind::Context,
+            .map(|(i, line)| {
+                PatchRow::new(
+                    Some(70_000 + i as u32),
+                    Some(100 + i as u32),
+                    line.into(),
+                    LineEnding::Lf,
+                    RowKind::Context,
+                )
             })
             .collect::<Vec<_>>();
         Hunk {

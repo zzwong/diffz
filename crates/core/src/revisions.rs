@@ -203,7 +203,7 @@ pub fn from_patch(file: &FileChange, side: Side) -> Option<FileRead> {
     }
     let mut text = String::new();
     for row in &hunk.rows {
-        text.push_str(&row.text);
+        text.push_str(row.text());
         text.push_str(std::str::from_utf8(row.ending.bytes()).unwrap_or_default());
     }
     if text.len() > MAX_FILE_BYTES {

@@ -1967,7 +1967,7 @@ fn passive_pages_move_focus_but_wheel_reading_keeps_the_thread_opener(cx: &mut T
 #[gpui_kit::test]
 fn clicking_a_different_opener_returns_to_that_control(cx: &mut TestAppContext) {
     let mut review = threaded_review();
-    review.snapshot.patch.files[0].hunks[0].rows[1].text = "new".into();
+    review.snapshot.patch.files[0].hunks[0].rows[1].set_text("new".into());
     let (app, visual) = narrow_comments(review, cx);
     visual.update(|w, cx| {
         let second = ("overview-thread", 1usize);

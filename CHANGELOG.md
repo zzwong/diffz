@@ -20,10 +20,12 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- Large reviews share source text across rows to reduce memory use. In
-  `diffz-core`, `PatchRow::text` and `presentation::Cell::text` now use
-  `patch::RowText` in place of `Arc<str>`. Read it as `&str` or construct it
-  from a string with `.into()`. Existing saves keep the same format and IDs.
+- Large reviews use less memory by sharing source text and compacting each
+  patch row. Existing saves keep the same format and IDs. In `diffz-core`,
+  construct rows with `PatchRow::new` and read them with `old_line()`,
+  `new_line()` and `text()`. Use the matching setters for edits.
+  `shared_text()` and `presentation::Cell::text` use `patch::RowText`,
+  which accepts strings via `.into()` and dereferences to `str`.
 
 ## [0.4.2] - 2026-12-06
 

@@ -878,12 +878,14 @@ fn only_added_rows_take_a_release() {
     };
     let blamed = attribute(&releases, &[(1, 10, "b".into())]);
     overview.blame.insert("f.rs".into(), Some(blamed));
-    let row = |kind, old_line, new_line| PatchRow {
-        old_line,
-        new_line,
-        text: "x".into(),
-        ending: diffz_core::domain::LineEnding::Lf,
-        kind,
+    let row = |kind, old_line, new_line| {
+        PatchRow::new(
+            old_line,
+            new_line,
+            "x".into(),
+            diffz_core::domain::LineEnding::Lf,
+            kind,
+        )
     };
     let added = row(RowKind::Added, None, Some(3));
     assert_eq!(
@@ -938,7 +940,7 @@ fn blame_is_wanted_once_per_file_and_only_across_releases() {
         .iter()
         .flat_map(|h| &h.rows)
         .filter(|r| r.kind == diffz_core::patch::RowKind::Added)
-        .filter_map(|r| r.new_line)
+        .filter_map(|r| r.new_line())
         .collect();
     assert_eq!(
         blame_span(&overview, file),

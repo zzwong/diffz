@@ -611,7 +611,7 @@ impl Viewport {
             .snapshot
             .file(&self.file)
             .and_then(|f| f.line(point.side, point.line))
-            .map_or(0, |r| r.text.len());
+            .map_or(0, |r| r.text().len());
         self.selection = Some(SourceSelection { start: point, end });
         self.hunk_target = None;
     }

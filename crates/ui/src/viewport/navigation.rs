@@ -310,12 +310,14 @@ impl Viewport {
         let rows = lines
             .into_iter()
             .enumerate()
-            .map(|(i, text)| diffz_core::patch::PatchRow {
-                old_line: Some(old + i as u32),
-                new_line: Some(new + i as u32),
-                text: text.into(),
-                ending: LineEnding::Lf,
-                kind: RowKind::Context,
+            .map(|(i, text)| {
+                diffz_core::patch::PatchRow::new(
+                    Some(old + i as u32),
+                    Some(new + i as u32),
+                    text.into(),
+                    LineEnding::Lf,
+                    RowKind::Context,
+                )
             })
             .collect();
         self.rows.insert(&self.snapshot, hunk, above, rows);

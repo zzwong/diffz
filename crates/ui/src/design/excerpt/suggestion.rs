@@ -75,7 +75,7 @@ impl Suggestions {
         cost += 128 * text.lines().count();
         if let Some((src, located)) = original {
             for row in located.rows(&src.snapshot) {
-                cost += 128 + row.text.len();
+                cost += 128 + row.text().len();
                 if cost > self.remaining.get() {
                     return false;
                 }
@@ -183,7 +183,7 @@ impl SuggestedChange {
             let spans = state.as_ref().and_then(|v| v.read(cx).lines.get(&n));
             line(
                 change,
-                &row.text,
+                row.text(),
                 // Even a removal at EOF needs a separator before the additions.
                 if row.ending == diffz_core::domain::LineEnding::CrLf {
                     "\r\n"
@@ -404,7 +404,7 @@ mod tests {
                 5,
             );
             let exact = src.lines(src.start, src.end).unwrap();
-            let text: Vec<_> = exact.rows(&snapshot).map(|row| &*row.text).collect();
+            let text: Vec<_> = exact.rows(&snapshot).map(|row| row.text()).collect();
             assert_eq!(text, ["one", middle, "", "last"]);
             let reader = Suggestions::new(&cache, &registry, Skin::new(false));
             reader.remaining.set(4 * 128 + 16);
