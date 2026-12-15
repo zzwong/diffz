@@ -531,7 +531,11 @@ impl FileChange {
             }
             _ => {}
         }
-        if self.content != ContentKind::Text || start == 0 || start > end || end - start > 10_000 {
+        if self.content != ContentKind::Text
+            || start == 0
+            || start > end
+            || end - start >= MAX_COMMENT_LINES
+        {
             return None;
         }
         let mut found = None;
@@ -548,14 +552,68 @@ impl FileChange {
         found
     }
     pub fn eligible(&self, side: Side, start: u32, end: u32) -> bool {
-        self.content == ContentKind::Text
-            && start > 0
-            && start <= end
-            && end - start <= 10_000
-            && self
-                .hunks
+        if self.content != ContentKind::Text
+            || start == 0
+            || start > end
+            || end - start >= MAX_COMMENT_LINES
+        {
+            return false;
+        }
+        self.hunks.iter().any(|h| h.covers_range(side, start, end))
+    }
+}
+
+// Comment ranges include both endpoints and may span a difference of 10,000.
+const MAX_COMMENT_LINES: u32 = 10_001;
+
+impl Hunk {
+    fn covers_range(&self, side: Side, start: u32, end: u32) -> bool {
+        let count = (end - start + 1) as usize;
+        if self.rows.len() < count {
+            return false;
+        }
+        // A header predicts a physical offset for uninterrupted runs. Check
+        // every coordinate before accepting, even on a deserialized patch.
+        if let Some(offset) = start.checked_sub(self.extent(side).0)
+            && let Some(rows) = self
+                .rows
+                .get(offset as usize..)
+                .and_then(|r| r.get(..count))
+            && rows
                 .iter()
-                .any(|h| (start..=end).all(|n| h.rows.iter().any(|r| r.number(side) == Some(n))))
+                .zip(start..=end)
+                .all(|(r, n)| r.number(side) == Some(n))
+        {
+            return true;
+        }
+        if start == end {
+            return self.rows.iter().any(|r| r.number(side) == Some(start));
+        }
+        self.contains_lines(side, start, end)
+    }
+
+    // Interleaved sides can shift any physical offset. Count distinct
+    // coordinates in one pass, even for unordered or duplicate rows.
+    fn contains_lines(&self, side: Side, start: u32, end: u32) -> bool {
+        let mut seen = [0u64; (MAX_COMMENT_LINES as usize).div_ceil(64)];
+        let mut missing = end - start + 1;
+        for row in &self.rows {
+            let Some(n) = row.number(side) else { continue };
+            if !(start..=end).contains(&n) {
+                continue;
+            }
+            let offset = (n - start) as usize;
+            let bit = 1u64 << (offset % 64);
+            let word = &mut seen[offset / 64];
+            if *word & bit == 0 {
+                *word |= bit;
+                missing -= 1;
+                if missing == 0 {
+                    return true;
+                }
+            }
+        }
+        false
     }
 }
 /// A moved file's two paths with what they share folded away, like a diffstat:
