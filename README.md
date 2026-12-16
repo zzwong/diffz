@@ -19,6 +19,9 @@ x86_64 Linux and Apple Silicon macOS (macOS 15 or newer).
 - **Untruncated long lines:** Text measurement uses the platform's native text
   system, so long lines never truncate and wrapped prose or minified files
   select and scroll as expected.
+- **[Lenses](docs/usage.md#lenses):** Follow a dependency change to its
+  lockfile entry, jump between both ends of a move, or inspect requested
+  workflow permissions. Choose **Show Lenses** in the command palette.
 - **Fixed snapshots:** Each review is a snapshot that does not change under
   you. Refresh checks for a newer revision and offers it as a separate step.
 - **Local drafts, gated publishing:** Line and file comments start as local
@@ -27,6 +30,16 @@ x86_64 Linux and Apple Silicon macOS (macOS 15 or newer).
 - **Themes:** Light and dark themes ship built in. [Omarchy](https://omarchy.org)
   `colors.toml` palettes reload live as the file changes
   ([themes](docs/themes.md)).
+
+## Review a change with lenses
+
+In this example, six lines moved from `plan.rs` to `release.rs`. Choose
+either end to see the matching lines in the diff.
+
+![Moved code with the six lines selected in release.rs](docs/lenses.png)
+
+[Watch the local review](docs/lenses.mp4) to follow the move, trace CI job
+dependencies and compare Prisma fields.
 
 ## Installing
 

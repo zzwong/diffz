@@ -177,6 +177,11 @@ impl Workbench {
                     self.schedule_view_save(cx);
                 }
             }
+            Command::ShowLenses => {
+                if self.show_lenses_blocked().is_none() {
+                    self.show_lenses(window, cx);
+                }
+            }
             Command::Inspector => {
                 if self.showing_home {
                     self.toggle_home_briefing(window, cx);

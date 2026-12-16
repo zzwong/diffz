@@ -666,7 +666,7 @@ impl Workbench {
         } else {
             0.
         };
-        let inspector = if self.inspector_visible {
+        let inspector = if self.inspector_visible && !self.inline_lenses(window) {
             self.overview_width
         } else {
             0.

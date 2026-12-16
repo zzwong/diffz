@@ -340,6 +340,7 @@ pub(crate) struct Workbench {
     pub annotations: Arc<Vec<diffz_core::annotation::Annotation>>,
     annotator_results: Vec<diffz_core::annotation::Annotation>,
     /// The open review's lens reports, kept in memory only.
+    pub(crate) lenses: crate::lenses::State,
     pub lens_reports: Vec<diffz_core::lens::Report>,
     annotate_cancel: Cancellation,
     /// Whole files the lenses claimed from the open review, once they have been read.
@@ -377,6 +378,10 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut settings = services.settings().unwrap_or_default();
+        let mut registry = registry;
+        if !settings.generated_paths.is_empty() {
+            Arc::make_mut(&mut registry).set_generated_paths(settings.generated_paths.clone());
+        }
         let theme_changed = theme.is_some() && theme != settings.theme;
         if let Some(theme) = theme {
             settings.theme = Some(theme);
@@ -728,6 +733,7 @@ impl Workbench {
             annotations: Arc::default(),
             annotator_results: vec![],
             lens_reports: vec![],
+            lenses: Default::default(),
             annotate_cancel: Cancellation::default(),
             revisions: None,
             revisions_cancel: Cancellation::default(),

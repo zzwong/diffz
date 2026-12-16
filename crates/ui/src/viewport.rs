@@ -246,6 +246,8 @@ pub struct Viewport {
     pub anchor: Option<ViewportAnchor>,
     pub last: Option<Frame>,
     pub expanded: HashMap<usize, (u32, u32)>,
+    pub(crate) moved: std::collections::HashSet<(Side, u32)>,
+    folded_expansion: Option<HashMap<usize, (u32, u32)>>,
     pub scoped: bool,
     pub(crate) markers: markers::MarkerIndex,
     pub(crate) marker_width: Option<Pixels>,
@@ -350,6 +352,8 @@ impl Viewport {
         let digits = rows.digits();
         Self {
             expanded: HashMap::new(),
+            folded_expansion: None,
+            moved: Default::default(),
             scoped: false,
             markers: Default::default(),
             marker_width: None,
@@ -405,9 +409,47 @@ impl Viewport {
     pub fn configure(&mut self, split: bool, wrap: bool, font_size: f32) {
         if split != self.split {
             self.expanded.clear();
+            self.folded_expansion = None;
             self.rows.clear_context();
         }
         self.reflow(split, wrap, font_size);
+    }
+
+    pub(crate) fn set_folds(&mut self, whole: bool, hunks: &[usize]) {
+        let was_whole = self.rows.is_whole();
+        if !self.rows.set_folds(whole, hunks) {
+            return;
+        }
+        let whole = self.rows.is_whole();
+        if whole && !was_whole {
+            self.folded_expansion = Some(std::mem::take(&mut self.expanded));
+        } else if !whole && was_whole {
+            self.expanded = self.folded_expansion.take().unwrap_or_default();
+        }
+        self.reset_fold_geometry();
+    }
+
+    fn clear_folds(&mut self) -> bool {
+        let was_whole = self.rows.is_whole();
+        if !self.rows.set_folds(false, &[]) {
+            return false;
+        }
+        if was_whole {
+            self.expanded = self.folded_expansion.take().unwrap_or_default();
+        }
+        self.reset_fold_geometry();
+        true
+    }
+
+    fn reset_fold_geometry(&mut self) {
+        self.last = None;
+        self.dirty = true;
+        self.hunk_target = None;
+        self.cache.clear();
+        self.cache_bytes = 0;
+        self.max_horizontal = 0.0;
+        self.height_index = HeightIndex::new(self.rows.len(), self.font_size * 1.4 + PAD * 2.0);
+        self.markers.project(&self.rows);
     }
 
     pub(crate) fn fit_split(&mut self, split: bool) {
@@ -423,7 +465,7 @@ impl Viewport {
         self.anchor_visible_selection();
         if split != self.split {
             self.hunk_target = None;
-            self.rows.split = split;
+            self.rows.set_split(split);
             self.markers.project(&self.rows);
         }
         if wrap && !self.wrap {
@@ -460,6 +502,9 @@ impl Viewport {
         self.focus = None;
         if point.snapshot != self.snapshot.id || point.file != self.file {
             return;
+        }
+        if self.rows.position(point.side, point.line).is_none() {
+            self.clear_folds();
         }
         self.anchor = Some(ViewportAnchor {
             point,
@@ -802,6 +847,32 @@ mod first_hunk_reset_tests {
         );
         let file = snapshot.patch.files[0].id.clone();
         Viewport::new(snapshot, file, false, false, 14., "Menlo".into(), None)
+    }
+
+    #[test]
+    fn folds_preserve_source_coordinates_and_reveal_hidden_search_targets() {
+        let mut v = viewport_with_hunks();
+        for split in [true, false] {
+            v.configure(split, true, 14.);
+            let initial = v.rows.len();
+            v.set_folds(false, &[0]);
+            assert!(v.rows.len() < initial);
+            assert!(v.rows.position(Side::Right, 1).is_none());
+            assert!(v.rows.position(Side::Right, 5).is_some());
+            assert_eq!(v.rows.headers().len(), 2);
+            v.set_folds(true, &[]);
+            assert_eq!(v.rows.len(), 1);
+            let point = SourcePoint {
+                snapshot: v.snapshot.id.clone(),
+                file: v.file.clone(),
+                side: Side::Right,
+                line: 1,
+                byte_column: 0,
+            };
+            v.reveal_range(point, 1);
+            assert_eq!(v.rows.len(), initial);
+            assert!(v.rows.position(Side::Right, 1).is_some());
+        }
     }
 
     #[test]
@@ -1168,6 +1239,181 @@ mod context_tests {
         );
         v.configure(true, false, 14.);
         assert!(v.expanded.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod fold_tests {
+    use super::Viewport;
+    use diffz_core::{
+        domain::{Side, Snapshot, SourcePoint},
+        patch::parse_patch,
+        presentation,
+    };
+    use std::sync::Arc;
+
+    const PATCH: &[u8] = b"diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,2 +1,2 @@ first\n-old\n+new\n ctx\n@@ -10,2 +10,2 @@ second\n-old2\n+new2\n ctx2\n";
+
+    fn viewport(split: bool) -> Viewport {
+        let snapshot = Arc::new(Snapshot::new(
+            "fold".into(),
+            parse_patch(PATCH, Default::default()).unwrap(),
+            None,
+            vec![],
+        ));
+        let file = snapshot.patch.files[0].id.clone();
+        Viewport::new(snapshot, file, split, false, 14., "Menlo".into(), None)
+    }
+
+    fn point(v: &Viewport, side: Side, line: u32) -> SourcePoint {
+        SourcePoint {
+            snapshot: v.snapshot.id.clone(),
+            file: v.file.clone(),
+            side,
+            line,
+            byte_column: 0,
+        }
+    }
+
+    fn hunk_label(v: &Viewport, index: usize) -> String {
+        match v.rows.get(&v.snapshot, index).unwrap() {
+            presentation::DisplayRow::Hunk { label, .. } => label,
+            other => panic!("expected hunk header, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn two_folded_hunks_keep_coordinates_and_suffix() {
+        for split in [false, true] {
+            let mut v = viewport(split);
+            let full = v.rows.len();
+            assert_eq!(full, if split { 6 } else { 8 });
+            v.set_folds(false, &[0, 1]);
+            assert_eq!(v.rows.len(), 2);
+            assert_eq!(v.rows.headers(), [0, 1]);
+            let first = hunk_label(&v, 0);
+            let second = hunk_label(&v, 1);
+            assert!(first.starts_with("@@ -1,2 +1,2 @@ first"));
+            assert!(first.ends_with(" · Whitespace only"));
+            assert!(second.starts_with("@@ -10,2 +10,2 @@ second"));
+            assert!(second.ends_with(" · Whitespace only"));
+            assert!(v.rows.get(&v.snapshot, 2).is_none());
+            assert_eq!(v.rows.position(Side::Left, 1), None);
+            assert_eq!(v.rows.position(Side::Right, 10), None);
+
+            v.set_folds(false, &[0]);
+            assert!(hunk_label(&v, 0).ends_with(" · Whitespace only"));
+            assert!(!hunk_label(&v, 1).contains("Whitespace only"));
+            let (row, painted) = v.rows.position(Side::Left, 10).unwrap();
+            assert_eq!(row, 2);
+            assert_eq!(painted, Side::Left);
+            assert_eq!(v.rows.number(Side::Left, row), Some(10));
+            assert_eq!(v.rows.text(&v.snapshot, Side::Left, 10), Some("old2"));
+            assert_eq!(v.rows.len(), full - if split { 2 } else { 3 });
+        }
+    }
+
+    #[test]
+    fn reveal_range_clears_folds_and_does_not_reapply() {
+        for (whole, hunks) in [(true, &[][..]), (false, &[0, 1][..])] {
+            let mut v = viewport(false);
+            v.set_folds(whole, hunks);
+            assert!(v.rows.len() < 8);
+            if whole {
+                assert_eq!(v.rows.len(), 1);
+                assert_eq!(
+                    v.rows.get(&v.snapshot, 0),
+                    Some(presentation::DisplayRow::Notice(
+                        "Folded file · Show Lines".into()
+                    ))
+                );
+            }
+            let hidden = point(&v, Side::Left, 10);
+            v.reveal_range(hidden.clone(), 4);
+            assert_eq!(v.rows.len(), 8);
+            assert_eq!(v.rows.headers(), [0, 4]);
+            assert!(!v.rows.is_whole());
+            assert_eq!(v.rows.position(Side::Left, 10), Some((5, Side::Left)));
+            assert!(!hunk_label(&v, 0).contains("Whitespace only"));
+            assert!(!hunk_label(&v, 4).contains("Whitespace only"));
+            assert_eq!(v.anchor.as_ref().map(|a| &a.point), Some(&hidden));
+            // Layout changes after a reveal never bring the folds back.
+            v.configure(true, true, 16.0);
+            assert_eq!(v.rows.len(), 6);
+            assert_eq!(v.rows.headers(), [0, 3]);
+            assert!(!hunk_label(&v, 0).contains("Whitespace only"));
+            v.configure(false, false, 14.0);
+            assert_eq!(v.rows.len(), 8);
+            assert_eq!(v.rows.headers(), [0, 4]);
+            assert!(!hunk_label(&v, 0).contains("Whitespace only"));
+        }
+    }
+
+    #[test]
+    fn without_folds_rows_are_unchanged() {
+        for split in [false, true] {
+            let mut v = viewport(split);
+            let expected = presentation::rows(&v.snapshot.patch.files[0], split);
+            v.dirty = false;
+            v.set_folds(false, &[]);
+            assert!(!v.dirty);
+            assert_eq!(v.rows.len(), expected.len());
+            let headers: &[usize] = if split { &[0, 3] } else { &[0, 4] };
+            assert_eq!(v.rows.headers(), headers);
+            for (i, row) in expected.iter().enumerate() {
+                assert_eq!(&v.rows.get(&v.snapshot, i).unwrap(), row);
+            }
+            assert!(
+                !expected
+                    .iter()
+                    .any(|row| matches!(row, presentation::DisplayRow::Notice(_)))
+            );
+            for &h in v.rows.headers() {
+                if let presentation::DisplayRow::Hunk { label, .. } =
+                    v.rows.get(&v.snapshot, h).unwrap()
+                {
+                    assert!(!label.contains("Whitespace only"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn folds_survive_expansion_split_and_wrap() {
+        let mut v = viewport(false);
+        v.insert_context(1, true, 9, 9, vec!["hidden".into()]);
+        assert_eq!(v.rows.len(), 9);
+        assert!(v.expanded.contains_key(&1));
+        v.set_folds(false, &[0]);
+        assert_eq!(v.rows.len(), 6);
+        assert_eq!(v.rows.headers(), [0, 1]);
+        assert!(hunk_label(&v, 0).ends_with(" · Whitespace only"));
+        assert!(!hunk_label(&v, 1).contains("Whitespace only"));
+        assert_eq!(v.rows.position(Side::Right, 9), Some((2, Side::Right)));
+        v.configure(true, true, 18.0);
+        // Switching layouts drops expanded context but keeps the hunk fold.
+        assert!(v.expanded.is_empty());
+        assert_eq!(v.rows.len(), 4);
+        assert_eq!(v.rows.headers(), [0, 1]);
+        assert!(hunk_label(&v, 0).ends_with(" · Whitespace only"));
+        assert_eq!(v.rows.position(Side::Left, 10), Some((2, Side::Left)));
+
+        let mut whole = viewport(false);
+        whole.insert_context(1, true, 9, 9, vec!["hidden".into()]);
+        let with_context = whole.rows.len();
+        whole.set_folds(true, &[]);
+        assert_eq!(whole.rows.len(), 1);
+        assert_eq!(
+            whole.rows.get(&whole.snapshot, 0),
+            Some(presentation::DisplayRow::Notice(
+                "Folded file · Show Lines".into()
+            ))
+        );
+        assert!(whole.rows.headers().is_empty());
+        assert!(whole.expanded.is_empty());
+        whole.set_folds(false, &[]);
+        assert_eq!(whole.rows.len(), with_context);
+        assert!(whole.expanded.contains_key(&1));
     }
 }
 

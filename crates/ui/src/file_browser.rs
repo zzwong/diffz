@@ -233,6 +233,30 @@ impl FileBrowserState {
         self.show(visible_files, rows);
     }
 
+    pub(crate) fn rebuild_with_noise(
+        &mut self,
+        entries: Vec<(FileId, String)>,
+        noise: Vec<(FileId, String)>,
+        old_paths: HashMap<FileId, String>,
+        query: &str,
+    ) {
+        self.grouped = None;
+        let (mut visible, mut rows) = project(entries, old_paths.clone(), &self.collapsed, query);
+        let group = [RowGroup {
+            key: "\0noise".into(),
+            label: format!("Noise · {}", noise.len()),
+            commit: None,
+            files: noise,
+        }];
+        visible.extend(
+            grouped_rows(&group, &old_paths, &HashSet::new(), query)
+                .into_iter()
+                .filter_map(|row| row.file),
+        );
+        rows.extend(grouped_rows(&group, &old_paths, &self.collapsed, query));
+        self.show(visible, rows);
+    }
+
     /// Lists the files under group headers. A file in several groups is visited once, where it
     /// first appears.
     pub(crate) fn rebuild_grouped(

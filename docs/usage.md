@@ -76,6 +76,50 @@ Description tab, oldest first, each with its short SHA and subject.
   list is truncated. `--staged` and `--worktree` reviews have no commit range
   and show no commit list.
 
+## Lenses
+
+Open the command palette and choose **Show Lenses**, or choose **Lenses**
+from the review overview menu. Select a result to read its source in the
+diff. **Open File** returns to the reader. When the patch contains the
+exact lines, **Comment** opens a local draft. In a narrow window, choose
+**All Lenses** above the diff to switch views.
+
+- **Permissions** shows changes to requested access. A workflow can request
+  access that the repository does not grant.
+- **Dependencies** compares changed `Cargo.lock` files. **Map** connects
+  changed crates to the path packages that refer to them. **Table** lists
+  the changes. A path package can be a workspace member or a vendored crate.
+- **Moved code** pairs runs of at least three matching lines. The two
+  previews highlight the matching lines in context. Select a preview or
+  choose **Jump to Other End** to switch between the old and new locations.
+- **Noise** folds lockfiles, generated files and likely formatting changes.
+  **Show Lines** opens an item. Folding leaves the reviewed count alone.
+  Spacing in multiline strings, regular expressions and JSX can matter even
+  when the text comparison labels a change as whitespace only.
+- **Provenance** shows which commits touched each file in a local comparison.
+  **Agent Commits Only** filters the file list by recognised commit trailers.
+  A trailer cannot tell you who wrote a particular line.
+- **Public API** compares public functions declared at the root of a changed
+  Rust `lib.rs`. A changed signature is a reason to check callers. The lens
+  does not build the crate, expand macros or check downstream code.
+- **CI workflows** traces literal `needs` dependencies in GitHub Actions.
+  Arrows point from a prerequisite to the job that waits for it. Dashed
+  arrows mark removed links. Select a changed job to see its source. Runtime
+  conditions and matrix expansion can affect which jobs actually run.
+- **Database schema** compares models and explicit relationships in a
+  self-contained Prisma schema. Select a changed model to compare its
+  fields before and after the change. The lens reads declarations only. It never
+  connects to a database or runs a migration.
+
+The Public API and CI workflows views require a build with syntax support.
+Large maps fall back to a list. A standalone patch may contain complete
+additions or deletions that can still be compared.
+
+**Manage Lenses** saves the switches across reviews. File comparisons read
+up to 20 changed files per lens and up to 2 MiB per file. A patch alone
+usually lacks the complete versions of a modified file. Open a Git
+comparison to inspect those versions. The original patch stays available.
+
 ## Review scope
 
 For a GitHub pull request or a local Git comparison, press `S` in the diff or

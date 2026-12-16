@@ -68,7 +68,8 @@ impl Render for Workbench {
         let skin = self.skin();
         // A floating inspector covers the image cards but starts below the toolbar.
         let mut toolbar_width = f32::from(self.diff_pane_width(window));
-        if inspector_floats {
+        let inline_lenses = self.inline_lenses(window);
+        if inspector_floats && !inline_lenses {
             toolbar_width += self.overview_width;
         }
         let (toolbar, toolbar_height) = self.toolbar(toolbar_width, cx);
@@ -178,7 +179,11 @@ impl Render for Workbench {
             source = source.child(notices);
         }
         let width = window.viewport_size().width;
-        let beside = width - px(self.overview_width);
+        let beside = if inline_lenses {
+            width
+        } else {
+            width - px(self.overview_width)
+        };
         let show_inspector = !scoped
             && self.inspector_visible
             && (self.panel != Panel::Line
@@ -196,7 +201,15 @@ impl Render for Workbench {
             ),
             ..Default::default()
         });
-        let alternate = if scoped {
+        let exploring = show_inspector
+            && self.shown_kind() == crate::review_panels::ContextKind::Lenses
+            && self.lenses.open;
+        if exploring {
+            source = source.child(self.lens_body(toolbar_width, inspector_floats, cx));
+        } else if !scoped && let Some(bar) = self.lens_bar(cx) {
+            source = source.child(bar);
+        }
+        let alternate = if scoped || exploring {
             None
         } else if self.rich_active() {
             Some(self.rich_view(cx))
@@ -254,7 +267,7 @@ impl Render for Workbench {
             if show_inspector && !overlay_inspector {
                 body = body.child(self.panel_divider(false, cx));
             }
-            if overlay_inspector {
+            if overlay_inspector && !inline_lenses {
                 body = body.child(
                     div()
                         .debug_selector(|| "inspector-overlay".into())

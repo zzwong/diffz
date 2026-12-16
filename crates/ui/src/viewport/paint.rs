@@ -110,7 +110,12 @@ impl Viewport {
                 let release = mark.as_ref();
                 let line =
                     LineFill::new(skin, cell.cell.kind, caret, release.is_some_and(|r| r.dim));
-                let bg = line.base;
+                let moved = self.moved.contains(&(cell.side, cell.cell.number));
+                let bg = if moved {
+                    skin.tint(Tone::Accent, crate::theme::Ground::Base)
+                } else {
+                    line.base
+                };
                 window.paint_quad(fill(cb, bg));
                 if let Some(wash) = line.selection {
                     window.paint_quad(fill(cb, wash));
@@ -246,7 +251,7 @@ impl Viewport {
                         } else {
                             skin.added_word
                         };
-                        for range in &cell.cell.intra {
+                        for range in cell.cell.intra.iter().filter(|_| !moved) {
                             for rect in line.rectangles(range.clone()) {
                                 window.paint_quad(fill(
                                     Bounds::new(origin + rect.origin, rect.size),

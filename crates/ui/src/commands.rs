@@ -8,6 +8,7 @@ pub enum Command {
     Find,
     Files,
     Inspector,
+    ShowLenses,
     Wrap,
     Split,
     Rich,
@@ -39,6 +40,30 @@ pub enum Command {
 const NEXT_FILE_ALIAS: &str = "shift-j";
 const PREVIOUS_FILE_ALIAS: &str = "shift-k";
 
+/// Why Show Lenses cannot run now. It is available in an open review even before any lens
+/// reports exist, but not on Home or inside Everything's scope.
+pub(crate) fn show_lenses_blocked(
+    showing_home: bool,
+    scoped: bool,
+    has_review: bool,
+) -> Option<&'static str> {
+    if scoped {
+        Some("Return to Everything first.")
+    } else if showing_home {
+        Some("Return to the review first.")
+    } else if !has_review {
+        Some("Open a review first.")
+    } else {
+        None
+    }
+}
+
+impl crate::app::Workbench {
+    pub(crate) fn show_lenses_blocked(&self) -> Option<&'static str> {
+        show_lenses_blocked(self.showing_home, self.scoped(), self.active.is_some())
+    }
+}
+
 pub const COMMANDS: &[(Command, &str, &str)] = &[
     (Command::Home, "Go to Home", ""),
     (Command::Recent, "Switch recent review", "primary-shift-o"),
@@ -51,6 +76,7 @@ pub const COMMANDS: &[(Command, &str, &str)] = &[
     (Command::Find, "Find in loaded diff", "primary-f"),
     (Command::Files, "Toggle files", "primary-b"),
     (Command::Inspector, "Toggle review overview", "primary-i"),
+    (Command::ShowLenses, "Show Lenses", ""),
     (Command::Wrap, "Toggle soft wrap", "alt-z"),
     (Command::Split, "Toggle split view", "primary-alt-s"),
     (
@@ -406,6 +432,34 @@ fn display_key_for(key: &str, mac: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::{COMMANDS, Command, display_key_for};
+    #[test]
+    fn show_lenses_is_found_by_its_palette_label() {
+        let hits = crate::keyboard::palette_hits("lenses");
+        let hit = hits
+            .iter()
+            .find(|hit| COMMANDS[hit.index].0 == Command::ShowLenses)
+            .expect("Show Lenses matches");
+        let label = COMMANDS[hit.index].1;
+        assert_eq!(label, "Show Lenses");
+        let lit: Vec<&str> = hit.ranges.iter().map(|r| &label[r.clone()]).collect();
+        assert_eq!(lit, ["Lenses"]);
+    }
+    #[test]
+    fn show_lenses_is_review_only_but_does_not_wait_for_reports() {
+        assert_eq!(super::show_lenses_blocked(false, false, true), None);
+        assert_eq!(
+            super::show_lenses_blocked(true, false, true),
+            Some("Return to the review first.")
+        );
+        assert_eq!(
+            super::show_lenses_blocked(false, true, true),
+            Some("Return to Everything first.")
+        );
+        assert_eq!(
+            super::show_lenses_blocked(false, false, false),
+            Some("Open a review first.")
+        );
+    }
     #[test]
     fn platform_shortcut_labels() {
         assert_eq!(display_key_for("primary-=", true), "⌘+");

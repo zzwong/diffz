@@ -65,7 +65,12 @@ impl Workbench {
         }
         cx.notify();
     }
-    fn focus_point(&mut self, point: SourcePoint, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn focus_point(
+        &mut self,
+        point: SourcePoint,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.select_file(point.file.clone(), cx);
         if let Some(v) = &self.viewport {
             let mut v = v.borrow_mut();
