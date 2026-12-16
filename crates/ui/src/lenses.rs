@@ -7,7 +7,7 @@ mod tables;
 use crate::{
     app::Workbench,
     commands::Command,
-    design::{button, list_row},
+    design::{Role as Ty, TypeStyle, button, list_row},
     review_panels::ContextKind,
 };
 use diffz_core::{
@@ -436,13 +436,7 @@ impl Workbench {
                 );
             }
         }
-        head = head.child(
-            div()
-                .flex_1()
-                .text_lg()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(heading),
-        );
+        head = head.child(div().flex_1().ty(Ty::Title).child(heading));
         let mut content = div()
             .id("lens-content")
             .v_flex()
@@ -532,7 +526,7 @@ impl Workbench {
                 );
                 content = content.child(
                     div()
-                        .text_sm()
+                        .ty(Ty::Caption)
                         .text_color(skin.muted)
                         .child("■ Agent trailer      ○ No trailer"),
                 );
@@ -611,11 +605,7 @@ impl Workbench {
                                 .child(format!("Requested    {after}")),
                         );
                     content = content
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(resource.to_owned()),
-                        )
+                        .child(div().ty(Ty::Heading).child(resource.to_owned()))
                         .child(pair);
                 }
                 if key == "api"
@@ -629,7 +619,7 @@ impl Workbench {
                         "Potentially breaking · Check callers against the new signature."
                     };
                     content = content
-                        .child(div().text_sm().child(message))
+                        .child(div().ty(Ty::Caption).child(message))
                         .child(
                             div()
                                 .rounded_md()
@@ -763,7 +753,7 @@ impl Workbench {
             .border_color(skin.border)
             .child(head)
             .child(content)
-            .child(div().text_sm().text_color(skin.muted).child(limits))
+            .child(div().ty(Ty::Caption).text_color(skin.muted).child(limits))
             .child(footer)
             .into_any_element()
     }

@@ -108,7 +108,7 @@ impl Workbench {
                             .px_2()
                             .h(px(22.))
                             .truncate()
-                            .text_sm()
+                            .ty(Ty::Caption)
                             .text_color(skin.muted)
                             .child(side),
                     )

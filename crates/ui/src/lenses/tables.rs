@@ -27,7 +27,7 @@ impl Workbench {
                 .marks;
             let mut headings = div()
                 .h_flex()
-                .text_sm()
+                .ty(Ty::Caption)
                 .text_color(skin.muted)
                 .child(div().w(relative(0.38)).child("File"));
             for c in commits {
@@ -82,7 +82,7 @@ impl Workbench {
                 table = table.child(line);
             }
             if let Some(row) = rows.get(self.lenses.selected) {
-                table = table.child(div().text_sm().child(row.detail.clone()));
+                table = table.child(div().ty(Ty::Caption).child(row.detail.clone()));
             }
         } else if self.lenses.page == "dependencies" && self.lenses.tables.contains("dependencies")
         {
@@ -98,7 +98,7 @@ impl Workbench {
             table = table.child(
                 div()
                     .h_flex()
-                    .text_sm()
+                    .ty(Ty::Caption)
                     .text_color(skin.muted)
                     .child(div().w(relative(0.36)).child("Crate"))
                     .children(["Before", "After", "Used by"].map(|s| cell(s.to_owned()))),
