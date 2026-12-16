@@ -70,6 +70,7 @@ impl Layout {
 // A hunk contributes one consecutive range per nonempty side. Gaps
 // between hunks are absent from the ordinal space.
 struct Span {
+    hunk: usize,
     first: u32,
     count: u32,
     ordinal: u32,
@@ -164,6 +165,7 @@ impl RowIndex {
             for (s, start) in first.into_iter().enumerate() {
                 if let Some(first) = start {
                     index.sides[s].push(Span {
+                        hunk: h,
                         first,
                         ordinal: before[s],
                         count: totals[s] - before[s],
@@ -180,6 +182,29 @@ impl RowIndex {
     }
 }
 
+struct FoldSkip {
+    original_start: usize,
+    original_end: usize,
+    visible_start: usize,
+    hidden_after: usize,
+}
+
+#[derive(Default)]
+struct FoldView {
+    active: bool,
+    whole: bool,
+    len: usize,
+    headers: Vec<usize>,
+    skips: Vec<FoldSkip>,
+}
+
+#[derive(Default)]
+struct Folds {
+    whole: bool,
+    hunks: Vec<usize>,
+    view: FoldView,
+}
+
 #[derive(Default)]
 pub struct SourceRows {
     file: Option<usize>,
@@ -187,6 +212,7 @@ pub struct SourceRows {
     base: Arc<RowIndex>,
     expanded: Option<Box<RowIndex>>,
     extra: Extra,
+    folds: Folds,
 }
 
 impl SourceRows {
@@ -197,6 +223,7 @@ impl SourceRows {
             split,
             expanded: None,
             extra: Extra::new(),
+            folds: Folds::default(),
         }
     }
 
@@ -223,13 +250,145 @@ impl SourceRows {
     }
 
     pub fn len(&self) -> usize {
-        self.layout().len
+        if self.folds.view.active {
+            self.folds.view.len
+        } else {
+            self.layout().len
+        }
     }
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
     pub(super) fn headers(&self) -> &[usize] {
-        &self.layout().headers
+        if self.folds.view.active {
+            &self.folds.view.headers
+        } else {
+            &self.layout().headers
+        }
+    }
+
+    pub(super) fn is_whole(&self) -> bool {
+        self.folds.whole
+    }
+
+    pub(super) fn set_folds(&mut self, whole: bool, hunks: &[usize]) -> bool {
+        let count = self.layout().headers.len();
+        let mut next: Vec<usize> = if whole {
+            Vec::new()
+        } else {
+            hunks.iter().copied().filter(|&h| h < count).collect()
+        };
+        next.sort_unstable();
+        next.dedup();
+        if self.folds.whole == whole && self.folds.hunks == next {
+            return false;
+        }
+        self.folds.whole = whole;
+        self.folds.hunks = next;
+        self.rebuild_folds();
+        true
+    }
+
+    pub(super) fn set_split(&mut self, split: bool) {
+        if self.split != split {
+            self.split = split;
+            self.rebuild_folds();
+        }
+    }
+
+    fn hunk_folded(&self, h: usize) -> bool {
+        self.folds.whole || self.folds.hunks.binary_search(&h).is_ok()
+    }
+
+    fn rebuild_folds(&mut self) {
+        let view = if self.folds.whole {
+            FoldView {
+                active: true,
+                whole: true,
+                len: 1,
+                headers: Vec::new(),
+                skips: Vec::new(),
+            }
+        } else if self.folds.hunks.is_empty() || self.layout().headers.is_empty() {
+            FoldView::default()
+        } else {
+            let layout = self.layout();
+            let len = layout.len;
+            let headers = &layout.headers;
+            let mut visible_headers = Vec::with_capacity(headers.len());
+            let mut skips = Vec::with_capacity(self.folds.hunks.len());
+            let mut removed = 0usize;
+            for (h, &orig) in headers.iter().enumerate() {
+                visible_headers.push(orig - removed);
+                if self.folds.hunks.binary_search(&h).is_ok() {
+                    let next = headers.get(h + 1).copied().unwrap_or(len);
+                    let start = orig + 1;
+                    if next > start {
+                        let hidden = next - start;
+                        let before = removed;
+                        removed += hidden;
+                        skips.push(FoldSkip {
+                            original_start: start,
+                            original_end: next,
+                            visible_start: start - before,
+                            hidden_after: removed,
+                        });
+                    }
+                }
+            }
+            FoldView {
+                active: true,
+                whole: false,
+                len: len - removed,
+                headers: visible_headers,
+                skips,
+            }
+        };
+        self.folds.view = view;
+    }
+
+    fn to_original(&self, index: usize) -> Option<usize> {
+        let view = &self.folds.view;
+        if view.whole {
+            return None;
+        }
+        if !view.active {
+            return Some(index);
+        }
+        if index >= view.len {
+            return None;
+        }
+        let after = view
+            .skips
+            .partition_point(|skip| skip.visible_start <= index);
+        let hidden = if after == 0 {
+            0
+        } else {
+            view.skips[after - 1].hidden_after
+        };
+        Some(index + hidden)
+    }
+
+    fn to_visible(&self, row: usize) -> Option<usize> {
+        let view = &self.folds.view;
+        if view.whole {
+            return None;
+        }
+        if !view.active {
+            return Some(row);
+        }
+        let before = view.skips.partition_point(|skip| skip.original_end <= row);
+        if let Some(skip) = view.skips.get(before)
+            && row >= skip.original_start
+        {
+            return None;
+        }
+        let hidden = if before == 0 {
+            0
+        } else {
+            view.skips[before - 1].hidden_after
+        };
+        Some(row - hidden)
     }
 
     fn file<'a>(&self, snapshot: &'a Snapshot) -> Option<&'a FileChange> {
@@ -262,49 +421,82 @@ impl SourceRows {
         self.expanded = self
             .file(snapshot)
             .map(|f| Box::new(RowIndex::build(f, &self.extra)));
+        self.rebuild_folds();
     }
 
     pub(super) fn clear_context(&mut self) {
         self.extra.clear();
         self.expanded = None;
+        self.rebuild_folds();
     }
 
-    pub(super) fn number(&self, side: Side, index: usize) -> Option<u32> {
+    fn number_at(&self, side: Side, index: usize) -> Option<u32> {
         let n = self.layout().ordinal(side, index)?;
         let spans = &self.index().sides[side as usize];
         let span = spans[..spans.partition_point(|s| s.ordinal <= n)].last()?;
         Some(span.first + (n - span.ordinal))
     }
 
+    pub(super) fn number(&self, side: Side, index: usize) -> Option<u32> {
+        let index = self.to_original(index)?;
+        self.number_at(side, index)
+    }
+
     pub(super) fn previous(&self, side: Side, line: u32) -> Option<u32> {
+        if self.folds.whole {
+            return None;
+        }
         let spans = &self.index().sides[side as usize];
-        let r = spans[..spans.partition_point(|r| r.first <= line)].last()?;
-        Some(line.min(r.last()))
+        spans[..spans.partition_point(|r| r.first <= line)]
+            .iter()
+            .rev()
+            .find(|r| !self.hunk_folded(r.hunk))
+            .map(|r| line.min(r.last()))
     }
 
     pub(super) fn next(&self, side: Side, line: u32) -> Option<u32> {
+        if self.folds.whole {
+            return None;
+        }
         let spans = &self.index().sides[side as usize];
-        let r = spans.get(spans.partition_point(|r| r.last() < line))?;
-        Some(line.max(r.first))
+        let start = spans.partition_point(|r| r.last() < line);
+        spans[start..]
+            .iter()
+            .find(|r| !self.hunk_folded(r.hunk))
+            .map(|r| line.max(r.first))
     }
 
     pub(super) fn position(&self, side: Side, line: u32) -> Option<(usize, Side)> {
+        if self.folds.whole {
+            return None;
+        }
         let spans = &self.index().sides[side as usize];
         let r = spans[..spans.partition_point(|r| r.first <= line)].last()?;
-        if line > r.last() {
+        if line > r.last() || self.hunk_folded(r.hunk) {
             return None;
         }
         let row = self.layout().position(side, r.ordinal + (line - r.first))?;
-        let painted = if !self.split && self.number(Side::Right, row).is_some() {
+        let visible = self.to_visible(row)?;
+        let painted = if !self.split && self.number_at(Side::Right, row).is_some() {
             Side::Right
         } else {
             side
         };
-        Some((row, painted))
+        Some((visible, painted))
+    }
+
+    pub(super) fn source<'a>(
+        &'a self,
+        snapshot: &'a Snapshot,
+        side: Side,
+        index: usize,
+    ) -> Option<(&'a PatchRows, usize)> {
+        let index = self.to_original(index)?;
+        self.source_at(snapshot, side, index)
     }
 
     // Resolve a split cell through its ordinal to the underlying patch offset.
-    pub(super) fn source<'a>(
+    fn source_at<'a>(
         &'a self,
         snapshot: &'a Snapshot,
         side: Side,
@@ -346,18 +538,29 @@ impl SourceRows {
     }
 
     pub(super) fn get(&self, snapshot: &Snapshot, index: usize) -> Option<DisplayRow> {
+        if self.folds.whole {
+            return (index == 0 && self.file(snapshot).is_some())
+                .then(|| DisplayRow::Notice("Folded file · Show Lines".into()));
+        }
         if index >= self.len() {
             return None;
         }
-        if let Ok(h) = self.headers().binary_search(&index) {
-            return Some(presentation::hunk_header(&self.file(snapshot)?.hunks[h]));
+        let original = self.to_original(index)?;
+        if let Ok(h) = self.layout().headers.binary_search(&original) {
+            let mut row = presentation::hunk_header(&self.file(snapshot)?.hunks[h]);
+            if self.hunk_folded(h)
+                && let DisplayRow::Hunk { label, .. } = &mut row
+            {
+                label.push_str(" · Whitespace only");
+            }
+            return Some(row);
         }
-        if index == 0 {
+        if original == 0 {
             return presentation::mode_notice(self.file(snapshot)?);
         }
-        let right_source = self.source(snapshot, Side::Right, index);
+        let right_source = self.source_at(snapshot, Side::Right, original);
         let left_source = if self.split || right_source.is_none() {
-            self.source(snapshot, Side::Left, index)
+            self.source_at(snapshot, Side::Left, original)
         } else {
             None
         };
@@ -381,7 +584,7 @@ impl SourceRows {
             old_number: if self.split {
                 None
             } else {
-                self.number(Side::Left, index)
+                self.number_at(Side::Left, original)
             },
         })
     }

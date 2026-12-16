@@ -68,9 +68,25 @@ impl Registry {
         registry.add_language(Arc::new(crate::syntax::BuiltinGrammars));
         registry.add_annotator(Arc::new(annotation::DiffCheck));
         registry.add_lens(Arc::new(lens::permissions::Permissions));
+        for kind in [
+            lens::Patch::Noise(vec![]),
+            lens::Patch::Moves,
+            lens::Patch::Provenance,
+        ] {
+            registry.add_lens(Arc::new(kind));
+        }
+        for claim in lens::model::CLAIMS {
+            registry.add_file_claim(Arc::new(lens::model::Claim(claim.0)));
+        }
         registry.add_theme_source(Arc::new(palette::OmarchyCurrent));
         registry.add_theme_source(Arc::new(palette::ThemeDirectories(palette::theme_dirs())));
         registry
+    }
+
+    pub fn set_generated_paths(&mut self, patterns: Vec<String>) {
+        if let Some(noise) = self.lenses.iter_mut().find(|l| l.spec().id == "noise") {
+            *noise = Arc::new(lens::Patch::Noise(patterns));
+        }
     }
 
     pub fn installed() -> Self {

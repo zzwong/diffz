@@ -183,3 +183,41 @@ fn a_loader_cancelled_during_a_read_starts_no_other_and_installs_nothing(cx: &mu
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn disabled_claims_skip_reads_and_reenable_uses_only_this_reviews_cache(cx: &mut TestAppContext) {
+    let reader = Arc::new(Reader::default());
+    let (window, app) = workbench(cx, reader.clone());
+    cx.update_window(window, |_, _, cx| {
+        app.update(cx, |app, cx| {
+            app.settings.lenses_off.insert("rust".into());
+            app.install(opened("a.rs", "new"), vec![], cx);
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(reader.reads.lock().unwrap().is_empty());
+    for enabled in [true, false, true] {
+        cx.update_window(window, |_, _, cx| {
+            app.update(cx, |app, cx| {
+                if enabled {
+                    app.settings.lenses_off.remove("rust");
+                } else {
+                    app.settings.lenses_off.insert("rust".into());
+                }
+                app.read_revisions(cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(reader.reads.lock().unwrap().len(), 2);
+    }
+    cx.update_window(window, |_, _, cx| {
+        app.update(cx, |app, cx| {
+            app.install(opened("a.rs", "later"), vec![], cx)
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(reader.reads.lock().unwrap().len(), 4);
+}

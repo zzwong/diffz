@@ -895,6 +895,9 @@ impl Workbench {
         self.rich_cache = None;
         self.media.close();
         self.lens_reports = reports;
+        self.revisions = None;
+        self.lenses = Default::default();
+        self.index_lenses();
         self.lookahead = Default::default();
         self.viewport = None;
         self.selected_draft = None;
@@ -931,6 +934,7 @@ impl Workbench {
         self.drag_start = None;
         self.annotator_results = vec![];
         self.merge_annotations();
+        self.protect_folds();
         self.sync_recent_progress();
         self.filter_files(cx);
         if let Some(id) = selected {
@@ -1069,6 +1073,13 @@ impl Workbench {
     }
 
     pub fn filter_files(&mut self, cx: &mut Context<Self>) {
+        // A release and the agent-only tree are mutually exclusive. The release
+        // filter is applied by direct assignment in older callers, so reconcile
+        // the pair here before entries are narrowed.
+        if self.release_filter.is_some() {
+            self.lenses.agent_only = false;
+        }
+        let agent_only = self.lenses.agent_only;
         let query = self.filter_input.read(cx).value().to_lowercase();
         let old_paths = self.active.as_ref().map_or_else(Default::default, |a| {
             a.snapshot
@@ -1086,6 +1097,7 @@ impl Workbench {
                 .files
                 .iter()
                 .filter(|f| !self.browser.hide_reviewed || !a.view.preferences.reviewed(&f.id))
+                .filter(|f| !agent_only || self.agent_file(&f.id))
                 .map(|f| (f.id.clone(), f.display_path(), f.kind))
                 .filter(|(_, path, _)| {
                     self.release_filter
@@ -1135,14 +1147,18 @@ impl Workbench {
                 self.browser
                     .rebuild_grouped(groups, old_paths, &query, open);
             }
-            None => self.browser.rebuild(
-                entries
+            None => {
+                let (noise, ordinary): (Vec<_>, Vec<_>) = entries
                     .into_iter()
                     .map(|(id, path, _)| (id, path))
-                    .collect(),
-                old_paths,
-                &query,
-            ),
+                    .partition(|(id, _)| self.noise_file(id));
+                if noise.is_empty() {
+                    self.browser.rebuild(ordinary, old_paths, &query);
+                } else {
+                    self.browser
+                        .rebuild_with_noise(ordinary, noise, old_paths, &query);
+                }
+            }
         }
     }
     /// Whether the open review lists commits to group the files by.
@@ -1294,6 +1310,7 @@ impl Workbench {
             anchor,
         );
         self.viewport = Some(Rc::new(RefCell::new(viewport)));
+        self.apply_folds();
         self.drag_start = None;
         self.refresh_markers();
         self.mark_releases();
@@ -1329,12 +1346,15 @@ impl Workbench {
     }
     /// Reads the files the lenses claim from the review just installed. Only that review takes the
     /// result; installing another cancels the read between files.
-    fn read_revisions(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn read_revisions(&mut self, cx: &mut Context<Self>) {
         self.revisions_cancel.cancel();
         self.revisions_cancel = Cancellation::default();
-        self.revisions = None;
+        let cached = self.revisions.clone();
         let Some(a) = &self.active else { return };
-        let requests = self.registry.file_requests(&a.snapshot);
+        self.lenses.comparisons.clear();
+        let mut requests = self.registry.file_requests(&a.snapshot);
+        requests.retain(|r| !self.settings.lenses_off.contains(&r.lens));
+        self.lenses.pending = requests.iter().map(|r| r.lens.clone()).collect();
         if requests.is_empty() {
             return;
         }
@@ -1346,14 +1366,36 @@ impl Workbench {
             let job_cancel = cancel.clone();
             let loaded = cx
                 .background_spawn(async move {
-                    services.load_revisions(&snapshot, &requests, &job_cancel)
+                    let mut files = cached.as_deref().cloned().unwrap_or_default();
+                    let missing = files.missing(&snapshot, &requests);
+                    let fresh = if missing.is_empty() {
+                        Some(Default::default())
+                    } else {
+                        services.load_revisions(&snapshot, &missing, &job_cancel)
+                    };
+                    files.combine(fresh.unwrap_or_default(), &requests);
+                    let loaded = Some(files);
+                    let reports = loaded
+                        .as_ref()
+                        .map(|files| {
+                            diffz_core::lens::model::analyze(
+                                &snapshot,
+                                &requests,
+                                files,
+                                &job_cancel,
+                            )
+                        })
+                        .unwrap_or_default();
+                    (loaded, reports)
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 if cancel.cancelled() || app.active.as_ref().is_none_or(|a| a.snapshot.id != id) {
                     return;
                 }
-                app.revisions = loaded.map(Arc::new);
+                app.revisions = loaded.0.map(Arc::new);
+                app.lenses.comparisons = loaded.1;
+                app.lenses.pending.clear();
                 cx.notify();
             });
         })
@@ -1587,6 +1629,7 @@ impl Workbench {
             .collect();
         if *self.annotations != annotations {
             self.annotations = Arc::new(annotations);
+            self.protect_folds();
             self.refresh_markers();
         }
     }

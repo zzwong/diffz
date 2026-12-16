@@ -857,6 +857,55 @@ fn secrets(code: &str) -> impl Iterator<Item = String> + '_ {
     })
 }
 
+/// Pair only a single replacement under a visible unchanged permissions header.
+/// A job boundary or an adjacent change makes the correspondence uncertain.
+pub fn access_change(file: &FileChange, line: u32) -> Option<(String, String, String)> {
+    if !file.display_path().starts_with(".github/workflows/") {
+        return None;
+    }
+    for hunk in &file.hunks {
+        let mut header = None;
+        let mut removed = None;
+        let mut ambiguous = false;
+        for row in hunk.rows.iter() {
+            let raw = yaml_code(row.text()).trim_end();
+            let indent = raw.len() - raw.trim_start().len();
+            if row.kind == RowKind::Context {
+                removed = None;
+                ambiguous = false;
+                if raw.trim() == "permissions:" {
+                    header = Some(indent)
+                } else if !raw.is_empty() && header.is_some_and(|n| n >= indent) {
+                    header = None
+                }
+                continue;
+            }
+            if header.is_none_or(|n| n >= indent) {
+                header = None;
+                continue;
+            }
+            if row.kind == RowKind::Removed {
+                ambiguous |= removed.is_some();
+                removed = Some((indent, raw));
+            } else if row.new_line() == Some(line) && !ambiguous {
+                let (n, old) = removed?;
+                let [before]: [(String, String); 1] = yaml_pairs(old).try_into().ok()?;
+                let [after]: [(String, String); 1] = yaml_pairs(raw).try_into().ok()?;
+                if n == indent
+                    && before.0 == after.0
+                    && matches!(before.1.as_str(), "none" | "read")
+                    && after.1 == "write"
+                {
+                    return Some((after.0, before.1, after.1));
+                }
+            } else {
+                removed = None;
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -896,7 +945,11 @@ mod tests {
             .expect("the lens applies to this path")
             .marks
             .into_iter()
-            .map(|Mark::Flag(a)| match a.anchor {
+            .map(|mark| match mark {
+                Mark::Flag(a) => a,
+                _ => panic!("expected flag"),
+            })
+            .map(|a| match a.anchor {
                 Anchor::Lines {
                     side, start, end, ..
                 } => (side, start, end, a.title),

@@ -4,6 +4,7 @@ mod commands;
 pub mod design;
 mod file_browser;
 mod home;
+mod lenses;
 pub use home::state as home_state;
 pub mod native_text;
 mod panels;

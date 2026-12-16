@@ -10,12 +10,13 @@ pub(crate) enum ContextKind {
     Checks,
     Annotations,
     Evidence,
+    Lenses,
     Sessions,
 }
 
 impl ContextKind {
     #[cfg(test)]
-    pub(crate) const ALL: [ContextKind; 6] = WITH_SESSIONS;
+    pub(crate) const ALL: [ContextKind; 7] = WITH_SESSIONS;
 
     /// A stable identifier for element ids and tests; it never changes with the label.
     pub(crate) const fn id(self) -> &'static str {
@@ -25,6 +26,7 @@ impl ContextKind {
             ContextKind::Checks => "checks",
             ContextKind::Annotations => "annotations",
             ContextKind::Evidence => "evidence",
+            ContextKind::Lenses => "lenses",
             ContextKind::Sessions => "sessions",
         }
     }
@@ -37,16 +39,18 @@ impl ContextKind {
             ContextKind::Checks => "Checks",
             ContextKind::Annotations => "Annotations",
             ContextKind::Evidence => "Evidence",
+            ContextKind::Lenses => "Lenses",
             ContextKind::Sessions => "Sessions",
         }
     }
 }
 
-const WITH_SESSIONS: [ContextKind; 6] = [
+const WITH_SESSIONS: [ContextKind; 7] = [
     ContextKind::Description,
     ContextKind::Comments,
     ContextKind::Checks,
     ContextKind::Annotations,
+    ContextKind::Lenses,
     ContextKind::Evidence,
     ContextKind::Sessions,
 ];
@@ -57,7 +61,7 @@ pub(crate) fn kinds_for(sessions: bool) -> &'static [ContextKind] {
     if sessions {
         &WITH_SESSIONS
     } else {
-        &WITH_SESSIONS[..5]
+        &WITH_SESSIONS[..6]
     }
 }
 
@@ -97,13 +101,14 @@ mod tests {
                 "Comments",
                 "Checks",
                 "Annotations",
+                "Lenses",
                 "Evidence"
             ]
         );
         let all = kinds_for(true);
-        assert_eq!(all.len(), 6);
-        assert_eq!(all[5], ContextKind::Sessions);
-        assert_eq!(&all[..5], common, "the common kinds keep their places");
+        assert_eq!(all.len(), 7);
+        assert_eq!(all[6], ContextKind::Sessions);
+        assert_eq!(&all[..6], common, "the common kinds keep their places");
     }
 
     #[test]

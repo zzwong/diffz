@@ -144,6 +144,11 @@ code font: `diff_label_size` is one point under it and `diff_glyph_size` two.
   Semibold, with `chosen_ink`: `on_accent` when it reads at 4.5:1, otherwise
   solved against the accent fill.
 
+In Lenses, apply the current tint across the entire row and use a complete
+ring for focus. Avoid decorative leading stripes, partial borders and inset
+shadows that follow a rounded corner. Lines in a map connect actual items.
+Keep a text view of the same relationships and a signed diff within reach.
+
 A row can be current and under the cursor at once. Then the cursor look wins
 and the row keeps Semibold. Hover is the `control_hover` fill. Focus is the
 ring. None of these depends on animation. ListRow checks the title, detail
