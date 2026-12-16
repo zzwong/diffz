@@ -33,6 +33,14 @@ impl PanelWidths {
 }
 
 impl Workbench {
+    pub(crate) fn inline_lenses(&self, window: &Window) -> bool {
+        !self.scoped()
+            && self.inspector_visible
+            && self.lenses.open
+            && self.shown_kind() == crate::review_panels::ContextKind::Lenses
+            && f32::from(window.viewport_size().width) < DOCK_WIDTH
+    }
+
     /// Resolve both panels before placing the diff, even on the first frame
     /// with comparison controls. A peek fits around the inspector, not vice versa.
     pub(crate) fn layout_panels(&mut self, window: &mut Window) -> bool {

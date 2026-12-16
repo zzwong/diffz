@@ -54,7 +54,7 @@ fn settle(window: &mut Window, cx: &mut gpui_kit::App) {
 fn the_selector_names_each_kind_whether_or_not_the_pointer_is_on_the_panel(
     cx: &mut TestAppContext,
 ) {
-    for (review, count) in [(opened("a.rs", "new"), 5), (with_sessions(), 6)] {
+    for (review, count) in [(opened("a.rs", "new"), 6), (with_sessions(), 7)] {
         let (window, workbench) = offline_workbench(cx);
         cx.update_window(window, |_, window, cx| {
             workbench.update(cx, |app, cx| {
@@ -165,6 +165,8 @@ fn summary_cells_fit_the_narrow_panel_and_return_focus_to_its_title(cx: &mut Tes
             assert_eq!(app.read(cx).shown_kind(), kind);
             assert!(app.read(cx).context_selector.is_focused(window));
         }
+        window.press("right", cx);
+        assert_eq!(app.read(cx).shown_kind(), ContextKind::Lenses);
         window.press("right", cx);
         assert_eq!(app.read(cx).shown_kind(), ContextKind::Evidence);
         window.press("right", cx);
@@ -2537,4 +2539,35 @@ fn the_menu_lists_the_kinds_and_choosing_one_shows_it_and_closes_the_menu(cx: &m
         }
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn narrow_lens_navigation_does_not_cover_the_comparison(cx: &mut TestAppContext) {
+    let (window, workbench) = offline_workbench(cx);
+    let mut visual = VisualTestContext::from_window(window, cx);
+    visual.simulate_resize(size(px(900.), px(620.)));
+    visual.update(|window, cx| {
+        workbench.update(cx, |app, cx| {
+            app.install(opened("a.rs", "new"), vec![], cx);
+            app.showing_home = false;
+            app.show_lenses(window, cx);
+            app.navigate_lens("settings", cx);
+            let files = if app.files_visible {
+                px(app.files_width)
+            } else {
+                px(0.)
+            };
+            assert_eq!(
+                app.diff_pane_width(window),
+                window.viewport_size().width - files
+            );
+        });
+        settle(window, cx);
+    });
+    assert!(visual.debug_bounds("inspector-overlay").is_none());
+    assert!(visual.debug_bounds("lens-body").is_some());
+    visual.simulate_resize(size(px(1440.), px(900.)));
+    visual.update(settle);
+    assert!(visual.debug_bounds("lens-body").is_some());
+    assert!(visual.debug_bounds("inspector-overlay").is_none());
 }

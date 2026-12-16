@@ -99,7 +99,7 @@ impl Workbench {
         let active = self.active.as_ref()?;
         let overview = &active.snapshot.overview;
         match kind {
-            ContextKind::Description => None,
+            ContextKind::Description | ContextKind::Lenses => None,
             ContextKind::Evidence => self.evidence_count(),
             ContextKind::Comments => Some(self.comment_total()),
             ContextKind::Checks => overview.check_results().map(|v| v.checks.len()),
@@ -130,6 +130,9 @@ impl Workbench {
             self.media.leave_panel();
         }
         self.context_kind = kind;
+        if kind == ContextKind::Lenses {
+            self.lenses.open = true;
+        }
         self.context_menu = false;
         self.context_selector.focus(window, cx);
         cx.notify();
@@ -165,7 +168,11 @@ impl Workbench {
             })
     }
 
-    fn context_menu(&self, shown: ContextKind, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn context_menu(
+        &self,
+        shown: ContextKind,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if !self.context_menu {
             return None;
         }
@@ -221,6 +228,7 @@ impl Workbench {
                 }
                 ContextKind::Checks => (self.checks_tab(cx), Some(&active.checks_list)),
                 ContextKind::Annotations => (self.annotations_tab(cx), None),
+                ContextKind::Lenses => (self.lens_navigation(cx), None),
                 ContextKind::Sessions => (self.sessions_tab(cx), Some(&active.sessions_list)),
             }
         } else {

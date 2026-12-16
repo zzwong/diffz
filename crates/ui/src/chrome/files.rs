@@ -89,6 +89,9 @@ pub(super) struct FileRow {
     pub findings: Option<(usize, Severity)>,
     pub counts: Option<(usize, usize)>,
     pub kind: Option<ChangeKind>,
+    pub agent: bool,
+    pub moved_lines: usize,
+    pub folded: bool,
 }
 
 /// One row of the file tree. A row costs the same number of elements whatever it shows, bar
@@ -104,7 +107,12 @@ pub(super) fn file_row(
     let indent = (row.depth as f32 * 12.).min((width - 168.).max(0.));
     let room = width - indent;
     let compact = room < 220.;
-    let badges = row.comments > 0 || row.findings.is_some() || row.release.is_some();
+    let badges = row.comments > 0
+        || row.findings.is_some()
+        || row.release.is_some()
+        || row.agent
+        || row.moved_lines > 0
+        || row.folded;
     let ground = Ground::Surface;
     let colors = row_colors(row.cursor, row.current, true, Ty::Body, skin, ground);
     // Inks are solved on the row's hover fill, the weaker of its two, so they read on both.
@@ -303,6 +311,45 @@ pub(super) fn file_row(
                 ground,
             ))
         })
+        .when(!compact && row.agent, |d| {
+            d.child(
+                chip(
+                    ("tree-agent", index),
+                    "agent",
+                    badge_tone(Some(Tone::Accent)),
+                    skin,
+                    ground,
+                )
+                .test_support()
+                .debug_selector(move || format!("tree-agent-{index}")),
+            )
+        })
+        .when(!compact && row.moved_lines > 0, |d| {
+            d.child(
+                chip(
+                    ("tree-moved", index),
+                    format!("{} moved", row.moved_lines),
+                    badge_tone(None),
+                    skin,
+                    ground,
+                )
+                .test_support()
+                .debug_selector(move || format!("tree-moved-{index}")),
+            )
+        })
+        .when(!compact && row.folded, |d| {
+            d.child(
+                chip(
+                    ("tree-folded", index),
+                    "Folded",
+                    badge_tone(None),
+                    skin,
+                    ground,
+                )
+                .test_support()
+                .debug_selector(move || format!("tree-folded-{index}")),
+            )
+        })
         .when_some(row.kind, |d, kind| {
             let (letter, word, tone) = status(kind);
             let (label, word, tone) = if row.changed_since_review {
@@ -479,6 +526,8 @@ impl Workbench {
             let head = s.remote.as_ref()?.compare.as_ref()?.head.as_str();
             Some(r.name(head).to_owned())
         });
+        let show_tags = display.is_none();
+        let agent_filter = self.lenses.agent_only && release_filter.is_none();
         let (done, total) = full.map_or_else(
             || (0, display.map_or(0, |d| d.snapshot.patch.files.len())),
             |a| a.progress,
@@ -653,9 +702,12 @@ impl Workbench {
                 let e = entity.clone();
                 d.child(
                     div()
-                        .when(!stops.is_empty() && release_filter.is_none(), |d| {
-                            d.key_context("TreeCommit")
-                        })
+                        .when(
+                            !stops.is_empty()
+                                && release_filter.is_none()
+                                && !self.lenses.agent_only,
+                            |d| d.key_context("TreeCommit"),
+                        )
                         .h_flex()
                         .px(SPACE_12)
                         .pb(SPACE_8)
@@ -705,6 +757,38 @@ impl Workbench {
                         ),
                 )
             })
+            .when(agent_filter, |d| {
+                d.child(
+                    div()
+                        .when(!stops.is_empty(), |d| d.key_context("TreeCommit"))
+                        .h_flex()
+                        .items_center()
+                        .gap(SPACE_4)
+                        .px(SPACE_12)
+                        .pb(SPACE_8)
+                        .ty(Ty::Caption)
+                        .text_color(skin.tone_ink(Tone::Accent, skin.ground(ground)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_ellipsis()
+                                .child("Agent commits"),
+                        )
+                        .child(
+                            button("agent-filter-clear", "Show All", skin)
+                                .a11y_label("Show all files")
+                                .style(ButtonStyle::Quiet)
+                                .on(ground)
+                                .tooltip("Stop showing only files touched by agent commits")
+                                .on_click(cx.listener(|a, _, _, c| {
+                                    a.lenses.agent_only = false;
+                                    a.filter_files(c);
+                                    c.notify();
+                                })),
+                        ),
+                )
+            })
             .when(rows.is_empty(), |d| {
                 d.child(crate::design::empty(
                     "no-files",
@@ -720,7 +804,7 @@ impl Workbench {
                 ))
             })
             .child(
-                list(tree.list.clone(), move |index, _, _| {
+                list(tree.list.clone(), move |index, _, cx| {
                     let Some(row) = rows.get(index) else {
                         return div().into_any_element();
                     };
@@ -773,6 +857,19 @@ impl Workbench {
                     if changed_since_review {
                         tooltip.push_str("\nChanged since reviewed");
                     }
+                    let (agent, moved_lines, folded) = row
+                        .file
+                        .as_ref()
+                        .filter(|_| show_tags)
+                        .map(|id| {
+                            let app = entity.read(cx);
+                            (
+                                app.agent_file(id),
+                                app.moved_lines(id),
+                                app.folded(id, None),
+                            )
+                        })
+                        .unwrap_or((false, 0, false));
                     let spec = FileRow {
                         scope: scope.clone(),
                         index,
@@ -803,6 +900,9 @@ impl Workbench {
                             .zip(stat)
                             .and_then(|(f, s)| line_counts(f.content, s.added, s.removed)),
                         kind: file.map(|f| f.kind),
+                        agent,
+                        moved_lines,
+                        folded,
                     };
                     let activate = |commit_index| {
                         let entity = entity.clone();
@@ -925,6 +1025,9 @@ mod tests {
             findings: None,
             counts: Some((1, 1)),
             kind: Some(ChangeKind::Modified),
+            agent: false,
+            moved_lines: 0,
+            folded: false,
         }
     }
 
@@ -965,6 +1068,65 @@ mod tests {
                 }
             ) <= PLAIN_ROW_NODES
         );
+    }
+
+    #[gpui_kit::test]
+    fn agent_moved_and_folded_labels_render_without_a_stripe(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (_, cx) = cx.add_window_view(|_, _| {
+            Probe(FileRow {
+                agent: true,
+                moved_lines: 12,
+                folded: true,
+                ..plain_row()
+            })
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("tree-agent-0").is_some());
+        assert!(cx.debug_bounds("tree-moved-0").is_some());
+        assert!(cx.debug_bounds("tree-folded-0").is_some());
+        cx.update(|window, cx| {
+            use gpui_kit::test::TestWindowExt;
+            window.render_frame(cx);
+            for (id, label) in [
+                ("tree-agent", "agent"),
+                ("tree-moved", "12 moved"),
+                ("tree-folded", "Folded"),
+            ] {
+                assert_eq!(window.find((id, 0usize)).label(), Some(label));
+            }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn narrow_rows_keep_the_name_slot_when_labels_are_present(cx: &mut TestAppContext) {
+        struct NarrowLabeled;
+        impl Render for NarrowLabeled {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let row = FileRow {
+                    index: 0,
+                    depth: 1,
+                    agent: true,
+                    moved_lines: 12,
+                    folded: true,
+                    ..plain_row()
+                };
+                div().w(px(180.)).child(counted(file_row(
+                    &row,
+                    180.,
+                    Skin::new(true),
+                    |_, _| {},
+                    |_, _| {},
+                )))
+            }
+        }
+        cx.update(gpui_kit::init);
+        let (_, cx) = cx.add_window_view(|_, _| NarrowLabeled);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("tree-name-0").unwrap().size.width >= px(72.));
+        assert!(cx.debug_bounds("tree-agent-0").is_none());
+        assert!(cx.debug_bounds("tree-moved-0").is_none());
+        assert!(cx.debug_bounds("tree-folded-0").is_none());
     }
 
     #[gpui_kit::test]

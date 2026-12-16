@@ -273,6 +273,41 @@ impl Revisions {
             Side::Right => &mut self.head,
         }
     }
+    /// Reuse files only within the same installed snapshot. Apply the cap
+    /// before subtracting cached entries to avoid widening a partial claim.
+    pub fn missing(&self, snapshot: &Snapshot, requests: &[Request]) -> Vec<Request> {
+        requests
+            .iter()
+            .filter_map(|request| {
+                let files: Vec<_> = request
+                    .files
+                    .iter()
+                    .take(MAX_FILES_PER_LENS)
+                    .filter(|id| {
+                        snapshot.file(id).is_some_and(|file| {
+                            [Side::Left, Side::Right]
+                                .into_iter()
+                                .any(|side| self.file(side, side_path(file, side)).is_none())
+                        })
+                    })
+                    .cloned()
+                    .collect();
+                (!files.is_empty()).then(|| Request {
+                    lens: request.lens.clone(),
+                    files,
+                })
+            })
+            .collect()
+    }
+    pub fn combine(&mut self, loaded: Self, requests: &[Request]) {
+        self.base.extend(loaded.base);
+        self.head.extend(loaded.head);
+        self.limited = requests
+            .iter()
+            .filter(|r| r.files.len() > MAX_FILES_PER_LENS)
+            .map(|r| (r.lens.clone(), r.files.len()))
+            .collect();
+    }
     /// The limit text for `lens`'s row when it claimed more files than were read.
     pub fn limit(&self, lens: &str) -> Option<String> {
         self.limited

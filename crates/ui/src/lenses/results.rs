@@ -1,0 +1,395 @@
+use super::*;
+impl Workbench {
+    pub(super) fn results(&self) -> Vec<Row> {
+        let key = self.lenses.page;
+        let mut rows = vec![];
+        let Some(a) = &self.active else { return rows };
+        let s = &a.snapshot;
+        let path = |id: &FileId| {
+            a.stats
+                .files
+                .get(id)
+                .map(|f| s.patch.files[f.index].display_path())
+                .unwrap_or_default()
+        };
+        if let Some(report) = self.lens_reports.iter().find(|r| r.spec.id == key) {
+            for mark in &report.marks {
+                let mut fold = None;
+                let (title, detail, file, range) = match mark {
+                    Mark::Flag(flag) => {
+                        let Some(f) = s
+                            .patch
+                            .files
+                            .iter()
+                            .find(|f| f.display_path() == flag.anchor.path())
+                        else {
+                            continue;
+                        };
+                        let range = match flag.anchor {
+                            Anchor::Lines {
+                                side, start, end, ..
+                            } => Some((side, start, end)),
+                            _ => None,
+                        };
+                        let title = range
+                            .and_then(|(side, line, end)| {
+                                if side == Side::Right && line == end {
+                                    diffz_core::lens::permissions::access_change(f, line)
+                                } else {
+                                    None
+                                }
+                            })
+                            .map(|(name, old, new)| format!("{name}    {old}   →   {new}"))
+                            .unwrap_or_else(|| flag.title.clone());
+                        (
+                            title,
+                            format!(
+                                "{} · {}",
+                                f.display_path(),
+                                flag.body
+                                    .as_deref()
+                                    .unwrap_or("Check the highlighted lines.")
+                            ),
+                            f.id.clone(),
+                            range,
+                        )
+                    }
+                    Mark::Move(from, to, len) => {
+                        let p = if self.lenses.reverse { from } else { to };
+                        let label = |x: &SourcePoint| {
+                            format!("{}  {}–{}", path(&x.file), x.line, x.line + len - 1)
+                        };
+                        (
+                            format!("{}   →   {}", label(from), label(to)),
+                            format!(
+                                "{len} lines moved · {}",
+                                if self.lenses.reverse {
+                                    "Old lines"
+                                } else {
+                                    "New lines"
+                                }
+                            ),
+                            p.file.clone(),
+                            Some((p.side, p.line, p.line + len - 1)),
+                        )
+                    }
+                    Mark::Fold(id, h, reason) => {
+                        let Some(f) = s.file(id) else { continue };
+                        fold = *h;
+                        let label = match reason {
+                            Reason::Lockfile => "Lockfile",
+                            Reason::Generated => "Generated file",
+                            Reason::Whitespace => "Whitespace only",
+                            Reason::Rewrapped => "Re-wrapped",
+                        };
+                        let range = h
+                            .and_then(|i| f.hunks.get(i))
+                            .and_then(|h| {
+                                h.rows
+                                    .iter()
+                                    .find(|r| r.kind == diffz_core::patch::RowKind::Added)?
+                                    .new_line()
+                            })
+                            .map(|n| (Side::Right, n, n));
+                        (
+                            f.display_path(),
+                            format!(
+                                "{label} · {}   +{} −{}",
+                                if self.folded(id, *h) {
+                                    "Folded"
+                                } else {
+                                    "Open"
+                                },
+                                f.additions(),
+                                f.deletions()
+                            ),
+                            id.clone(),
+                            range,
+                        )
+                    }
+                    Mark::Touch(id, hits) => {
+                        let Some(commits) = &s.overview.commits else {
+                            continue;
+                        };
+                        let detail = hits
+                            .iter()
+                            .map(|&i| {
+                                let c = &commits.commits[i];
+                                let chips = c.chips();
+                                format!(
+                                    "{} {} · {}",
+                                    c.short_sha(),
+                                    c.subject,
+                                    if chips.is_empty() {
+                                        "No trailer".into()
+                                    } else {
+                                        chips.join(", ")
+                                    }
+                                )
+                            })
+                            .collect::<Vec<_>>();
+                        (path(id), detail.join("   /   "), id.clone(), None)
+                    }
+                };
+                rows.push(Row {
+                    title,
+                    detail,
+                    file,
+                    range,
+                    fold,
+                });
+            }
+        }
+        for report in self.lenses.comparisons.iter().filter(|r| r.lens == key) {
+            let file = report.file.clone();
+            let changes = match &report.result {
+                Err(e) => {
+                    rows.push(Row {
+                        title: path(&file),
+                        detail: e.clone(),
+                        file,
+                        range: None,
+                        fold: None,
+                    });
+                    continue;
+                }
+                Ok(v) => v,
+            };
+            for c in changes {
+                let e = c.item();
+                let label = if c.old.is_none() {
+                    "+ Added"
+                } else if c.new.is_none() {
+                    "− Removed"
+                } else {
+                    "~ Changed"
+                };
+                let values = |o: Option<&diffz_core::lens::model::Entity>| {
+                    o.map(|e| {
+                        e.fields
+                            .iter()
+                            .map(|(name, v)| {
+                                if key == "schema" {
+                                    format!("{name} {v}")
+                                } else {
+                                    v.clone()
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" · ")
+                    })
+                    .unwrap_or_else(|| "—".into())
+                };
+                let old = values(c.old.as_ref());
+                let new = values(c.new.as_ref());
+                let mut links = vec![];
+                for (k, v) in &e.links {
+                    let sign = if c.old.as_ref().is_none_or(|o| o.links.get(k) != Some(v)) {
+                        "+"
+                    } else if c.new.is_none() {
+                        "−"
+                    } else {
+                        ""
+                    };
+                    links.push(format!("{sign}{}", v.strip_prefix("path:").unwrap_or(v)));
+                }
+                if let (Some(l), Some(r)) = (&c.old, &c.new) {
+                    for (k, v) in &l.links {
+                        if r.links.get(k) != Some(v) {
+                            links.push(format!("−{v}"));
+                        }
+                    }
+                }
+                let refs = links.join(", ");
+                let title = if !self.lenses.tables.contains(key) && !links.is_empty() {
+                    format!("{refs}    ───→    {}    {label}", e.label)
+                } else {
+                    format!("{label}    {}    {refs}", e.label)
+                };
+                let detail = if key == "api" {
+                    let signature = |e: Option<&diffz_core::lens::model::Entity>| {
+                        e.and_then(|e| e.fields.get("signature"))
+                            .cloned()
+                            .unwrap_or_else(|| "—".into())
+                    };
+                    format!(
+                        "{}   →   {}",
+                        signature(c.old.as_ref()),
+                        signature(c.new.as_ref())
+                    )
+                } else {
+                    format!("{}   ·   {old}   →   {new}", path(&file))
+                };
+                rows.push(Row {
+                    title,
+                    detail,
+                    file: file.clone(),
+                    range: Some((c.side, c.line, c.end)),
+                    fold: None,
+                });
+            }
+        }
+        rows
+    }
+    pub(super) fn select_result(
+        &mut self,
+        i: usize,
+        show: bool,
+        w: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        self.lenses.selected = i;
+        if let Some(list) = self.lenses.list.get()
+            && i < list.item_count()
+        {
+            list.scroll_to_reveal_item(i);
+        }
+        let Some(row) = self.results().get(i).cloned() else {
+            return;
+        };
+        let Some(a) = &self.active else { return };
+        let Some(f) = a.snapshot.file(&row.file) else {
+            return;
+        };
+        let mut exact = false;
+        let point = row.range.and_then(|(side, n, end)| {
+            exact = f.eligible(side, n, end);
+            let line = if exact {
+                n
+            } else {
+                f.hunks
+                    .iter()
+                    .flat_map(|h| h.rows.iter())
+                    .filter_map(|r| r.number(side))
+                    .min_by_key(|l| l.abs_diff(n))?
+            };
+            Some(SourcePoint {
+                snapshot: a.snapshot.id.clone(),
+                file: row.file.clone(),
+                side,
+                line,
+                byte_column: 0,
+            })
+        });
+        if show || self.lenses.page != "noise" {
+            self.lenses.expanded.insert((row.file.clone(), None));
+        }
+        if show {
+            self.expand(&row.file, row.fold);
+            self.lenses.open = false;
+        }
+        self.select_file(row.file.clone(), cx);
+        if let Some(p) = point
+            && let Some(v) = &self.viewport
+            && !self.folded(&row.file, row.fold)
+        {
+            let mut v = v.borrow_mut();
+            v.reveal(p.clone());
+            if exact {
+                let mut end = p.clone();
+                end.line = row.range.unwrap().2;
+                v.selection = Some(SourceSelection { start: p, end });
+            }
+        }
+        if !exact && row.range.is_some() {
+            self.status =
+                "The exact lines are outside this patch. Showing the nearest available change."
+                    .into();
+        }
+        if let Some(w) = w {
+            self.diff_focus.focus(w, cx);
+        }
+        cx.notify();
+    }
+}
+impl Workbench {
+    pub(super) fn lens_finding(&self, key: &str, summary: String) -> (String, String) {
+        let Some(active) = &self.active else {
+            return (summary, String::new());
+        };
+        let snapshot = &active.snapshot;
+        let name = |id: &FileId| {
+            snapshot
+                .file(id)
+                .map(|f| f.display_path())
+                .unwrap_or_default()
+        };
+        if let Some(report) = self.lens_reports.iter().find(|r| r.spec.id == key) {
+            match report.marks.first() {
+                Some(Mark::Flag(flag)) => {
+                    if let Anchor::Lines {
+                        path,
+                        side: Side::Right,
+                        start,
+                        end,
+                    } = &flag.anchor
+                        && start == end
+                        && let Some(file) = snapshot
+                            .patch
+                            .files
+                            .iter()
+                            .find(|f| f.display_path() == *path)
+                        && let Some((resource, old, new)) =
+                            diffz_core::lens::permissions::access_change(file, *start)
+                    {
+                        return (
+                            format!("Workflow requests {new} access to {resource}"),
+                            format!("{path}  ·  {old} → {new}  ·  line {start}"),
+                        );
+                    }
+                    return (flag.title.clone(), flag.anchor.path().to_owned());
+                }
+                Some(Mark::Move(from, to, _)) => {
+                    return (
+                        summary,
+                        format!("{}  →  {}", name(&from.file), name(&to.file)),
+                    );
+                }
+                Some(Mark::Fold(..)) => {
+                    return (
+                        "Formatting and generated changes".into(),
+                        report
+                            .marks
+                            .iter()
+                            .filter_map(|m| match m {
+                                Mark::Fold(id, ..) => Some(name(id)),
+                                _ => None,
+                            })
+                            .take(3)
+                            .collect::<Vec<_>>()
+                            .join("   ·   "),
+                    );
+                }
+                Some(Mark::Touch(..)) => {
+                    return (summary, "Inspect the commits that touched each file".into());
+                }
+                _ => return (summary, report.limits.last().cloned().unwrap_or_default()),
+            }
+        }
+        let mut facts = Vec::new();
+        let mut file = String::new();
+        for c in self.lenses.comparisons.iter().filter(|c| c.lens == key) {
+            if file.is_empty() {
+                file = name(&c.file)
+            }
+            let Ok(changes) = &c.result else {
+                return (summary, name(&c.file));
+            };
+            for change in changes.iter().take(3) {
+                let state = if change.old.is_none() {
+                    "added"
+                } else if change.new.is_none() {
+                    "removed"
+                } else {
+                    "changed"
+                };
+                facts.push(format!("{} {state}", change.item().label));
+            }
+        }
+        if facts.is_empty() {
+            (summary, file)
+        } else {
+            (facts.join(", "), file)
+        }
+    }
+}

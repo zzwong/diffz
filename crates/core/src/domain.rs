@@ -837,6 +837,7 @@ pub struct Settings {
     pub home: crate::home::HomeSettings,
     /// IDs of lenses whose marks are not shown. Their patch half still runs.
     pub lenses_off: BTreeSet<String>,
+    pub generated_paths: Vec<String>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedReply {
@@ -858,6 +859,7 @@ impl Default for Settings {
             saved_replies: Vec::new(),
             home: Default::default(),
             lenses_off: BTreeSet::new(),
+            generated_paths: vec![],
         }
     }
 }

@@ -722,3 +722,48 @@ fn a_permissions_flag_on_a_removed_line_marks_the_old_side(cx: &mut TestAppConte
         assert!(v.markers.severity((Side::Right, 4)).is_none());
     });
 }
+
+#[gpui_kit::test]
+fn lenses_open_from_the_palette_and_keep_drafts_on_the_flagged_line(cx: &mut TestAppContext) {
+    let services = Arc::new(Queued::default());
+    let (window, app, _) = workbench(cx, services);
+    with(cx, window, &app, |app, w, cx| {
+        app.registry = Arc::new(Registry::builtin());
+        let mut opened = review("changes");
+        let patch=b"diff --git a/.github/workflows/publish.yml b/.github/workflows/publish.yml\n--- a/.github/workflows/publish.yml\n+++ b/.github/workflows/publish.yml\n@@ -6,2 +6,2 @@\n permissions:\n-  contents: read\n+  contents: write\n";
+        opened.snapshot = Snapshot::new(
+            "changes".into(),
+            diffz_core::patch::parse_patch(patch, Default::default()).unwrap(),
+            None,
+            vec![],
+        );
+        let reports = app
+            .registry
+            .project(&opened.snapshot, &Cancellation::default());
+        app.install(opened, reports, cx);
+        app.command(crate::commands::Command::ShowLenses, w, cx);
+        assert!(app.inspector_visible);
+        assert_eq!(app.shown_kind(), crate::review_panels::ContextKind::Lenses);
+        app.navigate_lens("permissions", cx);
+        let selection = app
+            .viewport
+            .as_ref()
+            .unwrap()
+            .borrow()
+            .selection
+            .clone()
+            .unwrap();
+        assert_eq!(
+            (selection.start.side, selection.start.line),
+            (Side::Right, 7)
+        );
+        app.settings.lenses_off.insert("future".into());
+        app.toggle_lens("permissions", cx);
+        assert!(listed(app).is_empty());
+        app.toggle_lens("permissions", cx);
+        assert_eq!(listed(app).len(), 1);
+        assert!(app.settings.lenses_off.contains("future"));
+        app.command(crate::commands::Command::Comment, w, cx);
+        assert!(app.panel == super::Panel::Line);
+    });
+}
