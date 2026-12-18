@@ -446,4 +446,65 @@ mod tests {
         assert!(bucket[0].new.is_empty());
         assert!(bucket[1].old.is_empty());
     }
+
+    #[test]
+    fn a_twenty_thousand_line_patch_detects_its_move_promptly() {
+        let mut text = String::new();
+        text.push_str("diff --git a/src/old.rs b/src/old.rs\n--- a/src/old.rs\n+++ b/src/old.rs\n");
+        text.push_str("@@ -1,10000 +0,0 @@\n");
+        for i in 0..10_000 {
+            text.push_str(&format!("-let line_{i} = {i};\n"));
+        }
+        text.push_str("diff --git a/src/new.rs b/src/new.rs\n--- a/src/new.rs\n+++ b/src/new.rs\n");
+        text.push_str("@@ -0,0 +1,10000 @@\n");
+        for i in 0..10_000 {
+            text.push_str(&format!("+let line_{i} = {i};\n"));
+        }
+        let s = snapshot(&text);
+        assert_eq!(crate::lens::rows(&s), 20_000);
+        let started = std::time::Instant::now();
+        let found = spans(&s);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "20,000-line move detection took {elapsed:?}"
+        );
+        assert_eq!(found, [(0, Side::Left, 1, 1, Side::Right, 1, 10_000)]);
+    }
+
+    #[test]
+    fn a_patch_over_the_row_cap_reports_the_limit_and_no_marks() {
+        let mut text = String::new();
+        text.push_str(
+            "diff --git a/src/large.rs b/src/large.rs\n--- a/src/large.rs\n+++ b/src/large.rs\n",
+        );
+        text.push_str(&format!("@@ -0,0 +1,{} @@\n", crate::lens::ROW_CAP + 1));
+        for i in 0..=crate::lens::ROW_CAP {
+            text.push_str(&format!("+line_{i}\n"));
+        }
+        let s = snapshot(&text);
+        let rows = crate::lens::rows(&s);
+        assert_eq!(rows, crate::lens::ROW_CAP + 1);
+        let report = crate::lens::run(
+            &crate::lens::Patch::Moves,
+            &s,
+            rows,
+            crate::lens::ROW_CAP,
+            &Cancellation::default(),
+        );
+        assert_eq!(report.state, crate::lens::State::Ready);
+        assert_eq!(report.summary, "Not run on this change.");
+        assert!(report.marks.is_empty());
+        assert_eq!(
+            report.limits,
+            [
+                "Matches at least three consecutive lines. Edits can prevent a match.".to_string(),
+                format!(
+                    "Runs on changes of up to {} diff rows. This change has {}.",
+                    crate::lens::ROW_CAP,
+                    crate::lens::ROW_CAP + 1
+                ),
+            ]
+        );
+    }
 }

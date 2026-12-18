@@ -9,6 +9,38 @@ pub enum Reason {
     Rewrapped,
 }
 
+impl Reason {
+    /// Whether the noise lens folds this reason by default. Rewrapped hunks stay open
+    /// because joining or splitting lines can change how code reads.
+    pub fn default_folded(self) -> bool {
+        !matches!(self, Self::Rewrapped)
+    }
+}
+
+/// Whether every hunk in `file` is marked whitespace only. A file with no hunks is not
+/// format-only, and any other reason on any hunk makes the file mixed.
+pub fn is_format_only(
+    file: &FileChange,
+    hunk_reasons: impl IntoIterator<Item = (usize, Reason)>,
+) -> bool {
+    if file.hunks.is_empty() {
+        return false;
+    }
+    let mut whitespace = vec![false; file.hunks.len()];
+    let mut has_other = false;
+    for (index, reason) in hunk_reasons {
+        let Some(marked) = whitespace.get_mut(index) else {
+            continue;
+        };
+        if reason == Reason::Whitespace {
+            *marked = true;
+        } else {
+            has_other = true;
+        }
+    }
+    !has_other && whitespace.into_iter().all(|marked| marked)
+}
+
 const LOCKFILES: &[&str] = &[
     "Cargo.lock",
     "package-lock.json",
@@ -610,5 +642,41 @@ mod tests {
             vec![make_hunk(10, 10, &[(RowKind::Context, "let x = 1;")])],
         );
         assert_eq!(hunk(&context_only, 0), None);
+    }
+
+    #[test]
+    fn only_rewrapped_hunks_stay_open_by_default() {
+        assert!(!Reason::Rewrapped.default_folded());
+        assert!(Reason::Whitespace.default_folded());
+        assert!(Reason::Lockfile.default_folded());
+        assert!(Reason::Generated.default_folded());
+    }
+
+    #[test]
+    fn format_only_requires_hunks_all_marked_whitespace() {
+        let empty = change("src/lib.rs", Vec::new());
+        assert!(!is_format_only(&empty, []));
+
+        let two = change(
+            "src/lib.rs",
+            vec![
+                make_hunk(10, 10, &[(RowKind::Removed, "  let x = 1;")]),
+                make_hunk(20, 20, &[(RowKind::Added, "let y = 2;")]),
+            ],
+        );
+        assert!(is_format_only(
+            &two,
+            [(0, Reason::Whitespace), (1, Reason::Whitespace)]
+        ));
+        assert!(!is_format_only(
+            &two,
+            [(0, Reason::Whitespace), (1, Reason::Rewrapped)]
+        ));
+        assert!(!is_format_only(
+            &two,
+            [(0, Reason::Whitespace), (1, Reason::Lockfile)]
+        ));
+        assert!(!is_format_only(&two, [(0, Reason::Whitespace)]));
+        assert!(!is_format_only(&two, []));
     }
 }
