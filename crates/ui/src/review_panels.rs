@@ -27,8 +27,8 @@ mod scroll;
 mod thread;
 mod trail;
 
-pub(crate) use kind::ContextKind;
-use kind::{kinds_for, resolve, step};
+pub(crate) use kind::{ContextKind, kinds_for};
+use kind::{resolve, step};
 pub(crate) use lists::CheckGroup;
 pub(crate) use scroll::PanelList;
 

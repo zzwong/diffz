@@ -20,10 +20,19 @@ struct Reader {
     reads: Mutex<Vec<(String, Side)>>,
     /// Cancelled from inside the first read, as installing another review would.
     switch_during_read: Mutex<Option<Cancellation>>,
+    next: Mutex<Option<Opened>>,
+    tag: Mutex<String>,
 }
 impl WorkbenchServices for Reader {
     fn open(&self, _: OpenRequest, _: Cancellation) -> Result<Opened, ServiceError> {
         panic!("unexpected open")
+    }
+    fn preview(&self, _: OpenRequest, _: Cancellation) -> Result<Opened, ServiceError> {
+        self.next
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| ServiceError::from("no queued preview"))
     }
     fn read_file(&self, s: &Snapshot, file: &FileId, side: Side, _: Cancellation) -> FileRead {
         let path = s.file(file).unwrap().display_path();
@@ -31,7 +40,12 @@ impl WorkbenchServices for Reader {
         if let Some(cancel) = self.switch_during_read.lock().unwrap().take() {
             cancel.cancel();
         }
-        FileRead::Text(format!("{side:?} {path}").into())
+        let tag = self.tag.lock().unwrap().clone();
+        if path == "Cargo.lock" {
+            // Valid empty lockfile so the dependencies comparison succeeds on both sides.
+            return FileRead::Text(format!("version = 4\n# {side:?}{tag}\n").into());
+        }
+        FileRead::Text(format!("{side:?} {path}{tag}").into())
     }
     fn save_draft(&self, _: Draft) -> Result<u64, ServiceError> {
         panic!("unexpected write")
@@ -328,6 +342,96 @@ fn disabling_one_of_two_claims_sharing_a_file_keeps_the_other_working(cx: &mut T
             "the cache serves the remaining claim"
         );
         assert!(app.lenses.pending.is_empty());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn refresh_during_a_revision_read_discards_the_stale_result_and_completes_fresh(
+    cx: &mut TestAppContext,
+) {
+    let reader = Arc::new(Reader::default());
+    let review = opened("a.rs", "new");
+    *reader.next.lock().unwrap() = Some(review.clone());
+    *reader.tag.lock().unwrap() = " stale".into();
+    let (window, workbench) = workbench(cx, reader.clone());
+    cx.update_window(window, |_, _, cx| {
+        workbench.update(cx, |app, cx| app.install(review, vec![], cx));
+    })
+    .unwrap();
+    // Let the first read finish in the background, but not install its result yet.
+    while reader.reads.lock().unwrap().len() < 2 {
+        assert!(cx.executor().tick(), "the loader stalled");
+    }
+    *reader.tag.lock().unwrap() = " fresh".into();
+    cx.update_window(window, |_, _, cx| {
+        workbench.update(cx, |app, cx| {
+            assert!(app.revisions.is_none());
+            app.open(OpenRequest::Fixture("refresh".into()), true, cx);
+            assert!(app.loading);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, _, cx| {
+        let app = workbench.read(cx);
+        assert!(!app.loading);
+        let files = app.revisions.as_ref().expect("the fresh read completed");
+        let path = RepoPath::new(b"a.rs".to_vec()).unwrap();
+        assert_eq!(
+            files.file(Side::Left, &path),
+            Some(&FileRead::Text("Left a.rs fresh".into()))
+        );
+        assert_eq!(
+            files.file(Side::Right, &path),
+            Some(&FileRead::Text("Right a.rs fresh".into()))
+        );
+        assert_eq!(
+            reader.reads.lock().unwrap().len(),
+            4,
+            "the refresh read both sides again instead of reusing the stale load"
+        );
+        assert!(app.lenses.pending.is_empty());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn refresh_offer_during_a_revision_read_keeps_the_read_and_clears_pending(cx: &mut TestAppContext) {
+    let reader = Arc::new(Reader::default());
+    *reader.next.lock().unwrap() = Some(opened("next.rs", "replacement"));
+    let (window, workbench) = workbench_with_claims(
+        cx,
+        reader.clone(),
+        vec![Arc::new(diffz_core::lens::model::Claim("dependencies"))],
+    );
+    cx.update_window(window, |_, _, cx| {
+        workbench.update(cx, |app, cx| {
+            app.install(opened("Cargo.lock", "new"), vec![], cx);
+            assert!(!app.lenses.pending.is_empty());
+            let generation = app.open_generation;
+            app.open(OpenRequest::Fixture("refresh".into()), true, cx);
+            assert!(app.open_generation > generation);
+            assert!(app.loading);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, _, cx| {
+        let app = workbench.read(cx);
+        assert!(!app.loading);
+        assert!(app.offered.is_some(), "refresh returned an offer");
+        assert_eq!(
+            app.active.as_ref().unwrap().snapshot.patch.files[0].display_path(),
+            "Cargo.lock"
+        );
+        assert!(
+            app.lenses.pending.is_empty(),
+            "the in-flight read still clears pending"
+        );
+        assert_eq!(app.lenses.comparisons.len(), 1);
+        assert_eq!(app.lenses.comparisons[0].lens, "dependencies");
+        assert!(app.revisions.is_some(), "the in-flight read finished");
     })
     .unwrap();
 }
