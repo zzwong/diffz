@@ -657,7 +657,7 @@ impl Workbench {
         };
         let controls_width = 360. + extra + counts.map_or(0., extra_digits);
         let full = self.active.as_ref().filter(|_| display.is_none());
-        let progress_extra = full.map_or(0., |a| extra_digits(a.progress));
+        let progress_extra = full.map_or(0., |a| extra_digits(a.progress) + f32::from(SPACE_8));
         let stacked = width < controls_width + 220. + progress_extra;
         let height = if stacked { BAR_HEIGHT * 2. } else { BAR_HEIGHT };
         let (directory, filename) = path.split_at(path.rfind('/').map_or(0, |i| i + 1));
@@ -710,6 +710,7 @@ impl Workbench {
                         .child(div().child(m.new.clone()))
                         .when(m.folded(), |d| d.child(div().text_color(dim).child("}")))
                         .child(div().flex_shrink_0().child(m.suffix.clone()))
+                        .when(full.is_some(), |d| d.mr(SPACE_8))
                         .into_any_element()
                 }
                 None => div()
@@ -739,6 +740,7 @@ impl Workbench {
                             .text_ellipsis_middle()
                             .child(filename.to_owned()),
                     )
+                    .when(full.is_some(), |d| d.mr(SPACE_8))
                     .into_any_element(),
             })
             .when_some(full, |d, active| {

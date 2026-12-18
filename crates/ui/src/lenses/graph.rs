@@ -205,7 +205,11 @@ fn clickable_link(
     } else {
         skin.control(Ground::Surface)
     };
-    let hover_fill = skin.control_hover(Ground::Surface);
+    let hover_fill = if view.selected {
+        skin.tint_hover(Tone::Accent, Ground::Surface)
+    } else {
+        skin.control_hover(Ground::Surface)
+    };
     let ink = skin.ink(Ink::Text, fill);
     let muted = skin.ink(Ink::Muted, fill);
     div()
@@ -238,6 +242,58 @@ fn clickable_link(
         .child(div().text_color(ink).child(view.to.to_owned()))
         .child(div().ty(Ty::Caption).text_color(muted).child(view.state))
         .into_any_element()
+}
+
+/// Spread edges sharing an endpoint around that node's center so fan-in and fan-out curves
+/// stay distinct. Source edges order by target, target edges by source, keeping curves untangled.
+fn edge_endpoint_offsets(names: &BTreeSet<String>, edges: &[EdgeLink]) -> (Vec<f32>, Vec<f32>) {
+    let sources: Vec<usize> = edges
+        .iter()
+        .map(|edge| {
+            names
+                .iter()
+                .position(|name| name == &edge.target)
+                .expect("edge target in names")
+        })
+        .collect();
+    let mut from: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut into: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (edge_idx, edge) in edges.iter().enumerate() {
+        from.entry(sources[edge_idx]).or_default().push(edge_idx);
+        into.entry(edge.change).or_default().push(edge_idx);
+    }
+    fn spread<F>(
+        groups: HashMap<usize, Vec<usize>>,
+        len: usize,
+        step: f32,
+        max_total: f32,
+        key: F,
+    ) -> Vec<f32>
+    where
+        F: Fn(usize) -> (usize, usize),
+    {
+        let mut offsets = vec![0.0; len];
+        for mut group in groups.into_values() {
+            group.sort_by_key(|&edge_idx| key(edge_idx));
+            let count = group.len();
+            if count <= 1 {
+                continue;
+            }
+            let step = step.min(max_total / (count - 1) as f32);
+            let center = (count - 1) as f32 * 0.5;
+            for (rank, edge_idx) in group.into_iter().enumerate() {
+                offsets[edge_idx] = (rank as f32 - center) * step;
+            }
+        }
+        offsets
+    }
+    let source_offsets = spread(from, edges.len(), 5.0, 18.0, |edge_idx| {
+        (edges[edge_idx].change, edge_idx)
+    });
+    let target_offsets = spread(into, edges.len(), 6.0, 24.0, |edge_idx| {
+        (sources[edge_idx], edge_idx)
+    });
+    (source_offsets, target_offsets)
 }
 
 impl Workbench {
@@ -374,12 +430,19 @@ impl Workbench {
                 .iter()
                 .any(|edge| edge.target == *id && edge.change == selected);
             let also_changed = changed_ids.contains(id.as_str());
+            let fill = if current {
+                skin.tint(Tone::Accent, Ground::Surface)
+            } else {
+                skin.ground(Ground::Surface)
+            };
             sources = sources.child(
                 div()
                     .h(px(36.))
                     .rounded_md()
                     .border_1()
                     .border_color(if current { skin.accent } else { skin.border })
+                    .bg(fill)
+                    .text_color(skin.ink(Ink::Text, fill))
                     .px_2()
                     .h_flex()
                     .gap_1()
@@ -389,7 +452,7 @@ impl Workbench {
                             div()
                                 .flex_shrink_0()
                                 .ty(Ty::Caption)
-                                .text_color(skin.muted)
+                                .text_color(skin.ink(Ink::Muted, fill))
                                 .child("changed"),
                         )
                     }),
@@ -455,41 +518,20 @@ impl Workbench {
             );
         }
         let count = changes.len();
-        // Distinct schema relations between the same pair of models share a node centre;
-        // offset parallel edges so both stay visible instead of painting on top of each other.
-        let mut parallel: HashMap<(&str, usize), (usize, usize)> = HashMap::new();
-        for edge in &edges {
-            parallel
-                .entry((edge.target.as_str(), edge.change))
-                .or_insert((0, 0))
-                .1 += 1;
-        }
-        let offsets: Vec<f32> = edges
-            .iter()
-            .map(|edge| {
-                let entry = parallel
-                    .get_mut(&(edge.target.as_str(), edge.change))
-                    .expect("edge counted");
-                let rank = entry.0;
-                entry.0 += 1;
-                if entry.1 > 1 {
-                    (rank as f32 - (entry.1 as f32 - 1.) * 0.5) * 6.
-                } else {
-                    0.
-                }
-            })
-            .collect();
+        let (source_offsets, target_offsets) = edge_endpoint_offsets(&names, &edges);
         let links = canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
-                for (edge, offset) in edges.iter().zip(&offsets) {
+                for ((edge, source_offset), target_offset) in
+                    edges.iter().zip(&source_offsets).zip(&target_offsets)
+                {
                     let index = names.iter().position(|n| n == &edge.target).unwrap();
                     let y = bounds.top()
                         + bounds.size.height * ((index as f32 + 0.5) / names.len() as f32)
-                        + px(*offset);
+                        + px(*source_offset);
                     let to = bounds.top()
                         + bounds.size.height * ((edge.change as f32 + 0.5) / count as f32)
-                        + px(*offset);
+                        + px(*target_offset);
                     draw_edge(
                         window,
                         bounds,
@@ -662,6 +704,8 @@ impl Workbench {
                 ));
             }
         }
+        let key_fill = skin.ground(Ground::Surface);
+        let key_muted = skin.ink(Ink::Muted, key_fill);
         for (name, value) in keys {
             let label = format!("{name} (key)");
             block = block.child(
@@ -670,12 +714,12 @@ impl Workbench {
                     .gap_2()
                     .px(crate::design::SPACE_2)
                     .py(crate::design::SPACE_2)
-                    .child(cell(Some(&label), skin.muted))
-                    .child(cell(Some(value), skin.muted))
+                    .child(cell(Some(&label), key_muted))
+                    .child(cell(Some(value), key_muted))
                     .child(
                         div()
                             .ty(Ty::Caption)
-                            .text_color(skin.muted)
+                            .text_color(key_muted)
                             .child("unchanged"),
                     ),
             );
@@ -694,6 +738,10 @@ impl Workbench {
                 skin.ground(Ground::Surface)
             };
             let hover = skin.control_hover(Ground::Surface);
+            let text = skin.ink(Ink::Text, fill);
+            let muted = skin.ink(Ink::Muted, fill);
+            let negative = skin.tone_ink(Tone::Danger, fill);
+            let positive = skin.tone_ink(Tone::Ok, fill);
             let label = format!(
                 "{name}: {} to {}",
                 before.unwrap_or("—"),
@@ -714,17 +762,17 @@ impl Workbench {
                 .py(crate::design::SPACE_2)
                 .rounded_md()
                 .cursor_pointer()
-                .text_color(skin.text)
+                .text_color(text)
                 .when(current, |d| d.bg(fill).border_1().border_color(skin.accent))
                 .when(!current, |d| d.hover(move |s| s.bg(hover)))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(move |a, _, _, cx| {
                     a.select_schema_target(row_index, target.clone(), cx)
                 }))
-                .child(cell(Some(name), skin.text))
-                .child(cell(before, skin.negative))
-                .child(arrow(skin.muted).flex_shrink_0().test_alt_text("→"))
-                .child(cell(after, skin.positive));
+                .child(cell(Some(name), text))
+                .child(cell(before, negative))
+                .child(arrow(muted).flex_shrink_0().test_alt_text("→"))
+                .child(cell(after, positive));
             block = block.child(row);
         }
         if remaining > 0 {
@@ -910,5 +958,44 @@ fn draw_edge(
         if let Ok(path) = mark.build() {
             window.paint_path(path, color);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EdgeLink, edge_endpoint_offsets};
+    use std::collections::BTreeSet;
+
+    fn edge(target: &str, change: usize, old: bool, new: bool) -> EdgeLink {
+        EdgeLink {
+            target: target.into(),
+            change,
+            old,
+            new,
+        }
+    }
+
+    #[test]
+    fn edge_endpoint_offsets_fan_in_fan_out_and_parallel_edges() {
+        let names = BTreeSet::from(["a".to_string(), "b".to_string()]);
+
+        // Two sources into one target split the target anchor in source order.
+        let fan_in = [edge("a", 0, true, true), edge("b", 0, true, true)];
+        let (source, target) = edge_endpoint_offsets(&names, &fan_in);
+        assert_eq!(source, vec![0.0, 0.0]);
+        assert!(target[0] < target[1], "{target:?}");
+
+        // One source to two targets splits the source anchor in target order.
+        let one_source = BTreeSet::from(["a".to_string()]);
+        let fan_out = [edge("a", 0, true, true), edge("a", 1, true, true)];
+        let (source, target) = edge_endpoint_offsets(&one_source, &fan_out);
+        assert!(source[0] < source[1], "{source:?}");
+        assert_eq!(target, vec![0.0, 0.0]);
+
+        // Parallel edges between the same pair stay distinct at both endpoints.
+        let parallel = [edge("a", 0, true, true), edge("a", 0, true, false)];
+        let (source, target) = edge_endpoint_offsets(&one_source, &parallel);
+        assert!(source[0] < source[1], "{source:?}");
+        assert!(target[0] < target[1], "{target:?}");
     }
 }
