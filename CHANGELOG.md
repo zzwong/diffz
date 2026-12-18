@@ -20,13 +20,19 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Explore changes through eight source-linked review lenses. Open **Show
   Lenses** from the command palette or **Lenses** from the review overview
   menu, and save switches across reviews with **Manage Lenses**. The lenses
-  cover **Permissions**, **Dependencies** (`Cargo.lock` map and table),
-  **Moved code** (with **Jump to Other End** from the lens, Files tree, diff
-  gutter, and command palette), **Noise** (folding lockfiles, generated files,
-  custom `generated_paths` globs editable in **Manage Lenses**, and
-  whitespace-only hunks, with **Show noise** and a trailing Noise group in
-  commit-grouped file lists),
-  **Provenance** (commit-by-file matrix and **Agent Commits Only** trailer
+  cover **Permissions** (structured `Added`, `Removed` and `Changed` facts for
+  `.claude` settings and other agent configuration, with an inline patch
+  excerpt around the selected flag), **Dependencies** (`Cargo.lock` map and
+  table that follow selection across changed lockfiles, keep failed lockfiles
+  visible, and order multi-version crates numerically so `2.0.0` comes before
+  `10.0.0`), **Moved code** (with **Jump to Other End** from the lens, Files
+  tree, diff gutter, and command palette), **Noise** (folding lockfiles,
+  generated files, custom `generated_paths` globs editable in **Manage
+  Lenses**, and whitespace-only hunks, with **Show noise** and a trailing Noise
+  group in commit-grouped file lists), **Provenance** (commit-by-file matrix
+  with pinned commit headings that scrolls with keyboard movement and tracks
+  the selected cell, falls back to a list with a caption, is omitted in staged
+  and working-tree reviews, and offers an **Agent Commits Only** trailer
   filter), **Public API** (Rust signatures), **CI workflows** (GitHub Actions
   job prerequisites), and **Database schema** (Prisma relations). Results link
   to their source in the diff, support **View Patch**, move through results with
@@ -35,15 +41,6 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- Dependencies switches between multiple changed `Cargo.lock` files, keeping
-  Map and Table on the active lockfile, and orders multi-version crates
-  numerically so `2.0.0` comes before `10.0.0`.
-- Provenance pins commit headings above the scrolling matrix, tracks the
-  selected cell with arrow-key movement, and says when the matrix falls back to
-  a list.
-- Permissions shows structured `Added`, `Removed` and `Changed` facts for
-  `.claude` settings and other agent configuration, with an inline patch
-  excerpt around the selected flag.
 - Update Wasmtime 48.0.x and 51.0.x to 48.0.12 and 51.0.2 (Cranelift 0.135.12
   and 0.138.2) for security fixes covering RUSTSEC-2026-0691 through
   RUSTSEC-2026-0693.

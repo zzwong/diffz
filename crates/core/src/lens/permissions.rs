@@ -906,7 +906,7 @@ pub struct AccessFact {
 /// no counterpart on the other side is `Added` or `Removed`.
 ///
 /// Ambiguous input — a repeated key or pattern, a job boundary, a missing list header, or an
-/// unknown list key such as [`UNKNOWN_LIST`] — returns `None` instead of guessing.
+/// unknown list key such as `UNKNOWN_LIST` — returns `None` instead of guessing.
 pub fn access_fact(file: &FileChange, side: Side, line: u32) -> Option<AccessFact> {
     match Files::of(&file.display_path())? {
         Files::Workflow => workflow_access_fact(file, side, line),

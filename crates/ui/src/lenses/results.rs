@@ -365,6 +365,7 @@ impl Workbench {
     ) {
         self.lenses.selected = i;
         let rows = self.results();
+        self.sync_dependency_lockfile(&rows, i);
         if !show && i < rows.len() {
             self.reveal_lens_row(i, rows.len());
         }

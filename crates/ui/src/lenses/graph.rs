@@ -3,7 +3,7 @@ use super::*;
 use crate::design::arrow;
 use diffz_core::lens::model::{Change, Entity};
 use gpui_kit::base::TestTextExt as _;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 #[derive(Clone)]
 struct EdgeLink {
@@ -75,17 +75,25 @@ impl Workbench {
                 .iter()
                 .filter(|r| r.lens == key && r.result.is_ok())
                 .count();
+            let ok_files: HashSet<_> = self
+                .lenses
+                .comparisons
+                .iter()
+                .filter(|r| r.lens == key && r.result.is_ok())
+                .map(|r| &r.file)
+                .collect();
             let files = self.dependency_lockfiles();
             // Multiple reports for the same file keep the plain list fallback.
-            if ok_count > 1 && files.len() <= 1 {
+            if ok_count > 1 && ok_files.len() <= 1 {
                 return None;
             }
             let active = self.lenses.dep_file.min(files.len().saturating_sub(1));
             let (comparison_index, _) = files.get(active)?;
-            (
-                *comparison_index,
-                self.lenses.comparisons.get(*comparison_index)?,
-            )
+            let report = self.lenses.comparisons.get(*comparison_index)?;
+            if report.result.is_err() {
+                return None;
+            }
+            (*comparison_index, report)
         } else {
             let mut groups = self
                 .lenses

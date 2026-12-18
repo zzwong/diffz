@@ -2825,6 +2825,280 @@ fn dependencies_initial_selection_counts_mark_and_error_rows(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
+fn dependencies_active_lockfile_follows_keyboard_selection(cx: &mut TestAppContext) {
+    let (workbench, visual) = rooted_ui(cx);
+    let patch = hunk_patch(
+        "Cargo.lock",
+        1,
+        &[" version = 4", "-old", "+new one", "+new two"],
+    ) + &hunk_patch(
+        "crates/cli/Cargo.lock",
+        1,
+        &[" version = 4", "-old", "+cli one"],
+    );
+    ui_update(visual, &workbench, |app, window, cx| {
+        app.registry = Arc::new(Registry::default());
+        let opened = opened_patch("deps-selection-lockfile", &patch);
+        let cargo_file = opened
+            .snapshot
+            .patch
+            .files
+            .iter()
+            .find(|f| f.display_path() == "Cargo.lock")
+            .unwrap()
+            .id
+            .clone();
+        let cli_file = opened
+            .snapshot
+            .patch
+            .files
+            .iter()
+            .find(|f| f.display_path() == "crates/cli/Cargo.lock")
+            .unwrap()
+            .id
+            .clone();
+        app.install(opened, vec![], cx);
+        let change = |name: &str, old_version: &str, new_version: &str| {
+            let mut old = LensEntity {
+                id: format!("crate:{name}"),
+                kind: "crate".into(),
+                label: name.into(),
+                line: 2,
+                end: 2,
+                ..Default::default()
+            };
+            old.fields.insert("version".into(), old_version.into());
+            let mut new = old.clone();
+            new.fields.insert("version".into(), new_version.into());
+            Change {
+                old: Some(old),
+                new: Some(new),
+                side: Side::Right,
+                line: 2,
+                end: 2,
+            }
+        };
+        app.lenses.comparisons.push(Comparison {
+            lens: "dependencies".into(),
+            file: cargo_file,
+            result: Ok(vec![
+                change("alpha", "1.0.0", "1.1.0"),
+                change("beta", "1.0.0", "2.0.0"),
+            ]),
+        });
+        app.lenses.comparisons.push(Comparison {
+            lens: "dependencies".into(),
+            file: cli_file,
+            result: Ok(vec![change("cli-dep", "1.0.0", "2.0.0")]),
+        });
+        app.show_lenses(window, cx);
+        app.navigate_lens("dependencies", cx);
+        assert_eq!(app.lenses.selected, 0);
+        assert_eq!(app.lenses.dep_file, 0);
+    });
+    visual.update(|window, cx| window.press("down", cx));
+    ui_update(visual, &workbench, |app, _, _| {
+        assert_eq!(app.lenses.selected, 1);
+        assert_eq!(app.lenses.dep_file, 0);
+    });
+    visual.update(|window, cx| window.press("down", cx));
+    ui_update_return(visual, &workbench, |app, _, _| {
+        assert_eq!(app.lenses.selected, 2);
+        assert_eq!(
+            app.lenses.dep_file, 1,
+            "stepping into the second lockfile must switch the active lockfile"
+        );
+        let rows = app.results();
+        assert!(
+            rows[2].detail.contains("crates/cli/Cargo.lock"),
+            "{}",
+            rows[2].detail
+        );
+    });
+    visual.update(|window, cx| window.press("up", cx));
+    ui_update(visual, &workbench, |app, _, _| {
+        assert_eq!(app.lenses.selected, 1);
+        assert_eq!(app.lenses.dep_file, 0);
+    });
+}
+
+#[gpui_kit::test]
+fn dependencies_opens_on_lockfile_with_first_bump(cx: &mut TestAppContext) {
+    let (workbench, visual) = rooted_ui(cx);
+    let patch = hunk_patch("Cargo.lock", 1, &[" version = 4", "-old", "+new"])
+        + &hunk_patch(
+            "crates/cli/Cargo.lock",
+            1,
+            &[" version = 4", "-old", "+new"],
+        );
+    ui_update(visual, &workbench, |app, window, cx| {
+        app.registry = Arc::new(Registry::default());
+        let opened = opened_patch("deps-first-bump", &patch);
+        let cargo_file = opened
+            .snapshot
+            .patch
+            .files
+            .iter()
+            .find(|f| f.display_path() == "Cargo.lock")
+            .unwrap()
+            .id
+            .clone();
+        let cli_file = opened
+            .snapshot
+            .patch
+            .files
+            .iter()
+            .find(|f| f.display_path() == "crates/cli/Cargo.lock")
+            .unwrap()
+            .id
+            .clone();
+        app.install(opened, vec![], cx);
+        let mut old = LensEntity {
+            id: "crate:cli-dep".into(),
+            kind: "crate".into(),
+            label: "cli-dep".into(),
+            line: 2,
+            end: 2,
+            ..Default::default()
+        };
+        old.fields.insert("version".into(), "1.0.0".into());
+        let mut new = old.clone();
+        new.fields.insert("version".into(), "2.0.0".into());
+        app.lenses.comparisons.push(Comparison {
+            lens: "dependencies".into(),
+            file: cargo_file,
+            result: Ok(vec![]),
+        });
+        app.lenses.comparisons.push(Comparison {
+            lens: "dependencies".into(),
+            file: cli_file,
+            result: Ok(vec![Change {
+                old: Some(old),
+                new: Some(new),
+                side: Side::Right,
+                line: 2,
+                end: 2,
+            }]),
+        });
+        app.show_lenses(window, cx);
+        app.navigate_lens("dependencies", cx);
+        assert_eq!(app.lenses.selected, 0);
+        assert_eq!(
+            app.lenses.dep_file, 1,
+            "opening Dependencies must select the lockfile with the first bump"
+        );
+        let rows = app.results();
+        assert_eq!(rows.len(), 1);
+        assert!(
+            rows[0].detail.contains("crates/cli/Cargo.lock"),
+            "{}",
+            rows[0].detail
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn dependencies_failed_lockfile_stays_visible_in_switcher_and_shows_error_row(
+    cx: &mut TestAppContext,
+) {
+    let (workbench, visual) = rooted_ui(cx);
+    let patch = hunk_patch("Cargo.lock", 1, &[" version = 4", "-old", "+new"])
+        + &hunk_patch(
+            "crates/cli/Cargo.lock",
+            1,
+            &[" version = 4", "-old", "+new"],
+        );
+    ui_update(visual, &workbench, |app, window, cx| {
+        app.registry = Arc::new(Registry::default());
+        let opened = opened_patch("deps-error-lockfile", &patch);
+        let cargo_file = opened
+            .snapshot
+            .patch
+            .files
+            .iter()
+            .find(|f| f.display_path() == "Cargo.lock")
+            .unwrap()
+            .id
+            .clone();
+        let cli_file = opened
+            .snapshot
+            .patch
+            .files
+            .iter()
+            .find(|f| f.display_path() == "crates/cli/Cargo.lock")
+            .unwrap()
+            .id
+            .clone();
+        app.install(opened, vec![], cx);
+        let mut old = LensEntity {
+            id: "crate:alpha".into(),
+            kind: "crate".into(),
+            label: "alpha".into(),
+            line: 2,
+            end: 2,
+            ..Default::default()
+        };
+        old.fields.insert("version".into(), "1.0.0".into());
+        let mut new = old.clone();
+        new.fields.insert("version".into(), "1.1.0".into());
+        app.lenses.comparisons.push(Comparison {
+            lens: "dependencies".into(),
+            file: cargo_file,
+            result: Ok(vec![Change {
+                old: Some(old),
+                new: Some(new),
+                side: Side::Right,
+                line: 2,
+                end: 2,
+            }]),
+        });
+        app.lenses.comparisons.push(Comparison {
+            lens: "dependencies".into(),
+            file: cli_file,
+            result: Err("Could not read crates/cli/Cargo.lock".into()),
+        });
+        app.show_lenses(window, cx);
+        app.navigate_lens("dependencies", cx);
+        assert_eq!(app.lenses.dep_file, 0);
+    });
+    let texts = ui_texts(visual, &workbench).join(" | ");
+    assert!(texts.contains("Cargo.lock"), "{texts}");
+    assert!(
+        texts.contains("crates/cli/Cargo.lock (error)"),
+        "failed lockfile missing from switcher: {texts}"
+    );
+    visual.update(|window, cx| window.click(("dep-lockfile", 1usize), cx));
+    ui_update_return(visual, &workbench, |app, _, _| {
+        assert_eq!(app.lenses.dep_file, 1);
+        let rows = app.results();
+        assert_eq!(rows.len(), 2);
+        assert!(rows[1].error);
+        assert!(
+            rows[1].detail.contains("Could not read"),
+            "{}",
+            rows[1].detail
+        );
+        assert_eq!(app.lenses.selected, 1);
+    });
+    let texts = ui_texts(visual, &workbench).join(" | ");
+    assert!(texts.contains("Could not read"), "{texts}");
+    visual.update(|window, _cx| {
+        assert!(
+            window.try_find("lens-map").is_none(),
+            "failed lockfile should not render a map"
+        );
+        assert!(
+            window.try_find("lens-table").is_none(),
+            "failed lockfile should not render a table"
+        );
+        assert!(
+            window.try_find("lens-view-patch").is_some(),
+            "View Patch missing for the failed lockfile"
+        );
+    });
+}
+
+#[gpui_kit::test]
 fn provenance_matrix_selection_traversal_agent_filter_and_annotations(cx: &mut TestAppContext) {
     let (workbench, visual) = rooted_ui(cx);
     let patch = hunk_patch("a.txt", 1, &[" old", "+new"])
@@ -2902,7 +3176,7 @@ fn provenance_matrix_selection_traversal_agent_filter_and_annotations(cx: &mut T
     // Cell click selects the cell and updates status.
     visual.update(|window, cx| window.click(("matrix-touch", 0usize), cx));
     ui_update(visual, &workbench, |app, _, _| {
-        assert_eq!(app.lenses.selected_cell, Some((0, 0)));
+        assert_eq!(app.lenses.selected_col, Some(0));
         assert_eq!(app.lenses.selected, 0);
         assert!(app.status.contains("Agent edit"), "{}", app.status);
         assert!(app.status.contains("Entire checkpoint"), "{}", app.status);
@@ -2910,22 +3184,22 @@ fn provenance_matrix_selection_traversal_agent_filter_and_annotations(cx: &mut T
     // Arrow keys traverse the matrix cells while the provenance body has focus.
     visual.update(|window, cx| window.press("right", cx));
     assert_eq!(
-        visual.update(|_, cx| workbench.read(cx).lenses.selected_cell),
-        Some((0, 1))
+        visual.update(|_, cx| workbench.read(cx).lenses.selected_col),
+        Some(1)
     );
     visual.update(|window, cx| window.press("down", cx));
     ui_update(visual, &workbench, |app, _, _| {
-        assert_eq!(app.lenses.selected_cell, Some((1, 1)));
+        assert_eq!(app.lenses.selected_col, Some(1));
         assert_eq!(app.lenses.selected, 1);
     });
     visual.update(|window, cx| window.press("left", cx));
     assert_eq!(
-        visual.update(|_, cx| workbench.read(cx).lenses.selected_cell),
-        Some((1, 0))
+        visual.update(|_, cx| workbench.read(cx).lenses.selected_col),
+        Some(0)
     );
     visual.update(|window, cx| window.press("up", cx));
     ui_update(visual, &workbench, |app, _, _| {
-        assert_eq!(app.lenses.selected_cell, Some((0, 0)));
+        assert_eq!(app.lenses.selected_col, Some(0));
         assert_eq!(app.lenses.selected, 0);
         assert!(app.status.contains("Agent edit"), "{}", app.status);
     });
@@ -2964,6 +3238,135 @@ fn provenance_matrix_selection_traversal_agent_filter_and_annotations(cx: &mut T
         assert!(app.browser.visible_files.contains(&model));
         assert!(!app.browser.visible_files.contains(&js));
         assert_eq!(app.annotations.len(), annotations_before);
+    });
+}
+
+#[gpui_kit::test]
+fn provenance_matrix_keyboard_navigation_scrolls_selected_row_into_view(cx: &mut TestAppContext) {
+    let (workbench, visual) = rooted_ui(cx);
+    let patch: String = (1..=12)
+        .map(|i| hunk_patch(&format!("file{i:02}.txt"), 1, &[" old", "+new"]))
+        .collect();
+    ui_update(visual, &workbench, |app, window, cx| {
+        app.registry = Arc::new(Registry::builtin());
+        let mut opened = opened_patch("provenance-matrix-scroll", &patch);
+        opened.snapshot.overview.commits = Some(diffz_core::commits::CommitList {
+            commits: vec![CommitInfo {
+                sha: "1".repeat(40),
+                parent: None,
+                other_parents: vec![],
+                subject: "Touch all files".into(),
+                trailers: vec![],
+                files: (1..=12)
+                    .map(|i| CommitFile {
+                        path: format!("file{i:02}.txt"),
+                        previous: None,
+                        added: false,
+                        deleted: false,
+                    })
+                    .collect(),
+            }],
+            truncated: false,
+            root: None,
+        });
+        let reports = app
+            .registry
+            .project(&opened.snapshot, &Cancellation::default());
+        app.install(opened, reports, cx);
+        app.show_lenses(window, cx);
+        app.navigate_lens("provenance", cx);
+        assert_eq!(app.lenses.selected, 0);
+    });
+    visual.update(|window, _cx| {
+        assert_eq!(window.find("lens-content").focused(), Some(true));
+    });
+    for _ in 0..8 {
+        visual.update(|window, cx| window.press("down", cx));
+    }
+    ui_update_return(visual, &workbench, |app, _, _| {
+        assert_eq!(app.lenses.selected, 8);
+        let scroll = &app.lenses.matrix_scroll;
+        assert!(
+            scroll.offset().y < px(0.),
+            "Down did not scroll the matrix: {:?}",
+            scroll.offset()
+        );
+        let viewport = scroll.bounds();
+        let selected = scroll.bounds_for_item(8).expect("matrix row 8 measured");
+        let painted_top = selected.top() + scroll.offset().y;
+        let painted_bottom = selected.bottom() + scroll.offset().y;
+        assert!(
+            painted_top >= viewport.top() && painted_bottom <= viewport.bottom(),
+            "selected matrix row is outside the viewport: row={selected:?} offset={:?} viewport={viewport:?}",
+            scroll.offset()
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn provenance_matrix_column_change_keeps_keyboard_selected_row(cx: &mut TestAppContext) {
+    let (workbench, visual) = rooted_ui(cx);
+    let patch = hunk_patch("a.txt", 1, &[" old", "+new"])
+        + &hunk_patch("b.txt", 1, &[" old", "+new"])
+        + &hunk_patch("c.txt", 1, &[" old", "+new"]);
+    ui_update(visual, &workbench, |app, window, cx| {
+        app.registry = Arc::new(Registry::builtin());
+        let mut opened = opened_patch("provenance-stale-cell", &patch);
+        let file = |path: &str| CommitFile {
+            path: path.into(),
+            previous: None,
+            added: false,
+            deleted: false,
+        };
+        let sha = |digit: &str| digit.repeat(40);
+        opened.snapshot.overview.commits = Some(diffz_core::commits::CommitList {
+            commits: vec![
+                CommitInfo {
+                    sha: sha("1"),
+                    parent: None,
+                    other_parents: vec![],
+                    subject: "First edit".into(),
+                    trailers: vec![],
+                    files: vec![file("a.txt"), file("b.txt")],
+                },
+                CommitInfo {
+                    sha: sha("2"),
+                    parent: Some(sha("1")),
+                    other_parents: vec![],
+                    subject: "Second edit".into(),
+                    trailers: vec![],
+                    files: vec![file("c.txt")],
+                },
+            ],
+            truncated: false,
+            root: None,
+        });
+        let reports = app
+            .registry
+            .project(&opened.snapshot, &Cancellation::default());
+        app.install(opened, reports, cx);
+        app.show_lenses(window, cx);
+        app.navigate_lens("provenance", cx);
+        assert_eq!(app.lenses.selected, 0);
+    });
+    visual.update(|window, cx| window.click(("matrix-touch", 0usize), cx));
+    ui_update(visual, &workbench, |app, _, _| {
+        assert_eq!(app.lenses.selected_col, Some(0));
+        assert_eq!(app.lenses.selected, 0);
+    });
+    visual.update(|window, cx| window.press("end", cx));
+    let last = ui_update_return(visual, &workbench, |app, _, _| {
+        assert_eq!(app.lenses.selected_col, Some(0));
+        assert_eq!(app.lenses.selected, 2);
+        app.lenses.selected
+    });
+    visual.update(|window, cx| window.press("right", cx));
+    ui_update(visual, &workbench, |app, _, _| {
+        assert_eq!(
+            app.lenses.selected, last,
+            "Right jumped back to the stale selected row"
+        );
+        assert_eq!(app.lenses.selected_col, Some(1));
     });
 }
 
@@ -3223,6 +3626,47 @@ fn claude_settings_permissions_render_added_removed_and_changed_facts(cx: &mut T
             "paired excerpt should name both sides: {texts}"
         );
     }
+}
+
+#[gpui_kit::test]
+fn unknown_list_permission_flag_renders_inline_patch_excerpt(cx: &mut TestAppContext) {
+    let (workbench, visual) = rooted_ui(cx);
+    let patch = hunk_patch(
+        ".claude/settings.json",
+        12,
+        &[
+            "       \"Bash(cargo test *)\",",
+            "       \"Bash(cargo build *)\",",
+            "-      \"Bash(make check)\"",
+            "+      \"Bash(make check)\",",
+            "+      \"Bash(curl *)\"",
+            "     ],",
+        ],
+    );
+    ui_update(visual, &workbench, |app, window, cx| {
+        app.registry = Arc::new(Registry::builtin());
+        let opened = opened_patch("permissions-unknown-list", &patch);
+        let reports = app
+            .registry
+            .project(&opened.snapshot, &Cancellation::default());
+        app.install(opened, reports, cx);
+        app.show_lenses(window, cx);
+        app.navigate_lens("permissions", cx);
+    });
+    let rows = ui_update_return(visual, &workbench, |app, _, _| app.results());
+    assert_eq!(rows.len(), 1);
+    assert!(
+        rows[0].access.is_none(),
+        "an unknown list flag must not invent an access fact"
+    );
+    assert_eq!(rows[0].range.map(|(side, _, _)| side), Some(Side::Right));
+    let line = rows[0].range.unwrap().1;
+    let texts = ui_texts(visual, &workbench).join(" | ");
+    assert!(
+        texts.contains(&format!("Old — · New {line} · +")),
+        "inline patch excerpt missing for fact-less permission flag: {texts}"
+    );
+    assert!(texts.contains("Bash(curl *)"), "{texts}");
 }
 
 #[gpui_kit::test]

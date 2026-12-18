@@ -453,8 +453,27 @@ pub fn extract(text: &str) -> Result<Vec<Entity>, String> {
 ///
 /// Numeric dot-separated components compare by value, so `2.0.0` sorts before `10.0.0`.
 /// Pre-release labels follow SemVer precedence (`1.0.0-alpha` before `1.0.0`), and build
-/// metadata after `+` is ignored. Non-numeric components compare lexically.
+/// metadata after `+` is ignored. A trailing ` #N` duplicate suffix is stripped before
+/// comparing versions and used as a numeric tiebreak, so absent copies sort before duplicates.
+/// Non-numeric components compare lexically.
 pub fn compare_version_str(a: &str, b: &str) -> std::cmp::Ordering {
+    let (a, a_duplicate) = split_duplicate_suffix(a);
+    let (b, b_duplicate) = split_duplicate_suffix(b);
+    compare_version_plain(a, b).then_with(|| a_duplicate.cmp(&b_duplicate))
+}
+
+/// Splits a generated `version #N` field key into its version and duplicate number.
+fn split_duplicate_suffix(value: &str) -> (&str, u32) {
+    if let Some((version, suffix)) = value.rsplit_once(" #")
+        && !suffix.is_empty()
+        && suffix.bytes().all(|c| c.is_ascii_digit())
+    {
+        return (version, suffix.parse().unwrap_or(u32::MAX));
+    }
+    (value, 0)
+}
+
+fn compare_version_plain(a: &str, b: &str) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     let a = a.split('+').next().unwrap_or(a);
     let b = b.split('+').next().unwrap_or(b);
@@ -581,6 +600,30 @@ mod tests {
             Ordering::Equal
         );
         assert_eq!(compare_version_str("1.2", "1.2.0"), Ordering::Equal);
+    }
+
+    #[test]
+    fn version_display_order_breaks_duplicate_suffix_ties_transitively() {
+        use std::cmp::Ordering;
+        let mut versions = vec!["1.0.10", "1.0.6", "1.0.5 #2", "1.0.5"];
+        versions.sort_by(|a, b| compare_version_str(a, b));
+        assert_eq!(versions, vec!["1.0.5", "1.0.5 #2", "1.0.6", "1.0.10"]);
+        let ordered = ["1.0.5", "1.0.5 #2", "1.0.6", "1.0.10"];
+        for (i, a) in ordered.iter().enumerate() {
+            for (j, b) in ordered.iter().enumerate() {
+                let expected = i.cmp(&j);
+                assert_eq!(compare_version_str(a, b), expected, "{a} vs {b}");
+            }
+        }
+        for i in 0..ordered.len() {
+            for j in (i + 1)..ordered.len() {
+                for k in (j + 1)..ordered.len() {
+                    assert_eq!(compare_version_str(ordered[i], ordered[j]), Ordering::Less);
+                    assert_eq!(compare_version_str(ordered[j], ordered[k]), Ordering::Less);
+                    assert_eq!(compare_version_str(ordered[i], ordered[k]), Ordering::Less);
+                }
+            }
+        }
     }
 
     #[test]

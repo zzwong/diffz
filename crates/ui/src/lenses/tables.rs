@@ -3,7 +3,7 @@ use super::*;
 use crate::design::{CONTROL_HEIGHT, row_colors, with_pointer_tooltip};
 use crate::theme::{Ground, Tone};
 use diffz_core::lens::model::Entity;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 impl Workbench {
     pub(super) fn lens_table(&self, rows: &[Row], cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -63,8 +63,8 @@ impl Workbench {
                 .track_scroll(&self.lenses.matrix_scroll);
             let selected_col = self
                 .lenses
-                .selected_cell
-                .map_or(0, |(_, col)| col.min(commits.len().saturating_sub(1)));
+                .selected_col
+                .map(|col| col.min(commits.len().saturating_sub(1)));
             for (i, m) in marks.iter().enumerate() {
                 let Mark::Touch(id, hits) = m else { continue };
                 let path = self.active.as_ref()?.snapshot.file(id)?.display_path();
@@ -85,14 +85,14 @@ impl Workbench {
                                 .style(crate::design::ButtonStyle::Quiet)
                                 .selected(selected)
                                 .on_click(cx.listener(move |a, _, window, cx| {
-                                    a.lenses.selected_cell = Some((i, selected_col));
+                                    a.lenses.selected_col = Some(selected_col.unwrap_or(0));
                                     a.lenses.focus_handle(cx).focus(window, cx);
                                     a.select_result(i, false, None, cx);
                                 })),
                         ),
                     );
                 for (j, c) in commits.iter().enumerate() {
-                    let active = self.lenses.selected_cell == Some((i, j));
+                    let active = self.lenses.selected == i && selected_col == Some(j);
                     let mut column = div()
                         .flex_1()
                         .min_w_0()
@@ -122,7 +122,7 @@ impl Workbench {
                                 .a11y_label(text.clone())
                                 .tooltip(text.clone())
                                 .on_click(cx.listener(move |a, _, window, cx| {
-                                    a.lenses.selected_cell = Some((i, j));
+                                    a.lenses.selected_col = Some(j);
                                     a.select_result(i, false, None, cx);
                                     a.status = text.clone();
                                     a.lenses.focus_handle(cx).focus(window, cx);
@@ -146,13 +146,23 @@ impl Workbench {
                 .iter()
                 .filter(|c| c.lens == "dependencies" && c.result.is_ok())
                 .count();
+            let ok_files: HashSet<_> = self
+                .lenses
+                .comparisons
+                .iter()
+                .filter(|c| c.lens == "dependencies" && c.result.is_ok())
+                .map(|c| &c.file)
+                .collect();
             let files = self.dependency_lockfiles();
-            if files.is_empty() || (ok_count > 1 && files.len() <= 1) {
+            if files.is_empty() || (ok_count > 1 && ok_files.len() <= 1) {
                 return None;
             }
             let active = self.lenses.dep_file.min(files.len() - 1);
             let (comparison_index, _) = files[active];
             let report = self.lenses.comparisons.get(comparison_index)?;
+            if report.result.is_err() {
+                return None;
+            }
             let changes = report.result.as_ref().ok()?;
             if changes.len() > 16 {
                 return None;

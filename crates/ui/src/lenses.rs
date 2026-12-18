@@ -49,7 +49,7 @@ pub(crate) struct State {
     pub pending: Vec<String>,
     pub(crate) page: &'static str,
     pub(crate) dep_file: usize,
-    pub(crate) selected_cell: Option<(usize, usize)>,
+    pub(crate) selected_col: Option<usize>,
     pub(crate) list: std::cell::OnceCell<ListState>,
     pub(crate) tables: HashSet<&'static str>,
     pub(crate) selected: usize,
@@ -373,20 +373,20 @@ impl Workbench {
     }
     fn dependency_lockfiles(&self) -> Vec<(usize, String)> {
         let Some(a) = &self.active else { return vec![] };
-        let mut seen = HashSet::new();
-        let mut out = Vec::new();
-        for (i, c) in self.lenses.comparisons.iter().enumerate() {
-            if c.lens != "dependencies" || c.result.is_err() || !seen.insert(c.file.clone()) {
-                continue;
-            }
-            let path = a
-                .snapshot
-                .file(&c.file)
-                .map(|f| f.display_path())
-                .unwrap_or_default();
-            out.push((i, path));
-        }
-        out
+        self.lenses
+            .comparisons
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.lens == "dependencies")
+            .map(|(i, c)| {
+                let path = a
+                    .snapshot
+                    .file(&c.file)
+                    .map(|f| f.display_path())
+                    .unwrap_or_default();
+                (i, path)
+            })
+            .collect()
     }
     fn dependency_first_crate_row(&self, comparison_index: usize) -> Option<usize> {
         let report = self.lenses.comparisons.get(comparison_index)?;
@@ -400,6 +400,49 @@ impl Workbench {
             })
             .or_else(|| (!order.is_empty()).then_some(0))?;
         Some(self.comparison_row_offset("dependencies", comparison_index) + position)
+    }
+    fn dependency_selection_row(&self, comparison_index: usize) -> Option<usize> {
+        let report = self.lenses.comparisons.get(comparison_index)?;
+        if report.result.is_err() {
+            return Some(self.comparison_row_offset("dependencies", comparison_index));
+        }
+        self.dependency_first_crate_row(comparison_index)
+    }
+    /// Finds the lockfile switcher entry that owns `selected`, so keyboard selection and the
+    /// active Map/Table stay in sync across changed lockfiles.
+    fn active_dependency_lockfile(&self, rows: &[Row], selected: usize) -> Option<usize> {
+        let lockfiles = self.dependency_lockfiles();
+        if lockfiles.is_empty() {
+            return None;
+        }
+        for (position, &(comparison_index, _)) in lockfiles.iter().enumerate() {
+            let Some(report) = self.lenses.comparisons.get(comparison_index) else {
+                continue;
+            };
+            let offset = self.comparison_row_offset("dependencies", comparison_index);
+            let count = match &report.result {
+                Ok(changes) => changes.len(),
+                Err(_) => 1,
+            };
+            if selected >= offset && selected < offset + count {
+                return Some(position);
+            }
+        }
+        let file = &rows.get(selected)?.file;
+        lockfiles.iter().position(|&(comparison_index, _)| {
+            self.lenses
+                .comparisons
+                .get(comparison_index)
+                .is_some_and(|c| c.file == *file)
+        })
+    }
+    fn sync_dependency_lockfile(&mut self, rows: &[Row], selected: usize) {
+        if self.lenses.page != "dependencies" {
+            return;
+        }
+        if let Some(index) = self.active_dependency_lockfile(rows, selected) {
+            self.lenses.dep_file = index;
+        }
     }
     fn provenance_columns(&self, rows: usize) -> Option<usize> {
         if self.lenses.page != "provenance" || rows == 0 || rows > 16 {
@@ -868,6 +911,7 @@ impl Workbench {
                 0
             };
             self.lenses.reverse = false;
+            self.lenses.selected_col = None;
             self.lenses.list.take();
             self.lenses.small_scroll.set_offset(Point::default());
             self.lenses.clear_return();
@@ -877,6 +921,10 @@ impl Workbench {
         }
         self.lenses.page = key;
         self.lenses.open = true;
+        if key == "dependencies" {
+            let rows = self.results();
+            self.sync_dependency_lockfile(&rows, self.lenses.selected);
+        }
         if !returning && !key.is_empty() && key != "settings" {
             self.select_result(self.lenses.selected, false, None, cx);
         }
@@ -1094,7 +1142,11 @@ impl Workbench {
     }
     /// Keeps the selected result row visible in whichever list renders it.
     fn reveal_lens_row(&mut self, i: usize, count: usize) {
-        if count > 16 {
+        if self.lenses.page == "provenance" && self.provenance_columns(count).is_some() {
+            self.lenses
+                .matrix_scroll
+                .scroll_to_item(self.lenses.selected);
+        } else if count > 16 {
             if let Some(list) = self.lenses.list.get()
                 && i < list.item_count()
             {
@@ -1146,6 +1198,7 @@ impl Workbench {
             .id("permission-excerpt")
             .test_support()
             .v_flex()
+            .flex_shrink_0()
             .rounded_md()
             .border_1()
             .border_color(skin.border)
@@ -1285,17 +1338,15 @@ impl Workbench {
                 if let Some(columns) = a.provenance_columns(count) {
                     let key = event.keystroke.key.as_str();
                     if matches!(key, "left" | "right" | "up" | "down") {
-                        let (mut row, mut col) = a.lenses.selected_cell.unwrap_or((selected, 0));
-                        row = row.min(count - 1);
-                        col = col.min(columns - 1);
-                        match key {
-                            "left" => col = col.saturating_sub(1),
-                            "right" => col = (col + 1).min(columns - 1),
-                            "up" => row = row.saturating_sub(1),
-                            "down" => row = (row + 1).min(count - 1),
-                            _ => {}
-                        }
-                        a.lenses.selected_cell = Some((row, col));
+                        let col = a.lenses.selected_col.unwrap_or(0).min(columns - 1);
+                        let (row, col) = match key {
+                            "left" => (selected, col.saturating_sub(1)),
+                            "right" => (selected, (col + 1).min(columns - 1)),
+                            "up" => (selected.saturating_sub(1), col),
+                            "down" => ((selected + 1).min(count - 1), col),
+                            _ => (selected, col),
+                        };
+                        a.lenses.selected_col = Some(col);
                         if row != selected {
                             a.select_result(row, false, None, c);
                         }
@@ -1492,14 +1543,23 @@ impl Workbench {
                         .gap_1()
                         .flex_wrap();
                     for (index, (comparison_index, path)) in lockfiles.into_iter().enumerate() {
+                        let failed = self
+                            .lenses
+                            .comparisons
+                            .get(comparison_index)
+                            .is_some_and(|c| c.result.is_err());
+                        let label = if failed {
+                            format!("{path} (error)")
+                        } else {
+                            path
+                        };
                         switcher = switcher.child(
-                            button(("dep-lockfile", index), path, skin)
+                            button(("dep-lockfile", index), label, skin)
                                 .style(ButtonStyle::Quiet)
                                 .selected(index == active)
                                 .on_click(cx.listener(move |a, _, _, cx| {
                                     a.lenses.dep_file = index;
-                                    if let Some(row) =
-                                        a.dependency_first_crate_row(comparison_index)
+                                    if let Some(row) = a.dependency_selection_row(comparison_index)
                                     {
                                         a.select_result(row, false, None, cx);
                                     } else {
@@ -1545,109 +1605,110 @@ impl Workbench {
             }
             let mut api_detail = false;
             if let Some(row) = rows.get(selected) {
-                if key == "permissions"
-                    && let Some(fact) = row.access.as_ref()
-                {
-                    let state = match fact.kind {
-                        diffz_core::lens::permissions::AccessKind::Added => "Added",
-                        diffz_core::lens::permissions::AccessKind::Removed => "Removed",
-                        diffz_core::lens::permissions::AccessKind::Changed => "Changed",
-                    };
-                    let side = row
-                        .range
-                        .map(|(side, _, _)| if side == Side::Left { "Old" } else { "New" });
-                    let heading = match side {
-                        Some(side) => format!("{} · {side} · {state}", fact.resource),
-                        None => format!("{} · {state}", fact.resource),
-                    };
-                    let card = |id: &'static str, label: &'static str, value: &str, fill| {
-                        div()
-                            .id(id)
-                            .test_support()
-                            .aria_label(format!("{label}: {value}"))
-                            .flex_1()
-                            .min_w_0()
-                            .bg(fill)
-                            .p_2()
-                            .rounded_md()
-                            .v_flex()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .ty(Ty::Caption)
-                                    .text_color(skin.ink(Ink::Muted, fill))
-                                    .child(label),
-                            )
-                            .child(
-                                div()
-                                    .ty(Ty::Body)
-                                    .text_color(skin.ink(Ink::Text, fill))
-                                    .child(value.to_owned()),
-                            )
-                    };
-                    let heading_label = heading.clone();
-                    let mut block = div()
-                        .id("permission-detail")
-                        .test_support()
-                        .v_flex()
-                        .gap_2()
-                        .child(
+                if key == "permissions" {
+                    if let Some(fact) = row.access.as_ref() {
+                        let state = match fact.kind {
+                            diffz_core::lens::permissions::AccessKind::Added => "Added",
+                            diffz_core::lens::permissions::AccessKind::Removed => "Removed",
+                            diffz_core::lens::permissions::AccessKind::Changed => "Changed",
+                        };
+                        let side = row
+                            .range
+                            .map(|(side, _, _)| if side == Side::Left { "Old" } else { "New" });
+                        let heading = match side {
+                            Some(side) => format!("{} · {side} · {state}", fact.resource),
+                            None => format!("{} · {state}", fact.resource),
+                        };
+                        let card = |id: &'static str, label: &'static str, value: &str, fill| {
                             div()
-                                .id("permission-heading")
+                                .id(id)
                                 .test_support()
-                                .aria_label(heading_label)
-                                .ty(Ty::Heading)
-                                .child(heading),
-                        );
-                    let before = fact.before.as_deref();
-                    let after = fact.after.as_deref();
-                    match fact.kind {
-                        diffz_core::lens::permissions::AccessKind::Changed => {
-                            let mut pair = div().h_flex().items_center().gap_2();
-                            if let Some(before) = before {
-                                pair = pair.child(card(
-                                    "permission-before",
-                                    "Before",
-                                    before,
-                                    skin.removed,
-                                ));
+                                .aria_label(format!("{label}: {value}"))
+                                .flex_1()
+                                .min_w_0()
+                                .bg(fill)
+                                .p_2()
+                                .rounded_md()
+                                .v_flex()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .ty(Ty::Caption)
+                                        .text_color(skin.ink(Ink::Muted, fill))
+                                        .child(label),
+                                )
+                                .child(
+                                    div()
+                                        .ty(Ty::Body)
+                                        .text_color(skin.ink(Ink::Text, fill))
+                                        .child(value.to_owned()),
+                                )
+                        };
+                        let heading_label = heading.clone();
+                        let mut block = div()
+                            .id("permission-detail")
+                            .test_support()
+                            .v_flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("permission-heading")
+                                    .test_support()
+                                    .aria_label(heading_label)
+                                    .ty(Ty::Heading)
+                                    .child(heading),
+                            );
+                        let before = fact.before.as_deref();
+                        let after = fact.after.as_deref();
+                        match fact.kind {
+                            diffz_core::lens::permissions::AccessKind::Changed => {
+                                let mut pair = div().h_flex().items_center().gap_2();
+                                if let Some(before) = before {
+                                    pair = pair.child(card(
+                                        "permission-before",
+                                        "Before",
+                                        before,
+                                        skin.removed,
+                                    ));
+                                }
+                                pair = pair
+                                    .child(arrow(skin.muted).flex_shrink_0().test_alt_text("→"));
+                                if let Some(after) = after {
+                                    pair = pair.child(card(
+                                        "permission-requested",
+                                        "Requested",
+                                        after,
+                                        skin.added,
+                                    ));
+                                }
+                                block = block.child(pair);
                             }
-                            pair = pair.child(arrow(skin.muted).flex_shrink_0().test_alt_text("→"));
-                            if let Some(after) = after {
-                                pair = pair.child(card(
-                                    "permission-requested",
-                                    "Requested",
-                                    after,
-                                    skin.added,
-                                ));
+                            diffz_core::lens::permissions::AccessKind::Added => {
+                                if let Some(after) = after {
+                                    block = block.child(card(
+                                        "permission-requested",
+                                        "Requested",
+                                        after,
+                                        skin.added,
+                                    ));
+                                }
                             }
-                            block = block.child(pair);
+                            diffz_core::lens::permissions::AccessKind::Removed => {
+                                if let Some(before) = before {
+                                    block = block.child(card(
+                                        "permission-before",
+                                        "Before",
+                                        before,
+                                        skin.removed,
+                                    ));
+                                }
+                            }
                         }
-                        diffz_core::lens::permissions::AccessKind::Added => {
-                            if let Some(after) = after {
-                                block = block.child(card(
-                                    "permission-requested",
-                                    "Requested",
-                                    after,
-                                    skin.added,
-                                ));
-                            }
-                        }
-                        diffz_core::lens::permissions::AccessKind::Removed => {
-                            if let Some(before) = before {
-                                block = block.child(card(
-                                    "permission-before",
-                                    "Before",
-                                    before,
-                                    skin.removed,
-                                ));
-                            }
-                        }
+                        content = content.child(block);
                     }
                     if let Some(excerpt) = self.permission_excerpt(row, skin) {
-                        block = block.child(excerpt);
+                        content = content.child(excerpt);
                     }
-                    content = content.child(block);
                 }
                 if key == "api"
                     && let Some((old_sig, new_sig)) = row.api.as_ref()
