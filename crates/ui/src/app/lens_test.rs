@@ -2310,7 +2310,7 @@ diff --git a/web/app.min.js b/web/app.min.js
             .map(|row| row.label.clone())
             .collect();
         assert_eq!(labels, ["Noise · 1", "model.pb.go"]);
-        assert_eq!(app.browser.visible_files, [model.clone()]);
+        assert_eq!(app.browser.visible_files, std::slice::from_ref(&model));
     });
     set_filter(visual, "min.js");
     ui_update(visual, &workbench, |app, _, _| {
@@ -2321,11 +2321,11 @@ diff --git a/web/app.min.js b/web/app.min.js
             .map(|row| row.label.clone())
             .collect();
         assert_eq!(labels, ["Noise · 1", "app.min.js"]);
-        assert_eq!(app.browser.visible_files, [js.clone()]);
+        assert_eq!(app.browser.visible_files, std::slice::from_ref(&js));
     });
     set_filter(visual, "a.rs");
     ui_update(visual, &workbench, |app, _, _| {
-        assert_eq!(app.browser.visible_files, [a.clone()]);
+        assert_eq!(app.browser.visible_files, std::slice::from_ref(&a));
         assert!(
             app.browser
                 .rows
