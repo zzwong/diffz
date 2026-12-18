@@ -606,6 +606,9 @@ impl Workbench {
         self.media.description = replacement;
         a.replace_snapshot(snapshot, blame);
         self.refresh_markers();
+        self.protect_folds();
+        self.revisions = None;
+        self.read_revisions(cx);
         // Discussions can reopen without a new patch or head.
         if reread {
             self.load_conversation(cx);
