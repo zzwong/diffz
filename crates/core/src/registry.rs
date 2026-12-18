@@ -227,6 +227,20 @@ impl Registry {
         self.project_within(snapshot, cancel, lens::ROW_CAP)
     }
 
+    /// Runs the patch half of one lens by id, or `None` when no such lens is registered.
+    pub fn project_lens(
+        &self,
+        id: &str,
+        snapshot: &Snapshot,
+        cancel: &crate::provider::Cancellation,
+    ) -> Option<Report> {
+        let rows = lens::rows(snapshot);
+        self.lenses
+            .iter()
+            .find(|l| l.spec().id == id)
+            .map(|l| lens::run(l.as_ref(), snapshot, rows, lens::ROW_CAP, cancel))
+    }
+
     fn project_within(
         &self,
         snapshot: &Snapshot,

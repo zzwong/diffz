@@ -214,11 +214,9 @@ impl Viewport {
                                 .as_ref()
                                 .map_or((self.font_size * 1.4).ceil(), |line| line.line_height);
                             let top = y + px(PAD + (line_height - f32::from(icon_size)) / 2.0);
+                            let center = frame.bounds.left() + px(cell.moved_arrow_center());
                             let bounds = Bounds::new(
-                                point(
-                                    x + px(cell.gutter - 16.0) - px(f32::from(icon_size) / 2.0),
-                                    top,
-                                ),
+                                point(center - px(f32::from(icon_size) / 2.0), top),
                                 size(icon_size, icon_size),
                             );
                             let data = if cfg!(test) {
@@ -247,11 +245,7 @@ impl Viewport {
                     let py = y + px(PAD + fragment_y + (self.font_size * 1.4 - extent) / 2.);
                     // A moved row keeps its gutter arrow in the action column, so its
                     // comment trigger uses the free marker column while unmarked.
-                    let center = if moved {
-                        x + px(cell.gutter - 47.)
-                    } else {
-                        x + px(cell.gutter - 14.)
-                    };
+                    let center = frame.bounds.left() + px(cell.comment_plus_center(moved));
                     let button =
                         Bounds::new(point(center - px(10.), py), size(px(20.), px(extent)));
                     window.paint_quad(fill(button, skin.accent).corner_radii(px(4.)));

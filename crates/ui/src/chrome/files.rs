@@ -48,6 +48,13 @@ fn progress_label(done: usize, total: usize) -> String {
     )
 }
 
+fn moved_jump_label(lines: usize) -> String {
+    format!(
+        "{}. Jump to other end",
+        diffz_core::plural::count(lines, "moved line", "moved lines")
+    )
+}
+
 fn severity_tone(severity: Severity) -> Option<Tone> {
     match severity {
         Severity::Error => Some(Tone::Danger),
@@ -340,7 +347,7 @@ pub(super) fn file_row(
                 ground,
             )
             .role(Role::Button)
-            .aria_label("Jump to other end of moved block")
+            .aria_label(moved_jump_label(row.moved_lines))
             .cursor_pointer()
             .hover(move |s| s.bg(skin.control_hover(ground)))
             .on_click(move |_, window, cx| {
@@ -1011,6 +1018,8 @@ impl Workbench {
                                 if a.jump_other_move_end(c) {
                                     a.sync_fold_info();
                                     a.diff_focus.focus(w, c);
+                                } else {
+                                    a.status = "No moved block in this file.".into();
                                 }
                                 c.notify();
                             });
@@ -1190,7 +1199,7 @@ mod tests {
             window.render_frame(cx);
             for (id, label) in [
                 ("tree-agent", "agent"),
-                ("tree-moved", "Jump to other end of moved block"),
+                ("tree-moved", "12 moved lines. Jump to other end"),
                 ("tree-folded", "Folded"),
             ] {
                 assert_eq!(window.find((id, 0usize)).label(), Some(label));
@@ -1243,7 +1252,7 @@ mod tests {
             window.render_frame(cx);
             assert_eq!(
                 window.find(("tree-moved", 0usize)).label(),
-                Some("Jump to other end of moved block")
+                Some("6 moved lines. Jump to other end")
             );
             window.click(("tree-moved", 0usize), cx);
             window.render_frame(cx);
@@ -1373,6 +1382,12 @@ mod tests {
         assert_eq!(progress_label(0, 1), "0/1 file");
         assert_eq!(progress_label(1, 1), "1/1 file");
         assert_eq!(progress_label(1, 2), "1/2 files");
+    }
+
+    #[test]
+    fn moved_chip_label_keeps_the_line_count() {
+        assert_eq!(moved_jump_label(1), "1 moved line. Jump to other end");
+        assert_eq!(moved_jump_label(6), "6 moved lines. Jump to other end");
     }
 
     #[test]

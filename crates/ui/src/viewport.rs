@@ -448,8 +448,7 @@ impl Viewport {
                 cell.side == point.side
                     && cell.cell.number == point.line
                     && cell.width >= cell.gutter
-                    && x >= cell.x + cell.gutter - 25.
-                    && x < cell.x + cell.gutter
+                    && cell.moved_band().contains(&x)
             })
             .then_some((point.side, point.line))
     }
@@ -486,7 +485,7 @@ impl Viewport {
                 {
                     return false;
                 }
-                let center = cell.x + cell.gutter - if moved { 47. } else { 14. };
+                let center = cell.comment_plus_center(moved);
                 x >= center - 10. && x < center + 10.
             })
             .then_some(point)
@@ -872,6 +871,19 @@ impl MeasuredCell {
     fn number_end(&self) -> f32 {
         self.x + self.gutter - 25. - crate::design::MARKER_WIDTH
     }
+    /// Center X of the hover comment `+` trigger. A moved row keeps its gutter arrow in
+    /// the action column, so its trigger uses the free marker column.
+    pub(crate) fn comment_plus_center(&self, moved: bool) -> f32 {
+        self.x + self.gutter - if moved { 47. } else { 14. }
+    }
+    /// Center X of the moved-block gutter arrow.
+    pub(crate) fn moved_arrow_center(&self) -> f32 {
+        self.x + self.gutter - 16.
+    }
+    /// The clickable X range at the right of the gutter that belongs to the moved arrow.
+    pub(crate) fn moved_band(&self) -> Range<f32> {
+        self.x + self.gutter - 25. ..self.x + self.gutter
+    }
 }
 
 impl MeasuredRow {
@@ -996,7 +1008,7 @@ mod moved_hit_tests {
                         })
                         .unwrap_or_else(|| panic!("missing {side:?} {line} in split {split}"));
                     let gutter =
-                        frame.bounds.origin + point(px(cell.x + cell.gutter - 16.), px(row.y + 6.));
+                        frame.bounds.origin + point(px(cell.moved_arrow_center()), px(row.y + 6.));
                     assert_eq!(v.moved_at(gutter), Some((side, line)), "split {split}");
                     let text =
                         frame.bounds.origin + point(px(cell.x + cell.gutter + 12.), px(row.y + 6.));
@@ -1014,7 +1026,7 @@ mod moved_hit_tests {
                     })
                     .expect("a non-moved line");
                 let gutter =
-                    frame.bounds.origin + point(px(cell.x + cell.gutter - 16.), px(row.y + 6.));
+                    frame.bounds.origin + point(px(cell.moved_arrow_center()), px(row.y + 6.));
                 assert_eq!(v.moved_at(gutter), None, "non-moved row, split {split}");
             }
         })

@@ -2123,8 +2123,11 @@ diff --git a/src/plain.rs b/src/plain.rs
         input.update(cx, |input, cx| input.set_value("vendor/**", window, cx));
     });
     visual.update(|window, cx| window.click("generated-path-add", cx));
-    ui_update(visual, &workbench, |app, _, _| {
+    ui_update(visual, &workbench, |app, _, cx| {
         assert_eq!(app.settings.generated_paths.len(), 1);
+        assert_eq!(app.status, "Pattern already listed.");
+        let input = app.lenses.generated_paths_input.clone().unwrap();
+        assert!(input.read(cx).value().is_empty());
     });
     ui_update(visual, &workbench, |app, window, cx| {
         let input = app.lenses.generated_paths_input.clone().unwrap();
@@ -2132,8 +2135,10 @@ diff --git a/src/plain.rs b/src/plain.rs
         input.read(cx).focus_handle(cx).focus(window, cx);
     });
     visual.update(|window, cx| window.press("enter", cx));
-    ui_update(visual, &workbench, |app, _, _| {
+    ui_update(visual, &workbench, |app, _, cx| {
         assert_eq!(app.settings.generated_paths.len(), 1);
+        let input = app.lenses.generated_paths_input.clone().unwrap();
+        assert!(input.read(cx).value().is_empty());
     });
     // Enter adds a trimmed pattern and folds its matching file.
     ui_update(visual, &workbench, |app, window, cx| {
@@ -2183,6 +2188,67 @@ diff --git a/src/plain.rs b/src/plain.rs
     });
     visual.run_until_parked();
     assert!(services.settings.lock().unwrap().generated_paths.is_empty());
+}
+
+#[gpui_kit::test]
+fn manage_lenses_from_context_selector_initializes_editor_and_reruns_only_noise(
+    cx: &mut TestAppContext,
+) {
+    let services = Arc::new(Queued::default());
+    let (workbench, visual) = rooted_ui(cx);
+    let patch = r#"diff --git a/vendor/generated.rs b/vendor/generated.rs
+--- a/vendor/generated.rs
++++ b/vendor/generated.rs
+@@ -1 +1 @@
+-old
++new
+diff --git a/src/plain.rs b/src/plain.rs
+--- a/src/plain.rs
++++ b/src/plain.rs
+@@ -1 +1 @@
+-old
++new
+"#;
+    let lens = Arc::new(Flagger::default());
+    ui_update(visual, &workbench, |app, window, cx| {
+        app.services = services.clone();
+        let mut registry = Registry::builtin();
+        registry.add_lens(lens.clone());
+        let opened = opened_patch("generated-paths-context", patch);
+        let reports = registry.project(&opened.snapshot, &Cancellation::default());
+        app.registry = Arc::new(registry);
+        app.install(opened, reports, cx);
+        app.inspector_visible = true;
+        assert!(app.lenses.generated_paths_input.is_none());
+        // Reach Manage Lenses through the context selector, not Show Lenses.
+        app.choose_kind(crate::review_panels::ContextKind::Lenses, window, cx);
+        app.navigate_lens("settings", cx);
+        assert!(app.lenses.generated_paths_input.is_some());
+    });
+    assert_eq!(lens.0.load(Ordering::Relaxed), 1);
+    ui_update(visual, &workbench, |app, window, cx| {
+        let input = app.lenses.generated_paths_input.clone().unwrap();
+        input.update(cx, |input, cx| input.set_value("vendor/**", window, cx));
+    });
+    // The editor sits below the Noise row inside the scrollable lens panel.
+    visual.update(|window, cx| {
+        window.scroll(
+            "lens-content",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-160.))),
+            cx,
+        );
+        window.render_frame(cx);
+    });
+    assert!(visual.debug_bounds("generated-path-add").is_some());
+    visual.update(|window, cx| window.click("generated-path-add", cx));
+    ui_update(visual, &workbench, |app, _, _| {
+        assert_eq!(app.settings.generated_paths, ["vendor/**"]);
+        let generated = file_id(app, "vendor/generated.rs");
+        assert_eq!(app.fold_info(&generated), (Some(Reason::Generated), vec![]));
+        assert!(app.folded(&generated, None));
+    });
+    // Re-projecting noise leaves other lens reports untouched.
+    assert_eq!(lens.0.load(Ordering::Relaxed), 1);
 }
 
 fn commit_file(path: &str) -> CommitFile {

@@ -567,7 +567,11 @@ impl Workbench {
         self.lenses.restore_return(&rows);
         focus.focus(w, cx);
     }
-    fn ensure_generated_paths_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn ensure_generated_paths_input(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.lenses.generated_paths_input.is_some() {
             return;
         }
@@ -590,7 +594,15 @@ impl Workbench {
             return;
         };
         let pattern = input.read(cx).value().trim().to_string();
-        if pattern.is_empty() || self.settings.generated_paths.iter().any(|p| p == &pattern) {
+        if pattern.is_empty() {
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+            cx.notify();
+            return;
+        }
+        if self.settings.generated_paths.iter().any(|p| p == &pattern) {
+            self.status = "Pattern already listed.".into();
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+            cx.notify();
             return;
         }
         self.settings.generated_paths.push(pattern);
@@ -598,19 +610,26 @@ impl Workbench {
         self.save_settings(cx);
         self.reproject_patch_lenses(cx);
     }
-    fn remove_generated_path(&mut self, index: usize, cx: &mut Context<Self>) {
-        if index >= self.settings.generated_paths.len() {
-            return;
-        }
-        self.settings.generated_paths.remove(index);
+    fn remove_generated_path(&mut self, pattern: String, cx: &mut Context<Self>) {
+        self.settings.generated_paths.retain(|p| p != &pattern);
         self.save_settings(cx);
         self.reproject_patch_lenses(cx);
     }
+    /// Re-runs only the noise lens after a generated-path edit. Other lens reports are
+    /// unaffected, so there is no need to project every lens on the UI thread.
     fn reproject_patch_lenses(&mut self, cx: &mut Context<Self>) {
         std::sync::Arc::make_mut(&mut self.registry)
             .set_generated_paths(self.settings.generated_paths.clone());
-        if let Some(snapshot) = self.active.as_ref().map(|a| a.snapshot.clone()) {
-            self.lens_reports = self.registry.project(&snapshot, &Cancellation::default());
+        if let Some(snapshot) = self.active.as_ref().map(|a| a.snapshot.clone())
+            && let Some(report) =
+                self.registry
+                    .project_lens("noise", &snapshot, &Cancellation::default())
+        {
+            if let Some(existing) = self.lens_reports.iter_mut().find(|r| r.spec.id == "noise") {
+                *existing = report;
+            } else {
+                self.lens_reports.push(report);
+            }
         }
         self.index_lenses();
         self.merge_annotations();
@@ -644,9 +663,9 @@ impl Workbench {
                         .style(ButtonStyle::Quiet)
                         .on(ground)
                         .tooltip(format!("Remove {remove}"))
-                        .on_click(
-                            cx.listener(move |a, _, _, cx| a.remove_generated_path(index, cx)),
-                        ),
+                        .on_click(cx.listener(move |a, _, _, cx| {
+                            a.remove_generated_path(remove.clone(), cx)
+                        })),
                     ),
             );
         }

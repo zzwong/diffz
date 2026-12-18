@@ -32,6 +32,12 @@ impl Render for Workbench {
         if self.panel == Panel::Markers && self.marker_panel.is_none() {
             self.command(Command::Cancel, window, cx);
         }
+        if self.lenses.page == "settings"
+            || self.lenses.open
+            || self.context_kind == crate::review_panels::ContextKind::Lenses
+        {
+            self.ensure_generated_paths_input(window, cx);
+        }
         let covered = self.panel != Panel::None
             || self.context_menu
             || self.media.viewer.is_some()

@@ -338,7 +338,24 @@ diff --git a/src/destination.rs b/src/destination.rs
                     .map(|c| (p, c))
             })
             .unwrap_or_else(|| panic!("no cell for {side:?} {line}"));
-        frame.bounds.origin + point(px(cell.x + cell.gutter - 16.), px(positioned.y + 6.))
+        frame.bounds.origin + point(px(cell.moved_arrow_center()), px(positioned.y + 6.))
+    }
+
+    fn plus_point(app: &Workbench, side: Side, line: u32) -> Point<Pixels> {
+        let v = app.viewport.as_ref().unwrap().borrow();
+        let frame = v.last.as_ref().unwrap();
+        let (positioned, cell) = frame
+            .rows
+            .iter()
+            .find_map(|p| {
+                p.row
+                    .cells
+                    .iter()
+                    .find(|c| c.side == side && c.cell.number == line)
+                    .map(|c| (p, c))
+            })
+            .unwrap_or_else(|| panic!("no cell for {side:?} {line}"));
+        frame.bounds.origin + point(px(cell.comment_plus_center(true)), px(positioned.y + 6.))
     }
 
     fn click_gutter(
@@ -526,6 +543,68 @@ diff --git a/src/destination.rs b/src/destination.rs
                 (Side::Right, 43, 45)
             );
             assert!(!a.lenses.reverse);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn hovered_moved_line_plus_opens_draft_while_gutter_arrow_jumps(cx: &mut TestAppContext) {
+        let (app, visual) = workbench(cx);
+        let (source, destination) = visual.update(|_, cx| {
+            app.update(cx, |a, cx| {
+                let ids = install_moves(a, cx);
+                a.files_visible = false;
+                a.select_file(ids.1.clone(), cx);
+                ids
+            })
+        });
+        visual.update(|window, cx| window.render_frame(cx));
+
+        // The hover `+` in the marker column opens a draft without jumping ends.
+        let plus = visual.update(|_, cx| plus_point(app.read(cx), Side::Right, 28));
+        visual.simulate_mouse_move(plus, None, Default::default());
+        visual.simulate_click(plus, Default::default());
+        visual.update(|window, cx| window.render_frame(cx));
+        visual.update(|_, cx| {
+            let a = app.read(cx);
+            assert_eq!(a.panel, Panel::Line, "{}", a.status);
+            assert!(a.composer.from_gutter);
+            let context = a.line_context.as_ref().expect("draft context");
+            assert_eq!(
+                (
+                    context.start.file.clone(),
+                    context.start.side,
+                    context.start.line
+                ),
+                (destination.clone(), Side::Right, 28)
+            );
+            assert_eq!(a.viewport.as_ref().unwrap().borrow().file, destination);
+            assert_ne!(a.lenses.page, "moves");
+        });
+        visual.update(|window, cx| {
+            window.press("escape", cx);
+            window.render_frame(cx);
+        });
+
+        // The gutter arrow at the right of the same moved row jumps to the other end
+        // without opening a draft.
+        click_gutter(visual, &app, Side::Right, 28);
+        visual.update(|window, cx| window.render_frame(cx));
+        visual.update(|_, cx| {
+            let a = app.read(cx);
+            let v = a.viewport.as_ref().unwrap().borrow();
+            assert_eq!(v.file, source);
+            let selection = v.selection.as_ref().expect("selected moved source range");
+            assert_eq!(
+                (
+                    selection.start.side,
+                    selection.start.line,
+                    selection.end.line
+                ),
+                (Side::Left, 42, 47)
+            );
+            assert_eq!(a.panel, Panel::None);
+            assert!(a.line_context.is_none());
+            assert!(a.lenses.page == "moves");
         });
     }
 
