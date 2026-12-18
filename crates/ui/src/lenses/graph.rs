@@ -1,5 +1,7 @@
 use super::*;
+use crate::design::arrow;
 use diffz_core::lens::model::{Change, Entity};
+use gpui_kit::base::TestTextExt as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone)]
@@ -323,10 +325,11 @@ impl Workbench {
                 block = block.child(
                     div()
                         .h_flex()
+                        .items_center()
                         .gap_2()
                         .child(cell(Some(name), skin.text))
                         .child(cell(before, skin.negative))
-                        .child("→")
+                        .child(arrow(skin.muted).flex_shrink_0().test_alt_text("→"))
                         .child(cell(after, skin.positive)),
                 );
             }

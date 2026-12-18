@@ -144,7 +144,7 @@ fn arrow_row(pieces: Vec<&str>, ink: Hsla) -> Div {
     let mut row = div().flex().items_center().gap(SPACE_4).min_w_0();
     for (ix, piece) in pieces.into_iter().enumerate() {
         if ix > 0 {
-            row = row.child(arrow(ink).flex_shrink_0());
+            row = row.child(arrow(ink).flex_shrink_0().test_alt_text("→"));
         }
         if !piece.is_empty() {
             row = row.child(

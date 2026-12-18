@@ -239,7 +239,7 @@ impl Workbench {
                 }
                 let refs = links.join(", ");
                 let title = if !self.lenses.tables.contains(key) && !links.is_empty() {
-                    format!("{refs}    ───→    {}    {label}", e.label)
+                    format!("{refs}    →    {}    {label}", e.label)
                 } else {
                     format!("{label}    {}    {refs}", e.label)
                 };

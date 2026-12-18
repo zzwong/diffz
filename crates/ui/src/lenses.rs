@@ -7,7 +7,7 @@ mod tables;
 use crate::{
     app::Workbench,
     commands::Command,
-    design::{Role as Ty, TypeStyle, button, list_row},
+    design::{Role as Ty, TypeStyle, arrow, button, list_row},
     review_panels::ContextKind,
 };
 use diffz_core::{
@@ -20,6 +20,7 @@ use diffz_core::{
     },
     revisions::FileClaim,
 };
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::{component::StyledExt, prelude::*, *};
 use std::collections::{HashMap, HashSet};
 
@@ -881,7 +882,7 @@ impl Workbench {
                     let after = fact.after.as_deref();
                     match fact.kind {
                         diffz_core::lens::permissions::AccessKind::Changed => {
-                            let mut pair = div().h_flex().gap_2();
+                            let mut pair = div().h_flex().items_center().gap_2();
                             if let Some(before) = before {
                                 pair = pair.child(
                                     div()
@@ -892,7 +893,7 @@ impl Workbench {
                                         .child(format!("Before    {before}")),
                                 );
                             }
-                            pair = pair.child("→");
+                            pair = pair.child(arrow(skin.muted).flex_shrink_0().test_alt_text("→"));
                             if let Some(after) = after {
                                 pair = pair.child(
                                     div()

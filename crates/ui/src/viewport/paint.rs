@@ -1,4 +1,5 @@
 use super::*;
+use crate::icons::AppIcon;
 
 struct LineFill {
     base: Hsla,
@@ -116,10 +117,10 @@ impl Viewport {
                 let line =
                     LineFill::new(skin, cell.cell.kind, caret, release.is_some_and(|r| r.dim));
                 let moved = self.moved.contains(&(cell.side, cell.cell.number));
-                let moved_glyph = if moved {
+                let moved_icon = if moved {
                     match cell.cell.kind {
-                        RowKind::Removed => Some("↗"),
-                        RowKind::Added => Some("↘"),
+                        RowKind::Removed => Some(AppIcon::ArrowUpRight),
+                        RowKind::Added => Some(AppIcon::ArrowDownRight),
                         RowKind::Context => None,
                     }
                 } else {
@@ -201,14 +202,30 @@ impl Viewport {
                             window,
                             cx,
                         );
-                        if let Some(glyph) = moved_glyph {
-                            paint_label(
-                                glyph,
-                                point(x + px(cell.gutter - 11.0), y + px(PAD)),
+                        if let Some(icon) = moved_icon {
+                            let icon_size = px(crate::design::diff_glyph_size(self.font_size)
+                                .round()
+                                .clamp(10.0, 14.0));
+                            let line_height = cell
+                                .native
+                                .as_ref()
+                                .map_or((self.font_size * 1.4).ceil(), |line| line.line_height);
+                            let top = y + px(PAD + (line_height - f32::from(icon_size)) / 2.0);
+                            let bounds = Bounds::new(
+                                point(x + px(cell.gutter - 4.0) - icon_size, top),
+                                size(icon_size, icon_size),
+                            );
+                            let data = if cfg!(test) {
+                                AppIcon::bytes(icon.path())
+                            } else {
+                                None
+                            };
+                            let _ = window.paint_svg(
+                                bounds,
+                                icon.path().into(),
+                                data,
+                                Default::default(),
                                 skin.ink(Ink::Muted, bg),
-                                crate::design::diff_glyph_size(self.font_size),
-                                &self.family,
-                                window,
                                 cx,
                             );
                         }

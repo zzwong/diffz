@@ -3,10 +3,12 @@
 //! anatomy and match letters follow rex-ox's `palette/presentation.rs` at 049eea12; the
 //! card and row follow its `settings_window/kit.rs`.
 use super::controls::{ClickHandler, Shown, focus_ring, keycap_drawn, tab_stop};
+use super::glyphs::{ARROW, with_arrows};
 use super::tokens::{Role as Ty, *};
 use super::tooltip::with_pointer_tooltip;
 use super::type_style::TypeStyle;
 use crate::theme::{Ground, Ink, Skin, Tone};
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::{Icon, IconName};
 use gpui_kit::{Role, prelude::*, *};
 use std::{ops::Range, rc::Rc};
@@ -365,7 +367,15 @@ impl ListRow {
                 )
             })
             .collect();
-        let title = StyledText::new(self.title.clone()).with_highlights(highlights);
+        let title = if !self.path && self.title.contains(ARROW) {
+            with_arrows(&self.title, title_ink)
+                .test_text(self.title.clone())
+                .into_any_element()
+        } else {
+            StyledText::new(self.title.clone())
+                .with_highlights(highlights)
+                .into_any_element()
+        };
         let code = self.code.clone().map(|code| {
             div()
                 .flex_shrink_0()
@@ -469,6 +479,13 @@ impl ListRow {
                             ),
                     )
                     .when_some(detail, |d, detail| {
+                        let body = if detail.contains(ARROW) {
+                            with_arrows(&detail, detail_ink)
+                                .test_text(detail.clone())
+                                .into_any_element()
+                        } else {
+                            div().child(detail).into_any_element()
+                        };
                         d.child(
                             div()
                                 .ty(Ty::Caption)
@@ -476,7 +493,7 @@ impl ListRow {
                                 .text_ellipsis()
                                 .whitespace_nowrap()
                                 .text_color(detail_ink)
-                                .child(detail),
+                                .child(body),
                         )
                     })
                     .when(!chips.is_empty(), |d| {
