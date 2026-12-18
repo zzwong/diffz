@@ -38,6 +38,8 @@ type ApiImpacts = HashMap<(Option<String>, Option<String>), (&'static str, Strin
 
 const LENS_KEY_PAGE: usize = 10;
 
+type SignatureSegments = Vec<(String, bool)>;
+
 /// Identifies the selected result row across a trip to the diff.
 type RowKey = (FileId, Option<(Side, u32, u32)>, String);
 
@@ -50,6 +52,10 @@ pub(crate) struct State {
     pub(crate) page: &'static str,
     pub(crate) dep_file: usize,
     pub(crate) selected_col: Option<usize>,
+    pub(crate) workflow_file: usize,
+    pub(crate) schema_file: usize,
+    pub(crate) workflow_target: Option<(Side, u32, u32, String)>,
+    pub(crate) schema_target: Option<(Side, u32, u32, String)>,
     pub(crate) list: std::cell::OnceCell<ListState>,
     pub(crate) tables: HashSet<&'static str>,
     pub(crate) selected: usize,
@@ -172,7 +178,7 @@ const NAMES: &[(&str, &str, &str)] = &[
     (
         "api",
         "Public API",
-        "Root public functions in lib.rs only. Conditional compilation (#[cfg]), re-exports, macro-generated declarations and downstream callers are outside this view.",
+        "Top-level public functions in lib.rs and src/**/*.rs, excluding main.rs, build.rs, src/bin, tests.rs, tests, benches and examples. Impl methods, nested mod functions, conditional compilation (#[cfg]), re-exports, macros and downstream callers are outside this view.",
     ),
     (
         "workflow",
@@ -185,6 +191,40 @@ const NAMES: &[(&str, &str, &str)] = &[
         "One Prisma schema at a time. Missing, outside or ambiguous models are not followed. No migration or database is inspected.",
     ),
 ];
+fn signature_row(
+    id: &'static str,
+    label: String,
+    segments: SignatureSegments,
+    changed_fill: gpui_kit::Hsla,
+    skin: Skin,
+) -> AnyElement {
+    let changed_ink = skin.ink(Ink::Text, changed_fill);
+    div()
+        .id(id)
+        .test_support()
+        .aria_label(label)
+        .h_flex()
+        .flex_wrap()
+        .items_center()
+        .mono()
+        .ty(Ty::Body)
+        .text_color(skin.text)
+        .children(segments.into_iter().map(move |(text, changed)| {
+            let recorded = text.clone();
+            div()
+                .whitespace_nowrap()
+                .when(changed, |d| {
+                    d.bg(changed_fill)
+                        .text_color(changed_ink)
+                        .rounded_md()
+                        .px(SPACE_2)
+                })
+                .child(text)
+                .test_text(recorded)
+        }))
+        .into_any_element()
+}
+
 #[derive(Clone)]
 pub(crate) struct Row {
     pub(crate) title: String,
@@ -442,6 +482,50 @@ impl Workbench {
         }
         if let Some(index) = self.active_dependency_lockfile(rows, selected) {
             self.lenses.dep_file = index;
+        }
+    }
+    /// Finds the workflow/schema file switcher entry that owns `selected`, so keyboard
+    /// selection and navigation stay in sync across changed files.
+    fn active_comparison_file(&self, key: &str, rows: &[Row], selected: usize) -> Option<usize> {
+        let files = self.comparison_files(key);
+        if files.is_empty() {
+            return None;
+        }
+        for (position, &(comparison_index, _)) in files.iter().enumerate() {
+            let Some(report) = self.lenses.comparisons.get(comparison_index) else {
+                continue;
+            };
+            let offset = self.comparison_row_offset(key, comparison_index);
+            let count = match &report.result {
+                Ok(changes) => changes.len(),
+                Err(_) => 1,
+            };
+            if selected >= offset && selected < offset + count {
+                return Some(position);
+            }
+        }
+        let file = &rows.get(selected)?.file;
+        files.iter().position(|&(comparison_index, _)| {
+            self.lenses
+                .comparisons
+                .get(comparison_index)
+                .is_some_and(|c| c.file == *file)
+        })
+    }
+    fn sync_comparison_files(&mut self, rows: &[Row], selected: usize) {
+        match self.lenses.page {
+            "dependencies" => self.sync_dependency_lockfile(rows, selected),
+            "workflow" => {
+                if let Some(index) = self.active_comparison_file("workflow", rows, selected) {
+                    self.lenses.workflow_file = index;
+                }
+            }
+            "schema" => {
+                if let Some(index) = self.active_comparison_file("schema", rows, selected) {
+                    self.lenses.schema_file = index;
+                }
+            }
+            _ => {}
         }
     }
     fn provenance_columns(&self, rows: usize) -> Option<usize> {
@@ -919,11 +1003,15 @@ impl Workbench {
             let rows = self.results();
             self.lenses.restore_return(&rows);
         }
+        if self.lenses.page != key {
+            self.lenses.workflow_target = None;
+            self.lenses.schema_target = None;
+        }
         self.lenses.page = key;
         self.lenses.open = true;
-        if key == "dependencies" {
+        if matches!(key, "dependencies" | "workflow" | "schema") {
             let rows = self.results();
-            self.sync_dependency_lockfile(&rows, self.lenses.selected);
+            self.sync_comparison_files(&rows, self.lenses.selected);
         }
         if !returning && !key.is_empty() && key != "settings" {
             self.select_result(self.lenses.selected, false, None, cx);
@@ -983,10 +1071,12 @@ impl Workbench {
         let mut counts = [0usize; 3];
         let mut paths = 0usize;
         let mut found = false;
+        let mut ok = false;
         let mut errors = false;
         for c in self.lenses.comparisons.iter().filter(|c| c.lens == key) {
             found = true;
             if let Ok(changes) = &c.result {
+                ok = true;
                 for change in changes {
                     if key == "dependencies" && change.item().kind == "path" {
                         paths += 1;
@@ -1006,17 +1096,20 @@ impl Workbench {
         }
         let [a, b, c] = counts;
         found.then(|| {
-            if errors {
+            if errors && !ok {
                 self.comparison_error(key)
                     .unwrap_or_else(|| "Incomplete comparison".into())
-            } else if key == "dependencies" && paths > 0 {
-                format!(
-                    "{} external · {}",
-                    a + b + c,
-                    diffz_core::plural::count(paths, "path package", "path packages")
-                )
             } else {
-                format!("{a} added, {b} changed, {c} removed")
+                let partial = if errors { " · partial" } else { "" };
+                if key == "dependencies" && paths > 0 {
+                    format!(
+                        "{} external · {}{partial}",
+                        a + b + c,
+                        diffz_core::plural::count(paths, "path package", "path packages")
+                    )
+                } else {
+                    format!("{a} added, {b} changed, {c} removed{partial}")
+                }
             }
         })
     }
@@ -1367,7 +1460,7 @@ impl Workbench {
                     "home" => Some(0),
                     "end" => Some(count - 1),
                     "enter" => {
-                        a.select_result(selected, true, Some(w), c);
+                        a.activate_result(selected, true, Some(w), c);
                         if compact {
                             a.inspector_visible = false;
                         }
@@ -1571,6 +1664,108 @@ impl Workbench {
                     content = content.child(switcher);
                 }
             }
+            for (switcher_key, container_id, button_prefix) in [
+                ("workflow", "workflow-files", "workflow-file"),
+                ("schema", "schema-files", "schema-file"),
+            ] {
+                if key != switcher_key {
+                    continue;
+                }
+                let files = self.comparison_files(switcher_key);
+                if files.len() > 1 {
+                    let selected_file = if switcher_key == "workflow" {
+                        self.lenses.workflow_file
+                    } else {
+                        self.lenses.schema_file
+                    };
+                    let active = selected_file.min(files.len() - 1);
+                    let mut switcher = div()
+                        .id(container_id)
+                        .test_support()
+                        .h_flex()
+                        .items_center()
+                        .gap_1()
+                        .flex_wrap();
+                    for (index, (comparison_index, path)) in files.into_iter().enumerate() {
+                        let is_workflow = switcher_key == "workflow";
+                        let failed = self
+                            .lenses
+                            .comparisons
+                            .get(comparison_index)
+                            .is_some_and(|c| c.result.is_err());
+                        let label = if failed {
+                            format!("{path} (error)")
+                        } else {
+                            path
+                        };
+                        switcher = switcher.child(
+                            button((button_prefix, index), label, skin)
+                                .style(ButtonStyle::Quiet)
+                                .selected(index == active)
+                                .on_click(cx.listener(move |a, _, _, cx| {
+                                    a.lenses.workflow_target = None;
+                                    a.lenses.schema_target = None;
+                                    if is_workflow {
+                                        a.lenses.workflow_file = index;
+                                    } else {
+                                        a.lenses.schema_file = index;
+                                    }
+                                    if let Some(row) =
+                                        a.comparison_first_row(switcher_key, comparison_index)
+                                    {
+                                        a.select_result(row, false, None, cx);
+                                    } else {
+                                        cx.notify();
+                                    }
+                                })),
+                        );
+                    }
+                    content = content.child(switcher);
+                }
+            }
+            for (warning_key, warning_id, warning_prefix) in [
+                ("workflow", "workflow-warnings", "workflow-warning"),
+                ("schema", "schema-warnings", "schema-warning"),
+            ] {
+                if key != warning_key {
+                    continue;
+                }
+                let has_ok = self
+                    .lenses
+                    .comparisons
+                    .iter()
+                    .any(|c| c.lens == warning_key && c.result.is_ok());
+                let warnings: Vec<String> = if has_ok {
+                    self.lenses
+                        .comparisons
+                        .iter()
+                        .filter(|c| c.lens == warning_key)
+                        .filter_map(|c| c.result.as_ref().err().cloned())
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                if !warnings.is_empty() {
+                    let mut banner = div().id(warning_id).test_support().v_flex().gap_1();
+                    for (index, warning) in warnings.into_iter().enumerate() {
+                        banner = banner.child(
+                            div()
+                                .id((warning_prefix, index))
+                                .test_support()
+                                .aria_label(warning.clone())
+                                .rounded_md()
+                                .border_1()
+                                .border_color(skin.warning)
+                                .px(SPACE_4)
+                                .py(SPACE_2)
+                                .ty(Ty::Caption)
+                                .text_color(skin.warning)
+                                .child(warning),
+                        );
+                    }
+                    content = content.child(banner);
+                }
+            }
             if key == "provenance"
                 && !rows.is_empty()
                 && self.provenance_matrix_exceeded(rows.len())
@@ -1737,21 +1932,64 @@ impl Workbench {
                     };
                     let before = old_sig.as_deref().unwrap_or("—");
                     let after = new_sig.as_deref().unwrap_or("—");
+                    let (old_segments, new_segments): (SignatureSegments, SignatureSegments) = {
+                        #[cfg(feature = "syntax")]
+                        {
+                            match (old_sig.as_deref(), new_sig.as_deref()) {
+                                (Some(old), Some(new)) => {
+                                    diffz_core::lens::api::signature_tokens_diff(old, new)
+                                }
+                                (Some(old), None) => (
+                                    vec![(old.to_string(), true)],
+                                    vec![("—".to_string(), false)],
+                                ),
+                                (None, Some(new)) => (
+                                    vec![("—".to_string(), false)],
+                                    vec![(new.to_string(), true)],
+                                ),
+                                (None, None) => (
+                                    vec![("—".to_string(), false)],
+                                    vec![("—".to_string(), false)],
+                                ),
+                            }
+                        }
+                        #[cfg(not(feature = "syntax"))]
+                        {
+                            (
+                                vec![(before.to_string(), false)],
+                                vec![(after.to_string(), false)],
+                            )
+                        }
+                    };
                     content = content
                         .child(div().ty(Ty::Caption).child(message))
                         .child(
                             div()
                                 .rounded_md()
-                                .bg(skin.removed)
+                                .border_1()
+                                .border_color(skin.border)
                                 .p_2()
-                                .child(before.to_owned()),
+                                .child(signature_row(
+                                    "api-old-signature",
+                                    format!("Old signature: {before}"),
+                                    old_segments,
+                                    skin.removed,
+                                    skin,
+                                )),
                         )
                         .child(
                             div()
                                 .rounded_md()
-                                .bg(skin.added)
+                                .border_1()
+                                .border_color(skin.border)
                                 .p_2()
-                                .child(after.to_owned()),
+                                .child(signature_row(
+                                    "api-new-signature",
+                                    format!("New signature: {after}"),
+                                    new_segments,
+                                    skin.added,
+                                    skin,
+                                )),
                         );
                     api_detail = true;
                 }
@@ -1783,7 +2021,7 @@ impl Workbench {
                             cx.listener(|a, _, _, cx| a.navigate_lens("dependencies", cx)),
                         ));
                 }
-                if let Some((side, line, end)) = row.range
+                if let Some((side, line, end)) = self.active_target_range().or(row.range)
                     && self
                         .active
                         .as_ref()
@@ -1799,7 +2037,7 @@ impl Workbench {
                         .child(
                             button("lens-comment", "Comment", skin).on_click(cx.listener(
                                 move |a, _, w, cx| {
-                                    a.select_result(selected, false, Some(w), cx);
+                                    a.activate_result(selected, false, Some(w), cx);
                                     a.command(Command::Comment, w, cx)
                                 },
                             )),
@@ -1808,7 +2046,7 @@ impl Workbench {
                 if row.error {
                     footer = footer.child(button("lens-view-patch", "View Patch", skin).on_click(
                         cx.listener(move |a, _, w, cx| {
-                            a.select_result(selected, true, Some(w), cx);
+                            a.activate_result(selected, true, Some(w), cx);
                             if compact {
                                 a.inspector_visible = false;
                             }
@@ -1817,7 +2055,7 @@ impl Workbench {
                 } else {
                     footer = footer.child(button("lens-open", "Open File", skin).on_click(
                         cx.listener(move |a, _, w, cx| {
-                            a.select_result(selected, true, Some(w), cx);
+                            a.activate_result(selected, true, Some(w), cx);
                             if compact {
                                 a.inspector_visible = false;
                             }
@@ -1825,71 +2063,85 @@ impl Workbench {
                     ));
                 }
             }
+            if key == "workflow"
+                && let Some(links) = self.workflow_links(skin, cx)
+            {
+                content = content.child(links);
+            }
+            let show_schema_detail = key == "schema" && !self.lenses.tables.contains(key);
             if let Some(table) = self.lens_table(&rows, cx) {
                 content = content.child(table);
             } else if !self.lenses.tables.contains(key)
                 && let Some(map) = self.draw_relationships(width, cx)
             {
                 content = content.child(map);
-            } else if rows.len() == 1 && (key == "moves" || (key == "api" && api_detail)) {
-            } else if rows.len() > 16 {
-                let state = self
-                    .lenses
-                    .list
-                    .get_or_init(|| ListState::new(rows.len(), ListAlignment::Top, px(160.)));
-                if state.item_count() != rows.len() {
-                    state.reset(rows.len())
+                if show_schema_detail && let Some(detail) = self.schema_detail(skin, cx) {
+                    content = content.child(detail);
                 }
-                let app = cx.entity().downgrade();
-                content = content.child(
-                    list(state.clone(), move |i, _, _| {
-                        let app = app.clone();
-                        let Some(row) = rows.get(i) else {
-                            return div().into_any_element();
-                        };
-                        let mut el = list_row(("lens-result", i), row.title.clone(), skin)
-                            .detail(row.detail.clone())
-                            .current(i == selected)
-                            .cursor(i == selected);
+            } else {
+                if rows.len() == 1 && (key == "moves" || (key == "api" && api_detail)) {
+                } else if rows.len() > 16 {
+                    let state = self
+                        .lenses
+                        .list
+                        .get_or_init(|| ListState::new(rows.len(), ListAlignment::Top, px(160.)));
+                    if state.item_count() != rows.len() {
+                        state.reset(rows.len())
+                    }
+                    let app = cx.entity().downgrade();
+                    content = content.child(
+                        list(state.clone(), move |i, _, _| {
+                            let app = app.clone();
+                            let Some(row) = rows.get(i) else {
+                                return div().into_any_element();
+                            };
+                            let mut el = list_row(("lens-result", i), row.title.clone(), skin)
+                                .detail(row.detail.clone())
+                                .current(i == selected)
+                                .cursor(i == selected);
+                            if row.path {
+                                el = el.path();
+                            }
+                            if let Some(tooltip) = row.tooltip.clone() {
+                                el = el.tooltip(tooltip);
+                            }
+                            el.on_click(move |_, _, cx| {
+                                let _ = app.update(cx, |a, cx| a.select_result(i, false, None, cx));
+                            })
+                            .into_any_element()
+                        })
+                        .flex_1()
+                        .min_h(px(125.)),
+                    );
+                } else {
+                    let mut list_body = div()
+                        .id("lens-small-results")
+                        .v_flex()
+                        .gap_1()
+                        .flex_1()
+                        .min_h(px(125.))
+                        .overflow_y_scroll()
+                        .track_scroll(&self.lenses.small_scroll);
+                    for (i, row) in rows.into_iter().enumerate() {
+                        let mut el = list_row(("lens-result", i), row.title, skin)
+                            .detail(row.detail)
+                            .current(selected == i)
+                            .cursor(selected == i);
                         if row.path {
                             el = el.path();
                         }
-                        if let Some(tooltip) = row.tooltip.clone() {
+                        if let Some(tooltip) = row.tooltip {
                             el = el.tooltip(tooltip);
                         }
-                        el.on_click(move |_, _, cx| {
-                            let _ = app.update(cx, |a, cx| a.select_result(i, false, None, cx));
-                        })
-                        .into_any_element()
-                    })
-                    .flex_1()
-                    .min_h(px(125.)),
-                );
-            } else {
-                let mut list_body = div()
-                    .id("lens-small-results")
-                    .v_flex()
-                    .gap_1()
-                    .flex_1()
-                    .min_h(px(125.))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.lenses.small_scroll);
-                for (i, row) in rows.into_iter().enumerate() {
-                    let mut el = list_row(("lens-result", i), row.title, skin)
-                        .detail(row.detail)
-                        .current(selected == i)
-                        .cursor(selected == i);
-                    if row.path {
-                        el = el.path();
+                        list_body = list_body.child(el.on_click(
+                            cx.listener(move |a, _, _, cx| a.select_result(i, false, None, cx)),
+                        ));
                     }
-                    if let Some(tooltip) = row.tooltip {
-                        el = el.tooltip(tooltip);
-                    }
-                    list_body = list_body.child(el.on_click(
-                        cx.listener(move |a, _, _, cx| a.select_result(i, false, None, cx)),
-                    ));
+                    content = content.child(list_body);
                 }
-                content = content.child(list_body);
+                if show_schema_detail && let Some(detail) = self.schema_detail(skin, cx) {
+                    content = content.child(detail);
+                }
             }
         }
         div()

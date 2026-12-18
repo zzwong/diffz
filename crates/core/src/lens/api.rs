@@ -59,6 +59,94 @@ pub fn describe_change(old_sig: Option<&str>, new_sig: Option<&str>) -> (&'stati
     (impact.label, impact.reason)
 }
 
+/// Split two canonical Rust signatures into contiguous `(text, changed)` segments.
+///
+/// Concatenating each side's segment texts reproduces that side exactly. Changed segments
+/// cover the tokens that differ between the old and new signature so a reader can highlight
+/// changed parameters, parameter types and return types inline.
+#[allow(clippy::type_complexity)]
+pub fn signature_tokens_diff(old: &str, new: &str) -> (Vec<(String, bool)>, Vec<(String, bool)>) {
+    if old == new {
+        return (whole_segment(old, false), whole_segment(new, false));
+    }
+    let max_bytes = old.len().max(new.len());
+    let (old_marks, new_marks) = crate::inline::word_diff_with(old, new, max_bytes, 512);
+    let mut old_segments = segments(old, &old_marks);
+    let mut new_segments = segments(new, &new_marks);
+    if !old_segments.iter().any(|(_, changed)| *changed)
+        && !new_segments.iter().any(|(_, changed)| *changed)
+    {
+        old_segments = whole_segment(old, true);
+        new_segments = whole_segment(new, true);
+    }
+    (old_segments, new_segments)
+}
+
+/// Locate the first changed line in two multiline signature texts.
+///
+/// Returns `(old_line, new_line)` using the source start lines supplied by the caller.
+/// Identical signatures, including ones that differ only in trailing line endings, return
+/// `None`. Canonical signatures stored by [`extract`] are single-line strings, so callers
+/// narrowing a real comparison against a patch inspect its changed hunk rows instead.
+pub fn changed_signature_lines(
+    old: &str,
+    old_start: u32,
+    new: &str,
+    new_start: u32,
+) -> Option<(u32, u32)> {
+    if old == new {
+        return None;
+    }
+    let old_lines: Vec<&str> = old.lines().collect();
+    let new_lines: Vec<&str> = new.lines().collect();
+    let count = old_lines.len().max(new_lines.len());
+    for index in 0..count {
+        let old_line = old_lines.get(index).map(|line| line.trim());
+        let new_line = new_lines.get(index).map(|line| line.trim());
+        if old_line == new_line {
+            continue;
+        }
+        let old_index = index.min(old_lines.len().saturating_sub(1));
+        let new_index = index.min(new_lines.len().saturating_sub(1));
+        return Some((
+            old_start.saturating_add(old_index as u32),
+            new_start.saturating_add(new_index as u32),
+        ));
+    }
+    None
+}
+
+fn whole_segment(text: &str, changed: bool) -> Vec<(String, bool)> {
+    if text.is_empty() {
+        Vec::new()
+    } else {
+        vec![(text.to_string(), changed)]
+    }
+}
+
+fn segments(text: &str, marks: &[std::ops::Range<usize>]) -> Vec<(String, bool)> {
+    let mut out = Vec::new();
+    let mut cursor = 0usize;
+    for mark in marks {
+        let start = mark.start.min(text.len()).max(cursor);
+        let end = mark.end.min(text.len()).max(start);
+        if start > cursor {
+            out.push((text[cursor..start].to_string(), false));
+        }
+        if end > start {
+            out.push((text[start..end].to_string(), true));
+        }
+        cursor = cursor.max(end);
+    }
+    if cursor < text.len() {
+        out.push((text[cursor..].to_string(), false));
+    }
+    if out.is_empty() && !text.is_empty() {
+        out.push((text.to_string(), false));
+    }
+    out
+}
+
 struct ParsedSignature {
     visibility: String,
     qualifiers: String,
@@ -691,6 +779,54 @@ impl Ignored {
             generics.reason.contains("Generic signature changed"),
             "{}",
             generics.reason
+        );
+    }
+
+    #[test]
+    fn signature_token_diff_splits_changed_parameters_and_return_type() {
+        let old = "pub fn open(path: &str, mode: Mode) -> bool";
+        let new = "pub fn open(file: &str, mode: Mode) -> u64";
+        let (old_segments, new_segments) = signature_tokens_diff(old, new);
+        let old_text: String = old_segments.iter().map(|(text, _)| text.as_str()).collect();
+        let new_text: String = new_segments.iter().map(|(text, _)| text.as_str()).collect();
+        assert_eq!(old_text, old);
+        assert_eq!(new_text, new);
+        let changed = |segments: &[(String, bool)]| {
+            segments
+                .iter()
+                .filter(|(_, changed)| *changed)
+                .map(|(text, _)| text.as_str())
+                .collect::<Vec<_>>()
+                .join("")
+        };
+        assert!(changed(&old_segments).contains("path"), "{old_segments:?}");
+        assert!(!changed(&old_segments).contains("mode"));
+        assert!(changed(&new_segments).contains("file"), "{new_segments:?}");
+        assert!(changed(&new_segments).contains("u64"), "{new_segments:?}");
+        assert!(!changed(&new_segments).contains("mode"));
+        assert!(!changed(&new_segments).contains("&str"));
+
+        let (same_old, same_new) = signature_tokens_diff(old, old);
+        assert!(same_old.iter().all(|(_, changed)| !changed));
+        assert!(same_new.iter().all(|(_, changed)| !changed));
+    }
+
+    #[test]
+    fn changed_signature_lines_narrows_multiline_parameter_edits() {
+        let old = "pub fn open(\n    path: &str,\n    mode: Mode,\n) -> bool";
+        let new = "pub fn open(\n    path: &str,\n    limit: usize,\n) -> Result<(), Error>";
+        assert_eq!(changed_signature_lines(old, 10, new, 20), Some((12, 22)));
+        assert_eq!(changed_signature_lines(old, 10, old, 10), None);
+
+        let added_line =
+            "pub fn open(\n    path: &str,\n    mode: Mode,\n    limit: usize,\n) -> bool";
+        assert_eq!(
+            changed_signature_lines(old, 10, added_line, 20),
+            Some((13, 23))
+        );
+        assert_eq!(
+            changed_signature_lines("pub fn open(path: &str)", 4, "pub fn open(path: String)", 9),
+            Some((4, 9))
         );
     }
 

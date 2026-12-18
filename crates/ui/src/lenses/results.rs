@@ -45,6 +45,94 @@ pub(super) fn entity_version(entity: &diffz_core::lens::model::Entity) -> Option
     (!versions.is_empty()).then(|| versions.join(", "))
 }
 
+pub(super) struct SelectedChange<'a> {
+    pub row: usize,
+    pub change: &'a diffz_core::lens::model::Change,
+}
+
+#[cfg(feature = "syntax")]
+fn signature_range(change: &diffz_core::lens::model::Change, side: Side) -> Option<(u32, u32)> {
+    let entity = match side {
+        Side::Left => change.old.as_ref(),
+        Side::Right => change.new.as_ref(),
+    }?;
+    let start = entity
+        .evidence
+        .get("signature")
+        .copied()
+        .unwrap_or(entity.line);
+    Some((start, entity.end.max(start)))
+}
+
+#[cfg(feature = "syntax")]
+fn changed_signature_runs(
+    file: &diffz_core::patch::FileChange,
+    side: Side,
+    start: u32,
+    end: u32,
+) -> Vec<(u32, u32)> {
+    use diffz_core::patch::RowKind;
+    let mut runs = Vec::new();
+    for hunk in &file.hunks {
+        let mut current: Option<(u32, u32)> = None;
+        for row in hunk.rows.iter() {
+            let line = match side {
+                Side::Left if row.kind == RowKind::Removed => row.number(side),
+                Side::Right if row.kind == RowKind::Added => row.number(side),
+                _ => None,
+            }
+            .filter(|n| (start..=end).contains(n));
+            match (current, line) {
+                (Some((first, last)), Some(n)) if n == last.saturating_add(1) => {
+                    current = Some((first, n));
+                }
+                (Some(run), Some(n)) => {
+                    runs.push(run);
+                    current = Some((n, n));
+                }
+                (Some(run), None) => {
+                    runs.push(run);
+                    current = None;
+                }
+                (None, Some(n)) => current = Some((n, n)),
+                (None, None) => {}
+            }
+        }
+        if let Some(run) = current {
+            runs.push(run);
+        }
+    }
+    runs.sort_unstable();
+    runs.dedup();
+    runs
+}
+
+#[cfg(feature = "syntax")]
+fn narrow_signature_range(
+    file: &diffz_core::patch::FileChange,
+    change: &diffz_core::lens::model::Change,
+) -> Option<(Side, u32, u32)> {
+    // Only narrow when the change's own side carries a signature range. An added or
+    // removed declaration already anchors an eligible hunk span, while synthetic
+    // result rows with a mismatched side must keep their reported line.
+    signature_range(change, change.side)?;
+    let sides = match change.side {
+        Side::Right => [Side::Right, Side::Left],
+        Side::Left => [Side::Left, Side::Right],
+    };
+    for side in sides {
+        let Some((start, end)) = signature_range(change, side) else {
+            continue;
+        };
+        for (first, last) in changed_signature_runs(file, side, start, end) {
+            if file.eligible(side, first, last) {
+                return Some((side, first, last));
+            }
+        }
+    }
+    None
+}
+
 pub(super) fn entity_source(entity: &diffz_core::lens::model::Entity) -> String {
     if let Some(source) = entity.fields.get("source") {
         return source.clone();
@@ -59,6 +147,98 @@ pub(super) fn entity_source(entity: &diffz_core::lens::model::Entity) -> String 
 }
 
 impl Workbench {
+    /// One entry per changed file for `key`, keeping failed comparisons visible even when
+    /// another file parses successfully. A successful report is preferred when a file has both.
+    pub(super) fn comparison_files(&self, key: &str) -> Vec<(usize, String)> {
+        let Some(a) = &self.active else {
+            return vec![];
+        };
+        let mut order = Vec::new();
+        let mut chosen: HashMap<FileId, usize> = HashMap::new();
+        for (i, c) in self.lenses.comparisons.iter().enumerate() {
+            if c.lens != key {
+                continue;
+            }
+            if let Some(existing) = chosen.get(&c.file).copied() {
+                if c.result.is_ok()
+                    && self
+                        .lenses
+                        .comparisons
+                        .get(existing)
+                        .is_some_and(|r| r.result.is_err())
+                {
+                    chosen.insert(c.file.clone(), i);
+                }
+            } else {
+                order.push(c.file.clone());
+                chosen.insert(c.file.clone(), i);
+            }
+        }
+        order
+            .into_iter()
+            .filter_map(|file| {
+                let index = *chosen.get(&file)?;
+                let path = a
+                    .snapshot
+                    .file(&file)
+                    .map(|f| f.display_path())
+                    .unwrap_or_default();
+                Some((index, path))
+            })
+            .collect()
+    }
+    pub(super) fn comparison_first_row(&self, key: &str, comparison_index: usize) -> Option<usize> {
+        let report = self.lenses.comparisons.get(comparison_index)?;
+        let Ok(changes) = &report.result else {
+            return Some(self.comparison_row_offset(key, comparison_index));
+        };
+        let order = comparison_order(key, changes);
+        let position = if key == "dependencies" {
+            order
+                .iter()
+                .position(|&i| {
+                    let change = &changes[i];
+                    change.old.is_some() && change.new.is_some() && change.item().kind == "crate"
+                })
+                .or_else(|| (!order.is_empty()).then_some(0))?
+        } else {
+            *order.first()?
+        };
+        Some(self.comparison_row_offset(key, comparison_index) + position)
+    }
+    /// The comparison change that owns the selected result row.
+    pub(super) fn selected_change(&self, key: &str) -> Option<SelectedChange<'_>> {
+        let target = self.lenses.selected;
+        let mut offset = self.mark_row_count(key);
+        for (_, report) in self
+            .lenses
+            .comparisons
+            .iter()
+            .enumerate()
+            .filter(|(_, report)| report.lens == key)
+        {
+            match &report.result {
+                Ok(changes) => {
+                    let order = comparison_order(key, changes);
+                    if target >= offset && target < offset + order.len() {
+                        let sorted_index = target - offset;
+                        return Some(SelectedChange {
+                            row: target,
+                            change: &changes[order[sorted_index]],
+                        });
+                    }
+                    offset += order.len();
+                }
+                Err(_) => {
+                    if target == offset {
+                        return None;
+                    }
+                    offset += 1;
+                }
+            }
+        }
+        None
+    }
     pub(crate) fn results(&self) -> Vec<Row> {
         let key = self.lenses.page;
         let mut rows = vec![];
@@ -340,11 +520,22 @@ impl Workbench {
                 } else {
                     (format!("{}   ·   {old}   →   {new}", path(&file)), None)
                 };
+                let range = (c.side, c.line, c.end);
+                #[cfg(feature = "syntax")]
+                let range = if key == "api"
+                    && let Some(file_change) = s.file(&file)
+                    && !file_change.eligible(range.0, range.1, range.2)
+                    && let Some(narrowed) = narrow_signature_range(file_change, c)
+                {
+                    narrowed
+                } else {
+                    range
+                };
                 rows.push(Row {
                     title,
                     detail,
                     file: file.clone(),
-                    range: Some((c.side, c.line, c.end)),
+                    range: Some(range),
                     fold: None,
                     access: None,
                     api,
@@ -363,9 +554,55 @@ impl Workbench {
         w: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        self.lenses.workflow_target = None;
+        self.lenses.schema_target = None;
+        self.activate_result(i, show, w, cx);
+    }
+    pub(super) fn active_target_range(&self) -> Option<(Side, u32, u32)> {
+        match self.lenses.page {
+            "workflow" => self
+                .lenses
+                .workflow_target
+                .as_ref()
+                .map(|(side, line, end, _)| (*side, *line, *end)),
+            "schema" => self
+                .lenses
+                .schema_target
+                .as_ref()
+                .map(|(side, line, end, _)| (*side, *line, *end)),
+            _ => None,
+        }
+    }
+    pub(super) fn select_workflow_link(
+        &mut self,
+        row: usize,
+        target: (Side, u32, u32, String),
+        cx: &mut Context<Self>,
+    ) {
+        self.lenses.workflow_target = Some(target);
+        self.lenses.schema_target = None;
+        self.activate_result(row, false, None, cx);
+    }
+    pub(super) fn select_schema_target(
+        &mut self,
+        row: usize,
+        target: (Side, u32, u32, String),
+        cx: &mut Context<Self>,
+    ) {
+        self.lenses.schema_target = Some(target);
+        self.lenses.workflow_target = None;
+        self.activate_result(row, false, None, cx);
+    }
+    pub(super) fn activate_result(
+        &mut self,
+        i: usize,
+        show: bool,
+        w: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
         self.lenses.selected = i;
         let rows = self.results();
-        self.sync_dependency_lockfile(&rows, i);
+        self.sync_comparison_files(&rows, i);
         if !show && i < rows.len() {
             self.reveal_lens_row(i, rows.len());
         }
@@ -376,8 +613,9 @@ impl Workbench {
         let Some(f) = a.snapshot.file(&row.file) else {
             return;
         };
+        let range = self.active_target_range().or(row.range);
         let mut exact = false;
-        let point = row.range.and_then(|(side, n, end)| {
+        let point = range.and_then(|(side, n, end)| {
             exact = f.eligible(side, n, end);
             let line = if exact {
                 n
@@ -420,11 +658,11 @@ impl Workbench {
             v.reveal(p.clone());
             if exact {
                 let mut end = p.clone();
-                end.line = row.range.unwrap().2;
+                end.line = range.unwrap().2;
                 v.selection = Some(SourceSelection { start: p, end });
             }
         }
-        if !exact && let Some((_, line, _)) = row.range {
+        if !exact && let Some((_, line, _)) = range {
             self.status = if has_point {
                 format!("Line {line} is not in the diff; showing the nearest hunk.")
             } else {

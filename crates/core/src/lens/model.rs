@@ -159,7 +159,7 @@ impl FileClaim for Claim {
         match self.0 {
             "dependencies" => name == "Cargo.lock",
             "schema" => name.ends_with(".prisma"),
-            "api" => name == "lib.rs",
+            "api" => api_source_path(&path),
             "workflow" => {
                 path.strip_prefix(".github/workflows/") == Some(name)
                     && (name.ends_with(".yml") || name.ends_with(".yaml"))
@@ -167,6 +167,29 @@ impl FileClaim for Claim {
             _ => false,
         }
     }
+}
+/// Rust library sources whose public declarations the API lens compares.
+fn api_source_path(path: &str) -> bool {
+    let Some(name) = path.rsplit('/').next() else {
+        return false;
+    };
+    if !name.ends_with(".rs") || matches!(name, "main.rs" | "build.rs" | "tests.rs") {
+        return false;
+    }
+    let directories: Vec<&str> = path
+        .split('/')
+        .take(path.split('/').count().saturating_sub(1))
+        .collect();
+    if directories
+        .iter()
+        .any(|part| matches!(*part, "tests" | "benches" | "examples"))
+        || directories
+            .windows(2)
+            .any(|pair| pair[0] == "src" && pair[1] == "bin")
+    {
+        return false;
+    }
+    name == "lib.rs" || directories.contains(&"src")
 }
 #[derive(Debug)]
 pub struct Comparison {
@@ -191,6 +214,9 @@ pub fn analyze(
             "workflow" => super::workflow::extract,
             _ => continue,
         };
+        let schema = req.lens == "schema";
+        type ReadResult = Result<(Vec<Entity>, Vec<String>), String>;
+        type AnalysisResult = Result<Option<(Vec<Change>, Vec<String>)>, String>;
         for id in req.files.iter().take(revisions::MAX_FILES_PER_LENS) {
             if cancel.cancelled() {
                 return vec![];
@@ -198,47 +224,73 @@ pub fn analyze(
             let Some(file) = s.patch.files.iter().find(|f| f.id == *id) else {
                 continue;
             };
-            let read = |side| -> Result<Vec<Entity>, String> {
+            let read = |side| -> ReadResult {
                 let path = revisions::side_path(file, side).display();
                 match files.file(side, revisions::side_path(file, side)) {
                     Some(FileRead::Text(text)) => {
-                        extract(text).map_err(|error| format!("{path}: {error}"))
+                        if schema {
+                            let (entities, warnings) = super::schema::extract_partial(text)
+                                .map_err(|error| format!("{path}: {error}"))?;
+                            let side_label = match side {
+                                Side::Left => "before (left)",
+                                Side::Right => "after (right)",
+                            };
+                            let warnings = warnings
+                                .into_iter()
+                                .map(|warning| format!("{path}: {side_label}: {warning}"))
+                                .collect();
+                            Ok((entities, warnings))
+                        } else {
+                            extract(text)
+                                .map(|entities| (entities, Vec::new()))
+                                .map_err(|error| format!("{path}: {error}"))
+                        }
                     }
-                    Some(FileRead::Absent) => Ok(vec![]),
+                    Some(FileRead::Absent) => Ok((vec![], vec![])),
                     Some(FileRead::Unavailable(reason)) => Err(unavailable_message(&path, reason)),
                     Some(FileRead::TooLarge) => Err(too_large_message(&path)),
                     None => Err(unavailable_message(&path, revisions::NEEDS_CONTENTS)),
                 }
             };
-            let result = (|| -> Result<Option<Vec<Change>>, String> {
-                let left = read(Side::Left)?;
+            let result = (|| -> AnalysisResult {
+                let (left, mut warnings) = read(Side::Left)?;
                 if cancel.cancelled() {
                     return Ok(None);
                 }
-                let right = read(Side::Right)?;
+                let (right, right_warnings) = read(Side::Right)?;
+                warnings.extend(right_warnings);
                 if cancel.cancelled() {
                     return Ok(None);
                 }
-                compare_inner(left, right, Some(cancel)).map_err(|error| {
-                    format!(
-                        "{}: {error}",
-                        revisions::side_path(file, Side::Right).display()
-                    )
-                })
+                compare_inner(left, right, Some(cancel))
+                    .map(|changes| changes.map(|changes| (changes, warnings)))
+                    .map_err(|error| {
+                        format!(
+                            "{}: {error}",
+                            revisions::side_path(file, Side::Right).display()
+                        )
+                    })
             })();
             if cancel.cancelled() {
                 return vec![];
             }
-            let result = match result {
-                Ok(Some(changes)) => Ok(changes),
+            let (result, warnings) = match result {
+                Ok(Some((changes, warnings))) => (Ok(changes), warnings),
                 Ok(None) => return vec![],
-                Err(error) => Err(error),
+                Err(error) => (Err(error), vec![]),
             };
             results.push(Comparison {
                 lens: req.lens.clone(),
                 file: id.clone(),
                 result,
             });
+            if !warnings.is_empty() {
+                results.push(Comparison {
+                    lens: req.lens.clone(),
+                    file: id.clone(),
+                    result: Err(warnings.join("; ")),
+                });
+            }
         }
     }
     results
@@ -528,6 +580,159 @@ mod tests {
         assert!(error.contains(revisions::NEEDS_CONTENTS), "{error}");
         assert!(error.contains("Both revisions are needed"), "{error}");
     }
+    #[cfg(feature = "syntax")]
+    #[test]
+    fn api_claim_matches_library_sources_and_skips_non_library_paths() {
+        let claim = CLAIMS.iter().find(|claim| claim.id() == "api").unwrap();
+        let matches = |path: &str| {
+            let s = snapshot(&modified(path));
+            claim.reads(&s.patch.files[0])
+        };
+        for path in [
+            "lib.rs",
+            "src/lib.rs",
+            "src/parser.rs",
+            "src/lens/model.rs",
+            "crates/core/src/lens/api.rs",
+        ] {
+            assert!(matches(path), "expected api claim to read {path}");
+        }
+        for path in [
+            "main.rs",
+            "src/main.rs",
+            "build.rs",
+            "src/build.rs",
+            "tests/api.rs",
+            "crates/core/tests/api.rs",
+            "benches/api.rs",
+            "examples/api.rs",
+            "src/bin/tool.rs",
+            "crates/core/src/bin/tool.rs",
+            "src/tests.rs",
+            "crates/core/src/tests.rs",
+            "tests.rs",
+            "src/mod.txt",
+        ] {
+            assert!(!matches(path), "expected api claim to skip {path}");
+        }
+    }
+
+    #[cfg(feature = "syntax")]
+    #[test]
+    fn api_comparisons_keep_same_function_names_isolated_per_file() {
+        let s = snapshot(&(modified("src/a.rs") + &modified("src/b.rs")));
+        let a_id = file_id(&s, "src/a.rs");
+        let b_id = file_id(&s, "src/b.rs");
+        let requests = vec![request("api", vec![a_id.clone(), b_id.clone()])];
+        let files = revisions::load(
+            &s,
+            &requests,
+            |file, side| {
+                let text = match (file.display_path().as_str(), side) {
+                    ("src/a.rs", Side::Left) => "pub fn shared(old: u8) {}",
+                    ("src/a.rs", Side::Right) => "pub fn shared(new: u8) {}",
+                    ("src/b.rs", Side::Left) => "pub fn shared(value: &str) {}",
+                    ("src/b.rs", Side::Right) => "pub fn shared(value: String) {}",
+                    other => panic!("unexpected read {other:?}"),
+                };
+                FileRead::Text(text.into())
+            },
+            &Cancellation::default(),
+        )
+        .unwrap();
+        let out = analyze(&s, &requests, &files, &Cancellation::default());
+        assert_eq!(out.len(), 2);
+        let a = out.iter().find(|c| c.file == a_id).unwrap();
+        let changes = a.result.as_ref().unwrap();
+        assert_eq!(changes.len(), 1);
+        let old = changes[0].old.as_ref().unwrap();
+        let new = changes[0].new.as_ref().unwrap();
+        assert_eq!(old.id, "function:shared");
+        assert_eq!(new.id, "function:shared");
+        assert!(
+            old.fields
+                .get("signature")
+                .is_some_and(|sig| sig.contains("old: u8")),
+            "{old:?}"
+        );
+        assert!(
+            new.fields
+                .get("signature")
+                .is_some_and(|sig| sig.contains("new: u8")),
+            "{new:?}"
+        );
+        let b = out.iter().find(|c| c.file == b_id).unwrap();
+        let changes = b.result.as_ref().unwrap();
+        assert_eq!(changes.len(), 1);
+        let old = changes[0].old.as_ref().unwrap();
+        let new = changes[0].new.as_ref().unwrap();
+        assert!(
+            old.fields
+                .get("signature")
+                .is_some_and(|sig| sig.contains("value: &str")),
+            "{old:?}"
+        );
+        assert!(
+            new.fields
+                .get("signature")
+                .is_some_and(|sig| sig.contains("value: String")),
+            "{new:?}"
+        );
+    }
+
+    #[test]
+    fn schema_analysis_preserves_valid_models_and_reports_missing_targets() {
+        let s = snapshot(&modified("schema.prisma"));
+        let requests = vec![request("schema", vec![file_id(&s, "schema.prisma")])];
+        let files = revisions::load(
+            &s,
+            &requests,
+            |_, side| {
+                let text = match side {
+                    Side::Left => {
+                        "model Release {\n  id Int @id\n  version String\n}\n\nmodel Artifact {\n  id Int @id\n  releaseId Int\n  release Outside @relation(fields: [releaseId], references: [id])\n}\n"
+                    }
+                    Side::Right => {
+                        "model Release {\n  id Int @id\n  version Int\n}\n\nmodel Artifact {\n  id Int @id\n  releaseId Int\n  release Outside @relation(fields: [releaseId], references: [id])\n}\n"
+                    }
+                };
+                FileRead::Text(text.into())
+            },
+            &Cancellation::default(),
+        )
+        .unwrap();
+        let out = analyze(&s, &requests, &files, &Cancellation::default());
+        assert_eq!(out.len(), 2);
+        assert!(out[0].result.is_ok());
+        let changes = out[0].result.as_ref().unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].item().id, "Release");
+        assert_eq!(
+            changes[0]
+                .old
+                .as_ref()
+                .unwrap()
+                .fields
+                .get("version")
+                .map(String::as_str),
+            Some("String")
+        );
+        assert_eq!(
+            changes[0]
+                .new
+                .as_ref()
+                .unwrap()
+                .fields
+                .get("version")
+                .map(String::as_str),
+            Some("Int")
+        );
+        assert!(changes[0].item().links.is_empty());
+        let warning = out[1].result.as_ref().unwrap_err();
+        assert!(warning.contains("schema.prisma"), "{warning}");
+        assert!(warning.contains("missing target Outside"), "{warning}");
+    }
+
     #[test]
     fn cancelled_analysis_returns_no_results() {
         let s = snapshot(&modified("Cargo.lock"));

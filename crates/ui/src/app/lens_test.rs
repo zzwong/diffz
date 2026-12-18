@@ -3743,3 +3743,916 @@ fn comment_on_removed_permission_entry_reopens_cleanly(cx: &mut TestAppContext) 
     });
     assert_eq!(draft.start_line, 4);
 }
+
+fn lens_item(id: &str, kind: &str, label: &str, line: u32, end: u32) -> LensEntity {
+    LensEntity {
+        id: id.into(),
+        kind: kind.into(),
+        label: label.into(),
+        line,
+        end,
+        ..Default::default()
+    }
+}
+
+#[cfg(feature = "syntax")]
+#[gpui_kit::test]
+fn api_detail_renders_inline_signature_token_diff(cx: &mut TestAppContext) {
+    let (workbench, visual) = rooted_ui(cx);
+    let old_sig = "pub fn open(path: &str, mode: Mode) -> bool";
+    let new_sig = "pub fn open(file: &str, mode: Mode) -> u64";
+    let patch = format!(
+        "diff --git a/lib.rs b/lib.rs\n--- a/lib.rs\n+++ b/lib.rs\n@@ -1 +1 @@\n-{old_sig}\n+{new_sig}\n"
+    );
+    ui_update(visual, &workbench, |app, window, cx| {
+        app.registry = Arc::new(Registry::default());
+        let opened = opened_patch("api-token-diff", &patch);
+        let file = opened.snapshot.patch.files[0].id.clone();
+        app.install(opened, vec![], cx);
+        let mut old = lens_item("function:open", "function", "open", 1, 1);
+        old.fields.insert("signature".into(), old_sig.into());
+        old.evidence.insert("signature".into(), 1);
+        let mut new = lens_item("function:open", "function", "open", 1, 1);
+        new.fields.insert("signature".into(), new_sig.into());
+        new.evidence.insert("signature".into(), 1);
+        app.lenses.comparisons.push(Comparison {
+            lens: "api".into(),
+            file,
+            result: Ok(vec![Change {
+                old: Some(old),
+                new: Some(new),
+                side: Side::Right,
+                line: 1,
+                end: 1,
+            }]),
+        });
+        app.show_lenses(window, cx);
+        app.navigate_lens("api", cx);
+    });
+    let rows = ui_update_return(visual, &workbench, |app, _, _| app.results());
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].api,
+        Some((Some(old_sig.into()), Some(new_sig.into())))
+    );
+    let texts = ui_texts(visual, &workbench).join(" | ");
+    assert!(
+        texts.contains(&format!("Old signature: {old_sig}")),
+        "{texts}"
+    );
+    assert!(
+        texts.contains(&format!("New signature: {new_sig}")),
+        "{texts}"
+    );
+    let (old_segments, new_segments) =
+        diffz_core::lens::api::signature_tokens_diff(old_sig, new_sig);
+    let changed = |segments: &[(String, bool)]| {
+        segments
+            .iter()
+            .filter(|(_, changed)| *changed)
+            .map(|(text, _)| text.as_str())
+            .collect::<Vec<_>>()
+            .join("")
+    };
+    assert!(changed(&old_segments).contains("path"));
+    assert!(!changed(&old_segments).contains("mode"));
+    assert!(changed(&new_segments).contains("file"));
+    assert!(changed(&new_segments).contains("u64"));
+    assert!(!changed(&new_segments).contains("Mode"));
+    visual.update(|window, cx| {
+        window.render_frame(cx);
+        let painted = gpui_kit::base::test_support::texts(window);
+        for (id, expected) in [
+            ("api-old-signature", old_sig),
+            ("api-new-signature", new_sig),
+        ] {
+            let row = window.find(id);
+            let tokens: Vec<_> = painted
+                .iter()
+                .filter(|text| text.visible() && text.path().starts_with(row.path()))
+                .collect();
+            assert!(
+                tokens.len() > 1,
+                "{id} should render signature segments: {tokens:?}"
+            );
+            let joined: String = tokens.iter().map(|text| text.text()).collect();
+            assert_eq!(
+                joined, expected,
+                "{id} tokens must not add spaces or line breaks"
+            );
+            let top = tokens[0].bounds().top();
+            for token in &tokens {
+                assert!(
+                    (token.bounds().top() - top).abs() <= px(1.),
+                    "{id} token {:?} stacked on its own line: {:?} vs {:?}",
+                    token.text(),
+                    token.bounds(),
+                    tokens[0].bounds()
+                );
+            }
+        }
+    });
+}
+
+#[cfg(feature = "syntax")]
+#[gpui_kit::test]
+fn api_multiline_signature_narrows_to_changed_line_for_comments(cx: &mut TestAppContext) {
+    let (workbench, visual) = rooted_ui(cx);
+    let old_source =
+        "pub fn open(\n    path: &str,\n    mode: Mode,\n) -> Result<(), Error> {\n    old();\n}\n";
+    let new_source =
+        "pub fn open(\n    path: &str,\n    mode: u64,\n) -> Result<(), Error> {\n    new();\n}\n";
+    let patch = concat!(
+        "diff --git a/src/foo.rs b/src/foo.rs\n",
+        "--- a/src/foo.rs\n+++ b/src/foo.rs\n",
+        "@@ -2,3 +2,3 @@\n",
+        "     path: &str,\n",
+        "-    mode: Mode,\n",
+        "+    mode: u64,\n",
+        " ) -> Result<(), Error> {\n"
+    );
+    let old = diffz_core::lens::api::extract(old_source).unwrap();
+    let new = diffz_core::lens::api::extract(new_source).unwrap();
+    let changes = diffz_core::lens::model::compare(old, new).unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(
+        (changes[0].side, changes[0].line, changes[0].end),
+        (Side::Right, 1, 4),
+        "the extractor anchors the whole multiline signature"
+    );
+    ui_update(visual, &workbench, |app, window, cx| {
+        app.registry = Arc::new(Registry::default());
+        let opened = opened_patch("api-range", patch);
+        let file = opened.snapshot.patch.files[0].id.clone();
+        app.install(opened, vec![], cx);
+        app.lenses.comparisons.push(Comparison {
+            lens: "api".into(),
+            file,
+            result: Ok(changes),
+        });
+        app.show_lenses(window, cx);
+        app.navigate_lens("api", cx);
+    });
+    let rows = ui_update_return(visual, &workbench, |app, _, _| app.results());
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].range,
+        Some((Side::Right, 3, 3)),
+        "the changed parameter line inside the hunk wins over the signature start"
+    );
+    let texts = ui_texts(visual, &workbench).join(" | ");
+    assert!(texts.contains("Old signature:"), "{texts}");
+    visual.update(|window, _| {
+        assert!(
+            window.try_find("lens-comment").is_some(),
+            "the narrowed changed line should keep Comment available"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn api_lens_claims_library_sources_beyond_lib_rs(cx: &mut TestAppContext) {
+    let (workbench, visual) = rooted_ui(cx);
+    ui_update(visual, &workbench, |app, _, _| {
+        app.registry = Arc::new(Registry::builtin());
+        let opened = opened_patch("api-claim", &hunk_patch("src/foo.rs", 1, &["-old", "+new"]));
+        let requests = app.registry.file_requests(&opened.snapshot);
+        assert!(
+            requests.iter().any(|request| {
+                request.lens == "api"
+                    && request.files.iter().any(|id| {
+                        opened
+                            .snapshot
+                            .file(id)
+                            .is_some_and(|file| file.display_path() == "src/foo.rs")
+                    })
+            }),
+            "{requests:?}"
+        );
+        let excluded = opened_patch(
+            "api-claim-excluded",
+            &hunk_patch("tests/api.rs", 1, &["-old", "+new"]),
+        );
+        assert!(
+            app.registry
+                .file_requests(&excluded.snapshot)
+                .iter()
+                .all(|request| request.lens != "api")
+        );
+        let limits = app
+            .lens_catalog()
+            .into_iter()
+            .find(|(key, _, _)| *key == "api")
+            .expect("the API lens has a catalog entry")
+            .2;
+        assert!(limits.contains("Top-level public functions"), "{limits}");
+        assert!(limits.contains("src/**/*.rs"), "{limits}");
+        assert!(limits.contains("build.rs"), "{limits}");
+        assert!(limits.contains("src/bin"), "{limits}");
+        assert!(limits.contains("tests.rs"), "{limits}");
+        assert!(limits.contains("Impl methods"), "{limits}");
+        assert!(limits.contains("macros"), "{limits}");
+    });
+}
+
+#[gpui_kit::test]
+fn workflow_links_target_removed_left_and_added_right_and_switch_files(cx: &mut TestAppContext) {
+    let (workbench, visual) = rooted_ui(cx);
+    let ci = concat!(
+        "diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\n",
+        "--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\n",
+        "@@ -1,5 +1,5 @@\n",
+        " jobs:\n",
+        "   deploy:\n",
+        "     needs:\n",
+        "-      build\n",
+        "+      lint\n",
+        "     runs-on: ubuntu-latest\n"
+    );
+    let release = concat!(
+        "diff --git a/.github/workflows/release.yml b/.github/workflows/release.yml\n",
+        "--- a/.github/workflows/release.yml\n+++ b/.github/workflows/release.yml\n",
+        "@@ -1,3 +1,3 @@\n",
+        " jobs:\n",
+        "   publish:\n",
+        "-    needs: build\n",
+        "+    needs: deploy\n"
+    );
+    ui_update(visual, &workbench, |app, window, cx| {
+        app.registry = Arc::new(Registry::default());
+        let opened = opened_patch("workflow-links", &format!("{ci}{release}"));
+        let ci_file = opened
+            .snapshot
+            .patch
+            .files
+            .iter()
+            .find(|file| file.display_path() == ".github/workflows/ci.yml")
+            .unwrap()
+            .id
+            .clone();
+        let release_file = opened
+            .snapshot
+            .patch
+            .files
+            .iter()
+            .find(|file| file.display_path() == ".github/workflows/release.yml")
+            .unwrap()
+            .id
+            .clone();
+        app.install(opened, vec![], cx);
+        let mut old = lens_item("deploy", "job", "ci-job", 2, 5);
+        old.links.insert("build".into(), "build".into());
+        old.links.insert("setup".into(), "setup".into());
+        old.evidence.insert("build".into(), 4);
+        old.evidence.insert("setup".into(), 3);
+        let mut new = lens_item("deploy", "job", "ci-job", 2, 5);
+        new.links.insert("lint".into(), "lint".into());
+        new.links.insert("setup".into(), "setup".into());
+        new.evidence.insert("lint".into(), 4);
+        new.evidence.insert("setup".into(), 3);
+        app.lenses.comparisons.push(Comparison {
+            lens: "workflow".into(),
+            file: ci_file,
+            result: Ok(vec![Change {
+                old: Some(old),
+                new: Some(new),
+                side: Side::Right,
+                line: 4,
+                end: 4,
+            }]),
+        });
+        let mut old = lens_item("publish", "job", "publish", 2, 3);
+        old.links.insert("build".into(), "build".into());
+        old.evidence.insert("build".into(), 3);
+        let mut new = lens_item("publish", "job", "publish", 2, 3);
+        new.links.insert("deploy".into(), "deploy".into());
+        new.evidence.insert("deploy".into(), 3);
+        app.lenses.comparisons.push(Comparison {
+            lens: "workflow".into(),
+            file: release_file,
+            result: Ok(vec![Change {
+                old: Some(old),
+                new: Some(new),
+                side: Side::Right,
+                line: 3,
+                end: 3,
+            }]),
+        });
+        app.show_lenses(window, cx);
+        app.navigate_lens("workflow", cx);
+    });
+    let texts = ui_texts(visual, &workbench).join(" | ");
+    assert!(texts.contains(".github/workflows/release.yml"), "{texts}");
+    assert!(texts.contains("setup deploy Unchanged"), "{texts}");
+    // The removed link selected on the old side, even though the same job adds a new link.
+    visual.update(|window, cx| window.click(("workflow-link", 0usize), cx));
+    ui_update(visual, &workbench, |app, _, _| {
+        assert_eq!(
+            app.lenses
+                .workflow_target
+                .as_ref()
+                .map(|(side, line, end, _)| (*side, *line, *end)),
+            Some((Side::Left, 4, 4))
+        );
+        let selection = app
+            .viewport
+            .as_ref()
+            .unwrap()
+            .borrow()
+            .selection
+            .clone()
+            .expect("removed link selects a line");
+        assert_eq!(
+            (selection.start.side, selection.start.line),
+            (Side::Left, 4)
+        );
+    });
+    let texts = ui_texts(visual, &workbench).join(" | ");
+    assert!(texts.contains("Old 4"), "{texts}");
+    // Enter opens the file like Open File and keeps the picked workflow link.
+    visual.update(|window, cx| window.press("enter", cx));
+    ui_update(visual, &workbench, |app, _, _| {
+        assert!(!app.lenses.open);
+        assert_eq!(
+            app.lenses
+                .workflow_target
+                .as_ref()
+                .map(|(side, line, end, _)| (*side, *line, *end)),
+            Some((Side::Left, 4, 4))
+        );
+        let selection = app
+            .viewport
+            .as_ref()
+            .unwrap()
+            .borrow()
+            .selection
+            .clone()
+            .expect("Enter keeps the removed link target");
+        assert_eq!(
+            (selection.start.side, selection.start.line),
+            (Side::Left, 4)
+        );
+    });
+    ui_update(visual, &workbench, |app, window, cx| {
+        app.show_lenses(window, cx);
+        app.navigate_lens("workflow", cx);
+    });
+    visual.update(|window, cx| window.click(("workflow-link", 0usize), cx));
+    visual.update(|window, cx| window.click("lens-open", cx));
+    ui_update(visual, &workbench, |app, _, _| {
+        assert!(!app.lenses.open);
+        let selection = app
+            .viewport
+            .as_ref()
+            .unwrap()
+            .borrow()
+            .selection
+            .clone()
+            .expect("Open File keeps the removed link target");
+        assert_eq!(
+            (selection.start.side, selection.start.line),
+            (Side::Left, 4)
+        );
+    });
+    ui_update(visual, &workbench, |app, window, cx| {
+        app.show_lenses(window, cx);
+        app.navigate_lens("workflow", cx);
+    });
+    // The added link targets the new side.
+    visual.update(|window, cx| window.click(("workflow-link", 1usize), cx));
+    ui_update(visual, &workbench, |app, _, _| {
+        assert_eq!(
+            app.lenses
+                .workflow_target
+                .as_ref()
+                .map(|(side, line, end, _)| (*side, *line, *end)),
+            Some((Side::Right, 4, 4))
+        );
+        let selection = app
+            .viewport
+            .as_ref()
+            .unwrap()
+            .borrow()
+            .selection
+            .clone()
+            .expect("added link selects a line");
+        assert_eq!(
+            (selection.start.side, selection.start.line),
+            (Side::Right, 4)
+        );
+    });
+    let texts = ui_texts(visual, &workbench).join(" | ");
+    assert!(texts.contains("New 4"), "{texts}");
+    // Comment also targets the removed old-side link.
+    visual.update(|window, cx| window.click(("workflow-link", 0usize), cx));
+    visual.update(|window, cx| window.click("lens-comment", cx));
+    ui_update(visual, &workbench, |app, window, cx| {
+        assert_eq!(app.panel, super::Panel::Line);
+        let context = app.line_context.as_ref().expect("comment line context");
+        assert_eq!((context.start.side, context.start.line), (Side::Left, 4));
+        assert_eq!(context.end.line, 4);
+        app.command(crate::commands::Command::Cancel, window, cx);
+        assert_eq!(app.panel, super::Panel::None);
+    });
+    // Switching to the second changed workflow narrows the map to that workflow.
+    visual.update(|window, cx| window.click(("workflow-file", 1usize), cx));
+    ui_update(visual, &workbench, |app, _, _| {
+        assert_eq!(app.lenses.workflow_file, 1);
+        assert_eq!(app.lenses.selected, 1);
+    });
+    visual.update(|window, _| {
+        assert!(
+            window.try_find(("workflow-job", 0usize)).is_some(),
+            "the active workflow graph renders"
+        );
+    });
+    let texts = ui_texts(visual, &workbench).join(" | ");
+    assert!(texts.contains("publish"), "{texts}");
+    assert!(!texts.contains("setup"), "{texts}");
+}
+
+#[gpui_kit::test]
+fn schema_partial_recovery_shows_valid_model_and_warning_together(cx: &mut TestAppContext) {
+    let (workbench, visual) = rooted_ui(cx);
+    let patch = concat!(
+        "diff --git a/schema.prisma b/schema.prisma\n",
+        "--- a/schema.prisma\n+++ b/schema.prisma\n",
+        "@@ -1,3 +1,3 @@\n",
+        " model Release {\n",
+        "-  version String\n",
+        "+  version Int\n",
+        " }\n"
+    );
+    let warning = "schema.prisma: after (right): model Artifact: missing target Outside for relation field release";
+    ui_update(visual, &workbench, |app, window, cx| {
+        app.registry = Arc::new(Registry::default());
+        let opened = opened_patch("schema-partial", patch);
+        let file = opened.snapshot.patch.files[0].id.clone();
+        app.install(opened, vec![], cx);
+        let mut old = lens_item("Release", "model", "Release", 1, 3);
+        old.fields.insert("version".into(), "String".into());
+        old.evidence.insert("version".into(), 2);
+        let mut new = lens_item("Release", "model", "Release", 1, 3);
+        new.fields.insert("version".into(), "Int".into());
+        new.evidence.insert("version".into(), 2);
+        app.lenses.comparisons.push(Comparison {
+            lens: "schema".into(),
+            file: file.clone(),
+            result: Ok(vec![Change {
+                old: Some(old),
+                new: Some(new),
+                side: Side::Right,
+                line: 2,
+                end: 2,
+            }]),
+        });
+        app.lenses.comparisons.push(Comparison {
+            lens: "schema".into(),
+            file,
+            result: Err(warning.into()),
+        });
+        app.show_lenses(window, cx);
+        app.navigate_lens("schema", cx);
+    });
+    let rows = ui_update_return(visual, &workbench, |app, _, _| app.results());
+    assert_eq!(rows.len(), 2);
+    assert!(!rows[0].error);
+    assert!(rows[0].title.contains("Release"), "{}", rows[0].title);
+    assert!(rows[1].error);
+    assert!(rows[1].detail.contains("missing target Outside"));
+    let summary = ui_update_return(visual, &workbench, |app, _, _| app.summary("schema"));
+    assert_eq!(
+        summary.as_deref(),
+        Some("0 added, 1 changed, 0 removed · partial")
+    );
+    visual.update(|window, _| {
+        assert!(window.try_find("lens-map").is_some(), "schema map renders");
+        assert!(
+            window.try_find("schema-warnings").is_some(),
+            "warning banner renders"
+        );
+    });
+    let texts = ui_texts(visual, &workbench).join(" | ");
+    assert!(texts.contains("Release"), "{texts}");
+    assert!(texts.contains(warning), "{texts}");
+}
+
+#[gpui_kit::test]
+fn schema_field_and_relation_click_select_exact_side_and_line(cx: &mut TestAppContext) {
+    let (workbench, visual) = rooted_ui(cx);
+    let patch = concat!(
+        "diff --git a/schema.prisma b/schema.prisma\n",
+        "--- a/schema.prisma\n+++ b/schema.prisma\n",
+        "@@ -1,5 +1,6 @@\n",
+        " model Release {\n",
+        "   id Int @id\n",
+        "-  legacy String\n",
+        "+  title String\n",
+        "+  slug String\n",
+        "   version String\n",
+        " }\n"
+    );
+    ui_update(visual, &workbench, |app, window, cx| {
+        app.registry = Arc::new(Registry::default());
+        let opened = opened_patch("schema-fields", patch);
+        let file = opened.snapshot.patch.files[0].id.clone();
+        app.install(opened, vec![], cx);
+        let mut old = lens_item("Release", "model", "Release", 1, 5);
+        old.fields.insert("id".into(), "Int @id".into());
+        old.fields.insert("legacy".into(), "String".into());
+        old.fields.insert("version".into(), "String".into());
+        old.evidence.insert("id".into(), 2);
+        old.evidence.insert("legacy".into(), 3);
+        old.evidence.insert("version".into(), 4);
+        old.links.insert("owner".into(), "User".into());
+        old.evidence.insert("owner".into(), 4);
+        let mut new = lens_item("Release", "model", "Release", 1, 6);
+        new.fields.insert("id".into(), "Int @id".into());
+        new.fields.insert("title".into(), "String".into());
+        new.fields.insert("slug".into(), "String".into());
+        new.fields.insert("version".into(), "String".into());
+        new.evidence.insert("id".into(), 2);
+        new.evidence.insert("title".into(), 3);
+        new.evidence.insert("slug".into(), 4);
+        new.evidence.insert("version".into(), 5);
+        new.links.insert("owner".into(), "User".into());
+        new.evidence.insert("owner".into(), 4);
+        app.lenses.comparisons.push(Comparison {
+            lens: "schema".into(),
+            file,
+            result: Ok(vec![Change {
+                old: Some(old),
+                new: Some(new),
+                side: Side::Right,
+                line: 3,
+                end: 4,
+            }]),
+        });
+        app.show_lenses(window, cx);
+        app.navigate_lens("schema", cx);
+    });
+    // Added field slug targets its exact new-side line.
+    visual.update(|window, cx| window.click(("schema-field", 1usize), cx));
+    ui_update(visual, &workbench, |app, _, _| {
+        assert_eq!(
+            app.lenses.schema_target,
+            Some((Side::Right, 4, 4, "slug".into()))
+        );
+        let selection = app
+            .viewport
+            .as_ref()
+            .unwrap()
+            .borrow()
+            .selection
+            .clone()
+            .expect("field selection");
+        assert_eq!(
+            (selection.start.side, selection.start.line),
+            (Side::Right, 4)
+        );
+    });
+    // Removed field legacy targets the old side and keeps Comment available.
+    visual.update(|window, cx| window.click(("schema-field", 0usize), cx));
+    ui_update(visual, &workbench, |app, _, _| {
+        assert_eq!(
+            app.lenses.schema_target,
+            Some((Side::Left, 3, 3, "legacy".into()))
+        );
+        let selection = app
+            .viewport
+            .as_ref()
+            .unwrap()
+            .borrow()
+            .selection
+            .clone()
+            .expect("removed field selection");
+        assert_eq!(
+            (selection.start.side, selection.start.line),
+            (Side::Left, 3)
+        );
+    });
+    let texts = ui_texts(visual, &workbench).join(" | ");
+    assert!(texts.contains("Old 3"), "{texts}");
+    // Enter keeps the picked schema field line instead of clearing the target.
+    visual.update(|window, cx| window.press("enter", cx));
+    ui_update(visual, &workbench, |app, _, _| {
+        assert!(!app.lenses.open);
+        assert_eq!(
+            app.lenses.schema_target,
+            Some((Side::Left, 3, 3, "legacy".into()))
+        );
+        let selection = app
+            .viewport
+            .as_ref()
+            .unwrap()
+            .borrow()
+            .selection
+            .clone()
+            .expect("Enter keeps the removed field selection");
+        assert_eq!(
+            (selection.start.side, selection.start.line),
+            (Side::Left, 3)
+        );
+    });
+    ui_update(visual, &workbench, |app, window, cx| {
+        app.show_lenses(window, cx);
+        app.navigate_lens("schema", cx);
+    });
+    // Relation entries are selectable too.
+    visual.update(|window, cx| window.click(("schema-relation", 0usize), cx));
+    ui_update(visual, &workbench, |app, _, _| {
+        assert_eq!(
+            app.lenses
+                .schema_target
+                .as_ref()
+                .map(|(side, line, end, name)| { (*side, *line, *end, name.contains("owner")) }),
+            Some((Side::Right, 4, 4, true))
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn narrow_schema_falls_back_to_the_selectable_list(cx: &mut TestAppContext) {
+    let (workbench, visual) = rooted_ui(cx);
+    let patch = concat!(
+        "diff --git a/schema.prisma b/schema.prisma\n",
+        "--- a/schema.prisma\n+++ b/schema.prisma\n",
+        "@@ -1,3 +1,3 @@\n",
+        " model Release {\n",
+        "-  version String\n",
+        "+  version Int\n",
+        " }\n"
+    );
+    ui_update(visual, &workbench, |app, window, cx| {
+        app.registry = Arc::new(Registry::default());
+        let opened = opened_patch("schema-narrow", patch);
+        let file = opened.snapshot.patch.files[0].id.clone();
+        app.install(opened, vec![], cx);
+        let mut old = lens_item("Release", "model", "Release", 1, 3);
+        old.fields.insert("version".into(), "String".into());
+        old.evidence.insert("version".into(), 2);
+        old.links.insert("owner".into(), "User".into());
+        old.evidence.insert("owner".into(), 2);
+        let mut new = lens_item("Release", "model", "Release", 1, 3);
+        new.fields.insert("version".into(), "Int".into());
+        new.evidence.insert("version".into(), 2);
+        new.links.insert("owner".into(), "User".into());
+        new.evidence.insert("owner".into(), 2);
+        app.lenses.comparisons.push(Comparison {
+            lens: "schema".into(),
+            file,
+            result: Ok(vec![Change {
+                old: Some(old),
+                new: Some(new),
+                side: Side::Right,
+                line: 2,
+                end: 2,
+            }]),
+        });
+        app.show_lenses(window, cx);
+        app.navigate_lens("schema", cx);
+    });
+    let texts = ui_texts(visual, &workbench).join(" | ");
+    assert!(texts.contains("Release"), "{texts}");
+    visual.update(|window, _| {
+        assert!(
+            window.try_find("lens-map").is_some(),
+            "wide schema map renders"
+        );
+    });
+    visual.simulate_resize(size(px(380.), px(700.)));
+    let texts = ui_texts(visual, &workbench).join(" | ");
+    assert!(texts.contains("Release"), "{texts}");
+    visual.update(|window, _| {
+        assert!(
+            window.try_find("lens-map").is_none(),
+            "narrow schema should fall back to the list"
+        );
+        assert!(
+            window.try_find(("lens-result", 1usize)).is_none(),
+            "only a single result row exists"
+        );
+        assert!(
+            window.try_find(("schema-field", 0usize)).is_some(),
+            "narrow schema keeps clickable field rows"
+        );
+        assert!(
+            window.try_find(("schema-relation", 0usize)).is_some(),
+            "narrow schema keeps clickable relation rows"
+        );
+    });
+    // Scroll the narrow content pane to each detail row and click it.
+    visual.update(|window, cx| {
+        window.scroll(
+            "lens-content",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-149.))),
+            cx,
+        );
+    });
+    visual.update(|window, cx| {
+        window.click_at(
+            ("schema-relation", 0usize),
+            gpui_kit::point(px(4.), px(2.)),
+            cx,
+        );
+    });
+    ui_update(visual, &workbench, |app, _, _| {
+        assert_eq!(
+            app.lenses
+                .schema_target
+                .as_ref()
+                .map(|(side, line, end, name)| (*side, *line, *end, name.as_str())),
+            Some((Side::Right, 2, 2, "owner User"))
+        );
+    });
+    visual.update(|window, cx| {
+        window.scroll(
+            "lens-content",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-30.))),
+            cx,
+        );
+    });
+    visual.update(|window, cx| {
+        window.click_at(
+            ("schema-field", 0usize),
+            gpui_kit::point(px(4.), px(2.)),
+            cx,
+        );
+    });
+    ui_update(visual, &workbench, |app, _, _| {
+        assert_eq!(
+            app.lenses.schema_target,
+            Some((Side::Right, 2, 2, "version".into()))
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn workflow_failed_file_stays_visible_and_syncs_with_selection(cx: &mut TestAppContext) {
+    let (workbench, visual) = rooted_ui(cx);
+    let patch = hunk_patch(".github/workflows/ci.yml", 1, &["-old", "+new"])
+        + &hunk_patch(".github/workflows/release.yml", 1, &["-old", "+new"]);
+    ui_update(visual, &workbench, |app, window, cx| {
+        app.registry = Arc::new(Registry::default());
+        let opened = opened_patch("workflow-failed-file", &patch);
+        let ci_file = opened
+            .snapshot
+            .patch
+            .files
+            .iter()
+            .find(|f| f.display_path() == ".github/workflows/ci.yml")
+            .unwrap()
+            .id
+            .clone();
+        let release_file = opened
+            .snapshot
+            .patch
+            .files
+            .iter()
+            .find(|f| f.display_path() == ".github/workflows/release.yml")
+            .unwrap()
+            .id
+            .clone();
+        app.install(opened, vec![], cx);
+        let mut old = lens_item("deploy", "job", "ci-job", 1, 2);
+        old.links.insert("build".into(), "build".into());
+        old.evidence.insert("build".into(), 1);
+        let mut new = lens_item("deploy", "job", "ci-job", 1, 2);
+        new.links.insert("build".into(), "build".into());
+        new.evidence.insert("build".into(), 1);
+        app.lenses.comparisons.push(Comparison {
+            lens: "workflow".into(),
+            file: ci_file,
+            result: Ok(vec![Change {
+                old: Some(old),
+                new: Some(new),
+                side: Side::Right,
+                line: 1,
+                end: 1,
+            }]),
+        });
+        app.lenses.comparisons.push(Comparison {
+            lens: "workflow".into(),
+            file: release_file,
+            result: Err("Could not read .github/workflows/release.yml".into()),
+        });
+        app.show_lenses(window, cx);
+        app.navigate_lens("workflow", cx);
+        assert_eq!(app.lenses.workflow_file, 0);
+    });
+    let texts = ui_texts(visual, &workbench).join(" | ");
+    assert!(
+        texts.contains(".github/workflows/release.yml (error)"),
+        "failed workflow file missing from switcher: {texts}"
+    );
+    assert!(texts.contains("Could not read"), "{texts}");
+    visual.update(|window, _| {
+        assert!(window.try_find("workflow-warnings").is_some());
+        assert!(window.try_find(("workflow-job", 0usize)).is_some());
+    });
+    visual.update(|window, cx| window.click(("workflow-file", 1usize), cx));
+    ui_update(visual, &workbench, |app, _, _| {
+        assert_eq!(app.lenses.workflow_file, 1);
+        assert_eq!(app.lenses.selected, 1);
+        let rows = app.results();
+        assert!(rows[1].error);
+    });
+    visual.update(|window, _| {
+        assert!(
+            window.try_find(("workflow-job", 0usize)).is_none(),
+            "failed workflow file should fall back to the list"
+        );
+        assert!(window.try_find("lens-map").is_none());
+    });
+    visual.update(|window, cx| window.press("up", cx));
+    ui_update(visual, &workbench, |app, _, _| {
+        assert_eq!(app.lenses.selected, 0);
+        assert_eq!(app.lenses.workflow_file, 0);
+    });
+    visual.update(|window, _| {
+        assert!(window.try_find(("workflow-job", 0usize)).is_some());
+    });
+}
+
+#[gpui_kit::test]
+fn schema_failed_file_stays_visible_and_syncs_with_selection(cx: &mut TestAppContext) {
+    let (workbench, visual) = rooted_ui(cx);
+    let patch = hunk_patch("schema.prisma", 1, &[" model Release {", "-old", "+new"])
+        + &hunk_patch("legacy.prisma", 1, &[" model Legacy {", "-old", "+new"]);
+    ui_update(visual, &workbench, |app, window, cx| {
+        app.registry = Arc::new(Registry::default());
+        let opened = opened_patch("schema-failed-file", &patch);
+        let schema_file = opened
+            .snapshot
+            .patch
+            .files
+            .iter()
+            .find(|f| f.display_path() == "schema.prisma")
+            .unwrap()
+            .id
+            .clone();
+        let legacy_file = opened
+            .snapshot
+            .patch
+            .files
+            .iter()
+            .find(|f| f.display_path() == "legacy.prisma")
+            .unwrap()
+            .id
+            .clone();
+        app.install(opened, vec![], cx);
+        let mut old = lens_item("Release", "model", "Release", 1, 3);
+        old.fields.insert("version".into(), "String".into());
+        old.evidence.insert("version".into(), 2);
+        let mut new = lens_item("Release", "model", "Release", 1, 3);
+        new.fields.insert("version".into(), "Int".into());
+        new.evidence.insert("version".into(), 2);
+        app.lenses.comparisons.push(Comparison {
+            lens: "schema".into(),
+            file: schema_file,
+            result: Ok(vec![Change {
+                old: Some(old),
+                new: Some(new),
+                side: Side::Right,
+                line: 2,
+                end: 2,
+            }]),
+        });
+        app.lenses.comparisons.push(Comparison {
+            lens: "schema".into(),
+            file: legacy_file,
+            result: Err("legacy.prisma: missing target User for relation field owner".into()),
+        });
+        app.show_lenses(window, cx);
+        app.navigate_lens("schema", cx);
+        assert_eq!(app.lenses.schema_file, 0);
+    });
+    let texts = ui_texts(visual, &workbench).join(" | ");
+    assert!(
+        texts.contains("legacy.prisma (error)"),
+        "failed schema file missing from switcher: {texts}"
+    );
+    assert!(texts.contains("missing target User"), "{texts}");
+    visual.update(|window, _| {
+        assert!(window.try_find("schema-warnings").is_some());
+        assert!(window.try_find("lens-map").is_some());
+    });
+    visual.update(|window, cx| window.click(("schema-file", 1usize), cx));
+    ui_update(visual, &workbench, |app, _, _| {
+        assert_eq!(app.lenses.schema_file, 1);
+        assert_eq!(app.lenses.selected, 1);
+        let rows = app.results();
+        assert!(rows[1].error);
+    });
+    visual.update(|window, _| {
+        assert!(
+            window.try_find("lens-map").is_none(),
+            "failed schema file should fall back to the list"
+        );
+    });
+    visual.update(|window, cx| window.press("up", cx));
+    ui_update(visual, &workbench, |app, _, _| {
+        assert_eq!(app.lenses.selected, 0);
+        assert_eq!(app.lenses.schema_file, 0);
+    });
+}
