@@ -21,8 +21,11 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Lenses** from the command palette or **Lenses** from the review overview
   menu, and save switches across reviews with **Manage Lenses**. The lenses
   cover **Permissions**, **Dependencies** (`Cargo.lock` map and table),
-  **Moved code** (with **Jump to Other End**), **Noise** (folding lockfiles,
-  generated files, and whitespace-only hunks, with **Show noise**),
+  **Moved code** (with **Jump to Other End** from the lens, Files tree, diff
+  gutter, and command palette), **Noise** (folding lockfiles, generated files,
+  custom `generated_paths` globs editable in **Manage Lenses**, and
+  whitespace-only hunks, with **Show noise** and a trailing Noise group in
+  commit-grouped file lists),
   **Provenance** (commit-by-file matrix and **Agent Commits Only** trailer
   filter), **Public API** (Rust signatures), **CI workflows** (GitHub Actions
   job prerequisites), and **Database schema** (Prisma relations). Results link

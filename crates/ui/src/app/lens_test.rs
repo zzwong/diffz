@@ -18,8 +18,8 @@ use diffz_core::{
     revisions::{FileRead, MAX_FILE_BYTES},
 };
 use gpui_kit::{
-    AnyWindowHandle, AppContext, Entity, TestAppContext, VisualTestContext, WindowOptions, px,
-    size, test::TestWindowExt,
+    AnyWindowHandle, AppContext, Entity, Focusable, TestAppContext, VisualTestContext,
+    WindowOptions, px, size, test::TestWindowExt,
 };
 use std::{
     collections::HashMap,
@@ -874,6 +874,20 @@ fn first_row_label(app: &Workbench) -> String {
         Some(DisplayRow::Line { .. }) => "<<line>>".into(),
         None => "<<none>>".into(),
     }
+}
+
+fn file_id(app: &Workbench, path: &str) -> FileId {
+    app.active
+        .as_ref()
+        .unwrap()
+        .snapshot
+        .patch
+        .files
+        .iter()
+        .find(|file| file.display_path() == path)
+        .unwrap()
+        .id
+        .clone()
 }
 
 fn provenance_review(agent_paths: &[&str]) -> Opened {
@@ -2038,4 +2052,508 @@ fn thousand_row_lens_list_traverses_by_keyboard_to_both_ends(cx: &mut TestAppCon
         assert!(!app.lenses.open);
         assert!(app.diff_focus.is_focused(window));
     });
+}
+
+#[gpui_kit::test]
+fn generated_paths_editor_folds_and_unfolds_live_and_persists(cx: &mut TestAppContext) {
+    let services = Arc::new(Queued::default());
+    let (workbench, visual) = rooted_ui(cx);
+    let patch = r#"diff --git a/vendor/generated.rs b/vendor/generated.rs
+--- a/vendor/generated.rs
++++ b/vendor/generated.rs
+@@ -1 +1 @@
+-old
++new
+diff --git a/src/plain.rs b/src/plain.rs
+--- a/src/plain.rs
++++ b/src/plain.rs
+@@ -1 +1 @@
+-old
++new
+"#;
+    ui_update(visual, &workbench, |app, window, cx| {
+        app.services = services.clone();
+        app.registry = Arc::new(Registry::builtin());
+        let opened = opened_patch("generated-paths", patch);
+        let reports = app
+            .registry
+            .project(&opened.snapshot, &Cancellation::default());
+        app.install(opened, reports, cx);
+        app.show_lenses(window, cx);
+        app.navigate_lens("settings", cx);
+        assert!(app.lenses.generated_paths_input.is_some());
+        let generated = file_id(app, "vendor/generated.rs");
+        assert_eq!(app.fold_info(&generated), (None, vec![]));
+        assert!(!app.folded(&generated, None));
+    });
+    // The editor sits below the Noise row inside the scrollable lens panel.
+    visual.update(|window, cx| {
+        window.scroll(
+            "lens-content",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-160.))),
+            cx,
+        );
+        window.render_frame(cx);
+    });
+    ui_update(visual, &workbench, |app, window, cx| {
+        let input = app.lenses.generated_paths_input.clone().unwrap();
+        input.update(cx, |input, cx| {
+            input.set_value("  vendor/**  ", window, cx);
+        });
+    });
+    visual.update(|window, cx| window.click("generated-path-add", cx));
+    let notice = ui_update_return(visual, &workbench, |app, _, cx| {
+        assert_eq!(app.settings.generated_paths, ["vendor/**"]);
+        let input = app.lenses.generated_paths_input.clone().unwrap();
+        assert!(input.read(cx).value().is_empty());
+        let generated = file_id(app, "vendor/generated.rs");
+        assert_eq!(app.fold_info(&generated), (Some(Reason::Generated), vec![]));
+        assert!(app.folded(&generated, None));
+        first_row_label(app)
+    });
+    assert_eq!(notice, "Generated · +1 −1 · Show Lines");
+    visual.run_until_parked();
+    assert_eq!(
+        services.settings.lock().unwrap().generated_paths,
+        ["vendor/**"]
+    );
+    // Duplicate and blank entries are ignored.
+    ui_update(visual, &workbench, |app, window, cx| {
+        let input = app.lenses.generated_paths_input.clone().unwrap();
+        input.update(cx, |input, cx| input.set_value("vendor/**", window, cx));
+    });
+    visual.update(|window, cx| window.click("generated-path-add", cx));
+    ui_update(visual, &workbench, |app, _, cx| {
+        assert_eq!(app.settings.generated_paths.len(), 1);
+        assert_eq!(app.status, "Pattern already listed.");
+        let input = app.lenses.generated_paths_input.clone().unwrap();
+        assert!(input.read(cx).value().is_empty());
+    });
+    ui_update(visual, &workbench, |app, window, cx| {
+        let input = app.lenses.generated_paths_input.clone().unwrap();
+        input.update(cx, |input, cx| input.set_value("   ", window, cx));
+        input.read(cx).focus_handle(cx).focus(window, cx);
+    });
+    visual.update(|window, cx| window.press("enter", cx));
+    ui_update(visual, &workbench, |app, _, cx| {
+        assert_eq!(app.settings.generated_paths.len(), 1);
+        let input = app.lenses.generated_paths_input.clone().unwrap();
+        assert!(input.read(cx).value().is_empty());
+    });
+    // Enter adds a trimmed pattern and folds its matching file.
+    ui_update(visual, &workbench, |app, window, cx| {
+        let input = app.lenses.generated_paths_input.clone().unwrap();
+        input.update(cx, |input, cx| {
+            input.set_value(" src/plain.rs ", window, cx);
+        });
+        input.read(cx).focus_handle(cx).focus(window, cx);
+    });
+    visual.update(|window, cx| window.press("enter", cx));
+    ui_update(visual, &workbench, |app, _, _| {
+        assert_eq!(app.settings.generated_paths, ["vendor/**", "src/plain.rs"]);
+        let generated = file_id(app, "vendor/generated.rs");
+        let plain = file_id(app, "src/plain.rs");
+        assert!(app.folded(&generated, None));
+        assert_eq!(app.fold_info(&plain), (Some(Reason::Generated), vec![]));
+        assert!(app.folded(&plain, None));
+    });
+    visual.run_until_parked();
+    assert_eq!(
+        services.settings.lock().unwrap().generated_paths,
+        ["vendor/**", "src/plain.rs"]
+    );
+    // Removing a pattern re-projects and unfolds its file immediately.
+    visual.update(|window, cx| window.click(("generated-path-remove", 1usize), cx));
+    ui_update(visual, &workbench, |app, _, cx| {
+        assert_eq!(app.settings.generated_paths, ["vendor/**"]);
+        let generated = file_id(app, "vendor/generated.rs");
+        let plain = file_id(app, "src/plain.rs");
+        assert!(app.folded(&generated, None));
+        assert_eq!(app.fold_info(&plain), (None, vec![]));
+        assert!(!app.folded(&plain, None));
+        app.select_file(plain, cx);
+        assert!(!first_row_label(app).starts_with("Generated · "));
+    });
+    visual.run_until_parked();
+    assert_eq!(
+        services.settings.lock().unwrap().generated_paths,
+        ["vendor/**"]
+    );
+    visual.update(|window, cx| window.click(("generated-path-remove", 0usize), cx));
+    ui_update(visual, &workbench, |app, _, _| {
+        assert!(app.settings.generated_paths.is_empty());
+        let generated = file_id(app, "vendor/generated.rs");
+        assert_eq!(app.fold_info(&generated), (None, vec![]));
+        assert!(!app.folded(&generated, None));
+    });
+    visual.run_until_parked();
+    assert!(services.settings.lock().unwrap().generated_paths.is_empty());
+}
+
+#[gpui_kit::test]
+fn manage_lenses_from_context_selector_initializes_editor_and_reruns_only_noise(
+    cx: &mut TestAppContext,
+) {
+    let services = Arc::new(Queued::default());
+    let (workbench, visual) = rooted_ui(cx);
+    let patch = r#"diff --git a/vendor/generated.rs b/vendor/generated.rs
+--- a/vendor/generated.rs
++++ b/vendor/generated.rs
+@@ -1 +1 @@
+-old
++new
+diff --git a/src/plain.rs b/src/plain.rs
+--- a/src/plain.rs
++++ b/src/plain.rs
+@@ -1 +1 @@
+-old
++new
+"#;
+    let lens = Arc::new(Flagger::default());
+    ui_update(visual, &workbench, |app, window, cx| {
+        app.services = services.clone();
+        let mut registry = Registry::builtin();
+        registry.add_lens(lens.clone());
+        let opened = opened_patch("generated-paths-context", patch);
+        let reports = registry.project(&opened.snapshot, &Cancellation::default());
+        app.registry = Arc::new(registry);
+        app.install(opened, reports, cx);
+        app.inspector_visible = true;
+        assert!(app.lenses.generated_paths_input.is_none());
+        // Reach Manage Lenses through the context selector, not Show Lenses.
+        app.choose_kind(crate::review_panels::ContextKind::Lenses, window, cx);
+        app.navigate_lens("settings", cx);
+        assert!(app.lenses.generated_paths_input.is_some());
+    });
+    assert_eq!(lens.0.load(Ordering::Relaxed), 1);
+    ui_update(visual, &workbench, |app, window, cx| {
+        let input = app.lenses.generated_paths_input.clone().unwrap();
+        input.update(cx, |input, cx| input.set_value("vendor/**", window, cx));
+    });
+    // The editor sits below the Noise row inside the scrollable lens panel.
+    visual.update(|window, cx| {
+        window.scroll(
+            "lens-content",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-160.))),
+            cx,
+        );
+        window.render_frame(cx);
+    });
+    assert!(visual.debug_bounds("generated-path-add").is_some());
+    visual.update(|window, cx| window.click("generated-path-add", cx));
+    ui_update(visual, &workbench, |app, _, _| {
+        assert_eq!(app.settings.generated_paths, ["vendor/**"]);
+        let generated = file_id(app, "vendor/generated.rs");
+        assert_eq!(app.fold_info(&generated), (Some(Reason::Generated), vec![]));
+        assert!(app.folded(&generated, None));
+    });
+    // Re-projecting noise leaves other lens reports untouched.
+    assert_eq!(lens.0.load(Ordering::Relaxed), 1);
+}
+
+fn commit_file(path: &str) -> CommitFile {
+    CommitFile {
+        path: path.into(),
+        previous: None,
+        added: false,
+        deleted: false,
+    }
+}
+
+#[gpui_kit::test]
+fn commit_groups_put_noise_in_a_trailing_query_counted_group(cx: &mut TestAppContext) {
+    let (workbench, visual) = rooted_ui(cx);
+    let patch = r#"diff --git a/src/a.rs b/src/a.rs
+--- a/src/a.rs
++++ b/src/a.rs
+@@ -1 +1 @@
+-old a
++new a
+diff --git a/src/b.rs b/src/b.rs
+--- a/src/b.rs
++++ b/src/b.rs
+@@ -1 +1 @@
+-old b
++new b
+diff --git a/api/model.pb.go b/api/model.pb.go
+--- a/api/model.pb.go
++++ b/api/model.pb.go
+@@ -1 +1 @@
+-old generated
++new generated
+diff --git a/web/app.min.js b/web/app.min.js
+--- a/web/app.min.js
++++ b/web/app.min.js
+@@ -1 +1 @@
+-old generated
++new generated
+"#;
+    ui_update(visual, &workbench, |app, _, cx| {
+        app.registry = Arc::new(Registry::builtin());
+        let mut opened = opened_patch("commit-noise", patch);
+        let parent = "1".repeat(40);
+        opened.snapshot.overview.commits = Some(CommitList {
+            root: Some("demo".into()),
+            commits: vec![
+                CommitInfo {
+                    sha: parent.clone(),
+                    parent: None,
+                    other_parents: vec![],
+                    subject: "First".into(),
+                    trailers: vec![],
+                    files: vec![
+                        commit_file("src/a.rs"),
+                        commit_file("api/model.pb.go"),
+                        commit_file("web/app.min.js"),
+                    ],
+                },
+                CommitInfo {
+                    sha: "2".repeat(40),
+                    parent: Some(parent),
+                    other_parents: vec![],
+                    subject: "Second".into(),
+                    trailers: vec![],
+                    files: vec![commit_file("src/b.rs"), commit_file("api/model.pb.go")],
+                },
+            ],
+            truncated: false,
+        });
+        let reports = app
+            .registry
+            .project(&opened.snapshot, &Cancellation::default());
+        app.install(opened, reports, cx);
+        app.toggle_commit_groups(cx);
+        assert!(app.group_by_commit);
+    });
+    let (a, b, model, js) = ui_update_return(visual, &workbench, |app, _, _| {
+        let a = file_id(app, "src/a.rs");
+        let b = file_id(app, "src/b.rs");
+        let model = file_id(app, "api/model.pb.go");
+        let js = file_id(app, "web/app.min.js");
+        let rows: Vec<_> = app
+            .browser
+            .rows
+            .iter()
+            .map(|row| (row.depth, row.label.clone(), row.commit, row.file.clone()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (0, "First".into(), Some(0), None),
+                (1, "a.rs".into(), None, Some(a.clone())),
+                (0, "Second".into(), Some(1), None),
+                (1, "b.rs".into(), None, Some(b.clone())),
+                (0, "Noise · 2".into(), None, None),
+                (1, "model.pb.go".into(), None, Some(model.clone())),
+                (1, "app.min.js".into(), None, Some(js.clone())),
+            ]
+        );
+        assert_eq!(
+            app.browser.visible_files,
+            [a.clone(), b.clone(), model.clone(), js.clone()]
+        );
+        let mut files: Vec<_> = rows.iter().filter_map(|row| row.3.clone()).collect();
+        let unique = files.len();
+        files.sort_by(|x, y| x.0.cmp(&y.0));
+        files.dedup();
+        assert_eq!(files.len(), unique, "a file appeared under two groups");
+        (a, b, model, js)
+    });
+    let set_filter = |visual: &mut VisualTestContext, query: &str| {
+        ui_update(visual, &workbench, |app, window, cx| {
+            app.filter_input.update(cx, |input, cx| {
+                input.set_value(query, window, cx);
+                cx.emit(super::InputEvent::Change);
+            });
+        });
+    };
+    set_filter(visual, "model");
+    ui_update(visual, &workbench, |app, _, _| {
+        let labels: Vec<_> = app
+            .browser
+            .rows
+            .iter()
+            .map(|row| row.label.clone())
+            .collect();
+        assert_eq!(labels, ["Noise · 1", "model.pb.go"]);
+        assert_eq!(app.browser.visible_files, std::slice::from_ref(&model));
+    });
+    set_filter(visual, "min.js");
+    ui_update(visual, &workbench, |app, _, _| {
+        let labels: Vec<_> = app
+            .browser
+            .rows
+            .iter()
+            .map(|row| row.label.clone())
+            .collect();
+        assert_eq!(labels, ["Noise · 1", "app.min.js"]);
+        assert_eq!(app.browser.visible_files, std::slice::from_ref(&js));
+    });
+    set_filter(visual, "a.rs");
+    ui_update(visual, &workbench, |app, _, _| {
+        assert_eq!(app.browser.visible_files, std::slice::from_ref(&a));
+        assert!(
+            app.browser
+                .rows
+                .iter()
+                .all(|row| !row.label.starts_with("Noise")),
+            "an empty noise group stayed visible"
+        );
+    });
+    set_filter(visual, "");
+    ui_update(visual, &workbench, |app, _, _| {
+        assert_eq!(
+            app.browser.visible_files,
+            [a.clone(), b.clone(), model.clone(), js.clone()]
+        );
+        assert_eq!(app.browser.rows[4].label, "Noise · 2");
+    });
+    ui_update(visual, &workbench, |app, _, cx| {
+        app.toggle_lens("noise", cx);
+        assert!(app.settings.lenses_off.contains("noise"));
+    });
+    ui_update(visual, &workbench, |app, _, _| {
+        let headers: Vec<_> = app
+            .browser
+            .rows
+            .iter()
+            .filter(|row| row.depth == 0)
+            .map(|row| (row.label.clone(), row.commit))
+            .collect();
+        assert_eq!(
+            headers,
+            [("First".into(), Some(0)), ("Second".into(), Some(1))]
+        );
+        assert!(
+            app.browser
+                .rows
+                .iter()
+                .all(|row| !row.label.starts_with("Noise"))
+        );
+        let model_rows = app
+            .browser
+            .rows
+            .iter()
+            .filter(|row| row.file.as_ref() == Some(&model))
+            .count();
+        assert_eq!(
+            model_rows, 2,
+            "noise files return to every commit that touched them"
+        );
+        let mut listed: Vec<_> = app.browser.visible_files.clone();
+        listed.sort_by(|x, y| x.0.cmp(&y.0));
+        listed.dedup();
+        assert_eq!(listed.len(), 4);
+    });
+    ui_update(visual, &workbench, |app, _, cx| {
+        app.toggle_lens("noise", cx);
+        assert!(!app.settings.lenses_off.contains("noise"));
+    });
+    ui_update(visual, &workbench, |app, _, _| {
+        assert_eq!(app.browser.rows[4].label, "Noise · 2");
+        assert_eq!(
+            app.browser.visible_files,
+            [a.clone(), b.clone(), model.clone(), js.clone()]
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn noise_rendering_and_unfold_key_work_in_dark_and_light_skins(cx: &mut TestAppContext) {
+    let (workbench, visual) = rooted_ui(cx);
+    let patch = r#"diff --git a/api/model.pb.go b/api/model.pb.go
+--- a/api/model.pb.go
++++ b/api/model.pb.go
+@@ -1 +1 @@
+-old
++new
+diff --git a/src/ws.rs b/src/ws.rs
+--- a/src/ws.rs
++++ b/src/ws.rs
+@@ -1 +1 @@
+-  foo()
++foo()
+"#;
+    for dark in [true, false] {
+        ui_update(visual, &workbench, |app, _, cx| {
+            app.dark = dark;
+            app.registry = Arc::new(Registry::builtin());
+            let opened = opened_patch("noise-skins", patch);
+            let reports = app
+                .registry
+                .project(&opened.snapshot, &Cancellation::default());
+            app.install(opened, reports, cx);
+            app.files_visible = true;
+            let generated = file_id(app, "api/model.pb.go");
+            assert_eq!(
+                first_row_label(app),
+                "Generated · +1 −1 · Show Lines",
+                "dark={dark}"
+            );
+            assert!(app.folded(&generated, None));
+        });
+        let generated = ui_update_return(visual, &workbench, |app, window, cx| {
+            let id = file_id(app, "api/model.pb.go");
+            let ws = file_id(app, "src/ws.rs");
+            app.select_file(ws.clone(), cx);
+            app.viewport
+                .as_ref()
+                .unwrap()
+                .borrow_mut()
+                .jump_first_hunk();
+            app.diff_focus.focus(window, cx);
+            id
+        });
+        let ws = ui_update_return(visual, &workbench, |app, _, _| file_id(app, "src/ws.rs"));
+        ui_update(visual, &workbench, |app, _, _| {
+            let label = first_row_label(app);
+            assert!(label.ends_with(" · Whitespace only · Folded"), "{label}");
+            assert!(app.format_only_file(app.active.as_ref().unwrap().snapshot.file(&ws).unwrap()));
+        });
+        let texts = ui_texts(visual, &workbench).join(" | ");
+        assert!(texts.contains("format only"), "dark={dark}: {texts}");
+        visual.update(|window, cx| window.press("right", cx));
+        ui_update_return(visual, &workbench, |app, _, _| {
+            assert!(app.expanded(&ws, Some(0)));
+            assert!(!app.folded(&ws, Some(0)));
+            assert!(!first_row_label(app).contains("Whitespace only · Folded"));
+        });
+        ui_update(visual, &workbench, |app, window, cx| {
+            app.select_file(generated.clone(), cx);
+            app.diff_focus.focus(window, cx);
+        });
+        visual.update(|window, cx| window.press("right", cx));
+        ui_update(visual, &workbench, |app, _, _| {
+            assert!(app.expanded(&generated, None));
+            assert!(
+                app.expanded(&ws, Some(0)),
+                "unfolding another file dropped an earlier expansion"
+            );
+            assert!(!app.folded(&generated, None));
+            assert!(!first_row_label(app).starts_with("Generated · "));
+        });
+        ui_update(visual, &workbench, |app, window, cx| {
+            app.command(crate::commands::Command::Palette, window, cx);
+            app.palette_input.update(cx, |input, cx| {
+                input.set_value("Show noise", window, cx);
+                cx.emit(super::InputEvent::Change);
+            });
+        });
+        let palette_texts = ui_texts(visual, &workbench).join(" | ");
+        assert!(palette_texts.contains("Show noise"), "{palette_texts}");
+        visual.update(|window, cx| window.press("enter", cx));
+        ui_update(visual, &workbench, |app, _, _| {
+            assert!(app.settings.lenses_off.contains("noise"));
+            assert!(app.expanded(&ws, Some(0)));
+            assert!(app.expanded(&generated, None));
+            assert!(!app.folded(&generated, None));
+        });
+        ui_update(visual, &workbench, |app, window, cx| {
+            app.command(crate::commands::Command::ShowNoise, window, cx);
+            assert!(!app.settings.lenses_off.contains("noise"));
+            assert!(app.expanded(&ws, Some(0)));
+            assert!(app.expanded(&generated, None));
+            assert!(!app.folded(&generated, None));
+        });
+    }
 }

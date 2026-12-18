@@ -431,6 +431,66 @@ impl Viewport {
             .iter()
             .any(|p| y >= p.y && y < p.y + p.row.height)
     }
+    /// The moved line whose gutter arrow sits under `position`. The action column at the
+    /// right of the gutter belongs to the arrow; the source text does not.
+    pub(crate) fn moved_at(&self, position: Point<Pixels>) -> Option<(Side, u32)> {
+        let point = self.hit(position)?;
+        if !self.moved.contains(&(point.side, point.line)) {
+            return None;
+        }
+        let frame = self.last.as_ref()?;
+        let x = f32::from(position.x - frame.bounds.left());
+        frame
+            .rows
+            .iter()
+            .flat_map(|p| p.row.cells.iter())
+            .any(|cell| {
+                cell.side == point.side
+                    && cell.cell.number == point.line
+                    && cell.width >= cell.gutter
+                    && cell.moved_band().contains(&x)
+            })
+            .then_some((point.side, point.line))
+    }
+
+    /// The comment `+` trigger under `position`, when the line is hovered and accepts a
+    /// draft. A moved row keeps its gutter arrow visible by placing `+` in the marker column.
+    pub(crate) fn comment_plus_hit(&self, position: Point<Pixels>) -> Option<SourcePoint> {
+        if self.scoped {
+            return None;
+        }
+        let point = self.hit(position)?;
+        if self.marked(point.side, point.line) {
+            return None;
+        }
+        if !self
+            .hovered
+            .as_ref()
+            .is_some_and(|p| p.side == point.side && p.line == point.line)
+        {
+            return None;
+        }
+        let frame = self.last.as_ref()?;
+        let x = f32::from(position.x - frame.bounds.left());
+        let moved = self.moved.contains(&(point.side, point.line));
+        frame
+            .rows
+            .iter()
+            .filter(|r| self.original_row(r.index))
+            .flat_map(|r| &r.row.cells)
+            .any(|cell| {
+                if cell.side != point.side
+                    || cell.cell.number != point.line
+                    || cell.width < cell.gutter
+                {
+                    return false;
+                }
+                let center = cell.comment_plus_center(moved);
+                x >= center - 10. && x < center + 10.
+            })
+            .then_some(point)
+    }
+
     pub fn configure(&mut self, split: bool, wrap: bool, font_size: f32) {
         if split != self.split {
             self.expanded.clear();
@@ -811,6 +871,19 @@ impl MeasuredCell {
     fn number_end(&self) -> f32 {
         self.x + self.gutter - 25. - crate::design::MARKER_WIDTH
     }
+    /// Center X of the hover comment `+` trigger. A moved row keeps its gutter arrow in
+    /// the action column, so its trigger uses the free marker column.
+    pub(crate) fn comment_plus_center(&self, moved: bool) -> f32 {
+        self.x + self.gutter - if moved { 47. } else { 14. }
+    }
+    /// Center X of the moved-block gutter arrow.
+    pub(crate) fn moved_arrow_center(&self) -> f32 {
+        self.x + self.gutter - 16.
+    }
+    /// The clickable X range at the right of the gutter that belongs to the moved arrow.
+    pub(crate) fn moved_band(&self) -> Range<f32> {
+        self.x + self.gutter - 25. ..self.x + self.gutter
+    }
 }
 
 impl MeasuredRow {
@@ -874,6 +947,90 @@ mod hunk_navigation_tests {
         assert_eq!(v.next_hunk(false), None);
         v.scroll(0., 20.);
         assert_eq!(v.next_hunk(true), Some((2, 3)));
+    }
+}
+
+#[cfg(test)]
+mod moved_hit_tests {
+    use super::Viewport;
+    use diffz_core::{
+        domain::{Side, Snapshot},
+        patch::parse_patch,
+    };
+    use gpui_kit::{
+        AnyWindowHandle, AppContext, Bounds, Empty, TestAppContext, WindowOptions, point, px, size,
+    };
+    use std::sync::Arc;
+
+    const PATCH: &[u8] = b"diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -10,2 +20,2 @@ section\n-old\n+new\n keep\n";
+
+    fn window(cx: &mut TestAppContext) -> AnyWindowHandle {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Empty))
+                .unwrap()
+                .0
+        })
+    }
+
+    fn viewport(split: bool) -> Viewport {
+        let snapshot = Arc::new(Snapshot::new(
+            "moved-hit".into(),
+            parse_patch(PATCH, Default::default()).unwrap(),
+            None,
+            vec![],
+        ));
+        let file = snapshot.patch.files[0].id.clone();
+        Viewport::new(snapshot, file, split, false, 14., "Menlo".into(), None)
+    }
+
+    #[gpui_kit::test]
+    fn moved_at_matches_only_the_gutter_of_a_moved_line(cx: &mut TestAppContext) {
+        let handle = window(cx);
+        cx.update_window(handle, |_, window, _| {
+            for split in [false, true] {
+                let mut v = viewport(split);
+                v.configure(split, false, 14.);
+                v.moved.insert((Side::Left, 10));
+                v.moved.insert((Side::Right, 20));
+                let bounds = Bounds::new(point(px(10.), px(20.)), size(px(900.), px(400.)));
+                let frame = v.frame(bounds, window);
+                for (side, line) in [(Side::Left, 10), (Side::Right, 20)] {
+                    let (row, cell) = frame
+                        .rows
+                        .iter()
+                        .find_map(|p| {
+                            p.row
+                                .cells
+                                .iter()
+                                .find(|c| c.side == side && c.cell.number == line)
+                                .map(|c| (p, c))
+                        })
+                        .unwrap_or_else(|| panic!("missing {side:?} {line} in split {split}"));
+                    let gutter =
+                        frame.bounds.origin + point(px(cell.moved_arrow_center()), px(row.y + 6.));
+                    assert_eq!(v.moved_at(gutter), Some((side, line)), "split {split}");
+                    let text =
+                        frame.bounds.origin + point(px(cell.x + cell.gutter + 12.), px(row.y + 6.));
+                    assert_eq!(v.moved_at(text), None, "source text, split {split}");
+                }
+                let (row, cell) = frame
+                    .rows
+                    .iter()
+                    .find_map(|p| {
+                        p.row
+                            .cells
+                            .iter()
+                            .find(|c| !v.moved.contains(&(c.side, c.cell.number)))
+                            .map(|c| (p, c))
+                    })
+                    .expect("a non-moved line");
+                let gutter =
+                    frame.bounds.origin + point(px(cell.moved_arrow_center()), px(row.y + 6.));
+                assert_eq!(v.moved_at(gutter), None, "non-moved row, split {split}");
+            }
+        })
+        .unwrap();
     }
 }
 
