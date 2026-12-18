@@ -17,9 +17,24 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   activity and a copyable ID, and says whether the list is complete. Session
   lines no longer appear in the Checks tab. "Open Change in Entire" opens the
   Change on Entire, where the full session records live.
+- Explore changes through eight source-linked review lenses. Open **Show
+  Lenses** from the command palette or **Lenses** from the review overview
+  menu, and save switches across reviews with **Manage Lenses**. The lenses
+  cover **Permissions**, **Dependencies** (`Cargo.lock` map and table),
+  **Moved code** (with **Jump to Other End**), **Noise** (folding lockfiles,
+  generated files, and whitespace-only hunks, with **Show noise**),
+  **Provenance** (commit-by-file matrix and **Agent Commits Only** trailer
+  filter), **Public API** (Rust signatures), **CI workflows** (GitHub Actions
+  job prerequisites), and **Database schema** (Prisma relations). Results link
+  to their source in the diff, support **View Patch**, move through results with
+  the arrow keys, Page Up/Down, Home and End, and restore scroll position and
+  focus when you return from the diff.
 
 ### Changed
 
+- Update Wasmtime 48.0.x and 51.0.x to 48.0.12 and 51.0.2 (Cranelift 0.135.12
+  and 0.138.2) for security fixes covering RUSTSEC-2026-0691 through
+  RUSTSEC-2026-0693.
 - Large, regular hunks reconstruct source rows on demand. Saved patches
   keep their format. In `diffz-core`, `Hunk::rows` and `RowBuilder::finish`
   now use `PatchRows`. Use `.into()` on an existing row vector. Access

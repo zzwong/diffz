@@ -229,6 +229,7 @@ impl Workbench {
                     api,
                     path: path_title,
                     tooltip,
+                    error: false,
                 });
             }
         }
@@ -246,6 +247,7 @@ impl Workbench {
                         api: None,
                         path: true,
                         tooltip: None,
+                        error: true,
                     });
                     continue;
                 }
@@ -345,6 +347,7 @@ impl Workbench {
                     api,
                     path: false,
                     tooltip: Some(path(&file)),
+                    error: false,
                 });
             }
         }
@@ -358,12 +361,11 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         self.lenses.selected = i;
-        if let Some(list) = self.lenses.list.get()
-            && i < list.item_count()
-        {
-            list.scroll_to_reveal_item(i);
+        let rows = self.results();
+        if !show && i < rows.len() {
+            self.reveal_lens_row(i, rows.len());
         }
-        let Some(row) = self.results().get(i).cloned() else {
+        let Some(row) = rows.get(i).cloned() else {
             return;
         };
         let Some(a) = &self.active else { return };
@@ -399,6 +401,9 @@ impl Workbench {
             }
         }
         if show {
+            if self.lenses.open {
+                self.lenses.save_for_return(&rows);
+            }
             self.expand(&row.file, row.fold);
             self.lenses.open = false;
         }
