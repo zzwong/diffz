@@ -1,3 +1,4 @@
+use super::results::{comparison_order, entity_source, entity_version};
 use super::*;
 use crate::design::{row_colors, with_pointer_tooltip};
 use crate::theme::Ground;
@@ -46,7 +47,7 @@ impl Workbench {
                 let Mark::Touch(id, hits) = m else { continue };
                 let path = self.active.as_ref()?.snapshot.file(id)?.display_path();
                 let selected = self.lenses.selected == i;
-                let colors = row_colors(false, selected, true, Ty::Body, skin, Ground::Surface);
+                let colors = row_colors(selected, selected, true, Ty::Body, skin, Ground::Surface);
                 let mut line = div()
                     .id(("matrix-row", i))
                     .aria_selected(selected)
@@ -120,30 +121,15 @@ impl Workbench {
                     .child(div().w(relative(0.36)).child("Crate"))
                     .children(["Before", "After", "Used by"].map(|s| cell(s.to_owned()))),
             );
-            let version = |e: Option<&Entity>| {
-                e.and_then(|e| e.fields.get("version"))
-                    .cloned()
-                    .unwrap_or_else(|| "—".into())
-            };
-            let source = |e: Option<&Entity>| {
-                e.and_then(|e| e.fields.get("source"))
-                    .cloned()
-                    .unwrap_or_default()
-            };
-            let mut order: Vec<usize> = (0..changes.len()).collect();
-            order.sort_by_key(|&i| {
-                let c = &changes[i];
-                if c.item().kind == "path" {
-                    2
-                } else if c.old.iter().chain(&c.new).any(|e| !e.links.is_empty()) {
-                    0
-                } else {
-                    1
-                }
-            });
+            let version =
+                |e: Option<&Entity>| e.and_then(entity_version).unwrap_or_else(|| "—".into());
+            let source = |e: Option<&Entity>| e.map(entity_source).unwrap_or_default();
+            let order = comparison_order("dependencies", changes);
+            let offset = rows.len().saturating_sub(changes.len());
             let mut path_heading = false;
-            for i in order {
+            for (sorted_index, i) in order.into_iter().enumerate() {
                 let c = &changes[i];
+                let row_index = offset + sorted_index;
                 if c.item().kind == "path" && !path_heading {
                     path_heading = true;
                     table = table.child(
@@ -209,15 +195,15 @@ impl Workbench {
                     })
                     .collect::<Vec<_>>()
                     .join(", ");
-                let selected = i == self.lenses.selected;
-                let colors = row_colors(false, selected, true, Ty::Body, skin, Ground::Surface);
+                let selected = row_index == self.lenses.selected;
+                let colors = row_colors(selected, selected, true, Ty::Body, skin, Ground::Surface);
                 let label = format!("{sign}   {}", c.item().label);
                 let row = div()
-                    .id(("table-crate", i))
+                    .id(("table-crate", row_index))
                     .role(gpui_kit::Role::ListItem)
                     .aria_selected(selected)
                     .aria_label(label.clone())
-                    .aria_description(rows[i].detail.clone())
+                    .aria_description(rows[row_index].detail.clone())
                     .h_flex()
                     .h(px(38.))
                     .gap(px(4.))
@@ -228,14 +214,16 @@ impl Workbench {
                     .font_weight(colors.weight)
                     .when_some(colors.fill, |d, fill| d.bg(fill))
                     .when_some(colors.hover, |d, hover| d.hover(move |s| s.bg(hover)))
-                    .on_click(cx.listener(move |a, _, _, cx| a.select_result(i, false, None, cx)))
+                    .on_click(
+                        cx.listener(move |a, _, _, cx| a.select_result(row_index, false, None, cx)),
+                    )
                     .child(div().w(relative(0.36)).min_w_0().truncate().child(label))
                     .child(cell(old_value))
                     .child(cell(new_value))
                     .child(cell(links));
                 table = table.child(with_pointer_tooltip(
                     row,
-                    rows[i].detail.clone().into(),
+                    rows[row_index].detail.clone().into(),
                     skin,
                 ));
             }

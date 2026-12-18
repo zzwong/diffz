@@ -1,8 +1,9 @@
+use super::results::{comparison_order, entity_version};
 use super::*;
 use crate::design::arrow;
 use diffz_core::lens::model::{Change, Entity};
 use gpui_kit::base::TestTextExt as _;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Clone)]
 struct EdgeLink {
@@ -72,9 +73,11 @@ impl Workbench {
         if groups.next().is_some() || changes.len() > 12 || changes.is_empty() {
             return None;
         }
+        let order = comparison_order(key, changes);
         let mut names = BTreeSet::new();
         let mut edges = Vec::new();
-        for (i, c) in changes.iter().enumerate() {
+        for (i, &change_index) in order.iter().enumerate() {
+            let c = &changes[change_index];
             let before = c.old.as_ref().map(|e| &e.links);
             let after = c.new.as_ref().map(|e| &e.links);
             let all: BTreeSet<_> = before
@@ -140,7 +143,8 @@ impl Workbench {
                     }),
             );
         }
-        for (i, c) in changes.iter().enumerate() {
+        for (i, &change_index) in order.iter().enumerate() {
+            let c = &changes[change_index];
             let state = if c.new.is_none() {
                 "− Removed"
             } else if c.old.is_none() {
@@ -149,9 +153,14 @@ impl Workbench {
                 "~ Changed"
             };
             let versions = |e: Option<&Entity>| {
-                e.and_then(|e| e.fields.get("version").or(e.fields.get("versions")))
-                    .cloned()
-                    .unwrap_or_default()
+                e.and_then(|e| {
+                    e.fields
+                        .get("version")
+                        .or(e.fields.get("versions"))
+                        .cloned()
+                        .or_else(|| entity_version(e))
+                })
+                .unwrap_or_default()
             };
             let a = versions(c.old.as_ref());
             let b = versions(c.new.as_ref());
@@ -184,6 +193,7 @@ impl Workbench {
                 div().h(px(54.)).justify_center().v_flex().child(
                     list_row(("lens-node", i), c.item().label.clone(), skin)
                         .current(selected == i)
+                        .cursor(selected == i)
                         .detail(detail)
                         .tooltip(tooltip)
                         .on_click(
@@ -195,19 +205,23 @@ impl Workbench {
         let count = changes.len();
         // Distinct schema relations between the same pair of models share a node centre;
         // offset parallel edges so both stay visible instead of painting on top of each other.
+        let mut parallel: HashMap<(&str, usize), (usize, usize)> = HashMap::new();
+        for edge in &edges {
+            parallel
+                .entry((edge.target.as_str(), edge.change))
+                .or_insert((0, 0))
+                .1 += 1;
+        }
         let offsets: Vec<f32> = edges
             .iter()
-            .enumerate()
-            .map(|(index, edge)| {
-                let peers: Vec<usize> = edges
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, other)| other.target == edge.target && other.change == edge.change)
-                    .map(|(i, _)| i)
-                    .collect();
-                if peers.len() > 1 {
-                    let rank = peers.iter().position(|&i| i == index).unwrap_or(0);
-                    (rank as f32 - (peers.len() as f32 - 1.) * 0.5) * 6.
+            .map(|edge| {
+                let entry = parallel
+                    .get_mut(&(edge.target.as_str(), edge.change))
+                    .expect("edge counted");
+                let rank = entry.0;
+                entry.0 += 1;
+                if entry.1 > 1 {
+                    (rank as f32 - (entry.1 as f32 - 1.) * 0.5) * 6.
                 } else {
                     0.
                 }
@@ -262,7 +276,7 @@ impl Workbench {
         }
         block = block.child(map);
         if key == "dependencies"
-            && let Some(change) = changes.get(selected)
+            && let Some(change) = order.get(selected).and_then(|&i| changes.get(i))
             && change.item().kind != "path"
         {
             let items = relation_items(change, key);
@@ -432,6 +446,7 @@ impl Workbench {
                             .detail(detail)
                             .tooltip(tooltip)
                             .current(selected == i)
+                            .cursor(selected == i)
                             .on_click(
                                 cx.listener(move |a, _, _, cx| a.select_result(i, false, None, cx)),
                             ),

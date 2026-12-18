@@ -150,6 +150,7 @@ impl Viewport {
                     && hover
                     && self.original_row(p.index)
                     && !self.marked(cell.side, cell.cell.number);
+                let show_arrow = moved_icon.is_some() && !add_comment;
                 let marker = if add_comment {
                     "+"
                 } else {
@@ -189,20 +190,22 @@ impl Viewport {
                             window,
                             cx,
                         );
-                        paint_label(
-                            marker,
-                            point(x + px(cell.gutter - 20.0), y + px(PAD)),
-                            match cell.cell.kind {
-                                RowKind::Added => skin.positive,
-                                RowKind::Removed => skin.negative,
-                                _ => skin.muted,
-                            },
-                            self.font_size,
-                            &self.family,
-                            window,
-                            cx,
-                        );
-                        if let Some(icon) = moved_icon {
+                        if !show_arrow {
+                            paint_label(
+                                marker,
+                                point(x + px(cell.gutter - 20.0), y + px(PAD)),
+                                match cell.cell.kind {
+                                    RowKind::Added => skin.positive,
+                                    RowKind::Removed => skin.negative,
+                                    _ => skin.muted,
+                                },
+                                self.font_size,
+                                &self.family,
+                                window,
+                                cx,
+                            );
+                        }
+                        if show_arrow && let Some(icon) = moved_icon {
                             let icon_size = px(crate::design::diff_glyph_size(self.font_size)
                                 .round()
                                 .clamp(10.0, 14.0));
@@ -212,7 +215,10 @@ impl Viewport {
                                 .map_or((self.font_size * 1.4).ceil(), |line| line.line_height);
                             let top = y + px(PAD + (line_height - f32::from(icon_size)) / 2.0);
                             let bounds = Bounds::new(
-                                point(x + px(cell.gutter - 4.0) - icon_size, top),
+                                point(
+                                    x + px(cell.gutter - 16.0) - px(f32::from(icon_size) / 2.0),
+                                    top,
+                                ),
                                 size(icon_size, icon_size),
                             );
                             let data = if cfg!(test) {

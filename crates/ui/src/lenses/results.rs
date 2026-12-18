@@ -1,4 +1,60 @@
 use super::*;
+
+/// Comparison-backed lenses whose rows are ordered independently of model order.
+pub(super) fn comparison_order(
+    key: &str,
+    changes: &[diffz_core::lens::model::Change],
+) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..changes.len()).collect();
+    if key == "dependencies" {
+        order.sort_by_key(|&i| {
+            let change = &changes[i];
+            if change.item().kind == "path" {
+                2
+            } else if change
+                .old
+                .iter()
+                .chain(&change.new)
+                .any(|entity| !entity.links.is_empty())
+            {
+                0
+            } else {
+                1
+            }
+        });
+    }
+    order
+}
+
+pub(super) fn entity_version(entity: &diffz_core::lens::model::Entity) -> Option<String> {
+    if let Some(version) = entity.fields.get("version") {
+        return Some(version.clone());
+    }
+    let versions: Vec<&str> = entity
+        .fields
+        .keys()
+        .filter_map(|key| {
+            key.strip_prefix("version ")
+                .map(str::trim)
+                .filter(|version| !version.is_empty())
+        })
+        .collect();
+    (!versions.is_empty()).then(|| versions.join(", "))
+}
+
+pub(super) fn entity_source(entity: &diffz_core::lens::model::Entity) -> String {
+    if let Some(source) = entity.fields.get("source") {
+        return source.clone();
+    }
+    let mut sources: Vec<&str> = Vec::new();
+    for (key, value) in &entity.fields {
+        if key.starts_with("version ") && !value.is_empty() && !sources.contains(&value.as_str()) {
+            sources.push(value);
+        }
+    }
+    sources.join(", ")
+}
+
 impl Workbench {
     pub(crate) fn results(&self) -> Vec<Row> {
         let key = self.lenses.page;
@@ -35,7 +91,10 @@ impl Workbench {
                             _ => None,
                         };
                         let fact = range.and_then(|(side, line, _)| {
-                            diffz_core::lens::permissions::access_fact(f, side, line)
+                            self.lenses
+                                .access_facts
+                                .get(&(f.id.clone(), side, line))
+                                .cloned()
                         });
                         let title = fact
                             .as_ref()
@@ -192,7 +251,9 @@ impl Workbench {
                 }
                 Ok(v) => v,
             };
-            for c in changes {
+            let order = comparison_order(key, changes);
+            for i in order {
+                let c = &changes[i];
                 let e = c.item();
                 let label = if c.old.is_none() {
                     "+ Added"
@@ -203,6 +264,20 @@ impl Workbench {
                 };
                 let values = |o: Option<&diffz_core::lens::model::Entity>| {
                     o.map(|e| {
+                        if key == "dependencies"
+                            && !e.fields.contains_key("version")
+                            && e.fields.keys().any(|key| key.starts_with("version "))
+                        {
+                            let mut parts = Vec::new();
+                            if let Some(version) = entity_version(e) {
+                                parts.push(version);
+                            }
+                            let source = entity_source(e);
+                            if !source.is_empty() {
+                                parts.push(source);
+                            }
+                            return parts.join(" · ");
+                        }
                         e.fields
                             .iter()
                             .map(|(name, v)| {

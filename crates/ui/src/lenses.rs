@@ -24,6 +24,8 @@ use gpui_kit::base::TestTextExt as _;
 use gpui_kit::{component::StyledExt, prelude::*, *};
 use std::collections::{HashMap, HashSet};
 
+type ApiImpacts = HashMap<(Option<String>, Option<String>), (&'static str, String)>;
+
 #[derive(Default)]
 pub(crate) struct State {
     pub open: bool,
@@ -39,6 +41,10 @@ pub(crate) struct State {
     moves: HashMap<FileId, usize>,
     agents: HashSet<FileId>,
     folds: HashMap<FileId, Vec<(Option<usize>, Reason)>>,
+    format_only: HashSet<FileId>,
+    access_facts: HashMap<(FileId, Side, u32), diffz_core::lens::permissions::AccessFact>,
+    #[cfg(feature = "syntax")]
+    api_impacts: std::cell::RefCell<ApiImpacts>,
 }
 const NAMES: &[(&str, &str, &str)] = &[
     (
@@ -162,6 +168,7 @@ impl Workbench {
     }
     pub(crate) fn index_lenses(&mut self) {
         let Some(a) = &self.active else { return };
+        let mut access_facts = HashMap::new();
         for m in self.lens_reports.iter().flat_map(|r| &r.marks) {
             match m {
                 Mark::Move(x, y, n) => {
@@ -182,9 +189,40 @@ impl Workbench {
                 {
                     self.lenses.agents.insert(id.clone());
                 }
+                Mark::Flag(flag) => {
+                    if let Anchor::Lines { side, start, .. } = &flag.anchor
+                        && let Some(file) = a
+                            .snapshot
+                            .patch
+                            .files
+                            .iter()
+                            .find(|f| f.display_path() == flag.anchor.path())
+                        && let Some(fact) =
+                            diffz_core::lens::permissions::access_fact(file, *side, *start)
+                    {
+                        access_facts.insert((file.id.clone(), *side, *start), fact);
+                    }
+                }
                 _ => {}
             }
         }
+        let mut format_only = HashSet::new();
+        for file in &a.snapshot.patch.files {
+            let Some(marks) = self.lenses.folds.get(&file.id) else {
+                continue;
+            };
+            if marks.iter().any(|(h, _)| h.is_none()) {
+                continue;
+            }
+            if diffz_core::lens::noise::is_format_only(
+                file,
+                marks.iter().filter_map(|(h, r)| h.map(|i| (i, *r))),
+            ) {
+                format_only.insert(file.id.clone());
+            }
+        }
+        self.lenses.format_only = format_only;
+        self.lenses.access_facts = access_facts;
     }
     pub(crate) fn agent_file(&self, id: &FileId) -> bool {
         self.enabled("provenance") && self.lenses.agents.contains(id)
@@ -330,20 +368,9 @@ impl Workbench {
                 .get(id)
                 .is_some_and(|v| v.iter().any(|(i, k)| *i == h && k.default_folded()))
     }
-    #[allow(dead_code)]
     pub(crate) fn format_only_file(&self, file: &diffz_core::patch::FileChange) -> bool {
-        if !self.enabled("noise") || self.noise_file(&file.id) {
-            return false;
-        }
-        let Some(marks) = self.lenses.folds.get(&file.id) else {
-            return false;
-        };
-        diffz_core::lens::noise::is_format_only(
-            file,
-            marks.iter().filter_map(|(h, r)| h.map(|i| (i, *r))),
-        )
+        self.enabled("noise") && self.lenses.format_only.contains(&file.id)
     }
-    #[allow(dead_code)]
     pub(crate) fn fold_reason(&self, id: &FileId, h: Option<usize>) -> Option<Reason> {
         self.lenses
             .folds
@@ -429,13 +456,24 @@ impl Workbench {
         let returning = self.lenses.page == key;
         if !returning {
             self.lenses.selected = if key == "dependencies" {
-                self.lenses
-                    .comparisons
-                    .iter()
-                    .filter(|r| r.lens == key)
-                    .flat_map(|r| r.result.as_ref().into_iter().flatten())
-                    .position(|c| c.old.is_some() && c.new.is_some() && c.item().kind == "crate")
-                    .unwrap_or(0)
+                let mut selected = 0;
+                let mut offset = 0;
+                for report in self.lenses.comparisons.iter().filter(|r| r.lens == key) {
+                    if let Ok(changes) = &report.result {
+                        let order = results::comparison_order(key, changes);
+                        if let Some(position) = order.iter().position(|&i| {
+                            let change = &changes[i];
+                            change.old.is_some()
+                                && change.new.is_some()
+                                && change.item().kind == "crate"
+                        }) {
+                            selected = offset + position;
+                            break;
+                        }
+                        offset += changes.len();
+                    }
+                }
+                selected
             } else {
                 0
             };
@@ -876,8 +914,7 @@ impl Workbench {
                     let mut block = div()
                         .v_flex()
                         .gap_2()
-                        .child(div().ty(Ty::Heading).child(heading))
-                        .child(div().ty(Ty::Caption).child(state));
+                        .child(div().ty(Ty::Heading).child(heading));
                     let before = fact.before.as_deref();
                     let after = fact.after.as_deref();
                     match fact.kind {
@@ -936,9 +973,18 @@ impl Workbench {
                 {
                     #[cfg(feature = "syntax")]
                     let (label, reason) = {
-                        let impact =
-                            diffz_core::lens::api::impact(old_sig.as_deref(), new_sig.as_deref());
-                        (impact.label, impact.reason)
+                        let key = (old_sig.clone(), new_sig.clone());
+                        let mut cache = self.lenses.api_impacts.borrow_mut();
+                        cache
+                            .entry(key)
+                            .or_insert_with(|| {
+                                let impact = diffz_core::lens::api::impact(
+                                    old_sig.as_deref(),
+                                    new_sig.as_deref(),
+                                );
+                                (impact.label, impact.reason)
+                            })
+                            .clone()
                     };
                     #[cfg(not(feature = "syntax"))]
                     let (label, reason) = ("Changed", String::new());
@@ -1050,7 +1096,8 @@ impl Workbench {
                         };
                         let mut el = list_row(("lens-result", i), row.title.clone(), skin)
                             .detail(row.detail.clone())
-                            .current(i == selected);
+                            .current(i == selected)
+                            .cursor(i == selected);
                         if row.path {
                             el = el.path();
                         }
@@ -1069,7 +1116,8 @@ impl Workbench {
                 for (i, row) in rows.into_iter().enumerate() {
                     let mut el = list_row(("lens-result", i), row.title, skin)
                         .detail(row.detail)
-                        .current(selected == i);
+                        .current(selected == i)
+                        .cursor(selected == i);
                     if row.path {
                         el = el.path();
                     }

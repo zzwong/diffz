@@ -219,8 +219,8 @@ impl Workbench {
                 }
             }
             Command::JumpOtherEnd => {
-                if self.command_blocked(command).is_none() {
-                    self.jump_other_move_end(cx);
+                if self.command_blocked(command).is_none() && !self.jump_other_move_end(cx) {
+                    self.status = "No moved block in this file.".into();
                 }
             }
             Command::UnfoldLines => {

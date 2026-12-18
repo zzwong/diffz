@@ -415,7 +415,7 @@ impl ListRow {
             .when_some(detail.clone().or(self.tooltip.clone()), |d, text| {
                 d.aria_description(text)
             })
-            .when(self.cursor || self.current, |d| d.aria_selected(true))
+            .when(self.cursor, |d| d.aria_selected(true))
             .when(!self.keys.is_empty(), |d| {
                 d.aria_keyshortcuts(self.keys.join(" "))
             })

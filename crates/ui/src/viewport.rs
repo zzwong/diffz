@@ -17,7 +17,7 @@ use diffz_core::{
     anchor::ViewportAnchor,
     domain::*,
     height_index::HeightIndex,
-    lens::noise::{self, Reason},
+    lens::noise::Reason,
     patch::RowKind,
     presentation::{self, Cell, DisplayRow},
     syntax::Span,
@@ -452,7 +452,6 @@ impl Viewport {
         } else if !whole && was_whole {
             self.expanded = self.folded_expansion.take().unwrap_or_default();
         }
-        self.derive_fold_reasons(whole, hunks);
         self.reset_fold_geometry();
     }
 
@@ -462,19 +461,6 @@ impl Viewport {
         if self.rows.set_fold_info(whole, hunks) {
             self.reset_fold_geometry();
         }
-    }
-
-    fn derive_fold_reasons(&mut self, whole: bool, hunks: &[usize]) {
-        let Some(file) = self.snapshot.file(&self.file) else {
-            self.rows.set_fold_info(None, &[]);
-            return;
-        };
-        let whole_reason = if whole { noise::file(file, &[]) } else { None };
-        let reasons: Vec<_> = hunks
-            .iter()
-            .filter_map(|&h| Some((h, noise::hunk(file, h)?)))
-            .collect();
-        self.rows.set_fold_info(whole_reason, &reasons);
     }
 
     fn clear_folds(&mut self) -> bool {
@@ -1433,6 +1419,7 @@ mod fold_tests {
         let file = snapshot.patch.files[0].id.clone();
         let mut v = Viewport::new(snapshot, file, false, false, 14., "Menlo".into(), None);
         v.set_folds(true, &[]);
+        v.set_fold_info(Some(Reason::Lockfile), &[]);
         assert_eq!(
             v.rows.get(&v.snapshot, 0),
             Some(presentation::DisplayRow::Notice(
