@@ -229,6 +229,7 @@ impl Workbench {
                     api,
                     path: path_title,
                     tooltip,
+                    error: false,
                 });
             }
         }
@@ -246,6 +247,7 @@ impl Workbench {
                         api: None,
                         path: true,
                         tooltip: None,
+                        error: true,
                     });
                     continue;
                 }
@@ -345,6 +347,7 @@ impl Workbench {
                     api,
                     path: false,
                     tooltip: Some(path(&file)),
+                    error: false,
                 });
             }
         }
@@ -399,6 +402,9 @@ impl Workbench {
             }
         }
         if show {
+            if self.lenses.open {
+                self.lenses.save_for_return();
+            }
             self.expand(&row.file, row.fold);
             self.lenses.open = false;
         }

@@ -15,12 +15,14 @@ use diffz_core::{
     provider::*,
     registry::Registry,
     review::*,
+    revisions::{FileRead, MAX_FILE_BYTES},
 };
 use gpui_kit::{
     AnyWindowHandle, AppContext, Entity, TestAppContext, VisualTestContext, WindowOptions, px,
     size, test::TestWindowExt,
 };
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -33,6 +35,7 @@ use std::{
 struct Queued {
     next: Mutex<Option<Opened>>,
     settings: Mutex<Settings>,
+    reads: Mutex<HashMap<String, FileRead>>,
 }
 impl WorkbenchServices for Queued {
     fn open(&self, _: OpenRequest, _: Cancellation) -> Result<Opened, ServiceError> {
@@ -40,6 +43,22 @@ impl WorkbenchServices for Queued {
     }
     fn preview(&self, r: OpenRequest, c: Cancellation) -> Result<Opened, ServiceError> {
         self.open(r, c)
+    }
+    fn read_file(&self, snapshot: &Snapshot, file: &FileId, _: Side, _: Cancellation) -> FileRead {
+        let path = snapshot
+            .file(file)
+            .map(|f| f.display_path())
+            .unwrap_or_default();
+        self.reads
+            .lock()
+            .unwrap()
+            .get(&path)
+            .cloned()
+            .unwrap_or_else(|| {
+                FileRead::Unavailable(
+                    "Needs file contents, which this review does not have.".into(),
+                )
+            })
     }
     fn accept_revision(
         &self,
@@ -49,11 +68,11 @@ impl WorkbenchServices for Queued {
         opened.view.preferences = initial;
         Ok(())
     }
-    fn save_draft(&self, _: Draft) -> Result<u64, ServiceError> {
-        panic!("unexpected write")
+    fn save_draft(&self, draft: Draft) -> Result<u64, ServiceError> {
+        Ok(draft.version)
     }
     fn discard_draft(&self, _: DraftId, _: u64) -> Result<(), ServiceError> {
-        panic!("unexpected discard")
+        Ok(())
     }
     fn save_view(&self, _: &SnapshotId, _: SavedView) -> Result<(), ServiceError> {
         Ok(())
@@ -1407,4 +1426,427 @@ diff --git a/src/model.rs b/src/model.rs
         app.summary("noise").expect("noise has a summary")
     });
     assert_eq!(summary, "1 file, 1 hunk folded");
+}
+
+#[gpui_kit::test]
+fn lenses_open_from_the_palette_and_step_through_context_kinds(cx: &mut TestAppContext) {
+    use crate::review_panels::ContextKind;
+    let (workbench, visual) = rooted_ui(cx);
+    ui_update(visual, &workbench, |app, window, cx| {
+        app.registry = Arc::new(Registry::builtin());
+        let opened = review("a.txt");
+        let reports = app
+            .registry
+            .project(&opened.snapshot, &Cancellation::default());
+        app.install(opened, reports, cx);
+        app.command(crate::commands::Command::Palette, window, cx);
+        app.palette_input
+            .update(cx, |input, cx| input.set_value("Show Lenses", window, cx));
+        let hits = app.palette_matches(cx);
+        app.palette_index = hits
+            .iter()
+            .position(|hit| {
+                crate::commands::COMMANDS[hit.index].0 == crate::commands::Command::ShowLenses
+            })
+            .expect("the palette lists Show Lenses");
+        assert!(app.panel == super::Panel::Palette);
+    });
+    visual.update(|window, cx| window.press("enter", cx));
+    ui_update(visual, &workbench, |app, window, cx| {
+        assert!(app.inspector_visible);
+        assert_eq!(app.shown_kind(), ContextKind::Lenses);
+        assert!(app.lenses.open);
+        for kind in [
+            ContextKind::Description,
+            ContextKind::Comments,
+            ContextKind::Checks,
+            ContextKind::Annotations,
+            ContextKind::Evidence,
+            ContextKind::Lenses,
+        ] {
+            app.choose_kind(kind, window, cx);
+            assert_eq!(app.shown_kind(), kind);
+        }
+        assert!(app.lenses.open);
+    });
+}
+
+fn sixteen_schema_changes() -> Vec<Change> {
+    (0..16)
+        .map(|i| {
+            let old = LensEntity {
+                id: format!("model-{i}"),
+                kind: "model".into(),
+                label: format!("Model {i:02}"),
+                line: i + 1,
+                end: i + 1,
+                ..Default::default()
+            };
+            let mut new = old.clone();
+            new.fields.insert("field".into(), format!("value-{i}"));
+            Change {
+                old: Some(old),
+                new: Some(new),
+                side: Side::Right,
+                line: i + 1,
+                end: i + 1,
+            }
+        })
+        .collect()
+}
+
+#[gpui_kit::test]
+fn open_file_then_show_lenses_restores_state_scroll_and_focus(cx: &mut TestAppContext) {
+    let (workbench, visual) = rooted_ui(cx);
+    ui_update(visual, &workbench, |app, window, cx| {
+        app.registry = Arc::new(Registry::default());
+        let opened = opened_patch(
+            "restore",
+            "diff --git a/schema.prisma b/schema.prisma\n--- a/schema.prisma\n+++ b/schema.prisma\n@@ -1 +1 @@\n-old\n+new\n",
+        );
+        let file = opened.snapshot.patch.files[0].id.clone();
+        app.install(opened, vec![], cx);
+        app.lenses.comparisons.push(Comparison {
+            lens: "schema".into(),
+            file: file.clone(),
+            result: Ok(sixteen_schema_changes()),
+        });
+        app.show_lenses(window, cx);
+        app.navigate_lens("schema", cx);
+        app.lenses.reverse = true;
+        app.lenses.agent_only = true;
+        app.lenses.tables.insert("schema");
+        app.select_result(5, false, None, cx);
+    });
+    visual.update(|window, cx| {
+        window.scroll(
+            "lens-content",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-140.))),
+            cx,
+        );
+    });
+    let saved_scroll = ui_update_return(visual, &workbench, |app, _, _| {
+        assert_eq!(app.lenses.page, "schema");
+        assert_eq!(app.lenses.selected, 5);
+        assert!(app.lenses.tables.contains("schema"));
+        assert!(app.lenses.reverse);
+        assert!(app.lenses.agent_only);
+        app.lenses.content_scroll.offset().y
+    });
+    assert!(
+        saved_scroll < px(0.),
+        "lens content did not scroll: {saved_scroll:?}"
+    );
+    visual.update(|window, cx| {
+        assert!(window.try_find("lens-open").is_some(), "Open File missing");
+        window.click("lens-open", cx);
+    });
+    ui_update(visual, &workbench, |app, window, _cx| {
+        assert!(!app.lenses.open);
+        assert!(app.diff_focus.is_focused(window));
+        // Move the reader away from the row the lens opened; returning must not jump back.
+        app.viewport.as_ref().unwrap().borrow_mut().selection = None;
+    });
+    ui_update(visual, &workbench, |app, window, cx| {
+        app.show_lenses(window, cx);
+    });
+    ui_update_return(visual, &workbench, |app, _, _| {
+        assert_eq!(app.lenses.page, "schema");
+        assert_eq!(app.lenses.selected, 5);
+        assert!(app.lenses.tables.contains("schema"));
+        assert!(app.lenses.reverse);
+        assert!(app.lenses.agent_only);
+        assert_eq!(app.lenses.content_scroll.offset().y, saved_scroll);
+        assert!(
+            app.viewport.as_ref().unwrap().borrow().selection.is_none(),
+            "returning to lenses jumped the diff selection again"
+        );
+    });
+    visual.update(|window, _| {
+        assert_eq!(window.find("lens-content").focused(), Some(true));
+    });
+}
+
+#[gpui_kit::test]
+fn comment_on_removed_lens_range_survives_preview_file_switch_and_lens_setting_round_trip(
+    cx: &mut TestAppContext,
+) {
+    let services = Arc::new(Queued::default());
+    let (app_entity, visual) = rooted_ui(cx);
+    let path = ".claude/settings.json";
+    let patch = format!(
+        "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,6 +1,6 @@\n {{\n   \"permissions\": {{\n     \"allow\": [\"Read\"],\n-    \"deny\": [\"Bash(curl *)\"],\n+    \"deny\": [],\n+    \"defaultMode\": \"bypassPermissions\"\n-    \"defaultMode\": \"plan\"\n   }}\ndiff --git a/other.txt b/other.txt\n--- a/other.txt\n+++ b/other.txt\n@@ -1 +1 @@\n-old\n+new\n"
+    );
+    let other_id = ui_update_return(visual, &app_entity, |app, window, cx| {
+        app.services = services.clone();
+        app.registry = Arc::new(Registry::builtin());
+        let opened = opened_patch("old-side", &patch);
+        let other = opened
+            .snapshot
+            .patch
+            .files
+            .iter()
+            .find(|f| f.display_path() == "other.txt")
+            .unwrap()
+            .id
+            .clone();
+        let reports = app
+            .registry
+            .project(&opened.snapshot, &Cancellation::default());
+        app.install(opened, reports, cx);
+        app.show_lenses(window, cx);
+        app.navigate_lens("permissions", cx);
+        let rows = app.results();
+        let left = rows
+            .iter()
+            .position(|row| row.range.is_some_and(|(side, _, _)| side == Side::Left))
+            .expect("a removed old-side permission row");
+        app.select_result(left, false, Some(window), cx);
+        app.command(crate::commands::Command::Comment, window, cx);
+        assert_eq!(app.panel, super::Panel::Line);
+        other
+    });
+    visual.update(|window, cx| window.render_frame(cx));
+    visual.simulate_keystrokes("r e m o v e d space o l d space d e n y");
+    visual.simulate_keystrokes("escape");
+    ui_update(visual, &app_entity, |app, window, cx| {
+        let draft = app
+            .active
+            .as_ref()
+            .unwrap()
+            .drafts
+            .iter()
+            .find(|d| d.body == "removed old deny")
+            .expect("comment created a draft")
+            .clone();
+        assert_eq!(draft.side, Side::Left);
+        assert_eq!((draft.start_line, draft.line), (4, 4));
+        assert!(!draft.is_file_level());
+        app.command(crate::commands::Command::Preview, window, cx);
+        assert_eq!(app.panel, super::Panel::Preview);
+        app.select_file(other_id.clone(), cx);
+        let after = app
+            .active
+            .as_ref()
+            .unwrap()
+            .drafts
+            .iter()
+            .find(|d| d.id == draft.id)
+            .expect("switching files kept the draft");
+        assert_eq!(
+            (after.side, after.start_line, after.line, after.file.clone()),
+            (Side::Left, 4, 4, draft.file.clone())
+        );
+        app.command(crate::commands::Command::Cancel, window, cx);
+        assert_eq!(app.panel, super::Panel::None);
+        app.toggle_reviewed(cx);
+        assert_eq!(app.active.as_ref().unwrap().progress, (1, 2));
+        app.toggle_lens("permissions", cx);
+        assert!(app.settings.lenses_off.contains("permissions"));
+    });
+    visual.run_until_parked();
+    assert!(
+        services
+            .settings
+            .lock()
+            .unwrap()
+            .lenses_off
+            .contains("permissions")
+    );
+    // A fresh window loads the switched-off lens from persisted settings.
+    let (fresh_window, fresh, _) = workbench(cx, services.clone());
+    with(cx, fresh_window, &fresh, |app, _, _| {
+        assert!(app.settings.lenses_off.contains("permissions"));
+        assert!(app.summary("permissions").is_none());
+    });
+    // Toggling it back on saves the removal for the next session too.
+    cx.update(|cx| {
+        app_entity.update(cx, |app, cx| {
+            app.toggle_lens("permissions", cx);
+            assert!(!app.settings.lenses_off.contains("permissions"));
+        });
+    });
+    cx.run_until_parked();
+    assert!(
+        !services
+            .settings
+            .lock()
+            .unwrap()
+            .lenses_off
+            .contains("permissions")
+    );
+}
+
+#[gpui_kit::test]
+fn unavailable_patch_only_and_oversized_files_expose_view_patch(cx: &mut TestAppContext) {
+    let services = Arc::new(Queued::default());
+    {
+        let mut reads = services.reads.lock().unwrap();
+        reads.insert(
+            "Cargo.lock".into(),
+            FileRead::Unavailable("Needs file contents, which this review does not have.".into()),
+        );
+        reads.insert(
+            "schema.prisma".into(),
+            FileRead::from_bytes(vec![b'a'; MAX_FILE_BYTES + 1]),
+        );
+    }
+    let patch = concat!(
+        "diff --git a/Cargo.lock b/Cargo.lock\n--- a/Cargo.lock\n+++ b/Cargo.lock\n@@ -1 +1 @@\n-old\n+new\n",
+        "diff --git a/schema.prisma b/schema.prisma\n--- a/schema.prisma\n+++ b/schema.prisma\n@@ -1 +1 @@\n-old\n+new\n"
+    );
+    let (workbench, visual) = rooted_ui(cx);
+    ui_update(visual, &workbench, |app, window, cx| {
+        app.services = services.clone();
+        app.registry = Arc::new(Registry::builtin());
+        let opened = opened_patch("lens-errors", patch);
+        let reports = app
+            .registry
+            .project(&opened.snapshot, &Cancellation::default());
+        app.install(opened, reports, cx);
+        app.show_lenses(window, cx);
+    });
+    visual.run_until_parked();
+    for (lens, file, reason) in [
+        (
+            "dependencies",
+            "Cargo.lock",
+            "Needs file contents, which this review does not have.",
+        ),
+        ("schema", "schema.prisma", "2 MiB cap"),
+    ] {
+        ui_update(visual, &workbench, |app, _window, cx| {
+            app.navigate_lens(lens, cx);
+            assert!(app.lenses.open);
+        });
+        let detail = ui_update_return(visual, &workbench, |app, _, _| {
+            let comparisons: Vec<_> = app
+                .lenses
+                .comparisons
+                .iter()
+                .filter(|comparison| comparison.lens == lens)
+                .collect();
+            assert_eq!(comparisons.len(), 1);
+            assert!(
+                comparisons[0].result.is_err(),
+                "the failed file must not speculate entities"
+            );
+            let rows = app.results();
+            assert_eq!(rows.len(), 1);
+            assert!(rows[0].error);
+            assert!(rows[0].range.is_none());
+            rows[0].detail.clone()
+        });
+        assert!(detail.contains(file), "{detail}");
+        assert!(detail.contains(reason), "{detail}");
+        visual.update(|window, cx| {
+            assert!(
+                window.try_find("lens-view-patch").is_some(),
+                "View Patch button missing for {lens}"
+            );
+            window.click("lens-view-patch", cx);
+        });
+        ui_update(visual, &workbench, |app, window, _cx| {
+            assert!(!app.lenses.open);
+            assert!(app.diff_focus.is_focused(window));
+            let view = app.viewport.as_ref().unwrap().borrow();
+            assert_eq!(view.snapshot.file(&view.file).unwrap().display_path(), file);
+        });
+        if lens == "dependencies" {
+            ui_update(visual, &workbench, |app, window, cx| {
+                app.show_lenses(window, cx);
+            });
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn thousand_row_lens_list_traverses_by_keyboard_to_both_ends(cx: &mut TestAppContext) {
+    let (workbench, visual) = rooted_ui(cx);
+    ui_update(visual, &workbench, |app, window, cx| {
+        app.registry = Arc::new(Registry::default());
+        let opened = opened_patch(
+            "many",
+            "diff --git a/schema.prisma b/schema.prisma\n--- a/schema.prisma\n+++ b/schema.prisma\n@@ -1 +1 @@\n-old\n+new\n",
+        );
+        let file = opened.snapshot.patch.files[0].id.clone();
+        app.install(opened, vec![], cx);
+        let changes: Vec<_> = (0..1000)
+            .map(|i| {
+                let entity = LensEntity {
+                    id: format!("model-{i:04}"),
+                    kind: "model".into(),
+                    label: format!("Model {i:04}"),
+                    line: (i % 1000 + 1) as u32,
+                    end: (i % 1000 + 1) as u32,
+                    ..Default::default()
+                };
+                Change {
+                    old: None,
+                    new: Some(entity),
+                    side: Side::Right,
+                    line: (i % 1000 + 1) as u32,
+                    end: (i % 1000 + 1) as u32,
+                }
+            })
+            .collect();
+        app.lenses.comparisons.push(Comparison {
+            lens: "schema".into(),
+            file,
+            result: Ok(changes),
+        });
+        app.show_lenses(window, cx);
+        app.navigate_lens("schema", cx);
+        assert_eq!(app.lenses.selected, 0);
+    });
+    visual.update(|window, cx| {
+        assert_eq!(window.find("lens-content").focused(), Some(true));
+        assert_eq!(workbench.read(cx).lenses.selected, 0);
+    });
+    visual.update(|window, cx| {
+        window.press("down", cx);
+    });
+    assert_eq!(visual.update(|_, cx| workbench.read(cx).lenses.selected), 1);
+    visual.update(|window, cx| {
+        window.press("pagedown", cx);
+    });
+    assert_eq!(
+        visual.update(|_, cx| workbench.read(cx).lenses.selected),
+        11
+    );
+    visual.update(|window, cx| {
+        window.press("end", cx);
+    });
+    ui_update_return(visual, &workbench, |app, _, _| {
+        assert_eq!(app.lenses.selected, 999);
+        let top = app
+            .lenses
+            .list
+            .get()
+            .expect("virtual list")
+            .logical_scroll_top();
+        assert!(top.item_ix > 0, "End did not scroll the list: {top:?}");
+    });
+    visual.update(|window, cx| {
+        window.press("home", cx);
+    });
+    ui_update_return(visual, &workbench, |app, _, _| {
+        assert_eq!(app.lenses.selected, 0);
+        assert_eq!(
+            app.lenses
+                .list
+                .get()
+                .expect("virtual list")
+                .logical_scroll_top()
+                .item_ix,
+            0
+        );
+    });
+    visual.update(|window, cx| {
+        window.press("enter", cx);
+    });
+    ui_update(visual, &workbench, |app, window, _| {
+        assert!(!app.lenses.open);
+        assert!(app.diff_focus.is_focused(window));
+    });
 }
