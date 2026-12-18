@@ -6,6 +6,7 @@ struct Attr {
     raw: String,
     args: Option<String>,
 }
+#[derive(Clone)]
 struct Rel {
     field: String,
     target: String,
@@ -377,9 +378,14 @@ fn field(line: &str) -> Result<Field, String> {
         rel,
     })
 }
-pub fn extract(text: &str) -> Result<Vec<Entity>, String> {
+/// Extract every model plus any per-model relation or key warnings.
+///
+/// Syntax errors, malformed headers and unsupported top-level blocks still fail the whole
+/// file. A missing target model, unknown field type or missing relation key only drops the
+/// affected link and records a warning, leaving the rest of the schema comparable.
+pub fn extract_partial(text: &str) -> Result<(Vec<Entity>, Vec<String>), String> {
     if text.trim().is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     let (mut drafts, mut cur, mut any) = (Vec::new(), None::<Draft>, false);
     for (idx, raw) in text.lines().enumerate() {
@@ -460,7 +466,7 @@ pub fn extract(text: &str) -> Result<Vec<Entity>, String> {
         return Err("unclosed model".into());
     }
     if !any {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     let mut names = BTreeSet::new();
     for d in &drafts {
@@ -473,33 +479,54 @@ pub fn extract(text: &str) -> Result<Vec<Entity>, String> {
     ]
     .into();
     let by_name: BTreeMap<&str, &Draft> = drafts.iter().map(|d| (d.name.as_str(), d)).collect();
+    let mut warnings = Vec::new();
+    let mut valid_rels: Vec<Vec<Rel>> = Vec::with_capacity(drafts.len());
     for d in &drafts {
-        for (_, base) in &d.types {
-            if !scalars.contains(base.as_str()) && !names.contains(base) {
-                return Err(format!("unknown type {base}"));
+        for (field, base) in &d.types {
+            let relation_field = d.rels.iter().any(|r| r.field == *field);
+            if !relation_field && !scalars.contains(base.as_str()) && !names.contains(base) {
+                warnings.push(format!("model {}: unknown type {}", d.name, base));
             }
         }
+        let mut keep = Vec::new();
         for r in &d.rels {
             let Some(t) = by_name.get(r.target.as_str()) else {
-                return Err(format!("missing target {}", r.target));
+                warnings.push(format!(
+                    "model {}: missing target {} for relation field {}",
+                    d.name, r.target, r.field
+                ));
+                continue;
             };
+            let mut valid = true;
             if let Some(local) = &r.local {
                 for k in local {
                     if !d.fields.contains_key(k) {
-                        return Err(format!("missing key {k}"));
+                        warnings.push(format!(
+                            "model {}: missing key {} for relation field {}",
+                            d.name, k, r.field
+                        ));
+                        valid = false;
                     }
                 }
             }
             if let Some(remote) = &r.remote {
                 for k in remote {
                     if !t.fields.contains_key(k) {
-                        return Err(format!("missing target key {k}"));
+                        warnings.push(format!(
+                            "model {}: missing target key {} on {} for relation field {}",
+                            d.name, k, t.name, r.field
+                        ));
+                        valid = false;
                     }
                 }
             }
+            if valid {
+                keep.push(r.clone());
+            }
         }
+        valid_rels.push(keep);
     }
-    let relation_links = relation_links(&drafts, &by_name);
+    let relation_links = relation_links(&drafts, &valid_rels);
     add_model_attributes(&mut drafts);
     for (i, field, target) in relation_links {
         drafts[i].links.insert(field, target);
@@ -517,7 +544,15 @@ pub fn extract(text: &str) -> Result<Vec<Entity>, String> {
             evidence: d.evidence,
         });
     }
-    Ok(out)
+    Ok((out, warnings))
+}
+
+pub fn extract(text: &str) -> Result<Vec<Entity>, String> {
+    let (entities, warnings) = extract_partial(text)?;
+    if let Some(warning) = warnings.into_iter().next() {
+        return Err(warning);
+    }
+    Ok(entities)
 }
 
 fn add_model_attributes(drafts: &mut [Draft]) {
@@ -547,22 +582,24 @@ fn add_model_attributes(drafts: &mut [Draft]) {
     }
 }
 
-fn relation_links(
-    drafts: &[Draft],
-    by_name: &BTreeMap<&str, &Draft>,
-) -> Vec<(usize, String, String)> {
+fn relation_links(drafts: &[Draft], valid_rels: &[Vec<Rel>]) -> Vec<(usize, String, String)> {
+    let index_by_name: BTreeMap<&str, usize> = drafts
+        .iter()
+        .enumerate()
+        .map(|(i, d)| (d.name.as_str(), i))
+        .collect();
     let mut links: Vec<(usize, String, String)> = Vec::new();
     for (i, d) in drafts.iter().enumerate() {
-        for r in &d.rels {
+        for r in &valid_rels[i] {
             if r.local.is_some() {
                 links.push((i, r.field.clone(), r.target.clone()));
                 continue;
             }
-            let Some(target) = by_name.get(r.target.as_str()) else {
+            let Some(&target_index) = index_by_name.get(r.target.as_str()) else {
                 continue;
             };
-            let counterparts: Vec<&Rel> = target
-                .rels
+            let target = &drafts[target_index];
+            let counterparts: Vec<&Rel> = valid_rels[target_index]
                 .iter()
                 .filter(|other| other.target == d.name && other.name == r.name)
                 .collect();
@@ -638,6 +675,64 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn partial_extraction_keeps_valid_models_and_reports_unresolved_relations() {
+        let schema = "model Release {\n  id Int @id\n  version String\n}\n\nmodel Artifact {\n  id Int @id\n  releaseId Int\n  release Outside @relation(fields: [releaseId], references: [id])\n}\n";
+        let (entities, warnings) = extract_partial(schema).unwrap();
+        assert_eq!(entities.len(), 2);
+        let artifact = entities
+            .iter()
+            .find(|entity| entity.id == "Artifact")
+            .unwrap();
+        assert!(artifact.links.is_empty());
+        assert_eq!(
+            artifact.fields.get("release").map(String::as_str),
+            Some("Outside @relation(fields: [releaseId], references: [id])")
+        );
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("Artifact"), "{warnings:?}");
+        assert!(
+            warnings[0].contains("missing target Outside"),
+            "{warnings:?}"
+        );
+        assert!(extract(schema).is_err());
+
+        let unknown = "model Release {\n  id Int @id\n  payload Jsonb\n}\n";
+        let (entities, warnings) = extract_partial(unknown).unwrap();
+        assert_eq!(entities.len(), 1);
+        assert!(
+            warnings.iter().any(|w| w.contains("unknown type Jsonb")),
+            "{warnings:?}"
+        );
+
+        let missing_local = "model Release {\n  id Int @id\n  artifacts Artifact[]\n}\n\nmodel Artifact {\n  id Int @id\n  release Release @relation(fields: [releaseId], references: [id])\n}\n";
+        let (entities, warnings) = extract_partial(missing_local).unwrap();
+        assert_eq!(entities.len(), 2);
+        assert!(entities.iter().all(|entity| entity.links.is_empty()));
+        assert!(
+            warnings.iter().any(|w| w.contains("missing key releaseId")),
+            "{warnings:?}"
+        );
+
+        let missing_remote = "model Release {\n  id Int @id\n  artifacts Artifact[]\n}\n\nmodel Artifact {\n  id Int @id\n  releaseId Int\n  release Release @relation(fields: [releaseId], references: [slug])\n}\n";
+        let (entities, warnings) = extract_partial(missing_remote).unwrap();
+        assert_eq!(entities.len(), 2);
+        assert!(entities.iter().all(|entity| entity.links.is_empty()));
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("missing target key slug")),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn partial_extraction_still_rejects_syntax_errors() {
+        assert!(extract_partial("model A {\n id Int").is_err());
+        assert!(extract_partial("enum Role { A }").is_err());
+        assert!(extract_partial("model A {\n id Int\n @@id([id]\n}").is_err());
     }
 
     fn revision(old: &str, new: &str) -> Vec<crate::lens::model::Change> {
