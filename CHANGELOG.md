@@ -26,9 +26,9 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   **Provenance** (commit-by-file matrix and **Agent Commits Only** trailer
   filter), **Public API** (Rust signatures), **CI workflows** (GitHub Actions
   job prerequisites), and **Database schema** (Prisma relations). Results link
-  to their source in the diff, support **View Patch**, and include virtualised
-  list keyboard navigation, scroll and focus restoration, and lens states in
-  the design gallery.
+  to their source in the diff, support **View Patch**, move through results with
+  the arrow keys, Page Up/Down, Home and End, and restore scroll position and
+  focus when you return from the diff.
 
 ### Changed
 

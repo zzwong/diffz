@@ -1471,15 +1471,16 @@ fn lenses_open_from_the_palette_and_step_through_context_kinds(cx: &mut TestAppC
     });
 }
 
-fn sixteen_schema_changes() -> Vec<Change> {
-    (0..16)
+fn schema_changes(count: usize) -> Vec<Change> {
+    (0..count)
         .map(|i| {
+            let line = i as u32 + 1;
             let old = LensEntity {
                 id: format!("model-{i}"),
                 kind: "model".into(),
                 label: format!("Model {i:02}"),
-                line: i + 1,
-                end: i + 1,
+                line,
+                end: line,
                 ..Default::default()
             };
             let mut new = old.clone();
@@ -1488,8 +1489,8 @@ fn sixteen_schema_changes() -> Vec<Change> {
                 old: Some(old),
                 new: Some(new),
                 side: Side::Right,
-                line: i + 1,
-                end: i + 1,
+                line,
+                end: line,
             }
         })
         .collect()
@@ -1509,7 +1510,7 @@ fn open_file_then_show_lenses_restores_state_scroll_and_focus(cx: &mut TestAppCo
         app.lenses.comparisons.push(Comparison {
             lens: "schema".into(),
             file: file.clone(),
-            result: Ok(sixteen_schema_changes()),
+            result: Ok(schema_changes(16)),
         });
         app.show_lenses(window, cx);
         app.navigate_lens("schema", cx);
@@ -1564,6 +1565,194 @@ fn open_file_then_show_lenses_restores_state_scroll_and_focus(cx: &mut TestAppCo
     });
     visual.update(|window, _| {
         assert_eq!(window.find("lens-content").focused(), Some(true));
+    });
+}
+
+#[gpui_kit::test]
+fn small_lens_list_keyboard_navigation_scrolls_selected_row_into_view(cx: &mut TestAppContext) {
+    let (workbench, visual) = rooted_ui(cx);
+    ui_update(visual, &workbench, |app, window, cx| {
+        app.registry = Arc::new(Registry::default());
+        let opened = opened_patch(
+            "small-scroll",
+            "diff --git a/schema.prisma b/schema.prisma\n--- a/schema.prisma\n+++ b/schema.prisma\n@@ -1 +1 @@\n-old\n+new\n",
+        );
+        let file = opened.snapshot.patch.files[0].id.clone();
+        app.install(opened, vec![], cx);
+        app.lenses.comparisons.push(Comparison {
+            lens: "schema".into(),
+            file: file.clone(),
+            result: Ok(schema_changes(12)),
+        });
+        // A second report keeps the relationship map out of the way so the
+        // result list renders directly in `#lens-content`.
+        app.lenses.comparisons.push(Comparison {
+            lens: "schema".into(),
+            file,
+            result: Ok(vec![]),
+        });
+        app.show_lenses(window, cx);
+        app.navigate_lens("schema", cx);
+        assert_eq!(app.lenses.selected, 0);
+    });
+    visual.update(|window, cx| {
+        assert_eq!(window.find("lens-content").focused(), Some(true));
+        window.press("down", cx);
+    });
+    assert_eq!(visual.update(|_, cx| workbench.read(cx).lenses.selected), 1);
+    visual.update(|window, cx| {
+        window.press("end", cx);
+    });
+    ui_update_return(visual, &workbench, |app, _, _| {
+        assert_eq!(app.lenses.selected, 11);
+        let scroll = &app.lenses.small_scroll;
+        assert!(
+            scroll.offset().y < px(0.),
+            "End did not scroll the small list: {:?}",
+            scroll.offset()
+        );
+        let viewport = scroll.bounds();
+        let selected = scroll.bounds_for_item(11).expect("row 11 measured");
+        let painted_top = selected.top() + scroll.offset().y;
+        let painted_bottom = selected.bottom() + scroll.offset().y;
+        assert!(
+            painted_top >= viewport.top() && painted_bottom <= viewport.bottom(),
+            "selected row is outside the viewport: row={selected:?} offset={:?} viewport={viewport:?}",
+            scroll.offset()
+        );
+    });
+}
+
+fn schema_restore_workbench(
+    cx: &mut TestAppContext,
+) -> (Entity<Workbench>, &mut VisualTestContext) {
+    let (workbench, visual) = rooted_ui(cx);
+    ui_update(visual, &workbench, |app, window, cx| {
+        app.registry = Arc::new(Registry::default());
+        let opened = opened_patch(
+            "virtual-restore",
+            "diff --git a/schema.prisma b/schema.prisma\n--- a/schema.prisma\n+++ b/schema.prisma\n@@ -1 +1 @@\n-old\n+new\n",
+        );
+        let file = opened.snapshot.patch.files[0].id.clone();
+        app.install(opened, vec![], cx);
+        app.lenses.comparisons.push(Comparison {
+            lens: "schema".into(),
+            file,
+            result: Ok(schema_changes(24)),
+        });
+        app.show_lenses(window, cx);
+        app.navigate_lens("schema", cx);
+    });
+    (workbench, visual)
+}
+
+#[gpui_kit::test]
+fn virtual_lens_list_restores_its_scroll_after_open_file(cx: &mut TestAppContext) {
+    let (workbench, visual) = schema_restore_workbench(cx);
+    visual.update(|window, cx| {
+        assert_eq!(window.find("lens-content").focused(), Some(true));
+        window.press("end", cx);
+    });
+    ui_update_return(visual, &workbench, |app, _, _| {
+        assert_eq!(app.lenses.selected, 23);
+        let top = app
+            .lenses
+            .list
+            .get()
+            .expect("virtual list")
+            .logical_scroll_top();
+        assert!(top.item_ix > 0, "End did not scroll the list: {top:?}");
+    });
+    visual.update(|window, cx| {
+        assert!(window.try_find("lens-open").is_some(), "Open File missing");
+        window.click("lens-open", cx);
+    });
+    let saved = ui_update_return(visual, &workbench, |app, _, _| {
+        assert!(!app.lenses.open);
+        let saved = app
+            .lenses
+            .saved_list_scroll
+            .expect("Open File saves the virtual list scroll");
+        assert!(saved.0 > 0, "saved scroll was at the top: {saved:?}");
+        saved
+    });
+    ui_update(visual, &workbench, |app, window, cx| {
+        app.show_lenses(window, cx);
+    });
+    ui_update_return(visual, &workbench, |app, _, _| {
+        assert_eq!(app.lenses.page, "schema");
+        assert_eq!(app.lenses.selected, 23);
+        let top = app
+            .lenses
+            .list
+            .get()
+            .expect("virtual list")
+            .logical_scroll_top();
+        assert_eq!((top.item_ix, top.offset_in_item), saved);
+    });
+}
+
+#[gpui_kit::test]
+fn virtual_lens_list_skips_restore_when_the_selected_row_changes(cx: &mut TestAppContext) {
+    let (workbench, visual) = schema_restore_workbench(cx);
+    visual.update(|window, cx| {
+        window.press("end", cx);
+    });
+    visual.update(|window, cx| {
+        window.click("lens-open", cx);
+    });
+    ui_update(visual, &workbench, |app, window, cx| {
+        assert!(!app.lenses.open);
+        if let Some(Comparison {
+            result: Ok(changes),
+            ..
+        }) = app.lenses.comparisons.first_mut()
+        {
+            changes[23].new.as_mut().unwrap().label = "Different row".into();
+        }
+        app.lenses
+            .list
+            .get()
+            .expect("virtual list")
+            .scroll_to_reveal_item(0);
+        app.show_lenses(window, cx);
+    });
+    ui_update_return(visual, &workbench, |app, _, _| {
+        assert_eq!(app.lenses.selected, 23);
+        let top = app
+            .lenses
+            .list
+            .get()
+            .expect("virtual list")
+            .logical_scroll_top();
+        assert_eq!(top.item_ix, 0, "stale scroll applied to a changed row");
+    });
+}
+
+#[gpui_kit::test]
+fn virtual_lens_list_skips_restore_when_the_row_count_changes(cx: &mut TestAppContext) {
+    let (workbench, visual) = schema_restore_workbench(cx);
+    visual.update(|window, cx| {
+        window.press("end", cx);
+    });
+    visual.update(|window, cx| {
+        window.click("lens-open", cx);
+    });
+    ui_update(visual, &workbench, |app, window, cx| {
+        assert!(!app.lenses.open);
+        if let Some(Comparison {
+            result: Ok(changes),
+            ..
+        }) = app.lenses.comparisons.first_mut()
+        {
+            changes.truncate(20);
+        }
+        app.show_lenses(window, cx);
+    });
+    ui_update_return(visual, &workbench, |app, _, _| {
+        let list = app.lenses.list.get().expect("virtual list");
+        assert_eq!(list.item_count(), 20);
+        assert_eq!(list.logical_scroll_top().item_ix, 0);
     });
 }
 

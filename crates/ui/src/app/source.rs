@@ -1364,7 +1364,6 @@ impl Workbench {
         let cancel = self.revisions_cancel.clone();
         let snapshot = a.snapshot.clone();
         let services = self.services.clone();
-        let generation = self.open_generation;
         cx.spawn(async move |this, cx| {
             let id = snapshot.id.clone();
             let job_cancel = cancel.clone();
@@ -1394,10 +1393,7 @@ impl Workbench {
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
-                if cancel.cancelled()
-                    || app.open_generation != generation
-                    || app.active.as_ref().is_none_or(|a| a.snapshot.id != id)
-                {
+                if cancel.cancelled() || app.active.as_ref().is_none_or(|a| a.snapshot.id != id) {
                     return;
                 }
                 app.revisions = loaded.0.map(Arc::new);

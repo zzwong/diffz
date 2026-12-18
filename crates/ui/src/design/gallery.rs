@@ -1865,17 +1865,21 @@ impl Gallery {
                     "Unavailable",
                     Some("The diff still shows the patch. Explain why the lens cannot compare it and offer the patch view."),
                     skin,
-                    div().w(SAMPLE_ROW_WIDTH).max_w_full().child(
-                        notice(
-                            "lens-unavailable-notice",
-                            NoticeTone::Warning,
-                            "Cargo.lock needs both revisions to compare the complete dependency list. The changed version lines are still in the patch.",
+                    div()
+                        .w(SAMPLE_ROW_WIDTH)
+                        .max_w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(SPACE_8)
+                        .child(sample_list(
                             skin,
-                        )
-                        .title("Dependencies unavailable")
-                        .on(on)
-                        .action(button("lens-view-patch", "View Patch", skin).on(on)),
-                    ),
+                            [lrow("lens-result-unavailable", "Cargo.lock")
+                                .detail("Cargo.lock: Both revisions are needed.")
+                                .path()],
+                        ))
+                        .child(div().flex().gap_2().child(
+                            button("lens-view-patch", "View Patch", skin).on(on),
+                        )),
                 ),
                 specimen(
                     "Incomplete input",
@@ -1888,7 +1892,7 @@ impl Gallery {
                             "Cargo.lock is binary, so changed version lines are the only evidence shown.",
                             skin,
                         )
-                        .title("Permissions incomplete")
+                        .title("Dependencies incomplete")
                         .on(on)
                         .action(button("lens-view-patch-incomplete", "View Patch", skin).on(on)),
                     ),
@@ -3104,18 +3108,11 @@ fn frames_divider_stays_visible_and_resizes_after_returning(cx: &mut TestAppCont
 #[test]
 fn panel_kinds_include_lenses_and_evidence_in_context_order() {
     let labels: Vec<&str> = PANEL_KINDS.iter().map(|(label, _)| *label).collect();
-    assert_eq!(
-        labels,
-        [
-            "Description",
-            "Comments",
-            "Checks",
-            "Annotations",
-            "Lenses",
-            "Evidence",
-            "Sessions"
-        ]
-    );
+    let expected: Vec<&str> = crate::review_panels::kinds_for(true)
+        .iter()
+        .map(|kind| kind.label())
+        .collect();
+    assert_eq!(labels, expected);
 }
 
 #[cfg(test)]

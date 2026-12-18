@@ -41,6 +41,10 @@ impl WorkbenchServices for Reader {
             cancel.cancel();
         }
         let tag = self.tag.lock().unwrap().clone();
+        if path == "Cargo.lock" {
+            // Valid empty lockfile so the dependencies comparison succeeds on both sides.
+            return FileRead::Text(format!("version = 4\n# {side:?}{tag}\n").into());
+        }
         FileRead::Text(format!("{side:?} {path}{tag}").into())
     }
     fn save_draft(&self, _: Draft) -> Result<u64, ServiceError> {
@@ -388,6 +392,46 @@ fn refresh_during_a_revision_read_discards_the_stale_result_and_completes_fresh(
             "the refresh read both sides again instead of reusing the stale load"
         );
         assert!(app.lenses.pending.is_empty());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn refresh_offer_during_a_revision_read_keeps_the_read_and_clears_pending(cx: &mut TestAppContext) {
+    let reader = Arc::new(Reader::default());
+    *reader.next.lock().unwrap() = Some(opened("next.rs", "replacement"));
+    let (window, workbench) = workbench_with_claims(
+        cx,
+        reader.clone(),
+        vec![Arc::new(diffz_core::lens::model::Claim("dependencies"))],
+    );
+    cx.update_window(window, |_, _, cx| {
+        workbench.update(cx, |app, cx| {
+            app.install(opened("Cargo.lock", "new"), vec![], cx);
+            assert!(!app.lenses.pending.is_empty());
+            let generation = app.open_generation;
+            app.open(OpenRequest::Fixture("refresh".into()), true, cx);
+            assert!(app.open_generation > generation);
+            assert!(app.loading);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, _, cx| {
+        let app = workbench.read(cx);
+        assert!(!app.loading);
+        assert!(app.offered.is_some(), "refresh returned an offer");
+        assert_eq!(
+            app.active.as_ref().unwrap().snapshot.patch.files[0].display_path(),
+            "Cargo.lock"
+        );
+        assert!(
+            app.lenses.pending.is_empty(),
+            "the in-flight read still clears pending"
+        );
+        assert_eq!(app.lenses.comparisons.len(), 1);
+        assert_eq!(app.lenses.comparisons[0].lens, "dependencies");
+        assert!(app.revisions.is_some(), "the in-flight read finished");
     })
     .unwrap();
 }

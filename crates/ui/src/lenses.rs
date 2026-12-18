@@ -29,6 +29,9 @@ type ApiImpacts = HashMap<(Option<String>, Option<String>), (&'static str, Strin
 
 const LENS_KEY_PAGE: usize = 10;
 
+/// Identifies the selected result row across a trip to the diff.
+type RowKey = (FileId, Option<(Side, u32, u32)>, String);
+
 #[derive(Default)]
 pub(crate) struct State {
     pub open: bool,
@@ -41,11 +44,14 @@ pub(crate) struct State {
     pub(crate) selected: usize,
     pub(crate) reverse: bool,
     pub(crate) content_scroll: ScrollHandle,
+    pub(crate) small_scroll: ScrollHandle,
     content_focus: std::cell::OnceCell<FocusHandle>,
     saved_scroll: Option<Point<Pixels>>,
-    saved_list_scroll: Option<(usize, Pixels)>,
+    saved_small_scroll: Option<Point<Pixels>>,
+    pub(crate) saved_list_scroll: Option<(usize, Pixels)>,
     saved_page: Option<&'static str>,
-    saved_selected: Option<usize>,
+    saved_row: Option<RowKey>,
+    saved_row_count: Option<usize>,
     restore_focus: bool,
     expanded: HashSet<(FileId, Option<usize>)>,
     moves: HashMap<FileId, usize>,
@@ -61,42 +67,56 @@ impl State {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.content_focus.get_or_init(|| cx.focus_handle()).clone()
     }
-    fn save_for_return(&mut self) {
+    fn save_for_return(&mut self, rows: &[Row]) {
         self.saved_scroll = Some(self.content_scroll.offset());
+        self.saved_small_scroll = Some(self.small_scroll.offset());
         self.saved_list_scroll = self.list.get().map(|list| {
             let top = list.logical_scroll_top();
             (top.item_ix, top.offset_in_item)
         });
         self.saved_page = Some(self.page);
-        self.saved_selected = Some(self.selected);
+        self.saved_row = rows.get(self.selected).map(Row::key);
+        self.saved_row_count = Some(rows.len());
         self.restore_focus = true;
     }
     fn clear_return(&mut self) {
         self.saved_scroll = None;
+        self.saved_small_scroll = None;
         self.saved_list_scroll = None;
         self.saved_page = None;
-        self.saved_selected = None;
+        self.saved_row = None;
+        self.saved_row_count = None;
         self.restore_focus = false;
     }
     /// Restores the lens scroll state saved when the reader took over. Returns true when the
     /// same lens row is still selected. The saved state is consumed either way.
-    fn restore_return(&mut self) -> bool {
+    fn restore_return(&mut self, rows: &[Row]) -> bool {
         if !self.restore_focus {
             return false;
         }
         self.restore_focus = false;
-        let same = self.saved_page == Some(self.page) && self.saved_selected == Some(self.selected);
+        let page = self.saved_page.take();
+        let saved_row = self.saved_row.take();
+        let saved_row_count = self.saved_row_count.take();
         let scroll = self.saved_scroll.take();
+        let small_scroll = self.saved_small_scroll.take();
         let list_scroll = self.saved_list_scroll.take();
-        self.saved_page = None;
-        self.saved_selected = None;
+        let same = page == Some(self.page)
+            && saved_row_count == Some(rows.len())
+            && saved_row == rows.get(self.selected).map(Row::key);
         if !same {
             return false;
         }
         if let Some(offset) = scroll {
             self.content_scroll.set_offset(offset);
         }
+        if let Some(offset) = small_scroll {
+            self.small_scroll.set_offset(offset);
+        }
         if let Some(list) = self.list.get() {
+            if list.item_count() != rows.len() {
+                list.reset(rows.len());
+            }
             if let Some((item_ix, offset_in_item)) = list_scroll {
                 let mut top = list.logical_scroll_top();
                 top.item_ix = item_ix;
@@ -164,6 +184,11 @@ pub(crate) struct Row {
     pub(crate) tooltip: Option<String>,
     /// The comparison failed or its file could not be read, so only the raw patch is available.
     pub(crate) error: bool,
+}
+impl Row {
+    fn key(&self) -> RowKey {
+        (self.file.clone(), self.range, self.title.clone())
+    }
 }
 impl Workbench {
     fn enabled(&self, key: &str) -> bool {
@@ -517,7 +542,8 @@ impl Workbench {
         let focus = self.lenses.focus_handle(cx);
         self.lenses.open = true;
         self.choose_kind(ContextKind::Lenses, w, cx);
-        self.lenses.restore_return();
+        let rows = self.results();
+        self.lenses.restore_return(&rows);
         focus.focus(w, cx);
     }
     pub(crate) fn navigate_lens(&mut self, key: &'static str, cx: &mut Context<Self>) {
@@ -550,7 +576,8 @@ impl Workbench {
             self.lenses.list.take();
             self.lenses.clear_return();
         } else if !was_open {
-            self.lenses.restore_return();
+            let rows = self.results();
+            self.lenses.restore_return(&rows);
         }
         self.lenses.page = key;
         self.lenses.open = true;
@@ -769,6 +796,18 @@ impl Workbench {
         self.select_result(i, show, w, cx);
         true
     }
+    /// Keeps the selected result row visible in whichever list renders it.
+    fn reveal_lens_row(&mut self, i: usize, count: usize) {
+        if count > 16 {
+            if let Some(list) = self.lenses.list.get()
+                && i < list.item_count()
+            {
+                list.scroll_to_reveal_item(i);
+            }
+        } else {
+            self.lenses.small_scroll.scroll_to_item(i);
+        }
+    }
     pub(crate) fn lens_body(
         &self,
         width: f32,
@@ -802,7 +841,6 @@ impl Workbench {
         }
         head = head.child(div().flex_1().ty(Ty::Title).child(heading));
         let content_focus = self.lenses.focus_handle(cx).tab_stop(true);
-        let key_focus = content_focus.clone();
         let mut content = div()
             .id("lens-content")
             .test_support()
@@ -833,7 +871,7 @@ impl Workbench {
                     "pageup" => Some(selected.saturating_sub(LENS_KEY_PAGE)),
                     "home" => Some(0),
                     "end" => Some(count - 1),
-                    "enter" if key_focus.is_focused(w) || key_focus.contains_focused(w, c) => {
+                    "enter" => {
                         a.select_result(selected, true, Some(w), c);
                         if compact {
                             a.inspector_visible = false;
@@ -848,8 +886,8 @@ impl Workbench {
                 let Some(next) = next else { return };
                 if next != selected {
                     a.select_result(next, false, None, c);
-                } else if let Some(list) = a.lenses.list.get() {
-                    list.scroll_to_reveal_item(next);
+                } else {
+                    a.reveal_lens_row(next, count);
                 }
                 w.prevent_default();
                 c.stop_propagation();
@@ -1243,6 +1281,14 @@ impl Workbench {
                     .min_h(px(125.)),
                 );
             } else {
+                let mut list_body = div()
+                    .id("lens-small-results")
+                    .v_flex()
+                    .gap_1()
+                    .flex_1()
+                    .min_h(px(125.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.lenses.small_scroll);
                 for (i, row) in rows.into_iter().enumerate() {
                     let mut el = list_row(("lens-result", i), row.title, skin)
                         .detail(row.detail)
@@ -1254,10 +1300,11 @@ impl Workbench {
                     if let Some(tooltip) = row.tooltip {
                         el = el.tooltip(tooltip);
                     }
-                    content = content.child(el.on_click(
+                    list_body = list_body.child(el.on_click(
                         cx.listener(move |a, _, _, cx| a.select_result(i, false, None, cx)),
                     ));
                 }
+                content = content.child(list_body);
             }
         }
         div()
