@@ -605,4 +605,151 @@ mod workflow_tests {
         let unsupported = "hello world";
         assert!(extract(unsupported).is_err());
     }
+
+    fn revision(old: &str, new: &str) -> Result<Vec<crate::lens::model::Change>, String> {
+        crate::lens::model::compare(extract(old)?, extract(new)?)
+    }
+
+    #[test]
+    fn revision_pair_covers_added_and_deleted_jobs() {
+        let old = "jobs:\n  build:\n    runs-on: ubuntu-latest\n";
+        let new = "jobs:\n  build:\n    runs-on: ubuntu-latest\n  test:\n    needs: build\n    runs-on: ubuntu-latest\n";
+        let changes = revision(old, new).unwrap();
+        assert_eq!(changes.len(), 1);
+        assert!(changes[0].old.is_none());
+        let added = changes[0].new.as_ref().unwrap();
+        assert_eq!(added.id, "test");
+        assert_eq!(added.links.get("build").map(String::as_str), Some("build"));
+
+        let removed = revision(new, old).unwrap();
+        assert_eq!(removed.len(), 1);
+        assert!(removed[0].new.is_none());
+        assert_eq!(removed[0].old.as_ref().unwrap().id, "test");
+    }
+
+    #[test]
+    fn display_name_change_on_same_job_id_is_a_change_not_add_remove() {
+        let old = "jobs:\n  build:\n    name: Build\n    runs-on: ubuntu-latest\n";
+        let new = "jobs:\n  build:\n    name: Compile\n    runs-on: ubuntu-latest\n";
+        let changes = revision(old, new).unwrap();
+        assert_eq!(changes.len(), 1);
+        let change = &changes[0];
+        assert_eq!(change.old.as_ref().unwrap().id, "build");
+        assert_eq!(change.new.as_ref().unwrap().id, "build");
+        assert_eq!(change.old.as_ref().unwrap().label, "Build");
+        assert_eq!(change.new.as_ref().unwrap().label, "Compile");
+        assert_eq!(
+            change
+                .old
+                .as_ref()
+                .unwrap()
+                .fields
+                .get("name")
+                .map(String::as_str),
+            Some("Build")
+        );
+        assert_eq!(
+            change
+                .new
+                .as_ref()
+                .unwrap()
+                .fields
+                .get("name")
+                .map(String::as_str),
+            Some("Compile")
+        );
+    }
+
+    #[test]
+    fn needs_reordering_adds_no_edges_or_changes() {
+        let old = "jobs:\n  lint: {}\n  test: {}\n  deploy:\n    needs: [test, lint]\n";
+        let new =
+            "jobs:\n  deploy:\n    needs:\n      - lint\n      - test\n  test: {}\n  lint: {}\n";
+        assert!(revision(old, new).unwrap().is_empty());
+        let deploy = extract(new)
+            .unwrap()
+            .into_iter()
+            .find(|entity| entity.id == "deploy")
+            .unwrap();
+        assert_eq!(deploy.links.len(), 2);
+        assert_eq!(deploy.links.get("lint").map(String::as_str), Some("lint"));
+        assert_eq!(deploy.links.get("test").map(String::as_str), Some("test"));
+    }
+
+    #[test]
+    fn parallel_branch_fan_in_and_independent_jobs() {
+        let old = "jobs:\n  build: {}\n  test1:\n    needs: build\n  test2:\n    needs: build\n  deploy:\n    needs: [test1, test2]\n  notify: {}\n";
+        let entities = extract(old).unwrap();
+        let by_id = |id: &str| entities.iter().find(|entity| entity.id == id).unwrap();
+        assert_eq!(by_id("test1").links.len(), 1);
+        assert_eq!(
+            by_id("test1").links.get("build").map(String::as_str),
+            Some("build")
+        );
+        assert_eq!(by_id("test2").links.len(), 1);
+        assert!(by_id("notify").links.is_empty());
+        assert_eq!(by_id("deploy").links.len(), 2);
+        assert!(revision(old, old).unwrap().is_empty());
+
+        let new = "jobs:\n  build: {}\n  test1:\n    needs: build\n  test2:\n    needs: build\n  deploy:\n    needs: [test1, test2, notify]\n  notify: {}\n";
+        let changes = revision(old, new).unwrap();
+        assert_eq!(changes.len(), 1);
+        let change = &changes[0];
+        assert_eq!(change.item().id, "deploy");
+        assert_eq!(change.old.as_ref().unwrap().links.len(), 2);
+        assert_eq!(change.new.as_ref().unwrap().links.len(), 3);
+        assert_eq!(
+            change
+                .new
+                .as_ref()
+                .unwrap()
+                .links
+                .get("notify")
+                .map(String::as_str),
+            Some("notify")
+        );
+    }
+
+    #[test]
+    fn added_lint_to_deploy_edge_is_exactly_one_new_link() {
+        let old = "jobs:\n  lint: {}\n  test: {}\n  deploy:\n    needs: [test]\n";
+        let new = "jobs:\n  lint: {}\n  test: {}\n  deploy:\n    needs: [test, lint]\n";
+        let changes = revision(old, new).unwrap();
+        assert_eq!(changes.len(), 1);
+        let change = &changes[0];
+        assert_eq!(change.old.as_ref().unwrap().id, "deploy");
+        assert_eq!(change.new.as_ref().unwrap().id, "deploy");
+        let old_deploy = change.old.as_ref().unwrap();
+        let new_deploy = change.new.as_ref().unwrap();
+        assert_eq!(new_deploy.links.len(), old_deploy.links.len() + 1);
+        assert!(!old_deploy.links.contains_key("lint"));
+        assert_eq!(
+            new_deploy.links.get("lint").map(String::as_str),
+            Some("lint")
+        );
+        assert_eq!(new_deploy.evidence.get("lint"), Some(&5));
+        assert_eq!(change.side, crate::domain::Side::Right);
+    }
+
+    #[test]
+    fn revision_pairs_reject_missing_cycles_invalid_yaml_and_unsupported_syntax() {
+        let valid = "jobs:\n  build: {}\n  deploy:\n    needs: build\n";
+        let missing = "jobs:\n  build: {}\n  deploy:\n    needs: ghost\n";
+        assert!(revision(valid, missing).unwrap_err().contains("ghost"));
+
+        let cycle = "jobs:\n  a:\n    needs: b\n  b:\n    needs: a\n";
+        assert!(revision(valid, cycle).unwrap_err().contains("cycle"));
+        assert!(revision(cycle, valid).unwrap_err().contains("cycle"));
+
+        let invalid = "jobs:\n  build:\n    needs: [test\n";
+        assert!(revision(valid, invalid).is_err());
+        let anchor = "jobs:\n  a: &job\n    needs: b\n  b: *job\n";
+        assert!(revision(valid, anchor).unwrap_err().contains("Unsupported"));
+        let expression = "jobs:\n  a:\n    needs: ${{ matrix.job }}\n";
+        assert!(
+            revision(valid, expression)
+                .unwrap_err()
+                .contains("non-literal")
+        );
+    }
 }
