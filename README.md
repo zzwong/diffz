@@ -5,7 +5,7 @@ requests, GitLab merge requests, Entire Changes, patch files, and local Git
 comparisons. It is written in Rust with [GPUI](https://www.gpui.rs) and runs on
 x86_64 Linux and Apple Silicon macOS (macOS 15 or newer).
 
-![diffz showing a pull request from rust-lang/cargo](docs/screenshot.png)
+![diffz showing Dependencies alongside the Cargo.lock diff](docs/screenshot.png)
 
 ## Features
 
@@ -36,10 +36,11 @@ x86_64 Linux and Apple Silicon macOS (macOS 15 or newer).
 In this example, six lines moved from `plan.rs` to `release.rs`. Choose
 either end to see the matching lines in the diff.
 
-![Moved code with the six lines selected in release.rs](docs/lenses.png)
+![Moved code with six lines from plan.rs selected in release.rs](docs/lenses.png)
 
-[Watch the local review](docs/lenses.mp4) to follow the move, trace CI job
-dependencies and compare Prisma fields.
+[Watch the local review](docs/lenses.mp4): start on the Lenses overview,
+open Permissions to compare `read` with requested `write` access, draft a
+question on the changed workflow line, then check it in Review preview.
 
 ## Installing
 
