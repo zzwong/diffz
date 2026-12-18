@@ -400,29 +400,53 @@ pub fn extract(text: &str) -> Result<Vec<Entity>, String> {
         groups.entry(key).or_default().push(e);
     }
     let mut out = Vec::new();
-    for (id, mut group) in groups {
-        group.sort_by(|a, b| a.fields.cmp(&b.fields));
+    for (id, group) in groups {
         if group.len() > 1 && group[0].kind == "path" {
             return Err("Ambiguous path package name.".into());
         }
-        let mut item = group[0].clone();
-        item.id = id;
-
-        if group.len() > 1 {
-            let versions = group
-                .iter()
-                .map(|e| format!("{} ({})", e.fields["version"], e.fields["source"]))
-                .collect::<Vec<_>>()
-                .join(", ");
-            item.fields = BTreeMap::from([("version".into(), versions)]);
-            item.evidence.clear();
-            // The comparison spans multiple entries. Do not guess a comment line.
-            item.line = 0;
-            item.end = 0;
-            for e in group {
-                item.links.extend(e.links);
+        let mut item = if group.len() == 1 {
+            group.into_iter().next().unwrap()
+        } else {
+            // Keep the versions in lockfile order. The first entry anchors the
+            // group on a real line; links and evidence cover every version.
+            let first = &group[0];
+            let mut versions: Vec<String> = Vec::new();
+            let mut sources: Vec<String> = Vec::new();
+            let mut links = BTreeMap::new();
+            let mut evidence = BTreeMap::new();
+            for entry in &group {
+                if let Some(version) = entry.fields.get("version")
+                    && !versions.contains(version)
+                {
+                    versions.push(version.clone());
+                }
+                if let Some(source) = entry.fields.get("source")
+                    && !sources.contains(source)
+                {
+                    sources.push(source.clone());
+                }
+                for (key, value) in &entry.links {
+                    links.entry(key.clone()).or_insert_with(|| value.clone());
+                }
+                for (key, &number) in &entry.evidence {
+                    evidence.entry(key.clone()).or_insert(number);
+                }
             }
-        }
+            let mut item = first.clone();
+            item.fields = BTreeMap::new();
+            if !versions.is_empty() {
+                item.fields.insert("version".into(), versions.join(", "));
+            }
+            if !sources.is_empty() {
+                item.fields.insert("source".into(), sources.join(", "));
+            }
+            item.links = links;
+            item.evidence = evidence;
+            item.line = first.line;
+            item.end = first.end.max(first.line);
+            item
+        };
+        item.id = id;
         out.push(item);
     }
     Ok(out)
@@ -766,5 +790,298 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
         assert_eq!(change.item().label, "foo");
         assert_eq!(change.side, crate::domain::Side::Right);
         assert_eq!(change.line, 4);
+    }
+
+    #[test]
+    fn unchanged_lockfile_produces_no_changes() {
+        let lock = r#"[[package]]
+name = "app"
+version = "0.1.0"
+dependencies = ["foo"]
+
+[[package]]
+name = "foo"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "foo"
+version = "2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"#;
+        let before = extract(lock).unwrap();
+        let after = extract(lock).unwrap();
+        assert!(compare(before, after).unwrap().is_empty());
+    }
+
+    #[test]
+    fn multi_version_crates_keep_versions_sources_anchors_and_link_evidence() {
+        let lock = r#"[[package]]
+name = "app"
+version = "0.1.0"
+dependencies = ["foo"]
+
+[[package]]
+name = "foo"
+version = "2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "foo"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"#;
+        let entities = extract(lock).unwrap();
+        let foo = by_label(&entities, "foo");
+        assert_eq!(
+            foo.fields.get("version").map(String::as_str),
+            Some("2.0.0, 1.0.0")
+        );
+        assert_eq!(
+            foo.fields.get("source").map(String::as_str),
+            Some("registry+https://github.com/rust-lang/crates.io-index")
+        );
+        assert!(foo.line > 0 && foo.end >= foo.line);
+        assert_eq!(foo.evidence.get("version"), Some(&8));
+        assert_eq!(foo.evidence.get("source"), Some(&9));
+        assert_eq!(
+            foo.links.get("path:app").map(String::as_str),
+            Some("path:app")
+        );
+        assert_eq!(foo.evidence.get("path:app"), Some(&4));
+    }
+
+    #[test]
+    fn multi_version_distinct_sources_are_listed_separately_from_versions() {
+        let lock = r#"[[package]]
+name = "foo"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "foo"
+version = "2.0.0"
+source = "git+https://example.test/foo"
+"#;
+        let entities = extract(lock).unwrap();
+        let foo = by_label(&entities, "foo");
+        assert_eq!(
+            foo.fields.get("version").map(String::as_str),
+            Some("1.0.0, 2.0.0")
+        );
+        assert_eq!(
+            foo.fields.get("source").map(String::as_str),
+            Some(
+                "registry+https://github.com/rust-lang/crates.io-index, git+https://example.test/foo"
+            )
+        );
+    }
+
+    #[test]
+    fn multi_version_bump_reports_actual_old_and_new_values() {
+        let before = r#"[[package]]
+name = "foo"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "foo"
+version = "2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"#;
+        let after = before.replace("version = \"2.0.0\"", "version = \"2.1.0\"");
+        let changes = compare(extract(before).unwrap(), extract(&after).unwrap()).unwrap();
+        assert_eq!(changes.len(), 1);
+        let change = &changes[0];
+        assert_eq!(change.item().label, "foo");
+        assert_eq!(
+            change
+                .old
+                .as_ref()
+                .unwrap()
+                .fields
+                .get("version")
+                .map(String::as_str),
+            Some("1.0.0, 2.0.0")
+        );
+        assert_eq!(
+            change
+                .new
+                .as_ref()
+                .unwrap()
+                .fields
+                .get("version")
+                .map(String::as_str),
+            Some("1.0.0, 2.1.0")
+        );
+        assert_eq!(change.side, crate::domain::Side::Right);
+        assert!(change.line > 0);
+    }
+
+    #[test]
+    fn source_only_change_keeps_the_version_and_reports_both_sources() {
+        let before = r#"[[package]]
+name = "foo"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"#;
+        let after = r#"[[package]]
+name = "foo"
+version = "1.0.0"
+source = "git+https://example.test/foo"
+"#;
+        let changes = compare(extract(before).unwrap(), extract(after).unwrap()).unwrap();
+        assert_eq!(changes.len(), 1);
+        let change = &changes[0];
+        assert_eq!(change.item().label, "foo");
+        assert_eq!(
+            change
+                .old
+                .as_ref()
+                .unwrap()
+                .fields
+                .get("version")
+                .map(String::as_str),
+            Some("1.0.0")
+        );
+        assert_eq!(
+            change
+                .new
+                .as_ref()
+                .unwrap()
+                .fields
+                .get("version")
+                .map(String::as_str),
+            Some("1.0.0")
+        );
+        assert_eq!(
+            change
+                .old
+                .as_ref()
+                .unwrap()
+                .fields
+                .get("source")
+                .map(String::as_str),
+            Some("registry+https://github.com/rust-lang/crates.io-index")
+        );
+        assert_eq!(
+            change
+                .new
+                .as_ref()
+                .unwrap()
+                .fields
+                .get("source")
+                .map(String::as_str),
+            Some("git+https://example.test/foo")
+        );
+        assert_eq!(change.line, 4);
+        assert_eq!(change.side, crate::domain::Side::Right);
+    }
+
+    #[test]
+    fn vendored_path_crate_and_workspace_member_are_neither_labeled_workspace() {
+        let lock = r#"[[package]]
+name = "workspace-member"
+version = "0.1.0"
+dependencies = ["vendored"]
+
+[[package]]
+name = "vendored"
+version = "0.2.0"
+dependencies = ["serde"]
+
+[[package]]
+name = "serde"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"#;
+        let entities = extract(lock).unwrap();
+        for name in ["workspace-member", "vendored"] {
+            let entity = by_label(&entities, name);
+            assert_eq!(entity.kind, "path");
+            assert!(!entity.fields.contains_key("source"));
+            assert!(!entity.label.to_lowercase().contains("workspace member"));
+            assert!(
+                !entity
+                    .fields
+                    .values()
+                    .any(|value| value.to_lowercase().contains("workspace member"))
+            );
+        }
+        let serde = by_label(&entities, "serde");
+        assert!(serde.links.contains_key("path:vendored"));
+    }
+
+    #[test]
+    fn multi_version_link_only_change_keeps_the_dependency_line() {
+        let before = r#"[[package]]
+name = "app"
+version = "0.1.0"
+
+[[package]]
+name = "foo"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "foo"
+version = "2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"#;
+        let after = r#"[[package]]
+name = "app"
+version = "0.1.0"
+dependencies = ["foo 2.0.0"]
+
+[[package]]
+name = "foo"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "foo"
+version = "2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"#;
+        let changes = compare(extract(before).unwrap(), extract(after).unwrap()).unwrap();
+        assert_eq!(changes.len(), 1);
+        let change = &changes[0];
+        assert_eq!(change.item().label, "foo");
+        assert_eq!(change.side, crate::domain::Side::Right);
+        assert_eq!(change.line, 4);
+        assert!(change.old.as_ref().unwrap().links.is_empty());
+        assert!(change.new.as_ref().unwrap().links.contains_key("path:app"));
+    }
+
+    #[test]
+    fn thousand_package_lockfile_parses_and_compares_quickly() {
+        let mut lock = String::from(
+            "version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\n",
+        );
+        for i in 0..1000 {
+            lock.push_str(&format!(" \"crate{i:04}\",\n"));
+        }
+        lock.push_str("]\n");
+        for i in 0..1000 {
+            lock.push_str(&format!(
+                "\n[[package]]\nname = \"crate{i:04}\"\nversion = \"1.0.{i}\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
+            ));
+        }
+        let start = std::time::Instant::now();
+        let before = extract(&lock).unwrap();
+        assert_eq!(before.len(), 1001);
+        let after = extract(&lock.replace(
+            "name = \"crate0500\"\nversion = \"1.0.500\"",
+            "name = \"crate0500\"\nversion = \"1.0.501\"",
+        ))
+        .unwrap();
+        let changes = compare(before, after).unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].item().label, "crate0500");
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "lockfile pair took {:?}",
+            start.elapsed()
+        );
     }
 }
