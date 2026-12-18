@@ -25,6 +25,13 @@ pub struct RowColors {
     pub weight: FontWeight,
 }
 
+impl RowColors {
+    /// Apply the solved row weight to a custom row element outside `ListRow`.
+    pub fn apply_weight<E: Styled>(self, el: E) -> E {
+        el.font_weight(self.weight)
+    }
+}
+
 /// How a row looks for its cursor, current and enabled state. The cursor look wins when a
 /// row is both, and the row keeps Semibold from being current.
 pub fn row_colors(

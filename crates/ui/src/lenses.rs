@@ -24,6 +24,7 @@ use gpui_kit::base::TestTextExt as _;
 use gpui_kit::{component::StyledExt, prelude::*, *};
 use std::collections::{HashMap, HashSet};
 
+#[cfg(feature = "syntax")]
 type ApiImpacts = HashMap<(Option<String>, Option<String>), (&'static str, String)>;
 
 #[derive(Default)]

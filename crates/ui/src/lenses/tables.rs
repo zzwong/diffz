@@ -54,7 +54,7 @@ impl Workbench {
                     .h_flex()
                     .rounded_md()
                     .text_color(colors.title)
-                    .font_weight(colors.weight)
+                    .map(|d| colors.apply_weight(d))
                     .when_some(colors.fill, |d, fill| d.bg(fill))
                     .when_some(colors.hover, |d, hover| d.hover(move |s| s.bg(hover)))
                     .child(
@@ -211,7 +211,7 @@ impl Workbench {
                     .rounded_md()
                     .cursor_pointer()
                     .text_color(colors.title)
-                    .font_weight(colors.weight)
+                    .map(|d| colors.apply_weight(d))
                     .when_some(colors.fill, |d, fill| d.bg(fill))
                     .when_some(colors.hover, |d, hover| d.hover(move |s| s.bg(hover)))
                     .on_click(
