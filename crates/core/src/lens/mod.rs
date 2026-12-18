@@ -173,7 +173,9 @@ impl Lens for Patch {
             Self::Provenance => (
                 "provenance",
                 "Provenance",
-                "Trailers link commits to agents. They cannot establish who wrote a line.",
+                "Trailers link commits to agents and cannot prove who wrote a line. A truncated \
+                 commit list covers only the loaded commits, so agent counts and the agent-only \
+                 filter reflect only those commits.",
             ),
         };
         Spec { id, title, limits }
@@ -206,16 +208,17 @@ impl Lens for Patch {
                 )
             }
             Self::Moves => {
-                let mut lines = 0;
+                let mut lines = 0usize;
                 for (a, b, n) in moves::detect(s, cancel) {
-                    lines += n;
+                    lines += n as usize;
                     marks.push(Mark::Move(a, b, n))
                 }
                 if marks.is_empty() {
                     return Ok(None);
                 }
                 format!(
-                    "{lines} lines in {}",
+                    "{} in {}",
+                    crate::plural::count(lines, "line", "lines"),
                     crate::plural::count(marks.len(), "block", "blocks")
                 )
             }
@@ -223,6 +226,9 @@ impl Lens for Patch {
                 let Some(list) = &s.overview.commits else {
                     return Ok(None);
                 };
+                if list.commits.is_empty() {
+                    return Ok(None);
+                }
                 let entries: Vec<_> = s
                     .patch
                     .files
@@ -241,25 +247,219 @@ impl Lens for Patch {
                 }
                 for (id, _, _) in entries {
                     let hits = touches.remove(&id).unwrap_or_default();
-                    marks.push(Mark::Touch(id, hits));
+                    if !hits.is_empty() {
+                        marks.push(Mark::Touch(id, hits));
+                    }
                 }
                 let agents = list
                     .commits
                     .iter()
                     .filter(|c| !c.chips().is_empty())
                     .count();
+                let commits = crate::plural::count(list.commits.len(), "commit", "commits");
                 format!(
-                    "{}{} of {} commits carry agent trailers",
+                    "{}{} of {} {} agent trailers",
                     if list.truncated {
                         "Partial history · "
                     } else {
                         ""
                     },
                     agents,
-                    list.commits.len()
+                    commits,
+                    if list.commits.len() == 1 {
+                        "carries"
+                    } else {
+                        "carry"
+                    },
                 )
             }
         };
         Ok(Some(Found { marks, summary }))
+    }
+}
+
+#[cfg(test)]
+mod provenance_tests {
+    use super::*;
+    use crate::commits::{CommitFile, CommitInfo, CommitList, Trailer};
+
+    fn snapshot(diff: &str) -> Snapshot {
+        let patch = crate::patch::parse_patch(diff.as_bytes(), Default::default()).unwrap();
+        Snapshot::new("t".into(), patch, None, vec![])
+    }
+
+    fn one_file(path: &str) -> Snapshot {
+        snapshot(&format!(
+            "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-old\n+new\n"
+        ))
+    }
+
+    fn commit(
+        sha: &str,
+        parent: Option<&str>,
+        files: &[(&str, Option<&str>)],
+        trailers: &[(&str, &str)],
+    ) -> CommitInfo {
+        CommitInfo {
+            sha: sha.into(),
+            parent: parent.map(Into::into),
+            other_parents: vec![],
+            subject: format!("commit {sha}"),
+            trailers: trailers
+                .iter()
+                .map(|(key, value)| Trailer {
+                    key: (*key).into(),
+                    value: (*value).into(),
+                })
+                .collect(),
+            files: files
+                .iter()
+                .map(|(path, previous)| CommitFile {
+                    path: (*path).into(),
+                    previous: previous.map(Into::into),
+                    added: false,
+                    deleted: false,
+                })
+                .collect(),
+        }
+    }
+
+    fn with_commits(mut s: Snapshot, commits: Vec<CommitInfo>, truncated: bool) -> Snapshot {
+        s.overview.commits = Some(CommitList {
+            commits,
+            truncated,
+            root: None,
+        });
+        s
+    }
+
+    fn report(s: &Snapshot) -> Report {
+        run(
+            &Patch::Provenance,
+            s,
+            rows(s),
+            ROW_CAP,
+            &Cancellation::default(),
+        )
+    }
+
+    #[test]
+    fn recognised_trailers_are_counted_and_unknown_or_missing_ones_are_not() {
+        let s = with_commits(
+            one_file("a.txt"),
+            vec![
+                commit(
+                    "c1",
+                    None,
+                    &[("a.txt", None)],
+                    &[("Entire-Checkpoint", "a1b2")],
+                ),
+                commit(
+                    "c2",
+                    Some("c1"),
+                    &[("a.txt", None)],
+                    &[("Amp-Thread-ID", "T-1")],
+                ),
+                commit(
+                    "c3",
+                    Some("c2"),
+                    &[("a.txt", None)],
+                    &[("Co-authored-by", "Someone")],
+                ),
+                commit("c4", Some("c3"), &[("a.txt", None)], &[]),
+            ],
+            false,
+        );
+        let report = report(&s);
+        assert_eq!(report.state, State::Ready);
+        assert_eq!(report.summary, "2 of 4 commits carry agent trailers");
+        assert!(matches!(report.marks.as_slice(), [Mark::Touch(_, hits)] if hits == &[0, 1, 2, 3]));
+    }
+
+    #[test]
+    fn a_renamed_file_is_tagged_under_its_new_path() {
+        let s = snapshot(
+            "diff --git a/old.rs b/new.rs\nsimilarity index 90%\nrename from old.rs\nrename to new.rs\n--- a/old.rs\n+++ b/new.rs\n@@ -1 +1 @@\n-old\n+new\n",
+        );
+        let id = s.patch.files[0].id.clone();
+        assert_eq!(s.patch.files[0].display_path(), "new.rs");
+        let s = with_commits(
+            s,
+            vec![
+                commit("c1", None, &[("old.rs", None)], &[]),
+                commit("c2", Some("c1"), &[("new.rs", Some("old.rs"))], &[]),
+            ],
+            false,
+        );
+        let report = report(&s);
+        assert_eq!(report.marks, [Mark::Touch(id, vec![0, 1])]);
+    }
+
+    #[test]
+    fn a_truncated_commit_list_marks_partial_history() {
+        let s = with_commits(
+            one_file("a.txt"),
+            vec![commit(
+                "c1",
+                None,
+                &[("a.txt", None)],
+                &[("Entire-Checkpoint", "a1b2")],
+            )],
+            true,
+        );
+        let report = report(&s);
+        assert_eq!(report.state, State::Ready);
+        assert_eq!(
+            report.summary,
+            "Partial history · 1 of 1 commit carries agent trailers"
+        );
+        let limits = Patch::Provenance.spec().limits;
+        assert!(limits.contains("truncated commit list"));
+        assert!(limits.contains("loaded commits"));
+        assert!(limits.contains("agent-only filter"));
+        assert!(limits.contains("cannot prove who wrote a line"));
+        assert_eq!(report.limits, [limits]);
+    }
+
+    #[test]
+    fn no_commit_list_and_an_empty_commit_list_are_not_applicable() {
+        let s = one_file("a.txt");
+        let absent = report(&s);
+        assert_eq!(absent.state, State::NotApplicable);
+        assert!(absent.summary.is_empty());
+        assert!(absent.marks.is_empty());
+        let s = with_commits(s, vec![], false);
+        let empty = report(&s);
+        assert_eq!(empty.state, State::NotApplicable);
+        assert!(empty.summary.is_empty());
+        assert!(empty.marks.is_empty());
+    }
+
+    #[test]
+    fn untouched_files_do_not_get_a_touch_mark() {
+        let s = snapshot(
+            "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\ndiff --git a/b.txt b/b.txt\n--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-old\n+new\n",
+        );
+        let id = |path: &str| {
+            s.patch
+                .files
+                .iter()
+                .find(|f| f.display_path() == path)
+                .unwrap()
+                .id
+                .clone()
+        };
+        let (a, b) = (id("a.txt"), id("b.txt"));
+        let s = with_commits(s, vec![commit("c1", None, &[("a.txt", None)], &[])], false);
+        let report = report(&s);
+        assert_eq!(report.state, State::Ready);
+        assert_eq!(report.marks, [Mark::Touch(a, vec![0])]);
+        assert!(
+            !report
+                .marks
+                .iter()
+                .any(|mark| matches!(mark, Mark::Touch(id, _) if *id == b))
+        );
+        assert_eq!(report.summary, "0 of 1 commit carries agent trailers");
     }
 }
