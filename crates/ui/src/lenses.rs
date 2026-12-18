@@ -176,7 +176,26 @@ impl Workbench {
                 .lenses
                 .folds
                 .get(id)
-                .is_some_and(|v| v.iter().any(|(i, k)| *i == h && *k != Reason::Rewrapped))
+                .is_some_and(|v| v.iter().any(|(i, k)| *i == h && k.default_folded()))
+    }
+    pub(crate) fn format_only_file(&self, file: &diffz_core::domain::FileChange) -> bool {
+        if !self.enabled("noise") || self.noise_file(&file.id) {
+            return false;
+        }
+        let Some(marks) = self.lenses.folds.get(&file.id) else {
+            return false;
+        };
+        diffz_core::lens::noise::is_format_only(
+            file,
+            marks.iter().filter_map(|(h, r)| h.map(|i| (i, *r))),
+        )
+    }
+    pub(crate) fn fold_reason(&self, id: &FileId, h: Option<usize>) -> Option<Reason> {
+        self.lenses
+            .folds
+            .get(id)?
+            .iter()
+            .find_map(|(i, r)| (*i == h).then_some(*r))
     }
     pub(crate) fn apply_folds(&self) {
         let (Some(v), Some(id)) = (&self.viewport, self.selected_id()) else {
@@ -211,8 +230,21 @@ impl Workbench {
             }
         }
     }
-    fn expand(&mut self, id: &FileId, h: Option<usize>) {
+    pub(crate) fn expand(&mut self, id: &FileId, h: Option<usize>) {
         self.lenses.expanded.insert((id.clone(), h));
+        self.apply_folds();
+    }
+    pub(crate) fn expand_all_in_file(&mut self, id: &FileId) {
+        let keys: Vec<_> = self
+            .lenses
+            .folds
+            .get(id)
+            .into_iter()
+            .flatten()
+            .map(|(h, _)| (id.clone(), *h))
+            .collect();
+        self.lenses.expanded.extend(keys);
+        self.lenses.expanded.insert((id.clone(), None));
         self.apply_folds();
     }
     pub(crate) fn show_lenses(&mut self, w: &mut Window, cx: &mut Context<Self>) {
