@@ -129,6 +129,9 @@ pub fn backdrop() -> gpui_kit::Hsla {
 /// Widths of a modal overlay, and the range an anchored one takes by its content.
 pub const PICKER_WIDTH: Pixels = px(560.);
 pub const SHEET_WIDTH: Pixels = px(680.);
+/// The least pane width that keeps the schema relation map beside the selectable
+/// field and relation detail rows. Narrower panes show the list and detail rows.
+pub const SCHEMA_MAP_MIN_WIDTH: Pixels = px(420.);
 /// Room for a size grid, two steppers and the menu and form insets.
 pub const FLOATING_MIN_WIDTH: Pixels = px(320.);
 pub const ANCHORED_MIN_WIDTH: Pixels = px(240.);
