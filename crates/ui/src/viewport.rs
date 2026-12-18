@@ -17,6 +17,7 @@ use diffz_core::{
     anchor::ViewportAnchor,
     domain::*,
     height_index::HeightIndex,
+    lens::noise::Reason,
     patch::RowKind,
     presentation::{self, Cell, DisplayRow},
     syntax::Span,
@@ -275,6 +276,8 @@ pub struct Viewport {
     stacked_numbers: bool,
     /// Byte range on the anchored line to reveal horizontally; `restore_anchor` clears it.
     focus: Option<Range<usize>>,
+    /// `reveal` or a click on a fold notice had to clear folds to show a hidden line.
+    folds_cleared: bool,
 }
 impl Viewport {
     // An active preview and the next file share the same payload budget.
@@ -385,6 +388,7 @@ impl Viewport {
             dirty: true,
             pending_anchor: false,
             focus: None,
+            folds_cleared: false,
             pending_scroll: 0.0,
             cache: HashMap::new(),
             cache_bytes: 0,
@@ -399,12 +403,33 @@ impl Viewport {
     }
     pub fn select_at(&mut self, position: Point<Pixels>) -> Option<SourcePoint> {
         self.hunk_target = None;
+        if self.rows.is_whole() && self.whole_notice_hit(position) {
+            self.clear_folds();
+            self.selection = None;
+            return None;
+        }
         let point = self.hit(position);
         self.selection = point.as_ref().map(|point| SourceSelection {
             start: point.clone(),
             end: point.clone(),
         });
         point
+    }
+    fn whole_notice_hit(&self, position: Point<Pixels>) -> bool {
+        let Some(frame) = &self.last else {
+            return false;
+        };
+        if !frame.bounds.contains(&position)
+            || self.hit_scrollbar(position).is_some()
+            || self.hit_horizontal_scrollbar(position).is_some()
+        {
+            return false;
+        }
+        let y = f32::from(position.y - frame.bounds.top());
+        frame
+            .rows
+            .iter()
+            .any(|p| y >= p.y && y < p.y + p.row.height)
     }
     pub fn configure(&mut self, split: bool, wrap: bool, font_size: f32) {
         if split != self.split {
@@ -420,6 +445,7 @@ impl Viewport {
         if !self.rows.set_folds(whole, hunks) {
             return;
         }
+        self.folds_cleared = false;
         let whole = self.rows.is_whole();
         if whole && !was_whole {
             self.folded_expansion = Some(std::mem::take(&mut self.expanded));
@@ -429,16 +455,45 @@ impl Viewport {
         self.reset_fold_geometry();
     }
 
+    /// Supply the noise lens's reasons for the current folds so labels explain why
+    /// a file or hunk is hidden. Folds themselves are applied by `set_folds`.
+    pub(crate) fn set_fold_info(&mut self, whole: Option<Reason>, hunks: &[(usize, Reason)]) {
+        if self.rows.set_fold_info(whole, hunks) {
+            self.reset_fold_geometry();
+        }
+    }
+
     fn clear_folds(&mut self) -> bool {
         let was_whole = self.rows.is_whole();
         if !self.rows.set_folds(false, &[]) {
             return false;
         }
+        self.rows.set_fold_info(None, &[]);
         if was_whole {
             self.expanded = self.folded_expansion.take().unwrap_or_default();
         }
         self.reset_fold_geometry();
+        self.folds_cleared = true;
         true
+    }
+
+    pub(crate) fn take_folds_cleared(&mut self) -> bool {
+        std::mem::take(&mut self.folds_cleared)
+    }
+
+    /// Which fold Enter or Right would reveal at the current keyboard position.
+    pub(crate) fn fold_target(&self) -> Option<Option<usize>> {
+        if self.rows.is_whole() {
+            return Some(None);
+        }
+        let row = self.hunk_target?;
+        let h = self.rows.folded_hunk_at(row)?;
+        let active_selection = self.selection.as_ref().is_some_and(|s| {
+            s.start.snapshot == self.snapshot.id
+                && s.start.file == self.file
+                && self.rows.position(s.start.side, s.start.line).is_some()
+        });
+        (!active_selection).then_some(Some(h))
     }
 
     fn reset_fold_geometry(&mut self) {
@@ -1244,7 +1299,7 @@ mod context_tests {
 
 #[cfg(test)]
 mod fold_tests {
-    use super::Viewport;
+    use super::{Reason, Viewport};
     use diffz_core::{
         domain::{Side, Snapshot, SourcePoint},
         patch::parse_patch,
@@ -1294,15 +1349,15 @@ mod fold_tests {
             let first = hunk_label(&v, 0);
             let second = hunk_label(&v, 1);
             assert!(first.starts_with("@@ -1,2 +1,2 @@ first"));
-            assert!(first.ends_with(" · Whitespace only"));
+            assert!(first.ends_with(" · Whitespace only · Folded"));
             assert!(second.starts_with("@@ -10,2 +10,2 @@ second"));
-            assert!(second.ends_with(" · Whitespace only"));
+            assert!(second.ends_with(" · Whitespace only · Folded"));
             assert!(v.rows.get(&v.snapshot, 2).is_none());
             assert_eq!(v.rows.position(Side::Left, 1), None);
             assert_eq!(v.rows.position(Side::Right, 10), None);
 
             v.set_folds(false, &[0]);
-            assert!(hunk_label(&v, 0).ends_with(" · Whitespace only"));
+            assert!(hunk_label(&v, 0).ends_with(" · Whitespace only · Folded"));
             assert!(!hunk_label(&v, 1).contains("Whitespace only"));
             let (row, painted) = v.rows.position(Side::Left, 10).unwrap();
             assert_eq!(row, 2);
@@ -1324,7 +1379,7 @@ mod fold_tests {
                 assert_eq!(
                     v.rows.get(&v.snapshot, 0),
                     Some(presentation::DisplayRow::Notice(
-                        "Folded file · Show Lines".into()
+                        "Folded file · +2 −2 · Show Lines".into()
                     ))
                 );
             }
@@ -1347,6 +1402,42 @@ mod fold_tests {
             assert_eq!(v.rows.headers(), [0, 4]);
             assert!(!hunk_label(&v, 0).contains("Whitespace only"));
         }
+    }
+
+    #[test]
+    fn folded_file_notice_names_reason_counts_and_reports_target() {
+        let snapshot = Arc::new(Snapshot::new(
+            "fold".into(),
+            parse_patch(
+                b"diff --git a/Cargo.lock b/Cargo.lock\n--- a/Cargo.lock\n+++ b/Cargo.lock\n@@ -1 +1 @@\n-old\n+new\n",
+                Default::default(),
+            )
+            .unwrap(),
+            None,
+            vec![],
+        ));
+        let file = snapshot.patch.files[0].id.clone();
+        let mut v = Viewport::new(snapshot, file, false, false, 14., "Menlo".into(), None);
+        v.set_folds(true, &[]);
+        v.set_fold_info(Some(Reason::Lockfile), &[]);
+        assert_eq!(
+            v.rows.get(&v.snapshot, 0),
+            Some(presentation::DisplayRow::Notice(
+                "Lockfile · +1 −1 · Show Lines".into()
+            ))
+        );
+        assert_eq!(v.fold_target(), Some(None));
+        v.reveal(point(&v, Side::Right, 1));
+        assert_eq!(v.rows.len(), 3);
+        assert!(v.take_folds_cleared());
+        assert!(!v.take_folds_cleared());
+    }
+
+    #[test]
+    fn re_wrapped_hunk_is_labelled_through_fold_info() {
+        let mut v = viewport(false);
+        v.set_fold_info(None, &[(0, Reason::Rewrapped)]);
+        assert!(hunk_label(&v, 0).ends_with(" · Re-wrapped"));
     }
 
     #[test]
@@ -1387,7 +1478,7 @@ mod fold_tests {
         v.set_folds(false, &[0]);
         assert_eq!(v.rows.len(), 6);
         assert_eq!(v.rows.headers(), [0, 1]);
-        assert!(hunk_label(&v, 0).ends_with(" · Whitespace only"));
+        assert!(hunk_label(&v, 0).ends_with(" · Whitespace only · Folded"));
         assert!(!hunk_label(&v, 1).contains("Whitespace only"));
         assert_eq!(v.rows.position(Side::Right, 9), Some((2, Side::Right)));
         v.configure(true, true, 18.0);
@@ -1395,7 +1486,7 @@ mod fold_tests {
         assert!(v.expanded.is_empty());
         assert_eq!(v.rows.len(), 4);
         assert_eq!(v.rows.headers(), [0, 1]);
-        assert!(hunk_label(&v, 0).ends_with(" · Whitespace only"));
+        assert!(hunk_label(&v, 0).ends_with(" · Whitespace only · Folded"));
         assert_eq!(v.rows.position(Side::Left, 10), Some((2, Side::Left)));
 
         let mut whole = viewport(false);
@@ -1406,7 +1497,7 @@ mod fold_tests {
         assert_eq!(
             whole.rows.get(&whole.snapshot, 0),
             Some(presentation::DisplayRow::Notice(
-                "Folded file · Show Lines".into()
+                "Folded file · +2 −2 · Show Lines".into()
             ))
         );
         assert!(whole.rows.headers().is_empty());

@@ -1,5 +1,228 @@
 use super::model::Entity;
 use std::collections::{BTreeMap, HashSet};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignatureImpact {
+    pub label: &'static str,
+    pub reason: String,
+}
+
+/// Classify a public function signature change in caller-facing terms.
+///
+/// The signatures are the canonical strings stored in an API entity. Missing
+/// sides represent an added or removed declaration.
+pub fn impact(old_sig: Option<&str>, new_sig: Option<&str>) -> SignatureImpact {
+    match (old_sig, new_sig) {
+        (None, None) => SignatureImpact {
+            label: "Unchanged",
+            reason: "Signature is unchanged.".into(),
+        },
+        (None, Some(_)) => SignatureImpact {
+            label: "Added",
+            reason: "New public function; existing callers are unaffected.".into(),
+        },
+        (Some(_), None) => SignatureImpact {
+            label: "Potentially breaking",
+            reason: "Existing callers can no longer call this function.".into(),
+        },
+        (Some(old), Some(new)) => {
+            if old == new {
+                return SignatureImpact {
+                    label: "Unchanged",
+                    reason: "Signature is unchanged.".into(),
+                };
+            }
+            let reasons = signature_reasons(old, new);
+            if reasons.len() == 1 && reasons[0] == "Parameter name changed" {
+                return SignatureImpact {
+                    label: "Non-breaking",
+                    reason: "Parameter renamed; callers are unaffected.".into(),
+                };
+            }
+            let detail = if reasons.is_empty() {
+                "Signature changed".to_string()
+            } else {
+                reasons.join("; ")
+            };
+            SignatureImpact {
+                label: "Potentially breaking",
+                reason: format!(
+                    "{detail}. Existing callers must be updated to match the new signature."
+                ),
+            }
+        }
+    }
+}
+
+pub fn describe_change(old_sig: Option<&str>, new_sig: Option<&str>) -> (&'static str, String) {
+    let impact = impact(old_sig, new_sig);
+    (impact.label, impact.reason)
+}
+
+struct ParsedSignature {
+    visibility: String,
+    qualifiers: String,
+    name: String,
+    generics: String,
+    params: Vec<SignatureParam>,
+    return_type: String,
+}
+
+struct SignatureParam {
+    name: String,
+    ty: String,
+}
+
+fn signature_reasons(old: &str, new: &str) -> Vec<&'static str> {
+    let Some(old) = parse_signature(old) else {
+        return vec!["Signature changed"];
+    };
+    let Some(new) = parse_signature(new) else {
+        return vec!["Signature changed"];
+    };
+    let mut reasons = Vec::new();
+    let mut push = |reason: &'static str| {
+        if !reasons.contains(&reason) {
+            reasons.push(reason);
+        }
+    };
+    if old.name != new.name {
+        push("Function name changed");
+    }
+    if old.visibility != new.visibility || old.qualifiers != new.qualifiers {
+        push("Function qualifiers changed");
+    }
+    if old.generics != new.generics {
+        push("Generic signature changed");
+    }
+    if old.params.len() == new.params.len() {
+        for (a, b) in old.params.iter().zip(&new.params) {
+            if a.ty != b.ty {
+                push("Parameter type changed");
+            } else if a.name != b.name {
+                push("Parameter name changed");
+            }
+        }
+    } else {
+        let mut matched = vec![false; new.params.len()];
+        for a in &old.params {
+            if let Some((i, b)) = new
+                .params
+                .iter()
+                .enumerate()
+                .find(|(i, b)| !matched[*i] && b.name == a.name)
+            {
+                matched[i] = true;
+                if a.ty != b.ty {
+                    push("Parameter type changed");
+                }
+            } else {
+                push("Parameter removed");
+            }
+        }
+        if matched.iter().any(|m| !*m) {
+            push("Required parameter added");
+        }
+    }
+    if old.return_type != new.return_type {
+        push("Return type changed");
+    }
+    reasons
+}
+
+fn parse_signature(sig: &str) -> Option<ParsedSignature> {
+    let source = format!("{sig} {{}}");
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(&tree_sitter_rust::LANGUAGE.into())
+        .ok()?;
+    let tree = parser.parse(&source, None)?;
+    let root = tree.root_node();
+    if root.has_error() {
+        return None;
+    }
+    let mut cursor = root.walk();
+    let func = root
+        .named_children(&mut cursor)
+        .find(|node| node.kind() == "function_item")?;
+    let canon = |node: tree_sitter::Node<'_>| {
+        rust::canonical_tokens(func, node.start_byte(), node.end_byte(), &source)
+    };
+    let child = |kind: &str| {
+        let mut cursor = func.walk();
+        func.children(&mut cursor).find(|node| node.kind() == kind)
+    };
+    let visibility = child("visibility_modifier").map(canon).unwrap_or_default();
+    let qualifiers = child("function_modifiers").map(canon).unwrap_or_default();
+    let name = func
+        .child_by_field_name("name")
+        .map(canon)
+        .unwrap_or_default();
+    let type_parameters = func
+        .child_by_field_name("type_parameters")
+        .map(canon)
+        .unwrap_or_default();
+    let where_clause = child("where_clause").map(canon).unwrap_or_default();
+    let generics = format!("{type_parameters} {where_clause}")
+        .trim()
+        .to_string();
+    let mut params = Vec::new();
+    if let Some(parameters) = func.child_by_field_name("parameters") {
+        let mut cursor = parameters.walk();
+        for param in parameters.named_children(&mut cursor) {
+            match param.kind() {
+                "parameter" => {
+                    let param_name = param
+                        .child_by_field_name("pattern")
+                        .map(canon)
+                        .unwrap_or_default();
+                    let ty = param
+                        .child_by_field_name("type")
+                        .map(canon)
+                        .unwrap_or_default();
+                    params.push(SignatureParam {
+                        name: param_name,
+                        ty,
+                    });
+                }
+                "self_parameter" => {
+                    let ty = canon(param);
+                    params.push(SignatureParam {
+                        name: "self".into(),
+                        ty,
+                    });
+                }
+                "variadic_parameter" => {
+                    let ty = canon(param);
+                    params.push(SignatureParam {
+                        name: "...".into(),
+                        ty,
+                    });
+                }
+                _ => {
+                    let full = canon(param);
+                    params.push(SignatureParam {
+                        name: full.clone(),
+                        ty: full,
+                    });
+                }
+            }
+        }
+    }
+    let return_type = match func.child_by_field_name("return_type") {
+        Some(node) => canon(node),
+        None => "()".into(),
+    };
+    Some(ParsedSignature {
+        visibility,
+        qualifiers,
+        name,
+        generics,
+        params,
+        return_type,
+    })
+}
+
 pub fn extract(text: &str) -> Result<Vec<Entity>, String> {
     rust::extract(text)
 }
@@ -51,13 +274,15 @@ mod rust {
             if !used.insert(id.clone()) {
                 return Err("Ambiguous public function name.".into());
             }
+            let signature_line = line_of(text, sig_start);
+            let signature_end_line = signature_end_line(text, sig_start, body_start);
             let mut fields = BTreeMap::new();
             fields.insert("name".into(), name.to_string());
             fields.insert("signature".into(), signature);
             fields.insert("visibility".into(), visibility_text);
             let mut evidence = BTreeMap::new();
             evidence.insert("name".into(), name_node.start_position().row as u32 + 1);
-            evidence.insert("signature".into(), child.start_position().row as u32 + 1);
+            evidence.insert("signature".into(), signature_line);
             evidence.insert(
                 "visibility".into(),
                 visibility.start_position().row as u32 + 1,
@@ -68,13 +293,8 @@ mod rust {
                 label: name.to_string(),
                 fields,
                 links: BTreeMap::new(),
-                line: child.start_position().row as u32 + 1,
-                end: child
-                    .child_by_field_name("body")
-                    .unwrap_or(child)
-                    .start_position()
-                    .row as u32
-                    + 1,
+                line: signature_line,
+                end: signature_end_line,
                 evidence,
             });
         }
@@ -83,6 +303,24 @@ mod rust {
 
     fn slice<'a>(text: &'a str, node: Node<'_>) -> &'a str {
         &text[node.start_byte()..node.end_byte()]
+    }
+
+    fn line_of(text: &str, byte: usize) -> u32 {
+        text.as_bytes()[..byte.min(text.len())]
+            .iter()
+            .filter(|&&b| b == b'\n')
+            .count() as u32
+            + 1
+    }
+
+    fn signature_end_line(text: &str, sig_start: usize, body_start: usize) -> u32 {
+        let end = body_start.max(sig_start).min(text.len());
+        let slice = &text[sig_start..end];
+        let trimmed = slice.trim_end();
+        if trimmed.is_empty() {
+            return line_of(text, sig_start);
+        }
+        line_of(text, sig_start + trimmed.len() - 1)
     }
 
     fn direct_child<'tree>(node: Node<'tree>, kind: &str) -> Option<Node<'tree>> {
@@ -111,7 +349,7 @@ mod rust {
         start
     }
 
-    fn canonical_tokens(node: Node<'_>, start: usize, end: usize, text: &str) -> String {
+    pub(super) fn canonical_tokens(node: Node<'_>, start: usize, end: usize, text: &str) -> String {
         let mut tokens = Vec::new();
         collect_tokens(node, start, end, text, &mut tokens);
         join_tokens(&tokens)
@@ -295,5 +533,192 @@ impl Ignored {
     #[test]
     fn malformed_rust_is_an_error() {
         assert!(extract("pub fn broken(").is_err());
+    }
+
+    fn revision(old: &str, new: &str) -> Vec<crate::lens::model::Change> {
+        crate::lens::model::compare(extract(old).unwrap(), extract(new).unwrap()).unwrap()
+    }
+
+    fn signature(entity: &Entity) -> &str {
+        entity.fields.get("signature").map(String::as_str).unwrap()
+    }
+
+    #[test]
+    fn impact_classifies_added_and_removed_functions() {
+        let added = impact(None, Some("pub fn open()"));
+        assert_eq!(added.label, "Added");
+        assert_eq!(
+            added.reason,
+            "New public function; existing callers are unaffected."
+        );
+        let removed = impact(Some("pub fn open()"), None);
+        assert_eq!(removed.label, "Potentially breaking");
+        assert_eq!(
+            removed.reason,
+            "Existing callers can no longer call this function."
+        );
+        assert_eq!(describe_change(None, Some("pub fn open()")).0, "Added");
+    }
+
+    #[test]
+    fn revision_pair_covers_added_removed_and_unchanged_body() {
+        let added = revision("pub fn one() {}", "pub fn one() {}\npub fn two() {}");
+        assert_eq!(added.len(), 1);
+        assert!(added[0].old.is_none());
+        assert_eq!(added[0].new.as_ref().unwrap().id, "function:two");
+        let added_impact = impact(None, added[0].new.as_ref().map(signature));
+        assert_eq!(added_impact.label, "Added");
+
+        let removed = revision("pub fn one() {}\npub fn two() {}", "pub fn one() {}");
+        assert_eq!(removed.len(), 1);
+        assert!(removed[0].new.is_none());
+        assert_eq!(removed[0].old.as_ref().unwrap().id, "function:two");
+        let removed_impact = impact(removed[0].old.as_ref().map(signature), None);
+        assert_eq!(removed_impact.label, "Potentially breaking");
+        assert!(removed_impact.reason.contains("no longer call"));
+
+        assert!(revision("pub fn one() { old(); }", "pub fn one() { new(); }").is_empty());
+        let unchanged = impact(Some("pub fn one()"), Some("pub fn one()"));
+        assert_eq!(unchanged.label, "Unchanged");
+    }
+
+    #[cfg(feature = "syntax")]
+    #[test]
+    fn revision_pair_covers_signature_changes() {
+        let old = "pub fn parse(input: &str) -> u32 { 0 }";
+        let new = "pub fn parse(input: String) -> u64 { 0 }";
+        let changes = revision(old, new);
+        assert_eq!(changes.len(), 1);
+        let old_sig = changes[0].old.as_ref().map(signature);
+        let new_sig = changes[0].new.as_ref().map(signature);
+        let result = impact(old_sig, new_sig);
+        assert_eq!(result.label, "Potentially breaking");
+        assert!(
+            result.reason.contains("Parameter type changed"),
+            "{}",
+            result.reason
+        );
+        assert!(
+            result.reason.contains("Return type changed"),
+            "{}",
+            result.reason
+        );
+
+        let added_param = revision(
+            "pub fn parse(input: &str) -> u32 { 0 }",
+            "pub fn parse(input: &str, limit: u32) -> u32 { 0 }",
+        );
+        assert_eq!(added_param.len(), 1);
+        let result = impact(
+            added_param[0].old.as_ref().map(signature),
+            added_param[0].new.as_ref().map(signature),
+        );
+        assert!(
+            result.reason.contains("Required parameter added"),
+            "{}",
+            result.reason
+        );
+
+        let removed_param = revision(
+            "pub fn parse(input: &str, limit: u32) -> u32 { 0 }",
+            "pub fn parse(input: &str) -> u32 { 0 }",
+        );
+        assert_eq!(removed_param.len(), 1);
+        let result = impact(
+            removed_param[0].old.as_ref().map(signature),
+            removed_param[0].new.as_ref().map(signature),
+        );
+        assert!(
+            result.reason.contains("Parameter removed"),
+            "{}",
+            result.reason
+        );
+    }
+
+    #[test]
+    fn parameter_rename_is_non_breaking() {
+        let old = "pub fn open(path: &str) -> bool { true }";
+        let new = "pub fn open(file: &str) -> bool { true }";
+        let changes = revision(old, new);
+        assert_eq!(changes.len(), 1);
+        let result = impact(
+            changes[0].old.as_ref().map(signature),
+            changes[0].new.as_ref().map(signature),
+        );
+        assert_eq!(result.label, "Non-breaking");
+        assert_eq!(result.reason, "Parameter renamed; callers are unaffected.");
+
+        let renamed_and_retyped = impact(
+            Some("pub fn open(path: &str)"),
+            Some("pub fn open(file: String)"),
+        );
+        assert_eq!(renamed_and_retyped.label, "Potentially breaking");
+        assert!(
+            renamed_and_retyped
+                .reason
+                .contains("Parameter type changed"),
+            "{}",
+            renamed_and_retyped.reason
+        );
+    }
+
+    #[cfg(feature = "syntax")]
+    #[test]
+    fn impact_names_qualifier_and_generic_changes() {
+        let qualifiers = impact(Some("pub fn run()"), Some("pub async fn run()"));
+        assert!(
+            qualifiers.reason.contains("Function qualifiers changed"),
+            "{}",
+            qualifiers.reason
+        );
+        let unsafe_change = impact(Some("pub fn run()"), Some("pub unsafe fn run()"));
+        assert!(unsafe_change.reason.contains("Function qualifiers changed"));
+        let const_change = impact(Some("pub fn run()"), Some("pub const fn run()"));
+        assert!(const_change.reason.contains("Function qualifiers changed"));
+        let extern_change = impact(Some("pub fn run()"), Some("pub extern \"C\" fn run()"));
+        assert!(extern_change.reason.contains("Function qualifiers changed"));
+        let visibility_change = impact(Some("pub fn run()"), Some("pub(crate) fn run()"));
+        assert!(
+            visibility_change
+                .reason
+                .contains("Function qualifiers changed")
+        );
+        let generics = impact(
+            Some("pub fn map<T>(value: T)"),
+            Some("pub fn map<T: Clone>(value: T)"),
+        );
+        assert!(
+            generics.reason.contains("Generic signature changed"),
+            "{}",
+            generics.reason
+        );
+    }
+
+    #[cfg(feature = "syntax")]
+    #[test]
+    fn reduced_visibility_is_removed_and_multiline_signature_range_is_kept() {
+        let changes = revision(
+            "pub fn open(path: &str) -> bool { true }",
+            "fn open(path: &str) -> bool { true }",
+        );
+        assert_eq!(changes.len(), 1);
+        assert!(changes[0].new.is_none());
+        assert_eq!(changes[0].old.as_ref().unwrap().id, "function:open");
+
+        let old = "#[inline]\npub fn open(\n    path: &str,\n    mode: Mode,\n) -> Result<(), Error> {\n    old();\n}\n";
+        let new = "pub fn open(\n    path: &str,\n    limit: usize,\n) -> Result<(), Error> {\n    new();\n}\n";
+        let changes = revision(old, new);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].line, 1);
+        assert_eq!(changes[0].end, 4);
+
+        let old_entity = &extract(old).unwrap()[0];
+        assert_eq!(old_entity.line, 2);
+        assert_eq!(old_entity.end, 5);
+        assert_eq!(old_entity.evidence.get("signature"), Some(&2));
+        let new_entity = &extract(new).unwrap()[0];
+        assert_eq!(new_entity.line, 1);
+        assert_eq!(new_entity.end, 4);
+        assert_eq!(new_entity.evidence.get("signature"), Some(&1));
     }
 }

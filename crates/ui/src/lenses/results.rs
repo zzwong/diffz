@@ -1,6 +1,62 @@
 use super::*;
+
+/// Comparison-backed lenses whose rows are ordered independently of model order.
+pub(super) fn comparison_order(
+    key: &str,
+    changes: &[diffz_core::lens::model::Change],
+) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..changes.len()).collect();
+    if key == "dependencies" {
+        order.sort_by_key(|&i| {
+            let change = &changes[i];
+            if change.item().kind == "path" {
+                2
+            } else if change
+                .old
+                .iter()
+                .chain(&change.new)
+                .any(|entity| !entity.links.is_empty())
+            {
+                0
+            } else {
+                1
+            }
+        });
+    }
+    order
+}
+
+pub(super) fn entity_version(entity: &diffz_core::lens::model::Entity) -> Option<String> {
+    if let Some(version) = entity.fields.get("version") {
+        return Some(version.clone());
+    }
+    let versions: Vec<&str> = entity
+        .fields
+        .keys()
+        .filter_map(|key| {
+            key.strip_prefix("version ")
+                .map(str::trim)
+                .filter(|version| !version.is_empty())
+        })
+        .collect();
+    (!versions.is_empty()).then(|| versions.join(", "))
+}
+
+pub(super) fn entity_source(entity: &diffz_core::lens::model::Entity) -> String {
+    if let Some(source) = entity.fields.get("source") {
+        return source.clone();
+    }
+    let mut sources: Vec<&str> = Vec::new();
+    for (key, value) in &entity.fields {
+        if key.starts_with("version ") && !value.is_empty() && !sources.contains(&value.as_str()) {
+            sources.push(value);
+        }
+    }
+    sources.join(", ")
+}
+
 impl Workbench {
-    pub(super) fn results(&self) -> Vec<Row> {
+    pub(crate) fn results(&self) -> Vec<Row> {
         let key = self.lenses.page;
         let mut rows = vec![];
         let Some(a) = &self.active else { return rows };
@@ -15,6 +71,9 @@ impl Workbench {
         if let Some(report) = self.lens_reports.iter().find(|r| r.spec.id == key) {
             for mark in &report.marks {
                 let mut fold = None;
+                let mut access = None;
+                let api = None;
+                let mut path_title = false;
                 let (title, detail, file, range) = match mark {
                     Mark::Flag(flag) => {
                         let Some(f) = s
@@ -31,28 +90,49 @@ impl Workbench {
                             } => Some((side, start, end)),
                             _ => None,
                         };
-                        let title = range
-                            .and_then(|(side, line, end)| {
-                                if side == Side::Right && line == end {
-                                    diffz_core::lens::permissions::access_change(f, line)
-                                } else {
-                                    None
+                        let fact = range.and_then(|(side, line, _)| {
+                            self.lenses
+                                .access_facts
+                                .get(&(f.id.clone(), side, line))
+                                .cloned()
+                        });
+                        let title = fact
+                            .as_ref()
+                            .map(|fact| {
+                                use diffz_core::lens::permissions::AccessKind;
+                                match fact.kind {
+                                    AccessKind::Changed => format!(
+                                        "{}    {}   →   {}",
+                                        fact.resource,
+                                        fact.before.as_deref().unwrap_or("—"),
+                                        fact.after.as_deref().unwrap_or("—")
+                                    ),
+                                    AccessKind::Added => format!(
+                                        "{}    Added    {}",
+                                        fact.resource,
+                                        fact.after.as_deref().unwrap_or("—")
+                                    ),
+                                    AccessKind::Removed => format!(
+                                        "{}    Removed    {}",
+                                        fact.resource,
+                                        fact.before.as_deref().unwrap_or("—")
+                                    ),
                                 }
                             })
-                            .map(|(name, old, new)| format!("{name}    {old}   →   {new}"))
                             .unwrap_or_else(|| flag.title.clone());
-                        (
-                            title,
-                            format!(
-                                "{} · {}",
-                                f.display_path(),
-                                flag.body
-                                    .as_deref()
-                                    .unwrap_or("Check the highlighted lines.")
-                            ),
-                            f.id.clone(),
-                            range,
-                        )
+                        let body = flag
+                            .body
+                            .as_deref()
+                            .unwrap_or("Check the highlighted lines.");
+                        let detail = match range {
+                            Some((side, _, _)) if key == "permissions" => {
+                                let side = if side == Side::Left { "Old" } else { "New" };
+                                format!("{} · {side} · {body}", f.display_path())
+                            }
+                            _ => format!("{} · {body}", f.display_path()),
+                        };
+                        access = fact;
+                        (title, detail, f.id.clone(), range)
                     }
                     Mark::Move(from, to, len) => {
                         let p = if self.lenses.reverse { from } else { to };
@@ -62,7 +142,12 @@ impl Workbench {
                         (
                             format!("{}   →   {}", label(from), label(to)),
                             format!(
-                                "{len} lines moved · {}",
+                                "{} · {}",
+                                diffz_core::plural::count(
+                                    *len as usize,
+                                    "line moved",
+                                    "lines moved"
+                                ),
                                 if self.lenses.reverse {
                                     "Old lines"
                                 } else {
@@ -76,6 +161,7 @@ impl Workbench {
                     Mark::Fold(id, h, reason) => {
                         let Some(f) = s.file(id) else { continue };
                         fold = *h;
+                        path_title = true;
                         let label = match reason {
                             Reason::Lockfile => "Lockfile",
                             Reason::Generated => "Generated file",
@@ -111,6 +197,7 @@ impl Workbench {
                         let Some(commits) = &s.overview.commits else {
                             continue;
                         };
+                        path_title = true;
                         let detail = hits
                             .iter()
                             .map(|&i| {
@@ -131,12 +218,17 @@ impl Workbench {
                         (path(id), detail.join("   /   "), id.clone(), None)
                     }
                 };
+                let tooltip = if path_title { None } else { Some(path(&file)) };
                 rows.push(Row {
                     title,
                     detail,
                     file,
                     range,
                     fold,
+                    access,
+                    api,
+                    path: path_title,
+                    tooltip,
                 });
             }
         }
@@ -150,12 +242,18 @@ impl Workbench {
                         file,
                         range: None,
                         fold: None,
+                        access: None,
+                        api: None,
+                        path: true,
+                        tooltip: None,
                     });
                     continue;
                 }
                 Ok(v) => v,
             };
-            for c in changes {
+            let order = comparison_order(key, changes);
+            for i in order {
+                let c = &changes[i];
                 let e = c.item();
                 let label = if c.old.is_none() {
                     "+ Added"
@@ -166,6 +264,20 @@ impl Workbench {
                 };
                 let values = |o: Option<&diffz_core::lens::model::Entity>| {
                     o.map(|e| {
+                        if key == "dependencies"
+                            && !e.fields.contains_key("version")
+                            && e.fields.keys().any(|key| key.starts_with("version "))
+                        {
+                            let mut parts = Vec::new();
+                            if let Some(version) = entity_version(e) {
+                                parts.push(version);
+                            }
+                            let source = entity_source(e);
+                            if !source.is_empty() {
+                                parts.push(source);
+                            }
+                            return parts.join(" · ");
+                        }
                         e.fields
                             .iter()
                             .map(|(name, v)| {
@@ -196,29 +308,32 @@ impl Workbench {
                 if let (Some(l), Some(r)) = (&c.old, &c.new) {
                     for (k, v) in &l.links {
                         if r.links.get(k) != Some(v) {
-                            links.push(format!("−{v}"));
+                            links.push(format!("−{}", v.strip_prefix("path:").unwrap_or(v)));
                         }
                     }
                 }
                 let refs = links.join(", ");
                 let title = if !self.lenses.tables.contains(key) && !links.is_empty() {
-                    format!("{refs}    ───→    {}    {label}", e.label)
+                    format!("{refs}    →    {}    {label}", e.label)
                 } else {
                     format!("{label}    {}    {refs}", e.label)
                 };
-                let detail = if key == "api" {
+                let (detail, api) = if key == "api" {
                     let signature = |e: Option<&diffz_core::lens::model::Entity>| {
-                        e.and_then(|e| e.fields.get("signature"))
-                            .cloned()
-                            .unwrap_or_else(|| "—".into())
+                        e.and_then(|e| e.fields.get("signature")).cloned()
                     };
-                    format!(
-                        "{}   →   {}",
-                        signature(c.old.as_ref()),
-                        signature(c.new.as_ref())
+                    let old_sig = signature(c.old.as_ref());
+                    let new_sig = signature(c.new.as_ref());
+                    (
+                        format!(
+                            "{}   →   {}",
+                            old_sig.as_deref().unwrap_or("—"),
+                            new_sig.as_deref().unwrap_or("—")
+                        ),
+                        Some((old_sig, new_sig)),
                     )
                 } else {
-                    format!("{}   ·   {old}   →   {new}", path(&file))
+                    (format!("{}   ·   {old}   →   {new}", path(&file)), None)
                 };
                 rows.push(Row {
                     title,
@@ -226,12 +341,16 @@ impl Workbench {
                     file: file.clone(),
                     range: Some((c.side, c.line, c.end)),
                     fold: None,
+                    access: None,
+                    api,
+                    path: false,
+                    tooltip: Some(path(&file)),
                 });
             }
         }
         rows
     }
-    pub(super) fn select_result(
+    pub(crate) fn select_result(
         &mut self,
         i: usize,
         show: bool,
@@ -271,8 +390,13 @@ impl Workbench {
                 byte_column: 0,
             })
         });
+        let has_point = point.is_some();
         if show || self.lenses.page != "noise" {
-            self.lenses.expanded.insert((row.file.clone(), None));
+            if self.lenses.page != "noise" {
+                self.expand_all_in_file(&row.file);
+            } else {
+                self.lenses.expanded.insert((row.file.clone(), None));
+            }
         }
         if show {
             self.expand(&row.file, row.fold);
@@ -291,10 +415,12 @@ impl Workbench {
                 v.selection = Some(SourceSelection { start: p, end });
             }
         }
-        if !exact && row.range.is_some() {
-            self.status =
-                "The exact lines are outside this patch. Showing the nearest available change."
-                    .into();
+        if !exact && let Some((_, line, _)) = row.range {
+            self.status = if has_point {
+                format!("Line {line} is not in the diff; showing the nearest hunk.")
+            } else {
+                format!("Line {line} is not in the diff (no hunk on this side).")
+            };
         }
         if let Some(w) = w {
             self.diff_focus.focus(w, cx);
@@ -347,7 +473,7 @@ impl Workbench {
                 }
                 Some(Mark::Fold(..)) => {
                     return (
-                        "Formatting and generated changes".into(),
+                        summary,
                         report
                             .marks
                             .iter()

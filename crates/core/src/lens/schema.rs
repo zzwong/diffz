@@ -9,9 +9,9 @@ struct Attr {
 struct Rel {
     field: String,
     target: String,
+    name: Option<String>,
     local: Option<Vec<String>>,
     remote: Option<Vec<String>>,
-    list: bool,
 }
 struct Field {
     name: String,
@@ -26,6 +26,7 @@ struct Draft {
     fields: BTreeMap<String, String>,
     evidence: BTreeMap<String, u32>,
     links: BTreeMap<String, String>,
+    attrs: Vec<(String, String, u32)>,
     rels: Vec<Rel>,
     types: Vec<(String, String)>,
 }
@@ -67,14 +68,24 @@ fn norm(s: &str) -> String {
                 q = false
             }
         } else if c == '"' {
-            q = true;
+            let prev = o.chars().last();
+            let tight_after = prev.is_some_and(|p| matches!(p, '(' | '[' | '{'));
+            let punctuation_space = prev.is_some_and(|p| matches!(p, ',' | ':'));
+            if !o.is_empty() && !tight_after && (sp || punctuation_space) {
+                o.push(' ');
+            }
             sp = false;
+            q = true;
             o.push(c)
         } else if c.is_whitespace() {
             sp = true
         } else {
-            if sp && !o.is_empty() {
-                o.push(' ')
+            let prev = o.chars().last();
+            let no_space_before = matches!(c, ',' | ')' | ']' | '}' | ':' | '(');
+            let no_space_after = prev.is_some_and(|p| matches!(p, '(' | '[' | '{'));
+            let punctuation_space = prev.is_some_and(|p| matches!(p, ',' | ':'));
+            if !o.is_empty() && !no_space_before && !no_space_after && (sp || punctuation_space) {
+                o.push(' ');
             }
             sp = false;
             o.push(c)
@@ -242,24 +253,54 @@ fn parse_list(v: &str) -> Result<Vec<String>, String> {
     }
     Ok(out)
 }
-type Keys = (Option<Vec<String>>, Option<Vec<String>>);
+type Keys = (Option<String>, Option<Vec<String>>, Option<Vec<String>>);
+fn quoted_name(part: &str) -> Option<String> {
+    let inner = part.strip_prefix('"')?.strip_suffix('"')?;
+    let mut out = String::new();
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('"') => out.push('"'),
+            Some('\\') => out.push('\\'),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    Some(out)
+}
 fn rel_keys(args: &Option<String>) -> Result<Keys, String> {
     let Some(args) = args else {
-        return Ok((None, None));
+        return Ok((None, None, None));
     };
     if args.trim().is_empty() {
-        return Ok((None, None));
+        return Ok((None, None, None));
     }
-    let (mut f, mut r) = (None, None);
+    let (mut name, mut f, mut r) = (None, None, None);
     for part in split_top(args)? {
         let Some((k, v)) = part.split_once(':') else {
-            if part.len() >= 2 && part.starts_with('"') && part.ends_with('"') {
-                continue;
+            let Some(parsed) = quoted_name(&part) else {
+                return Err("malformed relation".into());
+            };
+            if name.is_some() {
+                return Err("malformed relation".into());
             }
-            return Err("malformed relation".into());
+            name = Some(parsed);
+            continue;
         };
         let (k, v) = (k.trim(), v.trim());
-        if k == "fields" {
+        if k == "name" {
+            if name.is_some() {
+                return Err("duplicate relation keys".into());
+            }
+            name = Some(quoted_name(v).ok_or("malformed relation")?);
+        } else if k == "fields" {
             if f.is_some() {
                 return Err("duplicate relation keys".into());
             }
@@ -276,7 +317,7 @@ fn rel_keys(args: &Option<String>) -> Result<Keys, String> {
     if f.is_some() != r.is_some() {
         return Err("malformed relation".into());
     }
-    Ok((f, r))
+    Ok((name, f, r))
 }
 fn field(line: &str) -> Result<Field, String> {
     let i = line.find(char::is_whitespace).ok_or("malformed field")?;
@@ -306,16 +347,16 @@ fn field(line: &str) -> Result<Field, String> {
                 return Err("duplicate relation attribute".into());
             }
             seen = true;
-            let (local, remote) = rel_keys(&a.args)?;
+            let (rel_name, local, remote) = rel_keys(&a.args)?;
             if list && (local.is_some() || remote.is_some()) {
                 return Err("relation list owns keys".into());
             }
             rel = Some(Rel {
                 field: name.to_string(),
                 target: base.to_string(),
+                name: rel_name,
                 local,
                 remote,
-                list,
             });
         }
     }
@@ -360,12 +401,7 @@ pub fn extract(text: &str) -> Result<Vec<Entity>, String> {
                     if !a.name.starts_with("@@") {
                         return Err("malformed model attribute".into());
                     }
-                    let mut key = a.name.clone();
-                    if m.fields.contains_key(&key) {
-                        key = format!("{}@{}", key, n)
-                    }
-                    m.fields.insert(key.clone(), a.raw);
-                    m.evidence.insert(key, n);
+                    m.attrs.push((a.name, a.raw, n));
                 }
                 continue;
             }
@@ -406,6 +442,7 @@ pub fn extract(text: &str) -> Result<Vec<Entity>, String> {
             fields: BTreeMap::new(),
             evidence: BTreeMap::new(),
             links: BTreeMap::new(),
+            attrs: Vec::new(),
             rels: Vec::new(),
             types: Vec::new(),
         };
@@ -462,13 +499,13 @@ pub fn extract(text: &str) -> Result<Vec<Entity>, String> {
             }
         }
     }
+    let relation_links = relation_links(&drafts, &by_name);
+    add_model_attributes(&mut drafts);
+    for (i, field, target) in relation_links {
+        drafts[i].links.insert(field, target);
+    }
     let mut out = Vec::with_capacity(drafts.len());
-    for mut d in drafts {
-        for r in d.rels {
-            if !r.list {
-                d.links.insert(r.field, r.target);
-            }
-        }
+    for d in drafts {
         out.push(Entity {
             id: d.name.clone(),
             kind: "model".into(),
@@ -481,6 +518,68 @@ pub fn extract(text: &str) -> Result<Vec<Entity>, String> {
         });
     }
     Ok(out)
+}
+
+fn add_model_attributes(drafts: &mut [Draft]) {
+    for d in drafts {
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        for (name, _, _) in &d.attrs {
+            *counts.entry(name.clone()).or_default() += 1;
+        }
+        let mut occurrences: BTreeMap<String, usize> = BTreeMap::new();
+        for (name, raw, line) in &d.attrs {
+            let repeated_name = counts.get(name).copied().unwrap_or(0) > 1;
+            let base = if repeated_name {
+                raw.clone()
+            } else {
+                name.clone()
+            };
+            let count = occurrences.entry(base.clone()).or_default();
+            *count += 1;
+            let key = if *count == 1 {
+                base
+            } else {
+                format!("{base}#{count}")
+            };
+            d.fields.insert(key.clone(), raw.clone());
+            d.evidence.insert(key, *line);
+        }
+    }
+}
+
+fn relation_links(
+    drafts: &[Draft],
+    by_name: &BTreeMap<&str, &Draft>,
+) -> Vec<(usize, String, String)> {
+    let mut links: Vec<(usize, String, String)> = Vec::new();
+    for (i, d) in drafts.iter().enumerate() {
+        for r in &d.rels {
+            if r.local.is_some() {
+                links.push((i, r.field.clone(), r.target.clone()));
+                continue;
+            }
+            let Some(target) = by_name.get(r.target.as_str()) else {
+                continue;
+            };
+            let counterparts: Vec<&Rel> = target
+                .rels
+                .iter()
+                .filter(|other| other.target == d.name && other.name == r.name)
+                .collect();
+            if counterparts.iter().any(|other| other.local.is_some()) {
+                continue;
+            }
+            let current = (d.name.as_str(), r.field.as_str());
+            let has_smaller = counterparts.iter().any(|other| {
+                let candidate = (target.name.as_str(), other.field.as_str());
+                candidate < current
+            });
+            if !has_smaller {
+                links.push((i, r.field.clone(), r.target.clone()));
+            }
+        }
+    }
+    links
 }
 #[cfg(test)]
 mod tests {
@@ -533,5 +632,247 @@ mod tests {
         assert!(
             extract("model A {\n id Int @relation(fields: [nope], references: [id])\n}").is_err()
         );
+        assert!(
+            extract(
+                "model A {\n id Int\n b B @relation(\"A\", name: \"B\")\n}\nmodel B {\n id Int\n}"
+            )
+            .is_err()
+        );
+    }
+
+    fn revision(old: &str, new: &str) -> Vec<crate::lens::model::Change> {
+        crate::lens::model::compare(extract(old).unwrap(), extract(new).unwrap()).unwrap()
+    }
+
+    fn model(text: &str, name: &str) -> Entity {
+        extract(text)
+            .unwrap()
+            .into_iter()
+            .find(|entity| entity.id == name)
+            .unwrap()
+    }
+
+    const BASE: &str = "model Release {\n  id Int @id\n  version String\n}\n";
+
+    #[test]
+    fn compare_covers_added_removed_models_fields_types_and_keys() {
+        let added = revision(
+            BASE,
+            "model Release {\n  id Int @id\n  version String\n}\nmodel Artifact {\n  id Int @id\n}\n",
+        );
+        assert_eq!(added.len(), 1);
+        assert!(added[0].old.is_none());
+        assert_eq!(added[0].new.as_ref().unwrap().id, "Artifact");
+
+        let removed = revision(
+            "model Release {\n  id Int @id\n  version String\n}\nmodel Artifact {\n  id Int @id\n}\n",
+            BASE,
+        );
+        assert_eq!(removed.len(), 1);
+        assert!(removed[0].new.is_none());
+        assert_eq!(removed[0].old.as_ref().unwrap().id, "Artifact");
+
+        let added_required = revision(
+            BASE,
+            "model Release {\n  id Int @id\n  version String\n  title String\n}\n",
+        );
+        assert_eq!(added_required.len(), 1);
+        let change = &added_required[0];
+        assert_eq!(change.item().id, "Release");
+        assert!(!change.old.as_ref().unwrap().fields.contains_key("title"));
+        assert_eq!(
+            change
+                .new
+                .as_ref()
+                .unwrap()
+                .fields
+                .get("title")
+                .map(String::as_str),
+            Some("String")
+        );
+
+        let optional_to_required = revision(
+            "model Release {\n  id Int @id\n  title String?\n}\n",
+            "model Release {\n  id Int @id\n  title String\n}\n",
+        );
+        assert_eq!(optional_to_required.len(), 1);
+        assert_eq!(
+            optional_to_required[0]
+                .old
+                .as_ref()
+                .unwrap()
+                .fields
+                .get("title")
+                .map(String::as_str),
+            Some("String?")
+        );
+        assert_eq!(
+            optional_to_required[0]
+                .new
+                .as_ref()
+                .unwrap()
+                .fields
+                .get("title")
+                .map(String::as_str),
+            Some("String")
+        );
+
+        let type_change = revision(BASE, "model Release {\n  id Int @id\n  version Int\n}\n");
+        assert_eq!(type_change.len(), 1);
+        assert_eq!(
+            type_change[0]
+                .new
+                .as_ref()
+                .unwrap()
+                .fields
+                .get("version")
+                .map(String::as_str),
+            Some("Int")
+        );
+
+        let key_change = revision(
+            "model Release {\n  id Int\n  version String @id\n}\n",
+            "model Release {\n  id Int @id\n  version String @id\n}\n",
+        );
+        assert_eq!(key_change.len(), 1);
+        assert_eq!(
+            key_change[0]
+                .new
+                .as_ref()
+                .unwrap()
+                .fields
+                .get("id")
+                .map(String::as_str),
+            Some("Int @id")
+        );
+    }
+
+    const TWO_RELATIONS: &str = "model Release {\n  id Int @id\n  version String\n  artifacts Artifact[] @relation(\"ReleaseArtifacts\")\n  @@unique([version])\n}\n\nmodel Artifact {\n  id Int @id\n  releaseId Int\n  release Release @relation(\"ReleaseArtifacts\", fields: [releaseId], references: [id])\n}\n";
+
+    #[test]
+    fn compare_covers_named_foreign_key_relations() {
+        let old = model(TWO_RELATIONS, "Artifact");
+        assert_eq!(
+            old.links.get("release").map(String::as_str),
+            Some("Release")
+        );
+        assert_eq!(old.evidence.get("releaseId"), Some(&10));
+        assert_eq!(old.evidence.get("release"), Some(&11));
+        assert_eq!(
+            old.fields.get("release").map(String::as_str),
+            Some("Release @relation(\"ReleaseArtifacts\", fields: [releaseId], references: [id])")
+        );
+        let change = revision(
+            TWO_RELATIONS,
+            &TWO_RELATIONS.replace("references: [id]", "references: [version]"),
+        );
+        assert_eq!(change.len(), 1);
+        assert_eq!(change[0].item().id, "Artifact");
+        assert_eq!(change[0].side, crate::domain::Side::Right);
+        assert_eq!(change[0].line, 11);
+    }
+
+    #[test]
+    fn whitespace_comments_blank_lines_and_order_do_not_change_schema() {
+        let old = "model Release {\n  id Int @id\n  version String\n  @@index([version])\n  @@index([id])\n  @@index([version])\n}\n\nmodel Artifact {\n  id Int @id\n  releaseId Int\n  release Release @relation(\"ReleaseArtifacts\", fields: [releaseId], references: [id])\n}\n";
+        let new = "// models can move\nmodel Artifact {\n\n  id   Int    @id\n  releaseId Int\n  // formatting changed around relation keys\n  release Release @relation(\"ReleaseArtifacts\",fields:[releaseId],references:[id])\n}\n\n\nmodel Release {\n  @@index([id])\n  id Int @id\n  version String\n  @@index([version])\n  // a comment between repeated indexes\n  @@index([version])\n}\n";
+        assert!(revision(old, new).is_empty());
+    }
+
+    #[test]
+    fn relations_count_once_and_keep_distinct_relations_apart() {
+        let one_to_one = "model User {\n  id Int @id\n  profile Profile? @relation(\"UserProfile\")\n}\n\nmodel Profile {\n  id Int @id\n  userId Int @unique\n  user User @relation(\"UserProfile\", fields: [userId], references: [id])\n}\n";
+        let entities = extract(one_to_one).unwrap();
+        let links: usize = entities.iter().map(|entity| entity.links.len()).sum();
+        assert_eq!(links, 1);
+        let user = entities.iter().find(|entity| entity.id == "User").unwrap();
+        let profile = entities
+            .iter()
+            .find(|entity| entity.id == "Profile")
+            .unwrap();
+        assert!(user.links.is_empty());
+        assert_eq!(profile.links.get("user").map(String::as_str), Some("User"));
+
+        let one_to_many = extract(TWO_RELATIONS).unwrap();
+        let links: usize = one_to_many.iter().map(|entity| entity.links.len()).sum();
+        assert_eq!(links, 1);
+        let release = one_to_many
+            .iter()
+            .find(|entity| entity.id == "Release")
+            .unwrap();
+        let artifact = one_to_many
+            .iter()
+            .find(|entity| entity.id == "Artifact")
+            .unwrap();
+        assert!(release.links.is_empty());
+        assert_eq!(
+            artifact.links.get("release").map(String::as_str),
+            Some("Release")
+        );
+
+        let two_relations = "model User {\n  id Int @id\n  authored Post[] @relation(\"Author\")\n  edited Post[] @relation(\"Editor\")\n}\n\nmodel Post {\n  id Int @id\n  authorId Int\n  author User @relation(\"Author\", fields: [authorId], references: [id])\n  editorId Int\n  editor User @relation(\"Editor\", fields: [editorId], references: [id])\n}\n";
+        let entities = extract(two_relations).unwrap();
+        let post = entities.iter().find(|entity| entity.id == "Post").unwrap();
+        assert_eq!(post.links.len(), 2);
+        assert_eq!(post.links.get("author").map(String::as_str), Some("User"));
+        assert_eq!(post.links.get("editor").map(String::as_str), Some("User"));
+        let total_links: usize = entities.iter().map(|entity| entity.links.len()).sum();
+        assert_eq!(total_links, 2);
+    }
+
+    #[test]
+    fn relation_name_argument_pairs_like_a_positional_name() {
+        let schema = "model User {\n  id Int @id\n  profile Profile? @relation(\"UserProfile\")\n}\n\nmodel Profile {\n  id Int @id\n  userId Int @unique\n  user User @relation(name: \"UserProfile\", fields: [userId], references: [id])\n}\n";
+        let entities = extract(schema).unwrap();
+        let user = entities.iter().find(|entity| entity.id == "User").unwrap();
+        let profile = entities
+            .iter()
+            .find(|entity| entity.id == "Profile")
+            .unwrap();
+        assert!(user.links.is_empty());
+        assert_eq!(profile.links.get("user").map(String::as_str), Some("User"));
+        let total_links: usize = entities.iter().map(|entity| entity.links.len()).sum();
+        assert_eq!(total_links, 1);
+    }
+
+    #[test]
+    fn repeated_model_attributes_use_content_keys_with_evidence_only_lines() {
+        let old = "model A {\n  id Int @id\n  name String\n  @@index([name])\n  @@index([id])\n}\n";
+        let new = "model A {\n\n  id Int @id\n  name String\n  // shift lines\n  @@index([id])\n  @@index([name])\n}\n";
+        assert!(revision(old, new).is_empty());
+        let entity = model(new, "A");
+        assert_eq!(
+            entity.fields.get("@@index([name])").map(String::as_str),
+            Some("@@index([name])")
+        );
+        assert_eq!(
+            entity.fields.get("@@index([id])").map(String::as_str),
+            Some("@@index([id])")
+        );
+        assert_eq!(entity.evidence.get("@@index([name])"), Some(&7));
+        assert_eq!(entity.evidence.get("@@index([id])"), Some(&6));
+        assert!(
+            entity
+                .fields
+                .keys()
+                .all(|key| !key.contains("@5") && !key.contains("@6"))
+        );
+
+        let duplicate =
+            "model A {\n  id Int @id\n  @@index([id])\n  @@index([id])\n  @@index([id])\n}\n";
+        let entity = model(duplicate, "A");
+        assert_eq!(
+            entity.fields.get("@@index([id])").map(String::as_str),
+            Some("@@index([id])")
+        );
+        assert_eq!(
+            entity.fields.get("@@index([id])#2").map(String::as_str),
+            Some("@@index([id])")
+        );
+        assert_eq!(
+            entity.fields.get("@@index([id])#3").map(String::as_str),
+            Some("@@index([id])")
+        );
+        assert_eq!(entity.evidence.get("@@index([id])#2"), Some(&4));
     }
 }

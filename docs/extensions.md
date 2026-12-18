@@ -318,11 +318,17 @@ A lens has two halves, and each is optional:
 - The patch half (`Lens::marks`) reads the patch only. It runs on a background
   worker after a review is read and before it is shown, so its marks are in
   place at first paint. A newer revision found by a refresh keeps its reports
-  until it is accepted.
-- The file half reads the two revisions of the files a lens claims and compares
-  what it finds in each. It is not built yet.
+  until it is accepted. The patch half places four kinds of mark: `Flag` is an
+  annotation whose source is the lens ID, `Fold` folds a file or hunk as noise,
+  `Move` pairs an old and new block of moved lines, and `Touch` attaches commit
+  indices to a file.
+- The file half claims changed files with a `FileClaim`. `Registry` turns the
+  claims into `Request`s, and the host reads both sides of those files into
+  `Revisions` on a background worker. Reads are bounded to 20 changed files per
+  lens and 2 MiB per file, and cancellation is checked between reads. The
+  comparison runs through `lens::model::analyze`, which returns a `Comparison`
+  for each claimed file.
 
-The only mark so far is a flag: an annotation whose source is the lens ID.
 Flags join the annotators' results in one list, so they show in the gutter, on
 the file badge and in the Annotations tab. As with annotators, flags that point
 outside the review are dropped and counted.
@@ -339,8 +345,10 @@ A lens never runs code from the repository under review: no build, no script
 and no tool the repository names.
 
 Lenses are an exception to the goal of one typed contract per extension point.
-The `Lens` trait has no third-party form: no WIT interface and no manifest
-entry. Extensions add information to a review through annotators.
+The `Lens` trait is implemented only by built-in Rust code registered in
+`Registry`: no WIT interface, manifest entry, repository-defined lens code,
+script or web bundle. Third-party additions use the `Annotator` contract
+described above and in M5.
 
 ### Permissions
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::icons::AppIcon;
 
 struct LineFill {
     base: Hsla,
@@ -51,6 +52,11 @@ impl Viewport {
                         bounds: row_bounds.intersect(&frame.bounds),
                     }),
                     |window| {
+                        let label_ink = if label.ends_with("Show Lines") {
+                            skin.tone_ink(Tone::Accent, label_ground)
+                        } else {
+                            skin.ink(Ink::Muted, label_ground)
+                        };
                         paint_label(
                             label,
                             point(
@@ -60,7 +66,7 @@ impl Viewport {
                                     - crate::design::diff_label_size(self.font_size) * 1.4)
                                     / 2.),
                             ),
-                            skin.ink(Ink::Muted, label_ground),
+                            label_ink,
                             crate::design::diff_label_size(self.font_size),
                             &self.family,
                             window,
@@ -111,6 +117,15 @@ impl Viewport {
                 let line =
                     LineFill::new(skin, cell.cell.kind, caret, release.is_some_and(|r| r.dim));
                 let moved = self.moved.contains(&(cell.side, cell.cell.number));
+                let moved_icon = if moved {
+                    match cell.cell.kind {
+                        RowKind::Removed => Some(AppIcon::ArrowUpRight),
+                        RowKind::Added => Some(AppIcon::ArrowDownRight),
+                        RowKind::Context => None,
+                    }
+                } else {
+                    None
+                };
                 let bg = if moved {
                     skin.tint(Tone::Accent, crate::theme::Ground::Base)
                 } else {
@@ -135,6 +150,7 @@ impl Viewport {
                     && hover
                     && self.original_row(p.index)
                     && !self.marked(cell.side, cell.cell.number);
+                let show_arrow = moved_icon.is_some() && !add_comment;
                 let marker = if add_comment {
                     "+"
                 } else {
@@ -174,19 +190,51 @@ impl Viewport {
                             window,
                             cx,
                         );
-                        paint_label(
-                            marker,
-                            point(x + px(cell.gutter - 20.0), y + px(PAD)),
-                            match cell.cell.kind {
-                                RowKind::Added => skin.positive,
-                                RowKind::Removed => skin.negative,
-                                _ => skin.muted,
-                            },
-                            self.font_size,
-                            &self.family,
-                            window,
-                            cx,
-                        );
+                        if !show_arrow {
+                            paint_label(
+                                marker,
+                                point(x + px(cell.gutter - 20.0), y + px(PAD)),
+                                match cell.cell.kind {
+                                    RowKind::Added => skin.positive,
+                                    RowKind::Removed => skin.negative,
+                                    _ => skin.muted,
+                                },
+                                self.font_size,
+                                &self.family,
+                                window,
+                                cx,
+                            );
+                        }
+                        if show_arrow && let Some(icon) = moved_icon {
+                            let icon_size = px(crate::design::diff_glyph_size(self.font_size)
+                                .round()
+                                .clamp(10.0, 14.0));
+                            let line_height = cell
+                                .native
+                                .as_ref()
+                                .map_or((self.font_size * 1.4).ceil(), |line| line.line_height);
+                            let top = y + px(PAD + (line_height - f32::from(icon_size)) / 2.0);
+                            let bounds = Bounds::new(
+                                point(
+                                    x + px(cell.gutter - 16.0) - px(f32::from(icon_size) / 2.0),
+                                    top,
+                                ),
+                                size(icon_size, icon_size),
+                            );
+                            let data = if cfg!(test) {
+                                AppIcon::bytes(icon.path())
+                            } else {
+                                None
+                            };
+                            let _ = window.paint_svg(
+                                bounds,
+                                icon.path().into(),
+                                data,
+                                Default::default(),
+                                skin.ink(Ink::Muted, bg),
+                                cx,
+                            );
+                        }
                     },
                 );
                 if add_comment && cell.width >= cell.gutter {

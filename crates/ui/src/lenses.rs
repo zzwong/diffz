@@ -7,7 +7,7 @@ mod tables;
 use crate::{
     app::Workbench,
     commands::Command,
-    design::{Role as Ty, TypeStyle, button, list_row},
+    design::{Role as Ty, TypeStyle, arrow, button, list_row},
     review_panels::ContextKind,
 };
 use diffz_core::{
@@ -20,8 +20,12 @@ use diffz_core::{
     },
     revisions::FileClaim,
 };
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::{component::StyledExt, prelude::*, *};
 use std::collections::{HashMap, HashSet};
+
+#[cfg(feature = "syntax")]
+type ApiImpacts = HashMap<(Option<String>, Option<String>), (&'static str, String)>;
 
 #[derive(Default)]
 pub(crate) struct State {
@@ -38,6 +42,10 @@ pub(crate) struct State {
     moves: HashMap<FileId, usize>,
     agents: HashSet<FileId>,
     folds: HashMap<FileId, Vec<(Option<usize>, Reason)>>,
+    format_only: HashSet<FileId>,
+    access_facts: HashMap<(FileId, Side, u32), diffz_core::lens::permissions::AccessFact>,
+    #[cfg(feature = "syntax")]
+    api_impacts: std::cell::RefCell<ApiImpacts>,
 }
 const NAMES: &[(&str, &str, &str)] = &[
     (
@@ -63,12 +71,12 @@ const NAMES: &[(&str, &str, &str)] = &[
     (
         "provenance",
         "Provenance",
-        "Trailers describe commits. They cannot establish authorship.",
+        "Trailers describe commits. They cannot establish authorship. A truncated history covers only the loaded commits.",
     ),
     (
         "api",
         "Public API",
-        "Root public functions in lib.rs only. Macros and downstream callers are outside this view.",
+        "Root public functions in lib.rs only. Conditional compilation (#[cfg]), re-exports, macro-generated declarations and downstream callers are outside this view.",
     ),
     (
         "workflow",
@@ -78,23 +86,90 @@ const NAMES: &[(&str, &str, &str)] = &[
     (
         "schema",
         "Database schema",
-        "One Prisma schema at a time. No migration or database is inspected.",
+        "One Prisma schema at a time. Missing, outside or ambiguous models are not followed. No migration or database is inspected.",
     ),
 ];
 #[derive(Clone)]
-struct Row {
-    title: String,
-    detail: String,
-    file: FileId,
-    range: Option<(Side, u32, u32)>,
-    fold: Option<usize>,
+pub(crate) struct Row {
+    pub(crate) title: String,
+    pub(crate) detail: String,
+    pub(crate) file: FileId,
+    pub(crate) range: Option<(Side, u32, u32)>,
+    pub(crate) fold: Option<usize>,
+    pub(crate) access: Option<diffz_core::lens::permissions::AccessFact>,
+    pub(crate) api: Option<(Option<String>, Option<String>)>,
+    pub(crate) path: bool,
+    pub(crate) tooltip: Option<String>,
 }
 impl Workbench {
     fn enabled(&self, key: &str) -> bool {
         !self.settings.lenses_off.contains(key)
     }
+    pub(crate) fn lens_catalog(&self) -> Vec<(&'static str, &'static str, &'static str)> {
+        let mut out: Vec<_> = NAMES.to_vec();
+        for report in &self.lens_reports {
+            if !out.iter().any(|&(key, _, _)| key == report.spec.id) {
+                out.push((report.spec.id, report.spec.title, report.spec.limits));
+            }
+        }
+        for entry in &mut out {
+            if let Some(report) = self.lens_reports.iter().find(|r| r.spec.id == entry.0)
+                && !report.spec.limits.is_empty()
+            {
+                entry.2 = report.spec.limits;
+            }
+        }
+        out
+    }
+    fn fold_summary(&self, marks: &[Mark]) -> String {
+        let (mut files, mut hunks) = (0usize, 0usize);
+        for mark in marks {
+            if let Mark::Fold(id, h, _) = mark
+                && self.folded(id, *h)
+            {
+                if h.is_none() {
+                    files += 1;
+                } else {
+                    hunks += 1;
+                }
+            }
+        }
+        match (files, hunks) {
+            (0, 0) => "0 folded".into(),
+            (files, 0) => format!(
+                "{} folded",
+                diffz_core::plural::count(files, "file", "files")
+            ),
+            (0, hunks) => format!(
+                "{} folded",
+                diffz_core::plural::count(hunks, "hunk", "hunks")
+            ),
+            (files, hunks) => format!(
+                "{}, {} folded",
+                diffz_core::plural::count(files, "file", "files"),
+                diffz_core::plural::count(hunks, "hunk", "hunks")
+            ),
+        }
+    }
+    fn comparison_error(&self, key: &str) -> Option<String> {
+        if let Some(error) = self
+            .lenses
+            .comparisons
+            .iter()
+            .filter(|c| c.lens == key)
+            .find_map(|c| c.result.as_ref().err())
+        {
+            return Some(error.clone());
+        }
+        let active = self.active.as_ref()?;
+        let revisions = self.revisions.as_ref()?;
+        let requests = self.registry.file_requests(&active.snapshot);
+        let request = requests.iter().find(|r| r.lens == key)?;
+        revisions.problem(&active.snapshot, request)
+    }
     pub(crate) fn index_lenses(&mut self) {
         let Some(a) = &self.active else { return };
+        let mut access_facts = HashMap::new();
         for m in self.lens_reports.iter().flat_map(|r| &r.marks) {
             match m {
                 Mark::Move(x, y, n) => {
@@ -115,9 +190,40 @@ impl Workbench {
                 {
                     self.lenses.agents.insert(id.clone());
                 }
+                Mark::Flag(flag) => {
+                    if let Anchor::Lines { side, start, .. } = &flag.anchor
+                        && let Some(file) = a
+                            .snapshot
+                            .patch
+                            .files
+                            .iter()
+                            .find(|f| f.display_path() == flag.anchor.path())
+                        && let Some(fact) =
+                            diffz_core::lens::permissions::access_fact(file, *side, *start)
+                    {
+                        access_facts.insert((file.id.clone(), *side, *start), fact);
+                    }
+                }
                 _ => {}
             }
         }
+        let mut format_only = HashSet::new();
+        for file in &a.snapshot.patch.files {
+            let Some(marks) = self.lenses.folds.get(&file.id) else {
+                continue;
+            };
+            if marks.iter().any(|(h, _)| h.is_none()) {
+                continue;
+            }
+            if diffz_core::lens::noise::is_format_only(
+                file,
+                marks.iter().filter_map(|(h, r)| h.map(|i| (i, *r))),
+            ) {
+                format_only.insert(file.id.clone());
+            }
+        }
+        self.lenses.format_only = format_only;
+        self.lenses.access_facts = access_facts;
     }
     pub(crate) fn agent_file(&self, id: &FileId) -> bool {
         self.enabled("provenance") && self.lenses.agents.contains(id)
@@ -142,31 +248,116 @@ impl Workbench {
     }
     pub(crate) fn protect_folds(&mut self) {
         let Some(a) = &self.active else { return };
-        let paths: HashSet<_> = self
-            .annotations
-            .iter()
-            .map(|a| a.anchor.path())
-            .chain(a.snapshot.comments.iter().map(|c| c.path.as_str()))
-            .collect();
-        let mut opened = false;
+        let selected = a.view.selected_file.clone();
+        let mut plan: Vec<(FileId, Option<usize>, &'static str)> = Vec::new();
         for (id, folds) in &self.lenses.folds {
-            if a.drafts.iter().any(|d| d.file == *id)
-                || a.stats.files.get(id).is_some_and(|stats| {
-                    paths.contains(a.snapshot.patch.files[stats.index].display_path().as_str())
-                })
-            {
-                for (h, _) in folds {
-                    if self.lenses.expanded.insert((id.clone(), *h))
-                        && a.view.selected_file.as_ref() == Some(id)
-                    {
-                        opened = true
+            let Some(file) = a
+                .stats
+                .files
+                .get(id)
+                .map(|stats| &a.snapshot.patch.files[stats.index])
+            else {
+                continue;
+            };
+            let path = file.display_path();
+            let whole_file = folds.iter().any(|(h, _)| h.is_none());
+            let mut specific: Vec<(usize, &'static str)> = Vec::new();
+            let mut all_reasons: Vec<&'static str> = Vec::new();
+            for draft in &a.drafts {
+                if draft.file != *id {
+                    continue;
+                }
+                if draft.is_file_level() {
+                    all_reasons.push("draft");
+                } else if let Some(hunk) = file.range_hunk(draft.side, draft.start_line, draft.line)
+                {
+                    specific.push((hunk, "draft"));
+                } else {
+                    all_reasons.push("draft");
+                }
+            }
+            for annotation in self.annotations.iter() {
+                if annotation.anchor.path() != path {
+                    continue;
+                }
+                match &annotation.anchor {
+                    Anchor::Lines {
+                        side, start, end, ..
+                    } => {
+                        if let Some(hunk) = file.range_hunk(*side, *start, *end) {
+                            specific.push((hunk, "annotation"));
+                        } else {
+                            all_reasons.push("annotation");
+                        }
                     }
+                    Anchor::File { .. } => all_reasons.push("annotation"),
+                }
+            }
+            for comment in &a.snapshot.comments {
+                if comment.path != path {
+                    continue;
+                }
+                let line = comment.line.filter(|_| comment.file_level != Some(true));
+                match (comment.side, line) {
+                    (Some(side), Some(end)) => {
+                        let start = comment.start_line.unwrap_or(end);
+                        if let Some(hunk) = file.range_hunk(side, start, end) {
+                            specific.push((hunk, "comment"));
+                        } else {
+                            all_reasons.push("comment");
+                        }
+                    }
+                    _ => all_reasons.push("comment"),
+                }
+            }
+            if specific.is_empty() && all_reasons.is_empty() {
+                continue;
+            }
+            if whole_file {
+                let reason = specific
+                    .first()
+                    .map(|(_, reason)| *reason)
+                    .or_else(|| all_reasons.first().copied())
+                    .unwrap_or("annotation");
+                for (h, _) in folds.iter().filter(|(h, _)| h.is_none()) {
+                    plan.push((id.clone(), *h, reason));
+                }
+            } else if !all_reasons.is_empty() {
+                let reason = all_reasons[0];
+                for (h, _) in folds {
+                    plan.push((id.clone(), *h, reason));
+                }
+            } else {
+                for (h, _) in folds {
+                    let Some(h) = *h else { continue };
+                    if let Some((_, reason)) = specific.iter().find(|(i, _)| *i == h) {
+                        plan.push((id.clone(), Some(h), *reason));
+                    }
+                }
+            }
+        }
+        let mut opened = false;
+        let mut reasons: Vec<&'static str> = Vec::new();
+        for (id, h, reason) in plan {
+            if self.lenses.expanded.insert((id.clone(), h)) && selected.as_ref() == Some(&id) {
+                opened = true;
+                if !reasons.contains(&reason) {
+                    reasons.push(reason);
                 }
             }
         }
         if opened {
             self.apply_folds();
-            self.status = "Lines shown for a comment, draft or annotation.".into();
+            let message = match reasons.as_slice() {
+                [] => "Lines shown for a comment, draft or annotation.".into(),
+                [one] => format!("Lines shown for the {one}."),
+                [first, second] => format!("Lines shown for the {first} and {second}."),
+                many => {
+                    let (last, rest) = many.split_last().unwrap();
+                    format!("Lines shown for the {} and {last}.", rest.join(", "))
+                }
+            };
+            self.status = message;
         }
     }
     pub(crate) fn folded(&self, id: &FileId, h: Option<usize>) -> bool {
@@ -176,7 +367,34 @@ impl Workbench {
                 .lenses
                 .folds
                 .get(id)
-                .is_some_and(|v| v.iter().any(|(i, k)| *i == h && *k != Reason::Rewrapped))
+                .is_some_and(|v| v.iter().any(|(i, k)| *i == h && k.default_folded()))
+    }
+    pub(crate) fn format_only_file(&self, file: &diffz_core::patch::FileChange) -> bool {
+        self.enabled("noise") && self.lenses.format_only.contains(&file.id)
+    }
+    pub(crate) fn fold_reason(&self, id: &FileId, h: Option<usize>) -> Option<Reason> {
+        self.lenses
+            .folds
+            .get(id)?
+            .iter()
+            .find_map(|(i, r)| (*i == h).then_some(*r))
+    }
+    /// The noise lens's reasons for the whole file and its hunks. They are cleared along
+    /// with the folds when the lens is switched off.
+    pub(crate) fn fold_info(&self, id: &FileId) -> (Option<Reason>, Vec<(usize, Reason)>) {
+        if !self.enabled("noise") {
+            return (None, Vec::new());
+        }
+        let whole = self.fold_reason(id, None);
+        let hunks = self
+            .lenses
+            .folds
+            .get(id)
+            .into_iter()
+            .flatten()
+            .filter_map(|(h, reason)| h.map(|i| (i, *reason)))
+            .collect();
+        (whole, hunks)
     }
     pub(crate) fn apply_folds(&self) {
         let (Some(v), Some(id)) = (&self.viewport, self.selected_id()) else {
@@ -190,8 +408,10 @@ impl Workbench {
             .flatten()
             .filter_map(|(h, _)| h.filter(|i| self.folded(id, Some(*i))))
             .collect();
+        let (whole_reason, hunk_reasons) = self.fold_info(id);
         let mut v = v.borrow_mut();
         v.set_folds(self.folded(id, None), &hunks);
+        v.set_fold_info(whole_reason, &hunk_reasons);
         v.moved.clear();
         if self.moved_lines(id) > 0 {
             for m in self
@@ -211,8 +431,21 @@ impl Workbench {
             }
         }
     }
-    fn expand(&mut self, id: &FileId, h: Option<usize>) {
+    pub(crate) fn expand(&mut self, id: &FileId, h: Option<usize>) {
         self.lenses.expanded.insert((id.clone(), h));
+        self.apply_folds();
+    }
+    pub(crate) fn expand_all_in_file(&mut self, id: &FileId) {
+        let keys: Vec<_> = self
+            .lenses
+            .folds
+            .get(id)
+            .into_iter()
+            .flatten()
+            .map(|(h, _)| (id.clone(), *h))
+            .collect();
+        self.lenses.expanded.extend(keys);
+        self.lenses.expanded.insert((id.clone(), None));
         self.apply_folds();
     }
     pub(crate) fn show_lenses(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -224,13 +457,24 @@ impl Workbench {
         let returning = self.lenses.page == key;
         if !returning {
             self.lenses.selected = if key == "dependencies" {
-                self.lenses
-                    .comparisons
-                    .iter()
-                    .filter(|r| r.lens == key)
-                    .flat_map(|r| r.result.as_ref().into_iter().flatten())
-                    .position(|c| c.old.is_some() && c.new.is_some() && c.item().kind == "crate")
-                    .unwrap_or(0)
+                let mut selected = 0;
+                let mut offset = 0;
+                for report in self.lenses.comparisons.iter().filter(|r| r.lens == key) {
+                    if let Ok(changes) = &report.result {
+                        let order = results::comparison_order(key, changes);
+                        if let Some(position) = order.iter().position(|&i| {
+                            let change = &changes[i];
+                            change.old.is_some()
+                                && change.new.is_some()
+                                && change.item().kind == "crate"
+                        }) {
+                            selected = offset + position;
+                            break;
+                        }
+                        offset += changes.len();
+                    }
+                }
+                selected
             } else {
                 0
             };
@@ -254,13 +498,21 @@ impl Workbench {
         self.merge_annotations();
         self.apply_folds();
         self.filter_files(cx);
-        if CLAIMS.iter().any(|c| c.id() == key) {
+        let has_claim = self.active.as_ref().is_some_and(|a| {
+            CLAIMS.iter().any(|c| c.id() == key)
+                || self
+                    .registry
+                    .file_requests(&a.snapshot)
+                    .iter()
+                    .any(|r| r.lens == key)
+        });
+        if has_claim {
             self.read_revisions(cx)
         }
         self.save_settings(cx);
         cx.notify();
     }
-    fn summary(&self, key: &str) -> Option<String> {
+    pub(crate) fn summary(&self, key: &str) -> Option<String> {
         if !self.enabled(key) {
             return None;
         }
@@ -272,18 +524,13 @@ impl Workbench {
                 return Some(e.clone());
             }
             if key == "noise" && !r.marks.is_empty() {
-                let folded = r
-                    .marks
-                    .iter()
-                    .filter(|m| matches!(m,Mark::Fold(id,h,_) if self.folded(id,*h)))
-                    .count();
-                return Some(format!("{folded} of {} items folded", r.marks.len()));
+                return Some(self.fold_summary(&r.marks));
             }
             if key == "provenance" {
                 return Some(format!(
-                    "{} · {} files",
+                    "{} · {}",
                     r.summary,
-                    self.lenses.agents.len()
+                    diffz_core::plural::count(self.lenses.agents.len(), "file", "files")
                 ));
             }
             return Some(r.summary.clone());
@@ -292,6 +539,7 @@ impl Workbench {
             return Some("Reading both revisions…".into());
         }
         let mut counts = [0usize; 3];
+        let mut paths = 0usize;
         let mut found = false;
         let mut errors = false;
         for c in self.lenses.comparisons.iter().filter(|c| c.lens == key) {
@@ -299,6 +547,7 @@ impl Workbench {
             if let Ok(changes) = &c.result {
                 for change in changes {
                     if key == "dependencies" && change.item().kind == "path" {
+                        paths += 1;
                         continue;
                     }
                     counts[if change.old.is_none() {
@@ -316,7 +565,14 @@ impl Workbench {
         let [a, b, c] = counts;
         found.then(|| {
             if errors {
-                "Incomplete comparison".into()
+                self.comparison_error(key)
+                    .unwrap_or_else(|| "Incomplete comparison".into())
+            } else if key == "dependencies" && paths > 0 {
+                format!(
+                    "{} external · {}",
+                    a + b + c,
+                    diffz_core::plural::count(paths, "path package", "path packages")
+                )
             } else {
                 format!("{a} added, {b} changed, {c} removed")
             }
@@ -324,10 +580,11 @@ impl Workbench {
     }
     pub(crate) fn lens_navigation(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let skin = self.skin();
+        let catalog = self.lens_catalog();
         let mut out = vec![];
         for (key, label, detail) in std::iter::once(("", "Review overview", String::new()))
             .chain(
-                NAMES
+                catalog
                     .iter()
                     .filter_map(|&(k, l, _)| Some((k, l, self.summary(k)?))),
             )
@@ -377,34 +634,69 @@ impl Workbench {
                     },
                 )));
         }
-        if self.moved_lines(&id) > 0
-            && let Some((i, reverse)) = self
-                .lens_reports
-                .iter()
-                .find(|r| r.spec.id == "moves")
-                .and_then(|r| {
-                    r.marks.iter().enumerate().find_map(|(i, m)| match m {
-                        Mark::Move(x, y, _) if x.file == id || y.file == id => {
-                            Some((i, y.file == id))
-                        }
-                        _ => None,
-                    })
-                })
-        {
+        if self.moved_lines(&id) > 0 && self.move_end_target(&id).is_some() {
             visible = true;
             bar = bar
-                .child(format!("{} moved lines", self.moved_lines(&id)))
+                .child(diffz_core::plural::count(
+                    self.moved_lines(&id),
+                    "moved line",
+                    "moved lines",
+                ))
                 .child(
                     button("other-end", "Jump to Other End", skin).on_click(cx.listener(
                         move |a, _, w, cx| {
-                            a.lenses.page = "moves";
-                            a.lenses.reverse = reverse;
-                            a.select_result(i, true, Some(w), cx)
+                            a.jump_other_move_end_in(true, Some(w), cx);
                         },
                     )),
                 );
         }
         visible.then(|| bar.into_any_element())
+    }
+    fn move_end_target(&self, id: &FileId) -> Option<(usize, bool)> {
+        self.lens_reports
+            .iter()
+            .find(|r| r.spec.id == "moves")
+            .and_then(|r| {
+                r.marks.iter().enumerate().find_map(|(i, m)| match m {
+                    Mark::Move(x, y, _) if x.file == *id || y.file == *id => {
+                        let reverse = if x.file == y.file && y.file == *id {
+                            !self.lenses.reverse
+                        } else {
+                            y.file == *id
+                        };
+                        Some((i, reverse))
+                    }
+                    _ => None,
+                })
+            })
+    }
+    pub(crate) fn jump_other_move_end(&mut self, cx: &mut Context<Self>) -> bool {
+        self.jump_other_move_end_in(false, None, cx)
+    }
+    fn jump_other_move_end_in(
+        &mut self,
+        show: bool,
+        w: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.lenses.page == "moves" && !self.results().is_empty() {
+            self.lenses.reverse = !self.lenses.reverse;
+            self.select_result(self.lenses.selected, show, w, cx);
+            return true;
+        }
+        let Some(id) = self.selected_id().cloned() else {
+            return false;
+        };
+        if self.moved_lines(&id) == 0 {
+            return false;
+        }
+        let Some((i, reverse)) = self.move_end_target(&id) else {
+            return false;
+        };
+        self.lenses.page = "moves";
+        self.lenses.reverse = reverse;
+        self.select_result(i, show, w, cx);
+        true
     }
     pub(crate) fn lens_body(
         &self,
@@ -415,7 +707,8 @@ impl Workbench {
         let skin = self.skin();
         let key = self.lenses.page;
         let settings = key == "settings";
-        let (heading, limits) = NAMES
+        let catalog = self.lens_catalog();
+        let (heading, limits) = catalog
             .iter()
             .find(|&&(k, _, _)| k == key)
             .map(|&(_, title, note)| (title, note))
@@ -446,11 +739,13 @@ impl Workbench {
             .gap_1();
         let mut footer = div().h_flex().gap_2().flex_wrap();
         if key.is_empty() || settings {
+            let present = |k: &str| {
+                self.lens_reports.iter().any(|r| r.spec.id == k)
+                    || CLAIMS.iter().any(|c| c.id() == k)
+            };
             let mut found = false;
-            for &(k, name, note) in NAMES {
-                if !self.lens_reports.iter().any(|r| r.spec.id == k)
-                    && !CLAIMS.iter().any(|c| c.id() == k)
-                {
+            for &(k, name, note) in &catalog {
+                if !present(k) {
                     continue;
                 }
                 let enabled = self.enabled(k);
@@ -479,11 +774,21 @@ impl Workbench {
                 })));
             }
             if !found {
-                content = content.child(if NAMES.iter().any(|&(k, _, _)| self.enabled(k)) {
+                let any_enabled = catalog
+                    .iter()
+                    .any(|&(k, _, _)| present(k) && self.enabled(k));
+                let message = if any_enabled {
                     "No lens applies to this change."
                 } else {
                     "All lenses are off."
-                });
+                };
+                content = content.child(
+                    div()
+                        .id("lens-overview-empty")
+                        .aria_label(message)
+                        .test_support()
+                        .child(message),
+                );
             }
             head = head.child(
                 button(
@@ -521,6 +826,12 @@ impl Workbench {
                             a.lenses.agent_only = !a.lenses.agent_only;
                             a.files_visible = true;
                             a.filter_files(cx);
+                            let selected = a.viewport.as_ref().map(|v| v.borrow().file.clone());
+                            if let Some(first) = a.browser.visible_files.first().cloned()
+                                && selected.is_none_or(|s| !a.browser.visible_files.contains(&s))
+                            {
+                                a.select_file(first, cx);
+                            }
                             cx.notify()
                         })),
                 );
@@ -547,8 +858,8 @@ impl Workbench {
             if key == "moves" {
                 head = head.child(button("switch-end", "Jump to Other End", skin).on_click(
                     cx.listener(|a, _, _, cx| {
-                        a.lenses.reverse = !a.lenses.reverse;
-                        a.select_result(a.lenses.selected, false, None, cx)
+                        a.jump_other_move_end(cx);
+                        cx.notify()
                     }),
                 ));
             }
@@ -556,7 +867,12 @@ impl Workbench {
                 content = content.child(limit);
             }
             if let Some(r) = self.lens_reports.iter().find(|r| r.spec.id == key) {
-                for limit in r.limits.iter().skip(1).chain(&r.problems) {
+                for limit in r
+                    .limits
+                    .iter()
+                    .filter(|limit| limit.as_str() != limits)
+                    .chain(&r.problems)
+                {
                     content = content.child(limit.clone());
                 }
             }
@@ -579,45 +895,107 @@ impl Workbench {
                     ));
                 }
             }
+            let mut api_detail = false;
             if let Some(row) = rows.get(selected) {
                 if key == "permissions"
-                    && let Some((from, after)) = row.title.split_once("   →   ")
-                    && let Some((resource, before)) = from.split_once("    ")
+                    && let Some(fact) = row.access.as_ref()
                 {
-                    let pair = div()
-                        .h_flex()
+                    let state = match fact.kind {
+                        diffz_core::lens::permissions::AccessKind::Added => "Added",
+                        diffz_core::lens::permissions::AccessKind::Removed => "Removed",
+                        diffz_core::lens::permissions::AccessKind::Changed => "Changed",
+                    };
+                    let side = row
+                        .range
+                        .map(|(side, _, _)| if side == Side::Left { "Old" } else { "New" });
+                    let heading = match side {
+                        Some(side) => format!("{} · {side} · {state}", fact.resource),
+                        None => format!("{} · {state}", fact.resource),
+                    };
+                    let mut block = div()
+                        .v_flex()
                         .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .bg(skin.removed)
-                                .p_2()
-                                .rounded_md()
-                                .child(format!("Before    {before}")),
-                        )
-                        .child("→")
-                        .child(
-                            div()
-                                .flex_1()
-                                .bg(skin.added)
-                                .p_2()
-                                .rounded_md()
-                                .child(format!("Requested    {after}")),
-                        );
-                    content = content
-                        .child(div().ty(Ty::Heading).child(resource.to_owned()))
-                        .child(pair);
+                        .child(div().ty(Ty::Heading).child(heading));
+                    let before = fact.before.as_deref();
+                    let after = fact.after.as_deref();
+                    match fact.kind {
+                        diffz_core::lens::permissions::AccessKind::Changed => {
+                            let mut pair = div().h_flex().items_center().gap_2();
+                            if let Some(before) = before {
+                                pair = pair.child(
+                                    div()
+                                        .flex_1()
+                                        .bg(skin.removed)
+                                        .p_2()
+                                        .rounded_md()
+                                        .child(format!("Before    {before}")),
+                                );
+                            }
+                            pair = pair.child(arrow(skin.muted).flex_shrink_0().test_alt_text("→"));
+                            if let Some(after) = after {
+                                pair = pair.child(
+                                    div()
+                                        .flex_1()
+                                        .bg(skin.added)
+                                        .p_2()
+                                        .rounded_md()
+                                        .child(format!("Requested    {after}")),
+                                );
+                            }
+                            block = block.child(pair);
+                        }
+                        diffz_core::lens::permissions::AccessKind::Added => {
+                            if let Some(after) = after {
+                                block = block.child(
+                                    div()
+                                        .bg(skin.added)
+                                        .p_2()
+                                        .rounded_md()
+                                        .child(format!("Requested    {after}")),
+                                );
+                            }
+                        }
+                        diffz_core::lens::permissions::AccessKind::Removed => {
+                            if let Some(before) = before {
+                                block = block.child(
+                                    div()
+                                        .bg(skin.removed)
+                                        .p_2()
+                                        .rounded_md()
+                                        .child(format!("Before    {before}")),
+                                );
+                            }
+                        }
+                    }
+                    content = content.child(block);
                 }
                 if key == "api"
-                    && let Some((before, after)) = row.detail.split_once("   →   ")
+                    && let Some((old_sig, new_sig)) = row.api.as_ref()
                 {
-                    let message = if after == "—" {
-                        "Removed · Existing calls can no longer use this declaration."
-                    } else if before == "—" {
-                        "New public declaration"
-                    } else {
-                        "Potentially breaking · Check callers against the new signature."
+                    #[cfg(feature = "syntax")]
+                    let (label, reason) = {
+                        let key = (old_sig.clone(), new_sig.clone());
+                        let mut cache = self.lenses.api_impacts.borrow_mut();
+                        cache
+                            .entry(key)
+                            .or_insert_with(|| {
+                                let impact = diffz_core::lens::api::impact(
+                                    old_sig.as_deref(),
+                                    new_sig.as_deref(),
+                                );
+                                (impact.label, impact.reason)
+                            })
+                            .clone()
                     };
+                    #[cfg(not(feature = "syntax"))]
+                    let (label, reason) = ("Changed", String::new());
+                    let message = if reason.is_empty() {
+                        label.to_owned()
+                    } else {
+                        format!("{label} · {reason}")
+                    };
+                    let before = old_sig.as_deref().unwrap_or("—");
+                    let after = new_sig.as_deref().unwrap_or("—");
                     content = content
                         .child(div().ty(Ty::Caption).child(message))
                         .child(
@@ -634,6 +1012,7 @@ impl Workbench {
                                 .p_2()
                                 .child(after.to_owned()),
                         );
+                    api_detail = true;
                 }
                 if key == "moves"
                     && let Some(pair) = self.movement(cx)
@@ -700,7 +1079,7 @@ impl Workbench {
                 && let Some(map) = self.draw_relationships(width, cx)
             {
                 content = content.child(map);
-            } else if rows.len() == 1 && matches!(key, "moves" | "api") {
+            } else if rows.len() == 1 && (key == "moves" || (key == "api" && api_detail)) {
             } else if rows.len() > 16 {
                 let state = self
                     .lenses
@@ -716,27 +1095,39 @@ impl Workbench {
                         let Some(row) = rows.get(i) else {
                             return div().into_any_element();
                         };
-                        list_row(("lens-result", i), row.title.clone(), skin)
+                        let mut el = list_row(("lens-result", i), row.title.clone(), skin)
                             .detail(row.detail.clone())
                             .current(i == selected)
-                            .on_click(move |_, _, cx| {
-                                let _ = app.update(cx, |a, cx| a.select_result(i, false, None, cx));
-                            })
-                            .into_any_element()
+                            .cursor(i == selected);
+                        if row.path {
+                            el = el.path();
+                        }
+                        if let Some(tooltip) = row.tooltip.clone() {
+                            el = el.tooltip(tooltip);
+                        }
+                        el.on_click(move |_, _, cx| {
+                            let _ = app.update(cx, |a, cx| a.select_result(i, false, None, cx));
+                        })
+                        .into_any_element()
                     })
                     .flex_1()
                     .min_h(px(125.)),
                 );
             } else {
                 for (i, row) in rows.into_iter().enumerate() {
-                    content = content.child(
-                        list_row(("lens-result", i), row.title, skin)
-                            .detail(row.detail)
-                            .current(selected == i)
-                            .on_click(
-                                cx.listener(move |a, _, _, cx| a.select_result(i, false, None, cx)),
-                            ),
-                    );
+                    let mut el = list_row(("lens-result", i), row.title, skin)
+                        .detail(row.detail)
+                        .current(selected == i)
+                        .cursor(selected == i);
+                    if row.path {
+                        el = el.path();
+                    }
+                    if let Some(tooltip) = row.tooltip {
+                        el = el.tooltip(tooltip);
+                    }
+                    content = content.child(el.on_click(
+                        cx.listener(move |a, _, _, cx| a.select_result(i, false, None, cx)),
+                    ));
                 }
             }
         }

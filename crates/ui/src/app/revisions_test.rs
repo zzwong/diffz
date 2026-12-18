@@ -83,16 +83,35 @@ impl FileClaim for RustFiles {
         file.display_path().ends_with(".rs")
     }
 }
-fn workbench(cx: &mut TestAppContext, reader: Arc<Reader>) -> (AnyWindowHandle, Entity<Workbench>) {
+/// A second claim over the same files.
+struct AlsoRust;
+impl FileClaim for AlsoRust {
+    fn id(&self) -> &str {
+        "rust-too"
+    }
+    fn reads(&self, file: &FileChange) -> bool {
+        file.display_path().ends_with(".rs")
+    }
+}
+fn workbench_with_claims(
+    cx: &mut TestAppContext,
+    reader: Arc<Reader>,
+    claims: Vec<Arc<dyn FileClaim>>,
+) -> (AnyWindowHandle, Entity<Workbench>) {
     cx.update(gpui_kit::init);
     let mut registry = Registry::default();
-    registry.add_file_claim(Arc::new(RustFiles));
+    for claim in claims {
+        registry.add_file_claim(claim);
+    }
     cx.update(|cx| {
         gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
             cx.new(|cx| Workbench::new(reader, Arc::new(registry), None, None, window, cx))
         })
         .unwrap()
     })
+}
+fn workbench(cx: &mut TestAppContext, reader: Arc<Reader>) -> (AnyWindowHandle, Entity<Workbench>) {
+    workbench_with_claims(cx, reader, vec![Arc::new(RustFiles)])
 }
 fn two_files() -> Opened {
     let mut review = opened("a.rs", "new");
@@ -220,4 +239,95 @@ fn disabled_claims_skip_reads_and_reenable_uses_only_this_reviews_cache(cx: &mut
     .unwrap();
     cx.run_until_parked();
     assert_eq!(reader.reads.lock().unwrap().len(), 4);
+}
+
+#[gpui_kit::test]
+fn toggling_a_lens_off_during_a_read_keeps_it_off_and_drops_the_stale_result(
+    cx: &mut TestAppContext,
+) {
+    let reader = Arc::new(Reader::default());
+    let (window, workbench) = workbench(cx, reader.clone());
+    cx.update_window(window, |_, _, cx| {
+        workbench.update(cx, |app, cx| app.install(opened("a.rs", "new"), vec![], cx));
+    })
+    .unwrap();
+    // Let the background read finish before its result reaches the window.
+    while reader.reads.lock().unwrap().len() < 2 {
+        assert!(cx.executor().tick(), "the loader stalled");
+    }
+    cx.update_window(window, |_, _, cx| {
+        workbench.update(cx, |app, cx| {
+            assert!(app.revisions.is_none(), "the result has not landed yet");
+            app.toggle_lens("rust", cx);
+            assert!(app.settings.lenses_off.contains("rust"));
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, _, cx| {
+        let app = workbench.read(cx);
+        assert!(app.settings.lenses_off.contains("rust"));
+        assert!(app.lenses.comparisons.is_empty());
+        assert!(app.lenses.pending.is_empty());
+        assert!(
+            app.revisions.is_none(),
+            "the stale read installed its files after the lens was switched off"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn disabling_one_of_two_claims_sharing_a_file_keeps_the_other_working(cx: &mut TestAppContext) {
+    let reader = Arc::new(Reader::default());
+    let (window, workbench) = workbench_with_claims(
+        cx,
+        reader.clone(),
+        vec![Arc::new(RustFiles), Arc::new(AlsoRust)],
+    );
+    let path = RepoPath::new(b"a.rs".to_vec()).unwrap();
+    cx.update_window(window, |_, _, cx| {
+        workbench.update(cx, |app, cx| {
+            app.install(opened("a.rs", "new"), vec![], cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, _, cx| {
+        workbench.update(cx, |app, cx| {
+            let files = app.revisions.as_ref().expect("both claims share one read");
+            assert_eq!(
+                files.file(Side::Right, &path),
+                Some(&FileRead::Text("Right a.rs".into()))
+            );
+            assert_eq!(
+                reader.reads.lock().unwrap().len(),
+                2,
+                "the shared file is read once per side"
+            );
+            app.toggle_lens("rust", cx);
+            assert!(app.settings.lenses_off.contains("rust"));
+            assert_eq!(app.lenses.pending, vec!["rust-too".to_string()]);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, _, cx| {
+        let app = workbench.read(cx);
+        let files = app
+            .revisions
+            .as_ref()
+            .expect("the remaining claim keeps its files");
+        assert_eq!(
+            files.file(Side::Right, &path),
+            Some(&FileRead::Text("Right a.rs".into()))
+        );
+        assert_eq!(
+            reader.reads.lock().unwrap().len(),
+            2,
+            "the cache serves the remaining claim"
+        );
+        assert!(app.lenses.pending.is_empty());
+    })
+    .unwrap();
 }

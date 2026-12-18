@@ -1,7 +1,37 @@
 use super::*;
 
 impl Workbench {
+    /// A viewport that cleared folds to reveal a hidden line records it so the lens
+    /// state can be expanded permanently on the next command or key.
+    pub(crate) fn sync_cleared_folds(&mut self) {
+        if self.scoped() {
+            return;
+        }
+        let Some(v) = self.displayed_viewport() else {
+            return;
+        };
+        if !v.borrow_mut().take_folds_cleared() {
+            return;
+        }
+        let id = v.borrow().file.clone();
+        self.expand_all_in_file(&id);
+        self.sync_fold_info();
+    }
+    /// Pass the noise lens's fold reasons to the viewport so hidden lines explain
+    /// why they folded and open re-wrapped hunks say so.
+    pub(crate) fn sync_fold_info(&mut self) {
+        if self.scoped() {
+            return;
+        }
+        let Some(v) = self.displayed_viewport() else {
+            return;
+        };
+        let file = v.borrow().file.clone();
+        let (whole, hunks) = self.fold_info(&file);
+        v.borrow_mut().set_fold_info(whole, &hunks);
+    }
     pub fn command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_cleared_folds();
         if self.panel == Panel::Scope
             || (self.scoped() && self.panel != Panel::None && command == Command::Cancel)
         {
@@ -182,6 +212,30 @@ impl Workbench {
                     self.show_lenses(window, cx);
                 }
             }
+            Command::ShowNoise => {
+                if self.show_lenses_blocked().is_none() {
+                    self.toggle_lens("noise", cx);
+                    self.sync_fold_info();
+                }
+            }
+            Command::JumpOtherEnd => {
+                if self.command_blocked(command).is_none() && !self.jump_other_move_end(cx) {
+                    self.status = "No moved block in this file.".into();
+                }
+            }
+            Command::UnfoldLines => {
+                let target = self.displayed_viewport().and_then(|v| {
+                    let v = v.borrow();
+                    v.fold_target().map(|h| (v.file.clone(), h))
+                });
+                if let Some((id, h)) = target {
+                    match h {
+                        Some(h) => self.expand(&id, Some(h)),
+                        None => self.expand_all_in_file(&id),
+                    }
+                    self.sync_fold_info();
+                }
+            }
             Command::Inspector => {
                 if self.showing_home {
                     self.toggle_home_briefing(window, cx);
@@ -329,6 +383,7 @@ impl Workbench {
             Command::NextFile | Command::PreviousFile => {
                 if self.command_blocked(command).is_none() {
                     self.step_file(command == Command::NextFile, cx);
+                    self.sync_fold_info();
                 }
             }
             Command::Keys => {
@@ -481,10 +536,11 @@ impl Workbench {
         };
         let h = hits[*index].clone();
         self.select_file(h.file.clone(), cx);
+        self.sync_fold_info();
         if let Some(v) = self.displayed_viewport() {
             let p = SourcePoint {
                 snapshot: v.borrow().snapshot.id.clone(),
-                file: h.file,
+                file: h.file.clone(),
                 side: h.side,
                 line: h.line,
                 byte_column: h.bytes.start,
@@ -493,10 +549,16 @@ impl Workbench {
                 byte_column: h.bytes.end,
                 ..p.clone()
             };
-            let mut v = v.borrow_mut();
-            v.reveal_range(p.clone(), h.bytes.end);
-            v.selection = Some(SourceSelection { start: p, end: q });
-            v.active_search = v.selection.clone();
+            let cleared = {
+                let mut v = v.borrow_mut();
+                v.reveal_range(p.clone(), h.bytes.end);
+                v.selection = Some(SourceSelection { start: p, end: q });
+                v.active_search = v.selection.clone();
+                v.take_folds_cleared()
+            };
+            if cleared {
+                self.expand_all_in_file(&h.file);
+            }
         }
         self.schedule_view_save(cx);
         cx.notify();

@@ -1,6 +1,10 @@
 use super::*;
 use diffz_core::patch::FileChange;
 
+/// Below this panel width two 130 px preview cards and their connector no longer have
+/// comfortable room side by side, so the movement view stacks them.
+const NARROW_WIDTH: f32 = 360.;
+
 struct Preview {
     widths: Vec<f32>,
     start: usize,
@@ -58,7 +62,7 @@ impl Workbench {
             return None;
         };
         let skin = self.skin();
-        let mut pair = div().h_flex().flex_shrink_0().items_stretch();
+        let narrow = self.overview_width < NARROW_WIDTH;
         let mut panels = Vec::new();
         let mut centers = Vec::new();
         for (rev, side, p) in [
@@ -96,8 +100,8 @@ impl Workbench {
                 div()
                     .id(side)
                     .v_flex()
-                    .flex_1()
                     .min_w_0()
+                    .when(!narrow, |d| d.flex_1())
                     .rounded_md()
                     .border_1()
                     .border_color(if current { skin.accent } else { skin.border })
@@ -120,29 +124,71 @@ impl Workbench {
                     })),
             );
         }
-        let wire = canvas(
-            |_, _, _| (),
-            move |bounds, _, window, _| {
-                let x = bounds.left();
-                let end = bounds.right();
-                let mid = x + bounds.size.width * 0.5;
-                let a = bounds.top() + px(45. + centers[0]);
-                let b = bounds.top() + px(45. + centers[1]);
-                let mut path = PathBuilder::stroke(px(2.));
-                path.move_to(point(x, a));
-                path.cubic_bezier_to(point(end - px(2.), b), point(mid, a), point(mid, b));
-                path.move_to(point(end - px(8.), b - px(5.)));
-                path.line_to(point(end - px(2.), b));
-                path.line_to(point(end - px(8.), b + px(5.)));
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, skin.accent)
-                }
-            },
-        )
-        .w(relative(0.15))
-        .h(px(130.));
-        let right = panels.pop()?;
-        pair = pair.child(panels.pop()?).child(wire).child(right);
+        let wire = if narrow {
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    let x = bounds.left() + bounds.size.width * 0.5;
+                    let top = bounds.top();
+                    let bottom = bounds.bottom() - px(2.);
+                    let mut path = PathBuilder::stroke(px(2.));
+                    path.move_to(point(x, top));
+                    path.line_to(point(x, bottom));
+                    path.move_to(point(x - px(5.), bottom - px(6.)));
+                    path.line_to(point(x, bottom));
+                    path.line_to(point(x + px(5.), bottom - px(6.)));
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, skin.accent)
+                    }
+                },
+            )
+            .w_full()
+            .h(px(18.))
+            .into_any_element()
+        } else {
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    let x = bounds.left();
+                    let end = bounds.right();
+                    let mid = x + bounds.size.width * 0.5;
+                    let a = bounds.top() + px(45. + centers[0]);
+                    let b = bounds.top() + px(45. + centers[1]);
+                    let mut path = PathBuilder::stroke(px(2.));
+                    path.move_to(point(x, a));
+                    path.cubic_bezier_to(point(end - px(2.), b), point(mid, a), point(mid, b));
+                    path.move_to(point(end - px(8.), b - px(5.)));
+                    path.line_to(point(end - px(2.), b));
+                    path.line_to(point(end - px(8.), b + px(5.)));
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, skin.accent)
+                    }
+                },
+            )
+            .w(relative(0.15))
+            .h(px(130.))
+            .into_any_element()
+        };
+        let to_panel = panels.pop()?;
+        let from_panel = panels.pop()?;
+        let pair = if narrow {
+            div()
+                .v_flex()
+                .gap_1()
+                .flex_shrink_0()
+                .items_stretch()
+                .child(from_panel)
+                .child(wire)
+                .child(to_panel)
+        } else {
+            div()
+                .h_flex()
+                .flex_shrink_0()
+                .items_stretch()
+                .child(from_panel)
+                .child(wire)
+                .child(to_panel)
+        };
         Some(pair.into_any_element())
     }
 }

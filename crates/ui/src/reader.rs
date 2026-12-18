@@ -481,6 +481,7 @@ impl Workbench {
                             this.drag_start = v.select_at(event.position);
                         }
                     }
+                    this.sync_cleared_folds();
                     cx.notify();
                 }),
             )

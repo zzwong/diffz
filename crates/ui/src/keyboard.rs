@@ -56,7 +56,10 @@ impl Workbench {
     /// Why `command` cannot run now, or `None` when it can. The palette keeps a blocked
     /// command in its list with this as the reason.
     pub(crate) fn command_blocked(&self, command: Command) -> Option<&'static str> {
-        if command == Command::ShowLenses {
+        if matches!(
+            command,
+            Command::ShowLenses | Command::ShowNoise | Command::JumpOtherEnd
+        ) {
             return self.show_lenses_blocked();
         }
         const NO_REVIEW: &str = "Open a review first.";
@@ -154,8 +157,17 @@ impl Workbench {
             {
                 Some("This review is not a Change in an Entire Trail.")
             }
+            Command::UnfoldLines => match self.displayed_viewport() {
+                Some(v) if v.borrow().fold_target().is_some() => None,
+                Some(_) => Some("No folded lines to show here."),
+                None => Some(NO_REVIEW),
+            },
             _ => None,
         }
+    }
+    fn has_fold_target(&self) -> bool {
+        self.displayed_viewport()
+            .is_some_and(|v| v.borrow().fold_target().is_some())
     }
     /// Inputs dispatch Escape, other focus stops dispatch Cancel, and unbound keys
     /// reach handle_keys. Removing a focused menu field must leave a live key target.
@@ -178,6 +190,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.sync_cleared_folds();
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
         // Opening a marker can move focus into a draft. Repeats still
@@ -646,9 +659,26 @@ impl Workbench {
                 && !self.scoped()
                 && !self.context_menu
                 && !self.rich_active()
-                && (event.is_held || self.open_marker(window, cx))
             {
-                self.marker_keys_down.insert("enter");
+                if !event.is_held && self.has_fold_target() {
+                    self.command(Command::UnfoldLines, window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                if event.is_held || self.open_marker(window, cx) {
+                    self.marker_keys_down.insert("enter");
+                    cx.stop_propagation();
+                    return;
+                }
+            }
+            if key == "right"
+                && !mods.modified()
+                && !self.scoped()
+                && !self.context_menu
+                && !self.rich_active()
+                && self.has_fold_target()
+            {
+                self.command(Command::UnfoldLines, window, cx);
                 cx.stop_propagation();
                 return;
             }
