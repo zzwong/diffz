@@ -1,6 +1,7 @@
 use super::results::{comparison_order, entity_version};
 use super::*;
-use crate::design::arrow;
+use crate::design::{CONTROL_HEIGHT, SPACE_4, SPACE_8, arrow};
+use crate::theme::{Ground, Ink, Skin as ThemeSkin, Tone};
 use diffz_core::lens::model::{Change, Entity};
 use gpui_kit::base::TestTextExt as _;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -61,6 +62,184 @@ fn schema_key_field(name: &str, value: &str) -> bool {
             .any(|part| part == "@id" || part.starts_with("@id("))
 }
 
+#[derive(Clone)]
+struct LinkEntry {
+    key: String,
+    value: String,
+    old: bool,
+    new: bool,
+    target: (Side, u32, u32),
+}
+
+impl LinkEntry {
+    fn state(&self) -> &'static str {
+        match (self.old, self.new) {
+            (true, false) => "Removed",
+            (false, true) => "Added",
+            _ => "Unchanged",
+        }
+    }
+}
+
+fn line_label(side: Side, line: u32) -> String {
+    format!("{} {line}", if side == Side::Left { "Old" } else { "New" })
+}
+
+fn link_entries(change: &Change) -> Vec<LinkEntry> {
+    let mut state: BTreeMap<(String, String), (bool, bool)> = BTreeMap::new();
+    for (entity, is_new) in [(&change.old, false), (&change.new, true)] {
+        let Some(entity) = entity.as_ref() else {
+            continue;
+        };
+        for (key, value) in &entity.links {
+            let entry = state
+                .entry((key.clone(), value.clone()))
+                .or_insert((false, false));
+            if is_new {
+                entry.1 = true;
+            } else {
+                entry.0 = true;
+            }
+        }
+    }
+    state
+        .into_iter()
+        .map(|((key, value), (old, new))| {
+            let target = if old && !new {
+                let line = change
+                    .old
+                    .as_ref()
+                    .and_then(|entity| entity.evidence.get(&key))
+                    .copied()
+                    .unwrap_or_else(|| {
+                        change
+                            .old
+                            .as_ref()
+                            .map(|entity| entity.line)
+                            .unwrap_or(change.line)
+                    });
+                (Side::Left, line, line)
+            } else if new && !old {
+                let line = change
+                    .new
+                    .as_ref()
+                    .and_then(|entity| entity.evidence.get(&key))
+                    .copied()
+                    .unwrap_or_else(|| {
+                        change
+                            .new
+                            .as_ref()
+                            .map(|entity| entity.line)
+                            .unwrap_or(change.line)
+                    });
+                (Side::Right, line, line)
+            } else if let Some(line) = change
+                .new
+                .as_ref()
+                .and_then(|entity| entity.evidence.get(&key))
+                .copied()
+            {
+                (Side::Right, line, line)
+            } else if let Some(line) = change
+                .old
+                .as_ref()
+                .and_then(|entity| entity.evidence.get(&key))
+                .copied()
+            {
+                (Side::Left, line, line)
+            } else {
+                (change.side, change.line, change.end)
+            };
+            LinkEntry {
+                key,
+                value,
+                old,
+                new,
+                target,
+            }
+        })
+        .collect()
+}
+
+fn schema_field_target(change: &Change, name: &str, after: Option<&str>) -> (Side, u32, u32) {
+    if after.is_none()
+        && let Some(old) = change.old.as_ref()
+    {
+        let line = old.evidence.get(name).copied().unwrap_or(old.line);
+        return (Side::Left, line, line);
+    }
+    if let Some(new) = change.new.as_ref() {
+        let line = new
+            .evidence
+            .get(name)
+            .copied()
+            .or_else(|| {
+                change
+                    .old
+                    .as_ref()
+                    .and_then(|old| old.evidence.get(name))
+                    .copied()
+            })
+            .unwrap_or(new.line);
+        return (Side::Right, line, line);
+    }
+    (change.side, change.line, change.end)
+}
+
+struct LinkView<'a> {
+    from: &'a str,
+    to: &'a str,
+    state: &'static str,
+    detail: String,
+    selected: bool,
+}
+
+fn clickable_link(
+    id: impl Into<ElementId>,
+    view: LinkView<'_>,
+    skin: ThemeSkin,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let fill = if view.selected {
+        skin.tint(Tone::Accent, Ground::Surface)
+    } else {
+        skin.control(Ground::Surface)
+    };
+    let hover_fill = skin.control_hover(Ground::Surface);
+    let ink = skin.ink(Ink::Text, fill);
+    let muted = skin.ink(Ink::Muted, fill);
+    div()
+        .id(id)
+        .test_support()
+        .role(gpui_kit::Role::Button)
+        .aria_label(format!("{} {} {}", view.from, view.to, view.state))
+        .aria_description(view.detail)
+        .h_flex()
+        .items_center()
+        .gap(SPACE_4)
+        .h(CONTROL_HEIGHT)
+        .px(SPACE_8)
+        .rounded_md()
+        .border_1()
+        .border_color(if view.selected {
+            skin.accent
+        } else {
+            skin.border
+        })
+        .bg(fill)
+        .ty(Ty::Control)
+        .text_color(ink)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_fill))
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .on_click(on_click)
+        .child(div().text_color(ink).child(view.from.to_owned()))
+        .child(arrow(muted).flex_shrink_0().test_alt_text("→"))
+        .child(div().text_color(ink).child(view.to.to_owned()))
+        .child(div().ty(Ty::Caption).text_color(muted).child(view.state))
+        .into_any_element()
+}
+
 impl Workbench {
     pub(super) fn draw_relationships(
         &self,
@@ -68,6 +247,9 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let key = self.lenses.page;
+        if key == "schema" && width < 420.0 {
+            return None;
+        }
         let (comparison_index, report) = if key == "dependencies" {
             let ok_count = self
                 .lenses
@@ -94,6 +276,33 @@ impl Workbench {
                 return None;
             }
             (*comparison_index, report)
+        } else if matches!(key, "workflow" | "schema") {
+            let ok_count = self
+                .lenses
+                .comparisons
+                .iter()
+                .filter(|r| r.lens == key && r.result.is_ok())
+                .count();
+            let files = self.comparison_files(key);
+            if files.is_empty() {
+                return None;
+            }
+            // Multiple reports for the same file keep the plain list fallback.
+            if ok_count > 1 && files.len() <= 1 {
+                return None;
+            }
+            let requested = if key == "workflow" {
+                self.lenses.workflow_file
+            } else {
+                self.lenses.schema_file
+            };
+            let active = requested.min(files.len() - 1);
+            let (index, _) = files.get(active)?;
+            let report = self.lenses.comparisons.get(*index)?;
+            if report.result.is_err() {
+                return None;
+            }
+            (*index, report)
         } else {
             let mut groups = self
                 .lenses
@@ -336,74 +545,199 @@ impl Workbench {
             block = block.child(div().ty(Ty::Caption).text_color(skin.muted).child(text));
         }
         if key == "schema"
-            && let Some(change) = changes.get(selected)
+            && let Some(detail) = self.schema_detail(skin, cx)
         {
-            let fields = field_changes::field_changes(change);
-            let changed: BTreeSet<&str> = fields.iter().map(|(name, _, _)| *name).collect();
-            let entity = change.new.as_ref().or(change.old.as_ref());
-            let keys: Vec<(&str, &str)> = entity
-                .into_iter()
-                .flat_map(|e| e.fields.iter())
-                .filter(|(name, value)| {
-                    !changed.contains(name.as_str()) && schema_key_field(name, value)
-                })
-                .map(|(name, value)| (name.as_str(), value.as_str()))
-                .collect();
-            let cell = |value: Option<&str>, color| {
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(color)
-                    .child(value.unwrap_or("—").to_owned())
-            };
-            let relations = relation_items(change, key);
-            if !relations.is_empty() {
-                block = block.child(
-                    div()
-                        .ty(Ty::Caption)
-                        .text_color(skin.muted)
-                        .child(format!("Relations: {}", format_relations(&relations))),
-                );
-            }
-            for (name, value) in keys {
-                let label = format!("{name} (key)");
-                block = block.child(
-                    div()
-                        .h_flex()
-                        .gap_2()
-                        .child(cell(Some(&label), skin.muted))
-                        .child(cell(Some(value), skin.muted))
-                        .child(
-                            div()
-                                .ty(Ty::Caption)
-                                .text_color(skin.muted)
-                                .child("unchanged"),
-                        ),
-                );
-            }
-            let remaining = fields.len().saturating_sub(32);
-            for (name, before, after) in fields.into_iter().take(32) {
-                block = block.child(
-                    div()
-                        .h_flex()
-                        .items_center()
-                        .gap_2()
-                        .child(cell(Some(name), skin.text))
-                        .child(cell(before, skin.negative))
-                        .child(arrow(skin.muted).flex_shrink_0().test_alt_text("→"))
-                        .child(cell(after, skin.positive)),
-                );
-            }
-            if remaining > 0 {
-                block = block.child(format!("Open File to see {remaining} more field changes."));
-            }
+            block = block.child(detail);
         }
         Some(block.into_any_element())
     }
 }
 
 impl Workbench {
+    pub(super) fn workflow_links(
+        &self,
+        skin: crate::theme::Skin,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let selected = self.selected_change("workflow")?;
+        let entries = link_entries(selected.change);
+        if entries.is_empty() {
+            return None;
+        }
+        let job = selected.change.item().id.clone();
+        let row_index = selected.row;
+        let mut block = div().id("workflow-links").test_support().v_flex().gap_1();
+        for (index, entry) in entries.into_iter().enumerate() {
+            let state = entry.state();
+            let (side, line, end) = entry.target;
+            let label = format!("{} {job}", entry.value);
+            let current = self
+                .lenses
+                .workflow_target
+                .as_ref()
+                .is_some_and(|(s, l, _, name)| *s == side && *l == line && name == &label);
+            let detail = format!("{state} · {}", line_label(side, line));
+            let target = (side, line, end, label);
+            let value = entry.value.clone();
+            block = block.child(clickable_link(
+                ("workflow-link", index),
+                LinkView {
+                    from: &value,
+                    to: &job,
+                    state,
+                    detail,
+                    selected: current,
+                },
+                skin,
+                cx.listener(move |a, _, _, cx| {
+                    a.select_workflow_link(row_index, target.clone(), cx)
+                }),
+            ));
+        }
+        Some(block.into_any_element())
+    }
+
+    pub(super) fn schema_detail(
+        &self,
+        skin: crate::theme::Skin,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let selected = self.selected_change("schema")?;
+        let change = selected.change;
+        let row_index = selected.row;
+        let fields = field_changes::field_changes(change);
+        let changed: BTreeSet<&str> = fields.iter().map(|(name, _, _)| *name).collect();
+        let entity = change.new.as_ref().or(change.old.as_ref());
+        let keys: Vec<(&str, &str)> = entity
+            .into_iter()
+            .flat_map(|e| e.fields.iter())
+            .filter(|(name, value)| {
+                !changed.contains(name.as_str()) && schema_key_field(name, value)
+            })
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .collect();
+        let cell = |value: Option<&str>, color| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(color)
+                .child(value.unwrap_or("—").to_owned())
+        };
+        let mut block = div()
+            .id("schema-detail")
+            .test_support()
+            .v_flex()
+            .gap_1()
+            .flex_shrink_0();
+        let relations = link_entries(change);
+        if !relations.is_empty() {
+            block = block.child(
+                div()
+                    .ty(Ty::Caption)
+                    .text_color(skin.muted)
+                    .child("Relations"),
+            );
+            for (index, relation) in relations.into_iter().enumerate() {
+                let state = relation.state();
+                let (side, line, end) = relation.target;
+                let label = format!("{} {}", relation.key, relation.value);
+                let current = self
+                    .lenses
+                    .schema_target
+                    .as_ref()
+                    .is_some_and(|(s, l, _, name)| *s == side && *l == line && name == &label);
+                let detail = format!("{state} · {}", line_label(side, line));
+                let target = (side, line, end, label);
+                let key = relation.key.clone();
+                let value = relation.value.clone();
+                block = block.child(clickable_link(
+                    ("schema-relation", index),
+                    LinkView {
+                        from: &key,
+                        to: &value,
+                        state,
+                        detail,
+                        selected: current,
+                    },
+                    skin,
+                    cx.listener(move |a, _, _, cx| {
+                        a.select_schema_target(row_index, target.clone(), cx)
+                    }),
+                ));
+            }
+        }
+        for (name, value) in keys {
+            let label = format!("{name} (key)");
+            block = block.child(
+                div()
+                    .h_flex()
+                    .gap_2()
+                    .px(crate::design::SPACE_2)
+                    .py(crate::design::SPACE_2)
+                    .child(cell(Some(&label), skin.muted))
+                    .child(cell(Some(value), skin.muted))
+                    .child(
+                        div()
+                            .ty(Ty::Caption)
+                            .text_color(skin.muted)
+                            .child("unchanged"),
+                    ),
+            );
+        }
+        let remaining = fields.len().saturating_sub(32);
+        for (index, (name, before, after)) in fields.into_iter().take(32).enumerate() {
+            let (side, line, end) = schema_field_target(change, name, after);
+            let current = self
+                .lenses
+                .schema_target
+                .as_ref()
+                .is_some_and(|(s, l, _, target)| *s == side && *l == line && target == name);
+            let fill = if current {
+                skin.tint(Tone::Accent, Ground::Surface)
+            } else {
+                skin.ground(Ground::Surface)
+            };
+            let hover = skin.control_hover(Ground::Surface);
+            let label = format!(
+                "{name}: {} to {}",
+                before.unwrap_or("—"),
+                after.unwrap_or("—")
+            );
+            let detail = line_label(side, line);
+            let target = (side, line, end, name.to_string());
+            let row = div()
+                .id(("schema-field", index))
+                .test_support()
+                .role(gpui_kit::Role::Button)
+                .aria_label(label)
+                .aria_description(detail)
+                .h_flex()
+                .items_center()
+                .gap_2()
+                .px(crate::design::SPACE_2)
+                .py(crate::design::SPACE_2)
+                .rounded_md()
+                .cursor_pointer()
+                .text_color(skin.text)
+                .when(current, |d| d.bg(fill).border_1().border_color(skin.accent))
+                .when(!current, |d| d.hover(move |s| s.bg(hover)))
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(cx.listener(move |a, _, _, cx| {
+                    a.select_schema_target(row_index, target.clone(), cx)
+                }))
+                .child(cell(Some(name), skin.text))
+                .child(cell(before, skin.negative))
+                .child(arrow(skin.muted).flex_shrink_0().test_alt_text("→"))
+                .child(cell(after, skin.positive));
+            block = block.child(row);
+        }
+        if remaining > 0 {
+            block = block.child(format!("Open File to see {remaining} more field changes."));
+        }
+        Some(block.into_any_element())
+    }
+
     fn workflow_map(
         &self,
         changes: &[Change],
