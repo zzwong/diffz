@@ -1,4 +1,5 @@
 use super::{shutdown::SaveState, *};
+use crate::file_browser::NOISE_GROUP_KEY;
 use crate::media;
 use diffz_core::{
     commits::group_by_commit_at_base, file_tree::RowGroup, lens::Report, review_details::Release,
@@ -1120,23 +1121,35 @@ impl Workbench {
         match commits {
             Some((list, base)) => {
                 let mut old = self.browser.take_open_handles();
-                let groups: Vec<_> = group_by_commit_at_base(&list.commits, &entries, base)
+                let (noise, commit_entries): (Vec<_>, Vec<_>) = entries
                     .into_iter()
-                    .map(|(index, files)| match index.map(|i| &list.commits[i]) {
-                        Some(c) => RowGroup {
-                            key: format!("\0commit {}", c.sha),
-                            label: c.subject.clone(),
-                            commit: index,
-                            files,
-                        },
-                        None => RowGroup {
-                            key: "\0commit none".into(),
-                            label: "Not in a listed commit".into(),
-                            commit: None,
-                            files,
-                        },
-                    })
-                    .collect();
+                    .partition(|(id, _, _)| self.noise_file(id));
+                let mut groups: Vec<_> =
+                    group_by_commit_at_base(&list.commits, &commit_entries, base)
+                        .into_iter()
+                        .map(|(index, files)| match index.map(|i| &list.commits[i]) {
+                            Some(c) => RowGroup {
+                                key: format!("\0commit {}", c.sha),
+                                label: c.subject.clone(),
+                                commit: index,
+                                files,
+                            },
+                            None => RowGroup {
+                                key: "\0commit none".into(),
+                                label: "Not in a listed commit".into(),
+                                commit: None,
+                                files,
+                            },
+                        })
+                        .collect();
+                if !noise.is_empty() {
+                    groups.push(RowGroup {
+                        key: NOISE_GROUP_KEY.into(),
+                        label: String::new(),
+                        commit: None,
+                        files: noise.into_iter().map(|(id, path, _)| (id, path)).collect(),
+                    });
+                }
                 // A group key includes the full SHA. Neither the list index
                 // nor the displayed prefix identifies a commit across rebuilds.
                 let open = groups
