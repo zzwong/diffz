@@ -879,6 +879,37 @@ fn ui_texts(visual: &mut VisualTestContext, workbench: &Entity<Workbench>) -> Ve
     })
 }
 
+fn scroll_lens_content_to(visual: &mut VisualTestContext, row: gpui_kit::ElementId) {
+    let delta = visual.update(|window, _| {
+        let content = window.find("lens-content").bounds();
+        let target = window.find(row.clone()).bounds();
+        if target.top() >= content.top() && target.bottom() <= content.bottom() {
+            px(0.)
+        } else if target.size.height >= content.size.height {
+            // A viewport shorter than the row can only align its top for a top-left click.
+            content.top() - target.top()
+        } else {
+            content.center().y - target.center().y
+        }
+    });
+    visual.update(|window, cx| {
+        window.scroll(
+            "lens-content",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), delta)),
+            cx,
+        );
+    });
+    visual.update(|window, _| {
+        let content = window.find("lens-content").bounds();
+        let target = window.find(row).bounds();
+        let fits = target.size.height < content.size.height;
+        assert!(
+            target.top() >= content.top() && (!fits || target.bottom() <= content.bottom()),
+            "row not inside lens content: target={target:?} content={content:?}"
+        );
+    });
+}
+
 fn first_row_label(app: &Workbench) -> String {
     let v = app.viewport.as_ref().unwrap().borrow();
     match v.rows.get(&v.snapshot, 0) {
@@ -3670,6 +3701,58 @@ fn unknown_list_permission_flag_renders_inline_patch_excerpt(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
+fn permission_excerpt_shows_four_rows_centered_on_the_target_line(cx: &mut TestAppContext) {
+    let (workbench, visual) = rooted_ui(cx);
+    let patch = hunk_patch(
+        ".claude/settings.json",
+        10,
+        &[
+            "       \"Bash(cargo test *)\",",
+            "       \"Bash(cargo build *)\",",
+            "-      \"Bash(make check)\"",
+            "+      \"Bash(make check)\",",
+            "+      \"Bash(curl *)\"",
+            "       \"Bash(cargo fmt *)\",",
+            "       \"Bash(cargo clippy *)\",",
+            "     ],",
+            "     \"deny\": []",
+        ],
+    );
+    ui_update(visual, &workbench, |app, window, cx| {
+        app.registry = Arc::new(Registry::builtin());
+        let opened = opened_patch("permissions-excerpt-window", &patch);
+        let reports = app
+            .registry
+            .project(&opened.snapshot, &Cancellation::default());
+        app.install(opened, reports, cx);
+        app.show_lenses(window, cx);
+        app.navigate_lens("permissions", cx);
+    });
+    let rows = ui_update_return(visual, &workbench, |app, _, _| app.results());
+    assert_eq!(rows.len(), 1);
+    let excerpts: Vec<_> = ui_texts(visual, &workbench)
+        .into_iter()
+        .filter(|text| text.starts_with("Old "))
+        .collect();
+    assert_eq!(excerpts.len(), 4, "{excerpts:?}");
+    assert!(
+        excerpts[0].contains("Bash(make check)") && excerpts[0].contains('-'),
+        "{excerpts:?}"
+    );
+    assert!(
+        excerpts[1].contains("Bash(make check)") && excerpts[1].contains('+'),
+        "{excerpts:?}"
+    );
+    assert!(
+        excerpts[2].contains("Bash(curl *)")
+            && excerpts[2].contains("New ")
+            && excerpts[2].contains('+'),
+        "{excerpts:?}"
+    );
+    assert!(excerpts[3].contains("Bash(cargo fmt *)"), "{excerpts:?}");
+}
+
+#[gpui_kit::test]
 fn comment_on_removed_permission_entry_reopens_cleanly(cx: &mut TestAppContext) {
     let services = Arc::new(Queued::default());
     let (app_entity, visual) = rooted_ui(cx);
@@ -4442,13 +4525,7 @@ fn narrow_schema_falls_back_to_the_selectable_list(cx: &mut TestAppContext) {
         );
     });
     // Scroll the narrow content pane to each detail row and click it.
-    visual.update(|window, cx| {
-        window.scroll(
-            "lens-content",
-            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-149.))),
-            cx,
-        );
-    });
+    scroll_lens_content_to(visual, ("schema-relation", 0usize).into());
     visual.update(|window, cx| {
         window.click_at(
             ("schema-relation", 0usize),
@@ -4465,13 +4542,7 @@ fn narrow_schema_falls_back_to_the_selectable_list(cx: &mut TestAppContext) {
             Some((Side::Right, 2, 2, "owner User"))
         );
     });
-    visual.update(|window, cx| {
-        window.scroll(
-            "lens-content",
-            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-30.))),
-            cx,
-        );
-    });
+    scroll_lens_content_to(visual, ("schema-field", 0usize).into());
     visual.update(|window, cx| {
         window.click_at(
             ("schema-field", 0usize),

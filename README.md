@@ -40,7 +40,8 @@ either end to see the matching lines in the diff.
 
 [Watch the local review](docs/lenses.mp4): start on the Lenses overview,
 open Permissions to compare `read` with requested `write` access, draft a
-question on the changed workflow line, then check it in Review preview.
+question on the changed workflow line, then confirm it is counted in Review
+preview.
 
 ## Installing
 
