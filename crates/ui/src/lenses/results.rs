@@ -51,26 +51,86 @@ pub(super) struct SelectedChange<'a> {
 }
 
 #[cfg(feature = "syntax")]
+fn signature_range(change: &diffz_core::lens::model::Change, side: Side) -> Option<(u32, u32)> {
+    let entity = match side {
+        Side::Left => change.old.as_ref(),
+        Side::Right => change.new.as_ref(),
+    }?;
+    let start = entity
+        .evidence
+        .get("signature")
+        .copied()
+        .unwrap_or(entity.line);
+    Some((start, entity.end.max(start)))
+}
+
+#[cfg(feature = "syntax")]
+fn changed_signature_runs(
+    file: &diffz_core::patch::FileChange,
+    side: Side,
+    start: u32,
+    end: u32,
+) -> Vec<(u32, u32)> {
+    use diffz_core::patch::RowKind;
+    let mut runs = Vec::new();
+    for hunk in &file.hunks {
+        let mut current: Option<(u32, u32)> = None;
+        for row in hunk.rows.iter() {
+            let line = match side {
+                Side::Left if row.kind == RowKind::Removed => row.number(side),
+                Side::Right if row.kind == RowKind::Added => row.number(side),
+                _ => None,
+            }
+            .filter(|n| (start..=end).contains(n));
+            match (current, line) {
+                (Some((first, last)), Some(n)) if n == last.saturating_add(1) => {
+                    current = Some((first, n));
+                }
+                (Some(run), Some(n)) => {
+                    runs.push(run);
+                    current = Some((n, n));
+                }
+                (Some(run), None) => {
+                    runs.push(run);
+                    current = None;
+                }
+                (None, Some(n)) => current = Some((n, n)),
+                (None, None) => {}
+            }
+        }
+        if let Some(run) = current {
+            runs.push(run);
+        }
+    }
+    runs.sort_unstable();
+    runs.dedup();
+    runs
+}
+
+#[cfg(feature = "syntax")]
 fn narrow_signature_range(
     file: &diffz_core::patch::FileChange,
     change: &diffz_core::lens::model::Change,
 ) -> Option<(Side, u32, u32)> {
-    let old = change.old.as_ref()?;
-    let new = change.new.as_ref()?;
-    let old_sig = old.fields.get("signature")?;
-    let new_sig = new.fields.get("signature")?;
-    let old_start = old.evidence.get("signature").copied().unwrap_or(old.line);
-    let new_start = new.evidence.get("signature").copied().unwrap_or(new.line);
-    let (old_line, new_line) =
-        diffz_core::lens::api::changed_signature_lines(old_sig, old_start, new_sig, new_start)?;
-    let (preferred, fallback) = match change.side {
-        Side::Left => ((Side::Left, old_line), (Side::Right, new_line)),
-        Side::Right => ((Side::Right, new_line), (Side::Left, old_line)),
+    // Only narrow when the change's own side carries a signature range. An added or
+    // removed declaration already anchors an eligible hunk span, while synthetic
+    // result rows with a mismatched side must keep their reported line.
+    signature_range(change, change.side)?;
+    let sides = match change.side {
+        Side::Right => [Side::Right, Side::Left],
+        Side::Left => [Side::Left, Side::Right],
     };
-    [preferred, fallback]
-        .into_iter()
-        .find(|&(side, line)| line > 0 && file.eligible(side, line, line))
-        .map(|(side, line)| (side, line, line))
+    for side in sides {
+        let Some((start, end)) = signature_range(change, side) else {
+            continue;
+        };
+        for (first, last) in changed_signature_runs(file, side, start, end) {
+            if file.eligible(side, first, last) {
+                return Some((side, first, last));
+            }
+        }
+    }
+    None
 }
 
 pub(super) fn entity_source(entity: &diffz_core::lens::model::Entity) -> String {
@@ -460,15 +520,17 @@ impl Workbench {
                 } else {
                     (format!("{}   ·   {old}   →   {new}", path(&file)), None)
                 };
-                let mut range = (c.side, c.line, c.end);
+                let range = (c.side, c.line, c.end);
                 #[cfg(feature = "syntax")]
-                if key == "api"
+                let range = if key == "api"
                     && let Some(file_change) = s.file(&file)
                     && !file_change.eligible(range.0, range.1, range.2)
                     && let Some(narrowed) = narrow_signature_range(file_change, c)
                 {
-                    range = narrowed;
-                }
+                    narrowed
+                } else {
+                    range
+                };
                 rows.push(Row {
                     title,
                     detail,

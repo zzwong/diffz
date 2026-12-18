@@ -33,20 +33,23 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   with pinned commit headings that scrolls with keyboard movement and tracks
   the selected cell, falls back to a list with a caption, is omitted in staged
   and working-tree reviews, and offers an **Agent Commits Only** trailer
-  filter), **Public API** (Rust signatures in `lib.rs` and `src/**/*.rs`,
-  highlighting changed signature tokens inline and narrowing multiline signature
-  result ranges to the changed line so comments stay available), **CI
-  workflows** (GitHub Actions job prerequisites, switching between multiple
-  changed workflow files, keeping failed workflow files visible, and letting
-  you pick each added, removed or unchanged prerequisite link on its exact old
-  or new line for Open File and Comment), and **Database schema** (Prisma
-  relations, switching between multiple schema files, keeping valid models when
-  another model has an unknown type or missing target/key and showing the
-  coverage warning beside the valid graph, letting you select each changed
-  field or relation on its exact side and line, and falling back to the list in
-  narrow windows). Results link to their source in the diff, support **View
-  Patch**, move through results with the arrow keys, Page Up/Down, Home and End,
-  and restore scroll position and focus when you return from the diff.
+  filter), **Public API** (top-level public functions in `lib.rs` and
+  `src/**/*.rs`, excluding `src/bin` and `tests.rs`, with impl methods and
+  nested `mod` functions outside the view; highlighting changed signature
+  tokens inline on one wrapped line and narrowing multiline signature result
+  ranges to the changed line so comments stay available), **CI workflows**
+  (GitHub Actions job prerequisites, switching between multiple changed
+  workflow files, keeping failed workflow files visible, and letting you pick
+  each added, removed or unchanged prerequisite link on its exact old or new
+  line for Open File and Comment), and **Database schema** (Prisma relations,
+  switching between multiple schema files, keeping valid models when another
+  model has an unknown type or missing target/key and showing the coverage
+  warning beside the valid graph, letting you select each changed field or
+  relation on its exact side and line, and falling back to the list in narrow
+  windows while keeping field and relation selection). Results link to their
+  source in the diff, support **View Patch**, move through results with the
+  arrow keys, Page Up/Down, Home and End, and restore scroll position and focus
+  when you return from the diff.
 
 ### Changed
 

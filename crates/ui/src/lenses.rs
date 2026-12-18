@@ -178,7 +178,7 @@ const NAMES: &[(&str, &str, &str)] = &[
     (
         "api",
         "Public API",
-        "Public functions in lib.rs and src/**/*.rs, excluding main.rs, build.rs, tests, benches and examples. Conditional compilation (#[cfg]), re-exports, macros and downstream callers are outside this view.",
+        "Top-level public functions in lib.rs and src/**/*.rs, excluding main.rs, build.rs, src/bin, tests.rs, tests, benches and examples. Impl methods, nested mod functions, conditional compilation (#[cfg]), re-exports, macros and downstream callers are outside this view.",
     ),
     (
         "workflow",
@@ -209,25 +209,19 @@ fn signature_row(
         .mono()
         .ty(Ty::Body)
         .text_color(skin.text)
-        .child(
+        .children(segments.into_iter().map(move |(text, changed)| {
+            let recorded = text.clone();
             div()
-                .v_flex()
-                .flex_wrap()
-                .items_center()
-                .mono()
-                .ty(Ty::Body)
-                .children(segments.into_iter().map(move |(text, changed)| {
-                    div()
-                        .whitespace_nowrap()
-                        .when(changed, |d| {
-                            d.bg(changed_fill)
-                                .text_color(changed_ink)
-                                .rounded_md()
-                                .px(SPACE_2)
-                        })
-                        .child(text)
-                })),
-        )
+                .whitespace_nowrap()
+                .when(changed, |d| {
+                    d.bg(changed_fill)
+                        .text_color(changed_ink)
+                        .rounded_md()
+                        .px(SPACE_2)
+                })
+                .child(text)
+                .test_text(recorded)
+        }))
         .into_any_element()
 }
 
@@ -1077,10 +1071,12 @@ impl Workbench {
         let mut counts = [0usize; 3];
         let mut paths = 0usize;
         let mut found = false;
+        let mut ok = false;
         let mut errors = false;
         for c in self.lenses.comparisons.iter().filter(|c| c.lens == key) {
             found = true;
             if let Ok(changes) = &c.result {
+                ok = true;
                 for change in changes {
                     if key == "dependencies" && change.item().kind == "path" {
                         paths += 1;
@@ -1100,17 +1096,20 @@ impl Workbench {
         }
         let [a, b, c] = counts;
         found.then(|| {
-            if errors {
+            if errors && !ok {
                 self.comparison_error(key)
                     .unwrap_or_else(|| "Incomplete comparison".into())
-            } else if key == "dependencies" && paths > 0 {
-                format!(
-                    "{} external · {}",
-                    a + b + c,
-                    diffz_core::plural::count(paths, "path package", "path packages")
-                )
             } else {
-                format!("{a} added, {b} changed, {c} removed")
+                let partial = if errors { " · partial" } else { "" };
+                if key == "dependencies" && paths > 0 {
+                    format!(
+                        "{} external · {}{partial}",
+                        a + b + c,
+                        diffz_core::plural::count(paths, "path package", "path packages")
+                    )
+                } else {
+                    format!("{a} added, {b} changed, {c} removed{partial}")
+                }
             }
         })
     }
@@ -1461,7 +1460,7 @@ impl Workbench {
                     "home" => Some(0),
                     "end" => Some(count - 1),
                     "enter" => {
-                        a.select_result(selected, true, Some(w), c);
+                        a.activate_result(selected, true, Some(w), c);
                         if compact {
                             a.inspector_visible = false;
                         }
@@ -1753,6 +1752,7 @@ impl Workbench {
                             div()
                                 .id((warning_prefix, index))
                                 .test_support()
+                                .aria_label(warning.clone())
                                 .rounded_md()
                                 .border_1()
                                 .border_color(skin.warning)
@@ -2068,71 +2068,80 @@ impl Workbench {
             {
                 content = content.child(links);
             }
+            let show_schema_detail = key == "schema" && !self.lenses.tables.contains(key);
             if let Some(table) = self.lens_table(&rows, cx) {
                 content = content.child(table);
             } else if !self.lenses.tables.contains(key)
                 && let Some(map) = self.draw_relationships(width, cx)
             {
                 content = content.child(map);
-            } else if rows.len() == 1 && (key == "moves" || (key == "api" && api_detail)) {
-            } else if rows.len() > 16 {
-                let state = self
-                    .lenses
-                    .list
-                    .get_or_init(|| ListState::new(rows.len(), ListAlignment::Top, px(160.)));
-                if state.item_count() != rows.len() {
-                    state.reset(rows.len())
+                if show_schema_detail && let Some(detail) = self.schema_detail(skin, cx) {
+                    content = content.child(detail);
                 }
-                let app = cx.entity().downgrade();
-                content = content.child(
-                    list(state.clone(), move |i, _, _| {
-                        let app = app.clone();
-                        let Some(row) = rows.get(i) else {
-                            return div().into_any_element();
-                        };
-                        let mut el = list_row(("lens-result", i), row.title.clone(), skin)
-                            .detail(row.detail.clone())
-                            .current(i == selected)
-                            .cursor(i == selected);
+            } else {
+                if rows.len() == 1 && (key == "moves" || (key == "api" && api_detail)) {
+                } else if rows.len() > 16 {
+                    let state = self
+                        .lenses
+                        .list
+                        .get_or_init(|| ListState::new(rows.len(), ListAlignment::Top, px(160.)));
+                    if state.item_count() != rows.len() {
+                        state.reset(rows.len())
+                    }
+                    let app = cx.entity().downgrade();
+                    content = content.child(
+                        list(state.clone(), move |i, _, _| {
+                            let app = app.clone();
+                            let Some(row) = rows.get(i) else {
+                                return div().into_any_element();
+                            };
+                            let mut el = list_row(("lens-result", i), row.title.clone(), skin)
+                                .detail(row.detail.clone())
+                                .current(i == selected)
+                                .cursor(i == selected);
+                            if row.path {
+                                el = el.path();
+                            }
+                            if let Some(tooltip) = row.tooltip.clone() {
+                                el = el.tooltip(tooltip);
+                            }
+                            el.on_click(move |_, _, cx| {
+                                let _ = app.update(cx, |a, cx| a.select_result(i, false, None, cx));
+                            })
+                            .into_any_element()
+                        })
+                        .flex_1()
+                        .min_h(px(125.)),
+                    );
+                } else {
+                    let mut list_body = div()
+                        .id("lens-small-results")
+                        .v_flex()
+                        .gap_1()
+                        .flex_1()
+                        .min_h(px(125.))
+                        .overflow_y_scroll()
+                        .track_scroll(&self.lenses.small_scroll);
+                    for (i, row) in rows.into_iter().enumerate() {
+                        let mut el = list_row(("lens-result", i), row.title, skin)
+                            .detail(row.detail)
+                            .current(selected == i)
+                            .cursor(selected == i);
                         if row.path {
                             el = el.path();
                         }
-                        if let Some(tooltip) = row.tooltip.clone() {
+                        if let Some(tooltip) = row.tooltip {
                             el = el.tooltip(tooltip);
                         }
-                        el.on_click(move |_, _, cx| {
-                            let _ = app.update(cx, |a, cx| a.select_result(i, false, None, cx));
-                        })
-                        .into_any_element()
-                    })
-                    .flex_1()
-                    .min_h(px(125.)),
-                );
-            } else {
-                let mut list_body = div()
-                    .id("lens-small-results")
-                    .v_flex()
-                    .gap_1()
-                    .flex_1()
-                    .min_h(px(125.))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.lenses.small_scroll);
-                for (i, row) in rows.into_iter().enumerate() {
-                    let mut el = list_row(("lens-result", i), row.title, skin)
-                        .detail(row.detail)
-                        .current(selected == i)
-                        .cursor(selected == i);
-                    if row.path {
-                        el = el.path();
+                        list_body = list_body.child(el.on_click(
+                            cx.listener(move |a, _, _, cx| a.select_result(i, false, None, cx)),
+                        ));
                     }
-                    if let Some(tooltip) = row.tooltip {
-                        el = el.tooltip(tooltip);
-                    }
-                    list_body = list_body.child(el.on_click(
-                        cx.listener(move |a, _, _, cx| a.select_result(i, false, None, cx)),
-                    ));
+                    content = content.child(list_body);
                 }
-                content = content.child(list_body);
+                if show_schema_detail && let Some(detail) = self.schema_detail(skin, cx) {
+                    content = content.child(detail);
+                }
             }
         }
         div()

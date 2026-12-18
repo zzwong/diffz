@@ -1,6 +1,6 @@
 use super::results::{comparison_order, entity_version};
 use super::*;
-use crate::design::{CONTROL_HEIGHT, SPACE_4, SPACE_8, arrow};
+use crate::design::{CONTROL_HEIGHT, SCHEMA_MAP_MIN_WIDTH, SPACE_4, SPACE_8, arrow};
 use crate::theme::{Ground, Ink, Skin as ThemeSkin, Tone};
 use diffz_core::lens::model::{Change, Entity};
 use gpui_kit::base::TestTextExt as _;
@@ -247,7 +247,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let key = self.lenses.page;
-        if key == "schema" && width < 420.0 {
+        if key == "schema" && width < f32::from(SCHEMA_MAP_MIN_WIDTH) {
             return None;
         }
         let (comparison_index, report) = if key == "dependencies" {
@@ -543,11 +543,6 @@ impl Workbench {
                 format!("Used by: {}", format_relations(&items))
             };
             block = block.child(div().ty(Ty::Caption).text_color(skin.muted).child(text));
-        }
-        if key == "schema"
-            && let Some(detail) = self.schema_detail(skin, cx)
-        {
-            block = block.child(detail);
         }
         Some(block.into_any_element())
     }

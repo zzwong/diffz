@@ -82,12 +82,12 @@ pub fn signature_tokens_diff(old: &str, new: &str) -> (Vec<(String, bool)>, Vec<
     (old_segments, new_segments)
 }
 
-/// Locate the first changed line in two multiline signatures.
+/// Locate the first changed line in two multiline signature texts.
 ///
 /// Returns `(old_line, new_line)` using the source start lines supplied by the caller.
 /// Identical signatures, including ones that differ only in trailing line endings, return
-/// `None`. Callers can use the changed lines to narrow a comment anchor to the changed
-/// part of a long signature instead of anchoring its whole span.
+/// `None`. Canonical signatures stored by [`extract`] are single-line strings, so callers
+/// narrowing a real comparison against a patch inspect its changed hunk rows instead.
 pub fn changed_signature_lines(
     old: &str,
     old_start: u32,

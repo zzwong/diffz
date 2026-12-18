@@ -599,7 +599,11 @@ fn relation_links(drafts: &[Draft], valid_rels: &[Vec<Rel>]) -> Vec<(usize, Stri
                 continue;
             };
             let target = &drafts[target_index];
-            let counterparts: Vec<&Rel> = valid_rels[target_index]
+            // Check every parsed relation, not only valid ones: when the owning side
+            // of a named relation is dropped for a missing key, the remaining inverse
+            // list field must not turn into a reversed edge between the models.
+            let counterparts: Vec<&Rel> = target
+                .rels
                 .iter()
                 .filter(|other| other.target == d.name && other.name == r.name)
                 .collect();
@@ -724,6 +728,25 @@ mod tests {
             warnings
                 .iter()
                 .any(|w| w.contains("missing target key slug")),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn dropped_owning_relation_does_not_emit_reversed_list_link() {
+        let schema = "model Release {\n  id Int @id\n  artifacts Artifact[] @relation(\"ReleaseArtifacts\")\n}\n\nmodel Artifact {\n  id Int @id\n  release Release @relation(\"ReleaseArtifacts\", fields: [releaseId], references: [id])\n}\n";
+        let (entities, warnings) = extract_partial(schema).unwrap();
+        assert_eq!(entities.len(), 2);
+        for entity in &entities {
+            assert!(
+                entity.links.is_empty(),
+                "broken relation emitted a reversed link on {}: {:?}",
+                entity.id,
+                entity.links
+            );
+        }
+        assert!(
+            warnings.iter().any(|w| w.contains("missing key releaseId")),
             "{warnings:?}"
         );
     }

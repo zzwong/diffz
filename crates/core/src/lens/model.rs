@@ -173,7 +173,7 @@ fn api_source_path(path: &str) -> bool {
     let Some(name) = path.rsplit('/').next() else {
         return false;
     };
-    if !name.ends_with(".rs") || name == "main.rs" || name == "build.rs" {
+    if !name.ends_with(".rs") || matches!(name, "main.rs" | "build.rs" | "tests.rs") {
         return false;
     }
     let directories: Vec<&str> = path
@@ -183,6 +183,9 @@ fn api_source_path(path: &str) -> bool {
     if directories
         .iter()
         .any(|part| matches!(*part, "tests" | "benches" | "examples"))
+        || directories
+            .windows(2)
+            .any(|pair| pair[0] == "src" && pair[1] == "bin")
     {
         return false;
     }
@@ -603,6 +606,11 @@ mod tests {
             "crates/core/tests/api.rs",
             "benches/api.rs",
             "examples/api.rs",
+            "src/bin/tool.rs",
+            "crates/core/src/bin/tool.rs",
+            "src/tests.rs",
+            "crates/core/src/tests.rs",
+            "tests.rs",
             "src/mod.txt",
         ] {
             assert!(!matches(path), "expected api claim to skip {path}");

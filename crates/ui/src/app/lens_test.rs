@@ -3819,54 +3819,87 @@ fn api_detail_renders_inline_signature_token_diff(cx: &mut TestAppContext) {
     assert!(changed(&new_segments).contains("file"));
     assert!(changed(&new_segments).contains("u64"));
     assert!(!changed(&new_segments).contains("Mode"));
+    visual.update(|window, cx| {
+        window.render_frame(cx);
+        let painted = gpui_kit::base::test_support::texts(window);
+        for (id, expected) in [
+            ("api-old-signature", old_sig),
+            ("api-new-signature", new_sig),
+        ] {
+            let row = window.find(id);
+            let tokens: Vec<_> = painted
+                .iter()
+                .filter(|text| text.visible() && text.path().starts_with(row.path()))
+                .collect();
+            assert!(
+                tokens.len() > 1,
+                "{id} should render signature segments: {tokens:?}"
+            );
+            let joined: String = tokens.iter().map(|text| text.text()).collect();
+            assert_eq!(
+                joined, expected,
+                "{id} tokens must not add spaces or line breaks"
+            );
+            let top = tokens[0].bounds().top();
+            for token in &tokens {
+                assert!(
+                    (token.bounds().top() - top).abs() <= px(1.),
+                    "{id} token {:?} stacked on its own line: {:?} vs {:?}",
+                    token.text(),
+                    token.bounds(),
+                    tokens[0].bounds()
+                );
+            }
+        }
+    });
 }
 
 #[cfg(feature = "syntax")]
 #[gpui_kit::test]
 fn api_multiline_signature_narrows_to_changed_line_for_comments(cx: &mut TestAppContext) {
     let (workbench, visual) = rooted_ui(cx);
-    let old_sig =
-        "pub fn open(\n    path: &str,\n    mode: Mode,\n    extra: bool,\n) -> Result<(), Error>";
-    let new_sig =
-        "pub fn open(\n    path: &str,\n    mode: Mode,\n    extra: u64,\n) -> Result<(), Error>";
+    let old_source =
+        "pub fn open(\n    path: &str,\n    mode: Mode,\n) -> Result<(), Error> {\n    old();\n}\n";
+    let new_source =
+        "pub fn open(\n    path: &str,\n    mode: u64,\n) -> Result<(), Error> {\n    new();\n}\n";
     let patch = concat!(
         "diff --git a/src/foo.rs b/src/foo.rs\n",
         "--- a/src/foo.rs\n+++ b/src/foo.rs\n",
-        "@@ -2,4 +2,4 @@\n",
+        "@@ -2,3 +2,3 @@\n",
         "     path: &str,\n",
-        "     mode: Mode,\n",
-        "-    extra: bool,\n",
-        "+    extra: u64,\n",
+        "-    mode: Mode,\n",
+        "+    mode: u64,\n",
         " ) -> Result<(), Error> {\n"
+    );
+    let old = diffz_core::lens::api::extract(old_source).unwrap();
+    let new = diffz_core::lens::api::extract(new_source).unwrap();
+    let changes = diffz_core::lens::model::compare(old, new).unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(
+        (changes[0].side, changes[0].line, changes[0].end),
+        (Side::Right, 1, 4),
+        "the extractor anchors the whole multiline signature"
     );
     ui_update(visual, &workbench, |app, window, cx| {
         app.registry = Arc::new(Registry::default());
         let opened = opened_patch("api-range", patch);
         let file = opened.snapshot.patch.files[0].id.clone();
         app.install(opened, vec![], cx);
-        let mut old = lens_item("function:open", "function", "open", 1, 5);
-        old.fields.insert("signature".into(), old_sig.into());
-        old.evidence.insert("signature".into(), 1);
-        let mut new = lens_item("function:open", "function", "open", 1, 5);
-        new.fields.insert("signature".into(), new_sig.into());
-        new.evidence.insert("signature".into(), 1);
         app.lenses.comparisons.push(Comparison {
             lens: "api".into(),
             file,
-            result: Ok(vec![Change {
-                old: Some(old),
-                new: Some(new),
-                side: Side::Right,
-                line: 1,
-                end: 5,
-            }]),
+            result: Ok(changes),
         });
         app.show_lenses(window, cx);
         app.navigate_lens("api", cx);
     });
     let rows = ui_update_return(visual, &workbench, |app, _, _| app.results());
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].range, Some((Side::Right, 4, 4)));
+    assert_eq!(
+        rows[0].range,
+        Some((Side::Right, 3, 3)),
+        "the changed parameter line inside the hunk wins over the signature start"
+    );
     let texts = ui_texts(visual, &workbench).join(" | ");
     assert!(texts.contains("Old signature:"), "{texts}");
     visual.update(|window, _| {
@@ -3912,8 +3945,12 @@ fn api_lens_claims_library_sources_beyond_lib_rs(cx: &mut TestAppContext) {
             .find(|(key, _, _)| *key == "api")
             .expect("the API lens has a catalog entry")
             .2;
+        assert!(limits.contains("Top-level public functions"), "{limits}");
         assert!(limits.contains("src/**/*.rs"), "{limits}");
         assert!(limits.contains("build.rs"), "{limits}");
+        assert!(limits.contains("src/bin"), "{limits}");
+        assert!(limits.contains("tests.rs"), "{limits}");
+        assert!(limits.contains("Impl methods"), "{limits}");
         assert!(limits.contains("macros"), "{limits}");
     });
 }
@@ -4032,6 +4069,35 @@ fn workflow_links_target_removed_left_and_added_right_and_switch_files(cx: &mut 
     });
     let texts = ui_texts(visual, &workbench).join(" | ");
     assert!(texts.contains("Old 4"), "{texts}");
+    // Enter opens the file like Open File and keeps the picked workflow link.
+    visual.update(|window, cx| window.press("enter", cx));
+    ui_update(visual, &workbench, |app, _, _| {
+        assert!(!app.lenses.open);
+        assert_eq!(
+            app.lenses
+                .workflow_target
+                .as_ref()
+                .map(|(side, line, end, _)| (*side, *line, *end)),
+            Some((Side::Left, 4, 4))
+        );
+        let selection = app
+            .viewport
+            .as_ref()
+            .unwrap()
+            .borrow()
+            .selection
+            .clone()
+            .expect("Enter keeps the removed link target");
+        assert_eq!(
+            (selection.start.side, selection.start.line),
+            (Side::Left, 4)
+        );
+    });
+    ui_update(visual, &workbench, |app, window, cx| {
+        app.show_lenses(window, cx);
+        app.navigate_lens("workflow", cx);
+    });
+    visual.update(|window, cx| window.click(("workflow-link", 0usize), cx));
     visual.update(|window, cx| window.click("lens-open", cx));
     ui_update(visual, &workbench, |app, _, _| {
         assert!(!app.lenses.open);
@@ -4154,6 +4220,11 @@ fn schema_partial_recovery_shows_valid_model_and_warning_together(cx: &mut TestA
     assert!(rows[0].title.contains("Release"), "{}", rows[0].title);
     assert!(rows[1].error);
     assert!(rows[1].detail.contains("missing target Outside"));
+    let summary = ui_update_return(visual, &workbench, |app, _, _| app.summary("schema"));
+    assert_eq!(
+        summary.as_deref(),
+        Some("0 added, 1 changed, 0 removed · partial")
+    );
     visual.update(|window, _| {
         assert!(window.try_find("lens-map").is_some(), "schema map renders");
         assert!(
@@ -4262,6 +4333,31 @@ fn schema_field_and_relation_click_select_exact_side_and_line(cx: &mut TestAppCo
     });
     let texts = ui_texts(visual, &workbench).join(" | ");
     assert!(texts.contains("Old 3"), "{texts}");
+    // Enter keeps the picked schema field line instead of clearing the target.
+    visual.update(|window, cx| window.press("enter", cx));
+    ui_update(visual, &workbench, |app, _, _| {
+        assert!(!app.lenses.open);
+        assert_eq!(
+            app.lenses.schema_target,
+            Some((Side::Left, 3, 3, "legacy".into()))
+        );
+        let selection = app
+            .viewport
+            .as_ref()
+            .unwrap()
+            .borrow()
+            .selection
+            .clone()
+            .expect("Enter keeps the removed field selection");
+        assert_eq!(
+            (selection.start.side, selection.start.line),
+            (Side::Left, 3)
+        );
+    });
+    ui_update(visual, &workbench, |app, window, cx| {
+        app.show_lenses(window, cx);
+        app.navigate_lens("schema", cx);
+    });
     // Relation entries are selectable too.
     visual.update(|window, cx| window.click(("schema-relation", 0usize), cx));
     ui_update(visual, &workbench, |app, _, _| {
@@ -4295,9 +4391,13 @@ fn narrow_schema_falls_back_to_the_selectable_list(cx: &mut TestAppContext) {
         let mut old = lens_item("Release", "model", "Release", 1, 3);
         old.fields.insert("version".into(), "String".into());
         old.evidence.insert("version".into(), 2);
+        old.links.insert("owner".into(), "User".into());
+        old.evidence.insert("owner".into(), 2);
         let mut new = lens_item("Release", "model", "Release", 1, 3);
         new.fields.insert("version".into(), "Int".into());
         new.evidence.insert("version".into(), 2);
+        new.links.insert("owner".into(), "User".into());
+        new.evidence.insert("owner".into(), 2);
         app.lenses.comparisons.push(Comparison {
             lens: "schema".into(),
             file,
@@ -4331,6 +4431,58 @@ fn narrow_schema_falls_back_to_the_selectable_list(cx: &mut TestAppContext) {
         assert!(
             window.try_find(("lens-result", 1usize)).is_none(),
             "only a single result row exists"
+        );
+        assert!(
+            window.try_find(("schema-field", 0usize)).is_some(),
+            "narrow schema keeps clickable field rows"
+        );
+        assert!(
+            window.try_find(("schema-relation", 0usize)).is_some(),
+            "narrow schema keeps clickable relation rows"
+        );
+    });
+    // Scroll the narrow content pane to each detail row and click it.
+    visual.update(|window, cx| {
+        window.scroll(
+            "lens-content",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-149.))),
+            cx,
+        );
+    });
+    visual.update(|window, cx| {
+        window.click_at(
+            ("schema-relation", 0usize),
+            gpui_kit::point(px(4.), px(2.)),
+            cx,
+        );
+    });
+    ui_update(visual, &workbench, |app, _, _| {
+        assert_eq!(
+            app.lenses
+                .schema_target
+                .as_ref()
+                .map(|(side, line, end, name)| (*side, *line, *end, name.as_str())),
+            Some((Side::Right, 2, 2, "owner User"))
+        );
+    });
+    visual.update(|window, cx| {
+        window.scroll(
+            "lens-content",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-30.))),
+            cx,
+        );
+    });
+    visual.update(|window, cx| {
+        window.click_at(
+            ("schema-field", 0usize),
+            gpui_kit::point(px(4.), px(2.)),
+            cx,
+        );
+    });
+    ui_update(visual, &workbench, |app, _, _| {
+        assert_eq!(
+            app.lenses.schema_target,
+            Some((Side::Right, 2, 2, "version".into()))
         );
     });
 }
