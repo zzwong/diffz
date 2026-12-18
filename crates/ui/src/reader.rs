@@ -5,7 +5,7 @@ use crate::{
     theme::{Ground, Skin},
     viewport::ContextRequest,
 };
-use diffz_core::{domain::*, provider::OpenRequest};
+use diffz_core::{domain::*, lens::Mark, provider::OpenRequest};
 use gpui_kit::component::StyledExt;
 use gpui_kit::{prelude::*, *};
 
@@ -107,6 +107,49 @@ impl Workbench {
         if let Some(v) = self.displayed_viewport() {
             v.borrow_mut().jump_first_hunk();
         }
+        true
+    }
+    /// Jump from a clicked moved line to the other end of its block. Matching the clicked
+    /// side and line keeps an intra-file move going to the opposite end instead of toggling
+    /// whichever end the lens last showed.
+    fn jump_move_end_from(
+        &mut self,
+        file: &FileId,
+        side: Side,
+        line: u32,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((index, reverse)) = self
+            .lens_reports
+            .iter()
+            .find(|r| r.spec.id == "moves")
+            .and_then(|r| {
+                r.marks.iter().enumerate().find_map(|(i, mark)| {
+                    let Mark::Move(from, to, len) = mark else {
+                        return None;
+                    };
+                    let covers = |p: &SourcePoint| {
+                        p.file == *file
+                            && p.side == side
+                            && line >= p.line
+                            && line < p.line.saturating_add(*len)
+                    };
+                    if covers(from) {
+                        Some((i, false))
+                    } else if covers(to) {
+                        Some((i, true))
+                    } else {
+                        None
+                    }
+                })
+            })
+        else {
+            return false;
+        };
+        self.lenses.page = "moves";
+        self.lenses.reverse = reverse;
+        self.select_result(index, false, None, cx);
+        self.sync_fold_info();
         true
     }
     /// Move between changed files after scrolling reaches an edge; both rich and source
@@ -448,7 +491,15 @@ impl Workbench {
                     }
                     if let Some(v) = this.displayed_viewport() {
                         let mut v = v.borrow_mut();
-                        if let Some(point) = v.comment_hit(event.position) {
+                        let plus = v.comment_plus_hit(event.position);
+                        let moved = v.moved_at(event.position);
+                        let comment = plus.or_else(|| {
+                            moved
+                                .is_none()
+                                .then(|| v.comment_hit(event.position))
+                                .flatten()
+                        });
+                        if let Some(point) = comment {
                             if !this.keep_marker_selection(&v, &point) {
                                 v.selection = Some(SourceSelection {
                                     start: point.clone(),
@@ -467,6 +518,14 @@ impl Workbench {
                                 if this.panel == Panel::Line {
                                     this.composer.from_gutter = true;
                                 }
+                            }
+                        } else if let Some((side, line)) = moved {
+                            let file = v.file.clone();
+                            drop(v);
+                            if !this.jump_move_end_from(&file, side, line, cx)
+                                && let Some(v) = this.displayed_viewport()
+                            {
+                                v.borrow_mut().select_at(event.position);
                             }
                         } else if let Some(point) = v.line_number_hit(event.position, window) {
                             v.select_source_line(point);
@@ -526,7 +585,9 @@ impl Workbench {
                 if let Some(v) = this.displayed_viewport() {
                     let mut v = v.borrow_mut();
                     let hovered = v.hit(event.position);
-                    let cursor = if v.comment_hit(event.position).is_some()
+                    let cursor = if v.comment_plus_hit(event.position).is_some()
+                        || v.moved_at(event.position).is_some()
+                        || v.comment_hit(event.position).is_some()
                         || v.context_hover(event.position)
                         || v.line_number_hit(event.position, window).is_some()
                     {

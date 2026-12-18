@@ -150,7 +150,7 @@ impl Viewport {
                     && hover
                     && self.original_row(p.index)
                     && !self.marked(cell.side, cell.cell.number);
-                let show_arrow = moved_icon.is_some() && !add_comment;
+                let show_arrow = moved_icon.is_some();
                 let marker = if add_comment {
                     "+"
                 } else {
@@ -245,10 +245,15 @@ impl Viewport {
                     });
                     let extent = 20.0_f32.min(self.font_size * 1.4);
                     let py = y + px(PAD + fragment_y + (self.font_size * 1.4 - extent) / 2.);
-                    let button = Bounds::new(
-                        point(x + px(cell.gutter - 24.), py),
-                        size(px(20.), px(extent)),
-                    );
+                    // A moved row keeps its gutter arrow in the action column, so its
+                    // comment trigger uses the free marker column while unmarked.
+                    let center = if moved {
+                        x + px(cell.gutter - 47.)
+                    } else {
+                        x + px(cell.gutter - 14.)
+                    };
+                    let button =
+                        Bounds::new(point(center - px(10.), py), size(px(20.), px(extent)));
                     window.paint_quad(fill(button, skin.accent).corner_radii(px(4.)));
                     let center = button.center();
                     for bar in [
