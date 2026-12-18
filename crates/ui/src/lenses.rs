@@ -12,7 +12,7 @@ use crate::{
         icon_button, list_row,
     },
     review_panels::ContextKind,
-    theme::{Ground, Skin},
+    theme::{Ground, Ink, Skin},
 };
 use diffz_core::{
     annotation::Anchor,
@@ -48,12 +48,15 @@ pub(crate) struct State {
     pub comparisons: Vec<Comparison>,
     pub pending: Vec<String>,
     pub(crate) page: &'static str,
+    pub(crate) dep_file: usize,
+    pub(crate) selected_cell: Option<(usize, usize)>,
     pub(crate) list: std::cell::OnceCell<ListState>,
     pub(crate) tables: HashSet<&'static str>,
     pub(crate) selected: usize,
     pub(crate) reverse: bool,
     pub(crate) content_scroll: ScrollHandle,
     pub(crate) small_scroll: ScrollHandle,
+    pub(crate) matrix_scroll: ScrollHandle,
     pub(crate) generated_paths_input: Option<Entity<InputState>>,
     generated_paths_subscription: Option<Subscription>,
     content_focus: std::cell::OnceCell<FocusHandle>,
@@ -329,6 +332,121 @@ impl Workbench {
         }
         self.lenses.format_only = format_only;
         self.lenses.access_facts = access_facts;
+    }
+    fn mark_row_count(&self, key: &str) -> usize {
+        let Some(a) = &self.active else { return 0 };
+        let Some(report) = self.lens_reports.iter().find(|r| r.spec.id == key) else {
+            return 0;
+        };
+        let commits = a.snapshot.overview.commits.as_ref();
+        report
+            .marks
+            .iter()
+            .filter(|mark| match mark {
+                Mark::Flag(flag) => a
+                    .snapshot
+                    .patch
+                    .files
+                    .iter()
+                    .any(|f| f.display_path() == flag.anchor.path()),
+                Mark::Fold(id, _, _) => a.snapshot.file(id).is_some(),
+                Mark::Move(..) => true,
+                Mark::Touch(_, _) => commits.is_some(),
+            })
+            .count()
+    }
+    pub(super) fn comparison_row_offset(&self, key: &str, comparison_index: usize) -> usize {
+        let mut offset = self.mark_row_count(key);
+        for (i, report) in self.lenses.comparisons.iter().enumerate() {
+            if i >= comparison_index {
+                break;
+            }
+            if report.lens != key {
+                continue;
+            }
+            offset += match &report.result {
+                Ok(changes) => changes.len(),
+                Err(_) => 1,
+            };
+        }
+        offset
+    }
+    fn dependency_lockfiles(&self) -> Vec<(usize, String)> {
+        let Some(a) = &self.active else { return vec![] };
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for (i, c) in self.lenses.comparisons.iter().enumerate() {
+            if c.lens != "dependencies" || c.result.is_err() || !seen.insert(c.file.clone()) {
+                continue;
+            }
+            let path = a
+                .snapshot
+                .file(&c.file)
+                .map(|f| f.display_path())
+                .unwrap_or_default();
+            out.push((i, path));
+        }
+        out
+    }
+    fn dependency_first_crate_row(&self, comparison_index: usize) -> Option<usize> {
+        let report = self.lenses.comparisons.get(comparison_index)?;
+        let changes = report.result.as_ref().ok()?;
+        let order = results::comparison_order("dependencies", changes);
+        let position = order
+            .iter()
+            .position(|&i| {
+                let change = &changes[i];
+                change.old.is_some() && change.new.is_some() && change.item().kind == "crate"
+            })
+            .or_else(|| (!order.is_empty()).then_some(0))?;
+        Some(self.comparison_row_offset("dependencies", comparison_index) + position)
+    }
+    fn provenance_columns(&self, rows: usize) -> Option<usize> {
+        if self.lenses.page != "provenance" || rows == 0 || rows > 16 {
+            return None;
+        }
+        let columns = self
+            .active
+            .as_ref()?
+            .snapshot
+            .overview
+            .commits
+            .as_ref()?
+            .commits
+            .len();
+        (columns > 0 && columns <= 6).then_some(columns)
+    }
+    fn provenance_matrix_exceeded(&self, rows: usize) -> bool {
+        if rows > 16 {
+            return true;
+        }
+        self.active
+            .as_ref()
+            .and_then(|a| a.snapshot.overview.commits.as_ref())
+            .is_some_and(|list| list.commits.len() > 6)
+    }
+    fn provenance_cell_status(&self, row: usize, col: usize) -> Option<String> {
+        let a = self.active.as_ref()?;
+        let commit = a.snapshot.overview.commits.as_ref()?.commits.get(col)?;
+        let touched = self
+            .lens_reports
+            .iter()
+            .find(|r| r.spec.id == "provenance")
+            .and_then(|r| match r.marks.get(row) {
+                Some(Mark::Touch(_, hits)) => Some(hits.contains(&col)),
+                _ => None,
+            })
+            .unwrap_or(false);
+        let trailer = if commit.chips().is_empty() {
+            "No trailer".to_owned()
+        } else {
+            commit.chips().join(", ")
+        };
+        Some(if touched {
+            format!("{} · {} · {trailer}", commit.short_sha(), commit.subject)
+        } else {
+            format!("{} · {} · Not touched", commit.short_sha(), commit.subject)
+        })
     }
     pub(crate) fn agent_file(&self, id: &FileId) -> bool {
         self.enabled("provenance") && self.lenses.agents.contains(id)
@@ -726,20 +844,23 @@ impl Workbench {
         if !returning {
             self.lenses.selected = if key == "dependencies" {
                 let mut selected = 0;
-                let mut offset = 0;
+                let mut offset = self.mark_row_count(key);
                 for report in self.lenses.comparisons.iter().filter(|r| r.lens == key) {
-                    if let Ok(changes) = &report.result {
-                        let order = results::comparison_order(key, changes);
-                        if let Some(position) = order.iter().position(|&i| {
-                            let change = &changes[i];
-                            change.old.is_some()
-                                && change.new.is_some()
-                                && change.item().kind == "crate"
-                        }) {
-                            selected = offset + position;
-                            break;
+                    match &report.result {
+                        Err(_) => offset += 1,
+                        Ok(changes) => {
+                            let order = results::comparison_order(key, changes);
+                            if let Some(position) = order.iter().position(|&i| {
+                                let change = &changes[i];
+                                change.old.is_some()
+                                    && change.new.is_some()
+                                    && change.item().kind == "crate"
+                            }) {
+                                selected = offset + position;
+                                break;
+                            }
+                            offset += changes.len();
                         }
-                        offset += changes.len();
                     }
                 }
                 selected
@@ -983,6 +1104,128 @@ impl Workbench {
             self.lenses.small_scroll.scroll_to_item(i);
         }
     }
+    fn permission_excerpt(&self, row: &Row, skin: Skin) -> Option<AnyElement> {
+        let active = self.active.as_ref()?;
+        let file = active.snapshot.file(&row.file)?;
+        let (side, start, end) = row.range?;
+        let hunk = file
+            .hunks
+            .iter()
+            .find(|hunk| {
+                hunk.rows.iter().any(|r| match side {
+                    Side::Left => {
+                        r.kind == diffz_core::patch::RowKind::Removed && r.old_line() == Some(start)
+                    }
+                    Side::Right => {
+                        r.kind == diffz_core::patch::RowKind::Added && r.new_line() == Some(start)
+                    }
+                })
+            })
+            .or_else(|| file.range_hunk(side, start, end).map(|i| &file.hunks[i]))?;
+        let rows: Vec<_> = hunk.rows.iter().collect();
+        if rows.is_empty() {
+            return None;
+        }
+        let target = rows
+            .iter()
+            .position(|r| match side {
+                Side::Left => {
+                    r.kind == diffz_core::patch::RowKind::Removed && r.old_line() == Some(start)
+                }
+                Side::Right => {
+                    r.kind == diffz_core::patch::RowKind::Added && r.new_line() == Some(start)
+                }
+            })
+            .or_else(|| rows.iter().position(|r| r.number(side) == Some(start)))?;
+        let window = 7usize;
+        let first = target
+            .saturating_sub(3)
+            .min(rows.len().saturating_sub(window));
+        let last = (first + window).min(rows.len());
+        let mut block = div()
+            .id("permission-excerpt")
+            .test_support()
+            .v_flex()
+            .rounded_md()
+            .border_1()
+            .border_color(skin.border)
+            .overflow_hidden();
+        for (offset, line) in rows[first..last].iter().enumerate() {
+            let fill = match line.kind {
+                diffz_core::patch::RowKind::Added => skin.added,
+                diffz_core::patch::RowKind::Removed => skin.removed,
+                diffz_core::patch::RowKind::Context => skin.surface,
+            };
+            let ink = skin.ink(Ink::Text, fill);
+            let muted = skin.ink(Ink::Muted, fill);
+            let sign = match line.kind {
+                diffz_core::patch::RowKind::Added => "+",
+                diffz_core::patch::RowKind::Removed => "-",
+                diffz_core::patch::RowKind::Context => " ",
+            };
+            let old = line.old_line().map(|n| n.to_string()).unwrap_or_default();
+            let new = line.new_line().map(|n| n.to_string()).unwrap_or_default();
+            let is_target = first + offset == target;
+            let old_label = if old.is_empty() { "—" } else { old.as_str() };
+            let new_label = if new.is_empty() { "—" } else { new.as_str() };
+            let mut el = div()
+                .id(("permission-excerpt-row", first + offset))
+                .test_support()
+                .aria_label(format!(
+                    "Old {old_label} · New {new_label} · {sign} {}",
+                    line.text()
+                ))
+                .h_flex()
+                .items_start()
+                .gap_1()
+                .px(SPACE_4)
+                .py(SPACE_2)
+                .bg(fill)
+                .when(is_target, |d| d.border_l_1().border_color(skin.accent));
+            el = el
+                .child(
+                    div()
+                        .w(px(32.))
+                        .flex_shrink_0()
+                        .ty(Ty::Body)
+                        .mono()
+                        .text_color(muted)
+                        .child(old),
+                )
+                .child(
+                    div()
+                        .w(px(32.))
+                        .flex_shrink_0()
+                        .ty(Ty::Body)
+                        .mono()
+                        .text_color(muted)
+                        .child(new),
+                )
+                .child(
+                    div()
+                        .w(SPACE_8)
+                        .flex_shrink_0()
+                        .ty(Ty::Body)
+                        .mono()
+                        .text_color(ink)
+                        .child(sign),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .ty(Ty::Body)
+                        .mono()
+                        .text_color(ink)
+                        .child(line.text().to_owned()),
+                );
+            block = block.child(el);
+        }
+        Some(block.into_any_element())
+    }
     pub(crate) fn lens_body(
         &self,
         width: f32,
@@ -1039,6 +1282,32 @@ impl Workbench {
                     return;
                 }
                 let selected = a.lenses.selected.min(count - 1);
+                if let Some(columns) = a.provenance_columns(count) {
+                    let key = event.keystroke.key.as_str();
+                    if matches!(key, "left" | "right" | "up" | "down") {
+                        let (mut row, mut col) = a.lenses.selected_cell.unwrap_or((selected, 0));
+                        row = row.min(count - 1);
+                        col = col.min(columns - 1);
+                        match key {
+                            "left" => col = col.saturating_sub(1),
+                            "right" => col = (col + 1).min(columns - 1),
+                            "up" => row = row.saturating_sub(1),
+                            "down" => row = (row + 1).min(count - 1),
+                            _ => {}
+                        }
+                        a.lenses.selected_cell = Some((row, col));
+                        if row != selected {
+                            a.select_result(row, false, None, c);
+                        }
+                        if let Some(status) = a.provenance_cell_status(row, col) {
+                            a.status = status;
+                        }
+                        w.prevent_default();
+                        c.stop_propagation();
+                        c.notify();
+                        return;
+                    }
+                }
                 let next = match event.keystroke.key.as_str() {
                     "down" => Some((selected + 1).min(count - 1)),
                     "up" => Some(selected.saturating_sub(1)),
@@ -1211,6 +1480,51 @@ impl Workbench {
                 }
             }
             let rows = self.results();
+            if key == "dependencies" {
+                let lockfiles = self.dependency_lockfiles();
+                if lockfiles.len() > 1 {
+                    let active = self.lenses.dep_file.min(lockfiles.len() - 1);
+                    let mut switcher = div()
+                        .id("dep-lockfiles")
+                        .test_support()
+                        .h_flex()
+                        .items_center()
+                        .gap_1()
+                        .flex_wrap();
+                    for (index, (comparison_index, path)) in lockfiles.into_iter().enumerate() {
+                        switcher = switcher.child(
+                            button(("dep-lockfile", index), path, skin)
+                                .style(ButtonStyle::Quiet)
+                                .selected(index == active)
+                                .on_click(cx.listener(move |a, _, _, cx| {
+                                    a.lenses.dep_file = index;
+                                    if let Some(row) =
+                                        a.dependency_first_crate_row(comparison_index)
+                                    {
+                                        a.select_result(row, false, None, cx);
+                                    } else {
+                                        cx.notify();
+                                    }
+                                })),
+                        );
+                    }
+                    content = content.child(switcher);
+                }
+            }
+            if key == "provenance"
+                && !rows.is_empty()
+                && self.provenance_matrix_exceeded(rows.len())
+            {
+                content = content.child(
+                    div()
+                        .id("provenance-matrix-caption")
+                        .test_support()
+                        .aria_label("Showing list view (matrix fits up to 16 files and 6 commits).")
+                        .ty(Ty::Caption)
+                        .text_color(skin.muted)
+                        .child("Showing list view (matrix fits up to 16 files and 6 commits)."),
+                );
+            }
             if rows.is_empty() {
                 content = content.child(
                     self.summary(key)
@@ -1246,60 +1560,92 @@ impl Workbench {
                         Some(side) => format!("{} · {side} · {state}", fact.resource),
                         None => format!("{} · {state}", fact.resource),
                     };
+                    let card = |id: &'static str, label: &'static str, value: &str, fill| {
+                        div()
+                            .id(id)
+                            .test_support()
+                            .aria_label(format!("{label}: {value}"))
+                            .flex_1()
+                            .min_w_0()
+                            .bg(fill)
+                            .p_2()
+                            .rounded_md()
+                            .v_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .ty(Ty::Caption)
+                                    .text_color(skin.ink(Ink::Muted, fill))
+                                    .child(label),
+                            )
+                            .child(
+                                div()
+                                    .ty(Ty::Body)
+                                    .text_color(skin.ink(Ink::Text, fill))
+                                    .child(value.to_owned()),
+                            )
+                    };
+                    let heading_label = heading.clone();
                     let mut block = div()
+                        .id("permission-detail")
+                        .test_support()
                         .v_flex()
                         .gap_2()
-                        .child(div().ty(Ty::Heading).child(heading));
+                        .child(
+                            div()
+                                .id("permission-heading")
+                                .test_support()
+                                .aria_label(heading_label)
+                                .ty(Ty::Heading)
+                                .child(heading),
+                        );
                     let before = fact.before.as_deref();
                     let after = fact.after.as_deref();
                     match fact.kind {
                         diffz_core::lens::permissions::AccessKind::Changed => {
                             let mut pair = div().h_flex().items_center().gap_2();
                             if let Some(before) = before {
-                                pair = pair.child(
-                                    div()
-                                        .flex_1()
-                                        .bg(skin.removed)
-                                        .p_2()
-                                        .rounded_md()
-                                        .child(format!("Before    {before}")),
-                                );
+                                pair = pair.child(card(
+                                    "permission-before",
+                                    "Before",
+                                    before,
+                                    skin.removed,
+                                ));
                             }
                             pair = pair.child(arrow(skin.muted).flex_shrink_0().test_alt_text("→"));
                             if let Some(after) = after {
-                                pair = pair.child(
-                                    div()
-                                        .flex_1()
-                                        .bg(skin.added)
-                                        .p_2()
-                                        .rounded_md()
-                                        .child(format!("Requested    {after}")),
-                                );
+                                pair = pair.child(card(
+                                    "permission-requested",
+                                    "Requested",
+                                    after,
+                                    skin.added,
+                                ));
                             }
                             block = block.child(pair);
                         }
                         diffz_core::lens::permissions::AccessKind::Added => {
                             if let Some(after) = after {
-                                block = block.child(
-                                    div()
-                                        .bg(skin.added)
-                                        .p_2()
-                                        .rounded_md()
-                                        .child(format!("Requested    {after}")),
-                                );
+                                block = block.child(card(
+                                    "permission-requested",
+                                    "Requested",
+                                    after,
+                                    skin.added,
+                                ));
                             }
                         }
                         diffz_core::lens::permissions::AccessKind::Removed => {
                             if let Some(before) = before {
-                                block = block.child(
-                                    div()
-                                        .bg(skin.removed)
-                                        .p_2()
-                                        .rounded_md()
-                                        .child(format!("Before    {before}")),
-                                );
+                                block = block.child(card(
+                                    "permission-before",
+                                    "Before",
+                                    before,
+                                    skin.removed,
+                                ));
                             }
                         }
+                    }
+                    if let Some(excerpt) = self.permission_excerpt(row, skin) {
+                        block = block.child(excerpt);
                     }
                     content = content.child(block);
                 }

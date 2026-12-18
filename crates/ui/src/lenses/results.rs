@@ -30,7 +30,7 @@ pub(super) fn entity_version(entity: &diffz_core::lens::model::Entity) -> Option
     if let Some(version) = entity.fields.get("version") {
         return Some(version.clone());
     }
-    let versions: Vec<&str> = entity
+    let mut versions: Vec<&str> = entity
         .fields
         .keys()
         .filter_map(|key| {
@@ -39,6 +39,9 @@ pub(super) fn entity_version(entity: &diffz_core::lens::model::Entity) -> Option
                 .filter(|version| !version.is_empty())
         })
         .collect();
+    versions.sort_by(|a, b| {
+        diffz_core::lens::dependencies::compare_version_str(a, b).then_with(|| a.cmp(b))
+    });
     (!versions.is_empty()).then(|| versions.join(", "))
 }
 

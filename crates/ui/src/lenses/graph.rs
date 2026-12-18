@@ -68,11 +68,42 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let key = self.lenses.page;
-        let mut groups = self.lenses.comparisons.iter().filter(|r| r.lens == key);
-        let changes = groups.next()?.result.as_ref().ok()?;
-        if groups.next().is_some() || changes.len() > 12 || changes.is_empty() {
+        let (comparison_index, report) = if key == "dependencies" {
+            let ok_count = self
+                .lenses
+                .comparisons
+                .iter()
+                .filter(|r| r.lens == key && r.result.is_ok())
+                .count();
+            let files = self.dependency_lockfiles();
+            // Multiple reports for the same file keep the plain list fallback.
+            if ok_count > 1 && files.len() <= 1 {
+                return None;
+            }
+            let active = self.lenses.dep_file.min(files.len().saturating_sub(1));
+            let (comparison_index, _) = files.get(active)?;
+            (
+                *comparison_index,
+                self.lenses.comparisons.get(*comparison_index)?,
+            )
+        } else {
+            let mut groups = self
+                .lenses
+                .comparisons
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.lens == key);
+            let (index, report) = groups.next()?;
+            if groups.next().is_some() {
+                return None;
+            }
+            (index, report)
+        };
+        let changes = report.result.as_ref().ok()?;
+        if changes.len() > 12 || changes.is_empty() {
             return None;
         }
+        let offset = self.comparison_row_offset(key, comparison_index);
         let order = comparison_order(key, changes);
         let mut names = BTreeSet::new();
         let mut edges = Vec::new();
@@ -102,12 +133,16 @@ impl Workbench {
             return None;
         }
         if key == "workflow"
-            && let Some(dag) = self.workflow_map(changes, &edges, width, cx)
+            && let Some(dag) = self.workflow_map(changes, &edges, width, offset, cx)
         {
             return Some(dag);
         }
         let skin = self.skin();
-        let selected = self.lenses.selected;
+        let selected = self
+            .lenses
+            .selected
+            .checked_sub(offset)
+            .unwrap_or(usize::MAX);
         let changed_ids: BTreeSet<&str> = changes.iter().map(|c| c.item().id.as_str()).collect();
         let mut sources = div().v_flex().w(relative(0.31)).min_w_0().justify_around();
         let mut targets = div()
@@ -196,9 +231,9 @@ impl Workbench {
                         .cursor(selected == i)
                         .detail(detail)
                         .tooltip(tooltip)
-                        .on_click(
-                            cx.listener(move |a, _, _, cx| a.select_result(i, false, None, cx)),
-                        ),
+                        .on_click(cx.listener(move |a, _, _, cx| {
+                            a.select_result(offset + i, false, None, cx)
+                        })),
                 ),
             );
         }
@@ -262,7 +297,12 @@ impl Workbench {
             .h(height)
             .when(!standalone, |el| el.child(sources).child(links))
             .child(targets);
-        let mut block = div().v_flex().flex_shrink_0().gap_1();
+        let mut block = div()
+            .id("lens-map")
+            .test_support()
+            .v_flex()
+            .flex_shrink_0()
+            .gap_1();
         if key == "dependencies" && !standalone {
             block = block.child(
                 div()
@@ -361,6 +401,7 @@ impl Workbench {
         changes: &[Change],
         edges: &[EdgeLink],
         width: f32,
+        offset: usize,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let mut ids: Vec<&str> = changes.iter().map(|c| c.item().id.as_str()).collect();
@@ -389,7 +430,11 @@ impl Workbench {
             return None;
         }
         let skin = self.skin();
-        let selected = self.lenses.selected;
+        let selected = self
+            .lenses
+            .selected
+            .checked_sub(offset)
+            .unwrap_or(usize::MAX);
         let height = px(60. * columns.iter().map(Vec::len).max()? as f32);
         let mut map = div().h_flex().items_stretch().flex_shrink_0().h(height);
         for (col, nodes) in columns.iter().enumerate() {
@@ -447,9 +492,9 @@ impl Workbench {
                             .tooltip(tooltip)
                             .current(selected == i)
                             .cursor(selected == i)
-                            .on_click(
-                                cx.listener(move |a, _, _, cx| a.select_result(i, false, None, cx)),
-                            ),
+                            .on_click(cx.listener(move |a, _, _, cx| {
+                                a.select_result(offset + i, false, None, cx)
+                            })),
                     );
                 } else {
                     column = column.child(

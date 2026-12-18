@@ -35,6 +35,15 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Dependencies switches between multiple changed `Cargo.lock` files, keeping
+  Map and Table on the active lockfile, and orders multi-version crates
+  numerically so `2.0.0` comes before `10.0.0`.
+- Provenance pins commit headings above the scrolling matrix, tracks the
+  selected cell with arrow-key movement, and says when the matrix falls back to
+  a list.
+- Permissions shows structured `Added`, `Removed` and `Changed` facts for
+  `.claude` settings and other agent configuration, with an inline patch
+  excerpt around the selected flag.
 - Update Wasmtime 48.0.x and 51.0.x to 48.0.12 and 51.0.2 (Cranelift 0.135.12
   and 0.138.2) for security fixes covering RUSTSEC-2026-0691 through
   RUSTSEC-2026-0693.

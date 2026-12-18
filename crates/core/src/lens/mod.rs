@@ -223,6 +223,12 @@ impl Lens for Patch {
                 )
             }
             Self::Provenance => {
+                if s.local
+                    .as_ref()
+                    .is_some_and(|local| local.capture != crate::domain::LocalCapture::Compare)
+                {
+                    return Ok(None);
+                }
                 let Some(list) = &s.overview.commits else {
                     return Ok(None);
                 };
