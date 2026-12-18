@@ -575,7 +575,7 @@ impl SourceRows {
         Some(rows.get(offset)?.text())
     }
 
-    pub(super) fn get(&self, snapshot: &Snapshot, index: usize) -> Option<DisplayRow> {
+    pub(crate) fn get(&self, snapshot: &Snapshot, index: usize) -> Option<DisplayRow> {
         if self.folds.whole {
             return (index == 0 && self.file(snapshot).is_some()).then(|| {
                 let reason = self.whole_reason.map_or("Folded file", reason_label);

@@ -1,6 +1,6 @@
 use super::*;
 impl Workbench {
-    pub(super) fn results(&self) -> Vec<Row> {
+    pub(crate) fn results(&self) -> Vec<Row> {
         let key = self.lenses.page;
         let mut rows = vec![];
         let Some(a) = &self.active else { return rows };
@@ -275,7 +275,7 @@ impl Workbench {
         }
         rows
     }
-    pub(super) fn select_result(
+    pub(crate) fn select_result(
         &mut self,
         i: usize,
         show: bool,

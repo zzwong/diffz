@@ -82,22 +82,22 @@ const NAMES: &[(&str, &str, &str)] = &[
     ),
 ];
 #[derive(Clone)]
-struct Row {
-    title: String,
-    detail: String,
-    file: FileId,
-    range: Option<(Side, u32, u32)>,
-    fold: Option<usize>,
-    pub(super) access: Option<diffz_core::lens::permissions::AccessFact>,
-    pub(super) api: Option<(Option<String>, Option<String>)>,
-    pub(super) path: bool,
-    tooltip: Option<String>,
+pub(crate) struct Row {
+    pub(crate) title: String,
+    pub(crate) detail: String,
+    pub(crate) file: FileId,
+    pub(crate) range: Option<(Side, u32, u32)>,
+    pub(crate) fold: Option<usize>,
+    pub(crate) access: Option<diffz_core::lens::permissions::AccessFact>,
+    pub(crate) api: Option<(Option<String>, Option<String>)>,
+    pub(crate) path: bool,
+    pub(crate) tooltip: Option<String>,
 }
 impl Workbench {
     fn enabled(&self, key: &str) -> bool {
         !self.settings.lenses_off.contains(key)
     }
-    fn lens_catalog(&self) -> Vec<(&'static str, &'static str, &'static str)> {
+    pub(crate) fn lens_catalog(&self) -> Vec<(&'static str, &'static str, &'static str)> {
         let mut out: Vec<_> = NAMES.to_vec();
         for report in &self.lens_reports {
             if !out.iter().any(|&(key, _, _)| key == report.spec.id) {
@@ -350,6 +350,23 @@ impl Workbench {
             .iter()
             .find_map(|(i, r)| (*i == h).then_some(*r))
     }
+    /// The noise lens's reasons for the whole file and its hunks. They are cleared along
+    /// with the folds when the lens is switched off.
+    pub(crate) fn fold_info(&self, id: &FileId) -> (Option<Reason>, Vec<(usize, Reason)>) {
+        if !self.enabled("noise") {
+            return (None, Vec::new());
+        }
+        let whole = self.fold_reason(id, None);
+        let hunks = self
+            .lenses
+            .folds
+            .get(id)
+            .into_iter()
+            .flatten()
+            .filter_map(|(h, reason)| h.map(|i| (i, *reason)))
+            .collect();
+        (whole, hunks)
+    }
     pub(crate) fn apply_folds(&self) {
         let (Some(v), Some(id)) = (&self.viewport, self.selected_id()) else {
             return;
@@ -362,8 +379,10 @@ impl Workbench {
             .flatten()
             .filter_map(|(h, _)| h.filter(|i| self.folded(id, Some(*i))))
             .collect();
+        let (whole_reason, hunk_reasons) = self.fold_info(id);
         let mut v = v.borrow_mut();
         v.set_folds(self.folded(id, None), &hunks);
+        v.set_fold_info(whole_reason, &hunk_reasons);
         v.moved.clear();
         if self.moved_lines(id) > 0 {
             for m in self
@@ -439,13 +458,21 @@ impl Workbench {
         self.merge_annotations();
         self.apply_folds();
         self.filter_files(cx);
-        if CLAIMS.iter().any(|c| c.id() == key) {
+        let has_claim = self.active.as_ref().is_some_and(|a| {
+            CLAIMS.iter().any(|c| c.id() == key)
+                || self
+                    .registry
+                    .file_requests(&a.snapshot)
+                    .iter()
+                    .any(|r| r.lens == key)
+        });
+        if has_claim {
             self.read_revisions(cx)
         }
         self.save_settings(cx);
         cx.notify();
     }
-    fn summary(&self, key: &str) -> Option<String> {
+    pub(crate) fn summary(&self, key: &str) -> Option<String> {
         if !self.enabled(key) {
             return None;
         }
@@ -710,11 +737,18 @@ impl Workbench {
                 let any_enabled = catalog
                     .iter()
                     .any(|&(k, _, _)| present(k) && self.enabled(k));
-                content = content.child(if any_enabled {
+                let message = if any_enabled {
                     "No lens applies to this change."
                 } else {
                     "All lenses are off."
-                });
+                };
+                content = content.child(
+                    div()
+                        .id("lens-overview-empty")
+                        .aria_label(message)
+                        .test_support()
+                        .child(message),
+                );
             }
             head = head.child(
                 button(

@@ -1,16 +1,25 @@
 //! Lens reports through every way a snapshot is installed, and their flags in the one
 //! annotation list.
-use super::Workbench;
+use super::{Workbench, rich_ownership_test::rooted_workbench};
 use diffz_core::{
     annotation::{Anchor, Annotation, DiffCheck, Severity},
+    commits::{CommitFile, CommitInfo, CommitList, Trailer},
     domain::*,
     export::ContextExport,
-    lens::{Found, Lens, Mark, Spec},
+    lens::{
+        Found, Lens, Mark, Spec,
+        model::{Change, Comparison, Entity as LensEntity},
+        noise::Reason,
+    },
+    presentation::DisplayRow,
     provider::*,
     registry::Registry,
     review::*,
 };
-use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext, WindowOptions};
+use gpui_kit::{
+    AnyWindowHandle, AppContext, Entity, TestAppContext, VisualTestContext, WindowOptions, px,
+    size, test::TestWindowExt,
+};
 use std::{
     path::PathBuf,
     sync::{
@@ -766,4 +775,636 @@ fn lenses_open_from_the_palette_and_keep_drafts_on_the_flagged_line(cx: &mut Tes
         app.command(crate::commands::Command::Comment, w, cx);
         assert!(app.panel == super::Panel::Line);
     });
+}
+
+struct Nothing;
+impl Lens for Nothing {
+    fn spec(&self) -> Spec {
+        Spec {
+            id: "nothing",
+            title: "Nothing",
+            limits: "Test lens that applies to nothing.",
+        }
+    }
+    fn marks(&self, _: &Snapshot, _: &Cancellation) -> Result<Option<Found>, String> {
+        Ok(None)
+    }
+}
+
+fn opened_patch(id: &str, patch: &str) -> Opened {
+    let report = diffz_core::patch::parse_patch(patch.as_bytes(), Default::default()).unwrap();
+    Opened {
+        snapshot: Snapshot::new(id.into(), report, None, vec![]),
+        drafts: vec![],
+        view: SavedView::default(),
+    }
+}
+
+fn rooted_ui(cx: &mut TestAppContext) -> (Entity<Workbench>, &mut VisualTestContext) {
+    let (workbench, visual) = rooted_workbench(cx);
+    visual.simulate_resize(size(px(1400.), px(900.)));
+    (workbench, visual)
+}
+
+fn ui_update(
+    visual: &mut VisualTestContext,
+    workbench: &Entity<Workbench>,
+    f: impl FnOnce(&mut Workbench, &mut gpui_kit::Window, &mut gpui_kit::Context<Workbench>),
+) {
+    ui_update_return(visual, workbench, f);
+}
+
+fn ui_update_return<R>(
+    visual: &mut VisualTestContext,
+    workbench: &Entity<Workbench>,
+    f: impl FnOnce(&mut Workbench, &mut gpui_kit::Window, &mut gpui_kit::Context<Workbench>) -> R,
+) -> R {
+    visual.update(|window, cx| {
+        let result = workbench.update(cx, |app, cx| f(app, window, cx));
+        window.render_frame(cx);
+        window.render_frame(cx);
+        result
+    })
+}
+
+fn ui_texts(visual: &mut VisualTestContext, workbench: &Entity<Workbench>) -> Vec<String> {
+    ui_update(visual, workbench, |_, _, _| ());
+    visual.update(|window, _| {
+        use gpui_kit::test::TestQueryExt;
+        let mut out = Vec::new();
+        for element in window.elements() {
+            if !element.visible() {
+                continue;
+            }
+            if let Some(label) = element.label() {
+                out.push(label.to_owned());
+            }
+            if let Some(description) = element.description() {
+                out.push(description.to_owned());
+            }
+        }
+        out
+    })
+}
+
+fn first_row_label(app: &Workbench) -> String {
+    let v = app.viewport.as_ref().unwrap().borrow();
+    match v.rows.get(&v.snapshot, 0) {
+        Some(DisplayRow::Notice(text)) => text,
+        Some(DisplayRow::Hunk { label, .. }) => label,
+        Some(DisplayRow::Line { .. }) => "<<line>>".into(),
+        None => "<<none>>".into(),
+    }
+}
+
+fn provenance_review(agent_paths: &[&str]) -> Opened {
+    let mut opened = review("a.txt");
+    opened
+        .snapshot
+        .patch
+        .files
+        .push(review("b.txt").snapshot.patch.files.remove(0));
+    fn commit_file(path: &str) -> CommitFile {
+        CommitFile {
+            path: path.into(),
+            previous: None,
+            added: false,
+            deleted: false,
+        }
+    }
+    let agent: Vec<_> = agent_paths.iter().map(|path| commit_file(path)).collect();
+    let human: Vec<_> = ["a.txt", "b.txt"]
+        .into_iter()
+        .filter(|path| !agent_paths.contains(path))
+        .map(commit_file)
+        .collect();
+    opened.snapshot.overview.commits = Some(CommitList {
+        commits: vec![
+            CommitInfo {
+                sha: "1111111111111111111111111111111111111111".into(),
+                parent: None,
+                other_parents: vec![],
+                subject: "Agent edit".into(),
+                trailers: vec![Trailer {
+                    key: "Entire-Checkpoint".into(),
+                    value: "cp".into(),
+                }],
+                files: agent,
+            },
+            CommitInfo {
+                sha: "2222222222222222222222222222222222222222".into(),
+                parent: Some("1111111111111111111111111111111111111111".into()),
+                other_parents: vec![],
+                subject: "Human edit".into(),
+                trailers: vec![],
+                files: human,
+            },
+        ],
+        truncated: false,
+        root: None,
+    });
+    opened
+}
+
+#[gpui_kit::test]
+fn a_registered_lens_appears_in_the_overview_and_navigation(cx: &mut TestAppContext) {
+    let (workbench, visual) = rooted_ui(cx);
+    ui_update(visual, &workbench, |app, window, cx| {
+        let mut registry = Registry::default();
+        registry.add_lens(Arc::new(Flagger::default()));
+        app.registry = Arc::new(registry);
+        let opened = review("a.txt");
+        let reports = app
+            .registry
+            .project(&opened.snapshot, &Cancellation::default());
+        app.install(opened, reports, cx);
+        app.show_lenses(window, cx);
+        app.navigate_lens("", cx);
+    });
+    let texts = ui_texts(visual, &workbench);
+    let joined = texts.join(" | ");
+    assert!(joined.contains("Flagger"), "{joined}");
+    assert!(joined.contains("run 1"), "{joined}");
+    assert!(joined.contains("Flagged"), "{joined}");
+    assert!(
+        !joined.contains("No lens applies to this change."),
+        "{joined}"
+    );
+}
+
+#[gpui_kit::test]
+fn an_overview_without_applicable_lenses_says_no_lens_applies(cx: &mut TestAppContext) {
+    let (workbench, visual) = rooted_ui(cx);
+    ui_update(visual, &workbench, |app, window, cx| {
+        let mut registry = Registry::default();
+        registry.add_lens(Arc::new(Nothing));
+        app.registry = Arc::new(registry);
+        let opened = review("a.txt");
+        let reports = app
+            .registry
+            .project(&opened.snapshot, &Cancellation::default());
+        app.install(opened, reports, cx);
+        app.show_lenses(window, cx);
+        app.navigate_lens("", cx);
+    });
+    let texts = ui_texts(visual, &workbench);
+    let joined = texts.join(" | ");
+    assert!(
+        joined.contains("No lens applies to this change."),
+        "{joined}"
+    );
+}
+
+#[gpui_kit::test]
+fn provenance_summary_pluralises_its_agent_files(cx: &mut TestAppContext) {
+    let (workbench, visual) = rooted_ui(cx);
+    for (agent_paths, expected) in [
+        (vec!["a.txt"], "agent trailers · 1 file"),
+        (vec!["a.txt", "b.txt"], "agent trailers · 2 files"),
+    ] {
+        let opened = provenance_review(&agent_paths);
+        ui_update(visual, &workbench, |app, window, cx| {
+            app.registry = Arc::new(Registry::builtin());
+            let reports = app
+                .registry
+                .project(&opened.snapshot, &Cancellation::default());
+            app.install(opened, reports, cx);
+            app.show_lenses(window, cx);
+            app.navigate_lens("", cx);
+        });
+        let summary = ui_update_return(visual, &workbench, |app, _, _| {
+            app.summary("provenance").expect("provenance has a summary")
+        });
+        assert!(
+            summary.contains(expected),
+            "expected {expected:?} in {summary}"
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn agent_only_toggle_reconciles_selection_when_the_file_is_filtered_out(cx: &mut TestAppContext) {
+    let services = Arc::new(Queued::default());
+    let (window, workbench, _) = workbench(cx, services);
+    cx.simulate_window_resize(window, size(px(1400.), px(900.)));
+    let opened = provenance_review(&["a.txt"]);
+    with(cx, window, &workbench, |app, window, cx| {
+        app.registry = Arc::new(Registry::builtin());
+        let reports = app
+            .registry
+            .project(&opened.snapshot, &Cancellation::default());
+        app.install(opened, reports, cx);
+        let b = app
+            .active
+            .as_ref()
+            .unwrap()
+            .snapshot
+            .patch
+            .files
+            .iter()
+            .find(|file| file.display_path() == "b.txt")
+            .unwrap()
+            .id
+            .clone();
+        app.show_lenses(window, cx);
+        app.navigate_lens("provenance", cx);
+        app.select_file(b.clone(), cx);
+        assert_eq!(app.viewport.as_ref().unwrap().borrow().file, b);
+    });
+    cx.update_window(window, |_, window, cx| {
+        workbench.update(cx, |_, cx| cx.notify());
+        window.render_frame(cx);
+        window.click("agent-only", cx);
+    })
+    .unwrap();
+    with(cx, window, &workbench, |app, _, _| {
+        assert!(app.lenses.agent_only);
+        let a = app
+            .active
+            .as_ref()
+            .unwrap()
+            .snapshot
+            .patch
+            .files
+            .iter()
+            .find(|file| file.display_path() == "a.txt")
+            .unwrap()
+            .id
+            .clone();
+        assert_eq!(app.browser.visible_files, vec![a.clone()]);
+        assert_eq!(app.viewport.as_ref().unwrap().borrow().file, a);
+    });
+}
+
+#[gpui_kit::test]
+fn show_noise_toggles_its_lens_and_clears_and_restores_folds(cx: &mut TestAppContext) {
+    let (workbench, visual) = rooted_ui(cx);
+    let patch = r#"diff --git a/api/model.pb.go b/api/model.pb.go
+--- a/api/model.pb.go
++++ b/api/model.pb.go
+@@ -1 +1 @@
+-old
++new
+diff --git a/src/model.rs b/src/model.rs
+--- a/src/model.rs
++++ b/src/model.rs
+@@ -1,3 +1,1 @@
+-print(
+-    label(p)
+-);
++print(label(p));
+"#;
+    let ids = ui_update_return(visual, &workbench, |app, window, cx| {
+        app.registry = Arc::new(Registry::builtin());
+        let opened = opened_patch("noise", patch);
+        let reports = app
+            .registry
+            .project(&opened.snapshot, &Cancellation::default());
+        let ids = opened
+            .snapshot
+            .patch
+            .files
+            .iter()
+            .map(|file| (file.display_path(), file.id.clone()))
+            .collect::<std::collections::HashMap<_, _>>();
+        app.install(opened, reports, cx);
+        assert_eq!(
+            app.fold_info(&ids["api/model.pb.go"]).0,
+            Some(Reason::Generated)
+        );
+        assert!(first_row_label(app).starts_with("Generated · "));
+        assert_eq!(
+            app.viewport.as_ref().unwrap().borrow().fold_target(),
+            Some(None)
+        );
+        app.command(crate::commands::Command::ShowNoise, window, cx);
+        assert!(app.settings.lenses_off.contains("noise"));
+        assert_eq!(app.fold_info(&ids["api/model.pb.go"]), (None, vec![]));
+        assert!(!first_row_label(app).starts_with("Generated · "));
+        assert!(
+            app.viewport
+                .as_ref()
+                .unwrap()
+                .borrow()
+                .fold_target()
+                .is_none()
+        );
+        ids
+    });
+    ui_update(visual, &workbench, |app, _, cx| {
+        app.select_file(ids["src/model.rs"].clone(), cx);
+        assert!(!first_row_label(app).contains("Re-wrapped"));
+    });
+    ui_update(visual, &workbench, |app, window, cx| {
+        app.command(crate::commands::Command::ShowNoise, window, cx);
+        assert!(!app.settings.lenses_off.contains("noise"));
+        assert_eq!(
+            app.fold_info(&ids["src/model.rs"]),
+            (None, vec![(0, Reason::Rewrapped)])
+        );
+        assert!(
+            first_row_label(app).contains("Re-wrapped"),
+            "{}",
+            first_row_label(app)
+        );
+    });
+    ui_update(visual, &workbench, |app, _, cx| {
+        app.select_file(ids["api/model.pb.go"].clone(), cx);
+        assert!(first_row_label(app).starts_with("Generated · "));
+        assert_eq!(
+            app.viewport.as_ref().unwrap().borrow().fold_target(),
+            Some(None)
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn jump_other_move_end_toggles_between_both_ends_of_an_intra_file_move(cx: &mut TestAppContext) {
+    let services = Arc::new(Queued::default());
+    let (window, workbench, _) = workbench(cx, services);
+    let patch = r#"diff --git a/src/moved.rs b/src/moved.rs
+--- a/src/moved.rs
++++ b/src/moved.rs
+@@ -10,3 +9,0 @@
+-first();
+-second();
+-third();
+@@ -40,0 +43,3 @@
++first();
++second();
++third();
+"#;
+    with(cx, window, &workbench, |app, window, cx| {
+        app.registry = Arc::new(Registry::builtin());
+        let opened = opened_patch("moves", patch);
+        let reports = app
+            .registry
+            .project(&opened.snapshot, &Cancellation::default());
+        app.install(opened, reports, cx);
+        app.command(crate::commands::Command::JumpOtherEnd, window, cx);
+        let selection = app
+            .viewport
+            .as_ref()
+            .unwrap()
+            .borrow()
+            .selection
+            .clone()
+            .unwrap();
+        assert_eq!(
+            (selection.start.side, selection.start.line),
+            (Side::Left, 10)
+        );
+        app.command(crate::commands::Command::JumpOtherEnd, window, cx);
+        let selection = app
+            .viewport
+            .as_ref()
+            .unwrap()
+            .borrow()
+            .selection
+            .clone()
+            .unwrap();
+        assert_eq!(
+            (selection.start.side, selection.start.line),
+            (Side::Right, 43)
+        );
+        app.command(crate::commands::Command::JumpOtherEnd, window, cx);
+        let selection = app
+            .viewport
+            .as_ref()
+            .unwrap()
+            .borrow()
+            .selection
+            .clone()
+            .unwrap();
+        assert_eq!(
+            (selection.start.side, selection.start.line),
+            (Side::Left, 10)
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn permissions_rows_carry_structured_access_facts(cx: &mut TestAppContext) {
+    let (workbench, visual) = rooted_ui(cx);
+    let path = ".github/workflows/ci.yml";
+    let patch = format!(
+        "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,2 +1,3 @@\n permissions:\n   contents: read\n+  packages: write\n"
+    );
+    ui_update(visual, &workbench, |app, window, cx| {
+        let mut registry = Registry::default();
+        registry.add_lens(Arc::new(diffz_core::lens::permissions::Permissions));
+        app.registry = Arc::new(registry);
+        let opened = opened_patch("permissions", &patch);
+        let reports = app
+            .registry
+            .project(&opened.snapshot, &Cancellation::default());
+        app.install(opened, reports, cx);
+        app.show_lenses(window, cx);
+        app.navigate_lens("permissions", cx);
+    });
+    let rows = ui_update_return(visual, &workbench, |app, _, _| app.results());
+    assert_eq!(rows.len(), 1);
+    let fact = rows[0]
+        .access
+        .as_ref()
+        .expect("the row carries an access fact");
+    assert_eq!(fact.resource, "packages");
+    assert_eq!(fact.kind, diffz_core::lens::permissions::AccessKind::Added);
+    assert_eq!(fact.before, None);
+    assert_eq!(fact.after.as_deref(), Some("write"));
+}
+
+#[gpui_kit::test]
+fn an_api_single_error_row_is_not_hidden(cx: &mut TestAppContext) {
+    let (workbench, visual) = rooted_ui(cx);
+    let error = "lib.rs: malformed Rust syntax";
+    ui_update(visual, &workbench, |app, window, cx| {
+        app.registry = Arc::new(Registry::default());
+        let opened = review("lib.rs");
+        app.install(opened, vec![], cx);
+        let file = app.active.as_ref().unwrap().snapshot.patch.files[0]
+            .id
+            .clone();
+        app.lenses.comparisons.push(Comparison {
+            lens: "api".into(),
+            file,
+            result: Err(error.into()),
+        });
+        app.show_lenses(window, cx);
+        app.navigate_lens("api", cx);
+    });
+    let texts = ui_texts(visual, &workbench);
+    let count = texts.iter().filter(|text| *text == error).count();
+    assert!(count >= 2, "error row was hidden: {texts:?}");
+}
+
+#[gpui_kit::test]
+fn dependency_summary_separates_changed_path_packages(cx: &mut TestAppContext) {
+    let (workbench, visual) = rooted_ui(cx);
+    ui_update(visual, &workbench, |app, window, cx| {
+        app.registry = Arc::new(Registry::default());
+        let opened = review("Cargo.lock");
+        app.install(opened, vec![], cx);
+        let file = app.active.as_ref().unwrap().snapshot.patch.files[0]
+            .id
+            .clone();
+        let mut old = LensEntity {
+            id: "path:app".into(),
+            kind: "path".into(),
+            label: "app".into(),
+            ..Default::default()
+        };
+        old.fields.insert("version".into(), "0.1.0".into());
+        let mut new = old.clone();
+        new.fields.insert("version".into(), "0.1.1".into());
+        app.lenses.comparisons.push(Comparison {
+            lens: "dependencies".into(),
+            file,
+            result: Ok(vec![Change {
+                old: Some(old),
+                new: Some(new),
+                side: Side::Right,
+                line: 2,
+                end: 2,
+            }]),
+        });
+        app.show_lenses(window, cx);
+        app.navigate_lens("", cx);
+    });
+    let summary = ui_update_return(visual, &workbench, |app, _, _| {
+        app.summary("dependencies")
+            .expect("dependencies has a summary")
+    });
+    assert_eq!(summary, "0 external · 1 path package");
+}
+
+#[gpui_kit::test]
+fn dependency_links_strip_the_path_prefix(cx: &mut TestAppContext) {
+    let (workbench, visual) = rooted_ui(cx);
+    ui_update(visual, &workbench, |app, window, cx| {
+        app.registry = Arc::new(Registry::default());
+        let opened = review("Cargo.lock");
+        app.install(opened, vec![], cx);
+        let file = app.active.as_ref().unwrap().snapshot.patch.files[0]
+            .id
+            .clone();
+        let mut old = LensEntity {
+            id: "crate:serde".into(),
+            kind: "crate".into(),
+            label: "serde".into(),
+            ..Default::default()
+        };
+        old.fields.insert("version".into(), "1.0.0".into());
+        old.links.insert("path:app".into(), "path:app".into());
+        let mut new = old.clone();
+        new.links.clear();
+        let change = Change {
+            old: Some(old),
+            new: Some(new),
+            side: Side::Right,
+            line: 2,
+            end: 2,
+        };
+        app.lenses.comparisons.push(Comparison {
+            lens: "dependencies".into(),
+            file: file.clone(),
+            result: Ok(vec![change]),
+        });
+        // A second report keeps the single-report relationship map out of the way
+        // so the result list renders the link text.
+        app.lenses.comparisons.push(Comparison {
+            lens: "dependencies".into(),
+            file,
+            result: Ok(vec![]),
+        });
+        app.show_lenses(window, cx);
+        app.navigate_lens("dependencies", cx);
+    });
+    let texts = ui_texts(visual, &workbench);
+    let joined = texts.join(" | ");
+    assert!(joined.contains("−app"), "{joined}");
+    assert!(!joined.contains("path:app"), "{joined}");
+}
+
+#[gpui_kit::test]
+fn selecting_a_result_with_no_hunk_on_its_side_says_it_is_not_in_the_diff(cx: &mut TestAppContext) {
+    let services = Arc::new(Queued::default());
+    let (window, workbench, _) = workbench(cx, services);
+    let patch = r#"diff --git a/lib.rs b/lib.rs
+new file mode 100644
+--- /dev/null
++++ b/lib.rs
+@@ -0,0 +1 @@
++fn f() {}
+"#;
+    with(cx, window, &workbench, |app, _, cx| {
+        app.registry = Arc::new(Registry::default());
+        let opened = opened_patch("no-hunk", patch);
+        app.install(opened, vec![], cx);
+        let file = app.active.as_ref().unwrap().snapshot.patch.files[0]
+            .id
+            .clone();
+        app.lenses.comparisons.push(Comparison {
+            lens: "api".into(),
+            file,
+            result: Ok(vec![Change {
+                old: None,
+                new: Some(LensEntity {
+                    id: "function:f".into(),
+                    kind: "function".into(),
+                    label: "f".into(),
+                    line: 1,
+                    end: 1,
+                    ..Default::default()
+                }),
+                side: Side::Left,
+                line: 10,
+                end: 10,
+            }]),
+        });
+        app.navigate_lens("api", cx);
+        assert!(
+            app.status.contains("Line 10 is not in the diff"),
+            "{}",
+            app.status
+        );
+        assert!(
+            app.status.contains("no hunk on this side"),
+            "{}",
+            app.status
+        );
+        assert!(!app.status.contains("nearest available"), "{}", app.status);
+    });
+}
+
+#[gpui_kit::test]
+fn noise_summary_counts_whole_files_and_hunks_separately(cx: &mut TestAppContext) {
+    let (workbench, visual) = rooted_ui(cx);
+    let patch = r#"diff --git a/api/model.pb.go b/api/model.pb.go
+--- a/api/model.pb.go
++++ b/api/model.pb.go
+@@ -1 +1 @@
+-old
++new
+diff --git a/src/model.rs b/src/model.rs
+--- a/src/model.rs
++++ b/src/model.rs
+@@ -1 +1 @@
+-  foo()
++foo()
+"#;
+    ui_update(visual, &workbench, |app, window, cx| {
+        app.registry = Arc::new(Registry::builtin());
+        let opened = opened_patch("fold-summary", patch);
+        let reports = app
+            .registry
+            .project(&opened.snapshot, &Cancellation::default());
+        app.install(opened, reports, cx);
+        app.show_lenses(window, cx);
+        app.navigate_lens("", cx);
+    });
+    let summary = ui_update_return(visual, &workbench, |app, _, _| {
+        app.summary("noise").expect("noise has a summary")
+    });
+    assert_eq!(summary, "1 file, 1 hunk folded");
 }

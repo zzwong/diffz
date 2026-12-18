@@ -56,7 +56,10 @@ impl Workbench {
     /// Why `command` cannot run now, or `None` when it can. The palette keeps a blocked
     /// command in its list with this as the reason.
     pub(crate) fn command_blocked(&self, command: Command) -> Option<&'static str> {
-        if matches!(command, Command::ShowLenses | Command::ShowNoise) {
+        if matches!(
+            command,
+            Command::ShowLenses | Command::ShowNoise | Command::JumpOtherEnd
+        ) {
             return self.show_lenses_blocked();
         }
         const NO_REVIEW: &str = "Open a review first.";

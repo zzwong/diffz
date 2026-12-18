@@ -11,6 +11,7 @@ pub enum Command {
     ShowLenses,
     ShowNoise,
     UnfoldLines,
+    JumpOtherEnd,
     Wrap,
     Split,
     Rich,
@@ -81,6 +82,7 @@ pub const COMMANDS: &[(Command, &str, &str)] = &[
     (Command::ShowLenses, "Show Lenses", ""),
     (Command::ShowNoise, "Show noise", ""),
     (Command::UnfoldLines, "Show folded lines", ""),
+    (Command::JumpOtherEnd, "Jump to Other End", ""),
     (Command::Wrap, "Toggle soft wrap", "alt-z"),
     (Command::Split, "Toggle split view", "primary-alt-s"),
     (

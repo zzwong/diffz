@@ -27,17 +27,7 @@ impl Workbench {
             return;
         };
         let file = v.borrow().file.clone();
-        let whole = self.fold_reason(&file, None);
-        let hunks: Vec<_> = self
-            .active
-            .as_ref()
-            .and_then(|a| a.snapshot.file(&file))
-            .map(|f| {
-                (0..f.hunks.len())
-                    .filter_map(|h| Some((h, self.fold_reason(&file, Some(h))?)))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let (whole, hunks) = self.fold_info(&file);
         v.borrow_mut().set_fold_info(whole, &hunks);
     }
     pub fn command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
@@ -226,6 +216,11 @@ impl Workbench {
                 if self.show_lenses_blocked().is_none() {
                     self.toggle_lens("noise", cx);
                     self.sync_fold_info();
+                }
+            }
+            Command::JumpOtherEnd => {
+                if self.command_blocked(command).is_none() {
+                    self.jump_other_move_end(cx);
                 }
             }
             Command::UnfoldLines => {
