@@ -93,15 +93,22 @@ exact lines, **Comment** opens a local draft. In a narrow window, choose
   previews highlight the matching lines in context. Select a preview or
   choose **Jump to Other End** to switch between the old and new locations.
 - **Noise** folds lockfiles, generated files and likely formatting changes.
-  **Show Lines** opens an item. Folding leaves the reviewed count alone.
-  Spacing in multiline strings, regular expressions and JSX can matter even
-  when the text comparison labels a change as whitespace only.
+  Generated markers (`@generated` and Go's `Code generated ... DO NOT EDIT.`
+  header) are detected only near the top of a file, in a hunk that starts at
+  line 1. The `generated_paths` setting adds path patterns with `*` and `**`
+  globs; patterns are not regular expressions. **Show Lines** opens an item.
+  Folding leaves the reviewed count alone. Spacing in multiline strings,
+  regular expressions and JSX can matter even when the text comparison labels
+  a change as whitespace only.
 - **Provenance** shows which commits touched each file in a local comparison.
   **Agent Commits Only** filters the file list by recognised commit trailers.
-  A trailer cannot tell you who wrote a particular line.
+  Trailers link commits to agents and cannot prove who wrote a particular line.
+  When the commit list is truncated, the lens covers only the loaded commits.
 - **Public API** compares public functions declared at the root of a changed
   Rust `lib.rs`. A changed signature is a reason to check callers. The lens
-  does not build the crate, expand macros or check downstream code.
+  reads declarations only: it does not evaluate conditional compilation
+  (`#[cfg]`), follow re-exports, expand macros or build the crate, and
+  macro-generated declarations and downstream callers are outside this view.
 - **CI workflows** traces literal `needs` dependencies in GitHub Actions.
   Arrows point from a prerequisite to the job that waits for it. Dashed
   arrows mark removed links. Select a changed job to see its source. Runtime

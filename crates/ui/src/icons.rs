@@ -42,6 +42,8 @@ macro_rules! file_icons {
             ArrowDown => "arrow-down",
             ArrowLeft => "arrow-left",
             ArrowRight => "arrow-right",
+            ArrowUpRight => "arrow-up-right",
+            ArrowDownRight => "arrow-down-right",
             CornerDownLeft => "corner-down-left",
             $($files)*
         }

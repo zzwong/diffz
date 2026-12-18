@@ -92,6 +92,8 @@ pub(super) struct FileRow {
     pub agent: bool,
     pub moved_lines: usize,
     pub folded: bool,
+    pub format_only: bool,
+    pub noise_open: bool,
 }
 
 /// One row of the file tree. A row costs the same number of elements whatever it shows, bar
@@ -112,7 +114,9 @@ pub(super) fn file_row(
         || row.release.is_some()
         || row.agent
         || row.moved_lines > 0
-        || row.folded;
+        || row.folded
+        || row.format_only
+        || row.noise_open;
     let ground = Ground::Surface;
     let colors = row_colors(row.cursor, row.current, true, Ty::Body, skin, ground);
     // Inks are solved on the row's hover fill, the weaker of its two, so they read on both.
@@ -350,6 +354,32 @@ pub(super) fn file_row(
                 .debug_selector(move || format!("tree-folded-{index}")),
             )
         })
+        .when(!compact && row.format_only, |d| {
+            d.child(
+                chip(
+                    ("tree-format-only", index),
+                    "format only",
+                    badge_tone(None),
+                    skin,
+                    ground,
+                )
+                .test_support()
+                .debug_selector(move || format!("tree-format-only-{index}")),
+            )
+        })
+        .when(!compact && row.noise_open, |d| {
+            d.child(
+                chip(
+                    ("tree-noise-open", index),
+                    "Open",
+                    badge_tone(Some(Tone::Accent)),
+                    skin,
+                    ground,
+                )
+                .test_support()
+                .debug_selector(move || format!("tree-noise-open-{index}")),
+            )
+        })
         .when_some(row.kind, |d, kind| {
             let (letter, word, tone) = status(kind);
             let (label, word, tone) = if row.changed_since_review {
@@ -438,6 +468,7 @@ impl Workbench {
         self.tree_mut().cursor = index;
         if let Some(id) = row.file {
             self.select_file(id, cx);
+            self.sync_fold_info();
             if focus_source {
                 self.diff_focus.focus(window, cx);
             }
@@ -796,6 +827,8 @@ impl Workbench {
                         "All files reviewed."
                     } else if total == 0 {
                         "No changed files."
+                    } else if self.lenses.agent_only {
+                        "No files touched by agent-tagged commits match."
                     } else {
                         "No files match these filters."
                     },
@@ -857,19 +890,22 @@ impl Workbench {
                     if changed_since_review {
                         tooltip.push_str("\nChanged since reviewed");
                     }
-                    let (agent, moved_lines, folded) = row
+                    let (agent, moved_lines, folded, format_only, noise_open) = row
                         .file
                         .as_ref()
                         .filter(|_| show_tags)
                         .map(|id| {
                             let app = entity.read(cx);
+                            let folded = app.folded(id, None);
                             (
                                 app.agent_file(id),
                                 app.moved_lines(id),
-                                app.folded(id, None),
+                                folded,
+                                file.is_some_and(|f| app.format_only_file(f)),
+                                app.noise_file(id) && !folded,
                             )
                         })
-                        .unwrap_or((false, 0, false));
+                        .unwrap_or((false, 0, false, false, false));
                     let spec = FileRow {
                         scope: scope.clone(),
                         index,
@@ -903,6 +939,8 @@ impl Workbench {
                         agent,
                         moved_lines,
                         folded,
+                        format_only,
+                        noise_open,
                     };
                     let activate = |commit_index| {
                         let entity = entity.clone();
@@ -1028,6 +1066,8 @@ mod tests {
             agent: false,
             moved_lines: 0,
             folded: false,
+            format_only: false,
+            noise_open: false,
         }
     }
 
@@ -1092,6 +1132,31 @@ mod tests {
                 ("tree-agent", "agent"),
                 ("tree-moved", "12 moved"),
                 ("tree-folded", "Folded"),
+            ] {
+                assert_eq!(window.find((id, 0usize)).label(), Some(label));
+            }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn format_only_and_open_noise_labels_render(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (_, cx) = cx.add_window_view(|_, _| {
+            Probe(FileRow {
+                format_only: true,
+                noise_open: true,
+                ..plain_row()
+            })
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("tree-format-only-0").is_some());
+        assert!(cx.debug_bounds("tree-noise-open-0").is_some());
+        cx.update(|window, cx| {
+            use gpui_kit::test::TestWindowExt;
+            window.render_frame(cx);
+            for (id, label) in [
+                ("tree-format-only", "format only"),
+                ("tree-noise-open", "Open"),
             ] {
                 assert_eq!(window.find((id, 0usize)).label(), Some(label));
             }

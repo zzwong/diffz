@@ -242,17 +242,16 @@ impl FileBrowserState {
     ) {
         self.grouped = None;
         let (mut visible, mut rows) = project(entries, old_paths.clone(), &self.collapsed, query);
-        let group = [RowGroup {
+        let mut group = [RowGroup {
             key: "\0noise".into(),
-            label: format!("Noise · {}", noise.len()),
+            label: String::new(),
             commit: None,
             files: noise,
         }];
-        visible.extend(
-            grouped_rows(&group, &old_paths, &HashSet::new(), query)
-                .into_iter()
-                .filter_map(|row| row.file),
-        );
+        let shown = grouped_rows(&group, &old_paths, &HashSet::new(), query);
+        let matched = shown.iter().filter(|row| row.file.is_some()).count();
+        group[0].label = format!("Noise · {matched}");
+        visible.extend(shown.into_iter().filter_map(|row| row.file));
         rows.extend(grouped_rows(&group, &old_paths, &self.collapsed, query));
         self.show(visible, rows);
     }
