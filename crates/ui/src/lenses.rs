@@ -853,16 +853,16 @@ impl Workbench {
         self.settings.generated_paths.push(pattern);
         input.update(cx, |input, cx| input.set_value("", window, cx));
         self.save_settings(cx);
-        self.reproject_patch_lenses(cx);
+        self.reproject_noise_lens(cx);
     }
     fn remove_generated_path(&mut self, pattern: String, cx: &mut Context<Self>) {
         self.settings.generated_paths.retain(|p| p != &pattern);
         self.save_settings(cx);
-        self.reproject_patch_lenses(cx);
+        self.reproject_noise_lens(cx);
     }
     /// Re-runs only the noise lens after a generated-path edit. Other lens reports are
     /// unaffected, so there is no need to project every lens on the UI thread.
-    fn reproject_patch_lenses(&mut self, cx: &mut Context<Self>) {
+    fn reproject_noise_lens(&mut self, cx: &mut Context<Self>) {
         std::sync::Arc::make_mut(&mut self.registry)
             .set_generated_paths(self.settings.generated_paths.clone());
         if let Some(snapshot) = self.active.as_ref().map(|a| a.snapshot.clone())
@@ -1282,9 +1282,9 @@ impl Workbench {
                 }
             })
             .or_else(|| rows.iter().position(|r| r.number(side) == Some(start)))?;
-        let window = 7usize;
+        let window = 4usize;
         let first = target
-            .saturating_sub(3)
+            .saturating_sub(2)
             .min(rows.len().saturating_sub(window));
         let last = (first + window).min(rows.len());
         let mut block = div()
