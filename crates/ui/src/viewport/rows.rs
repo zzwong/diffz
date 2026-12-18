@@ -2,7 +2,10 @@
 //! records occupied positions and how many lines precede it. This costs
 //! 24 bytes per 64 positions, even when every line changes direction.
 use super::*;
-use diffz_core::patch::{FileChange, PatchRow, PatchRows};
+use diffz_core::{
+    lens::noise::Reason,
+    patch::{FileChange, PatchRow, PatchRows},
+};
 
 #[derive(Default, Clone)]
 struct Block {
@@ -213,6 +216,17 @@ pub struct SourceRows {
     expanded: Option<Box<RowIndex>>,
     extra: Extra,
     folds: Folds,
+    whole_reason: Option<Reason>,
+    hunk_reasons: HashMap<usize, Reason>,
+}
+
+fn reason_label(reason: Reason) -> &'static str {
+    match reason {
+        Reason::Lockfile => "Lockfile",
+        Reason::Generated => "Generated",
+        Reason::Whitespace => "Whitespace only",
+        Reason::Rewrapped => "Re-wrapped",
+    }
 }
 
 impl SourceRows {
@@ -224,6 +238,8 @@ impl SourceRows {
             expanded: None,
             extra: Extra::new(),
             folds: Folds::default(),
+            whole_reason: None,
+            hunk_reasons: HashMap::new(),
         }
     }
 
@@ -269,6 +285,28 @@ impl SourceRows {
 
     pub(super) fn is_whole(&self) -> bool {
         self.folds.whole
+    }
+
+    pub(super) fn set_fold_info(
+        &mut self,
+        whole: Option<Reason>,
+        hunks: &[(usize, Reason)],
+    ) -> bool {
+        let next: HashMap<usize, Reason> = hunks.iter().copied().collect();
+        if self.whole_reason == whole && self.hunk_reasons == next {
+            return false;
+        }
+        self.whole_reason = whole;
+        self.hunk_reasons = next;
+        true
+    }
+
+    pub(super) fn folded_hunk_at(&self, row: usize) -> Option<usize> {
+        if self.folds.whole {
+            return None;
+        }
+        let h = self.headers().binary_search(&row).ok()?;
+        self.hunk_folded(h).then_some(h)
     }
 
     pub(super) fn set_folds(&mut self, whole: bool, hunks: &[usize]) -> bool {
@@ -539,8 +577,14 @@ impl SourceRows {
 
     pub(super) fn get(&self, snapshot: &Snapshot, index: usize) -> Option<DisplayRow> {
         if self.folds.whole {
-            return (index == 0 && self.file(snapshot).is_some())
-                .then(|| DisplayRow::Notice("Folded file · Show Lines".into()));
+            return (index == 0 && self.file(snapshot).is_some()).then(|| {
+                let reason = self.whole_reason.map_or("Folded file", reason_label);
+                DisplayRow::Notice(format!(
+                    "{reason} · +{} −{} · Show Lines",
+                    self.index().added,
+                    self.index().removed
+                ))
+            });
         }
         if index >= self.len() {
             return None;
@@ -551,7 +595,18 @@ impl SourceRows {
             if self.hunk_folded(h)
                 && let DisplayRow::Hunk { label, .. } = &mut row
             {
-                label.push_str(" · Whitespace only");
+                let reason = self
+                    .hunk_reasons
+                    .get(&h)
+                    .copied()
+                    .map_or("Whitespace only", reason_label);
+                label.push_str(" · ");
+                label.push_str(reason);
+                label.push_str(" · Folded");
+            } else if self.hunk_reasons.get(&h) == Some(&Reason::Rewrapped)
+                && let DisplayRow::Hunk { label, .. } = &mut row
+            {
+                label.push_str(" · Re-wrapped");
             }
             return Some(row);
         }

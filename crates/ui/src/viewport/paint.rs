@@ -51,6 +51,11 @@ impl Viewport {
                         bounds: row_bounds.intersect(&frame.bounds),
                     }),
                     |window| {
+                        let label_ink = if label.ends_with("Show Lines") {
+                            skin.tone_ink(Tone::Accent, label_ground)
+                        } else {
+                            skin.ink(Ink::Muted, label_ground)
+                        };
                         paint_label(
                             label,
                             point(
@@ -60,7 +65,7 @@ impl Viewport {
                                     - crate::design::diff_label_size(self.font_size) * 1.4)
                                     / 2.),
                             ),
-                            skin.ink(Ink::Muted, label_ground),
+                            label_ink,
                             crate::design::diff_label_size(self.font_size),
                             &self.family,
                             window,
@@ -111,6 +116,15 @@ impl Viewport {
                 let line =
                     LineFill::new(skin, cell.cell.kind, caret, release.is_some_and(|r| r.dim));
                 let moved = self.moved.contains(&(cell.side, cell.cell.number));
+                let moved_glyph = if moved {
+                    match cell.cell.kind {
+                        RowKind::Removed => Some("↗"),
+                        RowKind::Added => Some("↘"),
+                        RowKind::Context => None,
+                    }
+                } else {
+                    None
+                };
                 let bg = if moved {
                     skin.tint(Tone::Accent, crate::theme::Ground::Base)
                 } else {
@@ -187,6 +201,17 @@ impl Viewport {
                             window,
                             cx,
                         );
+                        if let Some(glyph) = moved_glyph {
+                            paint_label(
+                                glyph,
+                                point(x + px(cell.gutter - 11.0), y + px(PAD)),
+                                skin.ink(Ink::Muted, bg),
+                                crate::design::diff_glyph_size(self.font_size),
+                                &self.family,
+                                window,
+                                cx,
+                            );
+                        }
                     },
                 );
                 if add_comment && cell.width >= cell.gutter {
