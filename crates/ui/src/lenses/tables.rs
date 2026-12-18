@@ -1,19 +1,28 @@
 use super::results::{comparison_order, entity_source, entity_version};
 use super::*;
-use crate::design::{row_colors, with_pointer_tooltip};
-use crate::theme::Ground;
+use crate::design::{CONTROL_HEIGHT, row_colors, with_pointer_tooltip};
+use crate::theme::{Ground, Tone};
 use diffz_core::lens::model::Entity;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 impl Workbench {
     pub(super) fn lens_table(&self, rows: &[Row], cx: &mut Context<Self>) -> Option<AnyElement> {
         // More rows than this use the virtualised list in `lens_body`; returning `Some`
-        // here would replace that list instead of complementing it.
-        if rows.is_empty() || rows.len() > 16 {
+        // here would replace that list instead of complementing it. Dependencies tables
+        // show only the active lockfile, so they cap on that file's changes instead.
+        if rows.is_empty() {
+            return None;
+        }
+        if self.lenses.page != "dependencies" && rows.len() > 16 {
             return None;
         }
         let skin = self.skin();
-        let mut table = div().v_flex().gap_1().flex_shrink_0();
+        let mut table = div()
+            .id("lens-table")
+            .test_support()
+            .v_flex()
+            .gap_1()
+            .flex_shrink_0();
         let cell = |label: String| div().flex_1().min_w_0().truncate().child(label);
         if self.lenses.page == "provenance" {
             let commits = &self
@@ -35,6 +44,8 @@ impl Workbench {
                 .find(|r| r.spec.id == "provenance")?
                 .marks;
             let mut headings = div()
+                .id("provenance-matrix-headings")
+                .test_support()
                 .h_flex()
                 .ty(Ty::Caption)
                 .text_color(skin.muted)
@@ -42,7 +53,18 @@ impl Workbench {
             for c in commits {
                 headings = headings.child(cell(c.short_sha().to_owned()));
             }
-            table = table.child(headings);
+            let mut body = div()
+                .id("provenance-matrix-body")
+                .test_support()
+                .v_flex()
+                .gap_1()
+                .max_h(px(220.))
+                .overflow_y_scroll()
+                .track_scroll(&self.lenses.matrix_scroll);
+            let selected_col = self
+                .lenses
+                .selected_col
+                .map(|col| col.min(commits.len().saturating_sub(1)));
             for (i, m) in marks.iter().enumerate() {
                 let Mark::Touch(id, hits) = m else { continue };
                 let path = self.active.as_ref()?.snapshot.file(id)?.display_path();
@@ -62,13 +84,26 @@ impl Workbench {
                             button(("matrix-file", i), path, skin)
                                 .style(crate::design::ButtonStyle::Quiet)
                                 .selected(selected)
-                                .on_click(cx.listener(move |a, _, _, cx| {
-                                    a.select_result(i, false, None, cx)
+                                .on_click(cx.listener(move |a, _, window, cx| {
+                                    a.lenses.selected_col = Some(selected_col.unwrap_or(0));
+                                    a.lenses.focus_handle(cx).focus(window, cx);
+                                    a.select_result(i, false, None, cx);
                                 })),
                         ),
                     );
                 for (j, c) in commits.iter().enumerate() {
-                    let mut column = div().flex_1().min_w_0();
+                    let active = self.lenses.selected == i && selected_col == Some(j);
+                    let mut column = div()
+                        .flex_1()
+                        .min_w_0()
+                        .h(CONTROL_HEIGHT)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(if active { skin.accent } else { skin.surface })
+                        .when(active, |d| d.bg(skin.tint(Tone::Accent, Ground::Surface)));
                     if hits.contains(&j) {
                         let label = if c.chips().is_empty() { "○" } else { "■" };
                         let text = format!(
@@ -86,31 +121,53 @@ impl Workbench {
                                 .style(crate::design::ButtonStyle::Quiet)
                                 .a11y_label(text.clone())
                                 .tooltip(text.clone())
-                                .on_click(cx.listener(move |a, _, _, cx| {
+                                .on_click(cx.listener(move |a, _, window, cx| {
+                                    a.lenses.selected_col = Some(j);
                                     a.select_result(i, false, None, cx);
                                     a.status = text.clone();
+                                    a.lenses.focus_handle(cx).focus(window, cx);
+                                    cx.notify();
                                 })),
                         );
                     }
                     line = line.child(column);
                 }
-                table = table.child(line);
+                body = body.child(line);
             }
+            table = table.child(headings).child(body);
             if let Some(row) = rows.get(self.lenses.selected) {
                 table = table.child(div().ty(Ty::Caption).child(row.detail.clone()));
             }
         } else if self.lenses.page == "dependencies" && self.lenses.tables.contains("dependencies")
         {
-            let mut reports = self
+            let ok_count = self
                 .lenses
                 .comparisons
                 .iter()
-                .filter(|c| c.lens == "dependencies");
-            let changes = reports.next()?.result.as_ref().ok()?;
-            // Multiple lockfiles use the plain list fallback, not a table that hides it.
-            if reports.next().is_some() {
+                .filter(|c| c.lens == "dependencies" && c.result.is_ok())
+                .count();
+            let ok_files: HashSet<_> = self
+                .lenses
+                .comparisons
+                .iter()
+                .filter(|c| c.lens == "dependencies" && c.result.is_ok())
+                .map(|c| &c.file)
+                .collect();
+            let files = self.dependency_lockfiles();
+            if files.is_empty() || (ok_count > 1 && ok_files.len() <= 1) {
                 return None;
             }
+            let active = self.lenses.dep_file.min(files.len() - 1);
+            let (comparison_index, _) = files[active];
+            let report = self.lenses.comparisons.get(comparison_index)?;
+            if report.result.is_err() {
+                return None;
+            }
+            let changes = report.result.as_ref().ok()?;
+            if changes.len() > 16 {
+                return None;
+            }
+            let offset = self.comparison_row_offset("dependencies", comparison_index);
             table = table.child(
                 div()
                     .h_flex()
@@ -125,7 +182,6 @@ impl Workbench {
                 |e: Option<&Entity>| e.and_then(entity_version).unwrap_or_else(|| "—".into());
             let source = |e: Option<&Entity>| e.map(entity_source).unwrap_or_default();
             let order = comparison_order("dependencies", changes);
-            let offset = rows.len().saturating_sub(changes.len());
             let mut path_heading = false;
             for (sorted_index, i) in order.into_iter().enumerate() {
                 let c = &changes[i];
@@ -200,6 +256,7 @@ impl Workbench {
                 let label = format!("{sign}   {}", c.item().label);
                 let row = div()
                     .id(("table-crate", row_index))
+                    .test_support()
                     .role(gpui_kit::Role::ListItem)
                     .aria_selected(selected)
                     .aria_label(label.clone())

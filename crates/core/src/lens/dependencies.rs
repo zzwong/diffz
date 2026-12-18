@@ -432,9 +432,7 @@ pub fn extract(text: &str) -> Result<Vec<Entity>, String> {
                     links.entry(key.clone()).or_insert_with(|| value.clone());
                 }
                 for (key, &number) in &entry.evidence {
-                    if !key.starts_with("version ") {
-                        evidence.entry(key.clone()).or_insert(number);
-                    }
+                    evidence.entry(key.clone()).or_insert(number);
                 }
             }
             let mut item = first.clone();
@@ -451,10 +449,182 @@ pub fn extract(text: &str) -> Result<Vec<Entity>, String> {
     Ok(out)
 }
 
+/// Compares two version strings for display order.
+///
+/// Numeric dot-separated components compare by value, so `2.0.0` sorts before `10.0.0`.
+/// Pre-release labels follow SemVer precedence (`1.0.0-alpha` before `1.0.0`), and build
+/// metadata after `+` is ignored. A trailing ` #N` duplicate suffix is stripped before
+/// comparing versions and used as a numeric tiebreak, so absent copies sort before duplicates.
+/// Non-numeric components compare lexically.
+pub fn compare_version_str(a: &str, b: &str) -> std::cmp::Ordering {
+    let (a, a_duplicate) = split_duplicate_suffix(a);
+    let (b, b_duplicate) = split_duplicate_suffix(b);
+    compare_version_plain(a, b).then_with(|| a_duplicate.cmp(&b_duplicate))
+}
+
+/// Splits a generated `version #N` field key into its version and duplicate number.
+fn split_duplicate_suffix(value: &str) -> (&str, u32) {
+    if let Some((version, suffix)) = value.rsplit_once(" #")
+        && !suffix.is_empty()
+        && suffix.bytes().all(|c| c.is_ascii_digit())
+    {
+        return (version, suffix.parse().unwrap_or(u32::MAX));
+    }
+    (value, 0)
+}
+
+fn compare_version_plain(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let a = a.split('+').next().unwrap_or(a);
+    let b = b.split('+').next().unwrap_or(b);
+    let (a_core, a_pre) = match a.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (a, None),
+    };
+    let (b_core, b_pre) = match b.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (b, None),
+    };
+    compare_version_parts(a_core, b_core).then_with(|| match (a_pre, b_pre) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(a), Some(b)) => compare_prerelease(a, b),
+    })
+}
+
+fn compare_version_parts(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let mut a = a.split('.');
+    let mut b = b.split('.');
+    loop {
+        match (a.next(), b.next()) {
+            (None, None) => return Ordering::Equal,
+            (Some(x), Some(y)) => {
+                let order = compare_identifier(x, y);
+                if order != Ordering::Equal {
+                    return order;
+                }
+            }
+            // Missing components count as zero, so `1.2` equals `1.2.0`.
+            (Some(x), None) => {
+                let order = compare_identifier(x, "0");
+                if order != Ordering::Equal {
+                    return order;
+                }
+            }
+            (None, Some(y)) => {
+                let order = compare_identifier("0", y);
+                if order != Ordering::Equal {
+                    return order;
+                }
+            }
+        }
+    }
+}
+
+fn is_numeric(part: &str) -> bool {
+    !part.is_empty() && part.bytes().all(|c| c.is_ascii_digit())
+}
+
+fn compare_identifier(a: &str, b: &str) -> std::cmp::Ordering {
+    if is_numeric(a) && is_numeric(b) {
+        let a = a.trim_start_matches('0');
+        let b = b.trim_start_matches('0');
+        return a.len().cmp(&b.len()).then_with(|| a.cmp(b));
+    }
+    a.cmp(b)
+}
+
+fn compare_prerelease(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let mut a = a.split('.');
+    let mut b = b.split('.');
+    loop {
+        match (a.next(), b.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(x), Some(y)) => {
+                let order = match (is_numeric(x), is_numeric(y)) {
+                    (true, true) => compare_identifier(x, y),
+                    (true, false) => Ordering::Less,
+                    (false, true) => Ordering::Greater,
+                    (false, false) => x.cmp(y),
+                };
+                if order != Ordering::Equal {
+                    return order;
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::lens::model::compare;
+
+    #[test]
+    fn version_display_order_compares_numerically_and_by_prerelease() {
+        use std::cmp::Ordering;
+        let mut versions = vec![
+            "10.0.0",
+            "2.0.0",
+            "1.10.0",
+            "1.2.0",
+            "1.0.0-beta",
+            "1.0.0-alpha.2",
+            "1.0.0-alpha.1",
+            "1.0.0-alpha",
+            "1.0.0",
+        ];
+        versions.sort_by(|a, b| compare_version_str(a, b));
+        assert_eq!(
+            versions,
+            vec![
+                "1.0.0-alpha",
+                "1.0.0-alpha.1",
+                "1.0.0-alpha.2",
+                "1.0.0-beta",
+                "1.0.0",
+                "1.2.0",
+                "1.10.0",
+                "2.0.0",
+                "10.0.0",
+            ]
+        );
+        assert_eq!(compare_version_str("2.0.0", "10.0.0"), Ordering::Less);
+        assert_eq!(
+            compare_version_str("1.0.0+build1", "1.0.0+build2"),
+            Ordering::Equal
+        );
+        assert_eq!(compare_version_str("1.2", "1.2.0"), Ordering::Equal);
+    }
+
+    #[test]
+    fn version_display_order_breaks_duplicate_suffix_ties_transitively() {
+        use std::cmp::Ordering;
+        let mut versions = vec!["1.0.10", "1.0.6", "1.0.5 #2", "1.0.5"];
+        versions.sort_by(|a, b| compare_version_str(a, b));
+        assert_eq!(versions, vec!["1.0.5", "1.0.5 #2", "1.0.6", "1.0.10"]);
+        let ordered = ["1.0.5", "1.0.5 #2", "1.0.6", "1.0.10"];
+        for (i, a) in ordered.iter().enumerate() {
+            for (j, b) in ordered.iter().enumerate() {
+                let expected = i.cmp(&j);
+                assert_eq!(compare_version_str(a, b), expected, "{a} vs {b}");
+            }
+        }
+        for i in 0..ordered.len() {
+            for j in (i + 1)..ordered.len() {
+                for k in (j + 1)..ordered.len() {
+                    assert_eq!(compare_version_str(ordered[i], ordered[j]), Ordering::Less);
+                    assert_eq!(compare_version_str(ordered[j], ordered[k]), Ordering::Less);
+                    assert_eq!(compare_version_str(ordered[i], ordered[k]), Ordering::Less);
+                }
+            }
+        }
+    }
 
     #[test]
     fn two_versions_compare_by_name_regardless_of_order() {

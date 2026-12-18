@@ -454,10 +454,19 @@ struct Line {
     /// JSON only: the name of the list or object the line's items belong to, and the items:
     /// the entries of a list written on the line, or else the line without a trailing comma.
     list: String,
+    /// JSON only: the innermost object or list open above the line.
+    scope: String,
     items: Vec<String>,
 }
 
 impl Line {
+    /// Whether this line writes a list inline, as in `"allow": ["Bash(*)"]`.
+    fn is_inline_list(&self) -> bool {
+        self.lead
+            .as_ref()
+            .is_some_and(|(_, value)| value.trim_start().starts_with('['))
+    }
+
     /// `Some(Some(key))` for an entry of a list the hunk shows under `key`, `Some(None)` for an
     /// entry of a list whose key the hunk does not show.
     fn entry(&self) -> Option<Option<&str>> {
@@ -495,8 +504,9 @@ impl Line {
 /// A key set by an added YAML line: its hunk, the keys above it and the key.
 type SetAgain = HashSet<(usize, Vec<String>, String)>;
 
-/// The flagged lines of one file, in the order its rows appear.
-fn scan(file: &FileChange, files: Files) -> Vec<(Side, u32, String)> {
+/// Every changed row of one file with the JSON or YAML context around it, plus the YAML
+/// bookkeeping `judge` needs.
+fn collect_lines(file: &FileChange, files: Files) -> (Vec<Line>, SetAgain, HashSet<String>) {
     let yaml = files == Files::Workflow;
     let (mut set_again, mut removed_secrets) = (SetAgain::new(), HashSet::new());
     let mut changed = vec![];
@@ -540,13 +550,14 @@ fn scan(file: &FileChange, files: Files) -> Vec<(Side, u32, String)> {
             } else {
                 (json_pair(code), json_pairs(code))
             };
+            let scope = here;
             let (list, items) = match lead
                 .as_ref()
                 .and_then(|(k, v)| Some((k, inline_entries(v)?)))
             {
-                Some((key, entries)) if !entries.is_empty() => (format!("{here}\n{key}"), entries),
+                Some((key, entries)) if !entries.is_empty() => (format!("{scope}\n{key}"), entries),
                 _ => (
-                    here,
+                    scope.clone(),
                     vec![code.trim().trim_end_matches(',').trim_end().into()],
                 ),
             };
@@ -561,6 +572,7 @@ fn scan(file: &FileChange, files: Files) -> Vec<(Side, u32, String)> {
                 chain,
                 place: above,
                 list,
+                scope,
                 items,
             };
             if change == Change::Added {
@@ -571,6 +583,13 @@ fn scan(file: &FileChange, files: Files) -> Vec<(Side, u32, String)> {
             changed.push(line);
         }
     }
+    (changed, set_again, removed_secrets)
+}
+
+/// The flagged lines of one file, in the order its rows appear.
+fn scan(file: &FileChange, files: Files) -> Vec<(Side, u32, String)> {
+    let yaml = files == Files::Workflow;
+    let (changed, set_again, removed_secrets) = collect_lines(file, files);
     // A JSON line is judged only on the items the other side of its hunk lacks in the same list
     // or object. Appending to a list rewrites the old last entry with a comma, and adding an
     // entry to a list written on one line rewrites the whole line.
@@ -860,7 +879,7 @@ fn secrets(code: &str) -> impl Iterator<Item = String> + '_ {
     })
 }
 
-/// What happened to one workflow permission resource.
+/// What happened to one permission resource.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AccessKind {
     Added,
@@ -868,13 +887,31 @@ pub enum AccessKind {
     Changed,
 }
 
-/// A structured permission change for a flagged workflow line.
+/// A structured permission change for a flagged permission line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccessFact {
     pub resource: String,
     pub kind: AccessKind,
     pub before: Option<String>,
     pub after: Option<String>,
+}
+
+/// The structured permission change behind `(side, line)`.
+///
+/// Workflow `permissions:` entries match by exact resource key and indent within the same
+/// visible header. In `.claude/settings*.json`, entries under a visible `allow`, `deny`, `ask`,
+/// `additionalDirectories` or `enabledMcpjsonServers` list match by their command or tool
+/// pattern, and the same pattern moving between `allow`, `deny` and `ask` is `Changed`. Other
+/// recognised agent settings match by key within the same visible object. A key or entry with
+/// no counterpart on the other side is `Added` or `Removed`.
+///
+/// Ambiguous input — a repeated key or pattern, a job boundary, a missing list header, or an
+/// unknown list key such as `UNKNOWN_LIST` — returns `None` instead of guessing.
+pub fn access_fact(file: &FileChange, side: Side, line: u32) -> Option<AccessFact> {
+    match Files::of(&file.display_path())? {
+        Files::Workflow => workflow_access_fact(file, side, line),
+        files => non_workflow_access_fact(file, files, side, line),
+    }
 }
 
 /// The permission change behind `(side, line)` when the hunk shows the `permissions:` header
@@ -885,10 +922,7 @@ pub struct AccessFact {
 /// narrowing). A key with no counterpart on the other side is `Added` or `Removed`. A repeated
 /// key on either side, a job boundary, or a missing header is ambiguous, so this returns `None`
 /// instead of guessing.
-pub fn access_fact(file: &FileChange, side: Side, line: u32) -> Option<AccessFact> {
-    if Files::of(&file.display_path()) != Some(Files::Workflow) {
-        return None;
-    }
+fn workflow_access_fact(file: &FileChange, side: Side, line: u32) -> Option<AccessFact> {
     for hunk in &file.hunks {
         // Each row gets the id of the visible `permissions:` header that scopes it, or `None`
         // outside one. Context rows keep the header id so a sibling entry between two changed
@@ -1004,6 +1038,320 @@ pub fn access_fact(file: &FileChange, side: Side, line: u32) -> Option<AccessFac
     None
 }
 
+fn known_list_key(files: Files, key: &str) -> bool {
+    match files {
+        Files::ClaudeSettings => matches!(
+            key,
+            "allow" | "deny" | "ask" | "additionalDirectories" | "enabledMcpjsonServers"
+        ),
+        _ => false,
+    }
+}
+
+fn is_decision_list(key: &str) -> bool {
+    matches!(key, "allow" | "deny" | "ask")
+}
+
+fn parent_scope(scope: &str) -> &str {
+    scope.rsplit_once('\n').map_or("", |(parent, _)| parent)
+}
+
+/// An entry of a visible known list on one side of a hunk.
+struct ListEntry<'a> {
+    key: &'a str,
+    item: String,
+    parent: String,
+    side: Side,
+}
+
+fn entry_item(raw: &str) -> String {
+    let raw = raw.trim().trim_end_matches(',').trim();
+    if raw.starts_with('"') {
+        json_value(raw)
+    } else {
+        raw.trim_matches('\'').to_string()
+    }
+}
+
+fn list_entries<'a>(line: &'a Line, files: Files) -> Vec<ListEntry<'a>> {
+    let Some(Some(key)) = line.entry() else {
+        return vec![];
+    };
+    if !known_list_key(files, key) {
+        return vec![];
+    }
+    let parent = if line.is_inline_list() {
+        line.scope.clone()
+    } else {
+        parent_scope(&line.scope).to_string()
+    };
+    line.items
+        .iter()
+        .map(|raw| ListEntry {
+            key,
+            item: entry_item(raw),
+            parent: parent.clone(),
+            side: line.side,
+        })
+        .collect()
+}
+
+fn non_workflow_access_fact(
+    file: &FileChange,
+    files: Files,
+    side: Side,
+    line: u32,
+) -> Option<AccessFact> {
+    let (lines, _, _) = collect_lines(file, files);
+    let target = lines
+        .iter()
+        .position(|changed| changed.side == side && changed.number == line)?;
+    if lines[target].entry().is_some() {
+        list_access_fact(&lines, files, target)
+    } else {
+        setting_access_fact(&lines, files, target)
+    }
+}
+
+fn list_access_fact(lines: &[Line], files: Files, target_index: usize) -> Option<AccessFact> {
+    let target = &lines[target_index];
+    let Some(Some(target_key)) = target.entry() else {
+        return None;
+    };
+    if !known_list_key(files, target_key) {
+        return None;
+    }
+    let target_parent = if target.is_inline_list() {
+        target.scope.clone()
+    } else {
+        parent_scope(&target.scope).to_string()
+    };
+    let all: Vec<ListEntry> = lines
+        .iter()
+        .filter(|line| line.hunk == target.hunk)
+        .flat_map(|line| list_entries(line, files))
+        .collect();
+    let other_side = match target.side {
+        Side::Left => Side::Right,
+        Side::Right => Side::Left,
+    };
+    let mut candidates: Vec<String> = Vec::new();
+    for raw in &target.items {
+        let item = entry_item(raw);
+        let unchanged = all.iter().any(|entry| {
+            entry.side == other_side
+                && entry.key == target_key
+                && entry.parent == target_parent
+                && entry.item == item
+        });
+        if !unchanged && !candidates.contains(&item) {
+            candidates.push(item);
+        }
+    }
+    if candidates.len() != 1 {
+        return None;
+    }
+    let item = candidates[0].as_str();
+    let target_side_count = all
+        .iter()
+        .filter(|entry| {
+            entry.side == target.side && entry.parent == target_parent && entry.item == item
+        })
+        .count();
+    if target_side_count != 1 {
+        return None;
+    }
+    let paired: Vec<&ListEntry> = if is_decision_list(target_key) {
+        all.iter()
+            .filter(|entry| {
+                entry.side == other_side
+                    && entry.parent == target_parent
+                    && entry.item == item
+                    && is_decision_list(entry.key)
+                    && entry.key != target_key
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let fact = |kind: AccessKind, before: Option<String>, after: Option<String>| AccessFact {
+        resource: item.to_string(),
+        kind,
+        before,
+        after,
+    };
+    match target.side {
+        Side::Right => match paired.as_slice() {
+            [] => Some(fact(AccessKind::Added, None, Some(target_key.into()))),
+            [before] => Some(fact(
+                AccessKind::Changed,
+                Some(before.key.into()),
+                Some(target_key.into()),
+            )),
+            _ => None,
+        },
+        Side::Left => match paired.as_slice() {
+            [] => Some(fact(AccessKind::Removed, Some(target_key.into()), None)),
+            [after] => Some(fact(
+                AccessKind::Changed,
+                Some(target_key.into()),
+                Some(after.key.into()),
+            )),
+            _ => None,
+        },
+    }
+}
+
+fn setting_key(files: Files, line: &Line, key: &str) -> bool {
+    match files {
+        Files::ClaudeSettings => {
+            matches!(
+                key,
+                "command" | "defaultMode" | "enableAllProjectMcpServers"
+            )
+        }
+        Files::McpServers => matches!(key, "command" | "url"),
+        Files::AgentHooks => matches!(key, "command" | "commandWindows"),
+        Files::EntireSettings => {
+            const PUSH: &[&str] = &[
+                "push_sessions",
+                "checkpoint_remote",
+                "checkpoint_push_remote",
+            ];
+            const REDACTION: &[&str] = &[
+                "redaction",
+                "pii",
+                "custom_patterns",
+                "custom_redactions",
+                "betterleaks",
+                "goredact",
+                "openai_privacy_filter",
+                "externalize_images",
+            ];
+            PUSH.contains(&key)
+                || REDACTION.contains(&key)
+                || line
+                    .chain
+                    .iter()
+                    .filter_map(|open| open.key.as_deref())
+                    .any(|ancestor| PUSH.contains(&ancestor) || REDACTION.contains(&ancestor))
+        }
+        Files::Workflow => false,
+    }
+}
+
+fn scalar_setting(value: &str) -> bool {
+    let value = value.trim();
+    !value.is_empty() && !value.starts_with(['{', '[', ']', '}'])
+}
+
+fn setting_location(line: &Line, key: &str) -> String {
+    match &line.lead {
+        Some((lead, _)) if lead != key => format!("{}\n{lead}", line.scope),
+        _ => line.scope.clone(),
+    }
+}
+
+struct SettingEntry<'a> {
+    key: &'a str,
+    value: String,
+    location: String,
+    side: Side,
+}
+
+fn setting_entries(line: &Line, files: Files) -> Vec<SettingEntry<'_>> {
+    line.pairs
+        .iter()
+        .filter(|(key, value)| setting_key(files, line, key) && scalar_setting(value))
+        .map(|(key, value)| SettingEntry {
+            key: key.as_str(),
+            value: value.clone(),
+            location: setting_location(line, key),
+            side: line.side,
+        })
+        .collect()
+}
+
+fn setting_access_fact(lines: &[Line], files: Files, target_index: usize) -> Option<AccessFact> {
+    let target = &lines[target_index];
+    let candidates: Vec<(&str, &str)> = target
+        .pairs
+        .iter()
+        .filter(|(key, value)| setting_key(files, target, key) && scalar_setting(value))
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    if candidates.len() != 1 {
+        return None;
+    }
+    let (target_key, target_value) = candidates[0];
+    let target_location = setting_location(target, target_key);
+    let all: Vec<SettingEntry> = lines
+        .iter()
+        .filter(|line| line.hunk == target.hunk)
+        .flat_map(|line| setting_entries(line, files))
+        .collect();
+    let same_side_count = all
+        .iter()
+        .filter(|entry| {
+            entry.side == target.side
+                && entry.key == target_key
+                && entry.location == target_location
+        })
+        .count();
+    if same_side_count != 1 {
+        return None;
+    }
+    let other_side = match target.side {
+        Side::Left => Side::Right,
+        Side::Right => Side::Left,
+    };
+    let other_values: Vec<&str> = all
+        .iter()
+        .filter(|entry| {
+            entry.side == other_side && entry.key == target_key && entry.location == target_location
+        })
+        .map(|entry| entry.value.as_str())
+        .collect();
+    let fact = |kind: AccessKind, before: Option<String>, after: Option<String>| AccessFact {
+        resource: target_key.to_string(),
+        kind,
+        before,
+        after,
+    };
+    match target.side {
+        Side::Right => match other_values.as_slice() {
+            [] => Some(fact(
+                AccessKind::Added,
+                None,
+                Some(target_value.to_string()),
+            )),
+            [before] => (*before != target_value).then(|| {
+                fact(
+                    AccessKind::Changed,
+                    Some((*before).to_string()),
+                    Some(target_value.to_string()),
+                )
+            }),
+            _ => None,
+        },
+        Side::Left => match other_values.as_slice() {
+            [] => Some(fact(
+                AccessKind::Removed,
+                Some(target_value.to_string()),
+                None,
+            )),
+            [after] => (target_value != *after).then(|| {
+                fact(
+                    AccessKind::Changed,
+                    Some(target_value.to_string()),
+                    Some((*after).to_string()),
+                )
+            }),
+            _ => None,
+        },
+    }
+}
+
 fn single_yaml_pair(raw: &str) -> Option<(String, String)> {
     let pairs = yaml_pairs(raw);
     let [(key, value)] = pairs.as_slice() else {
@@ -1018,6 +1366,9 @@ fn single_yaml_pair(raw: &str) -> Option<(String, String)> {
 /// `none`/`read` -> `write` replacement under a visible `permissions:` header, matched by
 /// resource key even when other entries are added in the same block.
 pub fn access_change(file: &FileChange, line: u32) -> Option<(String, String, String)> {
+    if Files::of(&file.display_path()) != Some(Files::Workflow) {
+        return None;
+    }
     let AccessFact {
         resource,
         kind,
@@ -1943,16 +2294,111 @@ mod tests {
     }
 
     #[test]
-    fn a_removed_deny_entry_has_no_workflow_access_fact() {
+    fn access_fact_reports_an_added_claude_allow_entry() {
+        let f = file(
+            CLAUDE,
+            &[
+                "     \"allow\": [",
+                "+      \"Bash(curl *)\",",
+                "       \"Bash(npm test)\"",
+            ],
+        );
+        assert_eq!(
+            access_fact(&f, Side::Right, 11),
+            Some(AccessFact {
+                resource: "Bash(curl *)".into(),
+                kind: AccessKind::Added,
+                before: None,
+                after: Some("allow".into()),
+            })
+        );
+        assert_eq!(access_change(&f, 11), None);
+
+        let f = file(CLAUDE, &["+    \"allow\": [\"Bash(*)\"],"]);
+        assert_eq!(
+            access_fact(&f, Side::Right, 10),
+            Some(AccessFact {
+                resource: "Bash(*)".into(),
+                kind: AccessKind::Added,
+                before: None,
+                after: Some("allow".into()),
+            })
+        );
+    }
+
+    #[test]
+    fn access_fact_reports_a_removed_claude_deny_entry() {
         let rows = [
             "     \"deny\": [",
             "-      \"Bash(rm *)\"",
             "       \"Read(.env)\"",
         ];
         let f = file(CLAUDE, &rows);
-        assert_eq!(access_fact(&f, Side::Left, 11), None);
+        assert_eq!(
+            access_fact(&f, Side::Left, 11),
+            Some(AccessFact {
+                resource: "Bash(rm *)".into(),
+                kind: AccessKind::Removed,
+                before: Some("deny".into()),
+                after: None,
+            })
+        );
         assert_eq!(access_change(&f, 11), None);
         assert_eq!(titles(CLAUDE, &rows), ["Removes a denied command"]);
+    }
+
+    #[test]
+    fn access_fact_pairs_a_claude_deny_to_allow_move() {
+        let f = file(
+            CLAUDE,
+            &[
+                "   \"permissions\": {",
+                "-    \"deny\": [",
+                "+    \"allow\": [",
+                "-      \"Bash(rm *)\"",
+                "+      \"Bash(rm *)\"",
+                "     ]",
+            ],
+        );
+        let fact = AccessFact {
+            resource: "Bash(rm *)".into(),
+            kind: AccessKind::Changed,
+            before: Some("deny".into()),
+            after: Some("allow".into()),
+        };
+        assert_eq!(access_fact(&f, Side::Left, 12), Some(fact.clone()));
+        assert_eq!(access_fact(&f, Side::Right, 12), Some(fact));
+        assert_eq!(access_change(&f, 12), None);
+    }
+
+    #[test]
+    fn access_fact_reports_removed_claude_ask_and_added_directory_entries() {
+        let f = file(
+            CLAUDE,
+            &["     \"ask\": [", "-      \"Bash(rm -rf *)\"", "     ]"],
+        );
+        assert_eq!(
+            access_fact(&f, Side::Left, 11),
+            Some(AccessFact {
+                resource: "Bash(rm -rf *)".into(),
+                kind: AccessKind::Removed,
+                before: Some("ask".into()),
+                after: None,
+            })
+        );
+        let f = file(
+            CLAUDE,
+            &["     \"additionalDirectories\": [", "+      \"../secrets\""],
+        );
+        assert_eq!(
+            access_fact(&f, Side::Right, 11),
+            Some(AccessFact {
+                resource: "../secrets".into(),
+                kind: AccessKind::Added,
+                before: None,
+                after: Some("additionalDirectories".into()),
+            })
+        );
     }
 
     #[test]
@@ -2017,6 +2463,32 @@ mod tests {
             ],
         );
         assert_eq!(access_fact(&f, Side::Right, 11), None);
+        assert_eq!(access_change(&f, 11), None);
+
+        let f = file(CLAUDE, &["-      \"Bash(rm *)\""]);
+        assert_eq!(access_fact(&f, Side::Left, 10), None);
+        assert_eq!(access_change(&f, 10), None);
+
+        let f = file(
+            CLAUDE,
+            &["     \"disabledMcpjsonServers\": [", "+      \"github\""],
+        );
+        assert_eq!(access_fact(&f, Side::Right, 11), None);
+        assert_eq!(access_change(&f, 11), None);
+    }
+
+    #[test]
+    fn access_fact_returns_none_for_ambiguous_claude_list_entries() {
+        let f = file(
+            CLAUDE,
+            &[
+                "     \"deny\": [",
+                "-      \"Bash(rm *)\",",
+                "-      \"Bash(rm *)\"",
+            ],
+        );
+        assert_eq!(access_fact(&f, Side::Left, 11), None);
+        assert_eq!(access_fact(&f, Side::Left, 12), None);
         assert_eq!(access_change(&f, 11), None);
     }
 
