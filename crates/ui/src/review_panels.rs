@@ -132,6 +132,7 @@ impl Workbench {
         self.context_kind = kind;
         if kind == ContextKind::Lenses {
             self.lenses.open = true;
+            self.ensure_generated_paths_input(window, cx);
         }
         self.context_menu = false;
         self.context_selector.focus(window, cx);

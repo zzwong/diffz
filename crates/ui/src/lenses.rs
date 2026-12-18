@@ -7,8 +7,12 @@ mod tables;
 use crate::{
     app::Workbench,
     commands::Command,
-    design::{Role as Ty, TypeStyle, arrow, button, list_row},
+    design::{
+        ButtonStyle, Role as Ty, SPACE_2, SPACE_4, SPACE_8, TypeStyle, arrow, button, chip, field,
+        icon_button, list_row,
+    },
     review_panels::ContextKind,
+    theme::{Ground, Skin},
 };
 use diffz_core::{
     annotation::Anchor,
@@ -18,9 +22,14 @@ use diffz_core::{
         model::{CLAIMS, Comparison},
         noise::Reason,
     },
+    provider::Cancellation,
     revisions::FileClaim,
 };
 use gpui_kit::base::TestTextExt as _;
+use gpui_kit::component::{
+    IconName,
+    input::{InputEvent, InputState},
+};
 use gpui_kit::{component::StyledExt, prelude::*, *};
 use std::collections::{HashMap, HashSet};
 
@@ -45,6 +54,8 @@ pub(crate) struct State {
     pub(crate) reverse: bool,
     pub(crate) content_scroll: ScrollHandle,
     pub(crate) small_scroll: ScrollHandle,
+    pub(crate) generated_paths_input: Option<Entity<InputState>>,
+    generated_paths_subscription: Option<Subscription>,
     content_focus: std::cell::OnceCell<FocusHandle>,
     saved_scroll: Option<Point<Pixels>>,
     saved_small_scroll: Option<Point<Pixels>>,
@@ -257,6 +268,11 @@ impl Workbench {
         revisions.problem(&active.snapshot, request)
     }
     pub(crate) fn index_lenses(&mut self) {
+        self.lenses.moves.clear();
+        self.lenses.folds.clear();
+        self.lenses.agents.clear();
+        self.lenses.format_only.clear();
+        self.lenses.access_facts.clear();
         let Some(a) = &self.active else { return };
         let mut access_facts = HashMap::new();
         for m in self.lens_reports.iter().flat_map(|r| &r.marks) {
@@ -449,6 +465,10 @@ impl Workbench {
             self.status = message;
         }
     }
+    #[cfg(test)]
+    pub(crate) fn expanded(&self, id: &FileId, h: Option<usize>) -> bool {
+        self.lenses.expanded.contains(&(id.clone(), h))
+    }
     pub(crate) fn folded(&self, id: &FileId, h: Option<usize>) -> bool {
         self.enabled("noise")
             && !self.lenses.expanded.contains(&(id.clone(), h))
@@ -538,6 +558,7 @@ impl Workbench {
         self.apply_folds();
     }
     pub(crate) fn show_lenses(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_generated_paths_input(w, cx);
         self.inspector_visible = true;
         let focus = self.lenses.focus_handle(cx);
         self.lenses.open = true;
@@ -545,6 +566,159 @@ impl Workbench {
         let rows = self.results();
         self.lenses.restore_return(&rows);
         focus.focus(w, cx);
+    }
+    pub(crate) fn ensure_generated_paths_input(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.lenses.generated_paths_input.is_some() {
+            return;
+        }
+        let input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Glob pattern, e.g. vendor/**"));
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            |this: &mut Self, _state, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.submit_generated_path(window, cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            },
+        );
+        self.lenses.generated_paths_input = Some(input);
+        self.lenses.generated_paths_subscription = Some(subscription);
+    }
+    fn submit_generated_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.lenses.generated_paths_input.clone() else {
+            return;
+        };
+        let pattern = input.read(cx).value().trim().to_string();
+        if pattern.is_empty() {
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+            cx.notify();
+            return;
+        }
+        if self.settings.generated_paths.iter().any(|p| p == &pattern) {
+            self.status = "Pattern already listed.".into();
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+            cx.notify();
+            return;
+        }
+        self.settings.generated_paths.push(pattern);
+        input.update(cx, |input, cx| input.set_value("", window, cx));
+        self.save_settings(cx);
+        self.reproject_patch_lenses(cx);
+    }
+    fn remove_generated_path(&mut self, pattern: String, cx: &mut Context<Self>) {
+        self.settings.generated_paths.retain(|p| p != &pattern);
+        self.save_settings(cx);
+        self.reproject_patch_lenses(cx);
+    }
+    /// Re-runs only the noise lens after a generated-path edit. Other lens reports are
+    /// unaffected, so there is no need to project every lens on the UI thread.
+    fn reproject_patch_lenses(&mut self, cx: &mut Context<Self>) {
+        std::sync::Arc::make_mut(&mut self.registry)
+            .set_generated_paths(self.settings.generated_paths.clone());
+        if let Some(snapshot) = self.active.as_ref().map(|a| a.snapshot.clone())
+            && let Some(report) =
+                self.registry
+                    .project_lens("noise", &snapshot, &Cancellation::default())
+        {
+            if let Some(existing) = self.lens_reports.iter_mut().find(|r| r.spec.id == "noise") {
+                *existing = report;
+            } else {
+                self.lens_reports.push(report);
+            }
+        }
+        self.index_lenses();
+        self.merge_annotations();
+        self.filter_files(cx);
+        self.apply_folds();
+        cx.notify();
+    }
+    fn generated_paths_editor(&self, skin: Skin, cx: &mut Context<Self>) -> AnyElement {
+        let ground = Ground::Surface;
+        let mut chips = div().flex().flex_wrap().items_center().gap(SPACE_2);
+        for (index, pattern) in self.settings.generated_paths.iter().enumerate() {
+            let remove = pattern.clone();
+            chips = chips.child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .child(chip(
+                        ("generated-path", index),
+                        pattern.clone(),
+                        None,
+                        skin,
+                        ground,
+                    ))
+                    .child(
+                        icon_button(
+                            ("generated-path-remove", index),
+                            IconName::Close,
+                            format!("Remove {remove}"),
+                            skin,
+                        )
+                        .style(ButtonStyle::Quiet)
+                        .on(ground)
+                        .tooltip(format!("Remove {remove}"))
+                        .on_click(cx.listener(move |a, _, _, cx| {
+                            a.remove_generated_path(remove.clone(), cx)
+                        })),
+                    ),
+            );
+        }
+        let add_row = match &self.lenses.generated_paths_input {
+            Some(input) => div()
+                .h_flex()
+                .items_center()
+                .gap(SPACE_4)
+                .child(
+                    div().flex_1().min_w_0().child(
+                        field(
+                            "generated-path-input",
+                            "Generated path pattern",
+                            input,
+                            skin,
+                        )
+                        .on(ground),
+                    ),
+                )
+                .child(
+                    button("generated-path-add", "Add", skin)
+                        .on(ground)
+                        .on_click(
+                            cx.listener(|a, _, window, cx| a.submit_generated_path(window, cx)),
+                        ),
+                ),
+            None => div(),
+        };
+        div()
+            .id("lens-generated-paths")
+            .test_support()
+            .v_flex()
+            .gap(SPACE_4)
+            .px(SPACE_8)
+            .pb(SPACE_8)
+            .child(
+                div()
+                    .h_flex()
+                    .items_baseline()
+                    .gap(SPACE_4)
+                    .child(div().ty(Ty::CaptionStrong).child("Generated paths"))
+                    .child(
+                        div()
+                            .ty(Ty::Caption)
+                            .text_color(skin.muted)
+                            .child("Glob patterns for whole-file noise."),
+                    ),
+            )
+            .when(!self.settings.generated_paths.is_empty(), |d| {
+                d.child(chips)
+            })
+            .child(add_row)
+            .into_any_element()
     }
     pub(crate) fn navigate_lens(&mut self, key: &'static str, cx: &mut Context<Self>) {
         let returning = self.lenses.page == key;
@@ -574,6 +748,7 @@ impl Workbench {
             };
             self.lenses.reverse = false;
             self.lenses.list.take();
+            self.lenses.small_scroll.set_offset(Point::default());
             self.lenses.clear_return();
         } else if !was_open {
             let rows = self.results();
@@ -928,6 +1103,9 @@ impl Workbench {
                         a.navigate_lens(k, cx)
                     }
                 })));
+                if settings && k == "noise" {
+                    content = content.child(self.generated_paths_editor(skin, cx));
+                }
             }
             if !found {
                 let any_enabled = catalog

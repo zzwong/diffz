@@ -48,6 +48,13 @@ fn progress_label(done: usize, total: usize) -> String {
     )
 }
 
+fn moved_jump_label(lines: usize) -> String {
+    format!(
+        "{}. Jump to other end",
+        diffz_core::plural::count(lines, "moved line", "moved lines")
+    )
+}
+
 fn severity_tone(severity: Severity) -> Option<Tone> {
     match severity {
         Severity::Error => Some(Tone::Danger),
@@ -104,6 +111,7 @@ pub(super) fn file_row(
     skin: Skin,
     on_activate: impl Fn(&mut Window, &mut App) + 'static,
     on_open_commit: impl Fn(&mut Window, &mut App) + 'static,
+    on_jump_move: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
     // Deep folders and badges must leave room for the filename even in a 180 px tree.
     let indent = (row.depth as f32 * 12.).min((width - 168.).max(0.));
@@ -142,6 +150,7 @@ pub(super) fn file_row(
     let badge_tone = |tone: Option<Tone>| if row.cursor { None } else { tone };
     let index = row.index;
     let activate = Rc::new(on_activate);
+    let jump_move = Rc::new(on_jump_move);
     let tooltip = row.tooltip.clone();
     let style = if row.icon.is_some() {
         FileIcon::new(row.icon_color, row.current, row.cursor)
@@ -329,17 +338,29 @@ pub(super) fn file_row(
             )
         })
         .when(!compact && row.moved_lines > 0, |d| {
-            d.child(
-                chip(
-                    ("tree-moved", index),
-                    format!("{} moved", row.moved_lines),
-                    badge_tone(None),
-                    skin,
-                    ground,
-                )
-                .test_support()
-                .debug_selector(move || format!("tree-moved-{index}")),
+            let jump_move = jump_move.clone();
+            let moved = chip(
+                ("tree-moved", index),
+                format!("{} moved", row.moved_lines),
+                badge_tone(None),
+                skin,
+                ground,
             )
+            .role(Role::Button)
+            .aria_label(moved_jump_label(row.moved_lines))
+            .cursor_pointer()
+            .hover(move |s| s.bg(skin.control_hover(ground)))
+            .on_click(move |_, window, cx| {
+                jump_move(window, cx);
+                cx.stop_propagation();
+            })
+            .test_support()
+            .debug_selector(move || format!("tree-moved-{index}"));
+            d.child(with_pointer_tooltip(
+                moved,
+                "Jump to other end of moved block".into(),
+                skin,
+            ))
         })
         .when(!compact && row.folded, |d| {
             d.child(
@@ -964,7 +985,54 @@ impl Workbench {
                             });
                         }
                     };
-                    file_row(&spec, width, skin, activate(None), activate(row.commit))
+                    let jump_move = {
+                        let entity = entity.clone();
+                        let projection = rows.clone();
+                        let file = row.file.clone();
+                        move |w: &mut Window, c: &mut App| {
+                            let Some(id) = file.clone() else {
+                                return;
+                            };
+                            entity.update(c, |a, c| {
+                                if a.panel != Panel::None
+                                    || a.media.viewer.is_some()
+                                    || a.showing_home
+                                    || !std::sync::Arc::ptr_eq(&projection, &a.tree().rows)
+                                {
+                                    return;
+                                }
+                                let selected = a.viewport.as_ref().map(|v| v.borrow().file.clone());
+                                if selected.as_ref() != Some(&id) {
+                                    a.select_file(id.clone(), c);
+                                }
+                                // A stale moves result belongs to another file; resolve this
+                                // file's own move instead of toggling the old row.
+                                if a.lenses.page == "moves"
+                                    && !a
+                                        .results()
+                                        .get(a.lenses.selected)
+                                        .is_some_and(|r| r.file == id)
+                                {
+                                    a.lenses.page = "";
+                                }
+                                if a.jump_other_move_end(c) {
+                                    a.sync_fold_info();
+                                    a.diff_focus.focus(w, c);
+                                } else {
+                                    a.status = "No moved block in this file.".into();
+                                }
+                                c.notify();
+                            });
+                        }
+                    };
+                    file_row(
+                        &spec,
+                        width,
+                        skin,
+                        activate(None),
+                        activate(row.commit),
+                        jump_move,
+                    )
                 })
                 .flex_1()
                 .min_h_0(),
@@ -1038,7 +1106,7 @@ mod tests {
     use super::*;
     use crate::chrome::node_count::{counted, take};
     use core::prelude::v1::test;
-    use gpui_kit::TestAppContext;
+    use gpui_kit::{TestAppContext, test::TestWindowExt};
 
     fn plain_row() -> FileRow {
         FileRow {
@@ -1079,6 +1147,7 @@ mod tests {
                 &self.0,
                 282.,
                 Skin::new(true),
+                |_, _| {},
                 |_, _| {},
                 |_, _| {},
             ))
@@ -1130,12 +1199,66 @@ mod tests {
             window.render_frame(cx);
             for (id, label) in [
                 ("tree-agent", "agent"),
-                ("tree-moved", "12 moved"),
+                ("tree-moved", "12 moved lines. Jump to other end"),
                 ("tree-folded", "Folded"),
             ] {
                 assert_eq!(window.find((id, 0usize)).label(), Some(label));
             }
+            assert_eq!(
+                window.find(("tree-moved", 0usize)).role(),
+                Some(Role::Button)
+            );
         });
+    }
+
+    #[gpui_kit::test]
+    fn moved_chip_invokes_jump_without_activating_the_row(cx: &mut TestAppContext) {
+        use std::cell::Cell;
+
+        struct ActionProbe {
+            activated: Rc<Cell<usize>>,
+            jumped: Rc<Cell<usize>>,
+        }
+
+        impl Render for ActionProbe {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let activated = self.activated.clone();
+                let jumped = self.jumped.clone();
+                let row = FileRow {
+                    moved_lines: 6,
+                    ..plain_row()
+                };
+                div().w(px(282.)).child(counted(file_row(
+                    &row,
+                    282.,
+                    Skin::new(true),
+                    move |_, _| activated.set(activated.get() + 1),
+                    |_, _| {},
+                    move |_, _| jumped.set(jumped.get() + 1),
+                )))
+            }
+        }
+
+        let activated = Rc::new(Cell::new(0));
+        let jumped = Rc::new(Cell::new(0));
+        let a = activated.clone();
+        let j = jumped.clone();
+        cx.update(gpui_kit::init);
+        let (_, cx) = cx.add_window_view(move |_, _| ActionProbe {
+            activated: a,
+            jumped: j,
+        });
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find(("tree-moved", 0usize)).label(),
+                Some("6 moved lines. Jump to other end")
+            );
+            window.click(("tree-moved", 0usize), cx);
+            window.render_frame(cx);
+        });
+        assert_eq!(jumped.get(), 1);
+        assert_eq!(activated.get(), 0);
     }
 
     #[gpui_kit::test]
@@ -1182,6 +1305,7 @@ mod tests {
                     Skin::new(true),
                     |_, _| {},
                     |_, _| {},
+                    |_, _| {},
                 )))
             }
         }
@@ -1211,6 +1335,7 @@ mod tests {
                     &row,
                     180.,
                     Skin::new(true),
+                    |_, _| {},
                     |_, _| {},
                     |_, _| {},
                 )))
@@ -1257,6 +1382,12 @@ mod tests {
         assert_eq!(progress_label(0, 1), "0/1 file");
         assert_eq!(progress_label(1, 1), "1/1 file");
         assert_eq!(progress_label(1, 2), "1/2 files");
+    }
+
+    #[test]
+    fn moved_chip_label_keeps_the_line_count() {
+        assert_eq!(moved_jump_label(1), "1 moved line. Jump to other end");
+        assert_eq!(moved_jump_label(6), "6 moved lines. Jump to other end");
     }
 
     #[test]

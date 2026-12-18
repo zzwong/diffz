@@ -12,6 +12,9 @@ use std::{
     sync::Arc,
 };
 
+/// The trailing whole-file noise group's key, shared with the ungrouped tree.
+pub(crate) const NOISE_GROUP_KEY: &str = "\0noise";
+
 struct CommitTree {
     groups: Vec<RowGroup>,
     old_paths: HashMap<FileId, String>,
@@ -243,7 +246,7 @@ impl FileBrowserState {
         self.grouped = None;
         let (mut visible, mut rows) = project(entries, old_paths.clone(), &self.collapsed, query);
         let mut group = [RowGroup {
-            key: "\0noise".into(),
+            key: NOISE_GROUP_KEY.into(),
             label: String::new(),
             commit: None,
             files: noise,
@@ -278,10 +281,24 @@ impl FileBrowserState {
     pub(crate) fn filter_grouped(&mut self, query: &str) -> bool {
         let Some(CommitTree {
             groups, old_paths, ..
-        }) = &self.grouped
+        }) = &mut self.grouped
         else {
             return false;
         };
+        for group in groups.iter_mut() {
+            if group.key == NOISE_GROUP_KEY {
+                let matched = grouped_rows(
+                    std::slice::from_ref(group),
+                    old_paths,
+                    &HashSet::new(),
+                    query,
+                )
+                .into_iter()
+                .filter(|row| row.file.is_some())
+                .count();
+                group.label = format!("Noise · {matched}");
+            }
+        }
         let mut seen = HashSet::new();
         let visible_files = grouped_rows(groups, old_paths, &HashSet::new(), query)
             .into_iter()
