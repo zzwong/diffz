@@ -4,6 +4,7 @@ use super::Role;
 use super::*;
 use crate::icons::AppIcon;
 use crate::theme::{Ground, Ink, Skin, Tone, code_font, ui_font};
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::{
     IconName,
     input::{InputState, TextareaState},
@@ -34,15 +35,17 @@ enum Page {
     Rows,
     Frames,
     Media,
+    Lenses,
     Type,
 }
 
 impl Page {
-    const ALL: [Page; 5] = [
+    const ALL: [Page; 6] = [
         Page::Controls,
         Page::Rows,
         Page::Frames,
         Page::Media,
+        Page::Lenses,
         Page::Type,
     ];
 
@@ -52,6 +55,7 @@ impl Page {
             Page::Rows => "Rows",
             Page::Frames => "Frames",
             Page::Media => "Media",
+            Page::Lenses => "Lenses",
             Page::Type => "Type",
         }
     }
@@ -65,11 +69,13 @@ enum MenuAt {
 }
 
 /// The kinds a context panel can show, with the count it holds for each where it has one.
-const PANEL_KINDS: [(&str, Option<usize>); 5] = [
+const PANEL_KINDS: [(&str, Option<usize>); 7] = [
     ("Description", None),
     ("Comments", Some(12)),
     ("Checks", Some(3)),
     ("Annotations", Some(0)),
+    ("Lenses", None),
+    ("Evidence", None),
     ("Sessions", Some(2)),
 ];
 
@@ -1661,6 +1667,237 @@ impl Gallery {
         ]
     }
 
+    fn lenses_page(&self) -> Vec<Div> {
+        let skin = self.skin();
+        let on = Ground::Raised;
+        let fill = skin.ground(on);
+        let muted = skin.ink(Ink::Muted, fill);
+        let lrow = |id: &'static str, title: &'static str| {
+            list_row(id, title, skin).on(on).on_click(|_, _, _| {})
+        };
+        let overview = block(
+            "lens-overview",
+            "Lens overview",
+            None,
+            skin,
+            vec![
+                specimen(
+                    "Rest",
+                    Some(
+                        "The overview and Manage Lenses entries have no detail. Each lens row carries its summary.",
+                    ),
+                    skin,
+                    sample_list(
+                        skin,
+                        [
+                            lrow("lens-nav-overview", "Review overview").opens(),
+                            lrow("lens-nav-permissions", "Permissions")
+                                .detail("1 line widens what an agent or workflow may do")
+                                .opens(),
+                            lrow("lens-nav-noise", "Noise").detail("2 folded").opens(),
+                            lrow("lens-nav-settings", "Manage Lenses").opens(),
+                        ],
+                    ),
+                ),
+                specimen(
+                    "Hover target",
+                    Some("Hover is a separate fill from the current tint."),
+                    skin,
+                    sample_list(
+                        skin,
+                        [lrow("lens-nav-hover", "Moved code")
+                            .detail("3 moved lines")
+                            .shown(Shown::Hover)
+                            .opens()],
+                    ),
+                ),
+                specimen(
+                    "Current and cursor",
+                    Some("The cursor look wins across the row; the row keeps Semibold."),
+                    skin,
+                    sample_list(
+                        skin,
+                        [lrow("lens-nav-current-cursor", "Dependencies")
+                            .detail("2 added, 1 changed, 0 removed")
+                            .current(true)
+                            .cursor(true)
+                            .opens()],
+                    ),
+                ),
+                specimen(
+                    "Zero change",
+                    Some("A completed comparison with no findings stays available and says so."),
+                    skin,
+                    sample_list(
+                        skin,
+                        [lrow("lens-nav-zero", "Permissions")
+                            .detail("No line widens what an agent or workflow may do")
+                            .opens()],
+                    ),
+                ),
+                specimen(
+                    "Incomplete or failed",
+                    Some(
+                        "An unavailable comparison says what it could not read. A failed lens stays local and never reads as zero changes.",
+                    ),
+                    skin,
+                    sample_list(
+                        skin,
+                        [
+                            lrow("lens-nav-incomplete", "Dependencies")
+                                .detail("Cargo.lock: Both revisions are needed.")
+                                .opens(),
+                            lrow("lens-nav-failed", "Public API")
+                                .detail("src/lib.rs: The file is binary.")
+                                .opens(),
+                        ],
+                    ),
+                ),
+            ],
+        );
+        let manage = block(
+            "lens-manage",
+            "Manage Lenses",
+            None,
+            skin,
+            vec![
+                specimen(
+                    "Rows",
+                    Some("An enabled lens ends in a check and says On. A disabled lens says Off."),
+                    skin,
+                    sample_list(
+                        skin,
+                        [
+                            lrow("lens-settings-permissions", "Permissions")
+                                .detail(
+                                    "Only changed lines are checked. Repository settings may restrict access.",
+                                )
+                                .checked(true)
+                                .tail("On"),
+                            lrow("lens-settings-noise", "Noise")
+                                .detail(
+                                    "Generated files, lockfiles and whitespace changes. Text rules can miss meaningful spacing.",
+                                )
+                                .checked(false)
+                                .tail("Off"),
+                        ],
+                    ),
+                ),
+                specimen(
+                    "Limit caption",
+                    Some("The panel's caption says where the setting applies."),
+                    skin,
+                    div()
+                        .id("lens-limit-caption")
+                        .test_support()
+                        .child(note(
+                            "lens-limit-caption-note",
+                            "Changes apply across reviews.",
+                            skin,
+                            on,
+                        )),
+                ),
+            ],
+        );
+        let permissions = block(
+            "lens-permissions",
+            "Permissions",
+            None,
+            skin,
+            vec![specimen(
+                "Before and Requested",
+                Some(
+                    "Resource, side and state name the change. The arrow is the shared icon, centred between the pair.",
+                ),
+                skin,
+                div()
+                    .w(SAMPLE_ROW_WIDTH)
+                    .max_w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(SPACE_8)
+                    .child(
+                        div()
+                            .ty(Role::Heading)
+                            .text_color(skin.ink(Ink::Text, fill))
+                            .child("contents · New · Changed"),
+                    )
+                    .child(
+                        div()
+                            .id("lens-permissions-pair")
+                            .test_support()
+                            .flex()
+                            .items_center()
+                            .gap(SPACE_8)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .bg(skin.removed)
+                                    .p(SPACE_8)
+                                    .rounded(RADIUS_MD)
+                                    .ty(Role::Body)
+                                    .text_color(skin.ink(Ink::Text, skin.removed))
+                                    .child("Before    read"),
+                            )
+                            .child(arrow(muted).flex_shrink_0().test_alt_text("→"))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .bg(skin.added)
+                                    .p(SPACE_8)
+                                    .rounded(RADIUS_MD)
+                                    .ty(Role::Body)
+                                    .text_color(skin.ink(Ink::Text, skin.added))
+                                    .child("Requested    write"),
+                            ),
+                    ),
+            )],
+        );
+        let unavailable = block(
+            "lens-unavailable",
+            "Unavailable comparison",
+            None,
+            skin,
+            vec![
+                specimen(
+                    "Unavailable",
+                    Some("The diff still shows the patch. Explain why the lens cannot compare it and offer the patch view."),
+                    skin,
+                    div().w(SAMPLE_ROW_WIDTH).max_w_full().child(
+                        notice(
+                            "lens-unavailable-notice",
+                            NoticeTone::Warning,
+                            "Cargo.lock needs both revisions to compare the complete dependency list. The changed version lines are still in the patch.",
+                            skin,
+                        )
+                        .title("Dependencies unavailable")
+                        .on(on)
+                        .action(button("lens-view-patch", "View Patch", skin).on(on)),
+                    ),
+                ),
+                specimen(
+                    "Incomplete input",
+                    Some("A file one lens could not read leaves the other lens results and the patch available."),
+                    skin,
+                    div().w(SAMPLE_ROW_WIDTH).max_w_full().child(
+                        notice(
+                            "lens-incomplete-notice",
+                            NoticeTone::Neutral,
+                            "Cargo.lock is binary, so changed version lines are the only evidence shown.",
+                            skin,
+                        )
+                        .title("Permissions incomplete")
+                        .on(on)
+                        .action(button("lens-view-patch-incomplete", "View Patch", skin).on(on)),
+                    ),
+                ),
+            ],
+        );
+        vec![overview, manage, permissions, unavailable]
+    }
+
     fn reveal_sample(&self, anchor: &AnchorSlot, cx: &mut Context<Self>) {
         let Some(sample) = anchor.bounds() else {
             return;
@@ -2650,6 +2887,7 @@ impl Render for Gallery {
             Page::Rows => self.rows(cx),
             Page::Frames => self.frames(&form_anchor, cx),
             Page::Media => self.media_page(cx),
+            Page::Lenses => self.lenses_page(),
             Page::Type => self.type_page(cx),
         };
         let pane = AnchorSlot::new();
@@ -2860,4 +3098,63 @@ fn frames_divider_stays_visible_and_resizes_after_returning(cx: &mut TestAppCont
         window.drag(from, from - point(SAMPLE_ROW_WIDTH, px(0.)), cx);
         assert_eq!(view.read(cx).panel_width, SAMPLE_ROW_WIDTH / 4.);
     });
+}
+
+#[cfg(test)]
+#[test]
+fn panel_kinds_include_lenses_and_evidence_in_context_order() {
+    let labels: Vec<&str> = PANEL_KINDS.iter().map(|(label, _)| *label).collect();
+    assert_eq!(
+        labels,
+        [
+            "Description",
+            "Comments",
+            "Checks",
+            "Annotations",
+            "Lenses",
+            "Evidence",
+            "Sessions"
+        ]
+    );
+}
+
+#[cfg(test)]
+#[gpui_kit::test]
+fn lens_gallery_states_render_in_both_skins(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    cx.update(gpui_kit::init);
+    let (view, visual) = cx.add_window_view(Gallery::new);
+    visual.simulate_resize(size(px(1040.), px(1400.)));
+    for dark in [true, false] {
+        visual.update(|w, cx| {
+            view.update(cx, |g, cx| {
+                g.dark = dark;
+                g.page = Page::Lenses;
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert_eq!(view.read(cx).page, Page::Lenses);
+            assert_eq!(view.read(cx).dark, dark);
+            for id in [
+                "lens-nav-overview",
+                "lens-nav-hover",
+                "lens-nav-current-cursor",
+                "lens-nav-zero",
+                "lens-nav-incomplete",
+                "lens-nav-failed",
+                "lens-settings-permissions",
+                "lens-settings-noise",
+                "lens-limit-caption",
+                "lens-permissions-pair",
+                "lens-view-patch",
+                "lens-view-patch-incomplete",
+            ] {
+                assert!(
+                    w.try_find(id).is_some(),
+                    "{id} missing in {} skin",
+                    if dark { "dark" } else { "light" }
+                );
+            }
+        });
+    }
 }
