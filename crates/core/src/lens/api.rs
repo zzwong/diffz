@@ -33,6 +33,12 @@ pub fn impact(old_sig: Option<&str>, new_sig: Option<&str>) -> SignatureImpact {
                 };
             }
             let reasons = signature_reasons(old, new);
+            if reasons.len() == 1 && reasons[0] == "Parameter name changed" {
+                return SignatureImpact {
+                    label: "Non-breaking",
+                    reason: "Parameter renamed; callers are unaffected.".into(),
+                };
+            }
             let detail = if reasons.is_empty() {
                 "Signature changed".to_string()
             } else {
@@ -626,6 +632,33 @@ impl Ignored {
             result.reason.contains("Parameter removed"),
             "{}",
             result.reason
+        );
+    }
+
+    #[test]
+    fn parameter_rename_is_non_breaking() {
+        let old = "pub fn open(path: &str) -> bool { true }";
+        let new = "pub fn open(file: &str) -> bool { true }";
+        let changes = revision(old, new);
+        assert_eq!(changes.len(), 1);
+        let result = impact(
+            changes[0].old.as_ref().map(signature),
+            changes[0].new.as_ref().map(signature),
+        );
+        assert_eq!(result.label, "Non-breaking");
+        assert_eq!(result.reason, "Parameter renamed; callers are unaffected.");
+
+        let renamed_and_retyped = impact(
+            Some("pub fn open(path: &str)"),
+            Some("pub fn open(file: String)"),
+        );
+        assert_eq!(renamed_and_retyped.label, "Potentially breaking");
+        assert!(
+            renamed_and_retyped
+                .reason
+                .contains("Parameter type changed"),
+            "{}",
+            renamed_and_retyped.reason
         );
     }
 

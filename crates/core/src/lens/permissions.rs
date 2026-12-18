@@ -880,35 +880,39 @@ pub struct AccessFact {
 /// The permission change behind `(side, line)` when the hunk shows the `permissions:` header
 /// in the same job and the line is one unambiguous entry under it.
 ///
-/// A single removed `none`/`read` line replaced by a single added `write` line for the same
-/// resource and indent is a `Changed` fact. An entry with no counterpart in its replacement
-/// block is `Added` or `Removed`. Multiple removed or added lines, a job boundary, or a missing
-/// header makes the list ambiguous, so this returns `None` instead of guessing.
+/// Entries match by exact resource key and indent within the same visible `permissions:`
+/// header. A key that appears once on each side is `Changed` (in either direction, widening or
+/// narrowing). A key with no counterpart on the other side is `Added` or `Removed`. A repeated
+/// key on either side, a job boundary, or a missing header is ambiguous, so this returns `None`
+/// instead of guessing.
 pub fn access_fact(file: &FileChange, side: Side, line: u32) -> Option<AccessFact> {
     if Files::of(&file.display_path()) != Some(Files::Workflow) {
         return None;
     }
     for hunk in &file.hunks {
-        // For each changed row, the indent of the visible `permissions:` header above it, or
-        // `None` for context rows and changed rows outside that header's scope.
-        let mut header: Option<usize> = None;
+        // Each row gets the id of the visible `permissions:` header that scopes it, or `None`
+        // outside one. Context rows keep the header id so a sibling entry between two changed
+        // rows does not split the block.
+        let mut header: Option<(usize, usize)> = None;
+        let mut next_header = 0;
         let mut scopes = Vec::with_capacity(hunk.rows.len());
         for row in hunk.rows.iter() {
             let raw = yaml_code(row.text()).trim_end();
             let indent = raw.len() - raw.trim_start().len();
             if row.kind == RowKind::Context {
                 if raw.trim() == "permissions:" {
-                    header = Some(indent);
-                } else if !raw.is_empty() && header.is_some_and(|n| n >= indent) {
+                    next_header += 1;
+                    header = Some((indent, next_header));
+                } else if !raw.is_empty() && header.is_some_and(|(n, _)| n >= indent) {
                     header = None;
                 }
-                scopes.push(None);
+                scopes.push(header.map(|(_, id)| id));
                 continue;
             }
-            if header.is_none_or(|n| n >= indent) {
+            if header.is_none_or(|(n, _)| n >= indent) {
                 header = None;
             }
-            scopes.push(header);
+            scopes.push(header.map(|(_, id)| id));
         }
         let target = hunk.rows.iter().enumerate().find(|(_, row)| match side {
             Side::Left => row.kind == RowKind::Removed && row.old_line() == Some(line),
@@ -917,54 +921,84 @@ pub fn access_fact(file: &FileChange, side: Side, line: u32) -> Option<AccessFac
         let Some((at, _)) = target else {
             continue;
         };
-        scopes[at]?;
+        let scope = scopes[at]?;
         let mut start = at;
-        while start > 0 && scopes[start - 1].is_some() {
+        while start > 0 && scopes[start - 1] == Some(scope) {
             start -= 1;
         }
         let mut end = at + 1;
-        while end < hunk.rows.len() && scopes[end].is_some() {
+        while end < hunk.rows.len() && scopes[end] == Some(scope) {
             end += 1;
         }
-        let mut removed: Vec<(&str, (String, String))> = vec![];
-        let mut added: Vec<(&str, (String, String))> = vec![];
+        let mut removed: Vec<(usize, String, String)> = vec![];
+        let mut added: Vec<(usize, String, String)> = vec![];
         for i in start..end {
             let row = hunk.rows.at(i);
+            if row.kind == RowKind::Context {
+                continue;
+            }
             let raw = yaml_code(row.text()).trim_end();
-            let pair = single_yaml_pair(raw)?;
+            let indent = raw.len() - raw.trim_start().len();
+            let (key, value) = single_yaml_pair(raw)?;
             match row.kind {
-                RowKind::Removed => removed.push((raw, pair)),
-                RowKind::Added => added.push((raw, pair)),
+                RowKind::Removed => removed.push((indent, key, value)),
+                RowKind::Added => added.push((indent, key, value)),
                 RowKind::Context => unreachable!(),
             }
         }
-        let indent = |raw: &str| raw.len() - raw.trim_start().len();
-        return match (removed.as_slice(), added.as_slice()) {
-            ([(old_raw, (old_key, old_value))], [(new_raw, (new_key, new_value))]) => {
-                (indent(old_raw) == indent(new_raw)
-                    && old_key == new_key
-                    && matches!(old_value.as_str(), "none" | "read")
-                    && new_value == "write")
-                    .then(|| AccessFact {
-                        resource: new_key.clone(),
+        let target_row = hunk.rows.at(at);
+        let target_raw = yaml_code(target_row.text()).trim_end();
+        let target_indent = target_raw.len() - target_raw.trim_start().len();
+        let (target_key, _) = single_yaml_pair(target_raw)?;
+        let values = |rows: &[(usize, String, String)]| -> Vec<String> {
+            rows.iter()
+                .filter(|(indent, key, _)| *indent == target_indent && *key == target_key)
+                .map(|(_, _, value)| value.clone())
+                .collect()
+        };
+        let removed_values = values(&removed);
+        let added_values = values(&added);
+        return match side {
+            Side::Right => {
+                let [after] = added_values.as_slice() else {
+                    return None;
+                };
+                match removed_values.as_slice() {
+                    [] => Some(AccessFact {
+                        resource: target_key,
+                        kind: AccessKind::Added,
+                        before: None,
+                        after: Some(after.clone()),
+                    }),
+                    [before] => (before != after).then(|| AccessFact {
+                        resource: target_key,
                         kind: AccessKind::Changed,
-                        before: Some(old_value.clone()),
-                        after: Some(new_value.clone()),
-                    })
+                        before: Some(before.clone()),
+                        after: Some(after.clone()),
+                    }),
+                    _ => None,
+                }
             }
-            ([], [(_, (key, value))]) if side == Side::Right => Some(AccessFact {
-                resource: key.clone(),
-                kind: AccessKind::Added,
-                before: None,
-                after: Some(value.clone()),
-            }),
-            ([(_, (key, value))], []) if side == Side::Left => Some(AccessFact {
-                resource: key.clone(),
-                kind: AccessKind::Removed,
-                before: Some(value.clone()),
-                after: None,
-            }),
-            _ => None,
+            Side::Left => {
+                let [before] = removed_values.as_slice() else {
+                    return None;
+                };
+                match added_values.as_slice() {
+                    [] => Some(AccessFact {
+                        resource: target_key,
+                        kind: AccessKind::Removed,
+                        before: Some(before.clone()),
+                        after: None,
+                    }),
+                    [after] => (before != after).then(|| AccessFact {
+                        resource: target_key,
+                        kind: AccessKind::Changed,
+                        before: Some(before.clone()),
+                        after: Some(after.clone()),
+                    }),
+                    _ => None,
+                }
+            }
         };
     }
     None
@@ -980,8 +1014,9 @@ fn single_yaml_pair(raw: &str) -> Option<(String, String)> {
 
 /// The paired widening shown as `(resource, before, after)` for the UI's existing title.
 ///
-/// Prefer [`access_fact`] for structured facts. This keeps its earlier contract: only an
-/// unambiguous `none`/`read` -> `write` replacement under a visible `permissions:` header.
+/// Prefer [`access_fact`] for structured facts. This keeps its earlier contract: only a
+/// `none`/`read` -> `write` replacement under a visible `permissions:` header, matched by
+/// resource key even when other entries are added in the same block.
 pub fn access_change(file: &FileChange, line: u32) -> Option<(String, String, String)> {
     let AccessFact {
         resource,
@@ -1818,6 +1853,69 @@ mod tests {
     }
 
     #[test]
+    fn access_fact_pairs_keys_with_multiple_added_lines_and_narrowing() {
+        let f = file(
+            WORKFLOW,
+            &[
+                " permissions:",
+                "-  contents: read",
+                "+  contents: write",
+                "+  issues: write",
+            ],
+        );
+        let changed = AccessFact {
+            resource: "contents".into(),
+            kind: AccessKind::Changed,
+            before: Some("read".into()),
+            after: Some("write".into()),
+        };
+        assert_eq!(access_fact(&f, Side::Right, 11), Some(changed.clone()));
+        assert_eq!(access_fact(&f, Side::Left, 11), Some(changed));
+        assert_eq!(
+            access_change(&f, 11),
+            Some(("contents".into(), "read".into(), "write".into()))
+        );
+        assert_eq!(
+            access_fact(&f, Side::Right, 12),
+            Some(AccessFact {
+                resource: "issues".into(),
+                kind: AccessKind::Added,
+                before: None,
+                after: Some("write".into()),
+            })
+        );
+        assert_eq!(access_change(&f, 12), None);
+
+        let f = file(
+            WORKFLOW,
+            &[" permissions:", "-  contents: write", "+  contents: read"],
+        );
+        let narrowed = AccessFact {
+            resource: "contents".into(),
+            kind: AccessKind::Changed,
+            before: Some("write".into()),
+            after: Some("read".into()),
+        };
+        assert_eq!(access_fact(&f, Side::Right, 11), Some(narrowed.clone()));
+        assert_eq!(access_fact(&f, Side::Left, 11), Some(narrowed));
+        assert_eq!(access_change(&f, 11), None);
+
+        let f = file(
+            WORKFLOW,
+            &[" permissions:", "-  contents: write", "+  contents: none"],
+        );
+        assert_eq!(
+            access_fact(&f, Side::Right, 11),
+            Some(AccessFact {
+                resource: "contents".into(),
+                kind: AccessKind::Changed,
+                before: Some("write".into()),
+                after: Some("none".into()),
+            })
+        );
+    }
+
+    #[test]
     fn access_fact_reports_unpaired_added_and_removed_permissions() {
         let f = file(WORKFLOW, &[" permissions:", "+  contents: write"]);
         assert_eq!(
@@ -1899,7 +1997,7 @@ mod tests {
             &[
                 " permissions:",
                 "-  contents: read",
-                "-  issues: none",
+                "-  contents: read",
                 "+  contents: write",
             ],
         );

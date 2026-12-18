@@ -295,7 +295,12 @@ fn rel_keys(args: &Option<String>) -> Result<Keys, String> {
             continue;
         };
         let (k, v) = (k.trim(), v.trim());
-        if k == "fields" {
+        if k == "name" {
+            if name.is_some() {
+                return Err("duplicate relation keys".into());
+            }
+            name = Some(quoted_name(v).ok_or("malformed relation")?);
+        } else if k == "fields" {
             if f.is_some() {
                 return Err("duplicate relation keys".into());
             }
@@ -627,6 +632,12 @@ mod tests {
         assert!(
             extract("model A {\n id Int @relation(fields: [nope], references: [id])\n}").is_err()
         );
+        assert!(
+            extract(
+                "model A {\n id Int\n b B @relation(\"A\", name: \"B\")\n}\nmodel B {\n id Int\n}"
+            )
+            .is_err()
+        );
     }
 
     fn revision(old: &str, new: &str) -> Vec<crate::lens::model::Change> {
@@ -807,6 +818,21 @@ mod tests {
         assert_eq!(post.links.get("editor").map(String::as_str), Some("User"));
         let total_links: usize = entities.iter().map(|entity| entity.links.len()).sum();
         assert_eq!(total_links, 2);
+    }
+
+    #[test]
+    fn relation_name_argument_pairs_like_a_positional_name() {
+        let schema = "model User {\n  id Int @id\n  profile Profile? @relation(\"UserProfile\")\n}\n\nmodel Profile {\n  id Int @id\n  userId Int @unique\n  user User @relation(name: \"UserProfile\", fields: [userId], references: [id])\n}\n";
+        let entities = extract(schema).unwrap();
+        let user = entities.iter().find(|entity| entity.id == "User").unwrap();
+        let profile = entities
+            .iter()
+            .find(|entity| entity.id == "Profile")
+            .unwrap();
+        assert!(user.links.is_empty());
+        assert_eq!(profile.links.get("user").map(String::as_str), Some("User"));
+        let total_links: usize = entities.iter().map(|entity| entity.links.len()).sum();
+        assert_eq!(total_links, 1);
     }
 
     #[test]

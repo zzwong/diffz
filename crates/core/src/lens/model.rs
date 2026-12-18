@@ -60,29 +60,8 @@ fn index(items: Vec<Entity>, side: Side) -> Result<BTreeMap<String, Entity>, Str
     Ok(map)
 }
 
-/// A multi-version crate lists its versions and sources in lockfile order.
-/// Compare those lists as sets when only their order differs.
-fn same_field_value(kind: &str, key: &str, left: &str, right: &str) -> bool {
-    if left == right {
-        return true;
-    }
-    if kind != "crate" || !matches!(key, "version" | "source") {
-        return false;
-    }
-    let mut a: Vec<&str> = left.split(", ").map(str::trim).collect();
-    let mut b: Vec<&str> = right.split(", ").map(str::trim).collect();
-    a.sort_unstable();
-    b.sort_unstable();
-    a == b
-}
 fn same_fields(left: &Entity, right: &Entity) -> bool {
-    left.fields.len() == right.fields.len()
-        && left.fields.iter().all(|(key, value)| {
-            right
-                .fields
-                .get(key)
-                .is_some_and(|other| same_field_value(&left.kind, key, value, other))
-        })
+    left.fields == right.fields
 }
 fn compare_inner(
     before: Vec<Entity>,
@@ -118,10 +97,7 @@ fn compare_inner(
                     .evidence
                     .iter()
                     .filter_map(|(k, n)| {
-                        let field_changed = match (x.fields.get(k), y.fields.get(k)) {
-                            (Some(a), Some(b)) => !same_field_value(&x.kind, k, a, b),
-                            (a, b) => a != b,
-                        };
+                        let field_changed = x.fields.get(k) != y.fields.get(k);
                         (field_changed || x.links.get(k) != y.links.get(k)).then_some(*n)
                     })
                     .collect::<Vec<_>>();

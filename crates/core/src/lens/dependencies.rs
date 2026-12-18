@@ -407,39 +407,38 @@ pub fn extract(text: &str) -> Result<Vec<Entity>, String> {
         let mut item = if group.len() == 1 {
             group.into_iter().next().unwrap()
         } else {
-            // Keep the versions in lockfile order. The first entry anchors the
-            // group on a real line; links and evidence cover every version.
+            // Key each version to its own source and line so a bump or a
+            // swapped source anchors on the entry that changed.
             let first = &group[0];
-            let mut versions: Vec<String> = Vec::new();
-            let mut sources: Vec<String> = Vec::new();
+            let mut fields = BTreeMap::new();
             let mut links = BTreeMap::new();
             let mut evidence = BTreeMap::new();
+            let mut occurrences: HashMap<String, usize> = HashMap::new();
             for entry in &group {
-                if let Some(version) = entry.fields.get("version")
-                    && !versions.contains(version)
-                {
-                    versions.push(version.clone());
-                }
-                if let Some(source) = entry.fields.get("source")
-                    && !sources.contains(source)
-                {
-                    sources.push(source.clone());
+                let version = entry.fields.get("version").cloned().unwrap_or_default();
+                let count = occurrences.entry(version.clone()).or_insert(0);
+                *count += 1;
+                let key = if *count == 1 {
+                    format!("version {version}")
+                } else {
+                    format!("version {version} #{}", *count)
+                };
+                let source = entry.fields.get("source").cloned().unwrap_or_default();
+                fields.insert(key.clone(), source);
+                if let Some(&line) = entry.evidence.get("version") {
+                    evidence.insert(key, line);
                 }
                 for (key, value) in &entry.links {
                     links.entry(key.clone()).or_insert_with(|| value.clone());
                 }
                 for (key, &number) in &entry.evidence {
-                    evidence.entry(key.clone()).or_insert(number);
+                    if !key.starts_with("version ") {
+                        evidence.entry(key.clone()).or_insert(number);
+                    }
                 }
             }
             let mut item = first.clone();
-            item.fields = BTreeMap::new();
-            if !versions.is_empty() {
-                item.fields.insert("version".into(), versions.join(", "));
-            }
-            if !sources.is_empty() {
-                item.fields.insert("source".into(), sources.join(", "));
-            }
+            item.fields = fields;
             item.links = links;
             item.evidence = evidence;
             item.line = first.line;
@@ -834,16 +833,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
         let entities = extract(lock).unwrap();
         let foo = by_label(&entities, "foo");
         assert_eq!(
-            foo.fields.get("version").map(String::as_str),
-            Some("2.0.0, 1.0.0")
-        );
-        assert_eq!(
-            foo.fields.get("source").map(String::as_str),
+            foo.fields.get("version 2.0.0").map(String::as_str),
             Some("registry+https://github.com/rust-lang/crates.io-index")
         );
+        assert_eq!(
+            foo.fields.get("version 1.0.0").map(String::as_str),
+            Some("registry+https://github.com/rust-lang/crates.io-index")
+        );
+        assert!(!foo.fields.contains_key("version"));
+        assert!(!foo.fields.contains_key("source"));
         assert!(foo.line > 0 && foo.end >= foo.line);
-        assert_eq!(foo.evidence.get("version"), Some(&8));
-        assert_eq!(foo.evidence.get("source"), Some(&9));
+        assert_eq!(foo.evidence.get("version 2.0.0"), Some(&8));
+        assert_eq!(foo.evidence.get("version 1.0.0"), Some(&13));
         assert_eq!(
             foo.links.get("path:app").map(String::as_str),
             Some("path:app")
@@ -866,15 +867,15 @@ source = "git+https://example.test/foo"
         let entities = extract(lock).unwrap();
         let foo = by_label(&entities, "foo");
         assert_eq!(
-            foo.fields.get("version").map(String::as_str),
-            Some("1.0.0, 2.0.0")
+            foo.fields.get("version 1.0.0").map(String::as_str),
+            Some("registry+https://github.com/rust-lang/crates.io-index")
         );
         assert_eq!(
-            foo.fields.get("source").map(String::as_str),
-            Some(
-                "registry+https://github.com/rust-lang/crates.io-index, git+https://example.test/foo"
-            )
+            foo.fields.get("version 2.0.0").map(String::as_str),
+            Some("git+https://example.test/foo")
         );
+        assert_eq!(foo.evidence.get("version 1.0.0"), Some(&3));
+        assert_eq!(foo.evidence.get("version 2.0.0"), Some(&8));
     }
 
     #[test]
@@ -900,9 +901,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
                 .as_ref()
                 .unwrap()
                 .fields
-                .get("version")
+                .get("version 2.0.0")
                 .map(String::as_str),
-            Some("1.0.0, 2.0.0")
+            Some("registry+https://github.com/rust-lang/crates.io-index")
         );
         assert_eq!(
             change
@@ -910,12 +911,71 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
                 .as_ref()
                 .unwrap()
                 .fields
-                .get("version")
+                .get("version 2.1.0")
                 .map(String::as_str),
-            Some("1.0.0, 2.1.0")
+            Some("registry+https://github.com/rust-lang/crates.io-index")
         );
         assert_eq!(change.side, crate::domain::Side::Right);
-        assert!(change.line > 0);
+        assert_eq!(change.line, 8);
+        assert_eq!(change.end, 8);
+    }
+
+    #[test]
+    fn multi_version_swapped_sources_report_a_change() {
+        let before = r#"[[package]]
+name = "foo"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "foo"
+version = "2.0.0"
+source = "git+https://example.test/foo"
+"#;
+        let after = r#"[[package]]
+name = "foo"
+version = "1.0.0"
+source = "git+https://example.test/foo"
+
+[[package]]
+name = "foo"
+version = "2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"#;
+        let changes = compare(extract(before).unwrap(), extract(after).unwrap()).unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].item().label, "foo");
+        assert_eq!(changes[0].side, crate::domain::Side::Right);
+        assert_eq!(changes[0].line, 3);
+    }
+
+    #[test]
+    fn multi_version_reordered_blocks_report_no_change() {
+        let before = r#"[[package]]
+name = "foo"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "foo"
+version = "2.0.0"
+source = "git+https://example.test/foo"
+"#;
+        let after = r#"[[package]]
+name = "foo"
+version = "2.0.0"
+source = "git+https://example.test/foo"
+
+[[package]]
+name = "foo"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"#;
+        assert!(
+            compare(extract(before).unwrap(), extract(after).unwrap())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
