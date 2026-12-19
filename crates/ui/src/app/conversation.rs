@@ -83,6 +83,22 @@ impl Conversation {
         self.selected = None;
         self.page = 0;
     }
+    /// Stops any in-flight list or thread read without discarding already-loaded
+    /// findings or discussions.
+    pub fn cancel_in_flight(&mut self) -> bool {
+        if matches!(self.list, Load::Loading) {
+            self.reset();
+            return true;
+        }
+        if matches!(self.thread, Load::Loading) {
+            self.thread_cancel.cancel();
+            self.thread_seq += 1;
+            self.thread = Load::NotLoaded;
+            self.selected = None;
+            return true;
+        }
+        false
+    }
     pub fn begin(&mut self, snapshot: &SnapshotId, head: &str) -> Ticket {
         self.reset();
         self.list_cancel = Cancellation::default();
@@ -240,6 +256,84 @@ impl Conversation {
     }
 }
 
+/// Entire checkpoint metadata for the open Change, read on demand and held only
+/// in memory. The generation and ticket bind a read to one install, snapshot and
+/// head so a late response can never mark another review or write saved state.
+#[derive(Default)]
+pub(crate) struct CheckpointsState {
+    generation: u64,
+    cancel: Cancellation,
+    pub load: Load<diffz_core::review_details::CheckpointReport>,
+    /// A checkpoint/session ID whose files the tree is narrowed to, if any.
+    pub session_filter: Option<String>,
+}
+impl Drop for CheckpointsState {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+impl CheckpointsState {
+    pub fn reset(&mut self) {
+        self.cancel.cancel();
+        self.generation += 1;
+        self.load = Load::NotLoaded;
+        self.session_filter = None;
+    }
+    /// Stops an in-flight checkpoint read without discarding already-loaded
+    /// checkpoints or the active session filter.
+    pub fn cancel_in_flight(&mut self) -> bool {
+        if matches!(self.load, Load::Loading) {
+            self.reset();
+            return true;
+        }
+        false
+    }
+    pub fn begin(&mut self, snapshot: &SnapshotId, head: &str) -> Ticket {
+        self.reset();
+        self.cancel = Cancellation::default();
+        self.load = Load::Loading;
+        Ticket {
+            generation: self.generation,
+            thread: 0,
+            snapshot: snapshot.clone(),
+            head: head.into(),
+            cancel: self.cancel.clone(),
+        }
+    }
+    pub fn finish(
+        &mut self,
+        ticket: &Ticket,
+        shown: Option<(&SnapshotId, &str)>,
+        result: Result<diffz_core::review_details::CheckpointReport, String>,
+    ) -> bool {
+        if ticket.generation != self.generation
+            || ticket.thread != 0
+            || ticket.cancel.cancelled()
+            || shown != Some((&ticket.snapshot, ticket.head.as_str()))
+            || !matches!(self.load, Load::Loading)
+        {
+            return false;
+        }
+        self.load = match result {
+            Ok(report) => Load::Loaded(report),
+            Err(error) => Load::Failed(error),
+        };
+        // A failed or inaccessible read could not play a filter role; keep the
+        // user's tree showing every file rather than an unexplained empty list.
+        let complete = matches!(&self.load, Load::Loaded(report) if report.is_complete());
+        if !complete {
+            self.session_filter = None;
+        }
+        true
+    }
+    pub fn annotations(&self, snapshot: &Snapshot) -> Vec<Annotation> {
+        match &self.load {
+            Load::Loaded(report) => report.file_annotations(snapshot),
+            _ => vec![],
+        }
+    }
+}
+
 /// What the Comments tab says about the list. A cut-short list, a failed read
 /// and an empty complete read each read differently, and none claims that
 /// nothing exists.
@@ -305,7 +399,7 @@ fn rows_noun(n: usize) -> String {
 }
 
 impl Workbench {
-    fn shown_source(&self) -> Option<(SnapshotId, String)> {
+    pub(crate) fn shown_source(&self) -> Option<(SnapshotId, String)> {
         let a = self.active.as_ref()?;
         Some((
             a.snapshot.id.clone(),
@@ -452,6 +546,22 @@ mod tests {
         assert!(c.finish(&current, Some((&id(), "head")), Ok(rows(false, 1))));
         assert!(matches!(c.list, Load::Loaded(_)));
         assert!(!c.finish(&current, Some((&id(), "head")), Err("late".into())));
+    }
+
+    #[test]
+    fn cancelling_in_flight_thread_read_clears_selection_and_keeps_loaded_list() {
+        let mut c = Conversation::default();
+        let list_ticket = c.begin(&id(), "head");
+        assert!(c.finish(&list_ticket, Some((&id(), "head")), Ok(rows(false, 1))));
+        let (thread_ticket, _) = c.select(0, &id(), "head").unwrap();
+        assert!(c.is_selected(&id(), 0));
+        assert!(matches!(c.thread, Load::Loading));
+        assert!(c.cancel_in_flight());
+        assert!(thread_ticket.cancel.cancelled());
+        assert!(matches!(c.list, Load::Loaded(_)));
+        assert!(matches!(c.thread, Load::NotLoaded));
+        assert!(!c.is_selected(&id(), 0));
+        assert!(!c.cancel_in_flight());
     }
 
     #[test]

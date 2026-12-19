@@ -85,7 +85,7 @@ BODY_TEXT = "BODY TEXT MUST NOT APPEAR"
 def problem(status, kind=None, headers=None):
     body = {"title": BODY_TEXT, "detail": BODY_TEXT, "status": status}
     if kind:
-        body["type"] = "https://entire.com/errors/git-read/" + kind
+        body["type"] = kind if kind.startswith("https://") else "https://entire.com/errors/git-read/" + kind
     response(body, status, headers)
 
 
@@ -448,7 +448,7 @@ if path == CHANGE_PATH:
         parent["path"] = "/api/v1/" + FORGE + "/acme/trails/" + parent["id"]
     if SCENARIO == "missing-parent":
         parent = None
-    response({"id": CHANGE, "number": 7, "base_sha": base,
+    detail = {"id": CHANGE, "number": 7, "base_sha": base,
               "head_sha": None if SCENARIO == "missing-pin" else head,
               "merge_base_sha": MERGE, "base": "main", "branch": None if SCENARIO == "merged" else "feature/work",
               "title": "Capture reasoning alongside code", "parent": parent,
@@ -467,7 +467,15 @@ if path == CHANGE_PATH:
                   {"login": "carol", "status": "changes_requested",
                    "identity": {"kind": "account", "account_id": None, "display_name": None,
                                 "avatar_url": None, "handles": None}},
-              ]})
+              ]}
+    if SCENARIO == "missing-branch":
+        del detail["branch"]
+    if SCENARIO == "bad-branch":
+        detail["branch"] = "feature/\x07work"
+    if SCENARIO == "source-branch":
+        del detail["branch"]
+        detail["headBranch"] = "feature/head"
+    response(detail)
 
 # A Change that moves while a replica lags is read again at its new head.
 HEADS = [HEAD, MOVED] if SCENARIO == "diff-lag-moving" else [HEAD]
@@ -486,6 +494,93 @@ if path == CHANGE_PATH + "/approvals":
          "commit_sha": HEAD, "created_at": "2026-11-08T10:15:00Z"},
         {"id": "approval_3", "author": "carol", "event": "request_changes", "body": "Keep the old name",
          "commit_sha": HEAD, "created_at": "2026-11-08T11:00:00Z"},
+    ]})
+
+if path == "/api/v1/repos/" + REPO + "/checkpoint-status":
+    if query:
+        die("checkpoint status takes no query")
+    if SCENARIO in ("checkpoint-status-denied", "checkpoint-status-permission-404"):
+        if SCENARIO.endswith("permission-404"):
+            problem(404, "https://entire.com/errors/checkpoints/permission-denied")
+        response({"detail": "checkpoint storage is not accessible"}, status=403)
+    if SCENARIO == "checkpoint-status-500":
+        problem(500)
+    if SCENARIO == "checkpoint-status-no-access":
+        response({"accessible": False})
+    response({"accessible": True, "hasAccess": True, "status": "available"})
+
+if path == "/api/v1/git/repos/" + REPO + "/commits":
+    if query.get("ref", [None])[0] not in HEADS or query.get("notRef") != [MERGE]:
+        die("commit list was not scoped to the immutable comparison range")
+    token = query.get("pageToken", [None])[0]
+    if SCENARIO == "commits-loop":
+        response({"commits": [{"sha": HEAD}], "nextPageToken": "loop-token"})
+    if SCENARIO == "commits-pages":
+        page = int(token or "0")
+        response({"commits": [{"sha": f"{page:040x}"}], "nextPageToken": str(page + 1)})
+    if SCENARIO in ("commits-250", "commits-250-next", "checkpoints-cap-with-commits"):
+        if token is not None:
+            die("commit list followed a page after the commit cap")
+        rows = [{"sha": f"{i + 1:040x}"} for i in range(249)] + [{"sha": HEAD}]
+        next_token = None if SCENARIO == "commits-250" else "more"
+        response({"commits": rows, "nextPageToken": next_token})
+    if SCENARIO == "commits-over-250":
+        if token is not None:
+            die("commit list followed a page after the commit cap")
+        rows = [{"sha": f"{i + 1:040x}"} for i in range(250)] + [{"sha": HEAD}]
+        response({"commits": rows, "nextPageToken": None})
+    if SCENARIO == "commits-multi-page":
+        if token is None:
+            response({"commits": [{"sha": HEAD}], "nextPageToken": "page-2"})
+        if token != "page-2":
+            die("commit list followed something other than nextPageToken")
+        response({"commits": [{"sha": MOVED}], "nextPageToken": None})
+    if token is not None:
+        die("commit list followed an unexpected page")
+    response({"commits": [{"sha": HEAD}, {"sha": MOVED}], "nextPageToken": None})
+
+if path == "/api/v1/repos/" + REPO + "/checkpoints":
+    expected_branch = None if SCENARIO in ("merged", "missing-branch", "bad-branch") else "feature/work"
+    if SCENARIO == "source-branch":
+        expected_branch = "feature/head"
+    expected_query = {"limit": ["50"]}
+    if expected_branch is not None:
+        expected_query["branch"] = [expected_branch]
+    if query != expected_query:
+        die("checkpoint list did not request the bounded page size and Change branch")
+    if SCENARIO == "checkpoints-permission-404":
+        problem(404, "https://entire.com/errors/checkpoints/permission-denied")
+    if SCENARIO == "checkpoints-not-found":
+        problem(404)
+    if SCENARIO == "checkpoints-500":
+        problem(500)
+    if SCENARIO == "checkpoints-wait":
+        (ROOT / "checkpoints-waiting").write_text("ready")
+        time.sleep(2)
+    if SCENARIO == "checkpoints-denied":
+        response({"detail": "checkpoint storage is not accessible"}, status=403)
+    if SCENARIO == "checkpoints-empty":
+        response({"checkpoints": None})
+    if SCENARIO in ("checkpoints-cap", "checkpoints-cap-with-commits"):
+        rows = [{"id": "cp_" + str(i), "agent": "Claude Code", "createdAt": "2026-11-08T10:15:00Z",
+                 "commit": HEAD, "filesTouched": ["data.json"], "sessionCount": 1} for i in range(50)]
+        response({"checkpoints": rows})
+    if SCENARIO == "checkpoints-malformed":
+        response({"checkpoints": "bad"})
+    response({"checkpoints": [
+        {"id": "cp_session_one", "agent": "Claude Code", "createdAt": "2026-11-08T10:15:00Z",
+         "commit": HEAD, "filesTouched": ["data.json", "new.txt", "outside/notes.md"],
+         "sessionCount": 2,
+         "prompt": "PRIVATE CHECKPOINT PROMPT MUST NOT PERSIST",
+         "summary": "PRIVATE CHECKPOINT SUMMARY MUST NOT PERSIST",
+         "transcript": "PRIVATE CHECKPOINT TRANSCRIPT MUST NOT PERSIST",
+         "messages": ["PRIVATE MESSAGE MUST NOT PERSIST"]},
+        {"id": "2026-12/session:a1b2", "agent": "Codex", "createdAt": "2026-11-07T09:00:00Z",
+         "commit": MOVED, "filesTouched": ["new.txt", "run.sh", "other/outside.rs"],
+         "sessionCount": 1,
+         "prompt": "PRIVATE CHECKPOINT PROMPT MUST NOT PERSIST",
+         "summary": "PRIVATE CHECKPOINT SUMMARY MUST NOT PERSIST",
+         "transcript": "PRIVATE CHECKPOINT TRANSCRIPT MUST NOT PERSIST"},
     ]})
 
 if path == "/api/v1/repos/" + REPO + "/sessions":
