@@ -150,7 +150,7 @@ impl EntireReader {
             .filter(|row| commits.contains(&row.commit.to_ascii_lowercase()))
             .collect();
         let capped_at = capped.then_some(CHECKPOINT_LIMIT);
-        let commits_capped_at = commits_capped.then_some(MAX_COMMITS);
+        let commits_capped_at = commits_capped.then_some(commits.len());
         self.finish_change_read(&scope, target, cancel)?;
         Ok(CheckpointReport {
             status: CheckpointStatus::Available {

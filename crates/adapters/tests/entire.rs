@@ -2653,7 +2653,7 @@ fn checkpoint_commit_pagination_follows_tokens_rejects_loops_and_reports_caps() 
         pages.status,
         CheckpointStatus::Available {
             capped_at: None,
-            commits_capped_at: Some(250),
+            commits_capped_at: Some(10),
         }
     );
     assert_eq!(commit_requests(&dir).len(), 10, "stopped at MAX_PAGES");

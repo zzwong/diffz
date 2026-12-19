@@ -83,6 +83,21 @@ impl Conversation {
         self.selected = None;
         self.page = 0;
     }
+    /// Stops any in-flight list or thread read without discarding already-loaded
+    /// findings or discussions.
+    pub fn cancel_in_flight(&mut self) -> bool {
+        if matches!(self.list, Load::Loading) {
+            self.reset();
+            return true;
+        }
+        if matches!(self.thread, Load::Loading) {
+            self.thread_cancel.cancel();
+            self.thread_seq += 1;
+            self.thread = Load::NotLoaded;
+            return true;
+        }
+        false
+    }
     pub fn begin(&mut self, snapshot: &SnapshotId, head: &str) -> Ticket {
         self.reset();
         self.list_cancel = Cancellation::default();
@@ -262,6 +277,15 @@ impl CheckpointsState {
         self.generation += 1;
         self.load = Load::NotLoaded;
         self.session_filter = None;
+    }
+    /// Stops an in-flight checkpoint read without discarding already-loaded
+    /// checkpoints or the active session filter.
+    pub fn cancel_in_flight(&mut self) -> bool {
+        if matches!(self.load, Load::Loading) {
+            self.reset();
+            return true;
+        }
+        false
     }
     pub fn begin(&mut self, snapshot: &SnapshotId, head: &str) -> Ticket {
         self.reset();

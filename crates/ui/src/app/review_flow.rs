@@ -166,6 +166,12 @@ impl Workbench {
         if self.showing_home {
             self.showing_home = false;
             self.diff_focus.focus(window, cx);
+            if matches!(
+                self.checkpoints.load,
+                crate::app::conversation::Load::NotLoaded
+            ) {
+                self.load_checkpoints(cx);
+            }
         }
         self.return_focus = window.focused(cx);
         self.set_panel(Panel::Line);

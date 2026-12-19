@@ -480,32 +480,6 @@ fn typing_a_filter_while_a_session_filter_is_active_does_not_jump_the_file(
 }
 
 #[gpui_kit::test]
-fn returning_home_cancels_checkpoint_reads_and_clears_the_session_filter(cx: &mut TestAppContext) {
-    let report = available(vec![row("cp", "Claude Code", &["a.rs"], Some(1))]);
-    let services = Arc::new(TestServices::new([Reply::Report(report)]));
-    let (app, visual) = workbench_with(cx, services);
-    open_sessions(&app, visual, review(&[("a.rs", "1")]), true);
-    visual.update(|window, cx| {
-        window.click(("checkpoint", 0usize), cx);
-        settle(window, cx);
-    });
-    visual.update(|window, cx| {
-        let app_ref = app.read(cx);
-        assert_eq!(app_ref.checkpoints.session_filter.as_deref(), Some("cp"));
-        assert!(app_ref.checkpoints_complete().is_some());
-        app.update(cx, |app, cx| app.enter_home(window, cx));
-    });
-    visual.update(|_, cx| {
-        let app_ref = app.read(cx);
-        assert!(app_ref.showing_home);
-        assert_eq!(app_ref.checkpoints.session_filter, None);
-        assert!(matches!(app_ref.checkpoints.load, Load::NotLoaded));
-        assert!(matches!(app_ref.conversation.list, Load::NotLoaded));
-        assert!(app_ref.annotations.is_empty());
-    });
-}
-
-#[gpui_kit::test]
 fn capped_results_are_labelled(cx: &mut TestAppContext) {
     let report = CheckpointReport {
         status: CheckpointStatus::Available {
@@ -710,6 +684,70 @@ fn stale_checkpoint_tickets_and_resets_are_dropped() {
     state.reset();
     assert_eq!(state.session_filter, None);
     assert!(current.cancel.cancelled());
+}
+
+#[gpui_kit::test]
+fn home_cancels_in_flight_checkpoints_and_reloads_on_return_while_keeping_loaded_state(
+    cx: &mut TestAppContext,
+) {
+    let report = available(vec![row("cp_one", "Claude Code", &["a.rs"], Some(1))]);
+    let services = Arc::new(TestServices::new([
+        Reply::Report(report.clone()),
+        Reply::Report(report),
+    ]));
+    let (app, visual) = workbench_with(cx, services.clone());
+    // 1. Going Home while checkpoints are still Loading cancels the read, and
+    // returning to the reader reloads them.
+    open_sessions(&app, visual, review(&[("a.rs", "1")]), false);
+    visual.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            assert!(matches!(app.checkpoints.load, Load::Loading));
+            app.enter_home(window, cx);
+            assert!(matches!(app.checkpoints.load, Load::NotLoaded));
+        });
+    });
+    visual.run_until_parked();
+    visual.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            assert!(
+                matches!(app.checkpoints.load, Load::NotLoaded),
+                "cancelled ticket dropped late reply"
+            );
+            app.return_to_reader(cx);
+            assert!(matches!(app.checkpoints.load, Load::Loading));
+        });
+    });
+    visual.run_until_parked();
+    visual.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            assert_eq!(app.checkpoints_complete().unwrap().rows[0].id, "cp_one");
+            // 2. Once conversation and checkpoints are already loaded, going
+            // Home and returning preserves both without forcing a reload.
+            let (id, head) = app.shown_source().unwrap();
+            let conv_ticket = app.conversation.begin(&id, &head);
+            assert!(app.conversation.finish(
+                &conv_ticket,
+                Some((&id, head.as_str())),
+                Ok(super::conversation::Rows {
+                    more: false,
+                    rows: vec![],
+                }),
+            ));
+            app.enter_home(window, cx);
+            assert!(
+                matches!(app.conversation.list, Load::Loaded(_)),
+                "loaded conversation must survive a trip to Home"
+            );
+            assert!(
+                matches!(app.checkpoints.load, Load::Loaded(_)),
+                "loaded checkpoints must survive a trip to Home"
+            );
+            app.return_to_reader(cx);
+            assert!(matches!(app.conversation.list, Load::Loaded(_)));
+            assert_eq!(app.checkpoints_complete().unwrap().rows[0].id, "cp_one");
+        });
+    });
+    assert_eq!(services.reads.load(Ordering::SeqCst), 2);
 }
 
 #[gpui_kit::test]
