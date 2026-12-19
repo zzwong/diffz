@@ -94,6 +94,7 @@ impl Conversation {
             self.thread_cancel.cancel();
             self.thread_seq += 1;
             self.thread = Load::NotLoaded;
+            self.selected = None;
             return true;
         }
         false
@@ -545,6 +546,22 @@ mod tests {
         assert!(c.finish(&current, Some((&id(), "head")), Ok(rows(false, 1))));
         assert!(matches!(c.list, Load::Loaded(_)));
         assert!(!c.finish(&current, Some((&id(), "head")), Err("late".into())));
+    }
+
+    #[test]
+    fn cancelling_in_flight_thread_read_clears_selection_and_keeps_loaded_list() {
+        let mut c = Conversation::default();
+        let list_ticket = c.begin(&id(), "head");
+        assert!(c.finish(&list_ticket, Some((&id(), "head")), Ok(rows(false, 1))));
+        let (thread_ticket, _) = c.select(0, &id(), "head").unwrap();
+        assert!(c.is_selected(&id(), 0));
+        assert!(matches!(c.thread, Load::Loading));
+        assert!(c.cancel_in_flight());
+        assert!(thread_ticket.cancel.cancelled());
+        assert!(matches!(c.list, Load::Loaded(_)));
+        assert!(matches!(c.thread, Load::NotLoaded));
+        assert!(!c.is_selected(&id(), 0));
+        assert!(!c.cancel_in_flight());
     }
 
     #[test]
