@@ -88,6 +88,9 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - On Linux, clicking a review link that no browser or desktop portal handler
   accepted now says so in the status line and copies the link to the clipboard
   so it can be opened manually.
+- On Linux, AltGr text now survives Ctrl being held, so German `AltGr+Q`
+  (`@`) and `AltGr+E` (`€`) reach the comment editor and search field instead
+  of being dropped or triggering shortcuts.
 
 ## [0.4.2] - 2026-12-06
 
