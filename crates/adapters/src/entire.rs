@@ -550,6 +550,27 @@ fn query(path: &str, values: &[(&str, &str)]) -> String {
     format!("{path}?{}", encoder.finish())
 }
 
+const MAX_BRANCH_BYTES: usize = 256;
+
+/// The Change branch, when the detail response exposes a bounded, control-free
+/// name under one of the documented spellings. Otherwise checkpoint reads omit
+/// the branch filter and still narrow by commits.
+fn change_branch(detail: &Value) -> Option<String> {
+    let raw = [
+        "branch",
+        "headBranch",
+        "head_branch",
+        "sourceBranch",
+        "source_branch",
+    ]
+    .iter()
+    .find_map(|key| detail.get(*key).and_then(Value::as_str))?;
+    if raw.is_empty() || raw.len() > MAX_BRANCH_BYTES || raw.chars().any(char::is_control) {
+        return None;
+    }
+    Some(raw.to_owned())
+}
+
 impl EntireReader {
     fn repository(
         &self,

@@ -15,7 +15,7 @@ use diffz_core::{
     domain::ProviderId,
     review_details::{
         AgentSessions, Check, CheckCollection, CheckpointStatus, ReviewNotice, SessionCoverage,
-        short_timestamp, visible_markdown,
+        is_checkpoint_annotation, short_timestamp, visible_markdown,
     },
 };
 use gpui_kit::{prelude::*, *};
@@ -409,50 +409,39 @@ impl Workbench {
                     "Checkpoints unavailable",
                     skin,
                 )
+                .test_support()
                 .into_any_element(),
             ),
             Load::Loaded(report) => match &report.status {
-                CheckpointStatus::Inaccessible => out.push(
-                    notice(
-                        "checkpoints-status",
-                        NoticeTone::Warning,
-                        "Checkpoint storage is not accessible to you.",
-                        skin,
-                    )
-                    .into_any_element(),
-                ),
-                CheckpointStatus::Unavailable(_) => out.push(
-                    notice(
-                        "checkpoints-status",
-                        NoticeTone::Warning,
-                        "Checkpoints unavailable",
-                        skin,
-                    )
-                    .into_any_element(),
-                ),
-                CheckpointStatus::Available { capped_at } => {
-                    if let Some(n) = capped_at {
+                CheckpointStatus::Inaccessible | CheckpointStatus::Unavailable(_) => {
+                    if let Some(line) = report.status_line() {
                         out.push(
-                            note(
-                                "checkpoints-capped",
-                                format!("Result capped at {n}"),
-                                skin,
-                                on,
-                            )
-                            .test_support()
-                            .into_any_element(),
+                            notice("checkpoints-status", NoticeTone::Warning, line, skin)
+                                .test_support()
+                                .into_any_element(),
                         );
                     }
-                    if report.rows.is_empty() && capped_at.is_none() {
+                }
+                CheckpointStatus::Available {
+                    capped_at,
+                    commits_capped_at,
+                } => {
+                    let capped = capped_at.is_some() || commits_capped_at.is_some();
+                    if capped && let Some(line) = report.status_line() {
                         out.push(
-                            panel_empty(
-                                "checkpoints-empty",
-                                "Entire reports no checkpoints for these commits. This does not rule out unrecorded work.",
-                                skin,
-                                on,
-                            )
-                            .test_support()
-                            .into_any_element(),
+                            note("checkpoints-capped", line, skin, on)
+                                .test_support()
+                                .into_any_element(),
+                        );
+                    }
+                    if report.rows.is_empty()
+                        && !capped
+                        && let Some(line) = report.status_line()
+                    {
+                        out.push(
+                            panel_empty("checkpoints-empty", line, skin, on)
+                                .test_support()
+                                .into_any_element(),
                         );
                     }
                     if !report.rows.is_empty() {
@@ -466,8 +455,10 @@ impl Workbench {
                         let diff: std::collections::HashSet<&str> =
                             paths.iter().map(String::as_str).collect();
                         let rows = report.rows.iter().enumerate().map(|(index, row)| {
-                            let selected =
-                                self.checkpoints.session_filter.as_deref() == Some(row.id.as_str());
+                            let scoped = self.scoped();
+                            let selected = !scoped
+                                && self.checkpoints.session_filter.as_deref()
+                                    == Some(row.id.as_str());
                             let agent = row.agent.clone().unwrap_or_else(|| "Unknown agent".into());
                             let sha: String = row.commit.chars().take(7).collect();
                             let in_diff: Vec<&str> = row
@@ -521,10 +512,12 @@ impl Workbench {
                                 .on(FRAMED)
                                 .current(selected)
                                 .detail(format!("{sha} · {sessions}{files_line}"))
-                                .tooltip(format!("Checkpoint {}", row.id))
-                                .on_click(cx.listener(move |a, _, _, c| {
+                                .tooltip(format!("Checkpoint {}", row.id));
+                            if !scoped {
+                                item = item.on_click(cx.listener(move |a, _, _, c| {
                                     a.filter_checkpoint(Some(id.clone()), c)
                                 }));
+                            }
                             if let Some(at) = row.created_at.as_deref() {
                                 item = item.chips([chip(
                                     ("checkpoint-time", index),
@@ -708,7 +701,13 @@ impl Workbench {
     pub(super) fn annotations_tab(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let skin = self.skin();
         let on = Ground::Surface;
-        if self.annotations.is_empty() {
+        let rows: Vec<_> = self
+            .annotations
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| !is_checkpoint_annotation(n))
+            .collect();
+        if rows.is_empty() {
             return vec![
                 panel_empty(
                     "annotations-empty",
@@ -716,10 +715,11 @@ impl Workbench {
                     skin,
                     on,
                 )
+                .test_support()
                 .into_any_element(),
             ];
         }
-        let rows = self.annotations.iter().enumerate().map(|(index, n)| {
+        let rows = rows.into_iter().map(|(index, n)| {
             let place = match &n.anchor {
                 Anchor::File { path } => path.clone(),
                 Anchor::Lines {

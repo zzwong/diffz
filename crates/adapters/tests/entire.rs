@@ -2359,7 +2359,10 @@ fn checkpoints_list_range_files_and_opaque_ids_without_transcripts() {
         .unwrap();
     assert_eq!(
         report.status,
-        CheckpointStatus::Available { capped_at: None }
+        CheckpointStatus::Available {
+            capped_at: None,
+            commits_capped_at: None,
+        }
     );
     assert!(report.is_complete());
     assert_eq!(report.status_line(), None);
@@ -2382,10 +2385,6 @@ fn checkpoints_list_range_files_and_opaque_ids_without_transcripts() {
         .map(diffz_core::patch::FileChange::display_path)
         .collect();
     let diff: std::collections::HashSet<&str> = paths.iter().map(String::as_str).collect();
-    assert_eq!(
-        report.files_in_diff(&diff),
-        ["data.json", "new.txt", "run.sh"]
-    );
     assert_eq!(
         report.files_outside_diff(&diff),
         ["other/outside.rs", "outside/notes.md"]
@@ -2424,11 +2423,8 @@ fn checkpoints_list_range_files_and_opaque_ids_without_transcripts() {
             && e.contains("ref=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
             && e.contains("notRef=cccccccccccccccccccccccccccccccccccccccc")
     }));
-    assert!(
-        endpoints
-            .iter()
-            .any(|e| e == &"/api/v1/repos/01JBBBBBBBBBBBBBBBBBBBBBBB/checkpoints?limit=50")
-    );
+    assert!(endpoints.iter().any(|e| e
+        == &"/api/v1/repos/01JBBBBBBBBBBBBBBBBBBBBBBB/checkpoints?branch=feature%2Fwork&limit=50"));
     assert!(
         calls
             .iter()
@@ -2513,7 +2509,10 @@ fn checkpoint_empty_capped_and_cancelled_reads_are_explicit() {
         .unwrap();
     assert_eq!(
         empty.status,
-        CheckpointStatus::Available { capped_at: None }
+        CheckpointStatus::Available {
+            capped_at: None,
+            commits_capped_at: None,
+        }
     );
     assert!(empty.rows.is_empty());
     assert_eq!(
@@ -2529,7 +2528,8 @@ fn checkpoint_empty_capped_and_cancelled_reads_are_explicit() {
     assert_eq!(
         capped.status,
         CheckpointStatus::Available {
-            capped_at: Some(50)
+            capped_at: Some(50),
+            commits_capped_at: None,
         }
     );
     assert_eq!(capped.rows.len(), 50);
@@ -2550,6 +2550,166 @@ fn checkpoint_empty_capped_and_cancelled_reads_are_explicit() {
     assert!(
         result.unwrap_err().to_string().contains("cancelled"),
         "a cancelled checkpoint read must not look like an empty result"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn checkpoint_branch_scope_is_sent_only_when_the_change_exposes_a_valid_branch() {
+    use diffz_core::review_details::CheckpointStatus;
+    let (dir, reader) = fixture("normal");
+    let target = capture(&reader, CHANGE).unwrap().remote.unwrap();
+    let latest_checkpoints = |dir: &tempfile::TempDir| {
+        request_log(dir)
+            .into_iter()
+            .filter_map(|call| call["args"][6].as_str().map(str::to_owned))
+            .rfind(|endpoint| endpoint.contains("/checkpoints?"))
+            .unwrap()
+    };
+    let report = reader
+        .checkpoints(&target, Cancellation::default())
+        .unwrap();
+    assert!(report.is_complete());
+    assert_eq!(
+        latest_checkpoints(&dir),
+        "/api/v1/repos/01JBBBBBBBBBBBBBBBBBBBBBBB/checkpoints?branch=feature%2Fwork&limit=50"
+    );
+    for (scenario, branch) in [
+        ("source-branch", "branch=feature%2Fhead&"),
+        ("missing-branch", ""),
+        ("bad-branch", ""),
+        ("merged", ""),
+    ] {
+        std::fs::write(dir.path().join("scenario"), scenario).unwrap();
+        let report = reader
+            .checkpoints(&target, Cancellation::default())
+            .unwrap();
+        assert!(matches!(report.status, CheckpointStatus::Available { .. }));
+        let endpoint = latest_checkpoints(&dir);
+        assert_eq!(
+            endpoint,
+            format!("/api/v1/repos/01JBBBBBBBBBBBBBBBBBBBBBBB/checkpoints?{branch}limit=50"),
+            "{scenario}"
+        );
+        assert_eq!(report.rows.len(), 2, "{scenario}");
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn checkpoint_commit_pagination_follows_tokens_rejects_loops_and_reports_caps() {
+    use diffz_core::review_details::CheckpointStatus;
+    let commit_requests = |dir: &tempfile::TempDir| {
+        request_log(dir)
+            .into_iter()
+            .filter_map(|call| call["args"][6].as_str().map(str::to_owned))
+            .filter(|endpoint| endpoint.contains("/commits?"))
+            .collect::<Vec<_>>()
+    };
+
+    // Multi-page token following includes both commits linked to checkpoints.
+    let (dir, reader) = fixture("commits-multi-page");
+    let target = capture(&reader, CHANGE).unwrap().remote.unwrap();
+    let report = reader
+        .checkpoints(&target, Cancellation::default())
+        .unwrap();
+    assert_eq!(
+        report.status,
+        CheckpointStatus::Available {
+            capped_at: None,
+            commits_capped_at: None,
+        }
+    );
+    assert_eq!(report.rows.len(), 2);
+    let requests = commit_requests(&dir);
+    assert_eq!(requests.len(), 2);
+    assert!(!requests[0].contains("pageToken="));
+    assert!(requests[1].contains("pageToken=page-2"));
+
+    // A repeated cursor fails safely instead of looping.
+    std::fs::write(dir.path().join("calls.jsonl"), "").unwrap();
+    std::fs::write(dir.path().join("scenario"), "commits-loop").unwrap();
+    let looped = reader
+        .checkpoints(&target, Cancellation::default())
+        .unwrap();
+    assert!(matches!(
+        &looped.status,
+        CheckpointStatus::Unavailable(reason) if reason.contains("cursor")
+    ));
+    assert!(!looped.is_complete());
+    assert_eq!(
+        commit_requests(&dir).len(),
+        2,
+        "loop stopped after one repeat"
+    );
+
+    // Hitting the page limit while a next token remains is a commit cap.
+    std::fs::write(dir.path().join("calls.jsonl"), "").unwrap();
+    std::fs::write(dir.path().join("scenario"), "commits-pages").unwrap();
+    let pages = reader
+        .checkpoints(&target, Cancellation::default())
+        .unwrap();
+    assert_eq!(
+        pages.status,
+        CheckpointStatus::Available {
+            capped_at: None,
+            commits_capped_at: Some(250),
+        }
+    );
+    assert_eq!(commit_requests(&dir).len(), 10, "stopped at MAX_PAGES");
+
+    // Exactly 250 commits with no next token is complete, not capped.
+    std::fs::write(dir.path().join("calls.jsonl"), "").unwrap();
+    std::fs::write(dir.path().join("scenario"), "commits-250").unwrap();
+    let exact = reader
+        .checkpoints(&target, Cancellation::default())
+        .unwrap();
+    assert_eq!(
+        exact.status,
+        CheckpointStatus::Available {
+            capped_at: None,
+            commits_capped_at: None,
+        }
+    );
+    assert_eq!(exact.rows.len(), 1);
+    assert_eq!(exact.status_line(), None);
+
+    // 250 commits plus a next token, or more than 250 on one page, are capped.
+    for scenario in ["commits-250-next", "commits-over-250"] {
+        std::fs::write(dir.path().join("scenario"), scenario).unwrap();
+        let capped = reader
+            .checkpoints(&target, Cancellation::default())
+            .unwrap();
+        assert_eq!(
+            capped.status,
+            CheckpointStatus::Available {
+                capped_at: None,
+                commits_capped_at: Some(250),
+            },
+            "{scenario}"
+        );
+        assert_eq!(
+            capped.status_line().as_deref(),
+            Some("Commit range capped at 250"),
+            "{scenario}"
+        );
+    }
+
+    // Both caps remain distinct in the status and its line.
+    std::fs::write(dir.path().join("scenario"), "checkpoints-cap-with-commits").unwrap();
+    let both = reader
+        .checkpoints(&target, Cancellation::default())
+        .unwrap();
+    assert_eq!(
+        both.status,
+        CheckpointStatus::Available {
+            capped_at: Some(50),
+            commits_capped_at: Some(250),
+        }
+    );
+    assert_eq!(
+        both.status_line().as_deref(),
+        Some("Result capped at 50; Commit range capped at 250")
     );
 }
 

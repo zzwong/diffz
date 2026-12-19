@@ -10,7 +10,10 @@ use diffz_core::{
     review::*,
     review_details::{CheckpointReport, CheckpointRow, CheckpointStatus, ReviewNotice},
 };
-use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size, test::TestWindowExt};
+use gpui_kit::{
+    Entity, TestAppContext, VisualTestContext, px, size,
+    test::{TestQueryExt, TestWindowExt},
+};
 use std::{
     collections::VecDeque,
     path::PathBuf,
@@ -258,7 +261,10 @@ fn row(id: &str, agent: &str, files: &[&str], sessions: Option<u32>) -> Checkpoi
 
 fn available(rows: Vec<CheckpointRow>) -> CheckpointReport {
     CheckpointReport {
-        status: CheckpointStatus::Available { capped_at: None },
+        status: CheckpointStatus::Available {
+            capped_at: None,
+            commits_capped_at: None,
+        },
         rows,
     }
 }
@@ -395,10 +401,116 @@ fn two_sessions_filter_overlapping_files_and_show_outside_diff_summary(cx: &mut 
 }
 
 #[gpui_kit::test]
+fn checkpoint_notes_stay_out_of_the_annotations_tab_and_count(cx: &mut TestAppContext) {
+    use diffz_core::review_details::is_checkpoint_annotation;
+    let report = available(vec![row("cp", "Claude Code", &["a.rs"], Some(1))]);
+    let services = Arc::new(TestServices::new([Reply::Report(report)]));
+    let (app, visual) = workbench_with(cx, services);
+    open_sessions(&app, visual, review(&[("a.rs", "1")]), true);
+    visual.update(|window, cx| {
+        let app_ref = app.read(cx);
+        assert!(
+            app_ref.annotations.iter().any(is_checkpoint_annotation),
+            "the tree and diff still receive the file-level checkpoint note"
+        );
+        assert_eq!(
+            app_ref.kind_count(ContextKind::Annotations),
+            Some(0),
+            "checkpoint notes must not inflate the Annotations count"
+        );
+        app.update(cx, |app, cx| {
+            app.choose_kind(ContextKind::Annotations, window, cx)
+        });
+        settle(window, cx);
+    });
+    visual.update(|window, cx| {
+        assert!(window.try_find("annotations-empty").is_some());
+        assert!(window.try_find(("annotation", 0usize)).is_none());
+        assert!(
+            window
+                .try_find_by_label("Touched by an agent session")
+                .is_none(),
+            "checkpoint notes must not appear in the Annotations list"
+        );
+        let _ = cx;
+    });
+}
+
+#[gpui_kit::test]
+fn typing_a_filter_while_a_session_filter_is_active_does_not_jump_the_file(
+    cx: &mut TestAppContext,
+) {
+    let report = available(vec![row("cp", "Claude Code", &["a.rs", "b.rs"], Some(1))]);
+    let services = Arc::new(TestServices::new([Reply::Report(report)]));
+    let (app, visual) = workbench_with(cx, services);
+    open_sessions(&app, visual, review(&[("a.rs", "1"), ("b.rs", "2")]), true);
+    let b_id = visual.update(|_, cx| {
+        let app_ref = app.read(cx);
+        let b = app_ref.active.as_ref().unwrap().snapshot.patch.files[1]
+            .id
+            .clone();
+        app.update(cx, |app, cx| app.select_file(b.clone(), cx));
+        b
+    });
+    visual.update(|window, cx| {
+        window.click(("checkpoint", 0usize), cx);
+        settle(window, cx);
+    });
+    visual.update(|window, cx| {
+        let app_ref = app.read(cx);
+        assert_eq!(app_ref.checkpoints.session_filter.as_deref(), Some("cp"));
+        assert_eq!(visible_paths(app_ref), ["a.rs", "b.rs"]);
+        assert_eq!(app_ref.viewport.as_ref().unwrap().borrow().file, b_id);
+        app_ref.filter_input.clone().update(cx, |input, cx| {
+            input.set_value("a.rs", window, cx);
+            cx.emit(super::InputEvent::Change);
+        });
+    });
+    visual.run_until_parked();
+    visual.update(|window, cx| {
+        let app_ref = app.read(cx);
+        assert_eq!(visible_paths(app_ref), ["a.rs"]);
+        assert_eq!(
+            app_ref.viewport.as_ref().unwrap().borrow().file,
+            b_id,
+            "typing in the search box must not jump the selected file"
+        );
+        settle(window, cx);
+    });
+}
+
+#[gpui_kit::test]
+fn returning_home_cancels_checkpoint_reads_and_clears_the_session_filter(cx: &mut TestAppContext) {
+    let report = available(vec![row("cp", "Claude Code", &["a.rs"], Some(1))]);
+    let services = Arc::new(TestServices::new([Reply::Report(report)]));
+    let (app, visual) = workbench_with(cx, services);
+    open_sessions(&app, visual, review(&[("a.rs", "1")]), true);
+    visual.update(|window, cx| {
+        window.click(("checkpoint", 0usize), cx);
+        settle(window, cx);
+    });
+    visual.update(|window, cx| {
+        let app_ref = app.read(cx);
+        assert_eq!(app_ref.checkpoints.session_filter.as_deref(), Some("cp"));
+        assert!(app_ref.checkpoints_complete().is_some());
+        app.update(cx, |app, cx| app.enter_home(window, cx));
+    });
+    visual.update(|_, cx| {
+        let app_ref = app.read(cx);
+        assert!(app_ref.showing_home);
+        assert_eq!(app_ref.checkpoints.session_filter, None);
+        assert!(matches!(app_ref.checkpoints.load, Load::NotLoaded));
+        assert!(matches!(app_ref.conversation.list, Load::NotLoaded));
+        assert!(app_ref.annotations.is_empty());
+    });
+}
+
+#[gpui_kit::test]
 fn capped_results_are_labelled(cx: &mut TestAppContext) {
     let report = CheckpointReport {
         status: CheckpointStatus::Available {
             capped_at: Some(50),
+            commits_capped_at: None,
         },
         rows: vec![row("cp_0", "Claude Code", &["a.rs"], Some(1))],
     };

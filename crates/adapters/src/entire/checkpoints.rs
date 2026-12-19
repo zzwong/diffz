@@ -13,6 +13,7 @@ pub(super) const CHECKPOINT_LIMIT: usize = 50;
 const MAX_CHECKPOINT_FILES: usize = 64;
 const MAX_ID_CHARS: usize = 128;
 const MAX_PATH_BYTES: usize = 4096;
+const MAX_STATUS_CHARS: usize = 64;
 const UNSUPPORTED_STATUS: &str = "Entire checkpoint status has an unsupported shape";
 const UNSUPPORTED_COMMITS: &str = "Entire commit list has an unsupported shape";
 const UNSUPPORTED_CHECKPOINTS: &str = "Entire checkpoint list has an unsupported shape";
@@ -96,17 +97,20 @@ impl EntireReader {
                 Err(reason) => return Ok(CheckpointReport::unavailable(reason)),
             };
             for sha in shas {
-                if commits.len() >= MAX_COMMITS {
+                let sha = sha.to_ascii_lowercase();
+                if !commits.contains(&sha) && commits.len() >= MAX_COMMITS {
                     commits_capped = true;
                     break;
                 }
-                commits.insert(sha.to_ascii_lowercase());
+                commits.insert(sha);
             }
-            if commits.len() >= MAX_COMMITS {
-                commits_capped = true;
+            if commits_capped {
+                break;
             }
             let Some(next) = next else { break };
-            if commits_capped {
+            if commits.len() >= MAX_COMMITS {
+                // The page reached the commit cap and still has a next page.
+                commits_capped = true;
                 break;
             }
             if page + 1 == MAX_PAGES {
@@ -123,10 +127,12 @@ impl EntireReader {
 
         // Step C: list checkpoints, then keep only those whose commit is in range.
         let limit = CHECKPOINT_LIMIT.to_string();
-        let endpoint = query(
-            &format!("/api/v1/repos/{placement}/checkpoints"),
-            &[("limit", &limit)],
-        );
+        let mut params = Vec::with_capacity(2);
+        if let Some(branch) = scope.branch.as_deref() {
+            params.push(("branch", branch));
+        }
+        params.push(("limit", &limit));
+        let endpoint = query(&format!("/api/v1/repos/{placement}/checkpoints"), &params);
         let raw =
             match self.checkpoint_get(&scope.login, &scope.origin, &endpoint, cancel.clone())? {
                 HttpOutcome::Inaccessible => return Ok(CheckpointReport::inaccessible()),
@@ -143,16 +149,14 @@ impl EntireReader {
             .into_iter()
             .filter(|row| commits.contains(&row.commit.to_ascii_lowercase()))
             .collect();
-        let capped_at = if capped {
-            Some(CHECKPOINT_LIMIT)
-        } else if commits_capped {
-            Some(MAX_COMMITS)
-        } else {
-            None
-        };
+        let capped_at = capped.then_some(CHECKPOINT_LIMIT);
+        let commits_capped_at = commits_capped.then_some(MAX_COMMITS);
         self.finish_change_read(&scope, target, cancel)?;
         Ok(CheckpointReport {
-            status: CheckpointStatus::Available { capped_at },
+            status: CheckpointStatus::Available {
+                capped_at,
+                commits_capped_at,
+            },
             rows,
         })
     }
@@ -222,8 +226,9 @@ fn read_status(raw: &[u8]) -> std::result::Result<StatusAccess, String> {
         if matches!(status.as_str(), "available" | "accessible" | "ok" | "ready") {
             return Ok(StatusAccess::Accessible);
         }
+        let bounded: String = status.chars().take(MAX_STATUS_CHARS).collect();
         return Ok(StatusAccess::Unavailable(format!(
-            "Entire checkpoint status is {status}"
+            "Entire checkpoint status is {bounded}"
         )));
     }
     let known = [
@@ -400,6 +405,7 @@ mod tests {
         CheckpointReport {
             status: CheckpointStatus::Available {
                 capped_at: capped.then_some(CHECKPOINT_LIMIT),
+                commits_capped_at: None,
             },
             rows,
         }
@@ -456,7 +462,8 @@ mod tests {
         assert_eq!(
             report.status,
             CheckpointStatus::Available {
-                capped_at: Some(CHECKPOINT_LIMIT)
+                capped_at: Some(CHECKPOINT_LIMIT),
+                commits_capped_at: None,
             }
         );
         assert_eq!(report.status_line().as_deref(), Some("Result capped at 50"));
@@ -478,6 +485,41 @@ mod tests {
         ));
         assert!(read_status(br#"not json"#).is_err());
         assert!(read_status(br#"{}"#).is_err());
+        let long = format!(r#"{{"status":"{}"}}"#, "x".repeat(500));
+        let Ok(StatusAccess::Unavailable(reason)) = read_status(long.as_bytes()) else {
+            panic!("long unknown status must be unavailable");
+        };
+        assert!(reason.chars().count() <= "Entire checkpoint status is ".len() + MAX_STATUS_CHARS);
+        assert!(!reason.contains(&"x".repeat(MAX_STATUS_CHARS + 1)));
+    }
+
+    #[test]
+    fn change_branch_accepts_known_keys_and_rejects_unbounded_or_control_input() {
+        for key in [
+            "branch",
+            "headBranch",
+            "head_branch",
+            "sourceBranch",
+            "source_branch",
+        ] {
+            assert_eq!(
+                change_branch(&json!({key: "feature/work"})),
+                Some("feature/work".into()),
+                "{key}"
+            );
+        }
+        assert_eq!(change_branch(&json!({})), None);
+        assert_eq!(
+            change_branch(&json!({"branch": null, "headBranch": "release"})),
+            Some("release".into())
+        );
+        assert_eq!(change_branch(&json!({"branch": "bad\nname"})), None);
+        assert_eq!(change_branch(&json!({"branch": ""})), None);
+        assert_eq!(change_branch(&json!({"branch": "a".repeat(257)})), None);
+        assert_eq!(
+            change_branch(&json!({"branch": "a".repeat(256)})),
+            Some("a".repeat(256))
+        );
     }
 
     #[test]
@@ -512,7 +554,10 @@ mod tests {
             session_count: None,
         }];
         let available = CheckpointReport {
-            status: CheckpointStatus::Available { capped_at: None },
+            status: CheckpointStatus::Available {
+                capped_at: None,
+                commits_capped_at: None,
+            },
             rows: rows.clone(),
         };
         let annotations = available.file_annotations(&snapshot);
@@ -534,7 +579,6 @@ mod tests {
             assert!(failed.file_annotations(&snapshot).is_empty());
         }
         let diff: HashSet<&str> = ["a.rs"].into_iter().collect();
-        assert_eq!(available.files_in_diff(&diff), ["a.rs"]);
         assert_eq!(available.files_outside_diff(&diff), ["outside.rs"]);
     }
 }

@@ -510,6 +510,9 @@ impl Workbench {
         self.showing_home = false;
         self.return_focus = None;
         self.focus_diff_after_install = true;
+        if matches!(self.checkpoints.load, conversation::Load::NotLoaded) {
+            self.load_checkpoints(cx);
+        }
         cx.notify();
     }
 
@@ -1201,14 +1204,6 @@ impl Workbench {
                 }
             }
         }
-        if self.checkpoints.session_filter.is_some() {
-            let selected = self.viewport.as_ref().map(|v| v.borrow().file.clone());
-            if let Some(first) = self.browser.visible_files.first().cloned()
-                && selected.is_none_or(|s| !self.browser.visible_files.contains(&s))
-            {
-                self.select_file(first, cx);
-            }
-        }
     }
     /// Narrow the file tree to one checkpoint's files, toggling the same row off.
     pub fn filter_checkpoint(&mut self, id: Option<String>, cx: &mut Context<Self>) {
@@ -1221,6 +1216,12 @@ impl Workbench {
         };
         self.checkpoints.session_filter = next;
         self.filter_files(cx);
+        let selected = self.viewport.as_ref().map(|v| v.borrow().file.clone());
+        if let Some(first) = self.browser.visible_files.first().cloned()
+            && selected.is_none_or(|s| !self.browser.visible_files.contains(&s))
+        {
+            self.select_file(first, cx);
+        }
         self.status = match &self.checkpoints.session_filter {
             Some(id) => format!("Showing files touched by checkpoint {id}."),
             None => "Checkpoint filter cleared.".into(),

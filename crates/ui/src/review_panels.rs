@@ -10,7 +10,7 @@ use crate::{
 use diffz_core::{
     domain::{LocalCapture, ProviderId, Snapshot},
     plural::count,
-    review_details::{ReviewDecision, visible_markdown},
+    review_details::{ReviewDecision, is_checkpoint_annotation, visible_markdown},
 };
 use gpui_kit::{prelude::*, *};
 
@@ -105,7 +105,12 @@ impl Workbench {
             ContextKind::Evidence => self.evidence_count(),
             ContextKind::Comments => Some(self.comment_total()),
             ContextKind::Checks => overview.check_results().map(|v| v.checks.len()),
-            ContextKind::Annotations => Some(self.annotations.len()),
+            ContextKind::Annotations => Some(
+                self.annotations
+                    .iter()
+                    .filter(|annotation| !is_checkpoint_annotation(annotation))
+                    .count(),
+            ),
             ContextKind::Sessions => overview.sessions.as_ref().map(|s| s.rows.len()),
         }
     }

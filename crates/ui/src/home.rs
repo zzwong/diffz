@@ -130,6 +130,14 @@ impl Workbench {
         }
         self.interrupt_acceptance();
         self.media.leave_panel();
+        // Leaving the review cancels in-flight on-demand reads instead of
+        // keeping their background tickets alive while Home is shown.
+        self.conversation.reset();
+        self.checkpoints.reset();
+        if self.active.is_some() {
+            self.merge_annotations();
+            self.filter_files(cx);
+        }
         self.showing_home = true;
         self.replace_panel(Panel::None);
         self.home.keyboard_cursor = false;

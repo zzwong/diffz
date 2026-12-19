@@ -13,7 +13,7 @@ use diffz_core::{
     annotation::Severity,
     domain::FileIconColor,
     patch::{ChangeKind, ContentKind},
-    review_details::CHECKPOINT_ANNOTATION_TITLE,
+    review_details::is_checkpoint_annotation,
 };
 use gpui_kit::component::{Icon, IconName, StyledExt};
 use gpui_kit::{prelude::*, *};
@@ -561,10 +561,7 @@ impl Workbench {
         for n in annotations {
             // Checkpoint notes mark a session touch, not a review finding. The
             // tree draws its own subtle session chip instead of an alert count.
-            if n.source == "entire"
-                && n.severity == Severity::Note
-                && n.title == CHECKPOINT_ANNOTATION_TITLE
-            {
+            if is_checkpoint_annotation(n) {
                 continue;
             }
             let slot = marks
@@ -604,11 +601,15 @@ impl Workbench {
         });
         let show_tags = display.is_none();
         let agent_filter = self.lenses.agent_only && release_filter.is_none();
-        let session_filter = self.checkpoints.session_filter.clone().and_then(|id| {
-            let report = self.checkpoints_complete()?;
-            let row = report.rows.iter().find(|row| row.id == id)?;
-            Some(row.agent.clone().unwrap_or_else(|| "Unknown agent".into()))
-        });
+        let session_filter = if display.is_none() {
+            self.checkpoints.session_filter.clone().and_then(|id| {
+                let report = self.checkpoints_complete()?;
+                let row = report.rows.iter().find(|row| row.id == id)?;
+                Some(row.agent.clone().unwrap_or_else(|| "Unknown agent".into()))
+            })
+        } else {
+            None
+        };
         let (done, total) = full.map_or_else(
             || (0, display.map_or(0, |d| d.snapshot.patch.files.len())),
             |a| a.progress,
@@ -906,7 +907,7 @@ impl Workbench {
                         "All files reviewed."
                     } else if total == 0 {
                         "No changed files."
-                    } else if self.checkpoints.session_filter.is_some() {
+                    } else if display.is_none() && self.checkpoints.session_filter.is_some() {
                         "No diff files match this checkpoint session."
                     } else if self.lenses.agent_only {
                         "No files touched by agent-tagged commits match."

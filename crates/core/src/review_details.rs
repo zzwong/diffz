@@ -230,7 +230,10 @@ impl AgentSession {
 /// that no agent work happened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckpointStatus {
-    Available { capped_at: Option<usize> },
+    Available {
+        capped_at: Option<usize>,
+        commits_capped_at: Option<usize>,
+    },
     Inaccessible,
     Unavailable(String),
 }
@@ -282,19 +285,29 @@ impl CheckpointReport {
             }
             CheckpointStatus::Unavailable(_) => Some("Checkpoints unavailable".into()),
             CheckpointStatus::Available {
-                capped_at: Some(n),
-            } => Some(format!("Result capped at {n}")),
-            CheckpointStatus::Available { capped_at: None } if self.rows.is_empty() => Some(
-                "Entire reports no checkpoints for these commits. This does not rule out unrecorded work."
-                    .into(),
-            ),
-            CheckpointStatus::Available { capped_at: None } => None,
+                capped_at,
+                commits_capped_at,
+            } => {
+                let mut lines = Vec::new();
+                if let Some(n) = capped_at {
+                    lines.push(format!("Result capped at {n}"));
+                }
+                if let Some(n) = commits_capped_at {
+                    lines.push(format!("Commit range capped at {n}"));
+                }
+                if !lines.is_empty() {
+                    return Some(lines.join("; "));
+                }
+                if self.rows.is_empty() {
+                    Some(
+                        "Entire reports no checkpoints for these commits. This does not rule out unrecorded work."
+                            .into(),
+                    )
+                } else {
+                    None
+                }
+            }
         }
-    }
-
-    /// Distinct files touched by listed checkpoints that are also in the diff.
-    pub fn files_in_diff(&self, diff_paths: &HashSet<&str>) -> Vec<String> {
-        self.collect_files(|path| diff_paths.contains(path))
     }
 
     /// Distinct files touched by listed checkpoints that are outside the diff.
@@ -325,35 +338,27 @@ impl CheckpointReport {
         if !self.is_complete() {
             return vec![];
         }
-        let touched: HashSet<&str> = self
-            .rows
+        let displayed: HashSet<String> = snapshot
+            .patch
+            .files
             .iter()
-            .flat_map(|row| row.files.iter().map(String::as_str))
+            .map(|file| file.display_path())
             .collect();
         let mut seen = HashSet::new();
         let mut out = Vec::new();
-        for file in &snapshot.patch.files {
-            let path = file.display_path();
-            if !touched.contains(path.as_str()) || !seen.insert(path.clone()) {
-                continue;
+        for row in &self.rows {
+            for path in &row.files {
+                if !displayed.contains(path) || !seen.insert(path.as_str()) {
+                    continue;
+                }
+                out.push(Annotation {
+                    anchor: Anchor::File { path: path.clone() },
+                    severity: Severity::Note,
+                    title: CHECKPOINT_ANNOTATION_TITLE.into(),
+                    body: None,
+                    source: crate::discussion::SOURCE.into(),
+                });
             }
-            let anchor = Anchor::File { path };
-            // Recheck against the displayed snapshot before attaching a note.
-            if !snapshot
-                .patch
-                .files
-                .iter()
-                .any(|f| f.display_path() == anchor.path())
-            {
-                continue;
-            }
-            out.push(Annotation {
-                anchor,
-                severity: Severity::Note,
-                title: CHECKPOINT_ANNOTATION_TITLE.into(),
-                body: None,
-                source: crate::discussion::SOURCE.into(),
-            });
         }
         out
     }
@@ -361,6 +366,16 @@ impl CheckpointReport {
 
 /// Title used for the file-level note attached by checkpoint reports.
 pub const CHECKPOINT_ANNOTATION_TITLE: &str = "Touched by an agent session";
+
+/// Whether `annotation` is the file-level note checkpoint reports attach to a
+/// touched diff file. These notes drive the tree/diff session badge and stay out
+/// of the Annotations tab count and list.
+pub fn is_checkpoint_annotation(annotation: &Annotation) -> bool {
+    annotation.source == crate::discussion::SOURCE
+        && annotation.severity == Severity::Note
+        && matches!(annotation.anchor, Anchor::File { .. })
+        && annotation.title == CHECKPOINT_ANNOTATION_TITLE
+}
 
 /// Per path, the attributed head lines, or `None` where the blame could not be read.
 pub type BlameRead = std::collections::BTreeMap<String, Option<Vec<Blamed>>>;
@@ -616,9 +631,25 @@ pub struct ConversationComment {
 }
 /// Converts `2026-09-04T14:22:31Z` to `2026-09-04 14:22` (UTC). Other input is returned unchanged.
 pub fn short_timestamp(rfc3339: &str) -> String {
-    let b = rfc3339.as_bytes();
-    if b.len() >= 16 && b[10] == b'T' && b[4] == b'-' && b[13] == b':' {
-        format!("{} {}", &rfc3339[..10], &rfc3339[11..16])
+    let Some(prefix) = rfc3339.get(0..16) else {
+        return rfc3339.to_owned();
+    };
+    let b = prefix.as_bytes();
+    let digits = |range: Range<usize>| {
+        b.get(range)
+            .is_some_and(|bytes| bytes.iter().all(u8::is_ascii_digit))
+    };
+    if b[4] == b'-'
+        && b[7] == b'-'
+        && b[10] == b'T'
+        && b[13] == b':'
+        && digits(0..4)
+        && digits(5..7)
+        && digits(8..10)
+        && digits(11..13)
+        && digits(14..16)
+    {
+        format!("{} {}", &prefix[..10], &prefix[11..16])
     } else {
         rfc3339.to_owned()
     }
@@ -1196,4 +1227,27 @@ impl ThreadIndex {
 
 pub fn thread_roots_at(snapshot: &Snapshot, point: &SourcePoint) -> Vec<u64> {
     ThreadIndex::new(snapshot).roots_at(snapshot, point)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::short_timestamp;
+
+    #[test]
+    fn short_timestamp_formats_rfc3339_and_keeps_unexpected_input_unchanged() {
+        assert_eq!(short_timestamp("2026-09-04T14:22:31Z"), "2026-09-04 14:22");
+        assert_eq!(
+            short_timestamp("2026-11-08T10:15:00+00:00"),
+            "2026-11-08 10:15"
+        );
+        for unchanged in [
+            "2026-11-08T10:1é",
+            "2026-11-08 10:15:00Z",
+            "2026-1a-08T10:15:00Z",
+            "not a timestamp",
+            "",
+        ] {
+            assert_eq!(short_timestamp(unchanged), unchanged);
+        }
+    }
 }
