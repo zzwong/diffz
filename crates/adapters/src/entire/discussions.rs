@@ -186,13 +186,15 @@ impl EntireReader {
         {
             return Err("Entire repository placement changed; reopen the Trail".into());
         }
-        let scope = Scope {
+        let mut scope = Scope {
             login,
             origin: repo.origin,
             endpoint: change_endpoint(&repo.placement, target.pr),
             change: entire.change_id.clone(),
+            branch: None,
         };
-        self.finish_change_read(&scope, target, cancel)?;
+        let detail = self.validated_change(&scope, target, cancel)?;
+        scope.branch = change_branch(&detail);
         Ok(scope)
     }
     pub(super) fn finish_change_read(
@@ -201,6 +203,15 @@ impl EntireReader {
         target: &RemoteTarget,
         cancel: Cancellation,
     ) -> Result<()> {
+        self.validated_change(scope, target, cancel)?;
+        Ok(())
+    }
+    fn validated_change(
+        &self,
+        scope: &Scope,
+        target: &RemoteTarget,
+        cancel: Cancellation,
+    ) -> Result<Value> {
         if cancel.cancelled() {
             return Err("Entire read cancelled".into());
         }
@@ -224,7 +235,7 @@ impl EntireReader {
         if self.account(&current, cancel)? != target.account {
             return Err("Entire account changed during the read".into());
         }
-        Ok(())
+        Ok(value)
     }
 }
 pub(super) struct Scope {
@@ -232,4 +243,5 @@ pub(super) struct Scope {
     pub(super) origin: String,
     pub(super) endpoint: String,
     pub(super) change: String,
+    pub(super) branch: Option<String>,
 }

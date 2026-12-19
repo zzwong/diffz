@@ -1306,6 +1306,7 @@ pub struct Notice {
     action: Option<AnyElement>,
     skin: Skin,
     ground: Ground,
+    test_support: bool,
 }
 
 pub fn notice(
@@ -1322,12 +1323,20 @@ pub fn notice(
         action: None,
         skin,
         ground: Ground::Surface,
+        test_support: false,
     }
 }
 
 impl Notice {
     pub fn on(mut self, ground: Ground) -> Self {
         self.ground = ground;
+        self
+    }
+
+    /// Opt this notice into element-id test queries without registering every
+    /// notice in the application.
+    pub fn test_support(mut self) -> Self {
+        self.test_support = true;
         self
     }
 
@@ -1388,7 +1397,8 @@ impl RenderOnce for Notice {
             None => skin.ink(Ink::Muted, fill),
         };
         let action = self.action.take();
-        self.frame()
+        let notice = self
+            .frame()
             .child(
                 div()
                     .h(px(20.))
@@ -1420,7 +1430,12 @@ impl RenderOnce for Notice {
             )
             .when_some(action, |d, action| {
                 d.child(div().flex_shrink_0().child(action))
-            })
+            });
+        if self.test_support {
+            notice.test_support().into_any_element()
+        } else {
+            notice.into_any_element()
+        }
     }
 }
 

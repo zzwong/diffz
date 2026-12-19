@@ -9,9 +9,11 @@ use std::time::Instant;
 const ATTEMPTS: u32 = 3;
 /// Waits between the attempts of one read add up to at most this.
 const WAIT_BUDGET: Duration = Duration::from_secs(10);
-const GIT_READ: &str = "https://entire.com/errors/git-read/";
+const ERRORS: &str = "https://entire.com/errors/";
 
-/// The problem types the regional OpenAPI publishes for Git reads.
+/// The published problem types. A permission problem is a 404 that denies access
+/// rather than a missing resource, so callers can tell storage they may not read
+/// from a resource that does not exist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Problem {
     RefNotFound,
@@ -19,6 +21,7 @@ pub(super) enum Problem {
     ObjectMissing,
     RepoGone,
     PathNotFound,
+    PermissionDenied,
 }
 impl Problem {
     fn parse(body: &[u8]) -> Option<Self> {
@@ -28,11 +31,25 @@ impl Problem {
             kind: String,
         }
         let document: Document = serde_json::from_slice(body).ok()?;
-        Some(match document.kind.strip_prefix(GIT_READ)? {
-            "ref-not-found" => Self::RefNotFound,
-            "object-missing" => Self::ObjectMissing,
-            "repo-gone" => Self::RepoGone,
-            "path-not-found" => Self::PathNotFound,
+        let rest = document.kind.strip_prefix(ERRORS)?;
+        let (group, kind) = rest.split_once('/')?;
+        if group.is_empty() || group.contains('/') {
+            return None;
+        }
+        if group == "git-read" {
+            return Some(match kind {
+                "ref-not-found" => Self::RefNotFound,
+                "object-missing" => Self::ObjectMissing,
+                "repo-gone" => Self::RepoGone,
+                "path-not-found" => Self::PathNotFound,
+                _ => return None,
+            });
+        }
+        Some(match kind {
+            "permission-denied"
+            | "access-denied"
+            | "forbidden"
+            | "checkpoint-storage-inaccessible" => Self::PermissionDenied,
             _ => return None,
         })
     }
@@ -87,6 +104,9 @@ impl Failure {
             Self::NotFound(Some(Problem::PathNotFound)) => {
                 "Entire cannot find this path at the captured revision.".into()
             }
+            Self::NotFound(Some(Problem::PermissionDenied)) => {
+                "Entire denied this login access to the repository; check the repository or project permissions, or switch logins with entire login.".into()
+            }
             Self::NotFound(None) => "Entire could not find this resource, or this login cannot read it; check the Change URL and your repository access.".into(),
             Self::MissingFile => "This file does not exist at the captured revision.".into(),
             Self::RateLimited(after) => {
@@ -101,6 +121,14 @@ impl Failure {
             }
             Self::Refused(status) => format!("Entire refused this read (HTTP {status})."),
         }
+    }
+
+    /// A permission refusal is not a missing resource, even when its status is 404.
+    pub(super) fn is_permission_denied(self) -> bool {
+        matches!(
+            self,
+            Self::Forbidden | Self::NotFound(Some(Problem::PermissionDenied))
+        )
     }
 
     /// How long to wait before sending attempt `made + 1`, if another attempt is worth it.
@@ -155,27 +183,39 @@ fn header<'a>(headers: &'a str, name: &str) -> Option<&'a str> {
 /// Sends `attempt` again while it fails for a reason a later attempt can fix and
 /// the bound allows. Before each repeat, `current` says whether the read is
 /// still wanted; `false` stops without sending it again and yields `None`.
-pub(super) fn retrying<T>(
+pub(super) fn retrying_typed<T>(
     cancel: &Cancellation,
     current: &mut dyn FnMut() -> Result<bool>,
     mut attempt: impl FnMut() -> Result<std::result::Result<T, Failure>>,
-) -> Result<Option<T>> {
+) -> Result<Option<std::result::Result<T, Failure>>> {
     let mut waited = Duration::ZERO;
     let mut made = 0;
     loop {
         made += 1;
         let failure = match attempt()? {
-            Ok(value) => return Ok(Some(value)),
+            Ok(value) => return Ok(Some(Ok(value))),
             Err(failure) => failure,
         };
         let Some(delay) = failure.delay(made, waited) else {
-            return Err(failure.message().into());
+            return Ok(Some(Err(failure)));
         };
         pause(delay, cancel)?;
         waited += delay;
         if !current()? {
             return Ok(None);
         }
+    }
+}
+
+pub(super) fn retrying<T>(
+    cancel: &Cancellation,
+    current: &mut dyn FnMut() -> Result<bool>,
+    attempt: impl FnMut() -> Result<std::result::Result<T, Failure>>,
+) -> Result<Option<T>> {
+    match retrying_typed(cancel, current, attempt)? {
+        None => Ok(None),
+        Some(Ok(value)) => Ok(Some(value)),
+        Some(Err(failure)) => Err(failure.message().into()),
     }
 }
 
@@ -218,9 +258,32 @@ mod tests {
             ("path-not-found", Some(Problem::PathNotFound)),
             ("something-new", None),
         ] {
-            let body = format!(r#"{{"type":"{GIT_READ}{kind}"}}"#);
+            let body = format!(r#"{{"type":"https://entire.com/errors/git-read/{kind}"}}"#);
             assert_eq!(Problem::parse(body.as_bytes()), problem, "{kind}");
         }
+        for kind in [
+            "permission-denied",
+            "access-denied",
+            "forbidden",
+            "checkpoint-storage-inaccessible",
+        ] {
+            let body = format!(r#"{{"type":"https://entire.com/errors/checkpoints/{kind}"}}"#);
+            assert_eq!(
+                Problem::parse(body.as_bytes()),
+                Some(Problem::PermissionDenied),
+                "{kind}"
+            );
+        }
+        assert!(
+            Failure::read(
+                404,
+                "",
+                br#"{"type":"https://entire.com/errors/checkpoints/permission-denied"}"#
+            )
+            .is_permission_denied()
+        );
+        assert!(Failure::Forbidden.is_permission_denied());
+        assert!(!Failure::read(404, "", b"").is_permission_denied());
         for body in [
             &b""[..],
             b"not json",
