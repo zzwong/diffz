@@ -1,6 +1,8 @@
 //! Opening external review links and reporting when no desktop handler accepted one.
 use super::Workbench;
-use gpui_kit::{ClipboardItem, prelude::*};
+#[cfg(any(target_os = "linux", target_os = "freebsd", test))]
+use gpui_kit::ClipboardItem;
+use gpui_kit::prelude::*;
 
 /// Test-only switch for the platform outcome. Missing means handled.
 #[cfg(test)]
@@ -16,6 +18,7 @@ impl Default for LinkOpenProbe {
 #[cfg(test)]
 impl gpui_kit::Global for LinkOpenProbe {}
 
+#[cfg(any(target_os = "linux", target_os = "freebsd", test))]
 pub(super) fn unopened_link_message(url: &str) -> String {
     format!(
         "Could not open {url} in a browser. Copied the link to the clipboard so you can open it manually."
@@ -58,6 +61,7 @@ impl Workbench {
         }
     }
 
+    #[cfg(any(target_os = "linux", target_os = "freebsd", test))]
     fn link_open_failed(&mut self, url: &str, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(url.to_owned()));
         self.status = unopened_link_message(url);
