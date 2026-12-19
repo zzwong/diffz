@@ -1,0 +1,314 @@
+diff --git a/vendor/gpui_platform_linux/src/linux/platform.rs b/vendor/gpui_platform_linux/src/linux/platform.rs
+index f5d8bccc..0e67755d 100644
+--- a/vendor/gpui_platform_linux/src/linux/platform.rs
++++ b/vendor/gpui_platform_linux/src/linux/platform.rs
+@@ -1465,12 +1465,56 @@ fn guess_ascii(keycode: Keycode, shift: bool) -> Option<char> {
+     Some(c)
+ }
+ 
++#[cfg(any(feature = "wayland", feature = "x11"))]
++const LEVEL_THREE: &str = "LevelThree";
++
++#[cfg(any(feature = "wayland", feature = "x11"))]
++pub(super) fn altgr_from_xkb(state: &State) -> bool {
++    state.mod_name_is_active(LEVEL_THREE, xkb::STATE_MODS_EFFECTIVE)
++}
++
++#[cfg(any(feature = "wayland", feature = "x11"))]
++fn altgr_char_from_xkb(state: &State, keycode: Keycode, keysym: Keysym) -> Option<char> {
++    if !altgr_from_xkb(state) {
++        return None;
++    }
++    let character = char::from_u32(xkb::keysym_to_utf32(keysym)).filter(|c| !c.is_control())?;
++    let layout = state.key_get_layout(keycode);
++    let level = state.key_get_level(keycode, layout);
++    if level < 2 || level == xkb::LEVEL_INVALID {
++        return None;
++    }
++    let keymap = state.get_keymap();
++    let index = keymap.mod_get_index(LEVEL_THREE);
++    if !state.mod_index_is_consumed(keycode, index) {
++        return None;
++    }
++
++    // Resolve the virtual modifier to its real mask. The same symbol can
++    // appear at several levels, so preserve Shift, Caps Lock and the group
++    // in the comparison rather than comparing to all the lower levels.
++    let mut without_level_three = State::new(&keymap);
++    let virtual_mask = 1 << index;
++    without_level_three.update_mask(virtual_mask, 0, 0, 0, 0, 0);
++    let mask = virtual_mask | without_level_three.serialize_mods(xkb::STATE_MODS_EFFECTIVE);
++    without_level_three.update_mask(
++        state.serialize_mods(xkb::STATE_MODS_DEPRESSED) & !mask,
++        state.serialize_mods(xkb::STATE_MODS_LATCHED) & !mask,
++        state.serialize_mods(xkb::STATE_MODS_LOCKED) & !mask,
++        state.serialize_layout(xkb::STATE_LAYOUT_DEPRESSED),
++        state.serialize_layout(xkb::STATE_LAYOUT_LATCHED),
++        state.serialize_layout(xkb::STATE_LAYOUT_LOCKED),
++    );
++    (without_level_three.key_get_one_sym(keycode) != keysym).then_some(character)
++}
++
++/// Returns the keystroke and whether its character came from LevelThree.
+ #[cfg(any(feature = "wayland", feature = "x11"))]
+ pub(super) fn keystroke_from_xkb(
+     state: &State,
+     mut modifiers: gpui::Modifiers,
+     keycode: Keycode,
+-) -> gpui::Keystroke {
++) -> (gpui::Keystroke, bool) {
+     let key_utf32 = state.key_get_utf32(keycode);
+     let key_utf8 = state.key_get_utf8(keycode);
+     let key_sym = state.key_get_one_sym(keycode);
+@@ -1579,15 +1623,22 @@ pub(super) fn keystroke_from_xkb(
+         }
+     }
+ 
+-    // Ignore control characters (and DEL) for the purposes of key_char
+-    let key_char =
+-        (key_utf32 >= 32 && key_utf32 != 127 && !key_utf8.is_empty()).then_some(key_utf8);
+-
+-    gpui::Keystroke {
+-        modifiers,
+-        key,
+-        key_char,
+-    }
++    // Ctrl can transform or erase LevelThree text in key_get_utf8, so use
++    // the selected symbol before that transformation for AltGr text only.
++    let altgr_char = altgr_char_from_xkb(state, keycode, key_sym);
++    // Ignore control characters (and DEL) for the purposes of key_char.
++    let key_char = altgr_char.map(|c| c.to_string()).or_else(|| {
++        (key_utf32 >= 32 && key_utf32 != 127 && !key_utf8.is_empty()).then_some(key_utf8)
++    });
++
++    (
++        gpui::Keystroke {
++            modifiers,
++            key,
++            key_char,
++        },
++        altgr_char.is_some(),
++    )
+ }
+ 
+ /**
+diff --git a/vendor/gpui_platform_linux/src/linux/wayland/client.rs b/vendor/gpui_platform_linux/src/linux/wayland/client.rs
+index 7a00543e..abb6d96f 100644
+--- a/vendor/gpui_platform_linux/src/linux/wayland/client.rs
++++ b/vendor/gpui_platform_linux/src/linux/wayland/client.rs
+@@ -2179,8 +2179,9 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
+ 
+                 match key_state {
+                     wl_keyboard::KeyState::Pressed if !keysym.is_modifier_key() => {
+-                        let mut keystroke =
+-                            keystroke_from_xkb(keymap_state, state.modifiers, keycode);
++                        let modifiers = state.modifiers;
++                        let (mut keystroke, altgr_text) =
++                            keystroke_from_xkb(keymap_state, modifiers, keycode);
+                         if let Some(mut compose) = state.compose_state.take() {
+                             compose.feed(keysym);
+                             match compose.status() {
+@@ -2222,10 +2223,11 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
+                             }
+                             state.compose_state = Some(compose);
+                         }
++                        let altgr_text = altgr_text && keystroke.key_char.is_some();
+                         let input = PlatformInput::KeyDown(KeyDownEvent {
+                             keystroke: keystroke.clone(),
+                             is_held: false,
+-                            prefer_character_input: false,
++                            prefer_character_input: altgr_text,
+                         });
+ 
+                         state.repeat.current_id += 1;
+@@ -2240,7 +2242,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
+                                 let input = PlatformInput::KeyDown(KeyDownEvent {
+                                     keystroke,
+                                     is_held: true,
+-                                    prefer_character_input: false,
++                                    prefer_character_input: altgr_text,
+                                 });
+                                 let this = this.clone();
+                                 move |event_timestamp, _metadata, _| {
+@@ -2272,9 +2274,9 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
+                         focused_window.handle_input(input);
+                     }
+                     wl_keyboard::KeyState::Released if !keysym.is_modifier_key() => {
+-                        let input = PlatformInput::KeyUp(KeyUpEvent {
+-                            keystroke: keystroke_from_xkb(keymap_state, state.modifiers, keycode),
+-                        });
++                        let (keystroke, _) =
++                            keystroke_from_xkb(keymap_state, state.modifiers, keycode);
++                        let input = PlatformInput::KeyUp(KeyUpEvent { keystroke });
+ 
+                         if state.repeat.current_keycode == Some(keycode) {
+                             state.repeat.current_keycode = None;
+diff --git a/vendor/gpui_platform_linux/src/linux/wayland/window.rs b/vendor/gpui_platform_linux/src/linux/wayland/window.rs
+index 0b60dd62..0da74362 100644
+--- a/vendor/gpui_platform_linux/src/linux/wayland/window.rs
++++ b/vendor/gpui_platform_linux/src/linux/wayland/window.rs
+@@ -1629,7 +1629,8 @@ impl WaylandWindowStatePtr {
+             }
+         }
+         if let PlatformInput::KeyDown(event) = input
+-            && event.keystroke.modifiers.is_subset_of(&Modifiers::shift())
++            && (event.prefer_character_input
++                || event.keystroke.modifiers.is_subset_of(&Modifiers::shift()))
+             && let Some(key_char) = &event.keystroke.key_char
+         {
+             let mut state = self.state.borrow_mut();
+diff --git a/vendor/gpui_platform_linux/src/linux/x11/client.rs b/vendor/gpui_platform_linux/src/linux/x11/client.rs
+index 1160877e..bf027cbd 100644
+--- a/vendor/gpui_platform_linux/src/linux/x11/client.rs
++++ b/vendor/gpui_platform_linux/src/linux/x11/client.rs
+@@ -1229,9 +1229,10 @@ impl X11Client {
+                 let is_held = state.repeat.press(event.detail, event.time);
+                 let key_event_state = xkb_state_for_key_event(&state.xkb, event.state);
+ 
+-                let keystroke = {
++                let (keystroke, altgr_text) = {
+                     let code = event.detail.into();
+-                    let mut keystroke = keystroke_from_xkb(&key_event_state, modifiers, code);
++                    let (mut keystroke, altgr_text) =
++                        keystroke_from_xkb(&key_event_state, modifiers, code);
+                     let keysym = key_event_state.key_get_one_sym(code);
+ 
+                     if keysym.is_modifier_key() {
+@@ -1275,13 +1276,14 @@ impl X11Client {
+                         }
+                         state.compose_state = Some(compose_state);
+                     }
+-                    keystroke
++                    let altgr_text = altgr_text && keystroke.key_char.is_some();
++                    (keystroke, altgr_text)
+                 };
+                 drop(state);
+                 window.handle_input(PlatformInput::KeyDown(gpui::KeyDownEvent {
+                     keystroke,
+                     is_held,
+-                    prefer_character_input: false,
++                    prefer_character_input: altgr_text,
+                 }));
+             }
+             Event::KeyRelease(event) => {
+@@ -1295,7 +1297,7 @@ impl X11Client {
+ 
+                 let keystroke = {
+                     let code = event.detail.into();
+-                    let keystroke = keystroke_from_xkb(&key_event_state, modifiers, code);
++                    let (keystroke, _) = keystroke_from_xkb(&key_event_state, modifiers, code);
+                     let keysym = key_event_state.key_get_one_sym(code);
+ 
+                     if keysym.is_modifier_key() {
+@@ -1606,11 +1608,9 @@ impl X11Client {
+         match event {
+             Event::KeyPress(event) | Event::KeyRelease(event) => {
+                 let mut state = self.0.borrow_mut();
+-                state.pre_key_char_down = Some(keystroke_from_xkb(
+-                    &state.xkb,
+-                    state.modifiers,
+-                    event.detail.into(),
+-                ));
++                let (keystroke, _) =
++                    keystroke_from_xkb(&state.xkb, state.modifiers, event.detail.into());
++                state.pre_key_char_down = Some(keystroke);
+                 let (mut ximc, mut xim_handler) = state.take_xim()?;
+                 drop(state);
+                 xim_handler.window = event.event;
+@@ -3166,7 +3166,7 @@ mod tests {
+ 
+         // Simulate pressing Shift+9 (which should produce "(").
+         let key_event_state = xkb_state_for_key_event(&server_state, xproto::KeyButMask::SHIFT);
+-        let keystroke = keystroke_from_xkb(
++        let (keystroke, _) = keystroke_from_xkb(
+             &key_event_state,
+             modifiers_from_state(xproto::KeyButMask::SHIFT),
+             keycode,
+@@ -3311,6 +3311,71 @@ mod tests {
+         assert_eq!(key_event_state.key_get_utf8(keycode), "\u{2026}");
+     }
+ 
++    #[test]
++    fn german_level_three_text_survives_control() {
++        let keymap = test_keymap("de");
++        let server_state = xkbc::State::new(&keymap);
++        for (name, text, shift) in [
++            ("AD01", "@", xproto::KeyButMask::default()),
++            ("AE07", "{", xproto::KeyButMask::default()),
++            ("AD08", "ı", xproto::KeyButMask::SHIFT),
++        ] {
++            let keycode = keymap.key_by_name(name).unwrap();
++            for held in [xproto::KeyButMask::default(), xproto::KeyButMask::CONTROL] {
++                let mask = held | shift | xproto::KeyButMask::MOD5;
++                let state = xkb_state_for_key_event(&server_state, mask);
++                assert!(crate::linux::altgr_from_xkb(&state));
++                let (keystroke, altgr_text) =
++                    keystroke_from_xkb(&state, modifiers_from_state(mask), keycode);
++                assert!(altgr_text);
++                assert!(!keystroke.modifiers.alt);
++                assert_eq!(keystroke.key_char.as_deref(), Some(text));
++            }
++            for mask in [xproto::KeyButMask::MOD1, xproto::KeyButMask::CONTROL] {
++                let state = xkb_state_for_key_event(&server_state, mask);
++                assert!(!crate::linux::altgr_from_xkb(&state));
++            }
++        }
++        let mask = xproto::KeyButMask::CONTROL | xproto::KeyButMask::MOD5;
++        let state = xkb_state_for_key_event(&server_state, mask);
++        let space = keymap.key_by_name("SPCE").unwrap();
++        let (keystroke, altgr_text) = keystroke_from_xkb(&state, modifiers_from_state(mask), space);
++        assert!(!altgr_text);
++        assert_eq!(keystroke.key_char, None);
++    }
++
++    #[test]
++    fn uk_altgr_selects_pipe_even_though_shift_also_types_it() {
++        let keymap = test_keymap("gb");
++        let server_state = xkbc::State::new(&keymap);
++        let keycode = keymap.key_by_name("LSGT").unwrap();
++        let mask = xproto::KeyButMask::MOD5 | xproto::KeyButMask::CONTROL;
++        let state = xkb_state_for_key_event(&server_state, mask);
++        let (keystroke, altgr_text) =
++            keystroke_from_xkb(&state, modifiers_from_state(mask), keycode);
++        assert!(altgr_text);
++        assert_eq!(keystroke.key_char.as_deref(), Some("|"));
++    }
++
++    #[test]
++    fn us_international_altgr_leaves_basic_text_unchanged() {
++        let keymap = test_keymap_with_variant("us", "intl");
++        let server_state = xkbc::State::new(&keymap);
++        let mask = xproto::KeyButMask::CONTROL | xproto::KeyButMask::MOD5;
++        for (name, mask, text) in [
++            ("AB05", mask, None),
++            ("KP1", mask | xproto::KeyButMask::MOD2, Some("1")),
++        ] {
++            let state = xkb_state_for_key_event(&server_state, mask);
++            assert!(crate::linux::altgr_from_xkb(&state));
++            let keycode = keymap.key_by_name(name).unwrap();
++            let (keystroke, altgr_text) =
++                keystroke_from_xkb(&state, modifiers_from_state(mask), keycode);
++            assert!(!altgr_text);
++            assert_eq!(keystroke.key_char.as_deref(), text);
++        }
++    }
++
+     // https://github.com/zed-industries/zed/pull/31193
+     #[test]
+     fn german_layout_correct_key_resolution() {
+diff --git a/vendor/gpui_platform_linux/src/linux/x11/window.rs b/vendor/gpui_platform_linux/src/linux/x11/window.rs
+index 73d65b0d..34073cf3 100644
+--- a/vendor/gpui_platform_linux/src/linux/x11/window.rs
++++ b/vendor/gpui_platform_linux/src/linux/x11/window.rs
+@@ -1228,8 +1228,9 @@ impl X11WindowStatePtr {
+             }
+         }
+         if let PlatformInput::KeyDown(event) = input {
+-            // only allow shift modifier when inserting text
+-            if event.keystroke.modifiers.is_subset_of(&Modifiers::shift()) {
++            if event.prefer_character_input
++                || event.keystroke.modifiers.is_subset_of(&Modifiers::shift())
++            {
+                 let mut state = self.state.borrow_mut();
+                 if let Some(mut input_handler) = state.input_handler.take() {
+                     if let Some(key_char) = &event.keystroke.key_char {

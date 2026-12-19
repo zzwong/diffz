@@ -8,7 +8,7 @@ Cargo uses the exact Git revision and vendored sources listed below.
 | --- | --- | --- | --- |
 | gpui-kit | 1.0.0 | | Published on crates.io |
 | gpui | 0.3.0 | Visual magnification, exact live raster retention, viewport/accessibility and overlay mapping, and activation-context API | Published crate (`92c8921628e3982138048a3f759d156040a440ca299c99977a8472e4c311035c`) plus `patches/gpui-0.3.0-activation.patch` and `patches/gpui-0.3.0-magnification.patch` |
-| gpui_platform_linux | 0.3.0 | X11 frame-demand scheduling, direct Wayland activation handoff and detectable X11 key repeat | Published crate (`661f1ddbc3dd778f083f4bdffc931dfc13ad02c6d4c1b6b434c4b85dbcf12f51`) plus `patches/gpui_platform_linux-0.3.0-x11-demand.patch`, `patches/gpui_platform_linux-0.3.0-activation.patch`, `patches/gpui_platform_linux-0.3.0-external-activation.patch`, and `patches/gpui_platform_linux-0.3.0-x11-repeat.patch` |
+| gpui_platform_linux | 0.3.0 | X11 frame-demand scheduling, direct Wayland activation handoff, detectable X11 key repeat and AltGr LevelThree text input | Published crate (`661f1ddbc3dd778f083f4bdffc931dfc13ad02c6d4c1b6b434c4b85dbcf12f51`) plus `patches/gpui_platform_linux-0.3.0-x11-demand.patch`, `patches/gpui_platform_linux-0.3.0-activation.patch`, `patches/gpui_platform_linux-0.3.0-external-activation.patch`, `patches/gpui_platform_linux-0.3.0-x11-repeat.patch`, and `patches/gpui_platform_linux-0.3.0-altgr.patch` |
 | gpui_renderer_wgpu | 0.3.0 | Vulkan-first initialization, Linux variable font weights, and a 1 MiB initial instance buffer | Published crate (`4e18c61ed6fc8c58788a14d847138a601f80e35298c7a51c03e5063624ab1a60`) plus `patches/gpui_renderer_wgpu-0.3.0-vulkan-first.patch`, `patches/gpui_renderer_wgpu-0.3.0-variable-font-weight.patch`, and `patches/gpui_renderer_wgpu-0.3.0-instance-buffer.patch` |
 | gpui-base | 1.0.0 | Caret blink timeout and inactive-window behavior | `745edb5b11f99f3d6cbb22530395a07cdb383c57` |
 | gpui_platform | 0.3.0 | | Published on crates.io (transitive selector for the Linux backend) |
@@ -18,9 +18,11 @@ crate, matching the shared patch set in `zzwong/rex-ox` at `e95211a725834db96ffc
 The Linux `x11-demand` and `activation` patches and all three renderer patches
 are byte-identical to that reference at `--fuzz=0`; the separate Wayland
 external-activation and detectable X11 repeat patches carry Diffz's remaining
-behavior on the 0.3.0 source. The old `gpui-pre-macos` fork is dropped: the
-standalone 0.3.0 family and GPUI Kit 1.0.0 no longer require a separate macOS
-patch set for demand-driven frames or idle presentation.
+behavior on the 0.3.0 source. The AltGr patch ports the LevelThree text fix
+from that reference without its unrelated `last_key_*` keycode API. The old
+`gpui-pre-macos` fork is dropped: the standalone 0.3.0 family and GPUI Kit 1.0.0
+no longer require a separate macOS patch set for demand-driven frames or idle
+presentation.
 
 GPUI 0.3.0 uses path tiles in place of eager path intermediate textures.
 Diffz sets a five-second caret blink idle timeout through Kit's theme, which
@@ -70,6 +72,10 @@ revision); they are not vendored.
   `supports_activation_token`/`activate_with_token` submission path and tests.
 - `gpui_platform_linux-0.3.0-x11-repeat.patch`: XKB detectable auto-repeat,
   `KeymapNotify` held-key tracking, and repeat tests ported to 0.3.0.
+- `gpui_platform_linux-0.3.0-altgr.patch`: preserve LevelThree text under Ctrl
+  by using the selected keysym for `key_char` and marking AltGr key-down events
+  `prefer_character_input` on X11 and Wayland, with XKB tests ported from
+  `rex-ox` `e95211a7`. Offer this behavior upstream to `zed-industries/gpui`.
 - `gpui_renderer_wgpu-0.3.0-vulkan-first.patch`,
   `gpui_renderer_wgpu-0.3.0-variable-font-weight.patch`, and
   `gpui_renderer_wgpu-0.3.0-instance-buffer.patch`: byte-identical to `rex-ox`
@@ -85,9 +91,9 @@ and `design_debt`), `cargo-deny`, the vendored replay and replay-fixture tests,
 activation qualification script passed. The vendored GPUI library tests passed
 576 with two ignored when run with `test-support` and temporary upstream font
 fixtures, including the magnification, activation, accessibility, overlay and
-bidi regressions. The vendored Linux tests passed 72. The activation
-qualification exercised all four Wayland activation tests and both isolated
-backend feature configurations.
+bidi regressions. The vendored Linux tests passed 75, including the ported
+LevelThree AltGr tests. The activation qualification exercised all four Wayland
+activation tests and both isolated backend feature configurations.
 
 The full Python fixture suite ran on Fedora 44: the qualification, Bazel
 boundary and Linux release-workflow cases all passed; the Debian packaging

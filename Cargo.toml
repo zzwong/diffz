@@ -44,9 +44,9 @@ unicode-linebreak = "0.1.5"
 # Visual magnification, viewport/accessibility polish, and activation context.
 # Published gpui 0.3.0 plus the two recorded patches in patches/.
 gpui = { path = "vendor/gpui" }
-# X11 frame-demand scheduling (#88), detectable key repeat, and direct Wayland
-# activation handoff. Published gpui_platform_linux 0.3.0 plus the four recorded
-# patches in patches/.
+# X11 frame-demand scheduling (#88), detectable key repeat, direct Wayland
+# activation handoff, and AltGr LevelThree text input. Published
+# gpui_platform_linux 0.3.0 plus the five recorded patches in patches/.
 gpui_platform_linux = { path = "vendor/gpui_platform_linux" }
 # Vulkan-first initialization, Linux variable font weights, and a 1 MiB initial
 # instance buffer. Published gpui_renderer_wgpu 0.3.0 plus the three recorded

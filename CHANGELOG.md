@@ -81,6 +81,12 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `shared_text()` and `presentation::Cell::text` use `patch::RowText`,
   which accepts strings via `.into()` and dereferences to `str`.
 
+### Fixed
+
+- On Linux, AltGr text now survives Ctrl being held, so German `AltGr+Q`
+  (`@`) and `AltGr+E` (`€`) reach the comment editor and search field instead
+  of being dropped or triggering shortcuts.
+
 ## [0.4.2] - 2026-12-06
 
 ### Changed
