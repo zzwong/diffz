@@ -2,6 +2,7 @@ gpui_platform_linux-0.3.0-x11-demand.patch
 gpui_platform_linux-0.3.0-activation.patch
 gpui_platform_linux-0.3.0-external-activation.patch
 gpui_platform_linux-0.3.0-x11-repeat.patch
+gpui_platform_linux-0.3.0-x11-min-size.patch
 gpui_platform_linux-0.3.0-open-uri-result.patch
 gpui-0.3.0-activation.patch
 gpui-0.3.0-magnification.patch
