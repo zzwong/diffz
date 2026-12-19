@@ -405,7 +405,7 @@ impl Workbench {
                 }
             }
             Command::OpenInEntire => match self.entire_change_url() {
-                Some(url) => cx.open_url(&url),
+                Some(url) => self.open_external_url(&url, cx),
                 None => self.status = "This review is not an Entire Change.".into(),
             },
             Command::TrailChanges => self.open_trail_changes(cx),

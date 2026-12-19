@@ -112,7 +112,7 @@ impl Workbench {
                             skin,
                         )
                         .on(ON)
-                        .on_click(move |_, _, cx| cx.open_url(&address))
+                        .on_click(cx.listener(move |a, _, _, c| a.open_external_url(&address, c)))
                         .into_any_element(),
                     );
                 }

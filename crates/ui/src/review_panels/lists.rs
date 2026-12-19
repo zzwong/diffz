@@ -92,7 +92,7 @@ fn grouped_checks(checks: &[Check]) -> BTreeMap<CheckGroup, Vec<CheckRow<'_>>> {
 }
 
 impl CheckRow<'_> {
-    fn into_row(self, skin: Skin, list: &super::PanelList) -> ListRow {
+    fn into_row(self, skin: Skin, list: &super::PanelList, cx: &mut Context<Workbench>) -> ListRow {
         let Self {
             index,
             check,
@@ -119,7 +119,7 @@ impl CheckRow<'_> {
                         .on(FRAMED)
                         .a11y_label(format!("Open details of {}", check.name))
                         .tooltip(url.clone())
-                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                        .on_click(cx.listener(move |a, _, _, c| a.open_external_url(&url, c))),
                 ),
             );
         }
@@ -672,7 +672,7 @@ impl Workbench {
                 }
                 list = list.rows(
                     rows.into_iter()
-                        .map(|row| row.into_row(skin, &active.checks_list)),
+                        .map(|row| row.into_row(skin, &active.checks_list, cx)),
                 );
             }
             out.push(list.into_any_element());
@@ -813,7 +813,7 @@ impl Workbench {
                         .on(FRAMED)
                         .a11y_label(format!("Open the page of {name}"))
                         .tooltip(url.clone())
-                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                        .on_click(cx.listener(move |a, _, _, c| a.open_external_url(&url, c))),
                 );
             }
             let mut row = list_row(("release", index), name.clone(), skin)

@@ -1,6 +1,7 @@
 mod activation;
 mod appearance;
 pub(crate) mod conversation;
+mod links;
 mod lookahead;
 mod markers;
 mod profile;
@@ -1418,6 +1419,8 @@ mod composer_test;
 mod context_panel_test;
 #[cfg(test)]
 mod lens_test;
+#[cfg(test)]
+mod links_test;
 #[cfg(test)]
 mod media_test;
 #[cfg(test)]
