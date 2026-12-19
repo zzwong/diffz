@@ -630,10 +630,12 @@ impl Workbench {
         }
         self.release_filter = None;
         self.release_notes.clear();
+        self.checkpoints.reset();
         self.filter_files(cx);
         self.load_releases(cx);
         self.mark_releases();
         self.fetch_blame(cx);
+        self.load_checkpoints(cx);
         self.status =
             "Source unchanged; comment list and review state refreshed without moving the view."
                 .into();
@@ -910,6 +912,7 @@ impl Workbench {
         self.thread_root = None;
         self.comment_page = 0;
         self.conversation.reset();
+        self.checkpoints.reset();
         self.release_filter = None;
         self.release_notes.clear();
         if let Some(stale) = self.approvals.take() {
@@ -963,6 +966,7 @@ impl Workbench {
         if reread {
             self.load_conversation(cx);
         }
+        self.load_checkpoints(cx);
         self.start_profile_steps(cx);
         self.status =
             "Snapshot loaded. The source holds still until another revision is accepted on purpose."
@@ -1084,6 +1088,22 @@ impl Workbench {
             self.lenses.agent_only = false;
         }
         let agent_only = self.lenses.agent_only;
+        let session_paths = self.checkpoints.session_filter.as_deref().and_then(|id| {
+            let conversation::Load::Loaded(report) = &self.checkpoints.load else {
+                return None;
+            };
+            report
+                .rows
+                .iter()
+                .find(|row| row.id == id)
+                .filter(|_| report.is_complete())
+                .map(|row| {
+                    row.files
+                        .iter()
+                        .cloned()
+                        .collect::<std::collections::HashSet<_>>()
+                })
+        });
         let query = self.filter_input.read(cx).value().to_lowercase();
         let old_paths = self.active.as_ref().map_or_else(Default::default, |a| {
             a.snapshot
@@ -1103,6 +1123,11 @@ impl Workbench {
                 .filter(|f| !self.browser.hide_reviewed || !a.view.preferences.reviewed(&f.id))
                 .filter(|f| !agent_only || self.agent_file(&f.id))
                 .map(|f| (f.id.clone(), f.display_path(), f.kind))
+                .filter(|(_, path, _)| {
+                    session_paths
+                        .as_ref()
+                        .is_none_or(|paths| paths.contains(path))
+                })
                 .filter(|(_, path, _)| {
                     self.release_filter
                         .is_none_or(|i| touched.get(path.as_str()).is_some_and(|t| t.contains(&i)))
@@ -1176,6 +1201,89 @@ impl Workbench {
                 }
             }
         }
+        if self.checkpoints.session_filter.is_some() {
+            let selected = self.viewport.as_ref().map(|v| v.borrow().file.clone());
+            if let Some(first) = self.browser.visible_files.first().cloned()
+                && selected.is_none_or(|s| !self.browser.visible_files.contains(&s))
+            {
+                self.select_file(first, cx);
+            }
+        }
+    }
+    /// Narrow the file tree to one checkpoint's files, toggling the same row off.
+    pub fn filter_checkpoint(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        if self.scoped() {
+            return;
+        }
+        let next = match id {
+            Some(id) if self.checkpoints.session_filter.as_deref() == Some(id.as_str()) => None,
+            other => other,
+        };
+        self.checkpoints.session_filter = next;
+        self.filter_files(cx);
+        self.status = match &self.checkpoints.session_filter {
+            Some(id) => format!("Showing files touched by checkpoint {id}."),
+            None => "Checkpoint filter cleared.".into(),
+        };
+        cx.notify();
+    }
+    /// The complete checkpoint report for the active review, once read.
+    pub(crate) fn checkpoints_complete(
+        &self,
+    ) -> Option<&diffz_core::review_details::CheckpointReport> {
+        match &self.checkpoints.load {
+            conversation::Load::Loaded(report) if report.is_complete() => Some(report),
+            _ => None,
+        }
+    }
+    /// Whether a diff file was touched by any listed checkpoint.
+    pub(crate) fn checkpoint_touches(&self, path: &str) -> bool {
+        self.checkpoints_complete().is_some_and(|report| {
+            report
+                .rows
+                .iter()
+                .any(|row| row.files.iter().any(|file| file == path))
+        })
+    }
+    /// Read checkpoint metadata for the active Entire Change in the background.
+    /// It is kept in memory only and never delays or rolls back the install.
+    pub(crate) fn load_checkpoints(&mut self, cx: &mut Context<Self>) {
+        if self.scoped() {
+            return;
+        }
+        let Some(active) = &self.active else { return };
+        let Some(target) = active
+            .snapshot
+            .remote
+            .clone()
+            .filter(|t| t.provider == ProviderId::ENTIRE)
+        else {
+            return;
+        };
+        let ticket = self.checkpoints.begin(&active.snapshot.id, &target.head);
+        let cancel = ticket.cancel.clone();
+        let services = self.services.clone();
+        self.merge_annotations();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    services
+                        .checkpoints(&target, cancel)
+                        .map_err(|e| format!("Could not read checkpoints: {}", e.message))
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                let shown = app.shown_source();
+                let shown = shown.as_ref().map(|(id, head)| (id, head.as_str()));
+                if app.checkpoints.finish(&ticket, shown, result) {
+                    app.merge_annotations();
+                    app.filter_files(cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
     }
     /// Whether the open review lists commits to group the files by.
     pub(crate) fn has_commits(&self) -> bool {
@@ -1636,12 +1744,18 @@ impl Workbench {
             .iter()
             .filter(|r| !off.contains(r.spec.id))
             .flat_map(|r| r.flags().cloned());
+        let checkpoint_notes = self
+            .active
+            .as_ref()
+            .map(|a| self.checkpoints.annotations(&a.snapshot))
+            .unwrap_or_default();
         let annotations: Vec<_> = self
             .annotator_results
             .iter()
             .cloned()
             .chain(flags)
             .chain(self.conversation.annotations())
+            .chain(checkpoint_notes)
             .collect();
         if *self.annotations != annotations {
             self.annotations = Arc::new(annotations);

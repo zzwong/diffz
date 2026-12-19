@@ -9,6 +9,7 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Entire reviews list the checkpoints that touched the reviewed commits in the Sessions tab, with agent, time, commit, session count, files touched and an out-of-diff summary. Selecting a checkpoint narrows the Files tree to its files, and touched diff files carry a subtle session badge. Checkpoint metadata is read on demand and kept in memory; a permission refusal, missing access or failed read says so plainly instead of claiming no agent work, and no prompt, summary or transcript is retained or saved.
 - Local `--git` reviews list their commits, with an "Entire checkpoint" or
   "Amp thread" chip on commits that carry those trailers. The files panel can
   group files by commit, and "Open this commit" opens one commit on its own.

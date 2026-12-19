@@ -1421,6 +1421,8 @@ impl RenderOnce for Notice {
             .when_some(action, |d, action| {
                 d.child(div().flex_shrink_0().child(action))
             })
+            .test_support()
+            .into_any_element()
     }
 }
 

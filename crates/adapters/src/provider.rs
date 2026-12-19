@@ -52,6 +52,13 @@ pub trait ReviewProvider: Send + Sync {
     ) -> Result<diffz_core::discussion::FindingList> {
         Err("This provider cannot read findings".into())
     }
+    fn checkpoints(
+        &self,
+        _target: &RemoteTarget,
+        _cancel: Cancellation,
+    ) -> Result<diffz_core::review_details::CheckpointReport> {
+        Err("This provider cannot read checkpoints".into())
+    }
 
     fn rules(&self) -> Arc<dyn ReviewRules>;
     fn open(&self, address: &str, cancel: Cancellation) -> Result<Snapshot>;

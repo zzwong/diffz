@@ -14,8 +14,8 @@ use diffz_core::{
     commits::COMMIT_LIMIT,
     domain::ProviderId,
     review_details::{
-        AgentSessions, Check, CheckCollection, ReviewNotice, SessionCoverage, short_timestamp,
-        visible_markdown,
+        AgentSessions, Check, CheckCollection, CheckpointStatus, ReviewNotice, SessionCoverage,
+        short_timestamp, visible_markdown,
     },
 };
 use gpui_kit::{prelude::*, *};
@@ -305,59 +305,60 @@ impl Workbench {
         let Some(active) = &self.active else {
             return Vec::new();
         };
-        let Some(sessions) = &active.snapshot.overview.sessions else {
-            return Vec::new();
-        };
-        let mut out = vec![self.session_coverage(sessions)];
-        let rows = sessions.rows.iter().enumerate().map(|(index, row)| {
-            let when = match (&row.last_activity_at, &row.started_at) {
-                (Some(active), _) => short_timestamp(active),
-                (None, Some(started)) => format!("started {}", short_timestamp(started)),
-                (None, None) => String::new(),
-            };
-            let mut item = list_row(
-                ("session", index),
-                row.agent.clone().unwrap_or("Unknown agent".into()),
-                skin,
-            )
-            .on(FRAMED)
-            .detail(format!(
-                "{} · {}",
-                row.model.clone().unwrap_or("Unknown model".into()),
-                row.short_id()
-            ))
-            .accessory(
-                active.sessions_list.item(
-                    ("session-action", index),
-                    button(("session-copy", index), "Copy ID", skin)
-                        .style(ButtonStyle::Quiet)
-                        .on(FRAMED)
-                        .a11y_label("Copy session ID")
-                        .tooltip(row.id.clone())
-                        .copies(row.id.clone())
-                        .on_click(cx.listener(|a, _, _, c| {
-                            a.status = "Copied session ID".into();
-                            c.notify();
-                        })),
-                ),
-            );
-            if !when.is_empty() {
-                // Under the detail, not at the row's end: the Copy ID button and a date
-                // together leave the agent's name no room in a narrow panel.
-                item = item.chips([div()
-                    .ty(Role::Caption)
-                    .text_color(skin.ink(Ink::Muted, skin.ground(FRAMED)))
-                    .child(when)]);
+        let mut out = Vec::new();
+        if let Some(sessions) = &active.snapshot.overview.sessions {
+            out.push(self.session_coverage(sessions));
+            let rows = sessions.rows.iter().enumerate().map(|(index, row)| {
+                let when = match (&row.last_activity_at, &row.started_at) {
+                    (Some(active), _) => short_timestamp(active),
+                    (None, Some(started)) => format!("started {}", short_timestamp(started)),
+                    (None, None) => String::new(),
+                };
+                let mut item = list_row(
+                    ("session", index),
+                    row.agent.clone().unwrap_or("Unknown agent".into()),
+                    skin,
+                )
+                .on(FRAMED)
+                .detail(format!(
+                    "{} · {}",
+                    row.model.clone().unwrap_or("Unknown model".into()),
+                    row.short_id()
+                ))
+                .accessory(
+                    active.sessions_list.item(
+                        ("session-action", index),
+                        button(("session-copy", index), "Copy ID", skin)
+                            .style(ButtonStyle::Quiet)
+                            .on(FRAMED)
+                            .a11y_label("Copy session ID")
+                            .tooltip(row.id.clone())
+                            .copies(row.id.clone())
+                            .on_click(cx.listener(|a, _, _, c| {
+                                a.status = "Copied session ID".into();
+                                c.notify();
+                            })),
+                    ),
+                );
+                if !when.is_empty() {
+                    // Under the detail, not at the row's end: the Copy ID button and a date
+                    // together leave the agent's name no room in a narrow panel.
+                    item = item.chips([div()
+                        .ty(Role::Caption)
+                        .text_color(skin.ink(Ink::Muted, skin.ground(FRAMED)))
+                        .child(when)]);
+                }
+                item
+            });
+            if !sessions.rows.is_empty() {
+                out.push(
+                    card("sessions", "Sessions", skin)
+                        .rows(rows)
+                        .into_any_element(),
+                );
             }
-            item
-        });
-        if !sessions.rows.is_empty() {
-            out.push(
-                card("sessions", "Sessions", skin)
-                    .rows(rows)
-                    .into_any_element(),
-            );
         }
+        out.extend(self.checkpoints_section(active, cx));
         if self.entire_change_url().is_some() {
             out.push(
                 active
@@ -378,6 +379,194 @@ impl Workbench {
                     )
                     .into_any_element(),
             );
+        }
+        out
+    }
+
+    /// Checkpoint metadata for the open Change: read on demand and never saved.
+    /// Failure or inaccessible storage is stated plainly and never reads as
+    /// "no work"; only a complete available response can say it is empty.
+    fn checkpoints_section(
+        &self,
+        active: &crate::app::Active,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        use crate::app::conversation::Load;
+        let skin = self.skin();
+        let on = Ground::Surface;
+        let mut out = Vec::new();
+        match &self.checkpoints.load {
+            Load::NotLoaded => {}
+            Load::Loading => out.push(
+                note("checkpoints-loading", "Loading checkpoints…", skin, on)
+                    .test_support()
+                    .into_any_element(),
+            ),
+            Load::Failed(_) => out.push(
+                notice(
+                    "checkpoints-status",
+                    NoticeTone::Warning,
+                    "Checkpoints unavailable",
+                    skin,
+                )
+                .into_any_element(),
+            ),
+            Load::Loaded(report) => match &report.status {
+                CheckpointStatus::Inaccessible => out.push(
+                    notice(
+                        "checkpoints-status",
+                        NoticeTone::Warning,
+                        "Checkpoint storage is not accessible to you.",
+                        skin,
+                    )
+                    .into_any_element(),
+                ),
+                CheckpointStatus::Unavailable(_) => out.push(
+                    notice(
+                        "checkpoints-status",
+                        NoticeTone::Warning,
+                        "Checkpoints unavailable",
+                        skin,
+                    )
+                    .into_any_element(),
+                ),
+                CheckpointStatus::Available { capped_at } => {
+                    if let Some(n) = capped_at {
+                        out.push(
+                            note(
+                                "checkpoints-capped",
+                                format!("Result capped at {n}"),
+                                skin,
+                                on,
+                            )
+                            .test_support()
+                            .into_any_element(),
+                        );
+                    }
+                    if report.rows.is_empty() && capped_at.is_none() {
+                        out.push(
+                            panel_empty(
+                                "checkpoints-empty",
+                                "Entire reports no checkpoints for these commits. This does not rule out unrecorded work.",
+                                skin,
+                                on,
+                            )
+                            .test_support()
+                            .into_any_element(),
+                        );
+                    }
+                    if !report.rows.is_empty() {
+                        let paths: Vec<String> = active
+                            .snapshot
+                            .patch
+                            .files
+                            .iter()
+                            .map(|file| file.display_path())
+                            .collect();
+                        let diff: std::collections::HashSet<&str> =
+                            paths.iter().map(String::as_str).collect();
+                        let rows = report.rows.iter().enumerate().map(|(index, row)| {
+                            let selected =
+                                self.checkpoints.session_filter.as_deref() == Some(row.id.as_str());
+                            let agent = row.agent.clone().unwrap_or_else(|| "Unknown agent".into());
+                            let sha: String = row.commit.chars().take(7).collect();
+                            let in_diff: Vec<&str> = row
+                                .files
+                                .iter()
+                                .map(String::as_str)
+                                .filter(|path| diff.contains(path))
+                                .collect();
+                            let files_line = if in_diff.is_empty() {
+                                if row.files.is_empty() {
+                                    "No listed files".into()
+                                } else {
+                                    format!(
+                                        "{} outside diff",
+                                        diffz_core::plural::count(row.files.len(), "file", "files")
+                                    )
+                                }
+                            } else {
+                                let preview = in_diff
+                                    .iter()
+                                    .take(2)
+                                    .copied()
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
+                                if in_diff.len() > 2 {
+                                    format!(
+                                        "{} · {preview} +{}",
+                                        diffz_core::plural::count(in_diff.len(), "file", "files"),
+                                        in_diff.len() - 2
+                                    )
+                                } else {
+                                    format!(
+                                        "{} · {preview}",
+                                        diffz_core::plural::count(in_diff.len(), "file", "files")
+                                    )
+                                }
+                            };
+                            let sessions = row
+                                .session_count
+                                .map(|n| {
+                                    format!(
+                                        "{} · ",
+                                        diffz_core::plural::count(
+                                            n as usize, "session", "sessions"
+                                        )
+                                    )
+                                })
+                                .unwrap_or_default();
+                            let id = row.id.clone();
+                            let mut item = list_row(("checkpoint", index), agent, skin)
+                                .on(FRAMED)
+                                .current(selected)
+                                .detail(format!("{sha} · {sessions}{files_line}"))
+                                .tooltip(format!("Checkpoint {}", row.id))
+                                .on_click(cx.listener(move |a, _, _, c| {
+                                    a.filter_checkpoint(Some(id.clone()), c)
+                                }));
+                            if let Some(at) = row.created_at.as_deref() {
+                                item = item.chips([chip(
+                                    ("checkpoint-time", index),
+                                    short_timestamp(at),
+                                    None,
+                                    skin,
+                                    FRAMED,
+                                )]);
+                            }
+                            item
+                        });
+                        out.push(
+                            card("checkpoints", "Checkpoints", skin)
+                                .rows(rows)
+                                .into_any_element(),
+                        );
+                        let outside = report.files_outside_diff(&diff);
+                        if !outside.is_empty() {
+                            const SHOWN: usize = 6;
+                            let listed = outside
+                                .iter()
+                                .take(SHOWN)
+                                .cloned()
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            let text = if outside.len() > SHOWN {
+                                format!(
+                                    "Outside this diff: {listed} +{} more",
+                                    outside.len() - SHOWN
+                                )
+                            } else {
+                                format!("Outside this diff: {listed}")
+                            };
+                            out.push(
+                                note("checkpoints-outside-diff", text, skin, on)
+                                    .test_support()
+                                    .into_any_element(),
+                            );
+                        }
+                    }
+                }
+            },
         }
         out
     }

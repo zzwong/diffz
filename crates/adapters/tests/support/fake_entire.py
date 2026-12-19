@@ -85,7 +85,7 @@ BODY_TEXT = "BODY TEXT MUST NOT APPEAR"
 def problem(status, kind=None, headers=None):
     body = {"title": BODY_TEXT, "detail": BODY_TEXT, "status": status}
     if kind:
-        body["type"] = "https://entire.com/errors/git-read/" + kind
+        body["type"] = kind if kind.startswith("https://") else "https://entire.com/errors/git-read/" + kind
     response(body, status, headers)
 
 
@@ -486,6 +486,66 @@ if path == CHANGE_PATH + "/approvals":
          "commit_sha": HEAD, "created_at": "2026-11-08T10:15:00Z"},
         {"id": "approval_3", "author": "carol", "event": "request_changes", "body": "Keep the old name",
          "commit_sha": HEAD, "created_at": "2026-11-08T11:00:00Z"},
+    ]})
+
+if path == "/api/v1/repos/" + REPO + "/checkpoint-status":
+    if query:
+        die("checkpoint status takes no query")
+    if SCENARIO in ("checkpoint-status-denied", "checkpoint-status-permission-404"):
+        if SCENARIO.endswith("permission-404"):
+            problem(404, "https://entire.com/errors/checkpoints/permission-denied")
+        response({"detail": "checkpoint storage is not accessible"}, status=403)
+    if SCENARIO == "checkpoint-status-500":
+        problem(500)
+    if SCENARIO == "checkpoint-status-no-access":
+        response({"accessible": False})
+    response({"accessible": True, "hasAccess": True, "status": "available"})
+
+if path == "/api/v1/git/repos/" + REPO + "/commits":
+    if query.get("ref", [None])[0] not in HEADS or query.get("notRef") != [MERGE]:
+        die("commit list was not scoped to the immutable comparison range")
+    if "pageToken" in query:
+        die("commit list followed an unexpected page")
+    if SCENARIO == "checkpoints-permission-404" or SCENARIO == "checkpoints-not-found" or SCENARIO == "checkpoints-500":
+        response({"commits": [{"sha": HEAD}, {"sha": MOVED}], "nextPageToken": None})
+    response({"commits": [{"sha": HEAD}, {"sha": MOVED}], "nextPageToken": None})
+
+if path == "/api/v1/repos/" + REPO + "/checkpoints":
+    if query != {"limit": ["50"]}:
+        die("checkpoint list did not request the bounded page size")
+    if SCENARIO == "checkpoints-permission-404":
+        problem(404, "https://entire.com/errors/checkpoints/permission-denied")
+    if SCENARIO == "checkpoints-not-found":
+        problem(404)
+    if SCENARIO == "checkpoints-500":
+        problem(500)
+    if SCENARIO == "checkpoints-wait":
+        (ROOT / "checkpoints-waiting").write_text("ready")
+        time.sleep(2)
+    if SCENARIO == "checkpoints-denied":
+        response({"detail": "checkpoint storage is not accessible"}, status=403)
+    if SCENARIO == "checkpoints-empty":
+        response({"checkpoints": None})
+    if SCENARIO == "checkpoints-cap":
+        rows = [{"id": "cp_" + str(i), "agent": "Claude Code", "createdAt": "2026-11-08T10:15:00Z",
+                 "commit": HEAD, "filesTouched": ["data.json"], "sessionCount": 1} for i in range(50)]
+        response({"checkpoints": rows})
+    if SCENARIO == "checkpoints-malformed":
+        response({"checkpoints": "bad"})
+    response({"checkpoints": [
+        {"id": "cp_session_one", "agent": "Claude Code", "createdAt": "2026-11-08T10:15:00Z",
+         "commit": HEAD, "filesTouched": ["data.json", "new.txt", "outside/notes.md"],
+         "sessionCount": 2,
+         "prompt": "PRIVATE CHECKPOINT PROMPT MUST NOT PERSIST",
+         "summary": "PRIVATE CHECKPOINT SUMMARY MUST NOT PERSIST",
+         "transcript": "PRIVATE CHECKPOINT TRANSCRIPT MUST NOT PERSIST",
+         "messages": ["PRIVATE MESSAGE MUST NOT PERSIST"]},
+        {"id": "2026-12/session:a1b2", "agent": "Codex", "createdAt": "2026-11-07T09:00:00Z",
+         "commit": MOVED, "filesTouched": ["new.txt", "run.sh", "other/outside.rs"],
+         "sessionCount": 1,
+         "prompt": "PRIVATE CHECKPOINT PROMPT MUST NOT PERSIST",
+         "summary": "PRIVATE CHECKPOINT SUMMARY MUST NOT PERSIST",
+         "transcript": "PRIVATE CHECKPOINT TRANSCRIPT MUST NOT PERSIST"},
     ]})
 
 if path == "/api/v1/repos/" + REPO + "/sessions":

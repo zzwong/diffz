@@ -13,6 +13,7 @@ use diffz_core::{
     annotation::Severity,
     domain::FileIconColor,
     patch::{ChangeKind, ContentKind},
+    review_details::CHECKPOINT_ANNOTATION_TITLE,
 };
 use gpui_kit::component::{Icon, IconName, StyledExt};
 use gpui_kit::{prelude::*, *};
@@ -97,6 +98,7 @@ pub(super) struct FileRow {
     pub counts: Option<(usize, usize)>,
     pub kind: Option<ChangeKind>,
     pub agent: bool,
+    pub session: bool,
     pub moved_lines: usize,
     pub folded: bool,
     pub format_only: bool,
@@ -121,6 +123,7 @@ pub(super) fn file_row(
         || row.findings.is_some()
         || row.release.is_some()
         || row.agent
+        || row.session
         || row.moved_lines > 0
         || row.folded
         || row.format_only
@@ -337,6 +340,19 @@ pub(super) fn file_row(
                 .debug_selector(move || format!("tree-agent-{index}")),
             )
         })
+        .when(!compact && row.session, |d| {
+            d.child(
+                chip(
+                    ("tree-session", index),
+                    "session",
+                    badge_tone(Some(Tone::Accent)),
+                    skin,
+                    ground,
+                )
+                .test_support()
+                .debug_selector(move || format!("tree-session-{index}")),
+            )
+        })
         .when(!compact && row.moved_lines > 0, |d| {
             let jump_move = jump_move.clone();
             let moved = chip(
@@ -543,6 +559,14 @@ impl Workbench {
             self.annotations.as_slice()
         };
         for n in annotations {
+            // Checkpoint notes mark a session touch, not a review finding. The
+            // tree draws its own subtle session chip instead of an alert count.
+            if n.source == "entire"
+                && n.severity == Severity::Note
+                && n.title == CHECKPOINT_ANNOTATION_TITLE
+            {
+                continue;
+            }
             let slot = marks
                 .entry(n.anchor.path().to_string())
                 .or_insert((0, n.severity));
@@ -580,6 +604,11 @@ impl Workbench {
         });
         let show_tags = display.is_none();
         let agent_filter = self.lenses.agent_only && release_filter.is_none();
+        let session_filter = self.checkpoints.session_filter.clone().and_then(|id| {
+            let report = self.checkpoints_complete()?;
+            let row = report.rows.iter().find(|row| row.id == id)?;
+            Some(row.agent.clone().unwrap_or_else(|| "Unknown agent".into()))
+        });
         let (done, total) = full.map_or_else(
             || (0, display.map_or(0, |d| d.snapshot.patch.files.len())),
             |a| a.progress,
@@ -841,6 +870,35 @@ impl Workbench {
                         ),
                 )
             })
+            .when_some(session_filter, |d, agent| {
+                d.child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap(SPACE_4)
+                        .px(SPACE_12)
+                        .pb(SPACE_8)
+                        .ty(Ty::Caption)
+                        .text_color(skin.tone_ink(Tone::Accent, skin.ground(ground)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_ellipsis()
+                                .child(format!("Only files in session: {agent}")),
+                        )
+                        .child(
+                            button("session-filter-clear", "Clear", skin)
+                                .a11y_label("Clear checkpoint session filter")
+                                .style(ButtonStyle::Quiet)
+                                .on(ground)
+                                .tooltip(
+                                    "Stop showing only files touched by this checkpoint session",
+                                )
+                                .on_click(cx.listener(|a, _, _, c| a.filter_checkpoint(None, c))),
+                        ),
+                )
+            })
             .when(rows.is_empty(), |d| {
                 d.child(crate::design::empty(
                     "no-files",
@@ -848,6 +906,8 @@ impl Workbench {
                         "All files reviewed."
                     } else if total == 0 {
                         "No changed files."
+                    } else if self.checkpoints.session_filter.is_some() {
+                        "No diff files match this checkpoint session."
                     } else if self.lenses.agent_only {
                         "No files touched by agent-tagged commits match."
                     } else {
@@ -911,7 +971,7 @@ impl Workbench {
                     if changed_since_review {
                         tooltip.push_str("\nChanged since reviewed");
                     }
-                    let (agent, moved_lines, folded, format_only, noise_open) = row
+                    let (agent, session, moved_lines, folded, format_only, noise_open) = row
                         .file
                         .as_ref()
                         .filter(|_| show_tags)
@@ -920,13 +980,14 @@ impl Workbench {
                             let folded = app.folded(id, None);
                             (
                                 app.agent_file(id),
+                                file.is_some_and(|f| app.checkpoint_touches(&f.display_path())),
                                 app.moved_lines(id),
                                 folded,
                                 file.is_some_and(|f| app.format_only_file(f)),
                                 app.noise_file(id) && !folded,
                             )
                         })
-                        .unwrap_or((false, 0, false, false, false));
+                        .unwrap_or((false, false, 0, false, false, false));
                     let spec = FileRow {
                         scope: scope.clone(),
                         index,
@@ -958,6 +1019,7 @@ impl Workbench {
                             .and_then(|(f, s)| line_counts(f.content, s.added, s.removed)),
                         kind: file.map(|f| f.kind),
                         agent,
+                        session,
                         moved_lines,
                         folded,
                         format_only,
@@ -1132,6 +1194,7 @@ mod tests {
             counts: Some((1, 1)),
             kind: Some(ChangeKind::Modified),
             agent: false,
+            session: false,
             moved_lines: 0,
             folded: false,
             format_only: false,

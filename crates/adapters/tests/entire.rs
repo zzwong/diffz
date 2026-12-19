@@ -2346,3 +2346,270 @@ fn findings_and_discussions_never_change_the_saved_review() {
     cancelled.cancel();
     assert!(services.findings(&target, cancelled).is_err());
 }
+
+#[test]
+#[cfg(unix)]
+fn checkpoints_list_range_files_and_opaque_ids_without_transcripts() {
+    use diffz_core::review_details::{CHECKPOINT_ANNOTATION_TITLE, CheckpointStatus};
+    let (dir, reader) = fixture("normal");
+    let snapshot = capture(&reader, CHANGE).unwrap();
+    let target = snapshot.remote.clone().unwrap();
+    let report = reader
+        .checkpoints(&target, Cancellation::default())
+        .unwrap();
+    assert_eq!(
+        report.status,
+        CheckpointStatus::Available { capped_at: None }
+    );
+    assert!(report.is_complete());
+    assert_eq!(report.status_line(), None);
+    assert_eq!(report.rows.len(), 2);
+    let first = &report.rows[0];
+    assert_eq!(first.id, "cp_session_one");
+    assert_eq!(first.agent.as_deref(), Some("Claude Code"));
+    assert_eq!(first.created_at.as_deref(), Some("2026-11-08T10:15:00Z"));
+    assert_eq!(first.commit, "b".repeat(40));
+    assert_eq!(first.files, ["data.json", "new.txt", "outside/notes.md"]);
+    assert_eq!(first.session_count, Some(2));
+    let second = &report.rows[1];
+    assert_eq!(second.id, "2026-12/session:a1b2");
+    assert_eq!(second.commit, "d".repeat(40));
+    assert_eq!(second.files, ["new.txt", "run.sh", "other/outside.rs"]);
+    let paths: Vec<String> = snapshot
+        .patch
+        .files
+        .iter()
+        .map(diffz_core::patch::FileChange::display_path)
+        .collect();
+    let diff: std::collections::HashSet<&str> = paths.iter().map(String::as_str).collect();
+    assert_eq!(
+        report.files_in_diff(&diff),
+        ["data.json", "new.txt", "run.sh"]
+    );
+    assert_eq!(
+        report.files_outside_diff(&diff),
+        ["other/outside.rs", "outside/notes.md"]
+    );
+    let annotations = report.file_annotations(&snapshot);
+    assert_eq!(annotations.len(), 3);
+    assert!(
+        annotations
+            .iter()
+            .all(|a| a.title == CHECKPOINT_ANNOTATION_TITLE
+                && a.severity == diffz_core::annotation::Severity::Note
+                && a.source == "entire")
+    );
+    let debug = format!("{report:?}");
+    for private in [
+        "PRIVATE CHECKPOINT PROMPT",
+        "PRIVATE CHECKPOINT SUMMARY",
+        "PRIVATE CHECKPOINT TRANSCRIPT",
+        "PRIVATE MESSAGE",
+        "BODY TEXT MUST NOT APPEAR",
+    ] {
+        assert!(!debug.contains(private), "{private}");
+    }
+    let calls = request_log(&dir);
+    let endpoints: Vec<_> = calls
+        .iter()
+        .filter_map(|call| call["args"][6].as_str())
+        .collect();
+    assert!(
+        endpoints
+            .iter()
+            .any(|e| e == &"/api/v1/repos/01JBBBBBBBBBBBBBBBBBBBBBBB/checkpoint-status")
+    );
+    assert!(endpoints.iter().any(|e| {
+        e.starts_with("/api/v1/git/repos/01JBBBBBBBBBBBBBBBBBBBBBBB/commits?")
+            && e.contains("ref=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+            && e.contains("notRef=cccccccccccccccccccccccccccccccccccccccc")
+    }));
+    assert!(
+        endpoints
+            .iter()
+            .any(|e| e == &"/api/v1/repos/01JBBBBBBBBBBBBBBBBBBBBBBB/checkpoints?limit=50")
+    );
+    assert!(
+        calls
+            .iter()
+            .filter(|c| c["args"][0] == "api")
+            .all(|c| c["args"][5] == "GET")
+    );
+    assert!(
+        calls
+            .iter()
+            .filter(|c| c["args"][6]
+                .as_str()
+                .is_some_and(|e| e.contains("/checkpoints")))
+            .all(|c| c["api_origin"] == "https://aws-eu-west-1.api.entire.io")
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn checkpoint_status_and_permission_404_are_inaccessible_while_other_failures_are_unavailable() {
+    use diffz_core::review_details::CheckpointStatus;
+    let (dir, reader) = fixture("normal");
+    let target = capture(&reader, CHANGE).unwrap().remote.unwrap();
+    for scenario in [
+        "checkpoint-status-no-access",
+        "checkpoint-status-denied",
+        "checkpoint-status-permission-404",
+        "checkpoints-denied",
+        "checkpoints-permission-404",
+    ] {
+        std::fs::write(dir.path().join("scenario"), scenario).unwrap();
+        let report = reader
+            .checkpoints(&target, Cancellation::default())
+            .unwrap();
+        assert_eq!(report.status, CheckpointStatus::Inaccessible, "{scenario}");
+        assert!(report.rows.is_empty(), "{scenario}");
+        assert!(!report.is_complete(), "{scenario}");
+        assert_eq!(
+            report.status_line().as_deref(),
+            Some("Checkpoint storage is not accessible to you."),
+            "{scenario}"
+        );
+        assert!(
+            report
+                .file_annotations(&capture(&reader, CHANGE).unwrap())
+                .is_empty()
+        );
+    }
+    for scenario in [
+        "checkpoints-not-found",
+        "checkpoints-500",
+        "checkpoint-status-500",
+        "checkpoints-malformed",
+    ] {
+        std::fs::write(dir.path().join("scenario"), scenario).unwrap();
+        let report = reader
+            .checkpoints(&target, Cancellation::default())
+            .unwrap();
+        assert!(
+            matches!(report.status, CheckpointStatus::Unavailable(_)),
+            "{scenario}: {:?}",
+            report.status
+        );
+        assert!(report.rows.is_empty(), "{scenario}");
+        assert!(!report.is_complete(), "{scenario}");
+        assert_eq!(
+            report.status_line().as_deref(),
+            Some("Checkpoints unavailable"),
+            "{scenario}"
+        );
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn checkpoint_empty_capped_and_cancelled_reads_are_explicit() {
+    use diffz_core::review_details::CheckpointStatus;
+    let (dir, reader) = fixture("normal");
+    let target = capture(&reader, CHANGE).unwrap().remote.unwrap();
+    std::fs::write(dir.path().join("scenario"), "checkpoints-empty").unwrap();
+    let empty = reader
+        .checkpoints(&target, Cancellation::default())
+        .unwrap();
+    assert_eq!(
+        empty.status,
+        CheckpointStatus::Available { capped_at: None }
+    );
+    assert!(empty.rows.is_empty());
+    assert_eq!(
+        empty.status_line().as_deref(),
+        Some(
+            "Entire reports no checkpoints for these commits. This does not rule out unrecorded work."
+        )
+    );
+    std::fs::write(dir.path().join("scenario"), "checkpoints-cap").unwrap();
+    let capped = reader
+        .checkpoints(&target, Cancellation::default())
+        .unwrap();
+    assert_eq!(
+        capped.status,
+        CheckpointStatus::Available {
+            capped_at: Some(50)
+        }
+    );
+    assert_eq!(capped.rows.len(), 50);
+    assert_eq!(capped.status_line().as_deref(), Some("Result capped at 50"));
+
+    std::fs::write(dir.path().join("scenario"), "checkpoints-wait").unwrap();
+    let cancel = Cancellation::default();
+    let (worker_cancel, reader2, target2) = (cancel.clone(), reader.clone(), target.clone());
+    let worker = std::thread::spawn(move || reader2.checkpoints(&target2, worker_cancel));
+    wait_for(&dir.path().join("checkpoints-waiting"));
+    let cancelled = std::time::Instant::now();
+    cancel.cancel();
+    let result = worker.join().unwrap();
+    assert!(
+        cancelled.elapsed() < std::time::Duration::from_secs(1),
+        "cancellation did not stop the checkpoint read promptly"
+    );
+    assert!(
+        result.unwrap_err().to_string().contains("cancelled"),
+        "a cancelled checkpoint read must not look like an empty result"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn checkpoint_service_is_lazy_nonpersisting_and_respects_cancellation() {
+    use diffz_adapters::service::Services;
+    use diffz_core::provider::{OpenRequest, WorkbenchServices};
+    use std::sync::Arc;
+    let (dir, reader) = fixture("normal");
+    let mut services = Services::new(&dir.path().join("service-state"), false).unwrap();
+    services.register(Arc::new(EntireProvider::new(Some(Arc::new(reader)))), false);
+    let opened = services
+        .open(
+            OpenRequest::Remote {
+                provider: ProviderId::ENTIRE,
+                address: CHANGE.into(),
+            },
+            Cancellation::default(),
+        )
+        .unwrap();
+    let target = opened.snapshot.remote.clone().unwrap();
+    let before = serde_json::to_string(&opened.snapshot).unwrap();
+    let report = services
+        .checkpoints(&target, Cancellation::default())
+        .unwrap();
+    assert_eq!(report.rows.len(), 2);
+    let resumed = services
+        .open(
+            OpenRequest::Resume(opened.snapshot.id.clone()),
+            Cancellation::default(),
+        )
+        .unwrap();
+    assert_eq!(serde_json::to_string(&resumed.snapshot).unwrap(), before);
+    let state = dir.path().join("service-state");
+    for entry in std::fs::read_dir(&state).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            let bytes = std::fs::read(&path).unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            for private in [
+                "PRIVATE CHECKPOINT PROMPT",
+                "PRIVATE CHECKPOINT SUMMARY",
+                "PRIVATE CHECKPOINT TRANSCRIPT",
+                "cp_session_one",
+            ] {
+                assert!(
+                    !text.contains(private),
+                    "{private} was persisted in {path:?}"
+                );
+            }
+        }
+    }
+    let cancelled = Cancellation::default();
+    cancelled.cancel();
+    assert!(services.checkpoints(&target, cancelled).is_err());
+    std::fs::write(dir.path().join("scenario"), "moving").unwrap();
+    assert!(
+        services
+            .checkpoints(&target, Cancellation::default())
+            .is_err()
+    );
+}

@@ -1,9 +1,13 @@
 use crate::{
+    annotation::{Anchor, Annotation, Severity},
     domain::{FileId, Side, Snapshot, SourcePoint, ThreadComment},
     patch::{RowKind, SideRows},
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, ops::Range};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 pub mod description;
 mod suggestions;
@@ -221,6 +225,143 @@ impl AgentSession {
         short
     }
 }
+/// How much of a Change's checkpoint list could be read. Only `Available` permits
+/// interpreting an empty list; accessible storage with no rows is still not proof
+/// that no agent work happened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckpointStatus {
+    Available { capped_at: Option<usize> },
+    Inaccessible,
+    Unavailable(String),
+}
+
+/// One checkpoint linked to a commit in the reviewed range. Display-only and held
+/// in memory: it never carries a prompt, summary, transcript or arbitrary payload,
+/// and is never written to a saved Snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckpointRow {
+    pub id: String,
+    pub agent: Option<String>,
+    pub created_at: Option<String>,
+    pub commit: String,
+    /// Bounded, sanitized repo-relative paths touched by this checkpoint.
+    pub files: Vec<String>,
+    pub session_count: Option<u32>,
+}
+
+/// The bounded result of an on-demand checkpoint read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckpointReport {
+    pub status: CheckpointStatus,
+    pub rows: Vec<CheckpointRow>,
+}
+
+impl CheckpointReport {
+    pub fn unavailable(reason: impl Into<String>) -> Self {
+        Self {
+            status: CheckpointStatus::Unavailable(reason.into()),
+            rows: vec![],
+        }
+    }
+
+    pub fn inaccessible() -> Self {
+        Self {
+            status: CheckpointStatus::Inaccessible,
+            rows: vec![],
+        }
+    }
+
+    pub fn is_complete(&self) -> bool {
+        matches!(self.status, CheckpointStatus::Available { .. })
+    }
+
+    pub fn status_line(&self) -> Option<String> {
+        match &self.status {
+            CheckpointStatus::Inaccessible => {
+                Some("Checkpoint storage is not accessible to you.".into())
+            }
+            CheckpointStatus::Unavailable(_) => Some("Checkpoints unavailable".into()),
+            CheckpointStatus::Available {
+                capped_at: Some(n),
+            } => Some(format!("Result capped at {n}")),
+            CheckpointStatus::Available { capped_at: None } if self.rows.is_empty() => Some(
+                "Entire reports no checkpoints for these commits. This does not rule out unrecorded work."
+                    .into(),
+            ),
+            CheckpointStatus::Available { capped_at: None } => None,
+        }
+    }
+
+    /// Distinct files touched by listed checkpoints that are also in the diff.
+    pub fn files_in_diff(&self, diff_paths: &HashSet<&str>) -> Vec<String> {
+        self.collect_files(|path| diff_paths.contains(path))
+    }
+
+    /// Distinct files touched by listed checkpoints that are outside the diff.
+    pub fn files_outside_diff(&self, diff_paths: &HashSet<&str>) -> Vec<String> {
+        self.collect_files(|path| !diff_paths.contains(path))
+    }
+
+    fn collect_files(&self, keep: impl Fn(&str) -> bool) -> Vec<String> {
+        const REPORT_FILE_LIMIT: usize = 256;
+        let mut files = std::collections::BTreeSet::new();
+        for row in &self.rows {
+            for path in &row.files {
+                if keep(path) {
+                    files.insert(path.clone());
+                    if files.len() >= REPORT_FILE_LIMIT {
+                        return files.into_iter().collect();
+                    }
+                }
+            }
+        }
+        files.into_iter().collect()
+    }
+
+    /// File-level annotations for diff files touched by listed checkpoints. Only a
+    /// complete `Available` report produces any; failed or inaccessible reads never
+    /// mark files as untouched or unrecorded.
+    pub fn file_annotations(&self, snapshot: &Snapshot) -> Vec<Annotation> {
+        if !self.is_complete() {
+            return vec![];
+        }
+        let touched: HashSet<&str> = self
+            .rows
+            .iter()
+            .flat_map(|row| row.files.iter().map(String::as_str))
+            .collect();
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for file in &snapshot.patch.files {
+            let path = file.display_path();
+            if !touched.contains(path.as_str()) || !seen.insert(path.clone()) {
+                continue;
+            }
+            let anchor = Anchor::File { path };
+            // Recheck against the displayed snapshot before attaching a note.
+            if !snapshot
+                .patch
+                .files
+                .iter()
+                .any(|f| f.display_path() == anchor.path())
+            {
+                continue;
+            }
+            out.push(Annotation {
+                anchor,
+                severity: Severity::Note,
+                title: CHECKPOINT_ANNOTATION_TITLE.into(),
+                body: None,
+                source: crate::discussion::SOURCE.into(),
+            });
+        }
+        out
+    }
+}
+
+/// Title used for the file-level note attached by checkpoint reports.
+pub const CHECKPOINT_ANNOTATION_TITLE: &str = "Touched by an agent session";
+
 /// Per path, the attributed head lines, or `None` where the blame could not be read.
 pub type BlameRead = std::collections::BTreeMap<String, Option<Vec<Blamed>>>;
 /// A blame range's release index is meaningful only for this exact release list.

@@ -460,6 +460,26 @@ impl WorkbenchServices for Services {
         }
         Ok(result)
     }
+    fn checkpoints(
+        &self,
+        target: &RemoteTarget,
+        cancel: Cancellation,
+    ) -> std::result::Result<diffz_core::review_details::CheckpointReport, ServiceError> {
+        let _permit = self
+            .permit(&cancel)
+            .map_err(|e| ServiceError::from(e.to_string()))?;
+        if cancel.cancelled() {
+            return Err("Checkpoint read cancelled".into());
+        }
+        let result = self
+            .provider_for(&target.provider)
+            .and_then(|p| p.checkpoints(target, cancel.clone()))
+            .map_err(|e| ServiceError::from(e.to_string()))?;
+        if cancel.cancelled() {
+            return Err("Checkpoint read cancelled".into());
+        }
+        Ok(result)
+    }
 
     fn source_lines(
         &self,

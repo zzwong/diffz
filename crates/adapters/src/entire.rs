@@ -20,6 +20,7 @@ use serde_json::{Value, value::RawValue};
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Duration};
 
 mod approvals;
+mod checkpoints;
 mod discussions;
 mod findings;
 pub use discussions::{
@@ -400,15 +401,13 @@ impl EntireReader {
     }
     /// A read that a lagging replica or a rate limit can delay. Before it is
     /// sent again, `current` says whether it is still wanted; `None` means it was not.
-    fn read(
+    fn read_request(
         &self,
         login: &Login,
         origin: Option<&str>,
         endpoint: &str,
-        cancel: Cancellation,
         limit: usize,
-        current: &mut dyn FnMut() -> Result<bool>,
-    ) -> Result<Option<Vec<u8>>> {
+    ) -> Result<ProcessRequest> {
         if !endpoint.starts_with("/api/v1/")
             || endpoint.contains(['\r', '\n', '\\', '{', '}'])
             || url::Url::parse(endpoint).is_ok()
@@ -437,6 +436,18 @@ impl EntireReader {
                 .insert("ENTIRE_API_BASE_URL".into(), origin.into());
         }
         request.stdout_limit = limit.min(MAX_RESPONSE);
+        Ok(request)
+    }
+    fn read(
+        &self,
+        login: &Login,
+        origin: Option<&str>,
+        endpoint: &str,
+        cancel: Cancellation,
+        limit: usize,
+        current: &mut dyn FnMut() -> Result<bool>,
+    ) -> Result<Option<Vec<u8>>> {
+        let request = self.read_request(login, origin, endpoint, limit)?;
         failure::retrying(&cancel, current, || {
             let output = Runner::run(request.clone(), cancel.clone())?;
             // Entire --include writes the status line and headers to stderr, unlike gh.
@@ -449,6 +460,30 @@ impl EntireReader {
                 _ => Err("Entire API read failed. Check entire login, CLI 0.12.2 or newer, and network access.".into()),
             }
         })
+    }
+    /// Like `request_limited`, but keeps a classified HTTP failure so an on-demand
+    /// checkpoint read can tell inaccessible storage from an unavailable service.
+    fn request_failure(
+        &self,
+        login: &Login,
+        origin: Option<&str>,
+        endpoint: &str,
+        cancel: Cancellation,
+        limit: usize,
+    ) -> Result<std::result::Result<Vec<u8>, Failure>> {
+        let request = self.read_request(login, origin, endpoint, limit)?;
+        let attempt = failure::retrying_typed(&cancel, &mut || Ok(true), || {
+            let output = Runner::run(request.clone(), cancel.clone())?;
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            match failure::last_response(&stderr) {
+                Some((200..=299, _)) if output.status.success() => Ok(Ok(output.stdout)),
+                Some((status @ 300.., headers)) => {
+                    Ok(Err(Failure::read(status, headers, &output.stdout)))
+                }
+                _ => Err("Entire API read failed. Check entire login, CLI 0.12.2 or newer, and network access.".into()),
+            }
+        })?;
+        attempt.ok_or_else(|| "Entire stopped a read that was still wanted".into())
     }
     fn json(
         &self,
@@ -1588,6 +1623,13 @@ impl ReviewProvider for EntireProvider {
         cancel: Cancellation,
     ) -> Result<Vec<diffz_core::trail::ApprovalEvent>> {
         self.reader()?.approvals(target, cancel)
+    }
+    fn checkpoints(
+        &self,
+        target: &RemoteTarget,
+        cancel: Cancellation,
+    ) -> Result<diffz_core::review_details::CheckpointReport> {
+        self.reader()?.checkpoints(target, cancel)
     }
     fn trail_changes(
         &self,

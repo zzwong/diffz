@@ -82,11 +82,13 @@ fn review_summary(snapshot: &Snapshot) -> (&'static str, String) {
 impl Workbench {
     /// The kinds the open review has.
     pub(crate) fn available_kinds(&self) -> &'static [ContextKind] {
-        kinds_for(
-            self.active
-                .as_ref()
-                .is_some_and(|a| a.snapshot.overview.sessions.is_some()),
-        )
+        kinds_for(self.active.as_ref().is_some_and(|a| {
+            a.snapshot.overview.sessions.is_some()
+                || a.snapshot
+                    .remote
+                    .as_ref()
+                    .is_some_and(|r| r.provider == ProviderId::ENTIRE)
+        }))
     }
 
     /// The kind on show: the chosen one, or Description when the review lacks it.
