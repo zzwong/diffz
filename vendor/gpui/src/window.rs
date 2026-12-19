@@ -1581,7 +1581,7 @@ pub struct Window {
     mouse_window_position: Point<Pixels>,
     /// Glyph atlas keys first rasterized while magnified, grouped by raster scale bits, so
     /// the scales a settled window no longer draws at can be evicted.
-    magnified_glyph_keys: FxHashMap<u32, Vec<AtlasKey>>,
+    magnified_glyph_keys: FxHashMap<u32, FxHashSet<AtlasKey>>,
     pub(crate) bounds_observers: SingleSubscriberSet<AnyObserver>,
     appearance: WindowAppearance,
     pub(crate) appearance_observers: SingleSubscriberSet<AnyObserver>,
@@ -3981,7 +3981,7 @@ impl Window {
             if *scale_bits == current {
                 return true;
             }
-            for key in keys.drain(..) {
+            for key in keys.drain() {
                 if let AtlasKey::Glyph(params) = &key {
                     glyph_cache.entries.remove(params);
                 }
@@ -6051,13 +6051,10 @@ impl Window {
         )?;
         if !was_cached && result.1.is_some() && self.paint_magnification != 1.0 {
             let key: AtlasKey = params.clone().into();
-            let keys = self
-                .magnified_glyph_keys
+            self.magnified_glyph_keys
                 .entry(params.scale_factor.to_bits())
-                .or_default();
-            if !keys.contains(&key) {
-                keys.push(key);
-            }
+                .or_default()
+                .insert(key);
         }
         Ok(result)
     }
@@ -12766,7 +12763,7 @@ mod tests {
                 window.set_magnification_live(true);
                 window
                     .magnified_glyph_keys
-                    .insert(2.0_f32.to_bits(), Vec::new());
+                    .insert(2.0_f32.to_bits(), Default::default());
                 window.set_magnification_live_raster_exact(true);
                 window.begin_magnified_paint();
                 assert_eq!(window.paint_raster_magnification, 5.);

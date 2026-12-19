@@ -29,8 +29,9 @@ The pinned `PlatformWindow` trait exposes `supports_activation_token` and
 `activate_with_token`; the Wayland backend implements both. Startup tokens
 continue to be consumed by the first toplevel window.
 Magnification is adapted to 0.3.0's per-window glyph cache and atlas-invalidation
-rules, and `ShapedGlyphs` keeps native glyph order and positions when bidi text
-is split into visual runs.
+rules. Live raster eviction currently tracks glyphs, not SVG tiles, matching the
+previous fork. `ShapedGlyphs` keeps native glyph order and positions when bidi
+text is split into visual runs.
 
 ### Verify vendored sources
 
@@ -77,15 +78,16 @@ revision); they are not vendored.
 ### 1.0.0 / 0.3.0 validation
 
 On Linux, formatting, `scripts/check.sh core`, all-feature and strict
-all-target Clippy, the UI library suite (1054 passed, two ignored), the UI
-integration and `design_debt` suites, `cargo-deny`, the vendored replay and
-replay-fixture tests, `bazel-vendor-linux.py --check`, the Cranelift generator
-verification, and the activation qualification script passed. The vendored
-GPUI library tests passed 576 with two ignored when run with `test-support`
-and temporary upstream font fixtures, including the magnification, activation,
-accessibility, overlay and bidi regressions. The vendored Linux tests passed
-72. The activation qualification exercised all four Wayland activation tests
-and both isolated backend feature configurations.
+all-target Clippy, the UI library suite (`diffz-ui --lib`: 1,054 passed, two
+ignored), full `diffz-ui --tests` (1,106 passed, including 52 integration tests
+and `design_debt`), `cargo-deny`, the vendored replay and replay-fixture tests,
+`bazel-vendor-linux.py --check`, the Cranelift generator verification, and the
+activation qualification script passed. The vendored GPUI library tests passed
+576 with two ignored when run with `test-support` and temporary upstream font
+fixtures, including the magnification, activation, accessibility, overlay and
+bidi regressions. The vendored Linux tests passed 72. The activation
+qualification exercised all four Wayland activation tests and both isolated
+backend feature configurations.
 
 The full Python fixture suite ran on Fedora 44: the qualification, Bazel
 boundary and Linux release-workflow cases all passed; the Debian packaging

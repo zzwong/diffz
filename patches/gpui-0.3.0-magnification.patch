@@ -1055,7 +1055,7 @@ index b9f2d82..a269b4e 100644
 +    }
 +}
 diff --git a/vendor/gpui/src/window.rs b/vendor/gpui/src/window.rs
-index 468f71a..f86d7c5 100644
+index 468f71a..727b446 100644
 --- a/vendor/gpui/src/window.rs
 +++ b/vendor/gpui/src/window.rs
 @@ -14,13 +14,14 @@ use crate::{
@@ -1098,7 +1098,7 @@ index 468f71a..f86d7c5 100644
 +    mouse_window_position: Point<Pixels>,
 +    /// Glyph atlas keys first rasterized while magnified, grouped by raster scale bits, so
 +    /// the scales a settled window no longer draws at can be evicted.
-+    magnified_glyph_keys: FxHashMap<u32, Vec<AtlasKey>>,
++    magnified_glyph_keys: FxHashMap<u32, FxHashSet<AtlasKey>>,
      pub(crate) bounds_observers: SingleSubscriberSet<AnyObserver>,
      appearance: WindowAppearance,
      pub(crate) appearance_observers: SingleSubscriberSet<AnyObserver>,
@@ -1280,7 +1280,7 @@ index 468f71a..f86d7c5 100644
 +            if *scale_bits == current {
 +                return true;
 +            }
-+            for key in keys.drain(..) {
++            for key in keys.drain() {
 +                if let AtlasKey::Glyph(params) = &key {
 +                    glyph_cache.entries.remove(params);
 +                }
@@ -1508,7 +1508,7 @@ index 468f71a..f86d7c5 100644
              let content_mask = self.snapped_content_mask();
  
              if subpixel_rendering {
-@@ -5742,6 +6037,31 @@ impl Window {
+@@ -5742,6 +6037,28 @@ impl Window {
          Ok(())
      }
  
@@ -1526,13 +1526,10 @@ index 468f71a..f86d7c5 100644
 +        )?;
 +        if !was_cached && result.1.is_some() && self.paint_magnification != 1.0 {
 +            let key: AtlasKey = params.clone().into();
-+            let keys = self
-+                .magnified_glyph_keys
++            self.magnified_glyph_keys
 +                .entry(params.scale_factor.to_bits())
-+                .or_default();
-+            if !keys.contains(&key) {
-+                keys.push(key);
-+            }
++                .or_default()
++                .insert(key);
 +        }
 +        Ok(result)
 +    }
@@ -1540,7 +1537,7 @@ index 468f71a..f86d7c5 100644
      fn should_use_subpixel_rendering(&self, font_id: FontId, font_size: Pixels) -> bool {
          // Checked first because it's cheap, while some platforms lock the window to read its
          // background appearance, and this runs for every glyph.
-@@ -5780,7 +6100,8 @@ impl Window {
+@@ -5780,7 +6097,8 @@ impl Window {
      ) -> Result<()> {
          self.invalidator.debug_assert_paint();
  
@@ -1550,7 +1547,7 @@ index 468f71a..f86d7c5 100644
          let glyph_origin = origin.scale(scale_factor);
          let integer_origin = glyph_origin.map(|c| ScaledPixels(round_half_toward_zero(c.0)));
          let params = RenderGlyphParams {
-@@ -5794,14 +6115,15 @@ impl Window {
+@@ -5794,14 +6112,15 @@ impl Window {
              dilation: 0,
          };
  
@@ -1573,7 +1570,7 @@ index 468f71a..f86d7c5 100644
              let content_mask = self.snapped_content_mask();
              let opacity = self.element_opacity();
  
-@@ -5850,12 +6172,18 @@ impl Window {
+@@ -5850,12 +6169,18 @@ impl Window {
  
          let element_opacity = self.element_opacity();
          let bounds = self.snap_bounds(bounds);
@@ -1595,7 +1592,7 @@ index 468f71a..f86d7c5 100644
          };
  
          let Some(tile) =
-@@ -5871,16 +6199,17 @@ impl Window {
+@@ -5871,16 +6196,17 @@ impl Window {
              return Ok(());
          };
          let content_mask = self.snapped_content_mask();
@@ -1616,7 +1613,7 @@ index 468f71a..f86d7c5 100644
          };
          let final_bounds = svg_bounds
              .map_origin(|value| ScaledPixels(round_half_toward_zero(value.0)))
-@@ -6606,6 +6935,7 @@ impl Window {
+@@ -6606,6 +6932,7 @@ impl Window {
          #[cfg(feature = "profiler")]
          self.window_profiler.begin_input(event.kind_name());
          let update_count_before = self.invalidator.update_count();
@@ -1624,7 +1621,7 @@ index 468f71a..f86d7c5 100644
          // Track input modality for focus-visible styling and hover suppression.
          // Hover is suppressed during keyboard modality so that keyboard navigation
          // doesn't show hover highlights on the item under the mouse cursor.
-@@ -8103,7 +8433,8 @@ impl Window {
+@@ -8103,7 +8430,8 @@ impl Window {
          match request.action {
              accesskit::Action::Click => {
                  if let Some(bounds) = self.a11y.node_bounds.get(&request.target_node).copied() {
@@ -1634,7 +1631,7 @@ index 468f71a..f86d7c5 100644
                      let mouse_down = PlatformInput::MouseDown(crate::MouseDownEvent {
                          button: MouseButton::Left,
                          position: center,
-@@ -8944,6 +9275,7 @@ mod tests {
+@@ -8944,6 +9272,7 @@ mod tests {
          WindowAppearance, WindowBounds, WindowOptions, canvas, div, hsla, point,
          prelude::FluentBuilder as _, px, size,
      };
@@ -1642,7 +1639,7 @@ index 468f71a..f86d7c5 100644
  
      #[gpui::test]
      fn external_activation_dispatches_exactly_once_without_claiming_focus(
-@@ -12311,6 +12643,280 @@ mod tests {
+@@ -12311,6 +12640,280 @@ mod tests {
              .collect::<SmallVec<[image::Frame; 1]>>();
          Arc::new(RenderImage::new(frames))
      }
@@ -1769,7 +1766,7 @@ index 468f71a..f86d7c5 100644
 +                window.set_magnification_live(true);
 +                window
 +                    .magnified_glyph_keys
-+                    .insert(2.0_f32.to_bits(), Vec::new());
++                    .insert(2.0_f32.to_bits(), Default::default());
 +                window.set_magnification_live_raster_exact(true);
 +                window.begin_magnified_paint();
 +                assert_eq!(window.paint_raster_magnification, 5.);

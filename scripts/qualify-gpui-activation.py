@@ -40,7 +40,10 @@ def declared_dependencies(repo, vendor_paths):
         for table in tables:
             for section in ("dependencies", "dev-dependencies", "build-dependencies"):
                 for key, dependency in table.get(section, {}).items():
-                    names.add(dependency.get("package", key))
+                    if isinstance(dependency, dict):
+                        names.add(dependency.get("package", key))
+                    else:
+                        names.add(key)
     return declared
 
 

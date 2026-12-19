@@ -11,7 +11,7 @@ or compiler profile.
 Pinned rules_rust 0.74.0 renders `BUILD.bazel` into this path dependency while
 regenerating its dependency graph. Once that file exists, a root-package
 `glob(["vendor/gpui_platform_linux/src/**/*.rs"])` cannot cross the new package
-boundary. The old root label `//:vendor/gpui-platform-linux/Cargo.toml` is also invalid.
+boundary. The old root label `//:vendor/gpui_platform_linux/Cargo.toml` is also invalid.
 Previously materialized outputs can conceal this fresh-checkout failure.
 
 The checked-in `vendor/gpui_platform_linux/BUILD.bazel` makes the boundary explicit

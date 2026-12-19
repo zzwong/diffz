@@ -126,6 +126,39 @@ class VendorStagingTests(unittest.TestCase):
                         qualification.qualify(self.repo)
                     run.assert_not_called()
 
+    def test_declared_dependencies_reads_table_and_string_specs(self):
+        crate = self.repo / "vendor/strings"
+        crate.mkdir(parents=True)
+        (crate / "Cargo.toml").write_text(
+            '[package]\nname = "strings"\n'
+            '[dependencies]\nplain = "1"\naliased = { package = "real-alias", version = "1" }\n'
+            '[dev-dependencies]\ndevdep = "1"\n'
+            '[build-dependencies]\nbuilddep = { version = "1" }\n'
+            '[target.\'cfg(unix)\'.dependencies]\ntargetdep = "1"\n'
+            '[target.\'cfg(windows)\'.dev-dependencies]\n'
+            'targetdev = { package = "target-real", version = "1" }\n'
+        )
+        other = self.repo / "vendor/other"
+        other.mkdir(parents=True)
+        (other / "Cargo.toml").write_text('[package]\nname = "other"\n')
+        declared = qualification.declared_dependencies(
+            self.repo, [Path("vendor/strings"), Path("vendor/other")]
+        )
+        self.assertEqual(
+            declared,
+            {
+                "other": set(),
+                "strings": {
+                    "plain",
+                    "real-alias",
+                    "devdep",
+                    "builddep",
+                    "targetdep",
+                    "target-real",
+                },
+            },
+        )
+
 
 class LockedGraphTests(unittest.TestCase):
     def setUp(self):
@@ -156,6 +189,16 @@ class LockedGraphTests(unittest.TestCase):
         candidate["package"][0]["dependencies"] = ["dependency"]
         with self.assertRaises(RuntimeError):
             qualification.verify_lock(self.seed, candidate)
+
+    def test_declared_dependency_edge_is_allowed_but_new_packages_are_rejected(self):
+        candidate = copy.deepcopy(self.seed)
+        candidate["package"][0]["dependencies"] = ["dependency"]
+        qualification.verify_lock(self.seed, candidate, {"app": {"dependency"}})
+        candidate["package"].append({"name": "new", "version": "1.0"})
+        with self.assertRaisesRegex(RuntimeError, "Qualification changed a locked package"):
+            qualification.verify_lock(
+                self.seed, candidate, {"app": {"dependency"}, "new": {"dependency"}}
+            )
 
     def test_pruned_edge_and_version_shorthand_are_allowed(self):
         self.seed["package"][0]["dependencies"] = ["dependency 2.0"]
