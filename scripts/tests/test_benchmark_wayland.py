@@ -55,3 +55,75 @@ class IsolationTests(unittest.TestCase):
                     WAYLAND.gpu_activity(1)
                 fd.write_text("drm-driver:\tamdgpu\ndrm-engine-gfx:\t1234 ns\n")
                 self.assertEqual(WAYLAND.gpu_activity(1)["engine_ns"], 1234)
+
+
+class PortalDocTeardownTests(unittest.TestCase):
+    def test_unmount_skips_absent_doc(self):
+        with tempfile.TemporaryDirectory() as root:
+            with mock.patch.object(WAYLAND.subprocess, "run") as run:
+                WAYLAND.unmount_portal_doc(Path(root))
+            run.assert_not_called()
+
+    def test_unmount_uses_fusermount3_for_existing_doc(self):
+        with tempfile.TemporaryDirectory() as root:
+            doc = Path(root) / "doc"
+            doc.mkdir()
+            with mock.patch.object(WAYLAND.subprocess, "run") as run:
+                WAYLAND.unmount_portal_doc(Path(root))
+            run.assert_called_once_with(
+                ["fusermount3", "-uz", str(doc)],
+                check=False,
+                stderr=WAYLAND.subprocess.DEVNULL,
+            )
+
+    def test_unmount_falls_back_to_fusermount(self):
+        with tempfile.TemporaryDirectory() as root:
+            doc = Path(root) / "doc"
+            doc.mkdir()
+            with mock.patch.object(WAYLAND.subprocess, "run",
+                                    side_effect=[FileNotFoundError(), None]) as run:
+                WAYLAND.unmount_portal_doc(Path(root))
+            self.assertEqual(run.call_args_list, [
+                mock.call(["fusermount3", "-uz", str(doc)], check=False,
+                          stderr=WAYLAND.subprocess.DEVNULL),
+                mock.call(["fusermount", "-uz", str(doc)], check=False,
+                          stderr=WAYLAND.subprocess.DEVNULL),
+            ])
+
+    def test_session_unmounts_doc_before_runtime_cleanup(self):
+        @contextmanager
+        def service(command, env, socket):
+            yield
+
+        seen = []
+        real_unmount = WAYLAND.unmount_portal_doc
+
+        def unmount(runtime):
+            seen.append((runtime, "doc" in os.listdir(runtime)))
+            real_unmount(runtime)
+
+        with mock.patch.object(WAYLAND, "service", service), \
+             mock.patch.object(WAYLAND, "unmount_portal_doc", unmount), \
+             mock.patch.object(WAYLAND.subprocess, "run") as run:
+            with WAYLAND.session() as env:
+                runtime = Path(env["XDG_RUNTIME_DIR"])
+                (runtime / "doc").mkdir()
+            self.assertEqual(seen, [(runtime, True)])
+            run.assert_called_once_with(
+                ["fusermount3", "-uz", str(runtime / "doc")],
+                check=False,
+                stderr=WAYLAND.subprocess.DEVNULL,
+            )
+            self.assertFalse(runtime.exists())
+
+    def test_session_skips_unmount_when_doc_absent(self):
+        @contextmanager
+        def service(command, env, socket):
+            yield
+
+        with mock.patch.object(WAYLAND, "service", service), \
+             mock.patch.object(WAYLAND.subprocess, "run") as run:
+            with WAYLAND.session() as env:
+                runtime = Path(env["XDG_RUNTIME_DIR"])
+            self.assertFalse((runtime / "doc").exists())
+        run.assert_not_called()

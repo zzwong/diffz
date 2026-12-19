@@ -48,12 +48,31 @@ def session():
         address = f"unix:path={bus}"
         env.update(XDG_RUNTIME_DIR=str(runtime), XDG_SESSION_TYPE="wayland",
                    DBUS_SESSION_BUS_ADDRESS=address, GIO_USE_VFS="local")
-        with service(["dbus-daemon", "--session", "--nofork", "--address=" + address], env, bus):
-            with service(["mutter", "--headless", "--wayland", "--no-x11",
-                          "--virtual-monitor", MONITOR, "--wayland-display", display.name],
-                         env, display):
-                # Absolute socket path. A dead compositor cannot redirect a client to wayland-0.
-                yield dict(env, WAYLAND_DISPLAY=str(display))
+        try:
+            with service(["dbus-daemon", "--session", "--nofork", "--address=" + address], env, bus):
+                with service(["mutter", "--headless", "--wayland", "--no-x11",
+                              "--virtual-monitor", MONITOR, "--wayland-display", display.name],
+                             env, display):
+                    # Absolute socket path. A dead compositor cannot redirect a client to wayland-0.
+                    yield dict(env, WAYLAND_DISPLAY=str(display))
+        finally:
+            unmount_portal_doc(runtime)
+
+
+def unmount_portal_doc(runtime):
+    """Best-effort unmount of a stale xdg-document-portal FUSE mount."""
+    # A disconnected FUSE mount fails stat() with ENOTCONN, so list instead of exists().
+    if "doc" not in os.listdir(runtime):
+        return
+    path = str(runtime / "doc")
+    for tool in ("fusermount3", "fusermount"):
+        try:
+            subprocess.run([tool, "-uz", path], check=False, stderr=subprocess.DEVNULL)
+            return
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return
 
 
 def gpu_activity(pid):

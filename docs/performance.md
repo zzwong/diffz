@@ -126,6 +126,11 @@ first. The profile script's `--malloc-trim` option sets
 `DIFFZ_PROFILE_MALLOC_TRIM`, which logs the trim return value to stderr for the
 handoff diagnostic; it does not enable or disable the production behavior.
 
+On startup, glibc Linux builds also call `mallopt(M_ARENA_MAX, 2)` to cap the
+allocator at two malloc arenas. If `MALLOC_ARENA_MAX` is set or
+`GLIBC_TUNABLES` contains `glibc.malloc.arena_max=` or
+`glibc.malloc.arena_test=`, diffz leaves the allocator configuration alone.
+
 For an A/B run, build both binaries before profiling, run main then branch in
 matching isolated sessions, and use `--compare`. The table marks changes inside the old
 run's min–max spread with `≈`. Keep isolated and historical interactive comparisons separate.
