@@ -1861,6 +1861,7 @@ dependencies = [
  "diffz-adapters",
  "diffz-core",
  "gpui-kit",
+ "gpui_platform_linux",
  "image",
  "png",
  "rusqlite",

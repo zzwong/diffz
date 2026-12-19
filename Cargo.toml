@@ -45,9 +45,9 @@ unicode-linebreak = "0.1.5"
 # Published gpui 0.3.0 plus the two recorded patches in patches/.
 gpui = { path = "vendor/gpui" }
 # X11 frame-demand scheduling (#88), detectable key repeat, direct Wayland
-# activation handoff, scale-aware X11 minimum window size, and AltGr LevelThree
-# text input. Published gpui_platform_linux 0.3.0 plus the six recorded patches
-# in patches/.
+# activation handoff, scale-aware X11 minimum window size, open_url handler
+# results, and AltGr LevelThree text input. Published gpui_platform_linux 0.3.0
+# plus the seven recorded patches in patches/.
 gpui_platform_linux = { path = "vendor/gpui_platform_linux" }
 # Vulkan-first initialization, Linux variable font weights, and a 1 MiB initial
 # instance buffer. Published gpui_renderer_wgpu 0.3.0 plus the three recorded

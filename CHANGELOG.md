@@ -85,6 +85,9 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - X11 windows on scaled displays keep the full 780×520 logical minimum size
   instead of shrinking the minimum to 390×260 at 200% scale.
+- On Linux, clicking a review link that no browser or desktop portal handler
+  accepted now says so in the status line and copies the link to the clipboard
+  so it can be opened manually.
 - On Linux, AltGr text now survives Ctrl being held, so German `AltGr+Q`
   (`@`) and `AltGr+E` (`€`) reach the comment editor and search field instead
   of being dropped or triggering shortcuts.
