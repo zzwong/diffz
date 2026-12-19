@@ -13,11 +13,7 @@ use std::{ops::Range, sync::Arc};
 
 fn window(cx: &mut TestAppContext) -> AnyWindowHandle {
     cx.update(gpui_kit::init);
-    cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Empty))
-            .unwrap()
-            .0
-    })
+    crate::test_support::open_window(cx, WindowOptions::default(), |_, cx| cx.new(|_| Empty)).0
 }
 
 fn viewport(first_line: u32, split: bool, wrap: bool) -> Viewport {

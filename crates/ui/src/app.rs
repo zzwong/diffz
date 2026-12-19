@@ -1121,6 +1121,27 @@ fn highlight_file(
     out
 }
 static WINDOW_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn window_creation_failed(error: &dyn std::fmt::Display) {
+    eprintln!("could not create native window: {error}");
+    WINDOW_FAILED.store(true, std::sync::atomic::Ordering::Release);
+}
+
+fn finish_window_open<V>(
+    result: Result<(AnyWindowHandle, Entity<V>), anyhow::Error>,
+) -> Option<(AnyWindowHandle, Entity<V>)> {
+    match result {
+        Ok(opened) => Some(opened),
+        Err(error) => {
+            window_creation_failed(&error);
+            None
+        }
+    }
+}
+
+fn launch_succeeded() -> bool {
+    !WINDOW_FAILED.load(std::sync::atomic::Ordering::Acquire)
+}
 /// Runs the desktop application. Returns `false` when no window could be created.
 pub(crate) fn application_with_activation_token(token: Option<String>) -> gpui_kit::Application {
     let application = gpui_kit::application();
@@ -1233,11 +1254,9 @@ pub fn launch(services: Arc<dyn WorkbenchServices>, mut options: LaunchOptions) 
                         view
                     })
                 });
-                let (window, workbench) = match result {
-                    Ok(result) => result,
-                    Err(e) => {
-                        eprintln!("could not create native window: {e}");
-                        WINDOW_FAILED.store(true, std::sync::atomic::Ordering::Release);
+                let (window, workbench) = match finish_window_open(result.await) {
+                    Some(opened) => opened,
+                    None => {
                         cx.update(|cx| cx.quit());
                         return;
                     }
@@ -1292,7 +1311,22 @@ pub fn launch(services: Arc<dyn WorkbenchServices>, mut options: LaunchOptions) 
             })
             .detach();
         });
-    !WINDOW_FAILED.load(std::sync::atomic::Ordering::Acquire)
+    launch_succeeded()
+}
+
+#[cfg(test)]
+mod launch_failure_tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn window_creation_failure_keeps_launch_false() {
+        WINDOW_FAILED.store(false, std::sync::atomic::Ordering::Release);
+        assert!(launch_succeeded());
+        let failure = anyhow::anyhow!("synthetic native window failure");
+        assert!(finish_window_open::<Workbench>(Err(failure)).is_none());
+        assert!(!launch_succeeded());
+        WINDOW_FAILED.store(false, std::sync::atomic::Ordering::Release);
+    }
 }
 
 #[cfg(test)]

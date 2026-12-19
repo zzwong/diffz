@@ -194,7 +194,7 @@ fn ltr_fragments(
             if !glyphs.is_empty() {
                 layouts[i].runs.push(ShapedRun {
                     font_id: run.font_id,
-                    glyphs,
+                    glyphs: ShapedGlyphs::from_vec(glyphs),
                 });
             }
         }
@@ -227,7 +227,7 @@ impl NativeLine {
                         + f.layout
                             .runs
                             .iter()
-                            .map(|r| r.glyphs.capacity() * std::mem::size_of::<ShapedGlyph>())
+                            .map(|r| r.glyphs.len() * std::mem::size_of::<ShapedGlyph>())
                             .sum::<usize>()
                 })
                 .sum::<usize>()
@@ -651,21 +651,21 @@ mod tests {
         .remove(0)
         .layout;
         let layout = Arc::get_mut(&mut native).unwrap();
-        let mut glyphs = std::mem::take(&mut layout.runs[0].glyphs);
+        let mut glyphs = std::mem::take(&mut layout.runs[0].glyphs).into_vec();
         let last = glyphs.pop().unwrap();
         let emoji = glyphs.pop().unwrap();
         layout.runs = vec![
             ShapedRun {
                 font_id: FontId(0),
-                glyphs,
+                glyphs: ShapedGlyphs::from_vec(glyphs),
             },
             ShapedRun {
                 font_id: FontId(1),
-                glyphs: vec![emoji],
+                glyphs: ShapedGlyphs::from_vec(vec![emoji]),
             },
             ShapedRun {
                 font_id: FontId(0),
-                glyphs: vec![last],
+                glyphs: ShapedGlyphs::from_vec(vec![last]),
             },
         ];
         let parts = ltr_fragments(source, native, Some(30.0), 20.0).unwrap();

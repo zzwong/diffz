@@ -5,16 +5,14 @@ use std::rc::Rc;
 #[gpui_kit::test]
 fn slider_reveals_its_range_in_both_directions_and_captures_the_drag(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (window, gallery) = cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+    let (window, gallery) =
+        crate::test_support::open_window(cx, WindowOptions::default(), |window, cx| {
             cx.new(|cx| {
                 let mut gallery = Gallery::new(window, cx);
                 gallery.page = Page::Media;
                 gallery
             })
-        })
-        .unwrap()
-    });
+        });
     let mut cx = VisualTestContext::from_window(window, cx);
     cx.simulate_resize(size(px(900.), px(620.)));
     cx.run_until_parked();

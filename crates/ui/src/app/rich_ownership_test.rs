@@ -110,20 +110,17 @@ pub(super) fn opened(path: &str, body: &str) -> Opened {
 }
 pub(super) fn offline_workbench(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Workbench>) {
     cx.update(gpui_kit::init);
-    cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                Workbench::new(
-                    Arc::new(Offline::default()),
-                    Arc::new(Registry::default()),
-                    None,
-                    None,
-                    window,
-                    cx,
-                )
-            })
+    crate::test_support::open_window(cx, WindowOptions::default(), |window, cx| {
+        cx.new(|cx| {
+            Workbench::new(
+                Arc::new(Offline::default()),
+                Arc::new(Registry::default()),
+                None,
+                None,
+                window,
+                cx,
+            )
         })
-        .unwrap()
     })
 }
 

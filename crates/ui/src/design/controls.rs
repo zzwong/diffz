@@ -11,6 +11,7 @@ use super::tooltip::{next_bar_clearance, with_tooltip, with_tooltip_clearance};
 use super::type_style::TypeStyle;
 use crate::icons::AppIcon;
 use crate::theme::{Ground, Ink, Skin, Tone};
+use gpui_kit::IntoElement;
 use gpui_kit::component::{
     Icon, IconName,
     input::{Input, InputState, Textarea, TextareaState},

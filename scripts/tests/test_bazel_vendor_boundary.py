@@ -18,7 +18,7 @@ def metadata(*, proc_macro: bool = False) -> dict:
     """Small Cargo-format fixture; real pinned metadata is checked separately."""
     return {
         "packages": [
-            {"id": "linux", "name": "gpui-pre-linux", "version": "0.3.9",
+            {"id": "linux", "name": "gpui_platform_linux", "version": "0.3.0",
              "features": {"x11": ["dep:x11-dep"]},
              "dependencies": [{"name": "x11-dep", "rename": "x11", "optional": True},
                               {"name": "inactive", "optional": True}]},
@@ -67,11 +67,11 @@ class GeneratorTests(unittest.TestCase):
     def test_generator_uses_owned_source_labels_without_cross_package_globs(self):
         result, output = self.invoke(metadata())
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('crate_root = "//vendor/gpui-pre-linux:src/gpui_linux.rs"', output)
-        self.assertIn('srcs = ["//vendor/gpui-pre-linux:rust_sources"]', output)
-        self.assertIn('["//vendor/gpui-pre-linux:crate_data"]', output)
+        self.assertIn('crate_root = "//vendor/gpui_platform_linux:src/gpui_platform_linux.rs"', output)
+        self.assertIn('srcs = ["//vendor/gpui_platform_linux:rust_sources"]', output)
+        self.assertIn('["//vendor/gpui_platform_linux:crate_data"]', output)
         self.assertNotIn('native.glob', output)
-        self.assertIn("'CARGO_MANIFEST_DIR': 'vendor/gpui-pre-linux'", output)
+        self.assertIn("'CARGO_MANIFEST_DIR': 'vendor/gpui_platform_linux'", output)
 
     def test_dependency_alias_features_and_optional_filter_are_preserved(self):
         result, output = self.invoke(metadata())
@@ -112,20 +112,20 @@ class GeneratorTests(unittest.TestCase):
 class PackageContractTests(unittest.TestCase):
     def test_generated_package_keeps_the_annotation_source_groups(self):
         addition = (ROOT / 'bazel/gpui-linux-sources.BUILD.bazel').read_text()
-        generated = (ROOT / 'vendor/gpui-pre-linux/BUILD.bazel').read_text()
+        generated = (ROOT / 'vendor/gpui_platform_linux/BUILD.bazel').read_text()
         self.assertEqual(generated.split('# Additive BUILD file content\n')[1], addition)
-        self.assertIn('actual = "@@//:gpui_linux"', generated)
+        self.assertIn('actual = "@@//:gpui_platform_linux"', generated)
         self.assertIn('package(default_visibility = ["//visibility:public"])', generated)
         self.assertIn('exclude = ["BUILD", "BUILD.bazel"]', addition)
 
     def test_manifest_is_addressed_in_its_own_package(self):
         module = (ROOT / 'MODULE.bazel').read_text()
         root = (ROOT / 'BUILD.bazel').read_text()
-        self.assertIn('"//vendor/gpui-pre-linux:Cargo.toml"', module)
-        self.assertNotIn('"//:vendor/gpui-pre-linux/Cargo.toml"', module)
-        self.assertNotIn('"vendor/gpui-pre-linux/Cargo.toml"', root)
+        self.assertIn('"//vendor/gpui_platform_linux:Cargo.toml"', module)
+        self.assertNotIn('"//:vendor/gpui_platform_linux/Cargo.toml"', module)
+        self.assertNotIn('"vendor/gpui_platform_linux/Cargo.toml"', root)
         self.assertIn('additive_build_file = "//bazel:gpui-linux-sources.BUILD.bazel"', module)
-        self.assertIn('override_target_lib = "//:gpui_linux"', module)
+        self.assertIn('override_target_lib = "//:gpui_platform_linux"', module)
 
 
 if __name__ == '__main__':

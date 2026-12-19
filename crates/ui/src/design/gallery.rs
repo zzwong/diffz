@@ -173,14 +173,16 @@ pub fn launch_gallery(activation_token: Option<String>) {
                 ..Default::default()
             };
             cx.spawn(async move |cx| {
-                let opened = cx.update(|cx| {
-                    gpui_kit::open_window(options, cx, |window, cx| {
-                        window.set_window_title("diffz gallery");
-                        let view = cx.new(|cx| Gallery::new(window, cx));
-                        view.read(cx).focus.clone().focus(window, cx);
-                        view
+                let opened = cx
+                    .update(|cx| {
+                        gpui_kit::open_window(options, cx, |window, cx| {
+                            window.set_window_title("diffz gallery");
+                            let view = cx.new(|cx| Gallery::new(window, cx));
+                            view.read(cx).focus.clone().focus(window, cx);
+                            view
+                        })
                     })
-                });
+                    .await;
                 if let Err(e) = opened {
                     eprintln!("could not create native window: {e}");
                     cx.update(|cx| cx.quit());
@@ -3037,14 +3039,12 @@ fn a_hidden_motion_choice_reveals_and_changes_on_the_first_press(cx: &mut TestAp
 fn frames_divider_stays_visible_and_resizes_after_returning(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt;
     cx.update(gpui_kit::init);
-    let (window, view) = cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+    let (window, view) =
+        crate::test_support::open_window(cx, WindowOptions::default(), |window, cx| {
             let view = cx.new(|cx| Gallery::new(window, cx));
             view.read(cx).focus.clone().focus(window, cx);
             view
-        })
-        .unwrap()
-    });
+        });
     let mut cx = VisualTestContext::from_window(window, cx);
     cx.simulate_resize(size(px(780.), px(520.)));
     cx.update(|window, _| window.activate_window());

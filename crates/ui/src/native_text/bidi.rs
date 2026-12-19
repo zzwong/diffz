@@ -1,7 +1,7 @@
 //! Paragraph direction is resolved before wrapping. Each visual line then gets
 //! UAX #9 L1/L2 reordering, while the native shaper handles joining and mirroring.
 use super::{Fragment, run};
-use gpui_kit::{FontId, LineLayout, ShapedGlyph, ShapedRun, Window, px, rgb};
+use gpui_kit::{FontId, LineLayout, ShapedGlyph, ShapedGlyphs, ShapedRun, Window, px, rgb};
 use std::{
     collections::{BTreeMap, HashSet, VecDeque},
     ops::Range,
@@ -116,7 +116,7 @@ fn logical_paint_order(layout: &mut LineLayout) {
         } else {
             layout.runs.push(ShapedRun {
                 font_id,
-                glyphs: vec![glyph],
+                glyphs: ShapedGlyphs::from_vec(vec![glyph]),
             });
         }
     }
@@ -177,7 +177,7 @@ fn shape_fragment(
             if !glyphs.is_empty() {
                 layout.runs.push(ShapedRun {
                     font_id: r.font_id,
-                    glyphs,
+                    glyphs: ShapedGlyphs::from_vec(glyphs),
                 });
             }
         }
@@ -277,4 +277,87 @@ pub(super) fn shape_if_needed(
         f.y = i as f32 * line_height;
     }
     Some(fragments)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{GlyphId, point, px};
+
+    fn glyph(index: usize, id: u32, x: f32, y: f32) -> ShapedGlyph {
+        ShapedGlyph {
+            id: GlyphId(id),
+            position: point(px(x), px(y)),
+            index,
+            is_emoji: false,
+        }
+    }
+
+    #[test]
+    fn logical_paint_order_preserves_glyph_identity_and_positions() {
+        let mut layout = LineLayout {
+            font_size: px(14.0),
+            width: px(64.0),
+            ascent: px(10.0),
+            descent: px(4.0),
+            len: 8,
+            runs: vec![
+                ShapedRun {
+                    font_id: FontId(0),
+                    glyphs: ShapedGlyphs::from_vec(vec![
+                        glyph(6, 16, 18.0, 2.0),
+                        glyph(2, 12, 30.0, 1.0),
+                    ]),
+                },
+                ShapedRun {
+                    font_id: FontId(3),
+                    glyphs: ShapedGlyphs::from_vec(vec![
+                        glyph(0, 10, 5.0, 3.0),
+                        glyph(4, 14, 42.0, 4.0),
+                    ]),
+                },
+            ],
+        };
+        let expected = vec![
+            (FontId(3), glyph(0, 10, 5.0, 3.0)),
+            (FontId(0), glyph(2, 12, 30.0, 1.0)),
+            (FontId(3), glyph(4, 14, 42.0, 4.0)),
+            (FontId(0), glyph(6, 16, 18.0, 2.0)),
+        ];
+        logical_paint_order(&mut layout);
+        let actual: Vec<_> = layout
+            .runs
+            .iter()
+            .flat_map(|run| {
+                run.glyphs
+                    .iter()
+                    .map(move |glyph| (run.font_id, glyph.clone()))
+            })
+            .collect();
+        assert_eq!(actual.len(), expected.len());
+        for ((font, actual), (expected_font, expected)) in actual.iter().zip(&expected) {
+            assert_eq!(*font, *expected_font);
+            assert_eq!(actual.id, expected.id);
+            assert_eq!(actual.position, expected.position);
+            assert_eq!(actual.index, expected.index);
+        }
+        assert!(
+            layout
+                .runs
+                .iter()
+                .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.index))
+                .collect::<Vec<_>>()
+                .windows(2)
+                .all(|pair| pair[0] < pair[1])
+        );
+        // Font runs are rebuilt in logical order without changing glyph positions.
+        assert_eq!(
+            layout
+                .runs
+                .iter()
+                .map(|run| run.font_id)
+                .collect::<Vec<_>>(),
+            vec![FontId(3), FontId(0), FontId(3), FontId(0)]
+        );
+    }
 }

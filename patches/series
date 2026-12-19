@@ -1,6 +1,9 @@
-gpui-pre-linux-0.3.14-x11-demand.patch
-gpui-pre-linux-0.3.14-activation.patch
-gpui-pre-linux-0.3.14-x11-repeat.patch
-gpui-pre-wgpu-0.3.14-vulkan-first.patch
-gpui-pre-wgpu-0.3.14-variable-font-weight.patch
-gpui-pre-wgpu-0.3.14-instance-buffer.patch
+gpui_platform_linux-0.3.0-x11-demand.patch
+gpui_platform_linux-0.3.0-activation.patch
+gpui_platform_linux-0.3.0-external-activation.patch
+gpui_platform_linux-0.3.0-x11-repeat.patch
+gpui-0.3.0-activation.patch
+gpui-0.3.0-magnification.patch
+gpui_renderer_wgpu-0.3.0-vulkan-first.patch
+gpui_renderer_wgpu-0.3.0-variable-font-weight.patch
+gpui_renderer_wgpu-0.3.0-instance-buffer.patch

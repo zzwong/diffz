@@ -117,11 +117,8 @@ fn workbench_with_claims(
     for claim in claims {
         registry.add_file_claim(claim);
     }
-    cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| Workbench::new(reader, Arc::new(registry), None, None, window, cx))
-        })
-        .unwrap()
+    crate::test_support::open_window(cx, WindowOptions::default(), |window, cx| {
+        cx.new(|cx| Workbench::new(reader, Arc::new(registry), None, None, window, cx))
     })
 }
 fn workbench(cx: &mut TestAppContext, reader: Arc<Reader>) -> (AnyWindowHandle, Entity<Workbench>) {

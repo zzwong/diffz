@@ -20,20 +20,17 @@ fn git(root: &Path, args: &[&str]) {
 fn workbench(cx: &mut TestAppContext, state: &Path) -> (AnyWindowHandle, Entity<Workbench>) {
     let services = Arc::new(Services::new(state, false).unwrap());
     cx.update(gpui_kit::init);
-    cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                Workbench::new(
-                    services,
-                    Arc::new(Registry::default()),
-                    None,
-                    None,
-                    window,
-                    cx,
-                )
-            })
+    crate::test_support::open_window(cx, WindowOptions::default(), |window, cx| {
+        cx.new(|cx| {
+            Workbench::new(
+                services,
+                Arc::new(Registry::default()),
+                None,
+                None,
+                window,
+                cx,
+            )
         })
-        .unwrap()
     })
 }
 

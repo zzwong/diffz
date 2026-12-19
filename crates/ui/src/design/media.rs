@@ -16,6 +16,7 @@ use super::type_style::TypeStyle;
 use super::{button, chip};
 use crate::theme::{Ground, Ink, Skin, Tone};
 use diffz_core::media::{Decoded, ImageFacts, ImageFormat, PreviewSize};
+use gpui_kit::IntoElement;
 use gpui_kit::component::ElementExt;
 use gpui_kit::{RenderImage, Role, prelude::*, *};
 pub(crate) use mat::{Swipe, comparison_mat};
