@@ -35,16 +35,6 @@ impl ReviewUrl {
         let rules = app.services.provider(&target.provider)?;
         Some(Self(rules.reopen_address(target)))
     }
-
-    fn open(self, cx: &mut App) {
-        #[cfg(test)]
-        cx.global::<crate::media::OpenedReviews>()
-            .0
-            .borrow_mut()
-            .push(self.0);
-        #[cfg(not(test))]
-        cx.open_url(&self.0);
-    }
 }
 
 impl Workbench {
@@ -238,7 +228,7 @@ impl Workbench {
                                         && let Some(url) = ReviewUrl::current(app)
                                     {
                                         handle.focus(window, cx);
-                                        url.open(cx);
+                                        app.open_external_url(&url.0, cx);
                                     }
                                 });
                                 let card = description_video(
@@ -524,7 +514,7 @@ impl Workbench {
                     }
                     PosterAction::Open => {
                         open.focus(w, cx);
-                        url.open(cx);
+                        app.open_external_url(&url.0, cx);
                     }
                     PosterAction::Load => {
                         open.focus(w, cx);

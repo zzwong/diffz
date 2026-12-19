@@ -1,0 +1,263 @@
+diff --git a/vendor/gpui_platform_linux/src/gpui_platform_linux.rs b/vendor/gpui_platform_linux/src/gpui_platform_linux.rs
+index a5390e77..1c7221cd 100644
+--- a/vendor/gpui_platform_linux/src/gpui_platform_linux.rs
++++ b/vendor/gpui_platform_linux/src/gpui_platform_linux.rs
+@@ -1,4 +1,4 @@
+ #![cfg(any(target_os = "linux", target_os = "freebsd"))]
+ mod linux;
+ 
+-pub use linux::{current_platform, linux_platform};
++pub use linux::{current_platform, linux_platform, open_url_with_result};
+diff --git a/vendor/gpui_platform_linux/src/linux.rs b/vendor/gpui_platform_linux/src/linux.rs
+index 7d434d8b..74576688 100644
+--- a/vendor/gpui_platform_linux/src/linux.rs
++++ b/vendor/gpui_platform_linux/src/linux.rs
+@@ -21,6 +21,7 @@ pub(crate) use display_connection::{Backend, DisplayConnection, select_backend};
+ pub(crate) use headless::*;
+ pub(crate) use keyboard::*;
+ pub(crate) use platform::*;
++pub use platform::open_url_with_result;
+ #[cfg(any(feature = "wayland", feature = "x11"))]
+ pub(crate) use text_system::*;
+ #[cfg(feature = "wayland")]
+diff --git a/vendor/gpui_platform_linux/src/linux/display_connection.rs b/vendor/gpui_platform_linux/src/linux/display_connection.rs
+index d7849d0c..4cf57835 100644
+--- a/vendor/gpui_platform_linux/src/linux/display_connection.rs
++++ b/vendor/gpui_platform_linux/src/linux/display_connection.rs
+@@ -9,7 +9,7 @@ use gpui::{
+ use super::WaylandConnection;
+ #[cfg(feature = "x11")]
+ use super::X11Connection;
+-use super::{HeadlessConnection, LinuxKeyboardLayout};
++use super::{HeadlessConnection, LinuxKeyboardLayout, platform::LaunchResultSender};
+ 
+ /// Returns the display server `environment` selects among the windowed modes in `modes`:
+ /// Wayland, then X11.
+@@ -166,8 +166,8 @@ impl DisplayConnection {
+         dispatch!(self, connection => connection.is_cursor_visible(), headless => true)
+     }
+ 
+-    pub(crate) fn open_uri(&self, uri: &str) {
+-        dispatch!(self, connection => connection.open_uri(uri), headless => ())
++    pub(crate) fn open_uri(&self, uri: &str, result: Option<LaunchResultSender>) {
++        dispatch!(self, connection => connection.open_uri(uri, result), headless => drop(result))
+     }
+ 
+     pub(crate) fn reveal_path(&self, path: PathBuf) {
+diff --git a/vendor/gpui_platform_linux/src/linux/platform.rs b/vendor/gpui_platform_linux/src/linux/platform.rs
+index f5d8bccc..aec9d6b6 100644
+--- a/vendor/gpui_platform_linux/src/linux/platform.rs
++++ b/vendor/gpui_platform_linux/src/linux/platform.rs
+@@ -808,7 +808,7 @@ impl Platform for LinuxPlatform {
+     }
+ 
+     fn open_url(&self, url: &str) {
+-        self.connection.borrow().open_uri(url);
++        self.connection.borrow().open_uri(url, LAUNCH_RESULT.take());
+     }
+ 
+     fn on_open_urls(&self, callback: Box<dyn FnMut(Vec<String>)>) {
+@@ -1216,35 +1216,70 @@ pub(super) fn open_uri_internal(
+     uri: &str,
+     activation_token: Option<String>,
+     environment: GraphicalEnvironment,
++    result: Option<LaunchResultSender>,
+ ) {
+     if let Some(uri) = ashpd::Uri::parse(uri).log_err() {
+         executor
+             .spawn(async move {
+-                let opened = run_open_commands(
++                let mut handled = run_open_commands(
+                     uri.as_str().as_ref(),
+                     activation_token.as_deref(),
+                     &environment,
+                 )
+                 .await;
+-                if !opened {
+-                    match ashpd::desktop::open_uri::OpenFileRequest::default()
++                if !handled {
++                    handled = match ashpd::desktop::open_uri::OpenFileRequest::default()
+                         .activation_token(activation_token.map(ashpd::ActivationToken::from))
+                         .send_uri(&uri)
+                         .await
+-                        .and_then(|e| e.response())
++                        .and_then(|request| request.response())
+                     {
+-                        Ok(()) => {}
+-                        Err(ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled)) => {}
++                        Ok(())
++                        | Err(ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled))
++                        | Err(ashpd::Error::Portal(ashpd::PortalError::Cancelled(_))) => true,
+                         Err(e) => {
+                             log::error!("Failed to open with dbus: {}", e);
++                            false
+                         }
+-                    }
++                    };
++                }
++                if let Some(result) = result {
++                    let _ = result.try_send(handled);
+                 }
+             })
+             .detach();
+     }
+ }
+ 
++pub(super) type LaunchResultSender = smol::channel::Sender<bool>;
++
++thread_local! {
++    static LAUNCH_RESULT: std::cell::Cell<Option<LaunchResultSender>> = const { std::cell::Cell::new(None) };
++}
++
++/// Hands a URI to the desktop. Handler acceptance and portal cancellation
++/// count as handled, not as proof that the content was displayed. Call from
++/// the input handler so Wayland can use its serial.
++pub fn open_url_with_result(cx: &gpui::App, url: &str) -> impl Future<Output = bool> + use<> {
++    with_launch_result(&|| cx.open_url(url))
++}
++
++fn with_launch_result(launch: &dyn Fn()) -> impl Future<Output = bool> + use<> {
++    let (sender, receiver) = smol::channel::bounded(1);
++    // The App dispatches synchronously to LinuxPlatform. Pass the sender just
++    // for this call so the GPUI Platform trait and other callers stay unchanged.
++    struct ResetResult;
++    impl Drop for ResetResult {
++        fn drop(&mut self) {
++            LAUNCH_RESULT.take();
++        }
++    }
++    LAUNCH_RESULT.set(Some(sender));
++    let _reset = ResetResult;
++    launch();
++    async move { receiver.recv().await.unwrap_or(false) }
++}
++
+ #[cfg(any(feature = "x11", feature = "wayland"))]
+ pub(super) fn reveal_path_internal(
+     executor: BackgroundExecutor,
+@@ -1839,6 +1874,35 @@ mod tests {
+         ),);
+     }
+ 
++    #[test]
++    fn launch_result_reports_the_platform_outcome_and_resets() {
++        for handled in [true, false] {
++            let reported = super::with_launch_result(&|| {
++                let sender = super::LAUNCH_RESULT
++                    .take()
++                    .expect("the launch sender is installed for the call");
++                assert!(sender.try_send(handled).is_ok());
++            });
++            assert_eq!(smol::block_on(reported), handled);
++            assert!(super::LAUNCH_RESULT.take().is_none());
++        }
++    }
++
++    #[test]
++    fn launch_result_without_a_report_is_a_failure_and_resets_after_a_panic() {
++        let unreported = super::with_launch_result(&|| {
++            let sender = super::LAUNCH_RESULT.take().expect("sender installed");
++            drop(sender);
++        });
++        assert!(!smol::block_on(unreported));
++
++        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
++            let _ = super::with_launch_result(&|| panic!("launcher failed"));
++        }));
++        assert!(panic.is_err());
++        assert!(super::LAUNCH_RESULT.take().is_none());
++    }
++
+     #[cfg(any(feature = "wayland", feature = "x11"))]
+     mod idle_sleep_prevention {
+         use super::super::await_idle_sleep_prevention;
+diff --git a/vendor/gpui_platform_linux/src/linux/wayland/client.rs b/vendor/gpui_platform_linux/src/linux/wayland/client.rs
+index 7a00543e..20c89f74 100644
+--- a/vendor/gpui_platform_linux/src/linux/wayland/client.rs
++++ b/vendor/gpui_platform_linux/src/linux/wayland/client.rs
+@@ -91,7 +91,7 @@ use crate::linux::{
+     DOUBLE_CLICK_INTERVAL, LinuxCommon, LinuxKeyboardLayout, PIPE_READ_TIMEOUT, SCROLL_LINES,
+     capslock_from_xkb, cursor_style_to_icon_names, get_xkb_compose_state, is_within_click_distance,
+     keystroke_from_xkb, keystroke_underlying_dead_key, modifiers_from_xkb, new_xkb_context,
+-    open_uri_internal, read_fd_with_timeout, reveal_path_internal,
++    open_uri_internal, platform::LaunchResultSender, read_fd_with_timeout, reveal_path_internal,
+     wayland::{
+         clipboard::{Clipboard, DataOffer, FILE_LIST_MIME_TYPE, TEXT_MIME_TYPES},
+         cursor::Cursor,
+@@ -559,8 +559,8 @@ pub(crate) struct KeyRepeat {
+ }
+ 
+ pub(crate) enum PendingActivation {
+-    /// URI to open in the web browser.
+-    Uri(String),
++    /// URI to open with the desktop's handler.
++    Uri(String, Option<LaunchResultSender>),
+     /// Path to open in the file explorer.
+     Path(PathBuf),
+     /// A window from ourselves to raise.
+@@ -1431,20 +1431,22 @@ impl WaylandConnection {
+         self.0.borrow().cursor_hidden_window.is_none()
+     }
+ 
+-    pub(crate) fn open_uri(&self, uri: &str) {
++    pub(crate) fn open_uri(&self, uri: &str, result: Option<LaunchResultSender>) {
+         let state = self.0.borrow();
+         if let (Some(activation), Some(context)) = (
+             state.globals.activation.clone(),
+             state.serial_tracker.activation_context(),
+         ) {
+-            let token = activation
+-                .get_activation_token(&state.globals.qh, PendingActivation::Uri(uri.to_string()));
++            let token = activation.get_activation_token(
++                &state.globals.qh,
++                PendingActivation::Uri(uri.to_string(), result),
++            );
+             token.set_serial(context.serial.as_raw(), &state.wl_seat);
+             token.set_surface(&context.requesting_surface);
+             token.commit();
+         } else {
+             let executor = state.common.borrow().background_executor.clone();
+-            open_uri_internal(executor, uri, None, state.graphical_environment.clone());
++            open_uri_internal(executor, uri, None, state.graphical_environment.clone(), result);
+         }
+     }
+ 
+@@ -1955,8 +1957,8 @@ impl Dispatch<xdg_activation_token_v1::XdgActivationTokenV1, PendingActivation>
+             let executor = state.common.borrow().background_executor.clone();
+             let environment = state.graphical_environment.clone();
+             match pending_activation {
+-                PendingActivation::Uri(uri) => {
+-                    open_uri_internal(executor, uri, Some(token), environment)
++                PendingActivation::Uri(uri, result) => {
++                    open_uri_internal(executor, uri, Some(token), environment, result.clone())
+                 }
+                 PendingActivation::Path(path) => {
+                     reveal_path_internal(executor, path.clone(), Some(token), environment)
+diff --git a/vendor/gpui_platform_linux/src/linux/x11/client.rs b/vendor/gpui_platform_linux/src/linux/x11/client.rs
+index 1160877e..223de87b 100644
+--- a/vendor/gpui_platform_linux/src/linux/x11/client.rs
++++ b/vendor/gpui_platform_linux/src/linux/x11/client.rs
+@@ -54,7 +54,7 @@ use crate::linux::{
+     DEFAULT_CURSOR_ICON_NAME, capslock_from_xkb, cursor_style_to_icon_names, get_xkb_compose_state,
+     is_within_click_distance, keystroke_from_xkb, keystroke_underlying_dead_key,
+     log_cursor_icon_warning, modifiers_from_xkb, new_xkb_context, open_uri_internal,
+-    platform::{DOUBLE_CLICK_INTERVAL, SCROLL_LINES},
++    platform::{DOUBLE_CLICK_INTERVAL, LaunchResultSender, SCROLL_LINES},
+     reveal_path_internal,
+     xdg_desktop_portal::{Event as XDPEvent, XDPEventSource},
+ };
+@@ -1887,12 +1887,13 @@ impl X11Client {
+         self.0.borrow().cursor_hidden_window.is_none()
+     }
+ 
+-    pub(crate) fn open_uri(&self, uri: &str) {
++    pub(crate) fn open_uri(&self, uri: &str, result: Option<LaunchResultSender>) {
+         open_uri_internal(
+             self.with_common(|c| c.background_executor.clone()),
+             uri,
+             None,
+             self.graphical_environment(),
++            result,
+         );
+     }
+ 
