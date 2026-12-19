@@ -297,10 +297,10 @@ index 1160877e..bf027cbd 100644
      #[test]
      fn german_layout_correct_key_resolution() {
 diff --git a/vendor/gpui_platform_linux/src/linux/x11/window.rs b/vendor/gpui_platform_linux/src/linux/x11/window.rs
-index 73d65b0d..34073cf3 100644
+index b0faaad0..47d5e8c7 100644
 --- a/vendor/gpui_platform_linux/src/linux/x11/window.rs
 +++ b/vendor/gpui_platform_linux/src/linux/x11/window.rs
-@@ -1228,8 +1228,9 @@ impl X11WindowStatePtr {
+@@ -1231,8 +1231,9 @@ impl X11WindowStatePtr {
              }
          }
          if let PlatformInput::KeyDown(event) = input {
