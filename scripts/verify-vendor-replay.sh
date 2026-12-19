@@ -5,8 +5,9 @@ export LC_ALL=C
 
 # Name, published version, SHA-256. Archive arguments follow this order.
 crates='
-gpui-pre-linux 0.3.14 9515d52d8378c5dda95b3b2536d3d05ea2431bc25d1d8bb4cdeb32f21090f4a1
-gpui-pre-wgpu 0.3.14 2bbfee2ae183cf4bf5b1ee3a73f2b8fd726f0b78861b0c950308f6e9d0a33f2c
+gpui 0.3.0 92c8921628e3982138048a3f759d156040a440ca299c99977a8472e4c311035c
+gpui_platform_linux 0.3.0 661f1ddbc3dd778f083f4bdffc931dfc13ad02c6d4c1b6b434c4b85dbcf12f51
+gpui_renderer_wgpu 0.3.0 4e18c61ed6fc8c58788a14d847138a601f80e35298c7a51c03e5063624ab1a60
 '
 
 fail() {
@@ -101,8 +102,8 @@ while IFS= read -r entry || [ -n "$entry" ]; do
 done <"$patches/series"
 
 # Diffz adds this file for its Bazel build; crates.io does not ship it.
-local_build=$here/vendor/gpui-pre-linux/BUILD.bazel
-replay_build=$scratch/replay/gpui-pre-linux/BUILD.bazel
+local_build=$here/vendor/gpui_platform_linux/BUILD.bazel
+replay_build=$scratch/replay/gpui_platform_linux/BUILD.bazel
 if [ -f "$local_build" ] && [ ! -L "$local_build" ] && [ ! -e "$replay_build" ] && [ ! -L "$replay_build" ]; then
     cp "$local_build" "$replay_build"
 fi

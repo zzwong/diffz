@@ -1,5 +1,7 @@
 # Current compiler qualification — 29 October 2026
 
+> Historical profile from 2026-10-29; package names such as `gpui-pre` refer to the pre-1.0 GPUI family.
+
 Retain the existing LLVM development and release profiles. On the current
 Wasmtime/Cranelift graph, disabling Cranelift's local ThinLTO made the screened
 builds faster but slowed an actual extension workflow. The Cranelift rustc backend

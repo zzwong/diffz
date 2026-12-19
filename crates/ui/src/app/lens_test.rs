@@ -201,12 +201,10 @@ fn workbench(
     registry.add_lens(lens.clone());
     let registry = Arc::new(registry);
     cx.update(gpui_kit::init);
-    let (window, workbench) = cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+    let (window, workbench) =
+        crate::test_support::open_window(cx, WindowOptions::default(), |window, cx| {
             cx.new(|cx| Workbench::new(services, registry, None, None, window, cx))
-        })
-        .unwrap()
-    });
+        });
     (window, workbench, lens)
 }
 
@@ -723,12 +721,10 @@ fn a_permissions_flag_on_a_removed_line_marks_the_old_side(cx: &mut TestAppConte
     registry.add_lens(Arc::new(diffz_core::lens::permissions::Permissions));
     let registry = Arc::new(registry);
     cx.update(gpui_kit::init);
-    let (window, workbench) = cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+    let (window, workbench) =
+        crate::test_support::open_window(cx, WindowOptions::default(), |window, cx| {
             cx.new(|cx| Workbench::new(services, registry, None, None, window, cx))
-        })
-        .unwrap()
-    });
+        });
     with(cx, window, &workbench, |app, _, cx| {
         app.open(request(), false, cx)
     });
@@ -1565,16 +1561,27 @@ fn open_file_then_show_lenses_restores_state_scroll_and_focus(cx: &mut TestAppCo
         );
         let file = opened.snapshot.patch.files[0].id.clone();
         app.install(opened, vec![], cx);
+        let mut changes = schema_changes(16);
+        {
+            let selected = &mut changes[5];
+            let old = selected.old.as_mut().unwrap();
+            let new = selected.new.as_mut().unwrap();
+            for i in 0..12 {
+                let name = format!("field-{i}");
+                old.fields.insert(name.clone(), format!("old-{i}"));
+                new.fields.insert(name, format!("new-{i}"));
+            }
+        }
         app.lenses.comparisons.push(Comparison {
             lens: "schema".into(),
             file: file.clone(),
-            result: Ok(schema_changes(16)),
+            result: Ok(changes),
         });
         app.show_lenses(window, cx);
         app.navigate_lens("schema", cx);
         app.lenses.reverse = true;
         app.lenses.agent_only = true;
-        app.lenses.tables.insert("schema");
+        app.lenses.tables.insert("workflow");
         app.select_result(5, false, None, cx);
     });
     visual.update(|window, cx| {
@@ -1584,17 +1591,33 @@ fn open_file_then_show_lenses_restores_state_scroll_and_focus(cx: &mut TestAppCo
             cx,
         );
     });
-    let saved_scroll = ui_update_return(visual, &workbench, |app, _, _| {
-        assert_eq!(app.lenses.page, "schema");
-        assert_eq!(app.lenses.selected, 5);
-        assert!(app.lenses.tables.contains("schema"));
-        assert!(app.lenses.reverse);
-        assert!(app.lenses.agent_only);
-        app.lenses.content_scroll.offset().y
-    });
+    let (saved_content_scroll, saved_small_scroll) =
+        ui_update_return(visual, &workbench, |app, _, _| {
+            assert_eq!(app.lenses.page, "schema");
+            assert_eq!(app.lenses.selected, 5);
+            assert!(app.lenses.tables.contains("workflow"));
+            assert!(app.lenses.reverse);
+            assert!(app.lenses.agent_only);
+            // The result list is its own scroll container under the pointer, so the
+            // wheel moves `small_scroll`. The selected schema detail makes
+            // `#lens-content` overflow too; seed its handle to cover that restore path.
+            assert!(
+                app.lenses.content_scroll.max_offset().y > px(48.),
+                "lens content max offset: {:?}",
+                app.lenses.content_scroll.max_offset()
+            );
+            app.lenses
+                .content_scroll
+                .set_offset(gpui_kit::point(px(0.), px(-48.)));
+            (
+                app.lenses.content_scroll.offset().y,
+                app.lenses.small_scroll.offset().y,
+            )
+        });
+    assert_eq!(saved_content_scroll, px(-48.));
     assert!(
-        saved_scroll < px(0.),
-        "lens content did not scroll: {saved_scroll:?}"
+        saved_small_scroll < px(0.),
+        "lens result list did not scroll: {saved_small_scroll:?}"
     );
     visual.update(|window, cx| {
         assert!(window.try_find("lens-open").is_some(), "Open File missing");
@@ -1612,10 +1635,11 @@ fn open_file_then_show_lenses_restores_state_scroll_and_focus(cx: &mut TestAppCo
     ui_update_return(visual, &workbench, |app, _, _| {
         assert_eq!(app.lenses.page, "schema");
         assert_eq!(app.lenses.selected, 5);
-        assert!(app.lenses.tables.contains("schema"));
+        assert!(app.lenses.tables.contains("workflow"));
         assert!(app.lenses.reverse);
         assert!(app.lenses.agent_only);
-        assert_eq!(app.lenses.content_scroll.offset().y, saved_scroll);
+        assert_eq!(app.lenses.content_scroll.offset().y, saved_content_scroll);
+        assert_eq!(app.lenses.small_scroll.offset().y, saved_small_scroll);
         assert!(
             app.viewport.as_ref().unwrap().borrow().selection.is_none(),
             "returning to lenses jumped the diff selection again"

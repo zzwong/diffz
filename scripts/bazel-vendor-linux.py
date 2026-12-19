@@ -17,7 +17,7 @@ metadata = json.loads(subprocess.check_output([
     "x86_64-unknown-linux-gnu", "--format-version", "1",
 ], cwd=root))
 packages = {package["id"]: package for package in metadata["packages"]}
-package = next(p for p in packages.values() if p["name"] == "gpui-pre-linux")
+package = next(p for p in packages.values() if p["name"] == "gpui_platform_linux")
 node = next(n for n in metadata["resolve"]["nodes"] if n["id"] == package["id"])
 deps, aliases = [], {}
 active_optional = set()
@@ -49,16 +49,16 @@ load("@rules_rust//rust:defs.bzl", "rust_library")
 
 def vendor_linux():
     rust_library(
-        name = "gpui_linux",
+        name = "gpui_platform_linux",
         visibility = ["//visibility:public"],
-        crate_name = "gpui_linux",
+        crate_name = "gpui_platform_linux",
         edition = "2024",
-        crate_root = "//vendor/gpui-pre-linux:src/gpui_linux.rs",
-        srcs = ["//vendor/gpui-pre-linux:rust_sources"],
-        compile_data = ["Cargo.toml", "crates/core/Cargo.toml", "crates/adapters/Cargo.toml", "crates/ui/Cargo.toml", "crates/app/Cargo.toml"] + ["//vendor/gpui-pre-linux:crate_data"],
+        crate_root = "//vendor/gpui_platform_linux:src/gpui_platform_linux.rs",
+        srcs = ["//vendor/gpui_platform_linux:rust_sources"],
+        compile_data = ["Cargo.toml", "crates/core/Cargo.toml", "crates/adapters/Cargo.toml", "crates/ui/Cargo.toml", "crates/app/Cargo.toml"] + ["//vendor/gpui_platform_linux:crate_data"],
         rustc_flags = ["-Cdebuginfo=1"],
 '''
-output += '        rustc_env = ' + repr({"CARGO_MANIFEST_DIR": "vendor/gpui-pre-linux", "CARGO_PKG_VERSION": package["version"]}) + ',\n'
+output += '        rustc_env = ' + repr({"CARGO_MANIFEST_DIR": "vendor/gpui_platform_linux", "CARGO_PKG_VERSION": package["version"]}) + ',\n'
 output += '        deps = [\n' + ''.join(f'            {label!r},\n' for label in sorted(deps)) + '        ],\n'
 output += f'        aliases = {aliases!r},\n        crate_features = {sorted(node["features"])!r},\n    )\n'
 target = root / "bazel/vendor_linux.bzl"

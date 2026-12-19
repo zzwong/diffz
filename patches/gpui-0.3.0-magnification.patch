@@ -1,0 +1,1973 @@
+diff --git a/vendor/gpui/src/element.rs b/vendor/gpui/src/element.rs
+index e81be0c..0d7b1f7 100644
+--- a/vendor/gpui/src/element.rs
++++ b/vendor/gpui/src/element.rs
+@@ -445,13 +445,7 @@ impl<E: Element> Drawable<E> {
+                         if let Some(role) = self.element.a11y_role() {
+                             let node_id = global_id.accesskit_node_id();
+                             let mut node = accesskit::Node::new(role);
+-                            let scale = window.scale_factor();
+-                            node.set_bounds(accesskit::Rect {
+-                                x0: (bounds.origin.x.0 * scale) as f64,
+-                                y0: (bounds.origin.y.0 * scale) as f64,
+-                                x1: ((bounds.origin.x.0 + bounds.size.width.0) * scale) as f64,
+-                                y1: ((bounds.origin.y.0 + bounds.size.height.0) * scale) as f64,
+-                            });
++                            node.set_bounds(window.accessibility_bounds(bounds));
+                             self.element.write_a11y_info(&mut node);
+                             window.a11y.node_bounds.insert(node_id, bounds);
+                             pushed_a11y_node = window.a11y.nodes.push(node_id, node);
+diff --git a/vendor/gpui/src/elements/anchored.rs b/vendor/gpui/src/elements/anchored.rs
+index 2300c3e..4ab0190 100644
+--- a/vendor/gpui/src/elements/anchored.rs
++++ b/vendor/gpui/src/elements/anchored.rs
+@@ -178,10 +178,7 @@ impl Element for Anchored {
+             self.offset,
+         );
+ 
+-        let limits = Bounds {
+-            origin: Point::default(),
+-            size: window.viewport_size(),
+-        };
++        let limits = window.visible_content_bounds();
+ 
+         if let Placement::Attached { target, mut corner } = self.placement {
+             // Compare against the window edges, not the snap margin, so an element that
+@@ -408,6 +405,31 @@ mod tests {
+         }
+     }
+ 
++    #[gpui::test]
++    fn test_anchored_snaps_to_magnified_viewport(cx: &mut TestAppContext) {
++        let handle = cx.open_window(size(px(800.), px(600.)), |_, _| AnchoredTestView {
++            position: point(px(700.), px(500.)),
++        });
++        handle
++            .update(cx, |_, window, _| {
++                window.set_magnification(crate::Magnification::new(2., point(px(100.), px(50.))));
++            })
++            .unwrap();
++        cx.run_until_parked();
++        handle
++            .update(cx, |_, window, _| {
++                let bounds = window
++                    .rendered_frame
++                    .debug_bounds
++                    .get("MENU")
++                    .copied()
++                    .unwrap();
++                assert_eq!(bounds.origin, point(px(300.), px(50.)));
++                assert_eq!(bounds.size, size(px(200.), px(300.)));
++            })
++            .unwrap();
++    }
++
+     #[gpui::test]
+     fn test_anchored_position_without_scroll(cx: &mut TestAppContext) {
+         let window = cx.open_window(size(px(800.), px(600.)), |_, _| AnchoredTestView {
+diff --git a/vendor/gpui/src/gpui.rs b/vendor/gpui/src/gpui.rs
+index 012d6a1..af4e1a3 100644
+--- a/vendor/gpui/src/gpui.rs
++++ b/vendor/gpui/src/gpui.rs
+@@ -43,6 +43,7 @@ mod inspector;
+ mod interactive;
+ mod key_dispatch;
+ mod keymap;
++mod magnification;
+ mod path_builder;
+ mod path_winding;
+ mod platform;
+@@ -131,6 +132,7 @@ pub use input::*;
+ pub use inspector::*;
+ pub use interactive::*;
+ pub use keymap::*;
++pub use magnification::*;
+ pub use path_builder::*;
+ pub(crate) use path_winding::*;
+ pub use platform::*;
+diff --git a/vendor/gpui/src/magnification.rs b/vendor/gpui/src/magnification.rs
+new file mode 100644
+index 0000000..ccf3bfb
+--- /dev/null
++++ b/vendor/gpui/src/magnification.rs
+@@ -0,0 +1,364 @@
++//! Visual magnification ("pinch zoom") of a window's rendered output.
++//!
++//! Magnification enlarges what the window paints without changing layout, like the
++//! pinch zoom of a web browser's visual viewport. Elements keep laying out and
++//! hit-testing in *content* coordinates (the logical pixels layout produces); the
++//! window maps them to *window* coordinates (logical pixels on screen) only when
++//! painting, and maps input positions back before dispatching them.
++//!
++//! ```text
++//! window = (content - origin) * scale
++//! content = window / scale + origin
++//! ```
++//!
++//! Glyphs and SVGs are rasterized at the magnified device scale, so text stays crisp
++//! rather than being a bitmap upscale of the unmagnified frame.
++
++use crate::{Bounds, Pixels, Point, ScaledPixels, Size, point, px};
++
++/// Visual magnification applied to everything a window paints.
++///
++/// See the [module documentation](self) for the coordinate model.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct Magnification {
++    /// How much the rendered content is enlarged. `1.0` means no magnification.
++    pub scale: f32,
++    /// The content point shown at the window's top-left corner.
++    pub origin: Point<Pixels>,
++}
++
++impl Default for Magnification {
++    fn default() -> Self {
++        Self::IDENTITY
++    }
++}
++
++/// The largest magnification a window accepts. Applications usually clamp lower; this
++/// bound only keeps glyph rasterization and atlas usage finite.
++pub const MAX_MAGNIFICATION: f32 = 8.0;
++
++/// Scroll-wheel "line" deltas are converted to this many window pixels when they pan a
++/// magnified window.
++pub(crate) const MAGNIFIED_PAN_PIXELS_PER_LINE: f32 = 20.0;
++
++/// Number of raster steps per doubling of scale while a magnification gesture is live.
++const LIVE_RASTER_STEPS_PER_OCTAVE: f32 = 4.0;
++
++impl Magnification {
++    /// No magnification.
++    pub const IDENTITY: Self = Self {
++        scale: 1.0,
++        origin: Point {
++            x: Pixels::ZERO,
++            y: Pixels::ZERO,
++        },
++    };
++
++    /// Magnification by `scale` with `origin` at the window's top-left corner.
++    pub fn new(scale: f32, origin: Point<Pixels>) -> Self {
++        Self { scale, origin }
++    }
++
++    /// Whether this leaves rendering unchanged.
++    pub fn is_identity(&self) -> bool {
++        self.scale == 1.0 && self.origin == Point::default()
++    }
++
++    /// Maps a window point (for example a mouse position) to the content point under it.
++    pub fn window_to_content(&self, point: Point<Pixels>) -> Point<Pixels> {
++        point.map(|c| c / self.scale) + self.origin
++    }
++
++    /// Maps a content point to where it appears in the window.
++    pub fn content_to_window(&self, point: Point<Pixels>) -> Point<Pixels> {
++        (point - self.origin).map(|c| c * self.scale)
++    }
++
++    /// Maps content bounds (for example an IME caret rect) to where they appear in the window.
++    pub fn content_to_window_bounds(&self, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
++        Bounds {
++            origin: self.content_to_window(bounds.origin),
++            size: bounds.size.map(|c| c * self.scale),
++        }
++    }
++
++    /// Maps window bounds to the content bounds shown there.
++    pub fn window_to_content_bounds(&self, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
++        Bounds {
++            origin: self.window_to_content(bounds.origin),
++            size: bounds.size.map(|c| c / self.scale),
++        }
++    }
++
++    /// The content region visible in a window whose viewport is `viewport`.
++    pub fn visible_content(&self, viewport: Size<Pixels>) -> Bounds<Pixels> {
++        self.window_to_content_bounds(Bounds::new(Point::default(), viewport))
++    }
++
++    /// Returns the magnification at `scale` that keeps `content_anchor` at the same window
++    /// position, so the point under the user's fingers stays put while pinching.
++    ///
++    /// The result is not clamped; pass it through [`Self::clamped`].
++    pub fn zoomed_about(&self, content_anchor: Point<Pixels>, scale: f32) -> Self {
++        let window_anchor = self.content_to_window(content_anchor);
++        Self {
++            scale,
++            origin: content_anchor - window_anchor.map(|c| c / scale),
++        }
++    }
++
++    /// Clamps the scale to `1.0..=MAX_MAGNIFICATION` and the origin so the magnified
++    /// content still covers the whole viewport, then snaps the origin so the paint
++    /// translation is a whole number of device pixels. Snapping keeps pixel-snapped
++    /// geometry and glyph subpixel variants identical to what an unpanned frame at the
++    /// same scale would produce.
++    pub fn clamped(&self, viewport: Size<Pixels>, scale_factor: f32) -> Self {
++        let scale = if self.scale.is_finite() {
++            self.scale.clamp(1.0, MAX_MAGNIFICATION)
++        } else {
++            1.0
++        };
++        let device_scale = scale * scale_factor;
++        let clamp_axis = |origin: Pixels, extent: Pixels| {
++            let max = (extent - extent / scale).max(Pixels::ZERO);
++            let origin = if origin.0.is_finite() {
++                origin.clamp(Pixels::ZERO, max)
++            } else {
++                Pixels::ZERO
++            };
++            // Round to the device grid, but never past the clamp limit.
++            let snapped = px((origin.0 * device_scale).round() / device_scale);
++            if snapped > max {
++                px((max.0 * device_scale).floor() / device_scale)
++            } else {
++                snapped
++            }
++        };
++        Self {
++            scale,
++            origin: point(
++                clamp_axis(self.origin.x, viewport.width),
++                clamp_axis(self.origin.y, viewport.height),
++            ),
++        }
++    }
++
++    /// Pans the magnified view by a window-space scroll delta (positive moves the content
++    /// down/right, like [`crate::ScrollWheelEvent`]) and returns the clamped magnification
++    /// with the part of the delta that panning could not absorb, in window pixels.
++    ///
++    /// Callers forward the leftover to the content, the way a browser scrolls the page
++    /// once the pinch-zoomed visual viewport reaches its edge.
++    pub fn panned_by(
++        &self,
++        window_delta: Point<Pixels>,
++        viewport: Size<Pixels>,
++        scale_factor: f32,
++    ) -> (Self, Point<Pixels>) {
++        let desired = Self {
++            scale: self.scale,
++            origin: self.origin - window_delta.map(|c| c / self.scale),
++        };
++        let panned = desired.clamped(viewport, scale_factor);
++        let absorbed = (self.origin - panned.origin).map(|c| c * self.scale);
++        let mut remaining = window_delta - absorbed;
++        // Sub-device-pixel residue from origin snapping is not a real overscroll.
++        let epsilon = px(1.0 / scale_factor.max(1.0));
++        if remaining.x.abs() < epsilon {
++            remaining.x = Pixels::ZERO;
++        }
++        if remaining.y.abs() < epsilon {
++            remaining.y = Pixels::ZERO;
++        }
++        (panned, remaining)
++    }
++
++    /// The device-pixel translation applied to painted primitives after scaling them by
++    /// `scale * scale_factor`. Whole pixels when `self` came from [`Self::clamped`].
++    pub fn device_translation(&self, scale_factor: f32) -> Point<ScaledPixels> {
++        let device_scale = self.scale * scale_factor;
++        self.origin
++            .map(|c| ScaledPixels((c.0 * device_scale).round()))
++    }
++
++    /// Maps content bounds already scaled to device pixels at `scale * scale_factor` into
++    /// device pixels on screen. This is the transform content masks and primitive bounds
++    /// go through.
++    pub fn translate_device_bounds(
++        &self,
++        bounds: Bounds<ScaledPixels>,
++        scale_factor: f32,
++    ) -> Bounds<ScaledPixels> {
++        Bounds {
++            origin: bounds.origin - self.device_translation(scale_factor),
++            size: bounds.size,
++        }
++    }
++
++    /// The scale glyphs and SVGs are rasterized at, relative to the display scale.
++    ///
++    /// Exact when settled so text is crisp. While a gesture is `live` it rounds down to a
++    /// quarter-octave step, so a pinch reuses a handful of raster sizes (drawn slightly
++    /// stretched) instead of rasterizing every glyph again on every frame.
++    pub fn raster_scale(&self, live: bool) -> f32 {
++        if !live || self.scale <= 1.0 {
++            return self.scale;
++        }
++        let steps = (self.scale.log2() * LIVE_RASTER_STEPS_PER_OCTAVE).floor();
++        (steps / LIVE_RASTER_STEPS_PER_OCTAVE).exp2().max(1.0)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::size;
++
++    const VIEWPORT: Size<Pixels> = Size {
++        width: Pixels(800.0),
++        height: Pixels(600.0),
++    };
++
++    fn assert_close(a: Point<Pixels>, b: Point<Pixels>) {
++        assert!(
++            (a.x.0 - b.x.0).abs() < 1e-3 && (a.y.0 - b.y.0).abs() < 1e-3,
++            "{a:?} != {b:?}"
++        );
++    }
++
++    #[test]
++    fn identity_maps_points_unchanged() {
++        let m = Magnification::IDENTITY;
++        assert!(m.is_identity());
++        let p = point(px(12.5), px(40.0));
++        assert_eq!(m.window_to_content(p), p);
++        assert_eq!(m.content_to_window(p), p);
++        assert_eq!(m.device_translation(2.0), Point::default());
++        assert_eq!(m.raster_scale(true), 1.0);
++    }
++
++    #[test]
++    fn forward_and_inverse_round_trip() {
++        let m = Magnification::new(2.5, point(px(100.0), px(60.0)));
++        let content = point(px(180.0), px(90.0));
++        let window = m.content_to_window(content);
++        assert_close(window, point(px(200.0), px(75.0)));
++        assert_close(m.window_to_content(window), content);
++
++        let bounds = Bounds::new(content, size(px(10.0), px(4.0)));
++        let on_screen = m.content_to_window_bounds(bounds);
++        assert_close(on_screen.origin, window);
++        assert_eq!(on_screen.size, size(px(25.0), px(10.0)));
++        let back = m.window_to_content_bounds(on_screen);
++        assert_close(back.origin, bounds.origin);
++        assert_close(
++            point(back.size.width, back.size.height),
++            point(px(10.0), px(4.0)),
++        );
++    }
++
++    #[test]
++    fn zoom_keeps_anchor_fixed() {
++        let start = Magnification::new(1.5, point(px(40.0), px(30.0)));
++        let anchor = point(px(300.0), px(200.0));
++        let before = start.content_to_window(anchor);
++        for scale in [1.0, 2.0, 3.7, 5.0] {
++            let zoomed = start.zoomed_about(anchor, scale);
++            assert_eq!(zoomed.scale, scale);
++            assert_close(zoomed.content_to_window(anchor), before);
++        }
++    }
++
++    #[test]
++    fn zoom_from_identity_about_center() {
++        let anchor = point(px(400.0), px(300.0));
++        let zoomed = Magnification::IDENTITY
++            .zoomed_about(anchor, 2.0)
++            .clamped(VIEWPORT, 2.0);
++        assert_close(zoomed.origin, point(px(200.0), px(150.0)));
++        assert_close(zoomed.content_to_window(anchor), anchor);
++    }
++
++    #[test]
++    fn clamp_limits_scale_and_origin() {
++        let too_small = Magnification::new(0.5, point(px(10.0), px(10.0))).clamped(VIEWPORT, 2.0);
++        assert_eq!(too_small, Magnification::IDENTITY);
++
++        let too_big = Magnification::new(50.0, Point::default()).clamped(VIEWPORT, 2.0);
++        assert_eq!(too_big.scale, MAX_MAGNIFICATION);
++
++        // At 2x only half the viewport is visible, so the origin can be at most half.
++        let past_edge = Magnification::new(2.0, point(px(900.0), px(-5.0))).clamped(VIEWPORT, 2.0);
++        assert_close(past_edge.origin, point(px(400.0), px(0.0)));
++        let visible = past_edge.visible_content(VIEWPORT);
++        assert_close(visible.bottom_right(), point(px(800.0), px(300.0)));
++
++        let nan = Magnification::new(f32::NAN, point(px(f32::NAN), px(1.0))).clamped(VIEWPORT, 2.0);
++        assert_eq!(nan, Magnification::IDENTITY);
++    }
++
++    #[test]
++    fn clamp_snaps_translation_to_device_pixels() {
++        for scale_factor in [1.0, 1.5, 2.0] {
++            let m = Magnification::new(2.3, point(px(123.456), px(78.9)))
++                .clamped(VIEWPORT, scale_factor);
++            let device = m.origin.map(|c| c.0 * m.scale * scale_factor);
++            assert!((device.x - device.x.round()).abs() < 1e-3, "{device:?}");
++            assert!((device.y - device.y.round()).abs() < 1e-3, "{device:?}");
++            let max = VIEWPORT.width - VIEWPORT.width / m.scale;
++            assert!(m.origin.x <= max);
++        }
++    }
++
++    #[test]
++    fn pan_consumes_delta_until_edge_then_returns_remainder() {
++        let m = Magnification::new(2.0, point(px(100.0), px(100.0)));
++        // Scrolling "down" (negative y) moves the view toward the content bottom.
++        let (panned, remaining) = m.panned_by(point(px(0.0), px(-40.0)), VIEWPORT, 2.0);
++        assert_close(panned.origin, point(px(100.0), px(120.0)));
++        assert_eq!(remaining, Point::default());
++
++        // Only 200 more content px (400 window px) fit before the bottom edge at y = 300.
++        let (at_edge, remaining) = panned.panned_by(point(px(0.0), px(-1000.0)), VIEWPORT, 2.0);
++        assert_close(at_edge.origin, point(px(100.0), px(300.0)));
++        assert_close(remaining, point(px(0.0), px(-640.0)));
++
++        // At 1x there is nothing to pan; the whole delta passes through.
++        let (same, remaining) =
++            Magnification::IDENTITY.panned_by(point(px(3.0), px(-7.0)), VIEWPORT, 2.0);
++        assert_eq!(same, Magnification::IDENTITY);
++        assert_close(remaining, point(px(3.0), px(-7.0)));
++    }
++
++    #[test]
++    fn content_mask_translates_with_primitives() {
++        let scale_factor = 2.0;
++        let m = Magnification::new(2.0, point(px(50.0), px(25.0))).clamped(VIEWPORT, scale_factor);
++        let device_scale = m.scale * scale_factor;
++        let mask = Bounds::new(point(px(60.0), px(30.0)), size(px(100.0), px(50.0)));
++        let scaled = mask.scale(device_scale);
++        let on_screen = m.translate_device_bounds(scaled, scale_factor);
++        // Same result as mapping content -> window logically, then to device pixels.
++        let expected = m.content_to_window_bounds(mask).scale(scale_factor);
++        assert!((on_screen.origin.x.0 - expected.origin.x.0).abs() < 1e-3);
++        assert!((on_screen.origin.y.0 - expected.origin.y.0).abs() < 1e-3);
++        assert_eq!(on_screen.size, expected.size);
++    }
++
++    #[test]
++    fn live_raster_scale_quantizes_downward() {
++        let settled = Magnification::new(2.7, Point::default());
++        assert_eq!(settled.raster_scale(false), 2.7);
++        let live = settled.raster_scale(true);
++        assert!(live <= 2.7 && live > 2.7 / 2f32.powf(0.25), "{live}");
++        // Nearby scales share a raster step.
++        assert_eq!(
++            Magnification::new(2.75, Point::default()).raster_scale(true),
++            live
++        );
++        assert_eq!(
++            Magnification::new(2.0, Point::default()).raster_scale(true),
++            2.0
++        );
++    }
++}
+diff --git a/vendor/gpui/src/platform.rs b/vendor/gpui/src/platform.rs
+index a1f4e8f..52c6bf5 100644
+--- a/vendor/gpui/src/platform.rs
++++ b/vendor/gpui/src/platform.rs
+@@ -2395,18 +2395,32 @@ impl PlatformInputHandler {
+             .ok();
+     }
+ 
++    /// Bounds of `range_utf16` in window coordinates (magnification applied), for the OS.
+     pub fn bounds_for_range(&mut self, range_utf16: Range<usize>) -> Option<Bounds<Pixels>> {
+         self.cx
+-            .update(|window, cx| self.handler.bounds_for_range(range_utf16, window, cx))
++            .update(|window, cx| {
++                self.handler
++                    .bounds_for_range(range_utf16, window, cx)
++                    .map(|bounds| window.magnification().content_to_window_bounds(bounds))
++            })
+             .ok()
+             .flatten()
+     }
+ 
++    /// Selection bounds in window coordinates (magnification applied), for the OS.
+     pub fn selection_bounds_for_range(&mut self, range_utf16: Range<usize>) -> Vec<Bounds<Pixels>> {
+         self.cx
+             .update(|window, cx| {
+-                self.handler
+-                    .selection_bounds_for_range(range_utf16, window, cx)
++                let mut bounds = self
++                    .handler
++                    .selection_bounds_for_range(range_utf16, window, cx);
++                let magnification = window.magnification();
++                if !magnification.is_identity() {
++                    for bounds in &mut bounds {
++                        *bounds = magnification.content_to_window_bounds(*bounds);
++                    }
++                }
++                bounds
+             })
+             .unwrap_or_default()
+     }
+@@ -2464,23 +2478,27 @@ impl PlatformInputHandler {
+     pub fn selected_bounds(&mut self, window: &mut Window, cx: &mut App) -> Option<Bounds<Pixels>> {
+         let marked_range = self.handler.marked_text_range(window, cx);
+         let selection = self.handler.selected_text_range(true, window, cx)?;
+-        Self::compute_ime_candidate_bounds(marked_range, &selection, |range| {
++        let bounds = Self::compute_ime_candidate_bounds(marked_range, &selection, |range| {
+             self.handler.bounds_for_range(range, window, cx)
+-        })
++        })?;
++        Some(window.magnification().content_to_window_bounds(bounds))
+     }
+ 
+     pub fn ime_candidate_bounds(&mut self) -> Option<Bounds<Pixels>> {
+-        let marked_range = self.marked_text_range();
+-        let selection = self.selected_text_range(true)?;
+-        Self::compute_ime_candidate_bounds(marked_range, &selection, |range| {
+-            self.bounds_for_range(range)
+-        })
++        self.cx
++            .clone()
++            .update(|window, cx| self.selected_bounds(window, cx))
++            .ok()
++            .flatten()
+     }
+ 
+     #[allow(unused)]
+     pub fn character_index_for_point(&mut self, point: Point<Pixels>) -> Option<usize> {
+         self.cx
+-            .update(|window, cx| self.handler.character_index_for_point(point, window, cx))
++            .update(|window, cx| {
++                let point = window.magnification().window_to_content(point);
++                self.handler.character_index_for_point(point, window, cx)
++            })
+             .ok()
+             .flatten()
+     }
+@@ -2498,7 +2516,11 @@ impl PlatformInputHandler {
+     /// See [`InputHandler::element_bounds`].
+     pub fn element_bounds(&mut self) -> Option<Bounds<Pixels>> {
+         self.cx
+-            .update(|window, cx| self.handler.element_bounds(window, cx))
++            .update(|window, cx| {
++                self.handler
++                    .element_bounds(window, cx)
++                    .map(|bounds| window.magnification().content_to_window_bounds(bounds))
++            })
+             .ok()
+             .flatten()
+     }
+diff --git a/vendor/gpui/src/scene.rs b/vendor/gpui/src/scene.rs
+index b9f2d82..a269b4e 100644
+--- a/vendor/gpui/src/scene.rs
++++ b/vendor/gpui/src/scene.rs
+@@ -65,6 +65,12 @@ pub struct Scene {
+     pub surfaces: Vec<PaintSurface>,
+     pub native_views: Vec<PaintNativeView>,
+     animations: Vec<SpriteAnimation>,
++    /// Device-pixel offset subtracted from primitives as they are inserted. Non-zero only
++    /// while the window is magnified; see [`crate::Magnification`].
++    view_translation: Point<ScaledPixels>,
++    /// When set, primitives entirely outside these device bounds are dropped. Used while
++    /// magnified, where most of the laid-out content is off screen.
++    view_cull_bounds: Option<Bounds<ScaledPixels>>,
+ }
+ 
+ #[expect(missing_docs)]
+@@ -84,11 +90,33 @@ impl Scene {
+         self.surfaces.clear();
+         self.native_views.clear();
+         self.animations.clear();
++        self.view_translation = Point::default();
++        self.view_cull_bounds = None;
+     }
+ 
+     /// Inserts a sprite that [`Self::advance_animations`] keeps moving. The
+     /// sprite's color is taken as its color before the animation's alpha.
+     pub(crate) fn insert_animated_sprite(
++        &mut self,
++        mut sprite: MonochromeSprite,
++        animation: SpriteAnimation,
++    ) {
++        let offset = self.view_translation;
++        if offset != Point::default() {
++            sprite.bounds.origin = sprite.bounds.origin - offset;
++            sprite.content_mask.bounds.origin = sprite.content_mask.bounds.origin - offset;
++            sprite.transformation = translated_sprite_transform(sprite.transformation, offset);
++        }
++        self.insert_animated_sprite_untransformed(
++            sprite,
++            SpriteAnimation {
++                view_translation: offset,
++                ..animation
++            },
++        );
++    }
++
++    fn insert_animated_sprite_untransformed(
+         &mut self,
+         mut sprite: MonochromeSprite,
+         mut animation: SpriteAnimation,
+@@ -123,11 +151,29 @@ impl Scene {
+                 continue;
+             };
+             let pose = animation.transformation.at(elapsed);
+-            sprite.transformation = pose.into_matrix(animation.center, animation.scale_factor);
++            let matrix = pose.into_matrix(animation.center, animation.scale_factor);
++            sprite.transformation = if animation.view_translation == Point::default() {
++                matrix
++            } else {
++                translated_sprite_transform(matrix, animation.view_translation)
++            };
+             sprite.color = animation.base_color.opacity(pose.alpha_factor());
+         }
+     }
+ 
++    /// Sets the device-space view transform applied when inserting primitives.
++    /// Primitives are moved by `-translation` and, if `cull_bounds`
++    /// is set, dropped when they fall entirely outside it. Primitives replayed from a
++    /// previous scene already carry the transform and are not moved again.
++    pub(crate) fn set_view_transform(
++        &mut self,
++        translation: Point<ScaledPixels>,
++        cull_bounds: Option<Bounds<ScaledPixels>>,
++    ) {
++        self.view_translation = translation;
++        self.view_cull_bounds = cull_bounds;
++    }
++
+     pub fn len(&self) -> usize {
+         self.paint_operations.len()
+     }
+@@ -200,12 +246,12 @@ impl Scene {
+         let Some(first) = primitives.first() else {
+             return;
+         };
+-        let mut bounds = first.clipped_bounds();
++        let mut bounds = self.clipped_bounds(first);
+         let mut max_kind = PrimitiveKind::Shadow;
+         let mut max_shared_kind = PrimitiveKind::NativeView;
+         for primitive in &primitives {
+             let kind = primitive.kind();
+-            bounds = bounds.join(&primitive.clipped_bounds());
++            bounds = bounds.join(&self.clipped_bounds(primitive));
+             max_kind = max_kind.max(kind);
+             max_shared_kind = max_shared_kind.min(kind.max_shared_kind());
+         }
+@@ -218,12 +264,16 @@ impl Scene {
+     }
+ 
+     pub fn insert_primitive(&mut self, primitive: impl Into<Primitive>) {
+-        self.try_insert_primitive(primitive.into());
++        let mut primitive = primitive.into();
++        if self.view_translation != Point::default() {
++            primitive.translate(self.view_translation);
++        }
++        self.try_insert_primitive(primitive);
+     }
+ 
+     /// Returns whether the primitive was kept, rather than clipped away.
+     fn try_insert_primitive(&mut self, primitive: Primitive) -> bool {
+-        let clipped_bounds = primitive.clipped_bounds();
++        let clipped_bounds = self.clipped_bounds(&primitive);
+         if clipped_bounds.is_empty() {
+             return false;
+         }
+@@ -252,6 +302,23 @@ impl Scene {
+         true
+     }
+ 
++    fn clipped_bounds(&self, primitive: &Primitive) -> Bounds<ScaledPixels> {
++        let bounds = primitive.clipped_bounds();
++        match self.view_cull_bounds {
++            // Animated sprites can move into the viewport between paints.
++            Some(viewport)
++                if !matches!(
++                    primitive,
++                    Primitive::MonochromeSprite(sprite)
++                        if sprite.animation != SpriteAnimationId::NONE
++                ) =>
++            {
++                bounds.intersect(&viewport)
++            }
++            _ => bounds,
++        }
++    }
++
+     fn push_primitive(&mut self, primitive: Primitive, order: DrawOrder) {
+         match primitive {
+             Primitive::Shadow(shadow) => self.shadows.push(Shadow { order, ..shadow }),
+@@ -292,9 +359,9 @@ impl Scene {
+                         && let Some(animation) =
+                             prev_scene.animations.get(sprite.animation.0 as usize)
+                     {
+-                        self.insert_animated_sprite(*sprite, *animation);
++                        self.insert_animated_sprite_untransformed(*sprite, *animation);
+                     } else {
+-                        self.insert_primitive(primitive.clone());
++                        self.try_insert_primitive(primitive.clone());
+                     }
+                 }
+                 PaintOperation::StartLayer => self.push_layer(),
+@@ -546,6 +613,59 @@ impl Primitive {
+             .intersect(&self.content_mask().bounds)
+     }
+ 
++    /// Moves the primitive, its content mask and any sprite transformation by `-offset`.
++    pub(crate) fn translate(&mut self, offset: Point<ScaledPixels>) {
++        fn shift(bounds: &mut Bounds<ScaledPixels>, offset: Point<ScaledPixels>) {
++            bounds.origin = bounds.origin - offset;
++        }
++        fn shift_matrix(matrix: &mut TransformationMatrix, offset: Point<ScaledPixels>) {
++            *matrix = translated_sprite_transform(*matrix, offset);
++        }
++        match self {
++            Primitive::Shadow(shadow) => {
++                shift(&mut shadow.bounds, offset);
++                shift(&mut shadow.shape_bounds, offset);
++                shift(&mut shadow.content_mask.bounds, offset);
++            }
++            Primitive::Quad(quad) => {
++                shift(&mut quad.bounds, offset);
++                shift(&mut quad.content_mask.bounds, offset);
++            }
++            Primitive::Path(path) => {
++                shift(&mut path.bounds, offset);
++                shift(&mut path.paint.bounds, offset);
++                shift(&mut path.paint.content_mask.bounds, offset);
++                path.view_translation = path.view_translation + offset;
++            }
++            Primitive::Underline(underline) => {
++                shift(&mut underline.bounds, offset);
++                shift(&mut underline.content_mask.bounds, offset);
++            }
++            Primitive::MonochromeSprite(sprite) => {
++                shift(&mut sprite.bounds, offset);
++                shift(&mut sprite.content_mask.bounds, offset);
++                shift_matrix(&mut sprite.transformation, offset);
++            }
++            Primitive::SubpixelSprite(sprite) => {
++                shift(&mut sprite.bounds, offset);
++                shift(&mut sprite.content_mask.bounds, offset);
++                shift_matrix(&mut sprite.transformation, offset);
++            }
++            Primitive::PolychromeSprite(sprite) => {
++                shift(&mut sprite.bounds, offset);
++                shift(&mut sprite.content_mask.bounds, offset);
++            }
++            Primitive::Surface(surface) => {
++                shift(&mut surface.bounds, offset);
++                shift(&mut surface.content_mask.bounds, offset);
++            }
++            Primitive::NativeView(view) => {
++                shift(&mut view.bounds, offset);
++                shift(&mut view.content_mask.bounds, offset);
++            }
++        }
++    }
++
+     pub fn content_mask(&self) -> &ContentMask<ScaledPixels> {
+         match self {
+             Primitive::Shadow(shadow) => &shadow.content_mask,
+@@ -794,6 +914,26 @@ impl<'a> Iterator for BatchIterator<'a> {
+     }
+ }
+ 
++/// Rewrites a sprite transformation for a sprite whose bounds moved by `-offset`, so it
++/// still maps every point where it did before, then moves it by `-offset` too. Sprite
++/// transforms are absolute in device space (they rotate about a device point), so they
++/// are conjugated by the translation: `T(-offset) * matrix * T(offset)`.
++fn translated_sprite_transform(
++    matrix: TransformationMatrix,
++    offset: Point<ScaledPixels>,
++) -> TransformationMatrix {
++    if matrix == TransformationMatrix::unit() {
++        return matrix;
++    }
++    TransformationMatrix::unit()
++        .translate(crate::point(
++            ScaledPixels(-offset.x.0),
++            ScaledPixels(-offset.y.0),
++        ))
++        .compose(matrix)
++        .compose(TransformationMatrix::unit().translate(offset))
++}
++
+ #[derive(Debug)]
+ #[cfg_attr(
+     all(
+@@ -1100,6 +1240,7 @@ pub(crate) struct SpriteAnimation {
+     center: Point<Pixels>,
+     scale_factor: f32,
+     base_color: Hsla,
++    view_translation: Point<ScaledPixels>,
+     sprite_index: usize,
+ }
+ 
+@@ -1114,6 +1255,7 @@ impl SpriteAnimation {
+             center,
+             scale_factor,
+             base_color: Hsla::default(),
++            view_translation: Point::default(),
+             sprite_index: usize::MAX,
+         }
+     }
+@@ -1253,6 +1395,7 @@ pub struct PaintedPath {
+     order: DrawOrder,
+     bounds: Bounds<ScaledPixels>,
+     tiles: Rc<PathTiles>,
++    view_translation: Point<ScaledPixels>,
+     paint: PathPaint,
+ }
+ 
+@@ -1279,6 +1422,7 @@ impl PaintedPath {
+             order: 0,
+             bounds: tiles.painted_bounds(),
+             tiles: Rc::new(tiles),
++            view_translation: Point::default(),
+             paint,
+         }
+     }
+@@ -1296,10 +1440,26 @@ impl PaintedPath {
+         let paint_index = paints.len() as u32;
+         let curve_start = curves.len() as u32;
+         paints.push(self.paint);
+-        curves.extend_from_slice(self.tiles.curves());
++        // Keep shared tile data in its original coordinates for cached scene replay.
++        // Only positions move. The polynomial coefficients are relative to p0.
++        let offset = self.view_translation.map(|pixel| pixel.0);
++        if self.view_translation == Point::default() {
++            curves.extend_from_slice(self.tiles.curves());
++        } else {
++            curves.extend(self.tiles.curves().iter().map(|curve| PathCurve {
++                p0: curve.p0 - offset,
++                p1: curve.p1 - offset,
++                ..*curve
++            }));
++        }
+         tiles.extend(self.tiles.tiles().iter().map(|tile| PathTile {
+             paint: paint_index,
+             curve_start: curve_start + tile.curve_start,
++            top_left: tile.top_left - offset,
++            bottom_right: tile.bottom_right - offset,
++            reference: tile.reference - offset,
++            curves_top_left: tile.curves_top_left - offset,
++            curves_bottom_right: tile.curves_bottom_right - offset,
+             ..*tile
+         }));
+     }
+@@ -1473,3 +1633,210 @@ mod tests {
+         assert_eq!(batch_labels(&mut scene), ["underlines (1)", "quads (1)"]);
+     }
+ }
++
++#[cfg(test)]
++mod magnification_tests {
++    use super::*;
++    use crate::{
++        AtlasTextureKind, PathBuilder, Radians, Size, TileId, Transformation, point, px, size,
++    };
++
++    fn device_bounds(x: f32, y: f32, w: f32, h: f32) -> Bounds<ScaledPixels> {
++        Bounds {
++            origin: point(ScaledPixels(x), ScaledPixels(y)),
++            size: Size {
++                width: ScaledPixels(w),
++                height: ScaledPixels(h),
++            },
++        }
++    }
++
++    fn quad(bounds: Bounds<ScaledPixels>, mask: Bounds<ScaledPixels>) -> Quad {
++        Quad {
++            bounds,
++            content_mask: ContentMask { bounds: mask },
++            ..Default::default()
++        }
++    }
++
++    #[test]
++    fn view_transform_moves_bounds_and_content_mask_together() {
++        let mut scene = Scene::default();
++        scene.set_view_transform(point(ScaledPixels(100.), ScaledPixels(40.)), None);
++        scene.insert_primitive(quad(
++            device_bounds(120., 50., 10., 10.),
++            device_bounds(110., 45., 30., 20.),
++        ));
++        let inserted = scene.quads[0];
++        assert_eq!(inserted.bounds, device_bounds(20., 10., 10., 10.));
++        assert_eq!(
++            inserted.content_mask.bounds,
++            device_bounds(10., 5., 30., 20.)
++        );
++    }
++
++    #[test]
++    fn view_transform_culls_primitives_outside_the_viewport() {
++        let mut scene = Scene::default();
++        let viewport = device_bounds(0., 0., 200., 100.);
++        scene.set_view_transform(point(ScaledPixels(300.), ScaledPixels(0.)), Some(viewport));
++        let everywhere = device_bounds(-10_000., -10_000., 20_000., 20_000.);
++        // Lands at x = -200: off screen.
++        scene.insert_primitive(quad(device_bounds(100., 10., 50., 50.), everywhere));
++        // Lands at x = 50: on screen.
++        scene.insert_primitive(quad(device_bounds(350., 10., 50., 50.), everywhere));
++        assert_eq!(scene.quads.len(), 1);
++        assert_eq!(scene.quads[0].bounds.origin.x, ScaledPixels(50.));
++    }
++
++    #[test]
++    fn replay_does_not_translate_twice() {
++        let offset = point(ScaledPixels(30.), ScaledPixels(20.));
++        let everywhere = device_bounds(-10_000., -10_000., 20_000., 20_000.);
++        let mut previous = Scene::default();
++        previous.set_view_transform(offset, None);
++        previous.push_layer();
++        previous.insert_primitive(quad(device_bounds(40., 30., 5., 5.), everywhere));
++        previous.pop_layer();
++
++        let mut next = Scene::default();
++        next.set_view_transform(offset, None);
++        next.replay(0..previous.len(), &previous);
++        assert_eq!(next.quads[0].bounds, previous.quads[0].bounds);
++        assert_eq!(
++            next.quads[0].bounds.origin,
++            point(ScaledPixels(10.), ScaledPixels(10.))
++        );
++        assert!(matches!(
++            next.paint_operations.as_slice(),
++            [
++                PaintOperation::StartLayer,
++                PaintOperation::Primitive(_),
++                PaintOperation::EndLayer
++            ]
++        ));
++    }
++
++    #[test]
++    fn translated_sprite_transform_moves_rotated_points_by_offset() {
++        let center = point(px(50.), px(80.));
++        let matrix = TransformationMatrix::unit()
++            .translate(point(ScaledPixels(50.), ScaledPixels(80.)))
++            .rotate(Radians(0.7))
++            .scale(size(1.5, 0.5))
++            .translate(point(ScaledPixels(-50.), ScaledPixels(-80.)));
++        let offset = point(ScaledPixels(12.), ScaledPixels(-7.));
++        let moved = translated_sprite_transform(matrix, offset);
++        for p in [center, point(px(0.), px(0.)), point(px(61.), px(99.))] {
++            // The sprite's vertices move by -offset before the shader applies the matrix.
++            let shifted = point(p.x - px(offset.x.0), p.y - px(offset.y.0));
++            let expected = matrix.apply(p);
++            let actual = moved.apply(shifted);
++            assert!((actual.x.0 - (expected.x.0 - offset.x.0)).abs() < 1e-3);
++            assert!((actual.y.0 - (expected.y.0 - offset.y.0)).abs() < 1e-3);
++        }
++        assert_eq!(
++            translated_sprite_transform(TransformationMatrix::unit(), offset),
++            TransformationMatrix::unit()
++        );
++    }
++
++    #[test]
++    fn magnified_path_moves_binned_geometry_and_keeps_it_on_replay() {
++        let mut path = PathBuilder::fill();
++        path.move_to(point(px(40.), px(30.)));
++        path.line_to(point(px(70.), px(30.)));
++        path.line_to(point(px(50.), px(60.)));
++        path.close();
++        let path = PaintedPath::new(
++            path.build().unwrap(),
++            1.,
++            ContentMask {
++                bounds: Bounds::new(Point::default(), size(px(100.), px(100.))),
++            },
++            Background::default(),
++        );
++        let mut original_paints = Vec::new();
++        let mut original_curves = Vec::new();
++        let mut original_tiles = Vec::new();
++        path.append_to(
++            &mut original_paints,
++            &mut original_curves,
++            &mut original_tiles,
++        );
++        assert!(!original_curves.is_empty());
++        assert!(!original_tiles.is_empty());
++
++        let offset = point(ScaledPixels(30.), ScaledPixels(20.));
++        let mut previous = Scene::default();
++        previous.set_view_transform(offset, None);
++        previous.insert_primitive(path);
++        let mut next = Scene::default();
++        next.set_view_transform(offset, None);
++        next.replay(0..previous.len(), &previous);
++        let mut paints = Vec::new();
++        let mut curves = Vec::new();
++        let mut tiles = Vec::new();
++        next.paths[0].append_to(&mut paints, &mut curves, &mut tiles);
++
++        assert_eq!(
++            paints[0].bounds.origin,
++            original_paints[0].bounds.origin - offset
++        );
++        assert_eq!(
++            paints[0].content_mask.bounds.origin,
++            Point::default() - offset
++        );
++        let offset = point(30., 20.);
++        assert_eq!(curves[0].p0, original_curves[0].p0 - offset);
++        assert_eq!(curves[0].p1, original_curves[0].p1 - offset);
++        assert_eq!(curves[0].a, original_curves[0].a);
++        assert_eq!(curves[0].b, original_curves[0].b);
++        assert_eq!(tiles[0].top_left, original_tiles[0].top_left - offset);
++        assert_eq!(tiles[0].reference, original_tiles[0].reference - offset);
++    }
++
++    #[test]
++    fn replayed_animation_keeps_the_magnified_origin_when_it_advances() {
++        let offset = point(ScaledPixels(30.), ScaledPixels(20.));
++        let center = point(px(40.), px(30.));
++        let period = Duration::from_secs(4);
++        let animation = TimedTransformation::rotation(period, Transformation::default());
++        let sprite = MonochromeSprite {
++            order: 0,
++            animation: SpriteAnimationId::NONE,
++            tile: AtlasTile {
++                texture_id: AtlasTextureId {
++                    index: 0,
++                    kind: AtlasTextureKind::Monochrome,
++                },
++                tile_id: TileId(0),
++                padding: 0,
++                bounds: Bounds::default(),
++            },
++            bounds: device_bounds(35., 25., 10., 10.),
++            content_mask: ContentMask {
++                bounds: device_bounds(0., 0., 100., 100.),
++            },
++            color: Hsla::default(),
++            transformation: TransformationMatrix::unit(),
++        };
++        let mut previous = Scene::default();
++        previous.set_view_transform(offset, None);
++        previous.insert_animated_sprite(sprite, SpriteAnimation::new(animation, center, 1.));
++        let mut next = Scene::default();
++        next.set_view_transform(offset, None);
++        next.replay(0..previous.len(), &previous);
++        next.finish();
++        next.advance_animations(period / 4);
++
++        let sprite = next.monochrome_sprites[0];
++        assert_eq!(
++            sprite.bounds.origin,
++            point(ScaledPixels(5.), ScaledPixels(5.))
++        );
++        let rotated = sprite.transformation.apply(point(px(11.), px(10.)));
++        assert!((rotated.x.0 - 10.).abs() < 1e-3);
++        assert!((rotated.y.0 - 11.).abs() < 1e-3);
++    }
++}
+diff --git a/vendor/gpui/src/window.rs b/vendor/gpui/src/window.rs
+index 468f71a..727b446 100644
+--- a/vendor/gpui/src/window.rs
++++ b/vendor/gpui/src/window.rs
+@@ -14,13 +14,14 @@ use crate::{
+     Edges, Effect, Entity, EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId,
+     GlyphId, GpuSpecs, Hsla, ImageId, InputHandler, InputPreference, IsZero, KeyBinding,
+     KeyContext, KeyDownEvent, KeyEvent, Keystroke, KeystrokeEvent, LayoutId, LineLayoutIndex,
+-    Modifiers, ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent,
+-    MouseUpEvent, PaintedPath, Path, PathHash, Pixels, PlatformAtlas, PlatformDisplay,
+-    PlatformInput, PlatformInputHandler, PlatformWindow, Point, PolychromeSprite, Priority,
+-    PromptButton, PromptLevel, Quad, Render, RenderGlyphParams, RenderImage, RenderImageParams,
+-    RenderSvgParams, Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS_X,
+-    SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow, SharedString, Size, SpriteAnimation,
+-    SpriteAnimationId, StrikethroughStyle, Style, SubpixelSprite, Subscription, SystemWindowTab,
++    MAGNIFIED_PAN_PIXELS_PER_LINE, Magnification, Modifiers, ModifiersChangedEvent,
++    MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent, MouseUpEvent, PaintedPath, Path,
++    PathHash, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler,
++    PlatformWindow, Point, PolychromeSprite, Priority, PromptButton, PromptLevel, Quad, Render,
++    RenderGlyphParams, RenderImage, RenderImageParams, RenderSvgParams, Replay, ResizeEdge,
++    SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene,
++    ScrollDelta, Shadow, SharedString, Size, SpriteAnimation, SpriteAnimationId,
++    StrikethroughStyle, Style, SubpixelSprite, Subscription, SystemWindowTab,
+     SystemWindowTabController, TabStopMap, Task, TextInputConfiguration, TextInputStateChange,
+     TextRenderingMode, TextStyle, TextStyleRefinement, ThermalState, TransformationMatrix,
+     Underline, UnderlineStyle, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
+@@ -1566,6 +1567,21 @@ pub struct Window {
+     modifiers: Modifiers,
+     capslock: Capslock,
+     scale_factor: f32,
++    /// Visual magnification of everything the window paints; see [`Magnification`].
++    magnification: Magnification,
++    /// Whether a magnification gesture is in progress; see [`Window::set_magnification_live`].
++    magnification_live: bool,
++    magnification_live_raster_exact: bool,
++    /// Factor [`Window::scale_factor`] includes while painting a magnified frame, 1 otherwise.
++    paint_magnification: f32,
++    /// Factor glyphs and SVGs are rasterized at while painting, 1 otherwise. Equal to
++    /// `paint_magnification` except during a live gesture.
++    paint_raster_magnification: f32,
++    /// The last mouse position in window coordinates, before magnification is undone.
++    mouse_window_position: Point<Pixels>,
++    /// Glyph atlas keys first rasterized while magnified, grouped by raster scale bits, so
++    /// the scales a settled window no longer draws at can be evicted.
++    magnified_glyph_keys: FxHashMap<u32, FxHashSet<AtlasKey>>,
+     pub(crate) bounds_observers: SingleSubscriberSet<AnyObserver>,
+     appearance: WindowAppearance,
+     pub(crate) appearance_observers: SingleSubscriberSet<AnyObserver>,
+@@ -2770,6 +2786,13 @@ impl Window {
+             modifiers,
+             capslock,
+             scale_factor,
++            magnification: Magnification::IDENTITY,
++            magnification_live: false,
++            magnification_live_raster_exact: false,
++            paint_magnification: 1.0,
++            paint_raster_magnification: 1.0,
++            mouse_window_position: mouse_position,
++            magnified_glyph_keys: FxHashMap::default(),
+             bounds_observers: SingleSubscriberSet::new(),
+             appearance,
+             appearance_observers: SingleSubscriberSet::new(),
+@@ -2831,6 +2854,19 @@ pub struct DispatchEventResult {
+     pub default_prevented: bool,
+ }
+ 
++/// Scales sprite bounds by `stretch`, used to draw a glyph rasterized at a quantized scale
++/// during a live magnification gesture at the frame's real scale.
++#[inline]
++fn stretch_sprite_bounds(bounds: Bounds<ScaledPixels>, stretch: f32) -> Bounds<ScaledPixels> {
++    if stretch == 1.0 {
++        return bounds;
++    }
++    Bounds {
++        origin: bounds.origin.map(|c| ScaledPixels(c.0 * stretch)),
++        size: bounds.size.map(|c| ScaledPixels(c.0 * stretch)),
++    }
++}
++
+ /// Indicates which region of the window is visible. Content falling outside of this mask will not be
+ /// rendered. Currently, only rectangular content masks are supported, but we give the mask its own type
+ /// to leave room to support more complex shapes in the future.
+@@ -3462,7 +3498,13 @@ impl Window {
+         }
+         self.viewport_size = self.platform_window.content_size();
+         cx.sync_window_update_display(self);
+-        self.mouse_position = self.platform_window.mouse_position();
++        self.mouse_window_position = self.platform_window.mouse_position();
++        self.magnification = self
++            .magnification
++            .clamped(self.viewport_size, self.scale_factor);
++        self.mouse_position = self
++            .magnification
++            .window_to_content(self.mouse_window_position);
+ 
+         self.refresh();
+ 
+@@ -3815,8 +3857,257 @@ impl Window {
+     /// The scale factor of the display associated with the window. For example, it could
+     /// return 2.0 for a "retina" display, indicating that each logical pixel should actually
+     /// be rendered as two pixels on screen.
++    ///
++    /// While painting a magnified window (see [`Window::set_magnification`]) this includes
++    /// the magnification, so it is always the number of device pixels one logical content
++    /// pixel covers in the frame being painted. Layout and prepaint see the display scale.
+     pub fn scale_factor(&self) -> f32 {
+-        self.scale_factor
++        self.scale_factor * self.paint_magnification
++    }
++
++    /// The scale glyphs and SVGs are rasterized at in the frame being painted. Equal to
++    /// [`Self::scale_factor`] except while a magnification gesture is live.
++    fn raster_scale_factor(&self) -> f32 {
++        self.scale_factor * self.paint_raster_magnification
++    }
++
++    /// The window's visual magnification. See [`Magnification`].
++    pub fn magnification(&self) -> Magnification {
++        self.magnification
++    }
++
++    /// The part of the content currently visible through the window viewport.
++    /// Overlay placement uses these bounds without changing the document layout.
++    pub fn visible_content_bounds(&self) -> Bounds<Pixels> {
++        self.magnification.visible_content(self.viewport_size())
++    }
++
++    pub(crate) fn accessibility_bounds(&self, bounds: Bounds<Pixels>) -> accesskit::Rect {
++        let bounds = self.magnification.content_to_window_bounds(bounds);
++        let scale = self.scale_factor;
++        accesskit::Rect {
++            x0: (bounds.left().0 * scale) as f64,
++            y0: (bounds.top().0 * scale) as f64,
++            x1: (bounds.right().0 * scale) as f64,
++            y1: (bounds.bottom().0 * scale) as f64,
++        }
++    }
++
++    /// Magnifies what the window paints without changing layout, like pinch zoom in a
++    /// browser. Text and SVGs are re-rasterized at the magnified scale so they stay crisp;
++    /// input positions are mapped back to content coordinates before dispatch, and scroll
++    /// deltas pan the magnified view until it reaches an edge before reaching the content.
++    ///
++    /// The value is clamped to the viewport; [`Self::magnification`] returns what was applied.
++    pub fn set_magnification(&mut self, magnification: Magnification) {
++        let magnification = magnification.clamped(self.viewport_size, self.scale_factor);
++        if magnification == self.magnification {
++            return;
++        }
++        self.magnification = magnification;
++        self.mouse_position = magnification.window_to_content(self.mouse_window_position);
++        self.refresh();
++    }
++
++    /// Sets the magnification scale while keeping `content_anchor` (a content point, such
++    /// as a [`crate::PinchEvent`] position) where it currently appears in the window.
++    pub fn magnify_about(&mut self, content_anchor: Point<Pixels>, scale: f32) {
++        self.set_magnification(self.magnification.zoomed_about(content_anchor, scale));
++    }
++
++    /// Removes any magnification.
++    pub fn reset_magnification(&mut self) {
++        self.set_magnification(Magnification::IDENTITY);
++    }
++
++    /// Marks a magnification gesture (such as a pinch) as in progress. While live, glyphs
++    /// and SVGs are rasterized at a few quantized scales and drawn slightly stretched, so
++    /// each frame of the gesture does not rasterize every glyph again. Clearing it redraws
++    /// at the exact scale and releases the glyph rasterizations the window no longer uses.
++    pub fn set_magnification_live(&mut self, live: bool) {
++        if self.magnification_live != live {
++            self.magnification_live = live;
++            self.refresh();
++        }
++    }
++
++    /// Whether a magnification gesture is in progress; see [`Self::set_magnification_live`].
++    pub fn is_magnification_live(&self) -> bool {
++        self.magnification_live
++    }
++
++    /// Draws a live gesture at its exact scale without releasing cached glyph sizes.
++    /// Use this when the scale stops changing at an app's zoom limit; disable it
++    /// when the gesture moves away from the limit to resume quantized rasterization.
++    pub fn set_magnification_live_raster_exact(&mut self, exact: bool) {
++        if self.magnification_live_raster_exact != exact {
++            self.magnification_live_raster_exact = exact;
++            self.refresh();
++        }
++    }
++
++    /// Starts painting with the window's magnification applied.
++    fn begin_magnified_paint(&mut self) {
++        let magnification = self.magnification;
++        if magnification.is_identity() {
++            return;
++        }
++        self.paint_magnification = magnification.scale;
++        self.paint_raster_magnification = magnification
++            .raster_scale(self.magnification_live && !self.magnification_live_raster_exact);
++        let device_viewport =
++            Bounds::new(Point::default(), self.viewport_size).scale(self.scale_factor);
++        self.next_frame.scene.set_view_transform(
++            magnification.device_translation(self.scale_factor),
++            Some(device_viewport),
++        );
++    }
++
++    fn end_magnified_paint(&mut self) {
++        self.paint_magnification = 1.0;
++        self.paint_raster_magnification = 1.0;
++    }
++
++    /// Frees glyph rasterizations made at magnified scales the window no longer paints at.
++    /// Runs only once a gesture settles, so a pinch keeps its few quantized scales cached.
++    fn evict_stale_magnified_glyphs(&mut self) {
++        if self.magnification_live || self.magnified_glyph_keys.is_empty() {
++            return;
++        }
++        let current = (self.scale_factor * self.magnification.scale).to_bits();
++        let sprite_atlas = &self.sprite_atlas;
++        let glyph_cache = &mut self.glyph_cache;
++        self.magnified_glyph_keys.retain(|scale_bits, keys| {
++            if *scale_bits == current {
++                return true;
++            }
++            for key in keys.drain() {
++                if let AtlasKey::Glyph(params) = &key {
++                    glyph_cache.entries.remove(params);
++                }
++                sprite_atlas.remove(&key);
++            }
++            false
++        });
++    }
++
++    /// Maps positions in platform input from window to content coordinates and lets
++    /// scrolling pan a magnified view before it reaches the content.
++    fn unmagnify_input(&mut self, event: PlatformInput) -> PlatformInput {
++        match &event {
++            PlatformInput::MouseMove(e) => self.mouse_window_position = e.position,
++            PlatformInput::MouseDown(e) => self.mouse_window_position = e.position,
++            PlatformInput::MouseUp(e) => self.mouse_window_position = e.position,
++            PlatformInput::Scroll(e) => self.mouse_window_position = e.position,
++            PlatformInput::Pinch(e) => self.mouse_window_position = e.position,
++            PlatformInput::BackGesture(e) => self.mouse_window_position = e.start_position,
++            PlatformInput::TouchDrag(e) => self.mouse_window_position = e.start_position,
++            PlatformInput::LongPress(e) => {
++                self.mouse_window_position = if e.phase == crate::TouchPhase::Started {
++                    e.start_position
++                } else {
++                    e.position
++                }
++            }
++            PlatformInput::FileDrop(
++                FileDropEvent::Entered { position, .. }
++                | FileDropEvent::Pending { position }
++                | FileDropEvent::Submit { position },
++            ) => self.mouse_window_position = *position,
++            _ => {}
++        }
++        let m = self.magnification;
++        if m.is_identity() {
++            return event;
++        }
++        let map = |position: Point<Pixels>| m.window_to_content(position);
++        match event {
++            PlatformInput::MouseDown(mut e) => {
++                e.position = map(e.position);
++                PlatformInput::MouseDown(e)
++            }
++            PlatformInput::MouseUp(mut e) => {
++                e.position = map(e.position);
++                PlatformInput::MouseUp(e)
++            }
++            PlatformInput::MouseMove(mut e) => {
++                e.position = map(e.position);
++                PlatformInput::MouseMove(e)
++            }
++            PlatformInput::MousePressure(mut e) => {
++                e.position = map(e.position);
++                PlatformInput::MousePressure(e)
++            }
++            PlatformInput::MouseExited(mut e) => {
++                e.position = map(e.position);
++                PlatformInput::MouseExited(e)
++            }
++            PlatformInput::Pinch(mut e) => {
++                e.position = map(e.position);
++                PlatformInput::Pinch(e)
++            }
++            PlatformInput::BackGesture(mut e) => {
++                e.start_position = map(e.start_position);
++                PlatformInput::BackGesture(e)
++            }
++            PlatformInput::TouchDrag(mut e) => {
++                e.start_position = map(e.start_position);
++                e.position = map(e.position);
++                PlatformInput::TouchDrag(e)
++            }
++            PlatformInput::LongPress(mut e) => {
++                e.start_position = map(e.start_position);
++                e.position = map(e.position);
++                PlatformInput::LongPress(e)
++            }
++            PlatformInput::Touch(mut e) => {
++                e.position = map(e.position);
++                e.predicted_position = e.predicted_position.map(map);
++                PlatformInput::Touch(e)
++            }
++            PlatformInput::Scroll(mut e) => {
++                e.position = map(e.position);
++                e.delta = self.pan_magnified_view(e.delta);
++                PlatformInput::Scroll(e)
++            }
++            PlatformInput::FileDrop(FileDropEvent::Entered { position, paths }) => {
++                PlatformInput::FileDrop(FileDropEvent::Entered {
++                    position: map(position),
++                    paths,
++                })
++            }
++            PlatformInput::FileDrop(FileDropEvent::Pending { position }) => {
++                PlatformInput::FileDrop(FileDropEvent::Pending {
++                    position: map(position),
++                })
++            }
++            PlatformInput::FileDrop(FileDropEvent::Submit { position }) => {
++                PlatformInput::FileDrop(FileDropEvent::Submit {
++                    position: map(position),
++                })
++            }
++            event => event,
++        }
++    }
++
++    /// Pans the magnified view by a scroll delta and returns the part it could not absorb,
++    /// converted to content pixels, for the content to scroll by.
++    fn pan_magnified_view(&mut self, delta: ScrollDelta) -> ScrollDelta {
++        let scale = self.magnification.scale;
++        let window_delta = match delta {
++            ScrollDelta::Pixels(delta) => delta,
++            ScrollDelta::Lines(lines) => lines.map(|c| px(c * MAGNIFIED_PAN_PIXELS_PER_LINE)),
++        };
++        let (panned, remaining) =
++            self.magnification
++                .panned_by(window_delta, self.viewport_size, self.scale_factor);
++        self.set_magnification(panned);
++        match delta {
++            ScrollDelta::Pixels(_) => ScrollDelta::Pixels(remaining.map(|c| c / scale)),
++            ScrollDelta::Lines(_) => {
++                ScrollDelta::Lines(remaining.map(|c| c.0 / MAGNIFIED_PAN_PIXELS_PER_LINE / scale))
++            }
++        }
+     }
+ 
+     /// Overrides the display scale factor for tests.
+@@ -4339,6 +4630,7 @@ impl Window {
+         self.record_entities_accessed(cx);
+         self.reset_cursor_style(cx);
+         self.refreshing = false;
++        self.evict_stale_magnified_glyphs();
+         self.invalidator.set_phase(DrawPhase::None);
+         // Focus listeners may move focus (e.g. a dock forwarding focus to its active
+         // panel). `Window::focus` suppresses `refresh` while a draw is in progress, so
+@@ -4529,6 +4821,7 @@ impl Window {
+         #[cfg(feature = "profiler")]
+         let paint_start = Instant::now();
+         self.invalidator.set_phase(DrawPhase::Paint);
++        self.begin_magnified_paint();
+         root_element.paint(self, cx);
+ 
+         #[cfg(any(feature = "inspector", debug_assertions))]
+@@ -4546,6 +4839,7 @@ impl Window {
+ 
+         #[cfg(any(feature = "inspector", debug_assertions))]
+         self.paint_inspector_hitbox(cx);
++        self.end_magnified_paint();
+ 
+         #[cfg(feature = "profiler")]
+         self.window_profiler
+@@ -4601,31 +4895,28 @@ impl Window {
+ 
+             let mut tooltip_bounds =
+                 Bounds::new(mouse_position + point(px(1.), px(1.)), tooltip_size);
+-            let window_bounds = Bounds {
+-                origin: Point::default(),
+-                size: self.viewport_size(),
+-            };
++            let window_bounds = self.visible_content_bounds();
+ 
+             if tooltip_bounds.right() > window_bounds.right() {
+                 let new_x = mouse_position.x - tooltip_bounds.size.width - px(1.);
+-                if new_x >= Pixels::ZERO {
++                if new_x >= window_bounds.left() {
+                     tooltip_bounds.origin.x = new_x;
+                 } else {
+                     tooltip_bounds.origin.x = cmp::max(
+-                        Pixels::ZERO,
+-                        tooltip_bounds.origin.x - tooltip_bounds.right() - window_bounds.right(),
++                        window_bounds.left(),
++                        window_bounds.right() - tooltip_bounds.size.width,
+                     );
+                 }
+             }
+ 
+             if tooltip_bounds.bottom() > window_bounds.bottom() {
+                 let new_y = mouse_position.y - tooltip_bounds.size.height - px(1.);
+-                if new_y >= Pixels::ZERO {
++                if new_y >= window_bounds.top() {
+                     tooltip_bounds.origin.y = new_y;
+                 } else {
+                     tooltip_bounds.origin.y = cmp::max(
+-                        Pixels::ZERO,
+-                        tooltip_bounds.origin.y - tooltip_bounds.bottom() - window_bounds.bottom(),
++                        window_bounds.top(),
++                        window_bounds.bottom() - tooltip_bounds.size.height,
+                     );
+                 }
+             }
+@@ -5680,7 +5971,10 @@ impl Window {
+         self.invalidator.debug_assert_paint();
+ 
+         let element_opacity = self.element_opacity();
+-        let scale_factor = self.scale_factor();
++        let scale_factor = self.raster_scale_factor();
++        // Draws glyphs rasterized at a quantized scale during a live magnification gesture
++        // at the frame's real scale. Exactly 1.0 otherwise.
++        let stretch = self.scale_factor() / scale_factor;
+         let glyph_origin = origin.scale(scale_factor);
+ 
+         let quantized_origin = Point::new(
+@@ -5707,14 +6001,15 @@ impl Window {
+             dilation,
+         };
+ 
+-        let (raster_bounds, tile) =
+-            self.glyph_cache
+-                .resolve_glyph(params, &self.text_system, &self.sprite_atlas)?;
++        let (raster_bounds, tile) = self.get_or_rasterize_glyph(&params)?;
+         if let Some(tile) = tile {
+-            let bounds = Bounds {
+-                origin: integer_origin + raster_bounds.origin.map(Into::into),
+-                size: tile.bounds.size.map(Into::into),
+-            };
++            let bounds = stretch_sprite_bounds(
++                Bounds {
++                    origin: integer_origin + raster_bounds.origin.map(Into::into),
++                    size: tile.bounds.size.map(Into::into),
++                },
++                stretch,
++            );
+             let content_mask = self.snapped_content_mask();
+ 
+             if subpixel_rendering {
+@@ -5742,6 +6037,28 @@ impl Window {
+         Ok(())
+     }
+ 
++    /// Looks up or rasterizes a glyph, remembering rasterizations made while magnified so
++    /// they can be evicted when the window settles at another scale.
++    fn get_or_rasterize_glyph(
++        &mut self,
++        params: &RenderGlyphParams,
++    ) -> Result<(Bounds<DevicePixels>, Option<AtlasTile>)> {
++        let was_cached = self.glyph_cache.entries.contains_key(params);
++        let result = self.glyph_cache.resolve_glyph(
++            params.clone(),
++            &self.text_system,
++            &self.sprite_atlas,
++        )?;
++        if !was_cached && result.1.is_some() && self.paint_magnification != 1.0 {
++            let key: AtlasKey = params.clone().into();
++            self.magnified_glyph_keys
++                .entry(params.scale_factor.to_bits())
++                .or_default()
++                .insert(key);
++        }
++        Ok(result)
++    }
++
+     fn should_use_subpixel_rendering(&self, font_id: FontId, font_size: Pixels) -> bool {
+         // Checked first because it's cheap, while some platforms lock the window to read its
+         // background appearance, and this runs for every glyph.
+@@ -5780,7 +6097,8 @@ impl Window {
+     ) -> Result<()> {
+         self.invalidator.debug_assert_paint();
+ 
+-        let scale_factor = self.scale_factor();
++        let scale_factor = self.raster_scale_factor();
++        let stretch = self.scale_factor() / scale_factor;
+         let glyph_origin = origin.scale(scale_factor);
+         let integer_origin = glyph_origin.map(|c| ScaledPixels(round_half_toward_zero(c.0)));
+         let params = RenderGlyphParams {
+@@ -5794,14 +6112,15 @@ impl Window {
+             dilation: 0,
+         };
+ 
+-        let (raster_bounds, tile) =
+-            self.glyph_cache
+-                .resolve_glyph(params, &self.text_system, &self.sprite_atlas)?;
++        let (raster_bounds, tile) = self.get_or_rasterize_glyph(&params)?;
+         if let Some(tile) = tile {
+-            let bounds = Bounds {
+-                origin: integer_origin + raster_bounds.origin.map(Into::into),
+-                size: tile.bounds.size.map(Into::into),
+-            };
++            let bounds = stretch_sprite_bounds(
++                Bounds {
++                    origin: integer_origin + raster_bounds.origin.map(Into::into),
++                    size: tile.bounds.size.map(Into::into),
++                },
++                stretch,
++            );
+             let content_mask = self.snapped_content_mask();
+             let opacity = self.element_opacity();
+ 
+@@ -5850,12 +6169,18 @@ impl Window {
+ 
+         let element_opacity = self.element_opacity();
+         let bounds = self.snap_bounds(bounds);
++        // During a live magnification gesture, rasterize at a quantized scale; the sprite
++        // below is drawn at `bounds`, so the tile is stretched to fit. Exactly 1.0 otherwise.
++        let raster_ratio = self.raster_scale_factor() / self.scale_factor();
+ 
+         let params = RenderSvgParams {
+             path,
+-            size: bounds.size.map(|pixels| {
+-                DevicePixels::from((pixels.0 * SMOOTH_SVG_SCALE_FACTOR).ceil() as i32)
+-            }),
++            size:
++                bounds.size.map(|pixels| {
++                    DevicePixels::from(
++                        (pixels.0 * raster_ratio * SMOOTH_SVG_SCALE_FACTOR).ceil() as i32
++                    )
++                }),
+         };
+ 
+         let Some(tile) =
+@@ -5871,16 +6196,17 @@ impl Window {
+             return Ok(());
+         };
+         let content_mask = self.snapped_content_mask();
++        let tile_scale = SMOOTH_SVG_SCALE_FACTOR * raster_ratio;
+         let svg_bounds = Bounds {
+             origin: bounds.center()
+                 - Point::new(
+-                    ScaledPixels(tile.bounds.size.width.0 as f32 / SMOOTH_SVG_SCALE_FACTOR / 2.),
+-                    ScaledPixels(tile.bounds.size.height.0 as f32 / SMOOTH_SVG_SCALE_FACTOR / 2.),
++                    ScaledPixels(tile.bounds.size.width.0 as f32 / tile_scale / 2.),
++                    ScaledPixels(tile.bounds.size.height.0 as f32 / tile_scale / 2.),
+                 ),
+             size: tile
+                 .bounds
+                 .size
+-                .map(|value| ScaledPixels(value.0 as f32 / SMOOTH_SVG_SCALE_FACTOR)),
++                .map(|value| ScaledPixels(value.0 as f32 / tile_scale)),
+         };
+         let final_bounds = svg_bounds
+             .map_origin(|value| ScaledPixels(round_half_toward_zero(value.0)))
+@@ -6606,6 +6932,7 @@ impl Window {
+         #[cfg(feature = "profiler")]
+         self.window_profiler.begin_input(event.kind_name());
+         let update_count_before = self.invalidator.update_count();
++        let event = self.unmagnify_input(event);
+         // Track input modality for focus-visible styling and hover suppression.
+         // Hover is suppressed during keyboard modality so that keyboard navigation
+         // doesn't show hover highlights on the item under the mouse cursor.
+@@ -8103,7 +8430,8 @@ impl Window {
+         match request.action {
+             accesskit::Action::Click => {
+                 if let Some(bounds) = self.a11y.node_bounds.get(&request.target_node).copied() {
+-                    let center = bounds.center();
++                    // Dispatch maps window positions to content; a11y bounds are content.
++                    let center = self.magnification.content_to_window(bounds.center());
+                     let mouse_down = PlatformInput::MouseDown(crate::MouseDownEvent {
+                         button: MouseButton::Left,
+                         position: center,
+@@ -8944,6 +9272,7 @@ mod tests {
+         WindowAppearance, WindowBounds, WindowOptions, canvas, div, hsla, point,
+         prelude::FluentBuilder as _, px, size,
+     };
++    use crate::{Magnification, ScrollDelta, ScrollEvent};
+ 
+     #[gpui::test]
+     fn external_activation_dispatches_exactly_once_without_claiming_focus(
+@@ -12311,6 +12640,280 @@ mod tests {
+             .collect::<SmallVec<[image::Frame; 1]>>();
+         Arc::new(RenderImage::new(frames))
+     }
++
++    struct MagnifyTarget {
++        downs: Rc<RefCell<Vec<Point<Pixels>>>>,
++        scrolls: Rc<RefCell<Vec<Point<Pixels>>>>,
++        paint_scales: Rc<RefCell<Vec<f32>>>,
++    }
++
++    impl Render for MagnifyTarget {
++        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
++            let downs = self.downs.clone();
++            let scrolls = self.scrolls.clone();
++            let paint_scales = self.paint_scales.clone();
++            div()
++                .size_full()
++                .on_scroll(move |event, _, _| {
++                    scrolls.borrow_mut().push(event.delta.pixel_delta(px(1.)));
++                })
++                .child(
++                    div()
++                        .absolute()
++                        .left(px(100.))
++                        .top(px(100.))
++                        .w(px(50.))
++                        .h(px(50.))
++                        .bg(crate::red())
++                        .on_mouse_down(MouseButton::Left, move |event, _, _| {
++                            downs.borrow_mut().push(event.position);
++                        }),
++                )
++                .child(
++                    canvas(
++                        |_, _, _| {},
++                        move |_, _, window, _| {
++                            paint_scales.borrow_mut().push(window.scale_factor());
++                        },
++                    )
++                    .size_full(),
++                )
++        }
++    }
++
++    #[gpui::test]
++    fn magnification_maps_accessibility_and_overlay_bounds(cx: &mut TestAppContext) {
++        cx.skip_drawing();
++        let handle = cx.open_window(size(px(800.), px(600.)), |_, _| EmptyView);
++        handle
++            .update(cx, |_, window, _| {
++                window.scale_factor = 2.;
++                let bounds = Bounds::new(point(px(150.), px(100.)), size(px(20.), px(10.)));
++                assert_eq!(
++                    window.accessibility_bounds(bounds),
++                    accesskit::Rect::new(300., 200., 340., 220.)
++                );
++                window.set_magnification(Magnification::new(2., point(px(100.), px(50.))));
++                assert_eq!(
++                    window.accessibility_bounds(bounds),
++                    accesskit::Rect::new(200., 200., 280., 240.)
++                );
++                assert_eq!(
++                    window.visible_content_bounds(),
++                    Bounds::new(point(px(100.), px(50.)), size(px(400.), px(300.)))
++                );
++                window.reset_magnification();
++                assert_eq!(
++                    window.visible_content_bounds(),
++                    Bounds::new(Point::default(), size(px(800.), px(600.)))
++                );
++            })
++            .unwrap();
++    }
++
++    #[gpui::test]
++    fn magnification_survives_platform_resize_and_scale_change(cx: &mut TestAppContext) {
++        cx.skip_drawing();
++        let handle = cx.add_window(|_, _| EmptyView);
++        handle
++            .update(cx, |_, window, _| {
++                window.set_magnification(Magnification::new(2., point(px(300.), px(200.))));
++            })
++            .unwrap();
++        let mut platform_window = cx.test_window(handle.into());
++        platform_window.simulate_resize(size(px(400.), px(300.)));
++        handle
++            .update(cx, |_, window, _| {
++                assert_eq!(window.viewport_size(), size(px(400.), px(300.)));
++                assert_eq!(
++                    window.magnification(),
++                    Magnification::new(2., point(px(200.), px(150.)))
++                );
++            })
++            .unwrap();
++        platform_window.simulate_scale_factor_change(2.);
++        handle
++            .update(cx, |_, window, _| {
++                assert_eq!(window.scale_factor(), 2.);
++                assert_eq!(
++                    window.magnification(),
++                    Magnification::new(2., point(px(200.), px(150.)))
++                );
++                assert_eq!(
++                    window.visible_content_bounds(),
++                    Bounds::new(point(px(200.), px(150.)), size(px(200.), px(150.)))
++                );
++                assert_eq!(
++                    window.mouse_position(),
++                    window
++                        .magnification()
++                        .window_to_content(window.mouse_window_position)
++                );
++            })
++            .unwrap();
++    }
++
++    #[gpui::test]
++    fn exact_live_raster_preserves_gesture_caches(cx: &mut TestAppContext) {
++        cx.skip_drawing();
++        let handle = cx.add_window(|_, _| EmptyView);
++        handle
++            .update(cx, |_, window, _| {
++                window.set_magnification(Magnification::new(5., Point::default()));
++                window.set_magnification_live(true);
++                window
++                    .magnified_glyph_keys
++                    .insert(2.0_f32.to_bits(), Default::default());
++                window.set_magnification_live_raster_exact(true);
++                window.begin_magnified_paint();
++                assert_eq!(window.paint_raster_magnification, 5.);
++                window.end_magnified_paint();
++                window.evict_stale_magnified_glyphs();
++                assert!(window.magnified_glyph_keys.contains_key(&2.0_f32.to_bits()));
++
++                window.set_magnification_live_raster_exact(false);
++                window.set_magnification(Magnification::new(4.5, Point::default()));
++                window.begin_magnified_paint();
++                assert!(window.paint_raster_magnification < 4.5);
++                window.end_magnified_paint();
++                window.set_magnification_live(false);
++                window.evict_stale_magnified_glyphs();
++                assert!(!window.magnified_glyph_keys.contains_key(&2.0_f32.to_bits()));
++            })
++            .unwrap();
++    }
++
++    #[gpui::test]
++    fn magnification_scales_paint_and_maps_input_back(cx: &mut TestAppContext) {
++        let downs = Rc::new(RefCell::new(Vec::new()));
++        let scrolls = Rc::new(RefCell::new(Vec::new()));
++        let paint_scales = Rc::new(RefCell::new(Vec::new()));
++        let window = cx.add_window({
++            let (downs, scrolls, paint_scales) =
++                (downs.clone(), scrolls.clone(), paint_scales.clone());
++            move |_, _| MagnifyTarget {
++                downs,
++                scrolls,
++                paint_scales,
++            }
++        });
++        let red_quad = |window: &Window| {
++            window
++                .rendered_frame
++                .scene
++                .quads
++                .iter()
++                .find(|quad| quad.background == crate::red().into())
++                .map(|quad| quad.bounds)
++        };
++        let click = |cx: &mut TestAppContext, x: f32, y: f32| {
++            cx.update_window(window.into(), |_, window, cx| {
++                window.dispatch_event(
++                    MouseDownEvent {
++                        button: MouseButton::Left,
++                        position: point(px(x), px(y)),
++                        modifiers: Default::default(),
++                        click_count: 1,
++                        first_mouse: false,
++                    }
++                    .to_platform_input(),
++                    cx,
++                );
++            })
++            .unwrap();
++        };
++        let scroll = |cx: &mut TestAppContext, dy: f32| {
++            cx.update_window(window.into(), |_, window, cx| {
++                window.dispatch_event(
++                    ScrollEvent {
++                        position: point(px(10.), px(10.)),
++                        delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
++                        ..Default::default()
++                    }
++                    .to_platform_input(),
++                    cx,
++                );
++                window.draw(cx).clear(cx);
++            })
++            .unwrap();
++        };
++
++        let (scale_factor, viewport) = cx
++            .update_window(window.into(), |_, window, cx| {
++                window.draw(cx).clear(cx);
++                (window.scale_factor(), window.viewport_size())
++            })
++            .unwrap();
++        assert_eq!(paint_scales.borrow().last().copied(), Some(scale_factor));
++
++        let magnification = Magnification::new(2., point(px(50.), px(50.)));
++        cx.update_window(window.into(), |_, window, cx| {
++            window.set_magnification(magnification);
++            assert_eq!(window.magnification(), magnification);
++            window.draw(cx).clear(cx);
++            // Outside paint, the scale factor is the display's.
++            assert_eq!(window.scale_factor(), scale_factor);
++            // Content (100, 100) is at window (100, 100): (100 - 50) * 2. The quad is
++            // 50 content px = 100 window px, all in device pixels.
++            let device = |c: f32| ScaledPixels(c * scale_factor);
++            assert_eq!(
++                red_quad(window),
++                Some(Bounds {
++                    origin: point(device(100.), device(100.)),
++                    size: size(device(100.), device(100.)),
++                })
++            );
++        })
++        .unwrap();
++        assert_eq!(
++            paint_scales.borrow().last().copied(),
++            Some(scale_factor * 2.)
++        );
++
++        // Window (150, 150) shows content (125, 125), inside the target.
++        click(cx, 150., 150.);
++        assert_eq!(downs.borrow().as_slice(), [point(px(125.), px(125.))]);
++        // The target now spans window 100..200. Window (60, 60) and (99, 99) show content
++        // (80, 80) and (99.5, 99.5), outside it; window (101, 101) shows (100.5, 100.5).
++        click(cx, 60., 60.);
++        click(cx, 99., 99.);
++        assert_eq!(downs.borrow().len(), 1);
++        click(cx, 101., 101.);
++        assert_eq!(downs.borrow().len(), 2);
++        cx.update_window(window.into(), |_, window, _| {
++            assert_eq!(window.mouse_position(), point(px(100.5), px(100.5)));
++        })
++        .unwrap();
++
++        // Scrolling pans the magnified view first; the content sees nothing left over.
++        scroll(cx, -20.);
++        assert_eq!(scrolls.borrow().last().copied(), Some(Point::default()));
++        let origin_y = cx
++            .update_window(window.into(), |_, window, _| {
++                window.magnification().origin.y
++            })
++            .unwrap();
++        assert_eq!(origin_y, px(60.));
++
++        // Past the bottom edge the rest reaches the content, in content pixels.
++        let max_origin_y = viewport.height / 2.;
++        scroll(cx, -2000.);
++        let absorbed = (max_origin_y - origin_y) * 2.;
++        let expected = (px(-2000.) + absorbed) / 2.;
++        let delta = scrolls.borrow().last().copied().unwrap();
++        assert!(
++            (delta.y - expected).abs() < px(0.01),
++            "{delta:?} vs {expected:?}"
++        );
++        cx.update_window(window.into(), |_, window, cx| {
++            assert_eq!(window.magnification().origin.y, max_origin_y);
++            window.reset_magnification();
++            assert!(window.magnification().is_identity());
++            window.draw(cx).clear(cx);
++        })
++        .unwrap();
++        assert_eq!(paint_scales.borrow().last().copied(), Some(scale_factor));
++    }
+ }
+ 
+ #[cfg(all(test, any(feature = "inspector", debug_assertions)))]
+diff --git a/vendor/gpui/src/window/native_view.rs b/vendor/gpui/src/window/native_view.rs
+index f6352bb..6af53f0 100644
+--- a/vendor/gpui/src/window/native_view.rs
++++ b/vendor/gpui/src/window/native_view.rs
+@@ -224,7 +224,11 @@ impl Element for NativeViewElement {
+         // hitbox, which becomes the view's if a frame reuses this occurrence
+         // after the first one has gone. An occurrence that is clipped away
+         // paints nothing, and doesn't count as the first.
+-        let is_visible = !bounds.intersect(&window.content_mask().bounds).is_empty();
++        let mut visible = bounds.intersect(&window.content_mask().bounds);
++        if !window.magnification().is_identity() {
++            visible = visible.intersect(&window.visible_content_bounds());
++        }
++        let is_visible = !visible.is_empty();
+         let is_shown_elsewhere = state.shown_hitbox.get().is_some_and(|shown| {
+             window
+                 .next_frame
+@@ -319,6 +323,7 @@ impl Window {
+     /// The native view that a mouse event at this position reaches, which is
+     /// the one whose hitbox is hovered there, as [`Hitbox::is_hovered`] has it.
+     pub(super) fn hit_test_native_view(&self, position: Point<Pixels>) -> Option<NativeViewId> {
++        let position = self.magnification().window_to_content(position);
+         let hit_test = self.rendered_frame.hit_test(position);
+         let hovered = hit_test.ids.get(..hit_test.hover_hitbox_count)?;
+         self.rendered_frame
+@@ -564,6 +569,25 @@ mod tests {
+             platform_window.hit_test_native_view(blocked_except_scroll),
+             None
+         );
++
++        let magnification = crate::Magnification::new(2., point(px(10.), px(10.)));
++        window
++            .update(cx, |_, window, _| window.set_magnification(magnification))
++            .unwrap();
++        cx.run_until_parked();
++
++        assert_eq!(
++            platform_window.hit_test_native_view(magnification.content_to_window(uncovered)),
++            Some(id)
++        );
++        assert_eq!(
++            platform_window.hit_test_native_view(magnification.content_to_window(covered)),
++            None
++        );
++        assert_eq!(
++            platform_window.hit_test_native_view(magnification.content_to_window(outside)),
++            None
++        );
+     }
+ 
+     #[gpui::test]

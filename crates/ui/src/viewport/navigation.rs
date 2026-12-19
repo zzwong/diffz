@@ -441,11 +441,10 @@ mod selection_navigation_tests {
     ) {
         use gpui_kit::{AppContext, Bounds, Empty, WindowOptions, point, px, size};
         cx.update(gpui_kit::init);
-        let window = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Empty))
-                .unwrap()
-                .0
-        });
+        let window = crate::test_support::open_window(cx, WindowOptions::default(), |_, cx| {
+            cx.new(|_| Empty)
+        })
+        .0;
         cx.update_window(window, |_, window, _| {
             let mut v = viewport(PATCH, true);
             v.configure(true, true, 14.);

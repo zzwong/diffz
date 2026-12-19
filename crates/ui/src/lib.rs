@@ -1,4 +1,5 @@
 //! Reading surface and application chrome. Provider, SQL, and process code stay out of this crate.
+extern crate gpui_kit as gpui;
 mod app;
 mod commands;
 pub mod design;
@@ -24,3 +25,6 @@ mod media;
 mod review_panels;
 pub(crate) mod rich_view;
 mod scrolling;
+
+#[cfg(test)]
+mod test_support;

@@ -129,8 +129,8 @@ socket cannot bind it. `APPLICATIONS_DIR` changes the install directory, and
 ### Debug info in development builds
 
 Workspace crates build with `debug = 1`. Dependencies build without debug info,
-except the GPUI stack (`gpui-pre`, `gpui-pre-linux`, `gpui-pre-platform`,
-`gpui-pre-wgpu`, `gpui-base`, `gpui-component`, `gpui-kit`), which keeps it
+except the GPUI stack (`gpui`, `gpui_platform`, `gpui_platform_linux`,
+`gpui_renderer_wgpu`, `gpui-base`, `gpui-component`, `gpui-kit`), which keeps it
 because that is where a crash worth a gdb session usually is. The dev binary is
 257 MB instead of 454 MB and each link takes 1.25 s instead of 1.85 s.
 
@@ -155,12 +155,12 @@ Cargo does not read package-scoped profile keys from the environment.
 
 ### Patched GPUI renderer
 
-Cargo builds the renderer from `vendor/gpui-pre-wgpu` through the
-`[patch.crates-io]` entry in `Cargo.toml`. It uses the published `gpui-pre-wgpu`
-0.3.14 crate plus three patches: Vulkan-first initialization, Linux variable
-font weights, and a 1 MiB initial instance buffer. See the
-[GPUI upgrade guide](docs/gpui-upgrade.md) for the patch files and how to
-verify the vendored source.
+Cargo builds the renderer from `vendor/gpui_renderer_wgpu` through the
+`[patch.crates-io]` entry in `Cargo.toml`. It uses the published
+`gpui_renderer_wgpu` 0.3.0 crate plus three patches: Vulkan-first
+initialization, Linux variable font weights, and a 1 MiB initial instance
+buffer. See the [GPUI upgrade guide](docs/gpui-upgrade.md) for the patch files
+and how to verify the vendored source.
 
 Interface code in `crates/ui` styles text and colour through
 `crates/ui/src/design` and `Skin`; a new look is added there first (see

@@ -17,30 +17,30 @@ SPEC.loader.exec_module(qualification)
 class VendorStagingTests(unittest.TestCase):
     def setUp(self):
         self.repo = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        self.linux = self.repo / "vendor/gpui-pre-linux"
+        self.linux = self.repo / "vendor/gpui_platform_linux"
         self.linux.mkdir(parents=True)
-        (self.linux / "Cargo.toml").write_text('[package]\nname = "gpui-pre-linux"\n')
+        (self.linux / "Cargo.toml").write_text('[package]\nname = "gpui_platform_linux"\n')
         shutil.copyfile(Path(__file__).resolve().parents[2] / "rust-toolchain.toml", self.repo / "rust-toolchain.toml")
         (self.repo / "Cargo.lock").write_text('version = 4\npackage = []\n')
 
     def write_manifest(self, renderer_path):
         sections = (
             '[patch.crates-io]\n'
-            'gpui-pre-linux = { path = "vendor/gpui-pre-linux" }\n'
-            f'renderer = {{ path = "{renderer_path}", package = "gpui-pre-wgpu" }}\n'
-            'gpui-pre = { git = "https://example.com/gpui-pre", rev = "pinned" }\n'
+            'gpui_platform_linux = { path = "vendor/gpui_platform_linux" }\n'
+            f'renderer = {{ path = "{renderer_path}", package = "gpui_renderer_wgpu" }}\n'
+            'gpui = { git = "https://example.com/gpui", rev = "pinned" }\n'
             '[profile.dev]\ndebug = 1\n'
         )
         (self.repo / "Cargo.toml").write_text('[workspace]\nmembers = []\n\n' + sections)
         return tomllib.loads(sections)
 
     def test_stages_both_patches_but_only_linux_is_a_member(self):
-        relative = Path("vendor/rendering/gpui-pre-wgpu")
+        relative = Path("vendor/rendering/gpui_renderer_wgpu")
         renderer = self.repo / relative
         (renderer / "src").mkdir(parents=True)
-        (renderer / "Cargo.toml").write_text('[package]\nname = "gpui-pre-wgpu"\n')
+        (renderer / "Cargo.toml").write_text('[package]\nname = "gpui_renderer_wgpu"\n')
         (renderer / "src/lib.rs").write_text('// renderer source\n')
-        sections = self.write_manifest("vendor/unused/../rendering/gpui-pre-wgpu")
+        sections = self.write_manifest("vendor/unused/../rendering/gpui_renderer_wgpu")
 
         class MetadataReached(Exception):
             pass
@@ -52,7 +52,7 @@ class VendorStagingTests(unittest.TestCase):
             staged_manifest = tomllib.loads((cwd / "Cargo.toml").read_text())
             self.assertEqual(staged_manifest, sections | {
                 "workspace": {
-                    "resolver": "2", "members": ["vendor/gpui-pre-linux"], "exclude": [relative.as_posix()],
+                    "resolver": "2", "members": ["vendor/gpui_platform_linux"], "exclude": [relative.as_posix()],
                 },
             })
             files = (self.linux.relative_to(self.repo) / "Cargo.toml", relative / "Cargo.toml", relative / "src/lib.rs")
@@ -65,21 +65,21 @@ class VendorStagingTests(unittest.TestCase):
                 qualification.qualify(self.repo)
 
     def test_offline_metadata_keeps_path_dependency_outside_workspace(self):
-        renderer = self.repo / "vendor/rendering/gpui-pre-wgpu"
+        renderer = self.repo / "vendor/rendering/gpui_renderer_wgpu"
         for crate in (self.linux, renderer):
             (crate / "src").mkdir(parents=True)
             (crate / "src/lib.rs").touch()
         (renderer / "Cargo.toml").write_text(
-            '[package]\nname = "gpui-pre-wgpu"\nversion = "0.1.0"\nedition = "2021"\n')
+            '[package]\nname = "gpui_renderer_wgpu"\nversion = "0.1.0"\nedition = "2021"\n')
         (self.linux / "Cargo.toml").write_text(
-            '[package]\nname = "gpui-pre-linux"\nversion = "0.1.0"\nedition = "2021"\n'
-            '[dependencies]\ngpui-pre-wgpu = { path = "../rendering/gpui-pre-wgpu" }\n'
+            '[package]\nname = "gpui_platform_linux"\nversion = "0.1.0"\nedition = "2021"\n'
+            '[dependencies]\ngpui_renderer_wgpu = { path = "../rendering/gpui_renderer_wgpu" }\n'
             '[features]\nwayland = []\nx11 = []\ntest-support = []\n')
         (self.repo / "Cargo.toml").write_text(
             '[workspace]\nmembers = []\n\n'
             '[patch.crates-io]\n'
-            'gpui-pre-linux = { path = "vendor/gpui-pre-linux" }\n'
-            'gpui-pre-wgpu = { path = "vendor/rendering/gpui-pre-wgpu" }\n'
+            'gpui_platform_linux = { path = "vendor/gpui_platform_linux" }\n'
+            'gpui_renderer_wgpu = { path = "vendor/rendering/gpui_renderer_wgpu" }\n'
             '[profile.dev]\ndebug = 1\n')
 
         class MetadataReached(Exception):
@@ -94,10 +94,10 @@ class VendorStagingTests(unittest.TestCase):
             self.assertIn("--offline", argv)
             metadata = json.loads(real_run(argv, cwd, env, capture=capture))
             ids = {package["name"]: package["id"] for package in metadata["packages"]}
-            linux = ids["gpui-pre-linux"]
+            linux = ids["gpui_platform_linux"]
             self.assertEqual(metadata["workspace_members"], [linux])
             linux_node = next(node for node in metadata["resolve"]["nodes"] if node["id"] == linux)
-            self.assertIn(ids["gpui-pre-wgpu"], linux_node["dependencies"])
+            self.assertIn(ids["gpui_renderer_wgpu"], linux_node["dependencies"])
             raise MetadataReached
 
         with patch.object(qualification, "run", side_effect=check_metadata):
@@ -125,6 +125,39 @@ class VendorStagingTests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "Unstaged path patch: renderer"):
                         qualification.qualify(self.repo)
                     run.assert_not_called()
+
+    def test_declared_dependencies_reads_table_and_string_specs(self):
+        crate = self.repo / "vendor/strings"
+        crate.mkdir(parents=True)
+        (crate / "Cargo.toml").write_text(
+            '[package]\nname = "strings"\n'
+            '[dependencies]\nplain = "1"\naliased = { package = "real-alias", version = "1" }\n'
+            '[dev-dependencies]\ndevdep = "1"\n'
+            '[build-dependencies]\nbuilddep = { version = "1" }\n'
+            '[target.\'cfg(unix)\'.dependencies]\ntargetdep = "1"\n'
+            '[target.\'cfg(windows)\'.dev-dependencies]\n'
+            'targetdev = { package = "target-real", version = "1" }\n'
+        )
+        other = self.repo / "vendor/other"
+        other.mkdir(parents=True)
+        (other / "Cargo.toml").write_text('[package]\nname = "other"\n')
+        declared = qualification.declared_dependencies(
+            self.repo, [Path("vendor/strings"), Path("vendor/other")]
+        )
+        self.assertEqual(
+            declared,
+            {
+                "other": set(),
+                "strings": {
+                    "plain",
+                    "real-alias",
+                    "devdep",
+                    "builddep",
+                    "targetdep",
+                    "target-real",
+                },
+            },
+        )
 
 
 class LockedGraphTests(unittest.TestCase):
@@ -157,6 +190,16 @@ class LockedGraphTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             qualification.verify_lock(self.seed, candidate)
 
+    def test_declared_dependency_edge_is_allowed_but_new_packages_are_rejected(self):
+        candidate = copy.deepcopy(self.seed)
+        candidate["package"][0]["dependencies"] = ["dependency"]
+        qualification.verify_lock(self.seed, candidate, {"app": {"dependency"}})
+        candidate["package"].append({"name": "new", "version": "1.0"})
+        with self.assertRaisesRegex(RuntimeError, "Qualification changed a locked package"):
+            qualification.verify_lock(
+                self.seed, candidate, {"app": {"dependency"}, "new": {"dependency"}}
+            )
+
     def test_pruned_edge_and_version_shorthand_are_allowed(self):
         self.seed["package"][0]["dependencies"] = ["dependency 2.0"]
         candidate = copy.deepcopy(self.seed)
@@ -175,7 +218,7 @@ class LockedGraphTests(unittest.TestCase):
     def test_transitive_opposite_backend_is_rejected(self):
         metadata = {
             "workspace_members": ["linux"],
-            "packages": [{"id": "linux", "name": "gpui-pre-linux"}, {"id": "core", "name": "gpui-pre"}],
+            "packages": [{"id": "linux", "name": "gpui_platform_linux"}, {"id": "core", "name": "gpui"}],
             "resolve": {"nodes": [
                 {"id": "linux", "features": ["wayland"], "deps": [{"pkg": "core"}]},
                 {"id": "core", "features": ["wayland", "x11"], "deps": []},

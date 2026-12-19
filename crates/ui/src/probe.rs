@@ -206,16 +206,18 @@ pub fn launch_probe(
             }
         });
         cx.spawn(async move |cx| {
-            let opened = cx.open_window(WindowOptions::default(), |_, cx| {
-                cx.new(|_| Probe {
-                    source,
-                    family,
-                    output,
-                    done: false,
-                    failed,
-                    report: String::new(),
+            let opened = cx
+                .open_window(WindowOptions::default(), |_, cx| {
+                    cx.new(|_| Probe {
+                        source,
+                        family,
+                        output,
+                        done: false,
+                        failed,
+                        report: String::new(),
+                    })
                 })
-            });
+                .await;
             if let Err(e) = opened {
                 eprintln!("native probe window failed: {e}");
                 std::process::exit(2);

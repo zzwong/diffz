@@ -14,7 +14,7 @@ homepage = "https://github.com/zzwong/diffz"
 readme = "README.md"
 keywords = ["diff", "code-review", "github", "gitlab", "gpui"]
 categories = ["development-tools", "gui"]
-rust-version = "1.98"
+rust-version = "1.100"
 authors = ["Aaron Wong"]
 
 [workspace.dependencies]
@@ -34,26 +34,27 @@ fs2 = "=0.4.3"
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 libc = "0.2"
 tempfile = "3"
-gpui-kit = "=0.11.0"
+gpui-kit = "=1.0.0"
 
 smol = "2"
 toml = { version = "1.1", default-features = false, features = ["parse", "serde"] }
 unicode-linebreak = "0.1.5"
 
 [patch.crates-io]
-# Vulkan-first initialization, Linux variable font weights, and a 1 MiB initial instance buffer.
-# Published gpui-pre-wgpu 0.3.14 plus the three recorded patches in patches/.
-gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }
 # Visual magnification, viewport/accessibility polish, and activation context.
-gpui-pre = { git = "https://github.com/zzwong/gpui-pre", rev = "58a3c27b57410becdd01d8489aa57ea95391770b" }
-# Stops cursor blinking in inactive windows (#69).
-# Upstream gpui-base 0.11.0 adds CursorBlink::with_idle_timeout.
-gpui-base = { git = "https://github.com/zzwong/gpui-base", rev = "87468a82a8df7794561b8f82e13e8b24c8711bfe" }
-# X11 frame-demand scheduling (#88) and direct Wayland activation handoff.
-# Published gpui-pre-linux 0.3.14 plus the three recorded patches in patches/.
-gpui-pre-linux = { path = "vendor/gpui-pre-linux" }
-# Stops the idle macOS display link (#76).
-gpui-pre-macos = { git = "https://github.com/zzwong/gpui-pre-macos", rev = "0231762c142fc0a89c07aed627afb82f1e95d5ef" }
+# Published gpui 0.3.0 plus the two recorded patches in patches/.
+gpui = { path = "vendor/gpui" }
+# X11 frame-demand scheduling (#88), detectable key repeat, and direct Wayland
+# activation handoff. Published gpui_platform_linux 0.3.0 plus the four recorded
+# patches in patches/.
+gpui_platform_linux = { path = "vendor/gpui_platform_linux" }
+# Vulkan-first initialization, Linux variable font weights, and a 1 MiB initial
+# instance buffer. Published gpui_renderer_wgpu 0.3.0 plus the three recorded
+# patches in patches/.
+gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
+# Caret blink timeout and inactive-window behavior (#69).
+# Upstream gpui-base 1.0.0 branch gpui-base-1.0.0.
+gpui-base = { git = "https://github.com/zzwong/gpui-base", rev = "745edb5b11f99f3d6cbb22530395a07cdb383c57" }
 # The highlight and injection queries diffz uses are newer than the 1.0.0 release.
 # diffz-core's `gleam` feature depends on this patch.
 tree-sitter-gleam = { git = "https://github.com/gleam-lang/tree-sitter-gleam", rev = "c610c282ef73f830d80c1f0999dce8e83f024ef5" }
@@ -68,10 +69,10 @@ debug = 1
 # rest back for one build.
 [profile.dev.package]
 "*" = { opt-level = 2, debug = 0 }
-gpui-pre = { debug = 1 }
-gpui-pre-linux = { debug = 1 }
-gpui-pre-platform = { debug = 1 }
-gpui-pre-wgpu = { debug = 1 }
+gpui = { debug = 1 }
+gpui_platform = { debug = 1 }
+gpui_platform_linux = { debug = 1 }
+gpui_renderer_wgpu = { debug = 1 }
 gpui-base = { debug = 1 }
 gpui-component = { debug = 1 }
 gpui-kit = { debug = 1 }

@@ -8,6 +8,7 @@ use super::tokens::{Role as Ty, *};
 use super::tooltip::with_pointer_tooltip;
 use super::type_style::TypeStyle;
 use crate::theme::{Ground, Ink, Skin, Tone};
+use gpui_kit::IntoElement;
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::{Icon, IconName};
 use gpui_kit::{Role, prelude::*, *};

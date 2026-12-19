@@ -1,6 +1,6 @@
 # crate_universe regenerates this package for the Cargo path patch. Keep source
 # ownership here: root-package globs cannot cross a Bazel package boundary.
-exports_files(["Cargo.toml", "src/gpui_linux.rs"])
+exports_files(["Cargo.toml", "src/gpui_platform_linux.rs"])
 
 filegroup(
     name = "rust_sources",

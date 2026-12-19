@@ -372,13 +372,8 @@ impl WorkbenchServices for Blobs {
 
 fn workbench(cx: &mut TestAppContext, blobs: Arc<Blobs>) -> (AnyWindowHandle, Entity<Workbench>) {
     cx.update(gpui_kit::init);
-    cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                Workbench::new(blobs, Arc::new(Registry::default()), None, None, window, cx)
-            })
-        })
-        .unwrap()
+    crate::test_support::open_window(cx, WindowOptions::default(), |window, cx| {
+        cx.new(|cx| Workbench::new(blobs, Arc::new(Registry::default()), None, None, window, cx))
     })
 }
 

@@ -16,7 +16,7 @@ import subprocess
 import tempfile
 import tomllib
 
-VENDOR = "gpui-pre-linux"
+VENDOR = "gpui_platform_linux"
 TESTS = {
     "linux::wayland::client::activation_lifetime_tests::absent_environment_is_not_mutated_but_every_present_value_is_removed",
     "linux::wayland::client::activation_lifetime_tests::startup_token_is_consumed_only_by_the_first_toplevel",
@@ -25,7 +25,31 @@ TESTS = {
 }
 
 
-def verify_lock(seed, resolved):
+def declared_dependencies(repo, vendor_paths):
+    """Dependency package names declared by the vendored manifests, including
+    optional and target-specific edges that Cargo may record only when staging."""
+    declared = {}
+    for path in vendor_paths:
+        manifest = tomllib.loads((repo / path / "Cargo.toml").read_text())
+        name = manifest.get("package", {}).get("name")
+        if not name:
+            continue
+        names = declared.setdefault(name, set())
+        tables = [manifest]
+        tables.extend(manifest.get("target", {}).values())
+        for table in tables:
+            for section in ("dependencies", "dev-dependencies", "build-dependencies"):
+                for key, dependency in table.get(section, {}).items():
+                    if isinstance(dependency, dict):
+                        names.add(dependency.get("package", key))
+                    else:
+                        names.add(key)
+    return declared
+
+
+def verify_lock(seed, resolved, declared=None):
+    declared = declared or {}
+
     def identity(package):
         return package["name"], package["version"], package.get("source")
 
@@ -51,7 +75,8 @@ def verify_lock(seed, resolved):
         key = identity(package)
         if key not in original or package.get("checksum") != original[key].get("checksum"):
             raise RuntimeError(f"Qualification changed a locked package: {key}")
-        if not dependencies(package, resolved["package"]) <= dependencies(original[key], seed["package"]):
+        added = dependencies(package, resolved["package"]) - dependencies(original[key], seed["package"])
+        if any(dependency[0] not in declared.get(package["name"], set()) for dependency in added):
             raise RuntimeError(f"Qualification added a dependency edge: {key}")
     patch_sources = set(original) | {identity(patch) for patch in seed.get("patch", {}).get("unused", [])}
     for patch in resolved.get("patch", {}).get("unused", []):
@@ -77,7 +102,7 @@ def verify_features(metadata, backend):
         features = set(nodes[package]["features"])
         if name == VENDOR and (backend not in features or "default" in features):
             raise RuntimeError(f"Missing isolated {backend} configuration")
-        if name in (VENDOR, "gpui-pre", "gpui-pre-wgpu") and features & {opposite, "test-support"}:
+        if name in (VENDOR, "gpui", "gpui_renderer_wgpu") and features & {opposite, "test-support"}:
             raise RuntimeError(f"Opposite backend or test support leaked into {name}")
 
 
@@ -104,6 +129,7 @@ def qualify(repo):
             raise RuntimeError(f"Unstaged path patch: {package} ({patch['path']!r}) "
                                "must be a repo-relative directory under vendor/")
         vendor_paths.add(path)
+    declared = declared_dependencies(repo, vendor_paths)
     sections = manifest[manifest.index("[patch.crates-io]"):]
     if set(tomllib.loads(sections)) != {"patch", "profile"}:
         raise RuntimeError("Unexpected sections after the app patch declarations")
@@ -128,10 +154,10 @@ def qualify(repo):
             f'[workspace]\nresolver = "2"\nmembers = ["{member}"]\n'
             f'exclude = {json.dumps(excluded, ensure_ascii=False)}\n\n' + sections)
         (root / "Cargo.lock").write_bytes(seed_bytes)
-        unit_features = "gpui-pre-linux/wayland,gpui-pre-linux/x11,gpui-pre-linux/test-support"
+        unit_features = "gpui_platform_linux/wayland,gpui_platform_linux/x11,gpui_platform_linux/test-support"
         run(metadata_command + ["--offline",
                      "--no-default-features", "--features", unit_features], root, env, capture=True)
-        verify_lock(seed, tomllib.loads((root / "Cargo.lock").read_text()))
+        verify_lock(seed, tomllib.loads((root / "Cargo.lock").read_text()), declared)
         selection = ["--locked", "-p", VENDOR, "--no-default-features", "--features", unit_features, "--lib"]
         inventory = run(cargo + ["test", *selection, "activation", "--", "--list"], root, env, capture=True)
         actual = {line.removesuffix(": test") for line in inventory.splitlines() if line.endswith(": test")}
@@ -148,7 +174,7 @@ def qualify(repo):
                                       root, env, capture=True))
             verify_features(metadata, backend)
             run(cargo + ["check", "--locked", "-p", VENDOR, *features, "--lib"], root, env)
-        verify_lock(seed, tomllib.loads((root / "Cargo.lock").read_text()))
+        verify_lock(seed, tomllib.loads((root / "Cargo.lock").read_text()), declared)
     if (repo / "Cargo.lock").read_bytes() != seed_bytes:
         raise RuntimeError("App lock changed during qualification")
 
