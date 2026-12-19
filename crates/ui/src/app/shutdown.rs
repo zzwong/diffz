@@ -78,6 +78,8 @@ impl Workbench {
         }
         self.clear_scope();
         self.open_cancel.cancel();
+        self.conversation.reset();
+        self.checkpoints.reset();
         self.media.shutdown(window, cx);
         true
     }

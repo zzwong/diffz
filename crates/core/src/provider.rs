@@ -287,6 +287,15 @@ pub trait WorkbenchServices: Send + Sync {
     ) -> Result<crate::discussion::FindingList, ServiceError> {
         Err("This provider cannot read findings".into())
     }
+    /// Lazy read of the checkpoints linked to a range's commits. In-memory only;
+    /// an error is not an empty or unsuccessful-work result. Never persists data.
+    fn checkpoints(
+        &self,
+        _target: &RemoteTarget,
+        _cancel: Cancellation,
+    ) -> Result<crate::review_details::CheckpointReport, ServiceError> {
+        Err("This provider cannot read checkpoints".into())
+    }
 
     fn open(&self, request: OpenRequest, cancel: Cancellation) -> Result<Opened, ServiceError>;
     /// Record a saved review only after the reader installs its read-only preview.

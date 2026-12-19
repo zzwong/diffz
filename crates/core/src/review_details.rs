@@ -1,9 +1,13 @@
 use crate::{
+    annotation::{Anchor, Annotation, Severity},
     domain::{FileId, Side, Snapshot, SourcePoint, ThreadComment},
     patch::{RowKind, SideRows},
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, ops::Range};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 pub mod description;
 mod suggestions;
@@ -221,6 +225,158 @@ impl AgentSession {
         short
     }
 }
+/// How much of a Change's checkpoint list could be read. Only `Available` permits
+/// interpreting an empty list; accessible storage with no rows is still not proof
+/// that no agent work happened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckpointStatus {
+    Available {
+        capped_at: Option<usize>,
+        commits_capped_at: Option<usize>,
+    },
+    Inaccessible,
+    Unavailable(String),
+}
+
+/// One checkpoint linked to a commit in the reviewed range. Display-only and held
+/// in memory: it never carries a prompt, summary, transcript or arbitrary payload,
+/// and is never written to a saved Snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckpointRow {
+    pub id: String,
+    pub agent: Option<String>,
+    pub created_at: Option<String>,
+    pub commit: String,
+    /// Bounded, sanitized repo-relative paths touched by this checkpoint.
+    pub files: Vec<String>,
+    pub session_count: Option<u32>,
+}
+
+/// The bounded result of an on-demand checkpoint read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckpointReport {
+    pub status: CheckpointStatus,
+    pub rows: Vec<CheckpointRow>,
+}
+
+impl CheckpointReport {
+    pub fn unavailable(reason: impl Into<String>) -> Self {
+        Self {
+            status: CheckpointStatus::Unavailable(reason.into()),
+            rows: vec![],
+        }
+    }
+
+    pub fn inaccessible() -> Self {
+        Self {
+            status: CheckpointStatus::Inaccessible,
+            rows: vec![],
+        }
+    }
+
+    pub fn is_complete(&self) -> bool {
+        matches!(self.status, CheckpointStatus::Available { .. })
+    }
+
+    pub fn status_line(&self) -> Option<String> {
+        match &self.status {
+            CheckpointStatus::Inaccessible => {
+                Some("Checkpoint storage is not accessible to you.".into())
+            }
+            CheckpointStatus::Unavailable(_) => Some("Checkpoints unavailable".into()),
+            CheckpointStatus::Available {
+                capped_at,
+                commits_capped_at,
+            } => {
+                let mut lines = Vec::new();
+                if let Some(n) = capped_at {
+                    lines.push(format!("Result capped at {n}"));
+                }
+                if let Some(n) = commits_capped_at {
+                    lines.push(format!("Commit range capped at {n}"));
+                }
+                if !lines.is_empty() {
+                    return Some(lines.join("; "));
+                }
+                if self.rows.is_empty() {
+                    Some(
+                        "Entire reports no checkpoints for these commits. This does not rule out unrecorded work."
+                            .into(),
+                    )
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    /// Distinct files touched by listed checkpoints that are outside the diff.
+    pub fn files_outside_diff(&self, diff_paths: &HashSet<&str>) -> Vec<String> {
+        self.collect_files(|path| !diff_paths.contains(path))
+    }
+
+    fn collect_files(&self, keep: impl Fn(&str) -> bool) -> Vec<String> {
+        const REPORT_FILE_LIMIT: usize = 256;
+        let mut files = std::collections::BTreeSet::new();
+        for row in &self.rows {
+            for path in &row.files {
+                if keep(path) {
+                    files.insert(path.clone());
+                    if files.len() >= REPORT_FILE_LIMIT {
+                        return files.into_iter().collect();
+                    }
+                }
+            }
+        }
+        files.into_iter().collect()
+    }
+
+    /// File-level annotations for diff files touched by listed checkpoints. Only a
+    /// complete `Available` report produces any; failed or inaccessible reads never
+    /// mark files as untouched or unrecorded.
+    pub fn file_annotations(&self, snapshot: &Snapshot) -> Vec<Annotation> {
+        if !self.is_complete() {
+            return vec![];
+        }
+        let displayed: HashSet<String> = snapshot
+            .patch
+            .files
+            .iter()
+            .map(|file| file.display_path())
+            .collect();
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for row in &self.rows {
+            for path in &row.files {
+                if !displayed.contains(path) || !seen.insert(path.as_str()) {
+                    continue;
+                }
+                out.push(Annotation {
+                    anchor: Anchor::File { path: path.clone() },
+                    severity: Severity::Note,
+                    title: CHECKPOINT_ANNOTATION_TITLE.into(),
+                    body: None,
+                    source: crate::discussion::SOURCE.into(),
+                });
+            }
+        }
+        out
+    }
+}
+
+/// Title used for the file-level note attached by checkpoint reports.
+pub const CHECKPOINT_ANNOTATION_TITLE: &str = "Touched by an agent session";
+
+/// Whether `annotation` is the file-level note checkpoint reports attach to a
+/// touched diff file. These notes drive the tree/diff session badge and stay out
+/// of the Annotations tab count and list.
+pub fn is_checkpoint_annotation(annotation: &Annotation) -> bool {
+    annotation.source == crate::discussion::SOURCE
+        && annotation.severity == Severity::Note
+        && matches!(annotation.anchor, Anchor::File { .. })
+        && annotation.title == CHECKPOINT_ANNOTATION_TITLE
+}
+
 /// Per path, the attributed head lines, or `None` where the blame could not be read.
 pub type BlameRead = std::collections::BTreeMap<String, Option<Vec<Blamed>>>;
 /// A blame range's release index is meaningful only for this exact release list.
@@ -475,9 +631,25 @@ pub struct ConversationComment {
 }
 /// Converts `2026-09-04T14:22:31Z` to `2026-09-04 14:22` (UTC). Other input is returned unchanged.
 pub fn short_timestamp(rfc3339: &str) -> String {
-    let b = rfc3339.as_bytes();
-    if b.len() >= 16 && b[10] == b'T' && b[4] == b'-' && b[13] == b':' {
-        format!("{} {}", &rfc3339[..10], &rfc3339[11..16])
+    let Some(prefix) = rfc3339.get(0..16) else {
+        return rfc3339.to_owned();
+    };
+    let b = prefix.as_bytes();
+    let digits = |range: Range<usize>| {
+        b.get(range)
+            .is_some_and(|bytes| bytes.iter().all(u8::is_ascii_digit))
+    };
+    if b[4] == b'-'
+        && b[7] == b'-'
+        && b[10] == b'T'
+        && b[13] == b':'
+        && digits(0..4)
+        && digits(5..7)
+        && digits(8..10)
+        && digits(11..13)
+        && digits(14..16)
+    {
+        format!("{} {}", &prefix[..10], &prefix[11..16])
     } else {
         rfc3339.to_owned()
     }
@@ -1055,4 +1227,27 @@ impl ThreadIndex {
 
 pub fn thread_roots_at(snapshot: &Snapshot, point: &SourcePoint) -> Vec<u64> {
     ThreadIndex::new(snapshot).roots_at(snapshot, point)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::short_timestamp;
+
+    #[test]
+    fn short_timestamp_formats_rfc3339_and_keeps_unexpected_input_unchanged() {
+        assert_eq!(short_timestamp("2026-09-04T14:22:31Z"), "2026-09-04 14:22");
+        assert_eq!(
+            short_timestamp("2026-11-08T10:15:00+00:00"),
+            "2026-11-08 10:15"
+        );
+        for unchanged in [
+            "2026-11-08T10:1é",
+            "2026-11-08 10:15:00Z",
+            "2026-1a-08T10:15:00Z",
+            "not a timestamp",
+            "",
+        ] {
+            assert_eq!(short_timestamp(unchanged), unchanged);
+        }
+    }
 }

@@ -301,6 +301,7 @@ pub(crate) struct Workbench {
     pub description_commits: DescriptionCommits,
     pub comment_page: usize,
     pub conversation: conversation::Conversation,
+    pub checkpoints: conversation::CheckpointsState,
     /// The compare release whose files the tree is narrowed to; `None` shows every file.
     pub release_filter: Option<usize>,
     pub release_reset_focus: FocusHandle,
@@ -700,6 +701,7 @@ impl Workbench {
             description_commits: Default::default(),
             comment_page: 0,
             conversation: Default::default(),
+            checkpoints: Default::default(),
             release_filter: None,
             release_reset_focus: cx.focus_handle(),
             group_by_commit: false,
@@ -1404,6 +1406,8 @@ mod performance_tests {
     }
 }
 
+#[cfg(test)]
+mod checkpoints_test;
 #[cfg(test)]
 mod chrome_test;
 #[cfg(test)]
