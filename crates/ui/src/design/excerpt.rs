@@ -9,6 +9,7 @@ use diffz_core::{
     registry::Registry,
     syntax::{self, Span},
 };
+use gpui_kit::IntoElement;
 use gpui_kit::{Role as A11yRole, base::ElementExt as _, prelude::*, *};
 use std::{
     cell::{Cell, RefCell},

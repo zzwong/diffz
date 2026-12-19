@@ -966,11 +966,7 @@ mod moved_hit_tests {
 
     fn window(cx: &mut TestAppContext) -> AnyWindowHandle {
         cx.update(gpui_kit::init);
-        cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Empty))
-                .unwrap()
-                .0
-        })
+        crate::test_support::open_window(cx, WindowOptions::default(), |_, cx| cx.new(|_| Empty)).0
     }
 
     fn viewport(split: bool) -> Viewport {

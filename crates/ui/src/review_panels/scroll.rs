@@ -1,6 +1,7 @@
 use crate::design::{
     Button, ClickHandler, PanelPress, ROW_HEIGHT_TWO_LINE, SPACE_4, SPACE_8, SPACE_12,
 };
+use gpui_kit::IntoElement;
 use gpui_kit::{prelude::*, *};
 use std::{
     cell::{Cell, RefCell},

@@ -373,7 +373,7 @@ class ReleaseWiringTests(unittest.TestCase):
         paths = re.findall(r"(?m)^      - '([^']+)'$", pull_request)
         for path in (
             ".github/workflows/linux-release.yml", "Cargo.toml", "Cargo.lock",
-            "rust-toolchain.toml", "vendor/gpui-pre-linux/src/lib.rs",
+            "rust-toolchain.toml", "vendor/gpui_platform_linux/src/gpui_platform_linux.rs",
             "packaging/linux/rpm/diffz.spec",
             "packaging/linux/io.github.zzwong.Diffz.desktop",
             "scripts/package-linux-rpm.sh", "scripts/package-linux-tarball.sh",

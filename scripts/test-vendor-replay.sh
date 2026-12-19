@@ -22,9 +22,9 @@ make_crate() {
     rm "$scratch/vendor/$name/Cargo.lock"
 }
 
-make_crate gpui-pre-linux 1.0.0
+make_crate gpui_platform_linux 1.0.0
 make_crate fixture-extra 2.0.0
-set -- "$scratch/gpui-pre-linux-1.0.0.crate" "$scratch/fixture-extra-2.0.0.crate"
+set -- "$scratch/gpui_platform_linux-1.0.0.crate" "$scratch/fixture-extra-2.0.0.crate"
 
 verify=$scratch/scripts/verify-vendor-replay.sh
 # Replace only the archive pins in the throwaway copy of the verifier.
@@ -38,12 +38,12 @@ awk -v table="$scratch/crates" '
 ' "$here/scripts/verify-vendor-replay.sh" >"$verify"
 chmod +x "$verify"
 
-entry=gpui-pre-linux-1.0.0-fixture.patch
+entry=gpui_platform_linux-1.0.0-fixture.patch
 series=$scratch/patches/series
 printf '%s\n' "$entry" >"$series"
 cat >"$scratch/patches/$entry" <<'EOF_PATCH'
---- a/vendor/gpui-pre-linux/src/lib.rs
-+++ b/vendor/gpui-pre-linux/src/lib.rs
+--- a/vendor/gpui_platform_linux/src/lib.rs
++++ b/vendor/gpui_platform_linux/src/lib.rs
 @@ -1,7 +1,7 @@
  // 1
  // 2
@@ -54,9 +54,9 @@ cat >"$scratch/patches/$entry" <<'EOF_PATCH'
  // 6
  // 7
 EOF_PATCH
-source=$scratch/vendor/gpui-pre-linux/src/lib.rs
+source=$scratch/vendor/gpui_platform_linux/src/lib.rs
 printf '// 1\n// 2\n// 3\n// patched\n// 5\n// 6\n// 7\n' >"$source"
-printf '# Diffz-only build rule\n' >"$scratch/vendor/gpui-pre-linux/BUILD.bazel"
+printf '# Diffz-only build rule\n' >"$scratch/vendor/gpui_platform_linux/BUILD.bazel"
 log=$scratch/replay.log
 
 check() {
@@ -80,15 +80,15 @@ expect() {
 }
 
 check 0 'clean replay' "$@"
-expect 'vendor/gpui-pre-linux matches the replay'
+expect 'vendor/gpui_platform_linux matches the replay'
 expect 'vendor/fixture-extra matches the replay'
 echo "ok   $label"
 
 cp "$source" "$scratch/original.rs"
 printf '// one-line drift\n' >>"$source"
 check 1 'changed vendored source' "$@"
-expect 'vendor/gpui-pre-linux differs from the replay'
-expect 'vendor/gpui-pre-linux/src/lib.rs'
+expect 'vendor/gpui_platform_linux differs from the replay'
+expect 'vendor/gpui_platform_linux/src/lib.rs'
 expect '+// one-line drift'
 mv "$scratch/original.rs" "$source"
 echo "ok   $label"
@@ -118,7 +118,7 @@ awk '!changed && /^@@ / { print; getline; print " // wrong context"; changed=1; 
     "$scratch/patches/$entry" >"$scratch/changed.patch"
 # Prove the fixture requires fuzz, rather than failing for another reason.
 tar -xzf "$1" -C "$scratch"
-patch -d "$scratch/gpui-pre-linux-1.0.0" -p3 --fuzz=1 --dry-run --batch --quiet <"$scratch/changed.patch"
+patch -d "$scratch/gpui_platform_linux-1.0.0" -p3 --fuzz=1 --dry-run --batch --quiet <"$scratch/changed.patch"
 mv "$scratch/changed.patch" "$scratch/patches/$entry"
 check 1 'patch needs fuzz' "$@"
 expect "could not apply patches/$entry with fuzz=0"

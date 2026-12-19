@@ -53,6 +53,13 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Upgrade to GPUI Kit 1.0.0 with standalone GPUI 0.3.0 (`gpui`,
+  `gpui_platform_linux`, and `gpui_renderer_wgpu`), keeping visual
+  magnification, activation handoff, X11 frame-demand and key-repeat
+  behavior, and the Vulkan-first variable-weight renderer patches. The app
+  aliases `gpui_kit` as `gpui` for macro expansion, awaits task-returning
+  window creation, and adapts to the new `ShapedGlyphs` collection while
+  preserving glyph order and positions.
 - Update Wasmtime 48.0.x and 51.0.x to 48.0.12 and 51.0.2 (Cranelift 0.135.12
   and 0.138.2) for security fixes covering RUSTSEC-2026-0691 through
   RUSTSEC-2026-0693.

@@ -11,6 +11,7 @@ use super::rows::ListRow;
 use super::tokens::{Role as Ty, *};
 use super::type_style::TypeStyle;
 use crate::theme::{Ground, Ink, Skin, Tone};
+use gpui_kit::IntoElement;
 use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::component::{ElementExt, Icon, IconName};
 use gpui_kit::{Role, prelude::*, *};

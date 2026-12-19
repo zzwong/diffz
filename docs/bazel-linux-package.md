@@ -1,6 +1,6 @@
 # The vendored Linux backend is a Bazel package
 
-The Cargo path patch at `vendor/gpui-pre-linux` is also an explicit Bazel
+The Cargo path patch at `vendor/gpui_platform_linux` is also an explicit Bazel
 package. Keep its source ownership stable before and after crate_universe
 regeneration. This fixes the clean-graph failure tracked in #148 (and the
 preceding investigation in #146); it does not change the application's features
@@ -10,19 +10,19 @@ or compiler profile.
 
 Pinned rules_rust 0.74.0 renders `BUILD.bazel` into this path dependency while
 regenerating its dependency graph. Once that file exists, a root-package
-`glob(["vendor/gpui-pre-linux/src/**/*.rs"])` cannot cross the new package
-boundary. The old root label `//:vendor/gpui-pre-linux/Cargo.toml` is also invalid.
+`glob(["vendor/gpui_platform_linux/src/**/*.rs"])` cannot cross the new package
+boundary. The old root label `//:vendor/gpui-platform-linux/Cargo.toml` is also invalid.
 Previously materialized outputs can conceal this fresh-checkout failure.
 
-The checked-in `vendor/gpui-pre-linux/BUILD.bazel` makes the boundary explicit
+The checked-in `vendor/gpui_platform_linux/BUILD.bazel` makes the boundary explicit
 from the start. Its extra source groups come from
 `bazel/gpui-linux-sources.BUILD.bazel`, supplied through the existing
 `crate.annotation(..., additive_build_file = ...)`. Regeneration must retain
 those groups. Edit the additive file, not just its generated copy.
 
-The actual Rust library remains **`//:gpui_linux`**, as do the existing override
+The actual Rust library remains **`//:gpui_platform_linux`**, as do the existing override
 and downstream dependency identity. Its source and compile-data labels now point
-into `//vendor/gpui-pre-linux`. The generated package's `gpui_linux` alias points
+into `//vendor/gpui_platform_linux`. The generated package's `gpui_platform_linux` alias points
 back at the existing Rust target; it does not compile a second library. Build
 metadata files are excluded from `crate_data` so rewriting BUILD files does not
 become an unrelated Rust compiler input.
@@ -45,7 +45,7 @@ filtering, preservation of aliases/features, deterministic rendering, and
 failure without overwriting output when a new proc macro requires handling.
 It is not a substitute for actual Bazel loading or compiler execution.
 
-Inspect `git diff -- vendor/gpui-pre-linux/BUILD.bazel bazel/vendor_linux.bzl`
+Inspect `git diff -- vendor/gpui_platform_linux/BUILD.bazel bazel/vendor_linux.bzl`
 after real regeneration. An unexplained change is not a new accepted baseline.
 Then build the desktop and run the existing core/extension tests and headless
 fixture checks with equivalent flags and native inputs. Preserve a clean

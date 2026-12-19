@@ -21,10 +21,10 @@ diffz-core = { opt-level = 0, codegen-units = 256, strip = "none" }
 diffz-adapters = { opt-level = 0, codegen-units = 256, strip = "none" }
 diffz-ui = { opt-level = 0, codegen-units = 256, strip = "none" }
 diffz = { opt-level = 0, codegen-units = 256, strip = "none" }
-gpui-pre = { debug = 1, strip = "none" }
-gpui-pre-linux = { debug = 1, codegen-units = 256, strip = "none" }
-gpui-pre-platform = { debug = 1, strip = "none" }
-gpui-pre-wgpu = { debug = 1, strip = "none" }
+gpui = { debug = 1, strip = "none" }
+gpui_platform = { debug = 1, strip = "none" }
+gpui_platform_linux = { debug = 1, codegen-units = 256, strip = "none" }
+gpui_renderer_wgpu = { debug = 1, strip = "none" }
 gpui-base = { debug = 1, strip = "none" }
 gpui-component = { debug = 1, strip = "none" }
 gpui-kit = { debug = 1, strip = "none" }

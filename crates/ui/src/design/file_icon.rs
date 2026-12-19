@@ -483,7 +483,10 @@ mod tests {
             .unwrap();
         for window in windows {
             window
-                .update(cx, |_, w, _| assert!(!w.has_image_atlas_entry(&old)))
+                .update(cx, |_, w, c| {
+                    w.render_frame(c);
+                    assert!(!w.has_image_atlas_entry(&old))
+                })
                 .unwrap();
         }
     }

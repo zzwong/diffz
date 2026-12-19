@@ -201,12 +201,10 @@ fn workbench(
     registry.add_lens(lens.clone());
     let registry = Arc::new(registry);
     cx.update(gpui_kit::init);
-    let (window, workbench) = cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+    let (window, workbench) =
+        crate::test_support::open_window(cx, WindowOptions::default(), |window, cx| {
             cx.new(|cx| Workbench::new(services, registry, None, None, window, cx))
-        })
-        .unwrap()
-    });
+        });
     (window, workbench, lens)
 }
 
@@ -723,12 +721,10 @@ fn a_permissions_flag_on_a_removed_line_marks_the_old_side(cx: &mut TestAppConte
     registry.add_lens(Arc::new(diffz_core::lens::permissions::Permissions));
     let registry = Arc::new(registry);
     cx.update(gpui_kit::init);
-    let (window, workbench) = cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+    let (window, workbench) =
+        crate::test_support::open_window(cx, WindowOptions::default(), |window, cx| {
             cx.new(|cx| Workbench::new(services, registry, None, None, window, cx))
-        })
-        .unwrap()
-    });
+        });
     with(cx, window, &workbench, |app, _, cx| {
         app.open(request(), false, cx)
     });
@@ -1590,11 +1586,11 @@ fn open_file_then_show_lenses_restores_state_scroll_and_focus(cx: &mut TestAppCo
         assert!(app.lenses.tables.contains("schema"));
         assert!(app.lenses.reverse);
         assert!(app.lenses.agent_only);
-        app.lenses.content_scroll.offset().y
+        app.lenses.small_scroll.offset().y
     });
     assert!(
         saved_scroll < px(0.),
-        "lens content did not scroll: {saved_scroll:?}"
+        "lens result list did not scroll: {saved_scroll:?}"
     );
     visual.update(|window, cx| {
         assert!(window.try_find("lens-open").is_some(), "Open File missing");
@@ -1615,7 +1611,7 @@ fn open_file_then_show_lenses_restores_state_scroll_and_focus(cx: &mut TestAppCo
         assert!(app.lenses.tables.contains("schema"));
         assert!(app.lenses.reverse);
         assert!(app.lenses.agent_only);
-        assert_eq!(app.lenses.content_scroll.offset().y, saved_scroll);
+        assert_eq!(app.lenses.small_scroll.offset().y, saved_scroll);
         assert!(
             app.viewport.as_ref().unwrap().borrow().selection.is_none(),
             "returning to lenses jumped the diff selection again"
