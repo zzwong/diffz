@@ -27,6 +27,9 @@ unicode-bidi = "=0.3.18"
 # Only for the frame type GPUI builds textures from; diffz-core does the decoding.
 image = { version = "0.25.10", default-features = false }
 
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+gpui_platform_linux = { version = "0.3.0", default-features = false, features = ["wayland", "x11"] }
+
 [dev-dependencies]
 diffz-adapters = { workspace = true }
 png = "=0.18.1"

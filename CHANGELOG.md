@@ -81,6 +81,12 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `shared_text()` and `presentation::Cell::text` use `patch::RowText`,
   which accepts strings via `.into()` and dereferences to `str`.
 
+### Fixed
+
+- On Linux, clicking a review link that no browser or desktop portal handler
+  accepted now says so in the status line and copies the link to the clipboard
+  so it can be opened manually.
+
 ## [0.4.2] - 2026-12-06
 
 ### Changed
