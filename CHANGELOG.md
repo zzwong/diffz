@@ -81,6 +81,11 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `shared_text()` and `presentation::Cell::text` use `patch::RowText`,
   which accepts strings via `.into()` and dereferences to `str`.
 
+### Fixed
+
+- X11 windows on scaled displays keep the full 780×520 logical minimum size
+  instead of shrinking the minimum to 390×260 at 200% scale.
+
 ## [0.4.2] - 2026-12-06
 
 ### Changed
@@ -104,8 +109,6 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- X11 windows on scaled displays keep the full 780×520 logical minimum size
-  instead of shrinking the minimum to 390×260 at 200% scale.
 - Open diffs from Home without waiting for inbox sync, see what’s loading, and
   keep the same request running when you click or press Enter again.
 
