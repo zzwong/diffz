@@ -573,6 +573,8 @@ fn main() {
     // SAFETY: this is the first operation in main, before profiling, GPUI or
     // our worker threads. Never move process-environment mutation into serve.
     let activation_token = unsafe { capture_activation_token() };
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    configure_glibc_allocator();
     diffz_core::timing::mark("main");
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     start_profile_heap_samples();
@@ -582,6 +584,37 @@ fn main() {
     }
 }
 
+/// Caps glibc's malloc arenas at startup unless the environment already configures them.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn configure_glibc_allocator() {
+    const M_ARENA_MAX: std::ffi::c_int = -8;
+    let arena_max = std::env::var_os("MALLOC_ARENA_MAX");
+    let tunables = std::env::var_os("GLIBC_TUNABLES");
+    if has_explicit_glibc_arena_config(arena_max.as_deref(), tunables.as_deref()) {
+        return;
+    }
+    unsafe extern "C" {
+        fn mallopt(param: std::ffi::c_int, value: std::ffi::c_int) -> std::ffi::c_int;
+    }
+    // SAFETY: mallopt configures glibc's process allocator before any worker threads start.
+    let _ = unsafe { mallopt(M_ARENA_MAX, 2) };
+}
+/// True when the environment already selects glibc arena behavior itself.
+#[cfg(any(test, all(target_os = "linux", target_env = "gnu")))]
+fn has_explicit_glibc_arena_config(
+    arena_max: Option<&std::ffi::OsStr>,
+    tunables: Option<&std::ffi::OsStr>,
+) -> bool {
+    if arena_max.is_some_and(|value| !value.is_empty()) {
+        return true;
+    }
+    tunables.is_some_and(|value| {
+        value.to_string_lossy().split(':').any(|entry| {
+            entry.starts_with("glibc.malloc.arena_max=")
+                || entry.starts_with("glibc.malloc.arena_test=")
+        })
+    })
+}
 /// glibc's allocator totals, sampled only for an explicit Linux profile run.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn start_profile_heap_samples() {
@@ -862,6 +895,28 @@ mod tests {
     fn non_unicode_argument() -> OsString {
         use std::os::windows::ffi::OsStringExt;
         OsString::from_wide(&[b'n' as u16, 0xd800, b'e' as u16])
+    }
+    #[test]
+    fn glibc_arena_config_detects_explicit_settings() {
+        use std::ffi::OsStr;
+        let cases = [
+            (None, None, false),
+            (Some(""), None, false),
+            (Some("4"), None, true),
+            (None, Some("glibc.malloc.tcache_count=0"), false),
+            (None, Some("glibc.malloc.arena_max=4"), true),
+            (None, Some("foo=1:glibc.malloc.arena_test=2"), true),
+        ];
+        for (arena_max, tunables, expected) in cases {
+            assert_eq!(
+                has_explicit_glibc_arena_config(
+                    arena_max.map(OsStr::new),
+                    tunables.map(OsStr::new)
+                ),
+                expected,
+                "{arena_max:?} {tunables:?}"
+            );
+        }
     }
     #[cfg(any(unix, windows))]
     #[test]
