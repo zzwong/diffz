@@ -215,6 +215,8 @@ pub struct RevisionDiff {
     pub added: usize,
     pub removed: usize,
     pub lines: Vec<DiffLine>,
+    /// True when either input exceeded [`MAX_DIFF_SIDE_LINES`] so later lines were not compared.
+    pub prefix_truncated: bool,
     pub truncated: bool,
 }
 
@@ -305,6 +307,7 @@ pub fn compare_revisions(old: &str, new: &str) -> RevisionDiff {
         added,
         removed,
         lines,
+        prefix_truncated: input_truncated,
         truncated: input_truncated || output_truncated,
     }
 }
@@ -417,5 +420,18 @@ mod tests {
                 .iter()
                 .any(|l| l.kind == DiffLineKind::Added && l.text == "delta")
         );
+    }
+
+    #[test]
+    fn compare_revisions_marks_prefix_truncation_when_change_is_past_limit() {
+        let shared: String = (0..MAX_DIFF_SIDE_LINES)
+            .map(|i| format!("line-{i}\n"))
+            .collect();
+        let old = format!("{shared}tail-old\n");
+        let new = format!("{shared}tail-new\n");
+        let diff = compare_revisions(&old, &new);
+        assert!(diff.lines.is_empty());
+        assert!(diff.prefix_truncated);
+        assert!(diff.truncated);
     }
 }

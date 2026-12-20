@@ -566,15 +566,24 @@ fn artifact_images_auto_load_attachments_and_require_consent_for_external_hosts(
         [ATTACHMENT_URL]
     );
 
-    // Explicitly approve the external image.
-    let (epoch, ext_idx) = visual.update(|_, cx| {
+    let (att_idx, ext_idx) = visual.update(|_, cx| {
         let media = app
             .read(cx)
             .media
             .artifact_media
             .as_ref()
             .expect("artifact media projected");
-        let idx = media
+        let att = media
+            .description
+            .parts
+            .iter()
+            .enumerate()
+            .find_map(|(i, p)| match p {
+                crate::media::Part::Image(occ) if occ.access == Access::Attachment => Some(i),
+                _ => None,
+            })
+            .expect("attachment image occurrence");
+        let ext = media
             .description
             .parts
             .iter()
@@ -586,20 +595,122 @@ fn artifact_images_auto_load_attachments_and_require_consent_for_external_hosts(
                 _ => None,
             })
             .expect("external image occurrence");
-        (media.epoch, idx)
+        (att, ext)
     });
 
+    // Clicking the ready attachment screenshot opens the fitted image viewer,
+    // and Escape closes it and returns focus to the card.
+    visual.update(|window, cx| {
+        window.click(("description-image", att_idx), cx);
+        settle(window, cx);
+        assert!(matches!(
+            app.read(cx).media.viewer,
+            Some(crate::media::ViewerAt::Artifact(_, idx)) if idx == att_idx
+        ));
+        assert!(app.read(cx).media.viewer_focus.is_focused(window));
+        app.update(cx, |a, cx| a.close_viewer(window, cx));
+        settle(window, cx);
+        assert!(app.read(cx).media.viewer.is_none());
+    });
+
+    // An interrupted pointer press across a menu dismissal must NOT authorize external load.
+    let ext_center = visual.update(|window, _| {
+        window
+            .find(("description-action", ext_idx))
+            .bounds()
+            .center()
+    });
+    visual.simulate_mouse_down(ext_center, gpui_kit::MouseButton::Left, Default::default());
     visual.update(|window, cx| {
         app.update(cx, |a, cx| {
-            a.activate_artifact_picture(epoch, ext_idx, true, window, cx);
+            a.toggle_context_menu(window, cx);
+            a.toggle_context_menu(window, cx);
         });
+        settle(window, cx);
+    });
+    visual.simulate_mouse_up(ext_center, gpui_kit::MouseButton::Left, Default::default());
+    visual.run_until_parked();
+    assert_eq!(
+        services.image_reads.lock().unwrap().as_slice(),
+        [ATTACHMENT_URL]
+    );
+
+    // An uninterrupted click on the Load button grants consent and fetches cdn.example.org.
+    visual.update(|window, cx| {
+        window.click(("description-action", ext_idx), cx);
+        settle(window, cx);
     });
     visual.run_until_parked();
+    visual.update(settle);
 
     assert_eq!(
         services.image_reads.lock().unwrap().as_slice(),
         [ATTACHMENT_URL, EXTERNAL_URL]
     );
+}
+
+#[gpui_kit::test]
+fn comparison_mode_suspends_hidden_images_and_discloses_prefix_truncation(cx: &mut TestAppContext) {
+    let services = Arc::new(ArtifactTestServices::sample());
+    let shared: String = (0..diffz_core::pr_artifacts::MAX_DIFF_SIDE_LINES)
+        .map(|i| format!("shared line {i}\n"))
+        .collect();
+    let v2_long = format!("{shared}tail-v2\n");
+    let v1_long = format!("{shared}tail-v1\n");
+
+    let (app, visual) = setup(services.clone(), github_snapshot(396, HEAD_OID), cx);
+    visual.update(|window, cx| {
+        app.update(cx, |a, cx| {
+            a.choose_kind(ContextKind::Artifacts, window, cx);
+        });
+    });
+    visual.run_until_parked();
+    visual.update(settle);
+    visual.run_until_parked();
+
+    // Verify rendered mode has active visible artifact image demand.
+    visual.update(|_, cx| {
+        let media = app
+            .read(cx)
+            .media
+            .artifact_media
+            .as_ref()
+            .expect("artifact media");
+        assert!(!media.description.visible.is_empty());
+    });
+
+    // Entering comparison mode withdraws hidden image demand.
+    visual.update(|window, cx| {
+        app.update(cx, |a, cx| a.toggle_artifact_compare(cx));
+        settle(window, cx);
+        let media = app
+            .read(cx)
+            .media
+            .artifact_media
+            .as_ref()
+            .expect("artifact media");
+        assert!(media.description.visible.is_empty());
+    });
+
+    // Replace loaded versions with >400-line bodies differing only after line 400.
+    visual.update(|window, cx| {
+        app.update(cx, |a, cx| {
+            if let Load::Loaded(detail) = &mut a.artifacts.detail {
+                detail.versions[0].body = Some(Arc::from(v2_long.as_str()));
+                detail.versions[0].body_bytes = v2_long.len();
+                detail.versions[1].body = Some(Arc::from(v1_long.as_str()));
+                detail.versions[1].body_bytes = v1_long.len();
+            }
+            cx.notify();
+        });
+        settle(window, cx);
+        let notice = window
+            .find(("artifact-diff-truncated-identical", 3u64))
+            .label()
+            .unwrap()
+            .to_owned();
+        assert!(notice.contains("later lines were not compared"), "{notice}");
+    });
 }
 
 #[gpui_kit::test]

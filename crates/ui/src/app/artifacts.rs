@@ -22,6 +22,8 @@ use std::{
 
 const MAX_CACHED_PRS: usize = 8;
 const MAX_CACHE_BYTES: usize = 4 * 1024 * 1024;
+/// Upper bound on retained body bytes across one artifact's paginated revision history.
+const MAX_ACTIVE_DETAIL_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ArtifactPrKey {
@@ -70,11 +72,11 @@ pub(crate) struct ArtifactDetailState {
 }
 
 impl ArtifactDetailState {
-    fn from_page(page: ArtifactDetailPage) -> Self {
+    fn from_page(page: ArtifactDetailPage, keep_version: Option<u64>) -> Self {
         let mut versions = page.versions;
         versions.sort_by_key(|a| std::cmp::Reverse(a.version));
         versions.dedup_by_key(|v| v.version);
-        Self {
+        let mut state = Self {
             number: page.artifact.number,
             artifact: page.artifact,
             versions,
@@ -82,10 +84,12 @@ impl ArtifactDetailState {
             next_page: page.page.saturating_add(1),
             loading_more: false,
             load_more_error: None,
-        }
+        };
+        state.trim_bodies(keep_version);
+        state
     }
 
-    fn merge_page(&mut self, page: ArtifactDetailPage) {
+    fn merge_page(&mut self, page: ArtifactDetailPage, keep_version: Option<u64>) {
         self.artifact = page.artifact;
         for v in page.versions {
             if !self
@@ -101,6 +105,62 @@ impl ArtifactDetailState {
         self.next_page = page.page.saturating_add(1);
         self.loading_more = false;
         self.load_more_error = None;
+        self.trim_bodies(keep_version);
+    }
+
+    /// Keep accumulated revision history within [`MAX_ACTIVE_DETAIL_BYTES`], preserving
+    /// the selected revision and its immediate predecessor whenever possible.
+    fn trim_bodies(&mut self, keep_version: Option<u64>) {
+        if !self.versions.is_empty() && self.artifact.body.is_some() {
+            // Revision entries carry the body; drop the duplicate summary copy.
+            self.artifact.body = None;
+        }
+        let mut total = self.retained_bytes();
+        if total <= MAX_ACTIVE_DETAIL_BYTES {
+            return;
+        }
+        let protected_primary = keep_version.or_else(|| self.latest_version());
+        let protected_prev = protected_primary.and_then(|cur| {
+            self.versions
+                .iter()
+                .find(|v| v.version < cur)
+                .map(|v| v.version)
+        });
+        // First drop oldest versions that are neither the active revision nor its predecessor.
+        for v in self.versions.iter_mut().rev() {
+            if total <= MAX_ACTIVE_DETAIL_BYTES {
+                return;
+            }
+            if Some(v.version) != protected_primary
+                && Some(v.version) != protected_prev
+                && let Some(body) = v.body.take()
+            {
+                total = total.saturating_sub(body.len());
+                v.body_truncated = true;
+            }
+        }
+        // If still over budget, trim remaining oldest non-primary versions.
+        for v in self.versions.iter_mut().rev() {
+            if total <= MAX_ACTIVE_DETAIL_BYTES {
+                return;
+            }
+            if Some(v.version) != protected_primary
+                && let Some(body) = v.body.take()
+            {
+                total = total.saturating_sub(body.len());
+                v.body_truncated = true;
+            }
+        }
+        // Finally trim even the primary version if still over budget.
+        for v in self.versions.iter_mut().rev() {
+            if total <= MAX_ACTIVE_DETAIL_BYTES {
+                return;
+            }
+            if let Some(body) = v.body.take() {
+                total = total.saturating_sub(body.len());
+                v.body_truncated = true;
+            }
+        }
     }
 
     fn retained_bytes(&self) -> usize {
@@ -179,13 +239,31 @@ impl ArtifactCache {
                 self.entries.remove(&evict);
                 continue;
             }
-            // Only the active PR remains; evict other artifact details first.
+            // Only the active PR remains; evict other artifact details first, then
+            // drop the cached list or active entry so total_bytes never exceeds MAX_CACHE_BYTES.
             if let Some(active_key) = keep_key
                 && let Some(entry) = self.entries.get_mut(active_key)
-                && let Some(&other_num) =
-                    entry.details.keys().find(|&&num| keep_number != Some(num))
             {
-                entry.details.remove(&other_num);
+                if let Some(&other_num) =
+                    entry.details.keys().find(|&&num| keep_number != Some(num))
+                {
+                    entry.details.remove(&other_num);
+                    continue;
+                }
+                if keep_number.is_some() && entry.list.take().is_some() {
+                    continue;
+                }
+                if let Some(num) = keep_number
+                    && entry.details.remove(&num).is_some()
+                {
+                    continue;
+                }
+                if entry.list.take().is_some() {
+                    continue;
+                }
+            }
+            if let Some(oldest) = self.order.pop_front() {
+                self.entries.remove(&oldest);
                 continue;
             }
             break;
@@ -199,6 +277,9 @@ impl ArtifactCache {
     }
 
     pub(crate) fn put_list(&mut self, key: ArtifactPrKey, list: ArtifactList) {
+        if list_retained_bytes(&list) > MAX_CACHE_BYTES {
+            return;
+        }
         self.touch(&key);
         self.entries.entry(key.clone()).or_default().list = Some(list);
         self.enforce_bounds(Some(&key), None);
@@ -215,6 +296,9 @@ impl ArtifactCache {
     }
 
     pub(crate) fn put_detail(&mut self, key: ArtifactPrKey, detail: ArtifactDetailState) {
+        if detail.retained_bytes() > MAX_CACHE_BYTES {
+            return;
+        }
         let number = detail.number;
         self.touch(&key);
         self.entries
@@ -432,14 +516,13 @@ impl ArtifactsState {
         }
         match result {
             Ok(page) => {
-                let state = ArtifactDetailState::from_page(page);
                 let head = shown.map(|(_, h)| h).unwrap_or("");
-                if self
+                let keep = self
                     .selected_version
-                    .is_none_or(|ver| !state.versions.iter().any(|v| v.version == ver))
-                {
-                    self.selected_version = default_version(&state.versions, head);
-                }
+                    .filter(|ver| page.versions.iter().any(|v| v.version == *ver))
+                    .or_else(|| default_version(&page.versions, head));
+                let state = ArtifactDetailState::from_page(page, keep);
+                self.selected_version = keep;
                 if let Some(key) = pr_key {
                     self.cache.put_detail(key, state.clone());
                 }
@@ -470,7 +553,7 @@ impl ArtifactsState {
         }
         match result {
             Ok(page) => {
-                detail.merge_page(page);
+                detail.merge_page(page, self.selected_version);
                 if let Some(key) = pr_key {
                     self.cache.put_detail(key, detail.clone());
                 }
@@ -785,12 +868,31 @@ impl Workbench {
 
     pub(crate) fn artifacts_foreground(&self, window: &Window) -> bool {
         self.showing_artifacts()
+            && !self.artifacts.compare_previous
             && self.panel == super::Panel::None
             && !self.context_menu
             && self.media.viewer.is_none()
             && window.is_window_active()
             && window.is_visible()
             && !self.files_cover_overview(window)
+    }
+
+    /// Epoch and exposure identity for uninterrupted artifact image interactions,
+    /// matching [`Workbench::description_frame`].
+    pub(crate) fn artifact_frame(&self, window: &Window) -> Option<(u64, u64)> {
+        if !self.artifacts_foreground(window) {
+            return None;
+        }
+        let media = self.media.artifact_media.as_ref()?;
+        Some((media.epoch, media.description.exposure))
+    }
+
+    pub(crate) fn toggle_artifact_compare(&mut self, cx: &mut Context<Self>) {
+        self.artifacts.compare_previous = !self.artifacts.compare_previous;
+        if self.artifacts.compare_previous {
+            self.media.suspend_artifact();
+        }
+        cx.notify();
     }
 
     /// Lazily project the active Markdown artifact revision's guarded blocks & images
@@ -808,7 +910,7 @@ impl Workbench {
         }
         if !self.artifacts_foreground(window) {
             self.media.suspend_artifact();
-            if !self.showing_artifacts() {
+            if !self.showing_artifacts() || self.artifacts.compare_previous {
                 return;
             }
         }
@@ -886,6 +988,9 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.scoped() || !self.artifacts_foreground(window) {
+            return;
+        }
         let Some(snapshot) = self.active.as_ref().map(|a| a.snapshot.clone()) else {
             return;
         };
@@ -899,6 +1004,12 @@ impl Workbench {
                     return None;
                 };
                 if load {
+                    if !matches!(
+                        image.access,
+                        diffz_core::review_details::description::Access::Load { .. }
+                    ) {
+                        return None;
+                    }
                     image.consent = true;
                 }
                 Some((image.focus.clone(), media.description.visible.clone()))
@@ -906,8 +1017,8 @@ impl Workbench {
         else {
             return;
         };
-        focus.focus(window, cx);
         if load {
+            focus.focus(window, cx);
             if !visible.contains(&index) {
                 visible.push(index);
             }
@@ -918,9 +1029,21 @@ impl Workbench {
             cx.notify();
         } else if matches!(
             self.media.artifact_image_state(epoch, index),
+            Some(ImageState::Ready(_))
+        ) {
+            if let Some(store) = &mut self.media.store {
+                store.pin_artifact(Some((epoch, index)));
+            }
+            self.media.suspend_panel();
+            self.media.viewer = Some(crate::media::ViewerAt::Artifact(epoch, index));
+            self.media.viewer_focus.focus(window, cx);
+            cx.notify();
+        } else if matches!(
+            self.media.artifact_image_state(epoch, index),
             Some(ImageState::Failed(_))
         ) && let Some(store) = &mut self.media.store
         {
+            focus.focus(window, cx);
             let key = ImageKey::Artifact(epoch, index);
             if store.can_retry(&key) {
                 let jobs = store.show_artifact(epoch, visible);
@@ -992,6 +1115,68 @@ mod tests {
             );
         }
         assert!(byte_cache.total_bytes() <= MAX_CACHE_BYTES);
+
+        // Single oversized PR (> MAX_CACHE_BYTES) is skipped and never breaches the cap.
+        let mut oversized_cache = ArtifactCache::default();
+        let huge_list = ArtifactList {
+            items: (1..=45u64).map(|n| sample_summary(n, 100 * 1024)).collect(),
+            truncated: false,
+        };
+        oversized_cache.put_list(key(99), huge_list);
+        assert!(oversized_cache.total_bytes() <= MAX_CACHE_BYTES);
+        assert!(oversized_cache.get_list(&key(99)).is_none());
+
+        // Repeated pagination keeps accumulated active revision bodies <= MAX_ACTIVE_DETAIL_BYTES
+        // while preserving the selected revision and its predecessor.
+        let make_ver = |version: u64| ArtifactVersion {
+            version,
+            name: "walkthrough.md".into(),
+            body: Some(Arc::from("x".repeat(100 * 1024))),
+            body_bytes: 100 * 1024,
+            body_truncated: false,
+            commit_oid: None,
+            actor: None,
+            created_at: String::new(),
+        };
+        let mut detail = ArtifactDetailState::from_page(
+            ArtifactDetailPage {
+                artifact: sample_summary(1, 100 * 1024),
+                versions: (21..=30).rev().map(make_ver).collect(),
+                page: 1,
+                has_next_page: true,
+            },
+            Some(25),
+        );
+        for (page, range) in [(2u32, 11..=20u64), (3u32, 1..=10u64)] {
+            detail.merge_page(
+                ArtifactDetailPage {
+                    artifact: sample_summary(1, 100 * 1024),
+                    versions: range.rev().map(make_ver).collect(),
+                    page,
+                    has_next_page: page < 3,
+                },
+                Some(25),
+            );
+        }
+        assert!(detail.retained_bytes() <= MAX_ACTIVE_DETAIL_BYTES);
+        assert!(
+            detail
+                .versions
+                .iter()
+                .find(|v| v.version == 25)
+                .unwrap()
+                .body
+                .is_some()
+        );
+        assert!(
+            detail
+                .versions
+                .iter()
+                .find(|v| v.version == 24)
+                .unwrap()
+                .body
+                .is_some()
+        );
     }
 
     #[test]

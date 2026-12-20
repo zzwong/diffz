@@ -377,8 +377,10 @@ impl GithubReader {
             .acquire(host, endpoint, &cancel, &mut r.deadline)?;
         let output = Runner::run(r, cancel)?;
         let response = decode_http(&output.stdout).map_err(|_| {
-            // A failed metadata request can echo the unfiltered description on stderr.
-            if endpoint.contains("/pulls/")
+            // A failed metadata or artifact request can echo unfiltered content on stderr.
+            if endpoint.contains("/pulls/") && endpoint.contains("/artifacts") {
+                AdapterError::Message("GitHub pull request artifacts unavailable.".into())
+            } else if endpoint.contains("/pulls/")
                 && endpoint
                     .rsplit('/')
                     .next()

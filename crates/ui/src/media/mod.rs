@@ -440,6 +440,7 @@ pub(crate) enum ViewerAt {
         from: Side,
     },
     Description(usize),
+    Artifact(u64, usize),
     Video(ImageKey),
 }
 
@@ -595,6 +596,9 @@ impl MediaView {
         if self.artifact_media.take().is_some() {
             self.artifact_epoch += 1;
             store.clear_artifact();
+            if matches!(self.viewer, Some(ViewerAt::Artifact(..))) {
+                self.viewer = None;
+            }
         }
         let mut closed_viewer = false;
         let mut reset_pair = false;

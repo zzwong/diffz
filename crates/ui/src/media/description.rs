@@ -599,6 +599,9 @@ impl MediaView {
 
     pub fn clear_artifact_media(&mut self) {
         self.artifact_epoch += 1;
+        if matches!(self.viewer, Some(ViewerAt::Artifact(..))) {
+            self.viewer = None;
+        }
         if self.artifact_media.take().is_some()
             && let Some(store) = &mut self.store
         {

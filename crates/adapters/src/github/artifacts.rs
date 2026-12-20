@@ -20,6 +20,8 @@ use std::sync::Arc;
 
 /// Upper bound on raw JSON response size accepted from the artifacts endpoints.
 const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+/// Upper bound on total retained body bytes across a single artifact listing.
+const MAX_LIST_RETAINED_BODY_BYTES: usize = 2 * 1024 * 1024;
 const DETAIL_PER_PAGE: u32 = 10;
 const MAX_VERSIONS_PER_PAGE: usize = 50;
 const MAX_NAME_CHARS: usize = 200;
@@ -231,10 +233,22 @@ fn parse_list_json(bytes: &[u8]) -> Result<ArtifactList> {
         .as_array()
         .ok_or("GitHub pull request artifacts response was not a list.")?;
     let truncated = array.len() > MAX_ARTIFACT_LIST_ITEMS;
+    let mut retained_bytes = 0usize;
     let items = array
         .iter()
         .take(MAX_ARTIFACT_LIST_ITEMS)
-        .filter_map(parse_summary)
+        .filter_map(|v| {
+            let mut summary = parse_summary(v)?;
+            if let Some(body) = &summary.body {
+                if retained_bytes.saturating_add(body.len()) <= MAX_LIST_RETAINED_BODY_BYTES {
+                    retained_bytes += body.len();
+                } else {
+                    summary.body = None;
+                    summary.body_truncated = true;
+                }
+            }
+            Some(summary)
+        })
         .collect();
     Ok(ArtifactList { items, truncated })
 }
@@ -272,12 +286,27 @@ fn parse_detail_json(bytes: &[u8], page: u32) -> Result<ArtifactDetailPage> {
 }
 
 impl GithubReader {
+    fn verify_target_account(&self, target: &RemoteTarget, cancel: Cancellation) -> Result<()> {
+        if target.account.is_empty() {
+            return Err("Open review is missing a GitHub account identity.".into());
+        }
+        let current = self.account(&target.repository.host, cancel)?;
+        if current != target.account {
+            return Err(
+                "The active GitHub account changed; switch gh login or reopen the review before loading artifacts."
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
     pub fn pr_artifacts(
         &self,
         target: &RemoteTarget,
         cancel: Cancellation,
     ) -> Result<ArtifactList> {
         validate_target(target)?;
+        self.verify_target_account(target, cancel.clone())?;
         let endpoint = format!(
             "repos/{}/{}/pulls/{}/artifacts?commit_oid=all",
             target.repository.owner, target.repository.name, target.pr
@@ -288,8 +317,9 @@ impl GithubReader {
             "GET",
             None,
             "Accept: application/vnd.github+json",
-            cancel,
+            cancel.clone(),
         )?;
+        self.verify_target_account(target, cancel)?;
         if response.status != 200 {
             return Err(classify_status(response.status, None));
         }
@@ -307,6 +337,7 @@ impl GithubReader {
         if number == 0 {
             return Err("Invalid pull request artifact number.".into());
         }
+        self.verify_target_account(target, cancel.clone())?;
         let page = page.max(1);
         let endpoint = format!(
             "repos/{}/{}/pulls/{}/artifacts/{number}?page={page}&per_page={DETAIL_PER_PAGE}",
@@ -318,8 +349,9 @@ impl GithubReader {
             "GET",
             None,
             "Accept: application/vnd.github+json",
-            cancel,
+            cancel.clone(),
         )?;
+        self.verify_target_account(target, cancel)?;
         if response.status != 200 {
             return Err(classify_status(response.status, Some(number)));
         }
@@ -488,5 +520,101 @@ mod tests {
                 .contains("rate-limited")
         );
         assert!(classify_status(503, None).to_string().contains("503"));
+    }
+
+    #[test]
+    fn list_parsing_caps_aggregate_retained_body_bytes() {
+        let chunk = "a".repeat(100 * 1024);
+        let items: Vec<Value> = (1..=30u64)
+            .map(|n| {
+                serde_json::json!({
+                    "id": n,
+                    "number": n,
+                    "type": "generic",
+                    "name": format!("a-{n}.md"),
+                    "body": chunk,
+                    "commit_oid": null,
+                    "created_at": "2026-12-19T03:13:04Z",
+                    "updated_at": "2026-12-19T03:13:04Z"
+                })
+            })
+            .collect();
+        let list = parse_list_json(&serde_json::to_vec(&items).unwrap()).unwrap();
+        let retained: usize = list
+            .items
+            .iter()
+            .map(|i| i.body.as_ref().map_or(0, |b| b.len()))
+            .sum();
+        assert!(retained <= MAX_LIST_RETAINED_BODY_BYTES);
+        assert!(
+            list.items
+                .iter()
+                .any(|i| i.body.is_none() && i.body_truncated)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_mismatched_account_and_suppresses_artifact_stderr() {
+        use crate::fake_cli::write_executable;
+        use diffz_core::domain::{ProviderId, RepositoryKey};
+
+        let dir = tempfile::tempdir().unwrap();
+        let gh = dir.path().join("gh");
+        write_executable(
+            &gh,
+            r#"#!/usr/bin/env python3
+import json, pathlib, sys
+root = pathlib.Path(__file__).parent
+endpoint = sys.argv[-1].split('?')[0]
+if endpoint == 'user':
+    login = (root / 'login').read_text().strip()
+    sys.stdout.write('HTTP/1.1 200 OK\r\n\r\n' + json.dumps({'login': login}))
+elif endpoint.endswith('/artifacts'):
+    if (root / 'fail').exists():
+        sys.stderr.write('SECRET_ARTIFACT_STDERR_MARKER\n')
+        sys.exit(1)
+    sys.stdout.write('HTTP/1.1 200 OK\r\n\r\n[]')
+"#,
+        );
+        let reader = GithubReader::new(gh);
+        let target = RemoteTarget {
+            provider: ProviderId::GITHUB,
+            repository: RepositoryKey {
+                host: "github.com".into(),
+                id: 1,
+                owner: "acme".into(),
+                name: "demo".into(),
+            },
+            account: "alice".into(),
+            pr: 7,
+            target_tip: "a".repeat(40),
+            comparison_base: "a".repeat(40),
+            head: "b".repeat(40),
+            open: true,
+            draft: false,
+            merged: false,
+            pending_review: false,
+            compare: None,
+            entire: None,
+        };
+
+        // Switched gh login is rejected before caching or returning artifacts.
+        std::fs::write(dir.path().join("login"), "bob").unwrap();
+        let err = reader
+            .pr_artifacts(&target, Cancellation::default())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("active GitHub account changed"), "{err}");
+
+        // Matching login with failing artifact request does not leak stderr.
+        std::fs::write(dir.path().join("login"), "alice").unwrap();
+        std::fs::write(dir.path().join("fail"), "1").unwrap();
+        let err = reader
+            .pr_artifacts(&target, Cancellation::default())
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, "GitHub pull request artifacts unavailable.");
+        assert!(!err.contains("SECRET_ARTIFACT_STDERR_MARKER"));
     }
 }

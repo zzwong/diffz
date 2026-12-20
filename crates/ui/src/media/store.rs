@@ -204,6 +204,7 @@ pub(crate) struct MediaStore {
     visible: Vec<usize>,
     artifact_visible: Vec<(u64, usize)>,
     viewer: Vec<usize>,
+    artifact_viewer: Option<(u64, usize)>,
     selection: Cancellation,
     clock: u64,
     retained: u64,
@@ -233,6 +234,7 @@ impl MediaStore {
             visible: Vec::new(),
             artifact_visible: Vec::new(),
             viewer: Vec::new(),
+            artifact_viewer: None,
             selection: Cancellation::default(),
             clock: 0,
             retained: 0,
@@ -334,7 +336,10 @@ impl MediaStore {
             ImageKey::File { file, .. } => self.on_screen.as_ref() == Some(file),
             ImageKey::Description(i) => self.visible.contains(i) || self.viewer.contains(i),
             ImageKey::Video(..) => self.pinned(key) || self.video_visible.contains(key),
-            ImageKey::Artifact(epoch, i) => self.artifact_visible.contains(&(*epoch, *i)),
+            ImageKey::Artifact(epoch, i) => {
+                self.artifact_visible.contains(&(*epoch, *i))
+                    || self.artifact_viewer == Some((*epoch, *i))
+            }
         }
     }
 
@@ -418,6 +423,11 @@ impl MediaStore {
         self.prune();
     }
 
+    pub fn pin_artifact(&mut self, viewer: Option<(u64, usize)>) {
+        self.artifact_viewer = viewer;
+        self.prune();
+    }
+
     /// Both occurrences have already passed their own access checks. A tall
     /// partner may be off screen, or its texture may have been retired.
     pub fn pin_pair(&mut self, pair: [usize; 2]) -> Vec<Job> {
@@ -490,6 +500,7 @@ impl MediaStore {
     }
 
     pub(super) fn clear_artifact(&mut self) {
+        self.artifact_viewer = None;
         self.artifact_visible.clear();
         self.suspended
             .retain(|k| !matches!(k, ImageKey::Artifact(..)));
@@ -730,7 +741,7 @@ impl MediaStore {
             ImageKey::File { .. } => self.needed(key),
             ImageKey::Description(i) => self.viewer.contains(i),
             ImageKey::Video(..) => self.video_pin.as_ref() == Some(key),
-            ImageKey::Artifact(..) => false,
+            ImageKey::Artifact(epoch, i) => self.artifact_viewer == Some((*epoch, *i)),
         }
     }
 
@@ -753,7 +764,9 @@ impl MediaStore {
                         ImageKey::Description(i) => (self.viewer.contains(i), *i),
                         ImageKey::File { side, .. } => (false, *side as usize),
                         ImageKey::Video(_, offset) => (false, *offset),
-                        ImageKey::Artifact(_, i) => (false, *i),
+                        ImageKey::Artifact(epoch, i) => {
+                            (self.artifact_viewer == Some((*epoch, *i)), *i)
+                        }
                     };
                     (
                         self.protected(key),

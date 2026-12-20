@@ -17,8 +17,8 @@ use crate::{
 };
 use diffz_core::{
     pr_artifacts::{
-        ArtifactKind, ArtifactSummary, CommitMatch, DiffLineKind, commit_match, compare_revisions,
-        github_artifact_url, short_oid,
+        ArtifactKind, ArtifactSummary, CommitMatch, DiffLineKind, MAX_DIFF_SIDE_LINES,
+        commit_match, compare_revisions, github_artifact_url, short_oid,
     },
     review_details::{description::Access, short_timestamp},
 };
@@ -501,8 +501,7 @@ impl Workbench {
                             .style(ButtonStyle::Quiet)
                             .on(on)
                             .on_click(cx.listener(|a, _, _, cx| {
-                                a.artifacts.compare_previous = !a.artifacts.compare_previous;
-                                cx.notify();
+                                a.toggle_artifact_compare(cx);
                             })),
                     ),
                 ),
@@ -610,12 +609,26 @@ impl Workbench {
             );
 
         if diff.lines.is_empty() {
-            box_el = box_el.child(panel_empty(
-                ("artifact-diff-identical", new_ver),
-                "No textual differences between these revisions.",
-                skin,
-                Ground::Surface,
-            ));
+            if diff.prefix_truncated {
+                box_el = box_el.child(
+                    notice(
+                        ("artifact-diff-truncated-identical", new_ver),
+                        NoticeTone::Warning,
+                        format!(
+                            "First {MAX_DIFF_SIDE_LINES} lines match; later lines were not compared."
+                        ),
+                        skin,
+                    )
+                    .test_support(),
+                );
+            } else {
+                box_el = box_el.child(panel_empty(
+                    ("artifact-diff-identical", new_ver),
+                    "No textual differences between these revisions.",
+                    skin,
+                    Ground::Surface,
+                ));
+            }
             return box_el.into_any_element();
         }
 
@@ -822,15 +835,37 @@ impl Workbench {
         let skin = self.skin();
         let epoch = media.epoch;
         let description = &media.description;
-        let foreground = self.artifacts_foreground(window);
+        let frame = self.artifact_frame(window);
 
         let shown = |focus: &FocusHandle| {
-            if foreground && list.keyboard_focus(focus, window) {
+            if frame.is_some() && list.keyboard_focus(focus, window) {
                 Shown::Focus
             } else {
                 Shown::Live
             }
         };
+        let current = move |app: &Self, window: &Window| {
+            frame.is_some() && app.artifact_frame(window) == frame
+        };
+        let press = |focus: &FocusHandle| {
+            let handle = focus.clone();
+            cx.listener(move |app, _: &MouseDownEvent, window, _| {
+                if current(app, window)
+                    && let Some(m) = &mut app.media.artifact_media
+                {
+                    m.description.press(&handle);
+                }
+            })
+        };
+        let accepted =
+            move |app: &mut Self, event: &ClickEvent, window: &Window, focus: &FocusHandle| {
+                current(app, window)
+                    && app
+                        .media
+                        .artifact_media
+                        .as_mut()
+                        .is_some_and(|m| m.description.accepts(event, focus))
+            };
 
         let mut column = div()
             .w_full()
@@ -867,6 +902,10 @@ impl Workbench {
                 }
                 Part::Image(p) => {
                     let mat = self.artifact_image_mat(epoch, i, p, &list.scroll);
+                    let texture = match &mat {
+                        ImageMat::Ready(picture) => Some(picture.image.id),
+                        _ => None,
+                    };
                     let load = matches!(mat, ImageMat::Load(..));
                     let title = p.name().to_owned();
                     let image = DescriptionImage {
@@ -883,15 +922,33 @@ impl Workbench {
                         shown: shown(&p.focus),
                         on: Ground::Surface,
                     };
-                    let click = cx.listener(move |app, _, window, cx| {
-                        app.activate_artifact_picture(epoch, i, load, window, cx);
+                    let handle = p.focus.clone();
+                    let click = cx.listener(move |app, event, window, cx| {
+                        if accepted(app, event, window, &handle)
+                            && texture.is_none_or(|id| {
+                                matches!(
+                                    app.media.artifact_image_state(epoch, i),
+                                    Some(ImageState::Ready(r)) if r.image.id == id
+                                )
+                            })
+                        {
+                            app.activate_artifact_picture(epoch, i, load, window, cx);
+                        }
                     });
-                    let mut block = image.draw(skin, click);
+                    let mut block = image
+                        .draw(skin, click)
+                        .on_mouse_down(MouseButton::Left, press(&p.focus));
                     if p.allowed() {
                         let slot = crate::design::AnchorSlot::new();
                         block = block.relative().child(slot.probe());
                         eligible.push((slot, i));
                     }
+                    let block = match texture {
+                        Some(id) => block
+                            .id(("artifact-picture-texture", id.0))
+                            .into_any_element(),
+                        None => block.into_any_element(),
+                    };
                     column = column.child(
                         list.item(("artifact-img-item", i), block)
                             .guarded_by_child(),
@@ -900,8 +957,17 @@ impl Workbench {
             }
         }
 
-        if !foreground || eligible.is_empty() {
-            return column.into_any_element();
+        if frame.is_none() || eligible.is_empty() {
+            return column
+                .on_key_down(cx.listener(move |app, event, window, _| {
+                    if current(app, window)
+                        && let Some(m) = &mut app.media.artifact_media
+                        && m.description.action_focused(window)
+                    {
+                        m.description.keys.arm(event, window);
+                    }
+                }))
+                .into_any_element();
         }
 
         let previous = description.visible.clone();
@@ -913,6 +979,14 @@ impl Workbench {
         });
         let this = cx.weak_entity();
         column
+            .on_key_down(cx.listener(move |app, event, window, _| {
+                if current(app, window)
+                    && let Some(m) = &mut app.media.artifact_media
+                    && m.description.action_focused(window)
+                {
+                    m.description.keys.arm(event, window);
+                }
+            }))
             .on_children_prepainted(move |_, window, cx| {
                 let clip = window.content_mask().bounds;
                 let visible: Vec<usize> = eligible
@@ -925,7 +999,7 @@ impl Workbench {
                 let this = this.clone();
                 window.defer(cx, move |window, cx| {
                     let _ = this.update(cx, |app, cx| {
-                        if !app.artifacts_foreground(window) {
+                        if !current(app, window) {
                             return;
                         }
                         let Some(snapshot) = app.active.as_ref().map(|a| a.snapshot.clone()) else {
