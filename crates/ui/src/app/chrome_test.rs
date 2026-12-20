@@ -776,7 +776,13 @@ fn a_command_that_cannot_run_stays_listed_and_says_why(cx: &mut TestAppContext) 
             app.command(Command::Palette, window, cx);
             let hits = app.palette_matches(cx);
             let enabled = app.palette_enabled(&hits);
-            assert_eq!(hits.len(), crate::commands::COMMANDS.len());
+            let commands = crate::commands::COMMANDS;
+            let listed = hits.iter().map(|hit| commands[hit.index].0);
+            let expected = commands
+                .iter()
+                .map(|entry| entry.0)
+                .filter(|command| *command != Command::ShowArtifacts);
+            assert!(listed.eq(expected));
             assert_eq!(enabled.len(), hits.len());
             let blocked = |app: &Workbench, command| app.command_blocked(command);
             assert_eq!(
@@ -814,6 +820,7 @@ fn the_palette_opens_empty_every_time(cx: &mut TestAppContext) {
         workbench.update(cx, |app, cx| {
             app.command(Command::Palette, window, cx);
             assert!(app.panel == Panel::Palette);
+            let initial = app.palette_matches(cx);
             app.palette_input
                 .update(cx, |input, cx| input.set_value("theme", window, cx));
             app.palette_index = 2;
@@ -824,11 +831,7 @@ fn the_palette_opens_empty_every_time(cx: &mut TestAppContext) {
             assert!(app.panel == Panel::Palette);
             assert_eq!(app.palette_input.read(cx).value().as_ref(), "");
             assert_eq!(app.palette_index, 0);
-            assert_eq!(
-                app.palette_matches(cx).len(),
-                crate::commands::COMMANDS.len(),
-                "every command is listed"
-            );
+            assert_eq!(app.palette_matches(cx), initial);
         });
     })
     .unwrap();

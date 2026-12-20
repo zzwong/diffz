@@ -45,7 +45,11 @@ pub(crate) fn palette_first(enabled: &[bool]) -> usize {
 
 impl Workbench {
     pub(crate) fn palette_matches(&self, cx: &App) -> Vec<PaletteHit> {
-        palette_hits(self.palette_input.read(cx).value().as_ref())
+        let mut hits = palette_hits(self.palette_input.read(cx).value().as_ref());
+        if self.command_blocked(Command::ShowArtifacts).is_some() {
+            hits.retain(|hit| COMMANDS[hit.index].0 != Command::ShowArtifacts);
+        }
+        hits
     }
     /// Whether each of `hits` can run now, in the same order.
     pub(crate) fn palette_enabled(&self, hits: &[PaletteHit]) -> Vec<bool> {
@@ -53,8 +57,7 @@ impl Workbench {
             .map(|hit| self.command_blocked(COMMANDS[hit.index].0).is_none())
             .collect()
     }
-    /// Why `command` cannot run now, or `None` when it can. The palette keeps a blocked
-    /// command in its list with this as the reason.
+    /// Why `command` cannot run now, or `None` when it can.
     pub(crate) fn command_blocked(&self, command: Command) -> Option<&'static str> {
         if matches!(
             command,
@@ -112,6 +115,9 @@ impl Workbench {
                 .is_some_and(|v| v.borrow().selection.is_some())
         };
         match command {
+            Command::ShowArtifacts if self.showing_home || !self.is_github_pr_review() => {
+                Some("Open a GitHub pull request first.")
+            }
             Command::NextMarker | Command::PreviousMarker
                 if self.showing_home
                     || self.rich_active()

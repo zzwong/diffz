@@ -9,8 +9,9 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- GitHub pull request reviews have an **Artifacts** tab in the overview panel
-  that loads pull request artifacts on demand through GitHub's REST API,
+- GitHub pull request reviews have an **Artifacts** tab in the overview panel.
+  Choose **Show Artifacts** in the command palette to open it directly.
+  The tab loads pull request artifacts on demand through GitHub's REST API,
   showing each artifact's type, author, timestamp, and commit match (**Current
   commit**, **Other commit**, or **Unassociated**). Markdown artifacts render
   inline through the guarded prose and attachment image pipeline (including
