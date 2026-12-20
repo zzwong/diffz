@@ -76,6 +76,27 @@ Description tab, oldest first, each with its short SHA and subject.
   list is truncated. `--staged` and `--worktree` reviews have no commit range
   and show no commit list.
 
+## Pull request artifacts
+
+On a GitHub pull request, choose **Artifacts** from the review overview menu
+or **Show Artifacts** from the command palette. diffz reads the artifacts
+through GitHub's REST API when you first open the tab.
+
+The badge shows which commit the artifact belongs to. **Current commit**
+matches the head of the review snapshot. **Other commit** points to a
+different commit. **Unassociated** means the artifact has no linked commit.
+
+Markdown renders inline. Choose a version under **Revisions** to switch
+between revisions, even when they share a commit. **Load older revisions**
+fetches more history. To see what changed from v2 to v3, select v3 and
+choose **Compare with v2**. The text diff compares the first 400 lines of
+each revision and shows up to 200 lines of changes and context.
+
+For interactive HTML (`embedded_html`), **Open on GitHub** opens the latest
+revision in your browser, even if you selected an older one. When source is
+available, **View inert source** shows the selected revision as plain text
+without running it.
+
 ## Lenses
 
 Open the command palette and choose **Show Lenses**, or choose **Lenses**

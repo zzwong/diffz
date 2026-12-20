@@ -22,6 +22,9 @@ x86_64 Linux and Apple Silicon macOS (macOS 15 or newer).
 - **[Lenses](docs/usage.md#lenses):** Follow a dependency change to its
   lockfile entry, jump between both ends of a move, or inspect requested
   workflow permissions. Choose **Show Lenses** in the command palette.
+- **[PR artifacts](docs/usage.md#pull-request-artifacts):** Read Markdown
+  reports and compare revisions in the review overview, or open interactive
+  HTML on GitHub.
 - **Fixed snapshots:** Each review is a snapshot that does not change under
   you. Refresh checks for a newer revision and offers it as a separate step.
 - **Local drafts, gated publishing:** Line and file comments start as local
