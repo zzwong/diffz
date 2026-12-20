@@ -133,10 +133,16 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
         finally:
-            if temporary:
-                temporary.unlink(missing_ok=True)
-            self.server.finish(dict(method="PUT", path=self.path, status=status,
-                bytes=count, start=started, end=time.monotonic()))
+            record = dict(method="PUT", path=self.path, status=status, bytes=count, start=started)
+            try:
+                if temporary:
+                    temporary.unlink(missing_ok=True)
+            except BaseException:
+                record["cleanup_failed"] = True
+                raise
+            finally:
+                record["end"] = time.monotonic()
+                self.server.finish(record)
 
 
 def main():
@@ -156,7 +162,10 @@ def main():
     finally:
         server.server_close()
         args.requests.parent.mkdir(parents=True, exist_ok=True)
-        args.requests.write_text(json.dumps(server.snapshot(), indent=2) + "\n")
+        records = server.snapshot()
+        args.requests.write_text(json.dumps(records, indent=2) + "\n")
+        if any(record.get("cleanup_failed") for record in records):
+            raise RuntimeError(f"PUT cleanup failed: {args.requests}")
 
 
 if __name__ == "__main__":

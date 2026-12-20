@@ -6,6 +6,7 @@ dependencies; those downloads are reported separately by this driver. Builds
 are serialized. The HTTP cache is localhost-only and stops when the driver exits.
 """
 import argparse
+from contextlib import ExitStack, contextmanager
 import hashlib
 import importlib.util
 import json
@@ -24,6 +25,56 @@ def fingerprint(root):
     )
     paths = (os.fsdecode(name) for name in files.split(b"\0") if name)
     return {p: hashlib.sha256((root / p).read_bytes()).hexdigest() for p in paths if (root / p).is_file()}
+
+
+@contextmanager
+def cleanup_action(action, *args, **kwargs):
+    # A native finally keeps earlier exceptions in the chain if this action fails.
+    try:
+        yield
+    finally:
+        action(*args, **kwargs)
+
+
+def remove_test_root(test_root):
+    if test_root.exists():
+        try:
+            test_root.rmdir()
+        except OSError:
+            pass  # Another concurrent test may still own a child.
+
+
+@contextmanager
+def benchmark_cleanup(servers, bazel, server, thread, scratch, test_root):
+    with ExitStack() as stack:
+        stack.enter_context(cleanup_action(remove_test_root, test_root))
+        stack.enter_context(cleanup_action(scratch.cleanup))
+        stack.enter_context(cleanup_action(thread.join, timeout=5))
+        stack.enter_context(cleanup_action(server.server_close))
+        stack.enter_context(cleanup_action(server.shutdown))
+        try:
+            yield
+        finally:
+            # Only the Bazel servers still live at exit need a final shutdown.
+            for root, output in reversed(tuple(servers)):
+                stack.enter_context(cleanup_action(
+                    bazel, "shutdown-final-" + output.name, root, output, "shutdown"))
+
+
+def record_measurement(evidence, row, records, check):
+    name = row["name"]
+    if any(record.get("cleanup_failed") for record in records):
+        row["cleanup_failed"] = True
+    with (evidence / "measurements.jsonl").open("a") as out:
+        out.write(json.dumps(row) + "\n")
+    with (evidence / "requests.jsonl").open("a") as out:
+        for record in records:
+            out.write(json.dumps({"sample": name, **record}) + "\n")
+    print(json.dumps(row), flush=True)
+    if row.get("cleanup_failed"):
+        raise RuntimeError(f"{name}: PUT cleanup failed: {evidence / 'requests.jsonl'}")
+    if check and row["exit_code"]:
+        raise RuntimeError(f"{name} failed: {evidence / (name + '.log')}")
 
 
 def main():
@@ -135,14 +186,7 @@ def main():
             hits=sum(r["status"] == 200 for r in gets if r["path"].startswith("/" + route + "/")),
             misses=sum(r["status"] == 404 for r in gets if r["path"].startswith("/" + route + "/")))
             for route in ("ac", "cas", "artifacts")}
-        with (evidence / "measurements.jsonl").open("a") as out:
-            out.write(json.dumps(row) + "\n")
-        with (evidence / "requests.jsonl").open("a") as out:
-            for record in records:
-                out.write(json.dumps({"sample": name, **record}) + "\n")
-        print(json.dumps(row), flush=True)
-        if check and result.returncode:
-            raise RuntimeError(f"{name} failed: {evidence / (name + '.log')}")
+        record_measurement(evidence, row, records, check)
         return row
 
     def bazel(name, root, output, operation, targets=None, extra=None, write=False):
@@ -190,7 +234,7 @@ def main():
     seed_cargo = owned / "cargo-seed"
     archive = owned / "http/artifacts/cargo-fast-dev.tar.zst"
     thread.start()
-    try:
+    with benchmark_cleanup(servers, bazel, server, thread, scratch, test_root):
         run("versions", ["rustc", "-Vv"], writer)
         run("cargo-fetch", ["cargo", "fetch", "--locked"], writer)
         servers.add((writer, seed_bazel))
@@ -310,18 +354,6 @@ def main():
             sources_restored=all((reader / p).read_bytes() == b for p, b in baseline.items()),
             full_tree_restored=fingerprint(reader) == source_hashes,
             retained_artifacts=[str(owned), str(artifacts)]), indent=2) + "\n")
-    finally:
-        for root, output in servers:
-            bazel("shutdown-final-" + output.name, root, output, "shutdown")
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
-        scratch.cleanup()
-        if test_root.exists():
-            try:
-                test_root.rmdir()
-            except OSError:
-                pass  # Another concurrent test may still own a child.
 
 
 if __name__ == "__main__":

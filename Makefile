@@ -18,8 +18,8 @@ KACHE_ENV = python3 scripts/run-kache.py --bin "$(KACHE_ABS_BIN)" --config "$(KA
 # A Cargo target can still contain build-script launchers from a Kache build.
 PLAIN_CARGO_ENV := RUSTC_WRAPPER= RUSTC_WORKSPACE_WRAPPER= KACHE_BUILD_SCRIPT_CACHE=0
 
-# Development builds for `run` and `install-dev`. RELEASE=1 selects the release profile,
-# KACHE=0 builds with regular Cargo, and BIN=FILE makes install-dev skip the build.
+# KACHE=0 selects regular Cargo for checks and development builds.
+# RELEASE=1 selects the release profile, and BIN=FILE makes install-dev skip the build.
 RELEASE ?= 0
 KACHE ?= 1
 ifeq ($(RELEASE),1)
@@ -64,6 +64,7 @@ help:
 		'make uninstall-dev Remove what install-dev installed' \
 		'make help          List development commands' \
 		'' \
+		'check and check-native take KACHE=0 to run with regular Cargo.' \
 		'run and install-dev take RELEASE=1, KACHE=0 (regular Cargo) and' \
 		'DEV_STATE_DIR (default $$XDG_STATE_HOME/diffz-dev); install-dev and' \
 		'uninstall-dev take absolute PREFIX (default ~/.local) and DATADIR paths' \
@@ -83,11 +84,11 @@ build-release: kache
 build-plain:
 	$(PLAIN_CARGO_ENV) cargo build --locked -p diffz
 
-check: kache
-	$(KACHE_ENV) bash scripts/check.sh core
+check: $(DEV_KACHE)
+	$(DEV_CARGO_ENV) bash scripts/check.sh core
 
-check-native: kache
-	$(KACHE_ENV) bash scripts/check.sh native
+check-native: $(DEV_KACHE)
+	$(DEV_CARGO_ENV) bash scripts/check.sh native
 
 package-macos: kache
 	$(KACHE_ENV) bash scripts/package-macos.sh
