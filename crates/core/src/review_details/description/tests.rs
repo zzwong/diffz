@@ -1762,3 +1762,55 @@ fn bounded_body_markup_and_occurrences() {
         .is_empty()
     );
 }
+
+#[test]
+fn artifact_image_provenance_binds_weakly_to_snapshot_and_revision_body() {
+    let snap = review("Description text without images");
+    let other_snap = review("Description text without images");
+    let md = "![Walkthrough](https://github.com/user-attachments/assets/2b73adb5-237f-4bbe-86a2-92e0720cc09a)";
+    let body: Arc<str> = Arc::from(md);
+    let duplicate_body: Arc<str> = Arc::from(md);
+
+    let parsed = blocks_for_artifact(&snap, &body);
+    let picture = parsed
+        .into_iter()
+        .find_map(|b| match b {
+            Block::Image(p) => Some(p),
+            _ => None,
+        })
+        .expect("artifact picture extracted");
+
+    // Weak provenance does not retain the artifact body or snapshot.
+    assert_eq!(Arc::strong_count(&body), 1);
+    assert_eq!(Arc::strong_count(&snap), 1);
+
+    // Resolves only for the exact (snapshot, body) pair.
+    assert_eq!(
+        picture.source.artifact_address(&snap, &body),
+        Some("https://github.com/user-attachments/assets/2b73adb5-237f-4bbe-86a2-92e0720cc09a")
+    );
+    assert!(picture.source.address(&snap).is_none());
+    assert!(
+        picture
+            .source
+            .artifact_address(&other_snap, &body)
+            .is_none()
+    );
+    assert!(
+        picture
+            .source
+            .artifact_address(&snap, &duplicate_body)
+            .is_none()
+    );
+
+    // Description sources never resolve through artifact_address.
+    let desc_snap = review(md);
+    let desc_pic = images(&desc_snap).into_iter().next().unwrap();
+    assert!(desc_pic.source.address(&desc_snap).is_some());
+    assert!(
+        desc_pic
+            .source
+            .artifact_address(&desc_snap, &body)
+            .is_none()
+    );
+}

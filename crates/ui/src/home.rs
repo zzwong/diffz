@@ -135,6 +135,7 @@ impl Workbench {
         // preserving already-loaded discussions and checkpoints on return.
         let cleared_conversation = self.conversation.cancel_in_flight();
         let cleared_checkpoints = self.checkpoints.cancel_in_flight();
+        self.artifacts.cancel_in_flight();
         if (cleared_conversation || cleared_checkpoints) && self.active.is_some() {
             self.merge_annotations();
             self.filter_files(cx);
