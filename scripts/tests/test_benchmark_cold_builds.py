@@ -128,6 +128,83 @@ def current_directory(path):
         os.chdir(previous)
 
 
+class SemanticEditTests(unittest.TestCase):
+    def test_real_source_anchors_and_restoration(self):
+        with tempfile.TemporaryDirectory(prefix="diffz-probes-") as temp:
+            root = Path(temp)
+            for kind, relative, replacements in BENCH.semantic_probes(["edit", "public-api"], 1):
+                with self.subTest(kind=kind):
+                    source = root / relative
+                    source.parent.mkdir(parents=True, exist_ok=True)
+                    original = (REPO / relative).read_bytes()
+                    source.write_bytes(original)
+                    with BENCH.semantic_edit(root, relative, replacements):
+                        changed = source.read_bytes()
+                        self.assertNotEqual(changed, original)
+                        if kind == "app":
+                            self.assertEqual(changed.count(b"diffz trial-1"), 1)
+                            self.assertEqual(changed.replace(b"diffz trial-1", b"diffz"), original)
+                    self.assertEqual(source.read_bytes(), original)
+
+    def test_refuses_original_checkout_and_symlink_targets(self):
+        with tempfile.TemporaryDirectory(prefix="diffz-probes-") as temp:
+            checkout = Path(temp) / "checkout"
+            root = Path(temp) / "owned"
+            inside_dir = root / "real"
+            checkout.mkdir()
+            inside_dir.mkdir(parents=True)
+            (root / "link").symlink_to(root / "target")
+            (root / "inside").symlink_to(inside_dir, target_is_directory=True)
+            (root / "outside").symlink_to(checkout, target_is_directory=True)
+            with mock.patch.object(BENCH, "ROOT", checkout):
+                cases = (
+                    (checkout, "target"),
+                    (root, "link"),
+                    (root, "inside/target"),
+                    (root, "outside/target"),
+                    (root, "real/../target"),
+                    (root, "../checkout/target"),
+                    (root, str(root / "target")),
+                )
+                for base, relative in cases:
+                    with self.subTest(helper="semantic_edit", base=base, relative=relative):
+                        target = (base / relative).resolve()
+                        target.write_bytes(b"original")
+                        os.utime(target, (1, 1))
+                        mtime = target.stat().st_mtime_ns
+                        with self.assertRaisesRegex(RuntimeError, "owned source worktree"):
+                            with BENCH.semantic_edit(base, relative, {b"original": b"changed"}):
+                                self.fail("unsafe edit was allowed")
+                        self.assertEqual(target.read_bytes(), b"original")
+                        self.assertEqual(target.stat().st_mtime_ns, mtime)
+                    with self.subTest(helper="compile_error", base=base, relative=relative):
+                        target = (base / relative).resolve()
+                        target.write_bytes(b"original")
+                        os.utime(target, (1, 1))
+                        mtime = target.stat().st_mtime_ns
+                        with mock.patch.object(BENCH, "ERROR_SOURCE", relative):
+                            with self.assertRaisesRegex(RuntimeError, "owned source worktree"):
+                                with BENCH.compile_error(base):
+                                    self.fail("unsafe compile_error was allowed")
+                        self.assertEqual(target.read_bytes(), b"original")
+                        self.assertEqual(target.stat().st_mtime_ns, mtime)
+                parent_real = Path(temp) / "private-var"
+                parent_root = parent_real / "owned"
+                (parent_root / "real").mkdir(parents=True)
+                parent_alias = Path(temp) / "var-alias"
+                parent_alias.symlink_to(parent_real, target_is_directory=True)
+                aliased_root = parent_alias / "owned"
+                target = parent_root / "real" / "ok.rs"
+                target.write_bytes(b"original")
+                with BENCH.semantic_edit(aliased_root, "real/ok.rs", {b"original": b"changed"}):
+                    self.assertEqual(target.read_bytes(), b"changed")
+                self.assertEqual(target.read_bytes(), b"original")
+                with mock.patch.object(BENCH, "ERROR_SOURCE", "real/ok.rs"):
+                    with BENCH.compile_error(aliased_root):
+                        self.assertEqual(target.read_bytes(), b"original" + BENCH.ERROR_EDIT)
+                self.assertEqual(target.read_bytes(), b"original")
+
+
 @unittest.skipUnless(shutil.which("git"), "Git is required for worktree safety regressions")
 class HarnessTests(unittest.TestCase):
     def setUp(self):
@@ -147,9 +224,11 @@ class HarnessTests(unittest.TestCase):
         self.write("Cargo.lock", "# fixture only\n")
         self.write("rust-toolchain.toml", '[toolchain]\nchannel="1.99.0"\n')
         self.write(".cargo/config.toml", '[profile.fast-dev]\ninherits="dev"\n')
-        self.write("crates/core/src/patch.rs", "max_files: 10_000,\n")
+        self.write("crates/core/src/patch.rs", "pub struct ParseLimits {\n    pub max_files: usize,\n}\n"
+                   "max_files: 10_000,\nmax_line_bytes: 1024 * 1024,\n")
         self.write("crates/ui/src/magnify.rs", "MAX_SCALE: f32 = 5.0;\nassert_eq!(window.magnification().scale, 4.0);\n")
-        self.write("crates/app/src/main.rs", 'format!("diffz {}", version);\nformat!("diffz {}", version);\n')
+        self.write("crates/app/src/main.rs", 'Some(format!("diffz {}", env!("CARGO_PKG_VERSION")))\n'
+                   'let expected = format!("diffz {}", env!("CARGO_PKG_VERSION"));\n')
         self.write("scripts/bazel-trial.sh", '#!/usr/bin/env bash\nexec "$BAZEL" "$@"\n')
         for tool in ("cargo", "rustc", "rustup", "cc", "cxx", "bazel"):
             path = self.bin / tool
@@ -174,7 +253,7 @@ class HarnessTests(unittest.TestCase):
         self.write("target/ordinary/keep", "ordinary target must survive")
         self.write("target/ordinary-build/keep", "ordinary build dir must survive")
         self.original = {relative: ((self.root / relative).read_bytes(), (self.root / relative).stat().st_mtime_ns)
-                         for _, relative, _, _ in BENCH.PROBES}
+                         for _, relative, _ in BENCH.semantic_probes(["edit", "public-api"], 1)}
         self.addCleanup(mock.patch.stopall)
         mock.patch.object(BENCH, "ROOT", self.root).start()
         mock.patch.dict(os.environ, self.env, clear=True).start()
@@ -559,6 +638,32 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(len(self.git("worktree", "list", "--porcelain").split("worktree ")) - 1, 1)
         self.assertEqual(list(self.scratch.iterdir()), [])
         self.assert_original_checkout()
+
+    def test_public_api_changes_layout_then_restores_each_iteration(self):
+        self.invoke("--cargo-scenario", "public-api", "--iterations", "2")
+        rows = [row for row in self.read_rows() if row["phase"] == "build"]
+        self.assertEqual([row["scenario"] for row in rows], ["cold", "edit-public-api", "undo-public-api"] * 2)
+        builds = [call["sources"] for call in self.compiler_calls() if call["operation"] == "build"]
+        self.assertEqual(len(builds), 6)
+        for i in (1, 2):
+            cold, edited, restored = builds[3 * (i - 1):3 * i]
+            self.assertEqual(cold, builds[0])
+            self.assertEqual(restored, cold)
+            self.assertEqual([path for path in cold if cold[path] != edited[path]], [BENCH.PATCH_SOURCE])
+            self.assertIn(f"pub struct ParseLimits {{\n    pub benchmark_{i}: usize,", edited[BENCH.PATCH_SOURCE])
+            self.assertIn(f"benchmark_{i}: 0,", edited[BENCH.PATCH_SOURCE])
+        self.assert_original_checkout()
+
+    def test_preflight_rejects_missing_and_ambiguous_anchors_only_when_selected(self):
+        self.write(BENCH.PATCH_SOURCE, "max_files: 10_000,\n")
+        self.write(BENCH.ERROR_SOURCE, self.original[BENCH.ERROR_SOURCE][0].decode() * 2)
+        self.git("-c", "commit.gpgsign=false", "commit", "-qam", "drifted anchors")
+        self.invoke("--preflight", "--cargo-scenario", "noop")
+        for scenario, path in (("edit", BENCH.ERROR_SOURCE), ("public-api", BENCH.PATCH_SOURCE)):
+            with self.subTest(scenario=scenario), self.assertRaisesRegex(SystemExit, path):
+                self.invoke("--preflight", "--cargo-scenario", scenario)
+        self.assertFalse(self.compiler_calls())
+        self.assertFalse(self.evidence.exists())
 
     def test_failed_edit_restores_source_and_propagates_compile_failure(self):
         with mock.patch.dict(os.environ, {"FIXTURE_FAIL_EDIT": "1"}):
