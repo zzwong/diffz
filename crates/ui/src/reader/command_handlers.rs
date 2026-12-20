@@ -212,6 +212,12 @@ impl Workbench {
                     self.show_lenses(window, cx);
                 }
             }
+            Command::ShowArtifacts => {
+                if self.command_blocked(command).is_none() {
+                    self.inspector_visible = true;
+                    self.choose_kind(crate::review_panels::ContextKind::Artifacts, window, cx);
+                }
+            }
             Command::ShowNoise => {
                 if self.show_lenses_blocked().is_none() {
                     self.toggle_lens("noise", cx);

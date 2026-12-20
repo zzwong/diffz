@@ -1,8 +1,8 @@
 //! On-demand GitHub pull request artifacts: lazy loading, revision history,
 //! bounded textual diff, guarded Markdown media provenance, inert HTML view +
 //! canonical GitHub link, caching, and cancellation on Home / review switches.
-use super::{Workbench, conversation::Load, rich_ownership_test::rooted_workbench};
-use crate::{media::OpenedReviews, review_panels::ContextKind};
+use super::{Panel, Workbench, conversation::Load, rich_ownership_test::rooted_workbench};
+use crate::{commands::Command, media::OpenedReviews, review_panels::ContextKind};
 use diffz_core::{
     domain::*,
     export::ContextExport,
@@ -381,6 +381,80 @@ fn setup(
     visual.run_until_parked();
     visual.update(settle);
     (app, visual)
+}
+
+#[gpui_kit::test]
+fn show_artifacts_is_unavailable_outside_github_pull_requests(cx: &mut TestAppContext) {
+    let mut gitlab = github_snapshot(396, HEAD_OID);
+    gitlab.remote.as_mut().unwrap().provider = ProviderId::GITLAB;
+    let mut compare = github_snapshot(0, HEAD_OID);
+    compare.remote.as_mut().unwrap().compare = Some(CompareRefs {
+        base: "main".into(),
+        head: "topic".into(),
+        direct: false,
+    });
+    for (snapshot, home) in [
+        (local_snapshot(), false),
+        (gitlab, false),
+        (compare, false),
+        (github_snapshot(396, HEAD_OID), true),
+    ] {
+        let services = Arc::new(ArtifactTestServices::sample());
+        let (app, visual) = setup(services.clone(), snapshot, cx);
+        visual.update(|window, cx| {
+            app.update(cx, |a, cx| {
+                a.command(Command::Inspector, window, cx);
+                if home {
+                    a.enter_home(window, cx);
+                }
+                a.command(Command::Palette, window, cx);
+                a.palette_input.update(cx, |input, cx| {
+                    input.set_value("Show Artifacts", window, cx)
+                });
+                assert!(a.palette_matches(cx).is_empty());
+                assert!(a.command_blocked(Command::ShowArtifacts).is_some());
+                a.command(Command::Cancel, window, cx);
+                a.command(Command::ShowArtifacts, window, cx);
+                assert!(!a.inspector_visible);
+                assert_ne!(a.context_kind, ContextKind::Artifacts);
+            });
+        });
+        visual.run_until_parked();
+        assert_eq!(services.list_reads.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[gpui_kit::test]
+fn show_artifacts_from_palette_opens_and_focuses_the_overview_and_loads_once(
+    cx: &mut TestAppContext,
+) {
+    let services = Arc::new(ArtifactTestServices::sample());
+    let (app, visual) = setup(services.clone(), github_snapshot(396, HEAD_OID), cx);
+    visual.update(|window, cx| {
+        app.update(cx, |a, cx| {
+            a.command(Command::Inspector, window, cx);
+            assert!(!a.inspector_visible);
+            a.command(Command::Palette, window, cx);
+            a.palette_input.update(cx, |input, cx| {
+                input.set_value("Show Artifacts", window, cx)
+            });
+        });
+        settle(window, cx);
+        assert!(matches!(app.read(cx).artifacts.list, Load::NotLoaded));
+        window.press("enter", cx);
+    });
+    visual.run_until_parked();
+    visual.update(|window, cx| {
+        settle(window, cx);
+        let a = app.read(cx);
+        assert_eq!(a.panel, Panel::None);
+        assert!(a.inspector_visible);
+        assert_eq!(a.context_kind, ContextKind::Artifacts);
+        assert!(a.context_selector.is_focused(window));
+        assert!(matches!(a.artifacts.list, Load::Loaded(_)));
+    });
+    assert_eq!(services.list_reads.load(Ordering::SeqCst), 1);
+    assert_eq!(services.detail_reads.load(Ordering::SeqCst), 1);
 }
 
 #[gpui_kit::test]
