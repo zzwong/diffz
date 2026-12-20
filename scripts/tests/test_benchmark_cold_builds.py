@@ -188,12 +188,20 @@ class SemanticEditTests(unittest.TestCase):
                                     self.fail("unsafe compile_error was allowed")
                         self.assertEqual(target.read_bytes(), b"original")
                         self.assertEqual(target.stat().st_mtime_ns, mtime)
-                alias = Path(temp) / "alias"
-                alias.symlink_to(root, target_is_directory=True)
-                target = inside_dir / "ok.rs"
+                parent_real = Path(temp) / "private-var"
+                parent_root = parent_real / "owned"
+                (parent_root / "real").mkdir(parents=True)
+                parent_alias = Path(temp) / "var-alias"
+                parent_alias.symlink_to(parent_real, target_is_directory=True)
+                aliased_root = parent_alias / "owned"
+                target = parent_root / "real" / "ok.rs"
                 target.write_bytes(b"original")
-                with BENCH.semantic_edit(alias, "real/ok.rs", {b"original": b"changed"}):
+                with BENCH.semantic_edit(aliased_root, "real/ok.rs", {b"original": b"changed"}):
                     self.assertEqual(target.read_bytes(), b"changed")
+                self.assertEqual(target.read_bytes(), b"original")
+                with mock.patch.object(BENCH, "ERROR_SOURCE", "real/ok.rs"):
+                    with BENCH.compile_error(aliased_root):
+                        self.assertEqual(target.read_bytes(), b"original" + BENCH.ERROR_EDIT)
                 self.assertEqual(target.read_bytes(), b"original")
 
 
