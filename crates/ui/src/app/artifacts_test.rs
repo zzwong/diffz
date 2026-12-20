@@ -301,6 +301,13 @@ impl WorkbenchServices for ArtifactTestServices {
     fn open(&self, _: OpenRequest, _: Cancellation) -> Result<Opened, ServiceError> {
         panic!("unexpected open")
     }
+    fn preview(&self, _: OpenRequest, _: Cancellation) -> Result<Opened, ServiceError> {
+        Ok(Opened {
+            snapshot: github_snapshot(396, HEAD_OID),
+            drafts: vec![],
+            view: SavedView::default(),
+        })
+    }
     fn save_draft(&self, _: Draft) -> Result<u64, ServiceError> {
         panic!("unexpected write")
     }
@@ -757,4 +764,155 @@ fn artifact_error_shows_warning_and_home_preserves_loaded_artifacts(cx: &mut Tes
     visual.update(settle);
     // No extra fetch after returning from Home when list was already loaded.
     assert_eq!(services.list_reads.load(Ordering::SeqCst), 2);
+}
+
+#[gpui_kit::test]
+fn trimmed_predecessor_clears_comparison_mode_and_projects_markdown(cx: &mut TestAppContext) {
+    let services = Arc::new(ArtifactTestServices::sample());
+    let (app, visual) = setup(services.clone(), github_snapshot(396, HEAD_OID), cx);
+
+    visual.update(|window, cx| {
+        app.update(cx, |a, cx| {
+            a.choose_kind(ContextKind::Artifacts, window, cx);
+        });
+    });
+    visual.run_until_parked();
+    visual.update(settle);
+
+    // Load page 2 (adds v1), then simulate v1's body having been trimmed by budget.
+    visual.update(|_, cx| {
+        app.update(cx, |a, cx| {
+            a.load_more_artifact_versions(cx);
+        });
+    });
+    visual.run_until_parked();
+    visual.update(|_, cx| {
+        app.update(cx, |a, cx| {
+            if let Load::Loaded(detail) = &mut a.artifacts.detail
+                && let Some(v1) = detail.versions.iter_mut().find(|v| v.version == 1)
+            {
+                v1.body = None;
+                v1.body_truncated = true;
+            }
+            a.toggle_artifact_compare(cx);
+            assert!(a.artifacts.compare_previous);
+            // Switching to v2 whose predecessor v1 lacks a body must clear compare mode.
+            a.select_artifact_version(2, cx);
+            assert!(!a.artifacts.compare_previous);
+        });
+    });
+    visual.run_until_parked();
+    visual.update(settle);
+    visual.run_until_parked();
+
+    visual.update(|_, cx| {
+        let a = app.read(cx);
+        assert!(!a.artifacts.compare_previous);
+        let media = a
+            .media
+            .artifact_media
+            .as_ref()
+            .expect("v2 markdown should project after compare mode clears");
+        assert_eq!(media.version, 2);
+        assert!(!media.description.parts.is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn manual_external_load_syncs_visible_demand_and_refresh_recovers_viewer_focus(
+    cx: &mut TestAppContext,
+) {
+    let services = Arc::new(ArtifactTestServices::sample());
+    // Replace v3 with ONLY an external image so `description.visible` starts empty.
+    let ext_only = format!("# External Only\n\n![External]({EXTERNAL_URL})\n");
+    {
+        let mut details = services.detail_replies.lock().unwrap();
+        if let Some(Ok(page)) = details.get_mut(&(1, 1)) {
+            page.versions[0].body = Some(Arc::from(ext_only.as_str()));
+            page.versions[0].body_bytes = ext_only.len();
+        }
+    }
+
+    let (app, visual) = setup(services.clone(), github_snapshot(396, HEAD_OID), cx);
+    visual.update(|window, cx| {
+        app.update(cx, |a, cx| {
+            a.choose_kind(ContextKind::Artifacts, window, cx);
+        });
+    });
+    visual.run_until_parked();
+    visual.update(settle);
+    visual.run_until_parked();
+
+    let ext_idx = visual.update(|_, cx| {
+        let media = app
+            .read(cx)
+            .media
+            .artifact_media
+            .as_ref()
+            .expect("artifact media");
+        assert!(media.description.visible.is_empty());
+        media
+            .description
+            .parts
+            .iter()
+            .enumerate()
+            .find_map(|(i, p)| match p {
+                crate::media::Part::Image(occ) if matches!(occ.access, Access::Load { .. }) => {
+                    Some(i)
+                }
+                _ => None,
+            })
+            .expect("external image")
+    });
+
+    // Approving the external image records it in `description.visible` immediately,
+    // so entering comparison mode before the next layout withdraws it cleanly.
+    visual.update(|window, cx| {
+        window.click(("description-action", ext_idx), cx);
+        let media = app
+            .read(cx)
+            .media
+            .artifact_media
+            .as_ref()
+            .expect("artifact media");
+        assert!(media.description.visible.contains(&ext_idx));
+        app.update(cx, |a, cx| a.toggle_artifact_compare(cx));
+        let media = app
+            .read(cx)
+            .media
+            .artifact_media
+            .as_ref()
+            .expect("artifact media");
+        assert!(media.description.visible.is_empty());
+    });
+
+    // Leave comparison mode, let the approved image decode, open the artifact viewer,
+    // and verify a same-snapshot refresh returns focus to `context_selector`.
+    visual.update(|window, cx| {
+        app.update(cx, |a, cx| a.toggle_artifact_compare(cx));
+        settle(window, cx);
+    });
+    visual.run_until_parked();
+    visual.update(settle);
+    visual.run_until_parked();
+
+    visual.update(|window, cx| {
+        window.click(("description-image", ext_idx), cx);
+        settle(window, cx);
+        assert!(matches!(
+            app.read(cx).media.viewer,
+            Some(crate::media::ViewerAt::Artifact(_, idx)) if idx == ext_idx
+        ));
+        assert!(app.read(cx).media.viewer_focus.is_focused(window));
+        let id = app.read(cx).active.as_ref().unwrap().snapshot.id.clone();
+        app.update(cx, |a, cx| {
+            a.open(OpenRequest::Resume(id), true, cx);
+        });
+    });
+    visual.run_until_parked();
+    visual.update(|window, cx| {
+        settle(window, cx);
+        assert!(app.read(cx).media.viewer.is_none());
+        assert!(app.read(cx).context_selector.is_focused(window));
+    });
 }

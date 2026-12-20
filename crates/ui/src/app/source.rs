@@ -564,6 +564,7 @@ impl Workbench {
             return;
         }
         let description = self.media.description.as_ref();
+        let artifact_media = self.media.artifact_media.as_ref();
         let replacement = description
             .zip(parts)
             .map(|(d, parts)| d.refreshed(parts, cx));
@@ -572,6 +573,7 @@ impl Workbench {
         // the old rows disappear, without taking the keyboard from the dialog.
         let expired = |f: &FocusHandle| {
             description.is_some_and(|d| d.owns_focus(f))
+                || artifact_media.is_some_and(|m| m.description.owns_focus(f))
                 || a.evidence_files.values().any(|old| old == f)
         };
         if self.return_focus.as_ref().is_some_and(expired) {
@@ -581,7 +583,11 @@ impl Workbench {
             if window.focused(cx).as_ref().is_some_and(expired)
                 || matches!(
                     self.media.viewer,
-                    Some(media::ViewerAt::Description(_) | media::ViewerAt::Video(_))
+                    Some(
+                        media::ViewerAt::Description(_)
+                            | media::ViewerAt::Artifact(..)
+                            | media::ViewerAt::Video(_)
+                    )
                 )
             {
                 self.context_selector.focus(window, cx);
@@ -601,6 +607,10 @@ impl Workbench {
         cx.with_window(cx.entity_id(), |window, cx| {
             a.comments_list
                 .return_focus(&self.context_selector, window, cx);
+            if self.artifacts.wanted() {
+                a.artifacts_list
+                    .return_focus(&self.context_selector, window, cx);
+            }
         });
         if self.media.refresh(&a.snapshot, &snapshot) {
             cx.with_window(cx.entity_id(), |window, cx| {

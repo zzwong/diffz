@@ -527,6 +527,9 @@ impl ArtifactsState {
                     self.cache.put_detail(key, state.clone());
                 }
                 self.detail = Load::Loaded(state);
+                if !self.can_compare_active(head) {
+                    self.compare_previous = false;
+                }
             }
             Err(err) => {
                 self.detail = Load::Failed(err);
@@ -556,6 +559,10 @@ impl ArtifactsState {
                 detail.merge_page(page, self.selected_version);
                 if let Some(key) = pr_key {
                     self.cache.put_detail(key, detail.clone());
+                }
+                let head = shown.map(|(_, h)| h).unwrap_or("");
+                if !self.can_compare_active(head) {
+                    self.compare_previous = false;
                 }
             }
             Err(err) => {
@@ -630,6 +637,20 @@ impl ArtifactsState {
                 &summary.updated_at
             },
         })
+    }
+
+    /// Whether the currently selected revision and its immediate predecessor both
+    /// retain bodies available for bounded textual comparison.
+    pub fn can_compare_active(&self, head_oid: &str) -> bool {
+        let Some(rev) = self.active_revision(head_oid) else {
+            return false;
+        };
+        if !rev.kind.is_markdown() || rev.body.is_none() {
+            return false;
+        }
+        rev.version
+            .and_then(|v| self.previous_version(v))
+            .is_some_and(|prev| prev.body.is_some())
     }
 
     /// Immediately preceding loaded version for bounded textual comparison.
@@ -762,7 +783,13 @@ impl Workbench {
             return;
         }
         self.artifacts.selected_version = Some(version);
-        if self.artifacts.previous_version(version).is_none() {
+        let head = self
+            .active
+            .as_ref()
+            .and_then(|a| a.snapshot.remote.as_ref())
+            .map(|r| r.head.as_str())
+            .unwrap_or("");
+        if !self.artifacts.can_compare_active(head) {
             self.artifacts.compare_previous = false;
         }
         self.media.clear_artifact_media();
@@ -888,8 +915,16 @@ impl Workbench {
     }
 
     pub(crate) fn toggle_artifact_compare(&mut self, cx: &mut Context<Self>) {
-        self.artifacts.compare_previous = !self.artifacts.compare_previous;
+        let head = self
+            .active
+            .as_ref()
+            .and_then(|a| a.snapshot.remote.as_ref())
+            .map(|r| r.head.as_str())
+            .unwrap_or("");
         if self.artifacts.compare_previous {
+            self.artifacts.compare_previous = false;
+        } else if self.artifacts.can_compare_active(head) {
+            self.artifacts.compare_previous = true;
             self.media.suspend_artifact();
         }
         cx.notify();
@@ -906,6 +941,17 @@ impl Workbench {
                 && let Some(number) = self.artifacts.selected_number
             {
                 self.load_artifact_detail(number, false, cx);
+            }
+        }
+        if self.artifacts.compare_previous {
+            let head = self
+                .active
+                .as_ref()
+                .and_then(|a| a.snapshot.remote.as_ref())
+                .map(|r| r.head.as_str())
+                .unwrap_or("");
+            if !self.artifacts.can_compare_active(head) {
+                self.artifacts.compare_previous = false;
             }
         }
         if !self.artifacts_foreground(window) {
@@ -1022,10 +1068,8 @@ impl Workbench {
             if !visible.contains(&index) {
                 visible.push(index);
             }
-            if let Some(store) = &mut self.media.store {
-                let jobs = store.show_artifact(epoch, visible);
-                self.run_media_jobs(&snapshot, jobs, cx);
-            }
+            let jobs = self.media.artifact_panel_jobs(epoch, visible);
+            self.run_media_jobs(&snapshot, jobs, cx);
             cx.notify();
         } else if matches!(
             self.media.artifact_image_state(epoch, index),
@@ -1041,15 +1085,16 @@ impl Workbench {
         } else if matches!(
             self.media.artifact_image_state(epoch, index),
             Some(ImageState::Failed(_))
-        ) && let Some(store) = &mut self.media.store
+        ) && self
+            .media
+            .store
+            .as_ref()
+            .is_some_and(|store| store.can_retry(&ImageKey::Artifact(epoch, index)))
         {
             focus.focus(window, cx);
-            let key = ImageKey::Artifact(epoch, index);
-            if store.can_retry(&key) {
-                let jobs = store.show_artifact(epoch, visible);
-                self.run_media_jobs(&snapshot, jobs, cx);
-                cx.notify();
-            }
+            let jobs = self.media.artifact_panel_jobs(epoch, visible);
+            self.run_media_jobs(&snapshot, jobs, cx);
+            cx.notify();
         }
     }
 }
