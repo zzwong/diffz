@@ -354,6 +354,34 @@ impl WorkbenchServices for Services {
         self.attachments.fetch(current, source, load, cancel)
     }
 
+    fn artifact_image_access(
+        &self,
+        current: &Arc<Snapshot>,
+        body: &Arc<str>,
+        source: &Source,
+    ) -> Access {
+        attachments::artifact_access(current, body, source)
+    }
+
+    fn read_artifact_image(
+        &self,
+        current: &Arc<Snapshot>,
+        body: &Arc<str>,
+        source: &Source,
+        load: Option<Access>,
+        cancel: Cancellation,
+    ) -> std::result::Result<Vec<u8>, Failure> {
+        let mut count = self.reads.0.lock().map_err(|_| Failure::Unavailable)?;
+        if *count >= MAX_READS {
+            return Err(Failure::Unavailable);
+        }
+        *count += 1;
+        drop(count);
+        let _permit = Permit(&self.reads);
+        self.attachments
+            .fetch_artifact(current, body, source, load, cancel)
+    }
+
     fn discussions(
         &self,
         target: &RemoteTarget,
@@ -477,6 +505,50 @@ impl WorkbenchServices for Services {
             .map_err(|e| ServiceError::from(e.to_string()))?;
         if cancel.cancelled() {
             return Err("Checkpoint read cancelled".into());
+        }
+        Ok(result)
+    }
+
+    fn pr_artifacts(
+        &self,
+        target: &RemoteTarget,
+        cancel: Cancellation,
+    ) -> std::result::Result<diffz_core::pr_artifacts::ArtifactList, ServiceError> {
+        let _permit = self
+            .permit(&cancel)
+            .map_err(|e| ServiceError::from(e.to_string()))?;
+        if cancel.cancelled() {
+            return Err("Pull request artifacts read cancelled".into());
+        }
+        let result = self
+            .provider_for(&target.provider)
+            .and_then(|p| p.pr_artifacts(target, cancel.clone()))
+            .map_err(|e| ServiceError::from(e.to_string()))?;
+        if cancel.cancelled() {
+            return Err("Pull request artifacts read cancelled".into());
+        }
+        Ok(result)
+    }
+
+    fn pr_artifact_detail(
+        &self,
+        target: &RemoteTarget,
+        number: u64,
+        page: u32,
+        cancel: Cancellation,
+    ) -> std::result::Result<diffz_core::pr_artifacts::ArtifactDetailPage, ServiceError> {
+        let _permit = self
+            .permit(&cancel)
+            .map_err(|e| ServiceError::from(e.to_string()))?;
+        if cancel.cancelled() {
+            return Err("Pull request artifact history read cancelled".into());
+        }
+        let result = self
+            .provider_for(&target.provider)
+            .and_then(|p| p.pr_artifact_detail(target, number, page, cancel.clone()))
+            .map_err(|e| ServiceError::from(e.to_string()))?;
+        if cancel.cancelled() {
+            return Err("Pull request artifact history read cancelled".into());
         }
         Ok(result)
     }

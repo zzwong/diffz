@@ -9,6 +9,16 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- GitHub pull request reviews have an **Artifacts** tab in the overview panel
+  that loads pull request artifacts on demand through GitHub's REST API,
+  showing each artifact's type, author, timestamp, and commit match (**Current
+  commit**, **Other commit**, or **Unassociated**). Markdown artifacts render
+  inline through the guarded prose and attachment image pipeline (including
+  `github-production-user-asset-6210df.s3.amazonaws.com` redirects) with
+  revision switching keyed by artifact version, paginated history loading, and
+  bounded textual comparisons between revisions; interactive `embedded_html`
+  artifacts show metadata, optional inert plain-text source, and **Open on
+  GitHub** in the system browser.
 - Entire reviews list the checkpoints that touched the reviewed commits in the
   Sessions tab, with agent, time, commit, session count, files touched and an
   out-of-diff summary. Selecting a checkpoint narrows the Files tree to its

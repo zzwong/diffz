@@ -64,6 +64,7 @@ impl Render for Workbench {
             self.check_marker_hint(window);
             self.reconcile_movie(window, cx);
             self.prepare_description(window, cx);
+            self.prepare_artifact_media(window, cx);
         }
         for image in self.media.take_retired() {
             cx.drop_image(image, Some(window));
@@ -485,6 +486,9 @@ impl Render for Workbench {
                         matches!(a.media.viewer, Some(crate::media::ViewerAt::Video(_))),
                     );
                 }
+                if let Some(m) = &mut a.media.artifact_media {
+                    m.description.key_down(event, w, false);
+                }
                 if a.open_focused_movie(event, w, c) {
                     c.stop_propagation();
                 } else {
@@ -503,6 +507,11 @@ impl Render for Workbench {
                     .key_up(key, w, a.media.file_action_focused(w));
                 if let Some(d) = &mut a.media.description {
                     d.keys.key_up(key, w, d.action_focused(w));
+                }
+                if let Some(m) = &mut a.media.artifact_media {
+                    m.description
+                        .keys
+                        .key_up(key, w, m.description.action_focused(w));
                 }
                 // Either activation key can complete GPUI's pending click.
                 // A release owned by Appearance must not click the next control.

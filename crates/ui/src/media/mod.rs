@@ -440,6 +440,7 @@ pub(crate) enum ViewerAt {
         from: Side,
     },
     Description(usize),
+    Artifact(u64, usize),
     Video(ImageKey),
 }
 
@@ -452,6 +453,8 @@ pub(crate) struct MediaView {
     video_budget: VideoBudget,
     pub description: Option<Description>,
     pub description_epoch: u64,
+    pub artifact_media: Option<ArtifactMedia>,
+    pub artifact_epoch: u64,
     generation: u64,
     pub viewer: Option<ViewerAt>,
     pub load_focus: FocusHandle,
@@ -484,6 +487,8 @@ impl MediaView {
             compare: comparison::Comparison::new(cx),
             description: None,
             description_epoch: 0,
+            artifact_media: None,
+            artifact_epoch: 0,
             slots: cx.default_global::<DecodeSlots>().clone(),
             video_budget: Default::default(),
             generation: 0,
@@ -557,8 +562,10 @@ impl MediaView {
         self.interrupt_file_press();
         self.generation += 1;
         self.description_epoch += 1;
+        self.artifact_epoch += 1;
         self.stop_playback();
         self.description = None;
+        self.artifact_media = None;
         self.viewer = None;
         self.reset_comparison();
         if let Some(mut store) = self.store.take() {
@@ -583,6 +590,13 @@ impl MediaView {
             self.description_epoch += 1;
             store.clear_description();
             if matches!(self.viewer, Some(ViewerAt::Description(_))) {
+                self.viewer = None;
+            }
+        }
+        if self.artifact_media.take().is_some() {
+            self.artifact_epoch += 1;
+            store.clear_artifact();
+            if matches!(self.viewer, Some(ViewerAt::Artifact(..))) {
                 self.viewer = None;
             }
         }

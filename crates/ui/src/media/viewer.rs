@@ -46,6 +46,20 @@ impl Workbench {
                     store.pin(None);
                 }
             }
+            Some(ViewerAt::Artifact(epoch, i)) => {
+                if let Some(p) = self
+                    .media
+                    .artifact_media
+                    .as_ref()
+                    .filter(|m| m.epoch == epoch)
+                    .and_then(|m| m.description.image(i))
+                {
+                    p.focus.focus(window, cx);
+                }
+                if let Some(store) = &mut self.media.store {
+                    store.pin_artifact(None);
+                }
+            }
             Some(ViewerAt::Video(key)) => {
                 if let Some(d) = &self.media.description
                     && let Some(offer) = d.posters().find(|p| {
@@ -196,6 +210,31 @@ impl Workbench {
                     .esc_handled_elsewhere()
                     .on_dismiss(move |w, c| close(&(), w, c))
                     .into_any_element(),
+                );
+            }
+            ViewerAt::Artifact(epoch, i) => {
+                let (epoch, i) = (*epoch, *i);
+                let (Some(p), Some(picture)) = (
+                    self.media
+                        .artifact_media
+                        .as_ref()
+                        .filter(|m| m.epoch == epoch)
+                        .and_then(|m| m.description.image(i)),
+                    self.media.artifact_picture_preview(epoch, i),
+                ) else {
+                    self.media.viewer = None;
+                    if let Some(store) = &mut self.media.store {
+                        store.pin_artifact(None);
+                    }
+                    cx.notify();
+                    return None;
+                };
+                return Some(
+                    crate::design::picture_overlay(p.name(), picture, self.skin())
+                        .focus(&self.media.viewer_focus)
+                        .esc_handled_elsewhere()
+                        .on_dismiss(move |w, c| close(&(), w, c))
+                        .into_any_element(),
                 );
             }
         };

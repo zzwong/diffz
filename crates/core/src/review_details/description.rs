@@ -94,21 +94,63 @@ pub struct Picture {
 /// Only the parser constructs references. A refresh can replace the description without
 /// changing the snapshot ID. Keep neither the old review nor an address alive.
 #[derive(Clone, Debug)]
-pub struct Source {
-    review: Weak<Snapshot>,
-    address: Range<usize>,
+enum Origin {
+    Description(Weak<Snapshot>),
+    Artifact {
+        review: Weak<Snapshot>,
+        body: Weak<str>,
+    },
 }
-impl PartialEq for Source {
+impl PartialEq for Origin {
     fn eq(&self, other: &Self) -> bool {
-        self.review.ptr_eq(&other.review) && self.address == other.address
+        match (self, other) {
+            (Self::Description(a), Self::Description(b)) => a.ptr_eq(b),
+            (
+                Self::Artifact {
+                    review: ra,
+                    body: ba,
+                },
+                Self::Artifact {
+                    review: rb,
+                    body: bb,
+                },
+            ) => ra.ptr_eq(rb) && ba.ptr_eq(bb),
+            _ => false,
+        }
     }
 }
-impl Eq for Source {}
+impl Eq for Origin {}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Source {
+    origin: Origin,
+    address: Range<usize>,
+}
 
 impl Source {
+    pub(super) fn description(review: &Arc<Snapshot>, address: Range<usize>) -> Self {
+        Self {
+            origin: Origin::Description(Arc::downgrade(review)),
+            address,
+        }
+    }
+
+    fn artifact(review: &Arc<Snapshot>, body: &Arc<str>, address: Range<usize>) -> Self {
+        Self {
+            origin: Origin::Artifact {
+                review: Arc::downgrade(review),
+                body: Arc::downgrade(body),
+            },
+            address,
+        }
+    }
+
     /// For the adapter. The address is untrusted, even for a GitHub review.
     pub fn address<'a>(&self, current: &'a Arc<Snapshot>) -> Option<&'a str> {
-        if !self.review.ptr_eq(&Arc::downgrade(current)) {
+        let Origin::Description(review) = &self.origin else {
+            return None;
+        };
+        if !review.ptr_eq(&Arc::downgrade(current)) {
             return None;
         }
         current
@@ -116,6 +158,25 @@ impl Source {
             .description
             .as_deref()?
             .get(self.address.clone())
+    }
+
+    /// Resolve an image source bound to an immutable pull request artifact revision.
+    pub fn artifact_address<'a>(
+        &self,
+        current: &'a Arc<Snapshot>,
+        body: &'a Arc<str>,
+    ) -> Option<&'a str> {
+        let Origin::Artifact {
+            review,
+            body: origin_body,
+        } = &self.origin
+        else {
+            return None;
+        };
+        if !review.ptr_eq(&Arc::downgrade(current)) || !origin_body.ptr_eq(&Arc::downgrade(body)) {
+            return None;
+        }
+        body.get(self.address.clone())
     }
 }
 
@@ -205,7 +266,12 @@ fn supported(src: &str) -> bool {
         && src.bytes().all(|b| b.is_ascii_graphic())
 }
 
-fn picture(review: &Arc<Snapshot>, body: &str, node: &Node) -> Option<Picture> {
+fn picture(
+    review: &Arc<Snapshot>,
+    artifact_body: Option<&Arc<str>>,
+    body: &str,
+    node: &Node,
+) -> Option<Picture> {
     let only = match node {
         Node::Paragraph(p) if p.children.len() == 1 => &p.children[0],
         Node::Html(_) => node,
@@ -246,16 +312,18 @@ fn picture(review: &Arc<Snapshot>, body: &str, node: &Node) -> Option<Picture> {
         return None;
     }
     let start = span.start + offset;
+    let range = start..start + src.len();
+    let source = match artifact_body {
+        Some(owned) => Source::artifact(review, owned, range),
+        None => Source::description(review, range),
+    };
     Some(Picture {
         span,
         alt: alt.into(),
         caption: None,
         paired_before: false,
         dimensions,
-        source: Source {
-            review: Arc::downgrade(review),
-            address: start..start + src.len(),
-        },
+        source,
     })
 }
 
@@ -264,6 +332,16 @@ pub fn blocks(review: &Arc<Snapshot>) -> Vec<Block> {
     let Some(body) = review.overview.description.as_deref() else {
         return vec![];
     };
+    blocks_in(review, None, body)
+}
+
+/// Parse an immutable pull request artifact revision's Markdown body using the same
+/// guarded parser and image extraction rules as pull request descriptions.
+pub fn blocks_for_artifact(review: &Arc<Snapshot>, body: &Arc<str>) -> Vec<Block> {
+    blocks_in(review, Some(body), body.as_ref())
+}
+
+fn blocks_in(review: &Arc<Snapshot>, artifact_body: Option<&Arc<str>>, body: &str) -> Vec<Block> {
     let unavailable = || vec![Block::Text("Markdown preview unavailable".into())];
     if body.len() > MAX_BODY {
         return unavailable();
@@ -283,11 +361,15 @@ pub fn blocks(review: &Arc<Snapshot>) -> Vec<Block> {
         .children()
         .into_iter()
         .flatten()
-        .filter_map(|n| picture(review, body, n))
+        .filter_map(|n| picture(review, artifact_body, body, n))
         .filter(|p| !html::inside(&containers, p.span.start))
         .peekable();
     let mut blocks = Vec::new();
-    let mut videos = video::candidates(&root, body, &code, &containers, |_| false);
+    let mut videos = if artifact_body.is_none() {
+        video::candidates(&root, body, &code, &containers, |_| false)
+    } else {
+        std::collections::BTreeMap::new()
+    };
     let mut prose = video::Prose::default();
     let mut count = 0;
     let (tail, _) = super::visible_with(

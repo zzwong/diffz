@@ -12,7 +12,7 @@ use diffz_core::{
     provider::Cancellation,
     review_details::description::{Access, Failure, Source, VideoPrompt, VideoSource},
 };
-pub(crate) use policy::{access, video_prompt, video_route};
+pub(crate) use policy::{access, artifact_access, video_prompt, video_route};
 use response::Kind;
 use std::{
     net::IpAddr,
@@ -200,15 +200,41 @@ impl Client {
         load: Option<Access>,
         cancel: Cancellation,
     ) -> Result<Vec<u8>, Failure> {
+        let decision = access(current, source);
+        let initial = source.address(current).ok_or(Failure::Blocked)?;
+        self.fetch_classified(decision, initial, load, cancel)
+    }
+
+    pub(crate) fn fetch_artifact(
+        &self,
+        current: &Arc<Snapshot>,
+        body: &Arc<str>,
+        source: &Source,
+        load: Option<Access>,
+        cancel: Cancellation,
+    ) -> Result<Vec<u8>, Failure> {
+        let decision = artifact_access(current, body, source);
+        let initial = source
+            .artifact_address(current, body)
+            .ok_or(Failure::Blocked)?;
+        self.fetch_classified(decision, initial, load, cancel)
+    }
+
+    fn fetch_classified(
+        &self,
+        decision: Access,
+        initial: &str,
+        load: Option<Access>,
+        cancel: Cancellation,
+    ) -> Result<Vec<u8>, Failure> {
         let mut read = Read::new(&cancel, Kind::Image);
         read.remaining()?;
-        let allow_redirect = match access(current, source) {
+        let allow_redirect = match decision {
             Access::Blocked => return Err(Failure::Blocked),
             Access::Attachment => true,
             prompt @ Access::Load { .. } if load.as_ref() == Some(&prompt) => false,
             _ => return Err(Failure::ConsentRequired),
         };
-        let initial = source.address(current).ok_or(Failure::Blocked)?;
         walk(&mut read, initial, allow_redirect, |read, name, url| {
             read.get(self, name, url)
         })
@@ -231,7 +257,11 @@ fn walk(
             if !allow_redirect || seen.len() > 3 || seen.contains(&next) {
                 return Err(Failure::Redirect);
             }
-            policy::redirect_host(&next).ok_or(Failure::Redirect)?
+            match read.kind {
+                Kind::Image => policy::redirect_host(&next),
+                Kind::Video => policy::video_redirect_host(&next),
+            }
+            .ok_or(Failure::Redirect)?
         };
         let reply = get(read, name, &next);
         read.remaining()?;

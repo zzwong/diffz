@@ -281,10 +281,7 @@ impl Prose {
             offset,
             name: name.into(),
             source: super::VideoSource {
-                literal: super::Source {
-                    review: super::Arc::downgrade(review),
-                    address: offset..video.end,
-                },
+                literal: super::Source::description(review, offset..video.end),
                 number: self.cards,
             },
         });

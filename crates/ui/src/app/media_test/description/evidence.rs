@@ -8,6 +8,7 @@ const PAIR: &str =
 fn evidence(app: &Entity<Workbench>, v: &mut VisualTestContext) {
     v.update(|w, cx| {
         w.press("left", cx);
+        w.press("left", cx);
         assert_eq!(app.read(cx).shown_kind(), ContextKind::Evidence);
     });
     settle(v);
@@ -270,6 +271,7 @@ fn evidence_scroll_and_source_navigation_reveal_the_actual_target(cx: &mut TestA
     settle(v);
     assert_eq!(blobs.images.lock().unwrap().len(), 1);
     v.update(|w, cx| {
+        w.press("left", cx);
         w.press("left", cx);
         w.press("end", cx);
         w.render_frame(cx);
