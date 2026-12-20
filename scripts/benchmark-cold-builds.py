@@ -21,11 +21,32 @@ CHECKSUM_NIGHTLY = date(2026, 9, 2)
 ERROR_SOURCE = "crates/app/src/main.rs"
 ERROR_MARKER = "diffz-benchmark-deliberate-compile-error"
 ERROR_EDIT = ('\ncompile_error!("' + ERROR_MARKER + '");\n').encode()
-PROBES = (
-    ("core", "crates/core/src/patch.rs", b"max_files: 10_000,", 1),
-    ("ui", "crates/ui/src/magnify.rs", b"MAX_SCALE: f32 = 5.0;", 1),
-    ("app", "crates/app/src/main.rs", b'"diffz {}"', 2),
-)
+PATCH_SOURCE = "crates/core/src/patch.rs"
+
+
+def semantic_probes(scenarios, iteration):
+    """Each replacement must match exactly once in the unedited source."""
+    if "edit" in scenarios:
+        yield "core", PATCH_SOURCE, {
+            b"max_files: 10_000,": f"max_files: {41719 + iteration:_},".encode(),
+        }
+        yield "ui", "crates/ui/src/magnify.rs", {
+            b"MAX_SCALE: f32 = 5.0;": f"MAX_SCALE: f32 = {5.375 + iteration / 32:.5f};".encode(),
+            b"assert_eq!(window.magnification().scale, 4.0);":
+                b"assert_eq!(window.magnification().scale, MAX_SCALE * 0.8);",
+        }
+        yield "app", ERROR_SOURCE, {
+            b'Some(format!("diffz {}", env!("CARGO_PKG_VERSION")))':
+                f'Some(format!("diffz trial-{iteration} {{}}", env!("CARGO_PKG_VERSION")))'.encode(),
+        }
+    if "public-api" in scenarios:
+        # Adapters pass ParseLimits by value to parse_patch. Change its layout
+        # while keeping existing callers that use Default source-compatible.
+        field = f"benchmark_{iteration}".encode()
+        yield "public-api", PATCH_SOURCE, {
+            b"pub struct ParseLimits {": b"pub struct ParseLimits {\n    pub " + field + b": usize,",
+            b"max_line_bytes: 1024 * 1024,": b"max_line_bytes: 1024 * 1024,\n            " + field + b": 0,",
+        }
 
 
 def parse_args(argv=None):
@@ -50,7 +71,7 @@ def parse_args(argv=None):
     parser.add_argument("--cargo-fingerprint", choices=("default", "mtime", "content", "both"),
                         default="default", help="Explicit modes require one dated nightly >= 2026-09-02")
     parser.add_argument("--cargo-scenario", action="append", default=[],
-                        choices=("noop", "edit", "fresh-worktree", "error-repair"),
+                        choices=("noop", "edit", "public-api", "fresh-worktree", "error-repair"),
                         help="Additional Cargo phases after each artifact-cold build; repeatable")
     parser.add_argument("--cc", default="/usr/bin/clang" if platform.system() == "Darwin" else "/usr/bin/gcc")
     parser.add_argument("--cxx", default="/usr/bin/clang++" if platform.system() == "Darwin" else "/usr/bin/g++")
@@ -150,10 +171,9 @@ def preflight(args):
     for tool, path in (("cc", args.cc), ("cxx", args.cxx)):
         command = [path, "--version"]
         checks[tool] = dict(command=command, output=command_output(command))
-    if "edit" in args.cargo_scenario:
-        for _, relative, old, count in PROBES:
-            if (ROOT / relative).read_bytes().count(old) != count:
-                raise RuntimeError(f"Semantic probe no longer matches {relative}; update the probe before benchmarking")
+    for _, relative, replacements in semantic_probes(args.cargo_scenario, 1):
+        source = probe_source(ROOT, relative, read_only=True)
+        edited_bytes(source, source.read_bytes(), replacements)
     return dict(revision=revision, git_state=state, source_snapshot=snapshot,
                 rustc_path=rustc_path, tool_versions=checks,
                 inherited_cargo_config_hashes=inherited)
@@ -176,12 +196,18 @@ def inherited_cargo_config_hashes(root):
             if path.is_file()}
 
 
+def probe_source(root, relative, *, read_only=False):
+    source = root / relative
+    if ((not read_only and root.resolve() == ROOT.resolve()) or source.is_symlink()
+            or not source.resolve().is_relative_to(root.resolve())):
+        raise RuntimeError(f"Probe requires an owned source worktree: {source}")
+    return source
+
+
 @contextmanager
 def compile_error(root):
     """Inject only into the driver's disposable worktree; restore exact bytes."""
-    source = root / ERROR_SOURCE
-    if root.resolve() == ROOT.resolve() or source.is_symlink() or not source.resolve().is_relative_to(root.resolve()):
-        raise RuntimeError("Compile-error probe requires an owned source worktree")
+    source = probe_source(root, ERROR_SOURCE)
     original = source.read_bytes()
     if ERROR_MARKER.encode() in original:
         raise RuntimeError("Compile-error marker already exists in source")
@@ -199,20 +225,20 @@ def compile_error(root):
         source.write_bytes(original)
 
 
+def edited_bytes(source, original, replacements):
+    changed = original
+    for old, new in replacements.items():
+        if original.count(old) != 1:
+            raise RuntimeError(f"Semantic probe no longer matches {source}: {old!r}; update the probe before benchmarking")
+        changed = changed.replace(old, new)
+    return changed
+
+
 @contextmanager
-def semantic_edit(root, probe, iteration):
-    kind, relative, old, count = probe
-    source = root / relative
+def semantic_edit(root, relative, replacements):
+    source = probe_source(root, relative)
     original = source.read_bytes()
-    if original.count(old) != count:
-        raise RuntimeError(f"Semantic probe no longer matches {source}")
-    new = {"core": f"max_files: {41719 + iteration:_},".encode(),
-           "ui": f"MAX_SCALE: f32 = {5.375 + iteration / 32:.5f};".encode(),
-           "app": f'"diffz trial-{iteration} {{}}"'.encode()}[kind]
-    changed = original.replace(old, new)
-    if kind == "ui":
-        changed = changed.replace(b"assert_eq!(window.magnification().scale, 4.0);",
-                                  b"assert_eq!(window.magnification().scale, MAX_SCALE * 0.8);")
+    changed = edited_bytes(source, original, replacements)
     if source.read_bytes() != original:
         raise RuntimeError(f"Source changed concurrently; refusing to overwrite {source}")
     source.write_bytes(changed)
@@ -432,13 +458,14 @@ def main(argv=None):
                         restore(fresh_label + "-restore", target, restored, profile, i)
                         build(fresh_label, cargo_command(mode, restored), reader, cargo_env(mode, restored), profile,
                               scenario="fresh-worktree", iteration=i)
-                    if "edit" in args.cargo_scenario:
-                        for probe in PROBES:
-                            with semantic_edit(source, probe, i):
-                                build(f"{label}-edit-{probe[0]}-{i}", command, source, env, profile,
-                                      scenario="edit-" + probe[0], iteration=i)
-                            build(f"{label}-undo-{probe[0]}-{i}", command, source, env, profile,
-                                  scenario="undo-" + probe[0], iteration=i)
+                    for kind, relative, replacements in semantic_probes(args.cargo_scenario, i):
+                        if source not in worktrees:
+                            raise RuntimeError("Semantic probe requires an owned source worktree")
+                        with semantic_edit(source, relative, replacements):
+                            build(f"{label}-edit-{kind}-{i}", command, source, env, profile,
+                                  scenario="edit-" + kind, iteration=i)
+                        build(f"{label}-undo-{kind}-{i}", command, source, env, profile,
+                              scenario="undo-" + kind, iteration=i)
                     if "error-repair" in args.cargo_scenario:
                         if source not in worktrees:
                             raise RuntimeError("Compile-error probe requires an owned source worktree")
