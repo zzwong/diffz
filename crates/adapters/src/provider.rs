@@ -59,6 +59,22 @@ pub trait ReviewProvider: Send + Sync {
     ) -> Result<diffz_core::review_details::CheckpointReport> {
         Err("This provider cannot read checkpoints".into())
     }
+    fn pr_artifacts(
+        &self,
+        _target: &RemoteTarget,
+        _cancel: Cancellation,
+    ) -> Result<diffz_core::pr_artifacts::ArtifactList> {
+        Err("This provider cannot read pull request artifacts".into())
+    }
+    fn pr_artifact_detail(
+        &self,
+        _target: &RemoteTarget,
+        _number: u64,
+        _page: u32,
+        _cancel: Cancellation,
+    ) -> Result<diffz_core::pr_artifacts::ArtifactDetailPage> {
+        Err("This provider cannot read pull request artifact history".into())
+    }
 
     fn rules(&self) -> Arc<dyn ReviewRules>;
     fn open(&self, address: &str, cancel: Cancellation) -> Result<Snapshot>;

@@ -64,6 +64,7 @@ impl Render for Workbench {
             self.check_marker_hint(window);
             self.reconcile_movie(window, cx);
             self.prepare_description(window, cx);
+            self.prepare_artifact_media(window, cx);
         }
         for image in self.media.take_retired() {
             cx.drop_image(image, Some(window));

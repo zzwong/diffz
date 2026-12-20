@@ -77,10 +77,31 @@ fn canonical_host_and_resource_only() {
         "objects.githubusercontent.com",
         "private-user-images.githubusercontent.com.example.org",
         "a.user-images.githubusercontent.com",
+        "evil-bucket.s3.amazonaws.com",
     ] {
         assert!(redirect_host(&format!("https://{name}/a")).is_none());
     }
     assert!(redirect_host("https://user-images.githubusercontent.com/path?sig=DEMO").is_some());
+    assert!(
+        redirect_host(
+            "https://github-production-user-asset-6210df.s3.amazonaws.com/6979793/2b73adb5.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIA%2F20261220%2Fus-east-1%2Fs3%2Faws4_request&response-content-type=image%2Fpng"
+        )
+        .is_some()
+    );
+    assert!(
+        redirect_host("https://github-production-user-asset-6210df.s3.amazonaws.com/a?bad=%0a")
+            .is_none()
+    );
+    assert!(
+        redirect_host("https://github-production-user-asset-6210df.s3.amazonaws.com/a%2Fb")
+            .is_none()
+    );
+    assert!(
+        policy::video_redirect_host(
+            "https://github-production-user-asset-6210df.s3.amazonaws.com/a"
+        )
+        .is_none()
+    );
 }
 
 #[test]

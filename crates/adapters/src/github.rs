@@ -1,4 +1,5 @@
 //! gh CLI transport: fixed host and account, capped pagination, immutable PR snapshots that stay coherent.
+mod artifacts;
 pub(crate) mod attachments;
 mod blob;
 mod budget;
@@ -1721,6 +1722,22 @@ impl ReviewProvider for GithubProvider {
         cancel: Cancellation,
     ) -> Result<Vec<Option<Blame>>> {
         self.reader()?.blame(t, spans, cancel)
+    }
+    fn pr_artifacts(
+        &self,
+        t: &RemoteTarget,
+        cancel: Cancellation,
+    ) -> Result<diffz_core::pr_artifacts::ArtifactList> {
+        self.reader()?.pr_artifacts(t, cancel)
+    }
+    fn pr_artifact_detail(
+        &self,
+        t: &RemoteTarget,
+        number: u64,
+        page: u32,
+        cancel: Cancellation,
+    ) -> Result<diffz_core::pr_artifacts::ArtifactDetailPage> {
+        self.reader()?.pr_artifact_detail(t, number, page, cancel)
     }
 }
 

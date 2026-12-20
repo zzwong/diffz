@@ -6,12 +6,45 @@ use diffz_core::{
 };
 use std::{net::IpAddr, sync::Arc};
 
-const DOWNLOAD: [&str; 2] = [
+const VIDEO_DOWNLOAD: [&str; 2] = [
     "private-user-images.githubusercontent.com",
     "user-images.githubusercontent.com",
 ];
 
-pub(super) fn host(raw: &str) -> Option<&str> {
+const IMAGE_DOWNLOAD: [&str; 3] = [
+    "private-user-images.githubusercontent.com",
+    "user-images.githubusercontent.com",
+    "github-production-user-asset-6210df.s3.amazonaws.com",
+];
+
+fn valid_query(query: &str, allow_percent_ascii: bool) -> bool {
+    let unreserved = |b: u8| b.is_ascii_alphanumeric() || b"-._~".contains(&b);
+    let bytes = query.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if unreserved(b) || b"=&+/".contains(&b) {
+            i += 1;
+        } else if allow_percent_ascii && b == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            let Some((hi, lo)) = hi.zip(lo) else {
+                return false;
+            };
+            let decoded = ((hi << 4) | lo) as u8;
+            // Admit only printable non-control ASCII (e.g. %2F in presigned S3 query params).
+            if !(0x20..=0x7e).contains(&decoded) {
+                return false;
+            }
+            i += 3;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+fn parse_host(raw: &str, allow_percent_query: bool) -> Option<&str> {
     if raw.len() > 4096 {
         return None;
     }
@@ -58,12 +91,16 @@ pub(super) fn host(raw: &str) -> Option<&str> {
         || path.to_ascii_lowercase().ends_with(".svg")
         || path.to_ascii_lowercase().ends_with(".svgz")
         || resource.ends_with('?')
-        || !query.bytes().all(|b| unreserved(b) || b"=&+/".contains(&b))
+        || !valid_query(query, allow_percent_query)
         || url::Url::parse(raw).ok()?.as_str() != raw
     {
         return None;
     }
     Some(name)
+}
+
+pub(super) fn host(raw: &str) -> Option<&str> {
+    parse_host(raw, false)
 }
 
 fn attachment(raw: &str) -> bool {
@@ -81,7 +118,11 @@ fn attachment(raw: &str) -> bool {
 }
 
 pub(super) fn redirect_host(raw: &str) -> Option<&str> {
-    host(raw).filter(|name| DOWNLOAD.contains(name))
+    parse_host(raw, true).filter(|name| IMAGE_DOWNLOAD.contains(name))
+}
+
+pub(super) fn video_redirect_host(raw: &str) -> Option<&str> {
+    host(raw).filter(|name| VIDEO_DOWNLOAD.contains(name))
 }
 
 fn github_pr(current: &Snapshot) -> bool {
@@ -108,10 +149,10 @@ pub(crate) fn video_route(current: &Arc<Snapshot>, source: &VideoSource) -> Opti
     Some(match host(raw)? {
         "github.com" => VideoRoute {
             host: "github.com",
-            redirects: &DOWNLOAD,
+            redirects: &VIDEO_DOWNLOAD,
         },
         name => VideoRoute {
-            host: DOWNLOAD.into_iter().find(|s| *s == name)?,
+            host: VIDEO_DOWNLOAD.into_iter().find(|s| *s == name)?,
             redirects: &[],
         },
     })
@@ -124,17 +165,16 @@ pub(crate) fn video_prompt(current: &Arc<Snapshot>, source: &VideoSource) -> Opt
     })
 }
 
-pub(crate) fn access(current: &Arc<Snapshot>, source: &Source) -> Access {
+fn classify(current: &Snapshot, raw: &str, source: &Source) -> Access {
     if !github_pr(current) {
         return Access::Blocked;
     }
-    let Some(raw) = source.address(current) else {
-        return Access::Blocked;
-    };
     match host(raw) {
         Some("github.com") if attachment(raw) => Access::Attachment,
         Some("github.com") | None => Access::Blocked,
-        Some(name) if DOWNLOAD.contains(&name) || super::super::description::sensitive_url(raw) => {
+        Some(name)
+            if IMAGE_DOWNLOAD.contains(&name) || super::super::description::sensitive_url(raw) =>
+        {
             Access::Blocked
         }
         Some(name) => Access::Load {
@@ -142,6 +182,20 @@ pub(crate) fn access(current: &Arc<Snapshot>, source: &Source) -> Access {
             source: source.clone(),
         },
     }
+}
+
+pub(crate) fn access(current: &Arc<Snapshot>, source: &Source) -> Access {
+    let Some(raw) = source.address(current) else {
+        return Access::Blocked;
+    };
+    classify(current, raw, source)
+}
+
+pub(crate) fn artifact_access(current: &Arc<Snapshot>, body: &Arc<str>, source: &Source) -> Access {
+    let Some(raw) = source.artifact_address(current, body) else {
+        return Access::Blocked;
+    };
+    classify(current, raw, source)
 }
 
 // Exclude special-purpose assignments too, not just RFC 1918 and loopback. For

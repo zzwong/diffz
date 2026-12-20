@@ -1,5 +1,6 @@
 mod activation;
 mod appearance;
+pub(crate) mod artifacts;
 pub(crate) mod conversation;
 mod links;
 mod lookahead;
@@ -163,6 +164,7 @@ pub(crate) struct Active {
     pub evidence_list: crate::review_panels::PanelList,
     pub evidence_files: HashMap<FileId, FocusHandle>,
     pub checks_list: crate::review_panels::PanelList,
+    pub artifacts_list: crate::review_panels::PanelList,
     pub sessions_list: crate::review_panels::PanelList,
     pub comments_list: crate::review_panels::PanelList,
     pub blame: Rc<diffz_core::review_details::BlameRead>,
@@ -303,6 +305,7 @@ pub(crate) struct Workbench {
     pub comment_page: usize,
     pub conversation: conversation::Conversation,
     pub checkpoints: conversation::CheckpointsState,
+    pub artifacts: artifacts::ArtifactsState,
     /// The compare release whose files the tree is narrowed to; `None` shows every file.
     pub release_filter: Option<usize>,
     pub release_reset_focus: FocusHandle,
@@ -703,6 +706,7 @@ impl Workbench {
             comment_page: 0,
             conversation: Default::default(),
             checkpoints: Default::default(),
+            artifacts: Default::default(),
             release_filter: None,
             release_reset_focus: cx.focus_handle(),
             group_by_commit: false,
@@ -1407,6 +1411,8 @@ mod performance_tests {
     }
 }
 
+#[cfg(test)]
+mod artifacts_test;
 #[cfg(test)]
 mod checkpoints_test;
 #[cfg(test)]

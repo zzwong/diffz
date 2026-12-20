@@ -998,3 +998,60 @@ fn cancellation_stops_blocked_dns_and_partial_body_reads() {
         });
     }
 }
+
+#[test]
+fn artifact_attachment_follows_github_s3_redirect_and_blocks_direct_s3() {
+    const DIRECT_S3: &str =
+        "https://github-production-user-asset-6210df.s3.amazonaws.com/6979793/2b73adb5.png";
+    const S3_REDIRECT: &str = "https://github-production-user-asset-6210df.s3.amazonaws.com/6979793/2b73adb5.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIA%2F20261220%2Fus-east-1%2Fs3%2Faws4_request&response-content-type=image%2Fpng";
+    let f = Fixture::new();
+    let s = f.open("Description without images");
+    let body: Arc<str> = Arc::from(format!(
+        "![Shot]({ENTRY})\n\n![DirectS3]({DIRECT_S3})\n\n![PctS3]({S3_REDIRECT})"
+    ));
+    let parsed: Vec<Source> =
+        diffz_core::review_details::description::blocks_for_artifact(&s, &body)
+            .into_iter()
+            .filter_map(|b| match b {
+                Block::Image(p) => Some(p.source),
+                _ => None,
+            })
+            .collect();
+    // Percent-encoded S3 URL is rejected at Markdown parse time; only ENTRY and DIRECT_S3 parse.
+    assert_eq!(parsed.len(), 2);
+
+    // Attachment URL is admitted; direct S3 host URL is blocked by policy.
+    assert_eq!(
+        f.services.artifact_image_access(&s, &body, &parsed[0]),
+        Access::Attachment
+    );
+    assert_eq!(
+        f.services.artifact_image_access(&s, &body, &parsed[1]),
+        Access::Blocked
+    );
+
+    // Wrong body rejects even identical bytes.
+    let other_body: Arc<str> = Arc::from(body.as_ref());
+    assert_eq!(
+        f.services
+            .artifact_image_access(&s, &other_body, &parsed[0]),
+        Access::Blocked
+    );
+
+    // Redirect from github.com/user-attachments/assets/<uuid> to S3 (with %2F query params) succeeds.
+    f.expect(&[(ENTRY, 16), (S3_REDIRECT, 16)]);
+    f.redirect(1, S3_REDIRECT);
+    f.reply(
+        2,
+        &format!(
+            "200 OK\r\nContent-Type: image/png\r\nContent-Length: {}",
+            IMAGE.len()
+        ),
+        IMAGE,
+    );
+    let bytes = f
+        .services
+        .read_artifact_image(&s, &body, &parsed[0], None, Cancellation::default())
+        .unwrap();
+    assert_eq!(bytes, IMAGE);
+}

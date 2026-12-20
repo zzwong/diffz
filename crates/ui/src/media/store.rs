@@ -97,6 +97,8 @@ pub(crate) enum ImageKey {
     Description(usize),
     /// Description epoch and original Markdown byte offset.
     Video(u64, usize),
+    /// Artifact projection epoch and part index, never an address or file path.
+    Artifact(u64, usize),
 }
 
 /// A decoded image ready to paint.
@@ -200,6 +202,7 @@ pub(crate) struct MediaStore {
     in_flight: HashMap<ImageKey, Cancellation>,
     on_screen: Option<FileId>,
     visible: Vec<usize>,
+    artifact_visible: Vec<(u64, usize)>,
     viewer: Vec<usize>,
     selection: Cancellation,
     clock: u64,
@@ -228,6 +231,7 @@ impl MediaStore {
             in_flight: HashMap::new(),
             on_screen: None,
             visible: Vec::new(),
+            artifact_visible: Vec::new(),
             viewer: Vec::new(),
             selection: Cancellation::default(),
             clock: 0,
@@ -330,6 +334,7 @@ impl MediaStore {
             ImageKey::File { file, .. } => self.on_screen.as_ref() == Some(file),
             ImageKey::Description(i) => self.visible.contains(i) || self.viewer.contains(i),
             ImageKey::Video(..) => self.pinned(key) || self.video_visible.contains(key),
+            ImageKey::Artifact(epoch, i) => self.artifact_visible.contains(&(*epoch, *i)),
         }
     }
 
@@ -358,7 +363,8 @@ impl MediaStore {
             }
         }
         for (key, cancel) in &self.in_flight {
-            if matches!(key, ImageKey::Description(_)) && !self.needed(key) {
+            if matches!(key, ImageKey::Description(_) | ImageKey::Artifact(..)) && !self.needed(key)
+            {
                 cancel.cancel();
             }
         }
@@ -431,10 +437,24 @@ impl MediaStore {
     }
 
     pub fn suspend_panel(&mut self) {
+        self.suspend_description_panel();
+        self.suspend_artifact_panel();
+    }
+
+    pub fn suspend_description_panel(&mut self) {
         // More than one overlay or activation event can precede the next layout.
         self.suspended
             .extend(self.visible.drain(..).map(ImageKey::Description));
         self.suspended.extend(self.video_visible.drain(..));
+        self.prune();
+    }
+
+    pub fn suspend_artifact_panel(&mut self) {
+        self.suspended.extend(
+            self.artifact_visible
+                .drain(..)
+                .map(|(epoch, i)| ImageKey::Artifact(epoch, i)),
+        );
         self.prune();
     }
 
@@ -461,12 +481,49 @@ impl MediaStore {
         let pictures: Vec<_> = self
             .entries
             .keys()
-            .filter(|key| !matches!(key, ImageKey::File { .. }))
+            .filter(|key| matches!(key, ImageKey::Description(_) | ImageKey::Video(..)))
             .cloned()
             .collect();
         for key in pictures {
             self.retire(&key);
         }
+    }
+
+    pub(super) fn clear_artifact(&mut self) {
+        self.artifact_visible.clear();
+        self.suspended
+            .retain(|k| !matches!(k, ImageKey::Artifact(..)));
+        for (key, token) in &self.in_flight {
+            if matches!(key, ImageKey::Artifact(..)) {
+                token.cancel();
+            }
+        }
+        self.prune();
+        let pictures: Vec<_> = self
+            .entries
+            .keys()
+            .filter(|key| matches!(key, ImageKey::Artifact(..)))
+            .cloned()
+            .collect();
+        for key in pictures {
+            self.retire(&key);
+        }
+    }
+
+    pub fn show_artifact(&mut self, epoch: u64, visible: Vec<usize>) -> Vec<Job> {
+        if self.closed || self.cancel.cancelled() {
+            return Vec::new();
+        }
+        self.clock += 1;
+        self.suspended
+            .retain(|k| !matches!(k, ImageKey::Artifact(..)));
+        self.artifact_visible = visible.into_iter().map(|i| (epoch, i)).collect();
+        self.prune();
+        for i in 0..self.artifact_visible.len() {
+            let (ep, idx) = self.artifact_visible[i];
+            self.request(ImageKey::Artifact(ep, idx));
+        }
+        self.start()
     }
 
     /// Replace just the panel's demand. Scrolling must not unpin an open picture.
@@ -499,7 +556,7 @@ impl MediaStore {
                     }
                     continue;
                 }
-                ImageKey::Description(_) | ImageKey::Video(..) => {
+                ImageKey::Description(_) | ImageKey::Video(..) | ImageKey::Artifact(..) => {
                     let token = Cancellation::default();
                     (token.clone(), token)
                 }
@@ -552,7 +609,9 @@ impl MediaStore {
             Outcome::Cancelled if matches!(key, ImageKey::Video(..)) => None,
             Outcome::Decoded(ready) => {
                 let bytes = held(&ready.image);
-                if matches!(key, ImageKey::Description(_)) && self.needed(key) {
+                if matches!(key, ImageKey::Description(_) | ImageKey::Artifact(..))
+                    && self.needed(key)
+                {
                     reclaim(self, bytes);
                 }
                 self.retained += bytes;
@@ -671,6 +730,7 @@ impl MediaStore {
             ImageKey::File { .. } => self.needed(key),
             ImageKey::Description(i) => self.viewer.contains(i),
             ImageKey::Video(..) => self.video_pin.as_ref() == Some(key),
+            ImageKey::Artifact(..) => false,
         }
     }
 
@@ -693,6 +753,7 @@ impl MediaStore {
                         ImageKey::Description(i) => (self.viewer.contains(i), *i),
                         ImageKey::File { side, .. } => (false, *side as usize),
                         ImageKey::Video(_, offset) => (false, *offset),
+                        ImageKey::Artifact(_, i) => (false, *i),
                     };
                     (
                         self.protected(key),
@@ -723,7 +784,9 @@ impl MediaStore {
                 facts: ready.facts,
                 bytes: ready.bytes,
             },
-            ImageKey::Description(_) => ImageState::Failed(crate::design::DEVICE_NOTICE.into()),
+            ImageKey::Description(_) | ImageKey::Artifact(..) => {
+                ImageState::Failed(crate::design::DEVICE_NOTICE.into())
+            }
             ImageKey::Video(..) => unreachable!("video is not a still"),
         });
         self.retire(&key);

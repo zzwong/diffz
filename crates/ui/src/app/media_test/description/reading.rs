@@ -15,6 +15,7 @@ fn clipped_mat<'a>(
     v.update(|w, c| {
         if panel == EVIDENCE {
             w.press("left", c);
+            w.press("left", c);
         }
         w.render_frame(c);
         let top = w.find(panel).bounds().top();
@@ -89,6 +90,7 @@ fn panel_reading_wheel_hidden_picture_opens_from_memory_on_first_press(cx: &mut 
     v.update(|w, c| {
         w.press("end", c);
         w.press("left", c);
+        w.press("left", c);
         w.click(("evidence-source", 0usize), c);
     });
     settle(v);
@@ -135,6 +137,7 @@ fn hidden_evidence_single_opens_once_from_memory_and_escape_reveals_it(cx: &mut 
     let image = ("description-image", 0usize);
     let original = v.update(|w, c| {
         w.press("left", c);
+        w.press("left", c);
         for _ in 0..3 {
             w.press("tab", c);
         }
@@ -180,6 +183,7 @@ fn wheel_hidden_evidence_pair_still_requires_a_visible_opener(cx: &mut TestAppCo
     );
     let (app, v) = open(cx, &body, blobs.clone());
     v.update(|w, c| {
+        w.press("left", c);
         w.press("left", c);
         for _ in 0..3 {
             w.press("tab", c);
@@ -255,7 +259,10 @@ fn follow_link(cx: &mut TestAppContext, host: &str) {
     let holds = cx.update(crate::media::hold_decode_slots);
     let blobs = Arc::new(Blobs::default());
     let (app, v) = open(cx, &body, blobs.clone());
-    v.update(|w, c| w.press("left", c));
+    v.update(|w, c| {
+        w.press("left", c);
+        w.press("left", c);
+    });
     settle(v);
     v.update(|w, c| {
         w.press("end", c);
@@ -420,7 +427,10 @@ fn follow_growth(
     let blobs = Arc::new(Blobs::default());
     let (app, v) = open(cx, &body, blobs.clone());
     if panel == EVIDENCE {
-        v.update(|w, c| w.press("left", c));
+        v.update(|w, c| {
+            w.press("left", c);
+            w.press("left", c);
+        });
         settle(v);
     }
     if ready {

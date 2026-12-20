@@ -2,7 +2,7 @@
 use super::*;
 use crate::design::{PosterActions, PromptPress};
 use diffz_core::review_details::description::{
-    Access, Block, Failure, Passage, Picture, Source, VideoPrompt, blocks,
+    Access, Block, Failure, Passage, Picture, Source, VideoPrompt, blocks, blocks_for_artifact,
 };
 use gpui_kit::{ClickEvent, KeyDownEvent, KeyboardButton, SharedString, Window};
 
@@ -135,6 +135,7 @@ impl Occurrence {
         Some(Read {
             source: self.picture.source.clone(),
             prompt,
+            artifact_body: None,
         })
     }
 }
@@ -164,6 +165,14 @@ pub(crate) fn projects_description(snapshot: &Snapshot) -> bool {
             .is_some_and(|s| !s.trim().is_empty())
 }
 
+pub(crate) struct ArtifactMedia {
+    pub number: u64,
+    pub version: u64,
+    pub body: Arc<str>,
+    pub epoch: u64,
+    pub description: Description,
+}
+
 impl MediaView {
     pub fn project_description(
         &self,
@@ -174,6 +183,34 @@ impl MediaView {
         let slots = self.slots.clone();
         cx.background_executor()
             .spawn(async move { project(&snapshot, &*services, &slots).await })
+    }
+
+    pub fn project_artifact(
+        &self,
+        snapshot: Arc<Snapshot>,
+        body: Arc<str>,
+        services: Arc<dyn WorkbenchServices>,
+        cx: &App,
+    ) -> gpui_kit::Task<Vec<Projected>> {
+        cx.background_executor().spawn(async move {
+            let mut projected = Vec::new();
+            for block in blocks_for_artifact(&snapshot, &body) {
+                projected.push(match block {
+                    Block::Text(text) => Projected::Prose(vec![Passage::Text(text)], vec![]),
+                    Block::WithVideos(parts) => Projected::Prose(parts, vec![]),
+                    Block::Image(picture) => {
+                        let access =
+                            services.artifact_image_access(&snapshot, &body, &picture.source);
+                        Projected::Image {
+                            picture,
+                            access,
+                            in_evidence: false,
+                        }
+                    }
+                });
+            }
+            projected
+        })
     }
 }
 
@@ -513,6 +550,7 @@ impl MediaView {
     pub fn suspend_panel(&mut self) {
         self.interrupt_file_press();
         self.suspend_description();
+        self.suspend_artifact();
     }
 
     /// A different panel replaces the old contents rather than covering them.
@@ -541,9 +579,63 @@ impl MediaView {
             description.visible.clear();
             description.visible_videos.clear();
             if let Some(store) = &mut self.store {
-                store.suspend_panel();
+                store.suspend_description_panel();
             }
         }
+    }
+
+    pub fn suspend_artifact(&mut self) {
+        let Some(artifact) = &mut self.artifact_media else {
+            return;
+        };
+        artifact.description.interrupt();
+        if !artifact.description.visible.is_empty() {
+            artifact.description.visible.clear();
+            if let Some(store) = &mut self.store {
+                store.suspend_artifact_panel();
+            }
+        }
+    }
+
+    pub fn clear_artifact_media(&mut self) {
+        self.artifact_epoch += 1;
+        if self.artifact_media.take().is_some()
+            && let Some(store) = &mut self.store
+        {
+            store.clear_artifact();
+        }
+    }
+
+    pub fn artifact_panel_jobs(&mut self, epoch: u64, visible: Vec<usize>) -> Vec<Job> {
+        let (Some(artifact), Some(store)) = (&mut self.artifact_media, &mut self.store) else {
+            return Vec::new();
+        };
+        if artifact.epoch != epoch {
+            return Vec::new();
+        }
+        artifact.description.visible = visible.clone();
+        store.show_artifact(epoch, visible)
+    }
+
+    pub fn artifact_picture_preview(
+        &self,
+        epoch: u64,
+        i: usize,
+    ) -> Option<crate::design::PicturePreview> {
+        let store = self.store.as_ref()?;
+        let key = ImageKey::Artifact(epoch, i);
+        let ready = store.ready(&key)?;
+        Some(crate::design::PicturePreview {
+            image: ready.image.clone(),
+            facts: ready.facts,
+            preview: ready.preview,
+            note: ready.note(),
+            presentation: Some(store.presentation(&key)),
+        })
+    }
+
+    pub fn artifact_image_state(&self, epoch: u64, i: usize) -> Option<&ImageState> {
+        self.store.as_ref()?.state(&ImageKey::Artifact(epoch, i))
     }
 
     pub fn panel_jobs(&mut self, visible: Vec<usize>) -> Vec<Job> {
@@ -572,16 +664,30 @@ impl MediaView {
     }
 
     pub(super) fn read(&self, key: &ImageKey) -> Option<Read> {
-        let ImageKey::Description(i) = key else {
-            return None;
-        };
-        self.description.as_ref()?.image(*i)?.read()
+        match key {
+            ImageKey::Description(i) => {
+                let mut read = self.description.as_ref()?.image(*i)?.read()?;
+                read.artifact_body = None;
+                Some(read)
+            }
+            ImageKey::Artifact(epoch, i) => {
+                let artifact = self.artifact_media.as_ref()?;
+                if artifact.epoch != *epoch {
+                    return None;
+                }
+                let mut read = artifact.description.image(*i)?.read()?;
+                read.artifact_body = Some(artifact.body.clone());
+                Some(read)
+            }
+            _ => None,
+        }
     }
 }
 
 pub(super) struct Read {
     source: Source,
     prompt: Option<Access>,
+    artifact_body: Option<Arc<str>>,
 }
 
 impl Read {
@@ -594,12 +700,22 @@ impl Read {
         if job.cancel.cancelled() {
             return Outcome::Cancelled;
         }
-        match services.read_description_image(
-            snapshot,
-            &self.source,
-            self.prompt,
-            job.cancel.clone(),
-        ) {
+        let result = match self.artifact_body {
+            Some(body) => services.read_artifact_image(
+                snapshot,
+                &body,
+                &self.source,
+                self.prompt,
+                job.cancel.clone(),
+            ),
+            None => services.read_description_image(
+                snapshot,
+                &self.source,
+                self.prompt,
+                job.cancel.clone(),
+            ),
+        };
+        match result {
             Ok(bytes) => decode(bytes, job, Budget::default(), false),
             Err(Failure::Cancelled) => Outcome::Cancelled,
             Err(reason) => Outcome::Failed(reason.to_string()),

@@ -726,7 +726,7 @@ impl Workbench {
                                     Some(load) => load.run(&*services, &snapshot, &work),
                                     None => Outcome::Cancelled,
                                 },
-                                ImageKey::Description(_) => match read {
+                                ImageKey::Description(_) | ImageKey::Artifact(..) => match read {
                                     Some(read) => read.run(&*services, &snapshot, &work),
                                     None => Outcome::Failed("Image unavailable.".into()),
                                 },
@@ -771,6 +771,19 @@ impl Workbench {
                 .description
                 .as_mut()
                 .and_then(|d| d.parts.get_mut(i))
+        {
+            image
+                .natural
+                .get_or_insert((ready.facts.width, ready.facts.height));
+        }
+        if let ImageKey::Artifact(epoch, i) = job.key
+            && let Some(ImageState::Ready(ready)) = store.state(&job.key)
+            && let Some(artifact) = self
+                .media
+                .artifact_media
+                .as_mut()
+                .filter(|a| a.epoch == epoch)
+            && let Some(Part::Image(image)) = artifact.description.parts.get_mut(i)
         {
             image
                 .natural

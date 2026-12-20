@@ -14,6 +14,7 @@ use diffz_core::{
 };
 use gpui_kit::{prelude::*, *};
 
+mod artifacts;
 mod comments;
 mod conversation;
 mod description;
@@ -82,13 +83,15 @@ fn review_summary(snapshot: &Snapshot) -> (&'static str, String) {
 impl Workbench {
     /// The kinds the open review has.
     pub(crate) fn available_kinds(&self) -> &'static [ContextKind] {
-        kinds_for(self.active.as_ref().is_some_and(|a| {
+        let artifacts = self.is_github_pr_review();
+        let sessions = self.active.as_ref().is_some_and(|a| {
             a.snapshot.overview.sessions.is_some()
                 || a.snapshot
                     .remote
                     .as_ref()
                     .is_some_and(|r| r.provider == ProviderId::ENTIRE)
-        }))
+        });
+        kinds_for(artifacts, sessions)
     }
 
     /// The kind on show: the chosen one, or Description when the review lacks it.
@@ -111,6 +114,10 @@ impl Workbench {
                     .filter(|annotation| !is_checkpoint_annotation(annotation))
                     .count(),
             ),
+            ContextKind::Artifacts => match &self.artifacts.list {
+                crate::app::conversation::Load::Loaded(list) => Some(list.items.len()),
+                _ => None,
+            },
             ContextKind::Sessions => overview.sessions.as_ref().map(|s| s.rows.len()),
         }
     }
@@ -140,6 +147,8 @@ impl Workbench {
         if kind == ContextKind::Lenses {
             self.lenses.open = true;
             self.ensure_generated_paths_input(window, cx);
+        } else if kind == ContextKind::Artifacts {
+            self.ensure_artifacts_loaded(cx);
         }
         self.context_menu = false;
         self.context_selector.focus(window, cx);
@@ -237,6 +246,9 @@ impl Workbench {
                 ContextKind::Checks => (self.checks_tab(cx), Some(&active.checks_list)),
                 ContextKind::Annotations => (self.annotations_tab(cx), None),
                 ContextKind::Lenses => (self.lens_navigation(cx), None),
+                ContextKind::Artifacts => {
+                    (self.artifacts_tab(window, cx), Some(&active.artifacts_list))
+                }
                 ContextKind::Sessions => (self.sessions_tab(cx), Some(&active.sessions_list)),
             }
         } else {
@@ -277,6 +289,9 @@ impl Workbench {
                         }
                         a.media.leave_panel();
                         a.context_kind = step(shown, a.available_kinds(), key == "right");
+                        if a.context_kind == ContextKind::Artifacts {
+                            a.ensure_artifacts_loaded(c);
+                        }
                     }
                     // An unlinked list may have no tab stops below the header.
                     key => {

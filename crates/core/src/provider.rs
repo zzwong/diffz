@@ -244,6 +244,42 @@ pub trait WorkbenchServices: Send + Sync {
         Err(Failure::Blocked)
     }
 
+    /// Classify an image source belonging to an immutable pull request artifact revision.
+    fn artifact_image_access(&self, _: &Arc<Snapshot>, _: &Arc<str>, _: &Source) -> Access {
+        Access::Blocked
+    }
+    /// Read an image from an immutable pull request artifact revision using the same
+    /// credential isolation, redirect allowlist, and consent policy as descriptions.
+    fn read_artifact_image(
+        &self,
+        _: &Arc<Snapshot>,
+        _: &Arc<str>,
+        _: &Source,
+        _: Option<Access>,
+        _: Cancellation,
+    ) -> Result<Vec<u8>, Failure> {
+        Err(Failure::Blocked)
+    }
+
+    /// Lazy read of pull request artifacts. In-memory only; never persisted.
+    fn pr_artifacts(
+        &self,
+        _target: &RemoteTarget,
+        _cancel: Cancellation,
+    ) -> Result<crate::pr_artifacts::ArtifactList, ServiceError> {
+        Err("This provider cannot read pull request artifacts".into())
+    }
+    /// Lazy read of one pull request artifact's paginated revision history.
+    fn pr_artifact_detail(
+        &self,
+        _target: &RemoteTarget,
+        _number: u64,
+        _page: u32,
+        _cancel: Cancellation,
+    ) -> Result<crate::pr_artifacts::ArtifactDetailPage, ServiceError> {
+        Err("This provider cannot read pull request artifact history".into())
+    }
+
     /// Lazy read only; caller must bind results to its current session generation.
     /// Unsupported/error is not an empty successful history. Never persists data.
     fn discussions(

@@ -634,11 +634,16 @@ impl Workbench {
         self.release_filter = None;
         self.release_notes.clear();
         self.checkpoints.reset();
+        let reread_artifacts = self.artifacts.wanted();
+        self.artifacts.reset();
         self.filter_files(cx);
         self.load_releases(cx);
         self.mark_releases();
         self.fetch_blame(cx);
         self.load_checkpoints(cx);
+        if reread_artifacts {
+            self.load_artifacts(true, cx);
+        }
         self.status =
             "Source unchanged; comment list and review state refreshed without moving the view."
                 .into();
@@ -844,6 +849,21 @@ impl Workbench {
                 .is_some_and(|(a, b)| conversation::same_change(a, b))
     }
 
+    fn should_reload_artifacts(&self, next: &Snapshot) -> bool {
+        self.artifacts.wanted()
+            && self
+                .active
+                .as_ref()
+                .and_then(|a| a.snapshot.remote.as_ref())
+                .and_then(super::artifacts::ArtifactPrKey::from_target)
+                .zip(
+                    next.remote
+                        .as_ref()
+                        .and_then(super::artifacts::ArtifactPrKey::from_target),
+                )
+                .is_some_and(|(a, b)| a.same_pr(&b))
+    }
+
     #[cfg(test)]
     pub(super) fn install(&mut self, opened: Opened, reports: Vec<Report>, cx: &mut Context<Self>) {
         self.install_review(opened, reports, Installation::Fresh, cx);
@@ -860,6 +880,8 @@ impl Workbench {
         // Resume never inherits a live discussion read, even for the same Change.
         let reread = installation == Installation::Fresh
             && self.should_reload_conversation(&opened.snapshot);
+        let reread_artifacts =
+            installation == Installation::Fresh && self.should_reload_artifacts(&opened.snapshot);
         self.open_failure = None;
         let blame = std::mem::take(&mut opened.snapshot.overview.blame);
         self.clear_scope();
@@ -893,6 +915,7 @@ impl Workbench {
             description_list: crate::review_panels::PanelList::new(cx),
             evidence_list: crate::review_panels::PanelList::new(cx),
             checks_list: crate::review_panels::PanelList::new(cx),
+            artifacts_list: crate::review_panels::PanelList::new(cx),
             sessions_list: crate::review_panels::PanelList::new(cx),
             comments_list: crate::review_panels::PanelList::comments(cx),
             blame: Rc::new(blame),
@@ -916,6 +939,7 @@ impl Workbench {
         self.comment_page = 0;
         self.conversation.reset();
         self.checkpoints.reset();
+        self.artifacts.reset();
         self.release_filter = None;
         self.release_notes.clear();
         if let Some(stale) = self.approvals.take() {
@@ -968,6 +992,9 @@ impl Workbench {
         self.fetch_blame(cx);
         if reread {
             self.load_conversation(cx);
+        }
+        if reread_artifacts {
+            self.load_artifacts(true, cx);
         }
         self.load_checkpoints(cx);
         self.start_profile_steps(cx);

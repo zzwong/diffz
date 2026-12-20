@@ -15,6 +15,7 @@ pub mod media;
 pub mod palette;
 pub mod patch;
 pub mod plural;
+pub mod pr_artifacts;
 pub mod presentation;
 pub mod progress;
 pub mod provider;

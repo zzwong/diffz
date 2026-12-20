@@ -3108,7 +3108,7 @@ fn frames_divider_stays_visible_and_resizes_after_returning(cx: &mut TestAppCont
 #[test]
 fn panel_kinds_include_lenses_and_evidence_in_context_order() {
     let labels: Vec<&str> = PANEL_KINDS.iter().map(|(label, _)| *label).collect();
-    let expected: Vec<&str> = crate::review_panels::kinds_for(true)
+    let expected: Vec<&str> = crate::review_panels::kinds_for(false, true)
         .iter()
         .map(|kind| kind.label())
         .collect();
