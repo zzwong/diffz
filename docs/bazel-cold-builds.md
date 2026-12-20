@@ -394,12 +394,18 @@ fingerprint trials. Profile experiments should use tracked configuration and
 
 ### Scenarios, evidence and interpretation
 
+Use `--cargo-scenario edit` for the three value edits. Add
+`--cargo-scenario public-api` to both the preflight and the trial to measure
+a public interface change separately. You can also select `public-api` alone.
+Preflight checks that each selected source expression occurs exactly once.
+
 Every iteration starts with an artifact-cold build. Additional phases are:
 
 | Phase | What it measures |
 | --- | --- |
 | `noop` | Repeating the identical build with warm artifacts. |
 | `edit-core`, `edit-ui`, `edit-app` | Real value changes to the existing core limit, UI scale, and application version probes. Each iteration uses a new value. |
+| `edit-public-api` | Add a public `usize` field named `benchmark_<iteration>` to `diffz_core::patch::ParseLimits` and initialize it to zero in `Default`. This changes the layout of a type that adapters pass by value to `parse_patch`. |
 | `undo-*` | Rebuilding after restoring the original source bytes; recorded separately from the edit. |
 | `fresh-*-restore` | Copying that mode's seeded Cargo artifacts to a new owned output directory, preserving artifact timestamps. |
 | `fresh-*` | Building an actual new Git worktree of the same commit using the copied artifacts. Git's new source timestamps are left untouched. |
@@ -407,8 +413,10 @@ Every iteration starts with an artifact-cold build. Additional phases are:
 
 Fingerprint, reuse and profile-comparison scenarios require a clean, committed
 checkout. They create disposable source worktrees, keep the caller's source bytes and timestamps intact,
-and check that the worktrees inherit the same Cargo configuration. Semantic edits
-use the existing probe/restore approach, including the UI assertion's scale ratio.
+and check that the worktrees inherit the same Cargo configuration. Before editing,
+the runner rejects the original checkout, symlinked files and paths that resolve
+outside the worktree. The UI edit adjusts the scale assertion to preserve its
+ratio. The app edit changes only the CLI version output expression.
 Only an edit's own bytes are restored; concurrent changes cause failure and leave
 the affected worktree for inspection. Failed or partially created worktrees are
 removed with non-forced Git commands. A cleanup failure produces a failing exit
@@ -441,9 +449,10 @@ trusting a large gain. Validate the chosen configuration on the actual Linux and
 macOS hardware, including test results and an interactive desktop smoke check,
 before changing normal developer or CI defaults.
 
-The harness regression suite uses real temporary Git worktrees with explicitly
-fake compiler executables. It checks isolation, controls, restoration and failure
-handling; its timing records are not Rust performance measurements:
+The harness regression suite checks the edit anchors on copies of the current
+Rust sources. It uses temporary Git worktrees with fake compiler executables
+to check isolation, controls, restoration and failure handling. Its timing
+records are not Rust performance measurements:
 
 ```sh
 python3 -m unittest discover -s scripts/tests -p test_benchmark_cold_builds.py -v
