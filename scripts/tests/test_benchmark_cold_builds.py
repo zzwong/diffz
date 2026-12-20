@@ -150,14 +150,24 @@ class SemanticEditTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="diffz-probes-") as temp:
             checkout = Path(temp) / "checkout"
             root = Path(temp) / "owned"
+            inside_dir = root / "real"
             checkout.mkdir()
-            root.mkdir()
+            inside_dir.mkdir(parents=True)
             (root / "link").symlink_to(root / "target")
+            (root / "inside").symlink_to(inside_dir, target_is_directory=True)
             (root / "outside").symlink_to(checkout, target_is_directory=True)
             with mock.patch.object(BENCH, "ROOT", checkout):
-                for base, relative in ((checkout, "target"), (root, "link"), (root, "outside/target"),
-                                       (root, "../checkout/target")):
-                    with self.subTest(base=base, relative=relative):
+                cases = (
+                    (checkout, "target"),
+                    (root, "link"),
+                    (root, "inside/target"),
+                    (root, "outside/target"),
+                    (root, "real/../target"),
+                    (root, "../checkout/target"),
+                    (root, str(root / "target")),
+                )
+                for base, relative in cases:
+                    with self.subTest(helper="semantic_edit", base=base, relative=relative):
                         target = (base / relative).resolve()
                         target.write_bytes(b"original")
                         os.utime(target, (1, 1))
@@ -167,6 +177,24 @@ class SemanticEditTests(unittest.TestCase):
                                 self.fail("unsafe edit was allowed")
                         self.assertEqual(target.read_bytes(), b"original")
                         self.assertEqual(target.stat().st_mtime_ns, mtime)
+                    with self.subTest(helper="compile_error", base=base, relative=relative):
+                        target = (base / relative).resolve()
+                        target.write_bytes(b"original")
+                        os.utime(target, (1, 1))
+                        mtime = target.stat().st_mtime_ns
+                        with mock.patch.object(BENCH, "ERROR_SOURCE", relative):
+                            with self.assertRaisesRegex(RuntimeError, "owned source worktree"):
+                                with BENCH.compile_error(base):
+                                    self.fail("unsafe compile_error was allowed")
+                        self.assertEqual(target.read_bytes(), b"original")
+                        self.assertEqual(target.stat().st_mtime_ns, mtime)
+                alias = Path(temp) / "alias"
+                alias.symlink_to(root, target_is_directory=True)
+                target = inside_dir / "ok.rs"
+                target.write_bytes(b"original")
+                with BENCH.semantic_edit(alias, "real/ok.rs", {b"original": b"changed"}):
+                    self.assertEqual(target.read_bytes(), b"changed")
+                self.assertEqual(target.read_bytes(), b"original")
 
 
 @unittest.skipUnless(shutil.which("git"), "Git is required for worktree safety regressions")

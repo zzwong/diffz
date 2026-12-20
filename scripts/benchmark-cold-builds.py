@@ -197,11 +197,22 @@ def inherited_cargo_config_hashes(root):
 
 
 def probe_source(root, relative, *, read_only=False):
-    source = root / relative
-    if ((not read_only and root.resolve() == ROOT.resolve()) or source.is_symlink()
-            or not source.resolve().is_relative_to(root.resolve())):
+    root_path = Path(root)
+    rel_path = Path(relative)
+    source = root_path / rel_path
+    if rel_path.is_absolute() or not rel_path.parts or ".." in rel_path.parts:
         raise RuntimeError(f"Probe requires an owned source worktree: {source}")
-    return source
+    resolved_root = root_path.resolve()
+    if not read_only and resolved_root == ROOT.resolve():
+        raise RuntimeError(f"Probe requires an owned source worktree: {source}")
+    current = resolved_root
+    for part in rel_path.parts:
+        current = current / part
+        if current.is_symlink():
+            raise RuntimeError(f"Probe requires an owned source worktree: {source}")
+    if not current.resolve().is_relative_to(resolved_root):
+        raise RuntimeError(f"Probe requires an owned source worktree: {source}")
+    return current
 
 
 @contextmanager
