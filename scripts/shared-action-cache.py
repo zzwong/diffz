@@ -137,6 +137,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 if temporary:
                     temporary.unlink(missing_ok=True)
+            except OSError:
+                record["cleanup_failed"] = True
             except BaseException:
                 record["cleanup_failed"] = True
                 raise

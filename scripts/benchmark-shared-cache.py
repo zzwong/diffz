@@ -61,6 +61,21 @@ def benchmark_cleanup(servers, bazel, server, thread, scratch, test_root):
                     bazel, "shutdown-final-" + output.name, root, output, "shutdown"))
 
 
+def run_bazel_shutdown(name, root, output, run_measured, run_fallback):
+    launched = False
+
+    def mark_launched():
+        nonlocal launched
+        launched = True
+
+    def fallback():
+        if not launched:
+            run_fallback(root, output)
+
+    with cleanup_action(fallback):
+        return run_measured(name, root, output, mark_launched)
+
+
 def record_measurement(evidence, row, records, check):
     name = row["name"]
     if any(record.get("cleanup_failed") for record in records):
@@ -158,12 +173,14 @@ def main():
     env.pop("DIFFZ_BAZEL_REPO_CONTENTS_CACHE", None)
     servers = set()
 
-    def run(name, command, cwd, additions=None, check=True):
+    def run(name, command, cwd, additions=None, check=True, on_launch=None):
         index = len(server.snapshot())
         started = time.monotonic()
         with (evidence / (name + ".log")).open("w") as log:
             log.write(repr(command) + "\n")
             log.flush()
+            if on_launch is not None:
+                on_launch()
             result = subprocess.run(command, cwd=cwd, env={**env, **(additions or {})},
                                     stdout=log, stderr=subprocess.STDOUT)
         elapsed = time.monotonic() - started
@@ -192,7 +209,23 @@ def main():
     def bazel(name, root, output, operation, targets=None, extra=None, write=False):
         additions = {"DIFFZ_BAZEL_OUTPUT_ROOT": str(output)}
         if operation == "shutdown":
-            return run(name, ["bash", "scripts/bazel-trial.sh", "shutdown"], root, additions, check=False)
+            shutdown_cmd = ["bash", "scripts/bazel-trial.sh", "shutdown"]
+            return run_bazel_shutdown(
+                name,
+                root,
+                output,
+                lambda n, r, o, on_launch: run(
+                    n, shutdown_cmd, r, {"DIFFZ_BAZEL_OUTPUT_ROOT": str(o)},
+                    check=False, on_launch=on_launch,
+                ),
+                lambda r, o: subprocess.run(
+                    shutdown_cmd,
+                    cwd=r,
+                    env={**env, "DIFFZ_BAZEL_OUTPUT_ROOT": str(o)},
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                ),
+            )
         servers.add((root, output))
         command = ["bash", "scripts/bazel-trial.sh", operation] + (targets or []) + flags + [
             "--remote_upload_local_results=" + str(write).lower()]

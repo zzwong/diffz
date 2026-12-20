@@ -177,6 +177,28 @@ class CleanupTests(unittest.TestCase):
             self.run_trial(RuntimeError("build"))
         self.actions.root.rmdir.assert_called_once_with()
 
+    def test_shutdown_runs_fallback_when_measurement_setup_fails(self):
+        fallback = Mock()
+        for error in (TimeoutError("snapshot"), OSError("log unavailable")):
+            with self.subTest(error=error):
+                fallback.reset_mock()
+                measured = Mock(side_effect=error)
+                with self.assertRaises(type(error)) as raised:
+                    BENCH.run_bazel_shutdown("shutdown-final-one", "writer", Path("one"), measured, fallback)
+                self.assertIs(raised.exception, error)
+                fallback.assert_called_once_with("writer", Path("one"))
+
+    def test_shutdown_skips_fallback_after_subprocess_launched(self):
+        fallback = Mock()
+
+        def measured(_name, _root, _output, on_launch):
+            on_launch()
+            raise RuntimeError("post-run snapshot failed")
+
+        with self.assertRaisesRegex(RuntimeError, "post-run snapshot failed"):
+            BENCH.run_bazel_shutdown("shutdown-final-one", "writer", Path("one"), measured, fallback)
+        fallback.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

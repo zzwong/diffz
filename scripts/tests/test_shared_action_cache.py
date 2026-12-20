@@ -62,13 +62,44 @@ class PutTests(unittest.TestCase):
         self.assertEqual((record["status"], record["bytes"]), (500, 4))
         self.assertNotIn("cleanup_failed", record)
 
-    def test_unlink_failure_after_response_still_finishes_once(self):
+    def test_unlink_failure_after_response_keeps_handler_and_connection_alive(self):
         with patch.object(Path, "unlink", side_effect=OSError("cleanup")):
-            with self.assertRaisesRegex(OSError, "cleanup"):
-                self.handler.do_PUT()
+            self.handler.do_PUT()
         self.assertTrue(self.handler.wfile.getvalue().startswith(b"HTTP/1.1 200 "))
         record = self.record()
         self.assertEqual((record["status"], record["bytes"]), (200, 4))
+        self.assertTrue(record["cleanup_failed"])
+
+        first_path = "/ac/" + "b" * 64
+        second_path = "/ac/" + "c" * 64
+        stream = (
+            f"PUT {first_path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\n\r\nbody"
+            f"PUT {second_path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\n\r\nnext"
+        ).encode()
+        handler = object.__new__(CACHE.Handler)
+        handler.server = self.server
+        handler.rfile = io.BytesIO(stream)
+        handler.wfile = io.BytesIO()
+        handler.client_address = ("127.0.0.1", 0)
+        handler.close_connection = False
+        with patch.object(Path, "unlink", side_effect=[OSError("cleanup"), None]):
+            handler.handle_one_request()
+            self.assertFalse(handler.close_connection)
+            handler.handle_one_request()
+        self.assertEqual((self.root / "ac" / ("b" * 64)).read_bytes(), b"body")
+        self.assertEqual((self.root / "ac" / ("c" * 64)).read_bytes(), b"next")
+        recent = self.server.snapshot()[-2:]
+        self.assertTrue(recent[0]["cleanup_failed"])
+        self.assertNotIn("cleanup_failed", recent[1])
+        self.assertEqual([r["status"] for r in recent], [200, 200])
+
+    def test_upload_error_is_preserved_when_unlink_fails(self):
+        self.handler.headers["Content-Length"] = "5"
+        with patch.object(Path, "unlink", side_effect=OSError("cleanup")):
+            with self.assertRaisesRegex(OSError, "Truncated upload"):
+                self.handler.do_PUT()
+        record = self.record()
+        self.assertEqual((record["status"], record["bytes"]), (500, 4))
         self.assertTrue(record["cleanup_failed"])
 
     def test_body_cleanup_and_finish_failures_remain_chained(self):
@@ -81,8 +112,7 @@ class PutTests(unittest.TestCase):
         record, = self.server.finish.call_args.args
         self.assertEqual(record["status"], 500)
         self.assertTrue(record["cleanup_failed"])
-        self.assertEqual(str(raised.exception.__context__), "cleanup")
-        self.assertEqual(str(raised.exception.__context__.__context__), "Truncated upload")
+        self.assertEqual(str(raised.exception.__context__), "Truncated upload")
 
 
 class ReportTests(unittest.TestCase):
