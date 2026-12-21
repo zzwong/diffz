@@ -6,7 +6,7 @@ use diffz_adapters::{
 };
 use diffz_core::{
     domain::*,
-    provider::{Cancellation, OpenRequest, WorkbenchServices},
+    provider::{Cancellation, OpenRequest, ReviewRules, WorkbenchServices},
     review::*,
 };
 use serde_json::{Value, json};
@@ -203,7 +203,9 @@ fn summary_alone_is_valid_but_empty_or_oversized_batches_are_not() {
         c.services
             .prepare(&c.snapshot.id, drafts, Verdict::Comment, summary.into())
     };
+    assert!(EntireRules.check(Verdict::Comment, " ", &[]).is_err());
     assert!(prepare(c.drafts[3..].to_vec(), " ").is_err());
+    assert!(c.services.outbox().unwrap().is_empty());
     let many = (0..101)
         .map(|i| Draft {
             id: DraftId(i.to_string()),
@@ -219,6 +221,29 @@ fn summary_alone_is_valid_but_empty_or_oversized_batches_are_not() {
     );
     c.assert_drafts(false);
 }
+
+#[test]
+fn empty_findings_cannot_enter_the_outbox_even_with_a_valid_fingerprint() {
+    let c = Case::new(true);
+    let mut p = PreparedReview::prepare(
+        &EntireRules,
+        OperationId("empty".into()),
+        &c.snapshot,
+        c.drafts[3..].to_vec(),
+        Verdict::Comment,
+        "Summary".into(),
+    )
+    .unwrap();
+    p.summary.clear();
+    p.fingerprint = p.compute_fingerprint(&EntireRules);
+    assert!(p.verify(&EntireRules));
+    drop(c.services);
+    let store = Store::open(&c.dir.path().join("state")).unwrap();
+    let error = store.insert_prepared(&p, &EntireRules).unwrap_err();
+    assert!(error.to_string().contains("empty Entire review"));
+    assert!(store.outbox().unwrap().is_empty());
+}
+
 #[test]
 fn account_route_and_revision_fences_block_start() {
     let c = Case::new(true);
@@ -309,6 +334,14 @@ fn lost_publish_needs_exact_evidence_across_all_pages() {
     assert_eq!(c.posts().len(), 2);
     assert!(c.posts()[1]["body"]["summary"].is_null());
     for scenario in [
+        "actor-review-absent",
+        "actor-review-null",
+        "actor-review-empty",
+        "actor-review-other",
+        "actor-comment-absent",
+        "actor-comment-null",
+        "actor-comment-empty",
+        "actor-comment-other",
         "wrong-anchor",
         "wrong-summary",
         "repeat",
@@ -348,10 +381,10 @@ fn approval_has_a_baseline_and_never_sends_findings() {
             ]
         );
         if state == OutboxState::UnknownOutcome {
-            for case in ["baseline", "other", "many"] {
+            for case in ["baseline", "other", "many", "body-different"] {
                 c.check(&e, case, state);
             }
-            c.check(&e, "ok", OutboxState::Confirmed);
+            c.check(&e, "body-empty", OutboxState::Confirmed);
         } else if state == OutboxState::Rejected {
             assert!(e.diagnostic.unwrap().contains("Refresh"));
             assert!(e.remote_id.is_none());
@@ -425,7 +458,111 @@ fn lost_summary_only_batch_needs_the_exact_summary() {
     c.scenario("publish-lost");
     let e = c.services.publish(p).unwrap();
     assert_eq!(e.state, OutboxState::UnknownOutcome);
-    c.check(&e, "wrong-summary", OutboxState::UnknownOutcome);
+    for scenario in [
+        "wrong-summary",
+        "actor-review-absent",
+        "actor-review-null",
+        "actor-review-empty",
+        "actor-review-other",
+    ] {
+        c.check(&e, scenario, OutboxState::UnknownOutcome);
+    }
     c.check(&e, "ok", OutboxState::Confirmed);
     c.assert_drafts(false);
+}
+
+#[test]
+fn lost_approval_requires_the_frozen_message() {
+    let c = Case::new(true);
+    let message = "Approved with a note.\n  Keep the spacing. ";
+    let p = c.preview(Verdict::Approve, message);
+    c.scenario("approve-lost");
+    let entry = c.services.publish(p).unwrap();
+    assert_eq!(entry.state, OutboxState::UnknownOutcome);
+    assert_eq!(c.posts()[0]["body"]["body"], message);
+    for scenario in ["body-different", "body-absent", "body-null", "body-empty"] {
+        c.check(&entry, scenario, OutboxState::UnknownOutcome);
+    }
+    c.check(&entry, "ok", OutboxState::Confirmed);
+    c.assert_drafts(false);
+}
+
+#[test]
+fn curl_timeouts_leave_every_mutation_unknown_without_retry() {
+    for (scenario, verdict, attempts) in [
+        ("start-timeout", Verdict::Comment, 1),
+        ("publish-timeout", Verdict::Comment, 2),
+        ("approve-timeout", Verdict::Approve, 1),
+    ] {
+        let c = Case::new(true);
+        let entry = c.send(scenario, verdict);
+        assert_eq!(entry.state, OutboxState::UnknownOutcome, "{scenario}");
+        assert_eq!(c.posts().len(), attempts, "{scenario}");
+        assert!(c.services.publish(c.preview(verdict, "")).is_err());
+        assert_eq!(c.posts().len(), attempts);
+        c.assert_drafts(false);
+    }
+}
+
+#[test]
+fn exact_batch_limit_reconciles_across_ten_expanded_pages() {
+    let c = Case::new(true);
+    let summary = ">".repeat(MAX_REVIEW_SUMMARY_BYTES);
+    let mut drafts: Vec<_> = (0..100)
+        .map(|i| Draft {
+            id: DraftId(format!("budget-{i}")),
+            body: ">".into(),
+            ..c.drafts[0].clone()
+        })
+        .collect();
+    // Client IDs are fixed-width. Measure the actual encoded overhead, then
+    // fill the bodies to the last byte using text the CLI can re-escape.
+    let sample = PreparedReview::prepare(
+        &EntireRules,
+        OperationId("measure".into()),
+        &c.snapshot,
+        drafts.clone(),
+        Verdict::Comment,
+        summary.clone(),
+    )
+    .unwrap();
+    let extra = MAX_ENTIRE_BATCH_BYTES - EntireRules.payload(&sample).get().len();
+    for (i, d) in drafts.iter_mut().enumerate() {
+        d.body
+            .push_str(&">".repeat(extra / 100 + usize::from(i < extra % 100)));
+        c.services.save_draft(d.clone()).unwrap();
+    }
+    let mut too_many_bytes = drafts.clone();
+    too_many_bytes[0].body.push('>');
+    let err = c
+        .services
+        .prepare(
+            &c.snapshot.id,
+            too_many_bytes,
+            Verdict::Comment,
+            summary.clone(),
+        )
+        .unwrap_err();
+    assert!(err.message.contains("2 MiB batch limit"), "{}", err.message);
+    assert!(c.services.outbox().unwrap().is_empty());
+    assert!(c.posts().is_empty());
+
+    let p = c
+        .services
+        .prepare(&c.snapshot.id, drafts, Verdict::Comment, summary)
+        .unwrap();
+    assert_eq!(EntireRules.payload(&p).get().len(), MAX_ENTIRE_BATCH_BYTES);
+    c.scenario("publish-lost");
+    let e = c.services.publish(p).unwrap();
+    assert_eq!(e.state, OutboxState::UnknownOutcome);
+    c.check(&e, "cap", OutboxState::Confirmed);
+    let bytes = fs::read_to_string(c.dir.path().join("evidence-bytes")).unwrap();
+    assert_eq!(bytes.lines().count(), 10);
+    assert!(
+        bytes
+            .lines()
+            .map(|n| n.parse::<usize>().unwrap())
+            .sum::<usize>()
+            > 8 * 1024 * 1024
+    );
 }

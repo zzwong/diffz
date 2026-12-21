@@ -4,12 +4,19 @@ use super::*;
 use crate::entire::discussions::{MAX_CONTEXT_BYTES, MAX_PAGES, cursor_valid, nullable};
 use std::collections::BTreeMap;
 
+// The CLI can re-escape a byte as six JSON bytes (e.g. \u003e).
+// Allow the full batch, a repeated 64 KiB summary per page, plus 4 MiB
+// for the review envelope, pagination and up to 100 finding records.
+const MAX_REVIEW_BYTES: usize =
+    6 * (MAX_ENTIRE_BATCH_BYTES + MAX_PAGES * MAX_REVIEW_SUMMARY_BYTES) + 4 * 1024 * 1024;
+
 #[derive(Deserialize)]
 pub(super) struct Event {
     pub(super) id: String,
     author: String,
     event: String,
     commit_sha: String,
+    body: Option<String>,
 }
 #[derive(Deserialize)]
 struct History {
@@ -82,10 +89,13 @@ impl EntireReader {
                 let handle = me["global"]["handle"]
                     .as_str()
                     .filter(|s| !s.trim().is_empty());
+                let frozen: Value = serde_json::from_str(&request.payload)?;
+                let body = frozen["body"].as_str().unwrap_or_default();
                 let mut matches = self.approval_rows(&scope)?.into_iter().filter(|a| {
                     !e.baseline_review_ids.contains(&a.id)
                         && a.event == "approve"
                         && a.commit_sha == request.expected_head_sha
+                        && a.body.as_deref().unwrap_or_default() == body
                         && (a.author == p.target.account || Some(a.author.as_str()) == handle)
                 });
                 matches
@@ -141,7 +151,7 @@ impl EntireReader {
         let mut cursor = String::new();
         let mut cursors = BTreeSet::new();
         let mut ids = BTreeSet::new();
-        let mut remaining = MAX_CONTEXT_BYTES;
+        let mut remaining = MAX_REVIEW_BYTES;
         for _ in 0..MAX_PAGES {
             let mut params = vec![("stale", "any"), ("include_dismissed", "true")];
             if !cursor.is_empty() {
@@ -157,7 +167,7 @@ impl EntireReader {
                 || r["trail_id"] != scope.change
                 || r["code_version_id"] != started.code_version_id
                 || r.get("summary") != batch.get("summary")
-                || r.get("actor_id").is_some_and(|id| id != &p.target.account)
+                || r["actor_id"] != p.target.account
                 || v["id"] != started.code_version_id
                 || v["trail_id"] != scope.change
                 || v["repo_id"] != scope.placement
@@ -186,7 +196,7 @@ impl EntireReader {
                     || c["code_version_id"] != started.code_version_id
                     || c["trail_id"] != scope.change
                     || c["repo_id"] != scope.placement
-                    || c.get("actor_id").is_some_and(|id| id != &p.target.account)
+                    || c["actor_id"] != p.target.account
                     || c["body"] != item["body"]
                     || c["severity"] != "low"
                     || loc

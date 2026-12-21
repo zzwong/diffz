@@ -99,7 +99,7 @@ fn entire_preview_lists_sent_and_local_drafts_and_requires_confirmation(cx: &mut
                 ]
             );
             assert_eq!(a.verdict_in_force(), Verdict::Comment);
-            a.prepared = Some(preview(a, Verdict::Comment));
+            a.review_preview = Some(ReviewPreview::Ready(Box::new(preview(a, Verdict::Comment))));
         });
         draw(w, cx);
         assert_eq!(w.find("prepared-account").description(), Some("account_1"));
@@ -156,7 +156,7 @@ fn entire_preview_lists_sent_and_local_drafts_and_requires_confirmation(cx: &mut
         assert!(w.find("publish-exact").label().unwrap().contains("Confirm"));
         app.update(cx, |a, _| {
             a.verdict = Verdict::Approve;
-            a.prepared = Some(preview(a, Verdict::Approve));
+            a.review_preview = Some(ReviewPreview::Ready(Box::new(preview(a, Verdict::Approve))));
         });
         draw(w, cx);
         assert!(w.try_find(("prepared-comment", 0usize)).is_none());
@@ -227,8 +227,17 @@ fn entire_disabled_preview_names_the_flag_and_outbox_checks_remain_available(
 
 #[gpui_kit::test]
 fn approval_waits_for_confirmation_and_offers_refresh_on_conflict(cx: &mut TestAppContext) {
+    approval_head_moved(cx, "write-approve-409", 1);
+}
+
+#[gpui_kit::test]
+fn approval_preflight_offers_refresh_without_posting_when_head_moved(cx: &mut TestAppContext) {
+    approval_head_moved(cx, "write-head", 0);
+}
+
+fn approval_head_moved(cx: &mut TestAppContext, scenario: &str, posts: usize) {
     let (dir, app, visual) = setup(cx, true, false);
-    std::fs::write(dir.path().join("scenario"), "write-approve-409").unwrap();
+    std::fs::write(dir.path().join("scenario"), scenario).unwrap();
     visual.update(|w, cx| {
         app.update(cx, |a, _| a.verdict = Verdict::Approve);
         draw(w, cx);
@@ -241,9 +250,8 @@ fn approval_waits_for_confirmation_and_offers_refresh_on_conflict(cx: &mut TestA
         draw(w, cx);
         let a = app.read(cx);
         assert!(
-            a.prepared
-                .as_ref()
-                .is_some_and(|p| p.verdict == Verdict::Approve && p.comments.is_empty()),
+            matches!(&a.review_preview, Some(ReviewPreview::Ready(p))
+                if p.verdict == Verdict::Approve && p.comments.is_empty()),
             "{}",
             a.status
         );
@@ -254,11 +262,11 @@ fn approval_waits_for_confirmation_and_offers_refresh_on_conflict(cx: &mut TestA
         draw(w, cx);
         let a = app.read(cx);
         assert!(a.panel == Panel::Outbox, "{}", a.status);
+        let diagnostic = w.find(("outbox-diagnostic", 0usize));
+        let message = diagnostic.label().unwrap();
         assert!(
-            w.find(("outbox-diagnostic", 0usize))
-                .label()
-                .unwrap()
-                .contains("head moved")
+            message.contains("head") && message.contains("moved"),
+            "{message}"
         );
         assert_eq!(w.find(("refresh-change", 0usize)).label(), Some("Refresh"));
         assert!(
@@ -272,9 +280,47 @@ fn approval_waits_for_confirmation_and_offers_refresh_on_conflict(cx: &mut TestA
     });
     assert_eq!(
         std::fs::read_to_string(dir.path().join("posts"))
-            .unwrap()
+            .unwrap_or_default()
             .lines()
             .count(),
-        1
+        posts
     );
+}
+
+#[gpui_kit::test]
+fn skipped_only_preview_explains_each_draft_without_creating_an_operation(cx: &mut TestAppContext) {
+    let (dir, app, visual) = setup(cx, true, false);
+    visual.update(|w, cx| {
+        app.update(cx, |a, _| {
+            a.verdict = Verdict::Comment;
+            a.active.as_mut().unwrap().drafts.drain(..2);
+        });
+        draw(w, cx);
+        w.click("freeze", cx);
+    });
+    visual.run_until_parked();
+    visual.update(|w, cx| {
+        draw(w, cx);
+        assert!(
+            w.find("nothing-to-publish")
+                .label()
+                .unwrap()
+                .contains("Add a summary or a finding")
+        );
+        for (index, body, reason) in [
+            (0usize, "Note on old", "removed line"),
+            (1, "Note on gone", "file absent at the reviewed head"),
+        ] {
+            let row = w.find(("skipped-draft", index));
+            assert_eq!(row.description(), Some(body));
+            assert!(row.label().unwrap().contains(reason));
+        }
+        assert!(w.try_find("publish-exact").is_none());
+        app.update(cx, |a, cx| {
+            a.publish(cx);
+            assert!(!a.busy);
+            assert!(a.services.outbox().unwrap().is_empty());
+        });
+    });
+    assert!(!dir.path().join("posts").exists());
 }

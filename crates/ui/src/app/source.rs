@@ -119,7 +119,8 @@ impl Workbench {
                     &self.composer.draft_input.read(cx).value(),
                     draft.map(|d| d.body.as_str()),
                 ),
-            self.panel == Panel::Preview && self.prepared.is_some(),
+            self.panel == Panel::Preview
+                && matches!(self.review_preview, Some(ReviewPreview::Ready(_))),
         )
     }
     /// Follows the Open panel's text: a recognized source selects its tab and is named beside the
@@ -955,7 +956,7 @@ impl Workbench {
         if let Some(stale) = self.approvals.take() {
             stale.cancel.cancel();
         }
-        self.prepared = None;
+        self.review_preview = None;
         self.offered = None;
         // The Home and panel controls disappear with the old surface.
         self.focus_diff_after_install = self.showing_home || self.panel != Panel::None;

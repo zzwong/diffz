@@ -232,10 +232,18 @@ impl EntireReader {
         const MOVED: &str = "Entire Change moved. Refresh to verify the Change, base and head.";
         if value["id"].as_str() != Some(&scope.change)
             || value["number"].as_u64() != Some(target.pr)
-            || value["head_sha"].as_str() != Some(&target.head)
-            || value["base_sha"]
-                .as_str()
-                .is_some_and(|sha| sha != target.target_tip)
+        {
+            return Err(MOVED.into());
+        }
+        if value["head_sha"].as_str() != Some(&target.head) {
+            return Err(
+                "The Entire Change moved to a new head. Refresh to review the latest revision."
+                    .into(),
+            );
+        }
+        if value["base_sha"]
+            .as_str()
+            .is_some_and(|sha| sha != target.target_tip)
             || value["merge_base_sha"]
                 .as_str()
                 .is_some_and(|sha| sha != target.comparison_base)

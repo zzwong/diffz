@@ -931,12 +931,23 @@ impl WorkbenchServices for Services {
         verdict: Verdict,
         summary: String,
     ) -> std::result::Result<PreparedReview, ServiceError> {
+        self.prepare_preview(id, drafts, verdict, summary)?
+            .into_prepared()
+            .map_err(|e| ServiceError::from(e.to_string()))
+    }
+    fn prepare_preview(
+        &self,
+        id: &SnapshotId,
+        drafts: Vec<Draft>,
+        verdict: Verdict,
+        summary: String,
+    ) -> std::result::Result<ReviewPreview, ServiceError> {
         let snapshot = self.store.snapshot(id).map_err(ServiceError::from)?;
         let target = snapshot.remote.as_ref().ok_or_else(|| {
             ServiceError::from("offline source; a hosted review target is required")
         })?;
         let rules = self.provider_for(&target.provider)?.rules();
-        let p = PreparedReview::prepare(
+        let preview = ReviewPreview::prepare(
             &*rules,
             OperationId(self.fresh_id()),
             &snapshot,
@@ -945,12 +956,14 @@ impl WorkbenchServices for Services {
             summary,
         )
         .map_err(|e| ServiceError::from(e.to_string()))?;
-        let phase =
-            (target.provider == ProviderId::ENTIRE).then(|| crate::entire::publish::phase(&p));
-        self.store
-            .insert_prepared_with_phase(&p, &*rules, phase)
-            .map_err(ServiceError::from)?;
-        Ok(p)
+        if let ReviewPreview::Ready(p) = &preview {
+            let phase =
+                (target.provider == ProviderId::ENTIRE).then(|| crate::entire::publish::phase(p));
+            self.store
+                .insert_prepared_with_phase(p, &*rules, phase)
+                .map_err(ServiceError::from)?;
+        }
+        Ok(preview)
     }
     fn publish(&self, p: PreparedReview) -> std::result::Result<OutboxEntry, ServiceError> {
         let rules = self.provider_for(&p.target.provider)?.rules();

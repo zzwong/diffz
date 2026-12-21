@@ -862,6 +862,13 @@ impl Store {
         if !p.verify(rules) {
             return Err("prepared review fingerprint mismatch".into());
         }
+        if p.target.provider == ProviderId::ENTIRE
+            && p.verdict == Verdict::Comment
+            && p.comments.is_empty()
+            && p.summary.trim().is_empty()
+        {
+            return Err("an empty Entire review cannot enter the outbox".into());
+        }
         if let Some(phase) = &phase {
             match phase {
                 OutboxPhase::Review {

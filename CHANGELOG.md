@@ -10,9 +10,10 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - Start diffz with `--allow-entire-writes` to approve an Entire Change or
-  publish findings after reviewing a preview. The preview lists drafts that
-  stay local. If a response is lost, **Reconcile** checks Entire without
-  sending the review again.
+  publish findings after reviewing a preview. The preview explains why each
+  draft stays local, even when none can be sent. If a response is lost,
+  **Reconcile** checks the author and content on Entire without sending the
+  review again.
 
 - GitHub pull request reviews have an **Artifacts** tab in the overview panel.
   Choose **Show Artifacts** in the command palette to open it directly.

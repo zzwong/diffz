@@ -301,7 +301,7 @@ impl Workbench {
         }
         let draft = d.clone();
         self.discard_candidate = None;
-        self.prepared = None;
+        self.review_preview = None;
         self.save_draft(draft, cx);
         cx.notify();
     }
@@ -491,7 +491,7 @@ impl Workbench {
         if self.discard_candidate.as_ref() == Some(&discarded.id) {
             self.discard_candidate = None;
         }
-        self.prepared = None;
+        self.review_preview = None;
         self.status = "Discarded the local draft; nothing was published.".into();
     }
 
@@ -549,27 +549,34 @@ impl Workbench {
             .cloned()
             .collect();
         let summary = self.summary_input.read(cx).value().to_string();
-        self.prepared = None;
+        self.review_preview = None;
         self.busy = true;
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { services.prepare(&id, drafts, verdict, summary) })
+            let (id, summary, result) = cx
+                .background_spawn(async move {
+                    let result = services.prepare_preview(&id, drafts, verdict, summary.clone());
+                    (id, summary, result)
+                })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.busy = false;
                 match result {
-                    Ok(p)
+                    Ok(preview)
                         if app.panel == Panel::Preview
-                            && app
-                                .active
-                                .as_ref()
-                                .is_some_and(|a| a.snapshot.id == p.snapshot)
-                            && app.verdict_in_force() == p.verdict
-                            && app.summary_input.read(cx).value().as_str() == p.summary =>
+                            && app.active.as_ref().is_some_and(|a| a.snapshot.id == id)
+                            && app.verdict_in_force() == verdict
+                            && app.summary_input.read(cx).value().as_str() == summary =>
                     {
-                        app.prepared = Some(p);
-                        app.status =
-                            "Payload frozen. Review each item; nothing has gone out.".into()
+                        app.status = match &preview {
+                            ReviewPreview::Ready(_) => {
+                                "Payload frozen. Review each item before sending."
+                            }
+                            ReviewPreview::LocalOnly(_) => {
+                                "All drafts stay local. Nothing can be sent yet."
+                            }
+                        }
+                        .into();
+                        app.review_preview = Some(preview);
                     }
                     Ok(_) => app.status = "The review changed. Prepare another preview.".into(),
                     Err(e) => app.status = e.message,
@@ -606,7 +613,7 @@ impl Workbench {
         if self.busy {
             return;
         }
-        let Some(p) = self.prepared.clone() else {
+        let Some(ReviewPreview::Ready(p)) = &self.review_preview else {
             return;
         };
         if self.panel != Panel::Preview
@@ -620,6 +627,7 @@ impl Workbench {
         {
             return;
         }
+        let p = p.as_ref().clone();
         let services = self.services.clone();
         self.busy = true;
         cx.spawn(async move |this, cx| {
@@ -636,7 +644,7 @@ impl Workbench {
                             entry.diagnostic.clone().unwrap_or_default()
                         );
                         app.mark_confirmed_drafts_published(&entry);
-                        app.prepared = None;
+                        app.review_preview = None;
                         app.set_panel(Panel::Outbox);
                     }
                     Err(e) => app.status = e.message,

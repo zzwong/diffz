@@ -126,6 +126,11 @@ const MOVED: &str = "The Change head moved. Refresh before preparing another rev
 impl EntireReader {
     pub(crate) fn publish(&self, store: &Store, mut e: OutboxEntry) -> Result<OutboxEntry> {
         let p = &e.prepared;
+        if let Some(OutboxPhase::Review { requests, .. }) = &e.phase
+            && requests.publish_payload.len() > MAX_ENTIRE_BATCH_BYTES
+        {
+            return Err("Entire findings exceed the 2 MiB batch limit.".into());
+        }
         if !p.verify(&EntireRules)
             || !EntireRules.supports(p.verdict)
             || p.comments.len() > 100

@@ -278,7 +278,7 @@ pub(crate) struct Workbench {
     discarding_on_exit: bool,
     last_promotion: Installation,
     promotion_failed: Arc<std::sync::atomic::AtomicBool>,
-    pub prepared: Option<PreparedReview>,
+    pub review_preview: Option<ReviewPreview>,
     pub verdict: Verdict,
     pub selected_draft: Option<DraftId>,
     pub line_context: Option<SourceSelection>,
@@ -542,7 +542,7 @@ impl Workbench {
                         && a.view.review_summary != value
                     {
                         a.view.review_summary = value;
-                        this.prepared = None;
+                        this.review_preview = None;
                         this.schedule_view_save(cx);
                     }
                     cx.notify();
@@ -682,7 +682,7 @@ impl Workbench {
             discarding_on_exit: false,
             last_promotion: Installation::Fresh,
             promotion_failed: Default::default(),
-            prepared: None,
+            review_preview: None,
             verdict: Verdict::Comment,
             selected_draft: None,
             line_context: None,

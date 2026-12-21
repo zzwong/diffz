@@ -520,6 +520,17 @@ pub trait WorkbenchServices: Send + Sync {
         verdict: Verdict,
         summary: String,
     ) -> Result<PreparedReview, ServiceError>;
+    /// Preview-only results never enter the outbox.
+    fn prepare_preview(
+        &self,
+        snapshot: &SnapshotId,
+        drafts: Vec<Draft>,
+        verdict: Verdict,
+        summary: String,
+    ) -> Result<ReviewPreview, ServiceError> {
+        self.prepare(snapshot, drafts, verdict, summary)
+            .map(|p| ReviewPreview::Ready(Box::new(p)))
+    }
     fn publish(&self, prepared: PreparedReview) -> Result<OutboxEntry, ServiceError>;
     fn outbox(&self) -> Result<Vec<OutboxEntry>, ServiceError>;
     fn reconcile(&self, operation: OperationId) -> Result<OutboxEntry, ServiceError>;

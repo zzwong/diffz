@@ -442,7 +442,11 @@ if path == CHANGE_PATH + "/reviews/comments":
 
 if path == CHANGE_PATH + "/reviews/rev_1" and SCENARIO.startswith("write-"):
     second = "cursor" in query
-    assert query == dict(stale=["any"], include_dismissed=["true"], **({"cursor": ["next+/"]} if second else {}))
+    if SCENARIO == "write-cap":
+        page = int(query.get("cursor", ["0"])[0])
+        assert query == dict(stale=["any"], include_dismissed=["true"], **({"cursor": [str(page)]} if page else {}))
+    else:
+        assert query == dict(stale=["any"], include_dismissed=["true"], **({"cursor": ["next+/"]} if second else {}))
     detail = load("review_detail")
     batch = dict(summary=None, comments=[])
     if (ROOT / "posts").exists():
@@ -453,6 +457,23 @@ if path == CHANGE_PATH + "/reviews/rev_1" and SCENARIO.startswith("write-"):
     items = [dict(c, id=f"item{i}", trail_id=CHANGE, review_id="rev_1", repo_id=REPO,
                   code_version_id="v1", actor_id="account_1") for i, c in enumerate(batch["comments"])]
     detail["counts"]["total"] = len(items)
+    if SCENARIO == "write-cap":
+        # Maximal pagination, repeated summary, CLI indentation and escaping.
+        assert len(items) == 100 and 0 <= page < 10
+        detail["comments"] = [dict(detail["comments"][0], **item) for item in items[page * 10:(page + 1) * 10]]
+        if page < 9:
+            detail["next_cursor"] = str(page + 1)
+        raw = json.dumps(detail, indent=2).replace(">", r"\u003e").encode()
+        with (ROOT / "evidence-bytes").open("a") as log:
+            print(len(raw), file=log)
+        response(raw)
+    if SCENARIO.startswith("write-actor-"):
+        _, _, target, value = SCENARIO.split("-")
+        subject = detail["review"] if target == "review" else items[-1]
+        if value == "absent":
+            del subject["actor_id"]
+        else:
+            subject["actor_id"] = {"null": None, "empty": "", "other": "account_2"}[value]
     if SCENARIO == "write-incomplete":
         items.pop()
     if SCENARIO == "write-repeat":
@@ -615,7 +636,12 @@ if path == CHANGE_PATH + "/approvals":
         previous = dict(id="previous", author="reviewer", event="approve", commit_sha=HEAD)
         rows = [previous]
         if (ROOT / "posts").exists() and SCENARIO != "write-baseline":
-            rows.append(dict(previous, id="new", author="other" if SCENARIO == "write-other" else "reviewer"))
+            current = dict(previous, id="new", author="other" if SCENARIO == "write-other" else "reviewer")
+            sent = json.loads((ROOT / "posts").read_text().splitlines()[-1])["body"]
+            if SCENARIO != "write-body-absent":
+                current["body"] = {"write-body-different": "Another approval",
+                                   "write-body-empty": "", "write-body-null": None}.get(SCENARIO, sent.get("body"))
+            rows.append(current)
             if SCENARIO == "write-many":
                 rows.append(dict(previous, id="another"))
         response(dict(approvals=rows))

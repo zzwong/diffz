@@ -69,7 +69,31 @@ pub struct PreparedReview {
     pub local_only: Vec<LocalOnlyDraft>,
     pub fingerprint: String,
 }
-impl PreparedReview {
+
+/// The summary may appear on every page of a remote review.
+pub const MAX_REVIEW_SUMMARY_BYTES: usize = 64 * 1024;
+
+/// Bound the serialized findings request, including escaped text, paths and IDs.
+/// Readback also needs space for repeated summaries and server metadata.
+pub const MAX_ENTIRE_BATCH_BYTES: usize = 2 * 1024 * 1024;
+
+/// A local-only preview has no operation ID or payload to persist or send.
+#[derive(Debug, Clone)]
+pub enum ReviewPreview {
+    Ready(Box<PreparedReview>),
+    LocalOnly(Vec<LocalOnlyDraft>),
+}
+
+impl ReviewPreview {
+    pub fn into_prepared(self) -> Result<PreparedReview, ReviewError> {
+        match self {
+            Self::Ready(p) => Ok(*p),
+            Self::LocalOnly(_) => Err(ReviewError(
+                "add a summary or a finding on a file at the reviewed head".into(),
+            )),
+        }
+    }
+
     pub fn prepare(
         rules: &dyn ReviewRules,
         id: OperationId,
@@ -113,7 +137,7 @@ impl PreparedReview {
         if !entire && verdict != Verdict::Approve && summary.trim().is_empty() {
             return Err(fail("this verdict needs a summary"));
         }
-        if summary.len() > 64 * 1024 || (!entire && drafts.len() > 100) {
+        if summary.len() > MAX_REVIEW_SUMMARY_BYTES || (!entire && drafts.len() > 100) {
             return Err(fail("summary or batch is beyond safety limits"));
         }
         let mut comments = vec![];
@@ -188,11 +212,9 @@ impl PreparedReview {
         }
         if entire && verdict == Verdict::Comment && comments.is_empty() && summary.trim().is_empty()
         {
-            return Err(fail(
-                "add a summary or a finding on a file at the reviewed head",
-            ));
+            return Ok(Self::LocalOnly(local_only));
         }
-        let mut p = Self {
+        let mut p = PreparedReview {
             id,
             snapshot: s.id.clone(),
             target,
@@ -202,15 +224,36 @@ impl PreparedReview {
             local_only,
             fingerprint: String::new(),
         };
-        p.fingerprint = p.compute_fingerprint(rules);
-        Ok(p)
+        let payload = rules.payload(&p);
+        if entire && verdict == Verdict::Comment && payload.get().len() > MAX_ENTIRE_BATCH_BYTES {
+            return Err(fail(
+                "Entire findings exceed the 2 MiB batch limit. Shorten the summary, comments or selections.",
+            ));
+        }
+        p.fingerprint = p.fingerprint_for(&payload);
+        Ok(Self::Ready(Box::new(p)))
+    }
+}
+impl PreparedReview {
+    pub fn prepare(
+        rules: &dyn ReviewRules,
+        id: OperationId,
+        s: &Snapshot,
+        drafts: Vec<Draft>,
+        verdict: Verdict,
+        summary: String,
+    ) -> Result<Self, ReviewError> {
+        ReviewPreview::prepare(rules, id, s, drafts, verdict, summary)?.into_prepared()
     }
     pub fn compute_fingerprint(&self, rules: &dyn ReviewRules) -> String {
+        self.fingerprint_for(&rules.payload(self))
+    }
+    fn fingerprint_for(&self, payload: &RawValue) -> String {
         let payload = serde_json::to_vec(&(
             self.id.clone(),
             self.snapshot.clone(),
             self.target.clone(),
-            rules.payload(self),
+            payload,
             self.comments
                 .iter()
                 .map(|c| (&c.draft, c.version))

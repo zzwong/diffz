@@ -9,7 +9,7 @@ use crate::{
 };
 use diffz_core::{
     domain::ProviderId,
-    review::{OutboxState, PreparedReview, Verdict},
+    review::{LocalOnlyDraft, OutboxState, PreparedReview, ReviewPreview, Verdict},
 };
 use gpui_kit::component::input::{IndentInline, OutdentInline};
 use gpui_kit::{prelude::*, *};
@@ -176,7 +176,7 @@ impl Workbench {
             group = group.on_pick(super::act(cx, move |a, ix: usize, _, c| {
                 let Some(&v) = options.get(ix) else { return };
                 a.verdict = v;
-                a.prepared = None;
+                a.review_preview = None;
                 if let Some(active) = &mut a.active {
                     active.view.review_verdict = Some(v);
                 }
@@ -208,7 +208,7 @@ impl Workbench {
                 )
                 .into_any_element(),
         );
-        let prepared = self.prepared.is_some();
+        let prepared = matches!(self.review_preview, Some(ReviewPreview::Ready(_)));
         let mut prepare = button("freeze", "Continue to Review", skin)
             .style(if prepared {
                 ButtonStyle::Neutral
@@ -248,7 +248,21 @@ impl Workbench {
                 .child(prepare)
                 .into_any_element(),
         );
-        if let Some(p) = &self.prepared {
+        if let Some(ReviewPreview::LocalOnly(drafts)) = &self.review_preview {
+            body.push(
+                notice(
+                    "nothing-to-publish",
+                    NoticeTone::Neutral,
+                    "Nothing can be published yet. Add a summary or a finding on a file at the reviewed head.",
+                    skin,
+                )
+                .test_support()
+                .on(ON)
+                .into_any_element(),
+            );
+            local_drafts(drafts, body, skin);
+        }
+        if let Some(ReviewPreview::Ready(p)) = &self.review_preview {
             if p.target.provider == ProviderId::ENTIRE {
                 entire_preview(p, body, skin);
             } else {
@@ -702,19 +716,26 @@ fn entire_preview(p: &PreparedReview, body: &mut Vec<AnyElement>, skin: Skin) {
                 .into_any_element(),
         );
     }
-    if !p.local_only.is_empty() {
+    local_drafts(&p.local_only, body, skin);
+}
+
+fn local_drafts(drafts: &[LocalOnlyDraft], body: &mut Vec<AnyElement>, skin: Skin) {
+    if !drafts.is_empty() {
         body.push(
             section_label("local-drafts-title", "Drafts that stay local", skin, ON)
                 .into_any_element(),
         );
         body.push(
             card("local-only", "Drafts that stay local", skin)
-                .rows(p.local_only.iter().enumerate().map(|(i, d)| {
-                    item(
-                        ("skipped-draft", i).into(),
+                .rows(drafts.iter().enumerate().map(|(i, d)| {
+                    row(
+                        ("skipped-draft", i),
                         format!("{} · {}", d.location, d.reason),
-                        d.body.clone(),
+                        skin,
                     )
+                    .subtitle(d.body.clone())
+                    .frame()
+                    .test_support()
                 }))
                 .into_any_element(),
         );

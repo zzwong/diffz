@@ -189,8 +189,12 @@ read from Entire. You must confirm the preview in the window to publish.
 Choose **Continue to Review**. Check the account, repository, revision and
 text before confirming. File comments require a file at the reviewed head.
 Lines and ranges must be on the new side of one hunk. The preview lists drafts
-that stay local and explains why. You can send up to 100 findings at once.
-Entire can set a lower limit.
+that stay local and explains why. If all drafts stay local, add a summary or
+a finding on the reviewed head before you can confirm.
+
+You can send up to 100 findings at once. Entire can set a lower limit.
+Diffz limits the encoded request to 2 MiB, including the summary, comments
+and selected text, so it can check the full batch after a lost response.
 
 Diffz checks your account, the Change and its revisions before sending. If
 the head moved, choose **Refresh** and prepare a new preview. For findings,
@@ -200,11 +204,12 @@ the batch. Approval uses a separate request with the expected head.
 
 If the outbox shows **Result unknown**, choose **Reconcile**. This reads
 Entire without resending, even after a restart with publishing off. Diffz
-checks the saved review ID, summary and all findings across pages, or looks
-for one new approval by your account on the reviewed head. If the start
-response was lost, there is no review ID to check. Incomplete or ambiguous
-evidence leaves the operation unresolved and blocks another send for the
-same Change and account.
+checks the saved review ID, summary and all findings across pages. The
+review and every finding must identify your account. For approvals, diffz
+looks for one new approval by your account on the reviewed head with the
+same message. If the start response was lost, there is no review ID to
+check. Incomplete or ambiguous evidence leaves the operation unresolved
+and blocks another send for the same Change and account.
 
 ## Authentication and data routing
 

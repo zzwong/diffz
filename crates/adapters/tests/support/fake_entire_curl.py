@@ -111,6 +111,8 @@ if method == "POST":
         code = scenario.split("-")[-1]
         if code == "lost":
             sys.exit(52)
+        if code == "timeout":
+            sys.exit(28)  # CURLE_OPERATION_TIMEDOUT after sending the request
         problem(int(code), headers={"Retry-After": "1"})
     reply(json.dumps(result).encode(), 201 if step == "start" else 200)
 
