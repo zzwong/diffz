@@ -20,7 +20,7 @@ VENDOR = "gpui_platform_linux"
 TESTS = {
     "linux::wayland::client::activation_lifetime_tests::absent_environment_is_not_mutated_but_every_present_value_is_removed",
     "linux::wayland::client::activation_lifetime_tests::startup_token_is_consumed_only_by_the_first_toplevel",
-    "linux::wayland::window::external_activation_tests::external_submission_is_exact_and_once_without_a_diffz_size_limit",
+    "linux::wayland::window::external_activation_tests::external_submission_preserves_the_entire_token_once",
     "linux::wayland::window::external_activation_tests::invalid_or_unsupported_context_never_calls_the_sink",
 }
 

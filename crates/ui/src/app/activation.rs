@@ -3,13 +3,6 @@ use std::time::{Duration, Instant};
 
 const USE_BUDGET: Duration = Duration::from_secs(2);
 
-// Expired is deliberately distinct from Absent after dropping the token bytes.
-enum Context {
-    Absent,
-    Fresh(String),
-    Expired,
-}
-
 pub(super) struct ActivationPolicy {
     suppress_generic: bool,
 }
@@ -34,24 +27,15 @@ pub(super) fn activate_external(
     supported: bool,
     submit: impl FnOnce(String) -> bool,
 ) -> ActivationPolicy {
-    let context = match token {
-        None => Context::Absent,
-        Some(token) if now.saturating_duration_since(accepted_at) <= USE_BUDGET => {
-            Context::Fresh(token)
-        }
-        Some(_) => Context::Expired,
-    };
-    let suppress_generic = match context {
-        Context::Absent => false,
-        Context::Fresh(token) if supported => {
-            // Suppression is selected by capability, not the submission result.
-            // No retry or self-token follows a disappearing capability/rejection.
-            let _ = submit(token);
-            true
-        }
-        Context::Expired if supported => true,
-        Context::Fresh(_) | Context::Expired => false,
-    };
+    // A supplied token on a capable window rules out a second activation,
+    // even if it expired in the queue or submission fails.
+    let suppress_generic = supported && token.is_some();
+    if supported
+        && let Some(token) = token
+        && now.saturating_duration_since(accepted_at) <= USE_BUDGET
+    {
+        let _ = submit(token);
+    }
     ActivationPolicy { suppress_generic }
 }
 
