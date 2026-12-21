@@ -113,6 +113,53 @@ its Ubuntu 24.04 runner prerequisites. Isolated Xvfb screenshots with
 Lavapipe verified crisp text at normal scale and with
 `DIFFZ_DEBUG_MAGNIFY=2@100,100`.
 
+#### Headless real-GPU Linux session validation (#248)
+
+Checked on a release build of commit `ea0233b1` on `main` on x86_64 Linux
+(Fedora 44), Mutter `50.6` / GNOME Shell `50.6`, Mesa `26.2.5`, and an AMD GPU
+(`amdgpu`) inside isolated disposable headless compositor sessions
+(`1920x1080@60` virtual monitor):
+
+- **X11 (Mutter 50.6 + Xwayland, real `amdgpu`):**
+  - Idle `F01` window over 30 s measured `0.0%` CPU, `0.0` voluntary and
+    nonvoluntary context switches/s, and `0.0 ms` `drm-engine-gfx` idle delta
+    (`2.87 ms` total from initial paint, `66.43 MB` PSS), confirming the X11
+    frame-demand patch (#88, where the pre-patch `7e2dc6f` baseline on
+    Xwayland / `amdgpu` measured `60.13` voluntary csw/s; a direct `0.4.2`
+    `scripts/profile-linux.py` X11 run was not re-run).
+  - With Vulkan available, `/proc/<pid>/maps` mapped `libvulkan_radeon.so`
+    with zero `libEGL`, `libgallium`, or `libGLX` mappings.
+  - With Vulkan ICDs hidden (`VK_DRIVER_FILES=/nonexistent` and
+    `VK_ICD_FILENAMES=/nonexistent`), the window still opened and painted `F01`
+    via the GL fallback (`libEGL_mesa.so`, `libgallium-26.2.5.so`, `amdgpu`,
+    `0.0%` idle CPU, `0.0` csw/s).
+- **Wayland (GNOME Shell 50.6 headless, real `amdgpu`):**
+  - Startup with a genuine `xdg_activation_v1` token (minted by a Wayland test
+    client with a real `wl_keyboard.key` serial and app ID
+    `io.github.zzwong.Diffz`) transferred focus from the launcher window to
+    Diffz and painted `F01` on `amdgpu`.
+  - A second invocation handing off with a fresh genuine token returned
+    `handed_off` and immediately transferred focus from the active launcher
+    window back to the existing Diffz window.
+  - A handoff with a compositor-rejected token returned `handed_off` without
+    stealing focus from the active launcher window; a wire check
+    (`WAYLAND_DEBUG=1` with synthetic non-genuine tokens only) confirmed one
+    `xdg_activation_v1.activate` and zero `get_activation_token` calls for a
+    fresh token, zero `activate` and zero `get_activation_token` calls when
+    locally expired (`>2.4 s` after `accept`), and one `get_activation_token`
+    plus one `activate` call on a tokenless control handoff.
+  - With `DIFFZ_DEBUG_MAGNIFY=2@100,100`, magnified drag-selection copied the
+    aimed diff line (`line 4`, `LINE_04`), and clicking two horizontal offsets
+    inside the floating comment editor placed the caret at the aimed character
+    positions (`abcdefg1hijklmnop2qrstuvwxyz`).
+- **Known limits and pending items:** X11 checks ran under Xwayland inside
+  headless Mutter rather than an Xorg session, no physical display output was
+  attached, and the Wayland launcher was a test client rather than GNOME
+  Shell's own launcher. Optional #248 items (Wayland touchpad pinch with
+  `DIFFZ_PINCH_MAGNIFY=1` and a second Wayland compositor) were not run.
+  macOS 15+ Apple Silicon idle display-link verification (#247) remains
+  pending.
+
 ## Historical 0.3.14 upgrade
 
 The previous upgrade used GPUI Kit 0.11.0 with the 0.3.14 snapshot family.
