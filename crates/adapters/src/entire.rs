@@ -1867,6 +1867,7 @@ mod revision_tests {
                 json!({"base_sha": base, "merge_base_sha": null}),
                 json!({"merge_base_sha": ancestor}),
             ] {
+                detail["status"] = json!("open");
                 detail["base"] = json!("main");
                 detail["head_sha"] = json!(head);
                 let revisions = Revisions::read(&detail, |a, b| {
@@ -1890,8 +1891,12 @@ mod revision_tests {
                 json!("g".repeat(40)),
                 json!("f".repeat(64)),
             ] {
-                let mut detail =
-                    json!({"head_sha": "b".repeat(40), "base": "main", "base_sha": "a".repeat(40)});
+                let mut detail = json!({
+                    "status": "open",
+                    "head_sha": "b".repeat(40),
+                    "base": "main",
+                    "base_sha": "a".repeat(40)
+                });
                 detail[field] = invalid;
                 assert!(Revisions::read(&detail, |_, _| panic!("unexpected lookup")).is_err());
             }
@@ -1901,7 +1906,7 @@ mod revision_tests {
     #[test]
     fn merge_base_requires_two_resolved_commits_and_a_matching_hash_format() {
         let (base, head, ancestor) = ("a".repeat(40), "b".repeat(40), "c".repeat(40));
-        let detail = json!({"head_sha": head, "base": "main"});
+        let detail = json!({"status": "open", "head_sha": head, "base": "main"});
         for response in [
             json!({"mergeBaseSHA": ancestor}),
             json!({"mergeBaseSHA": ancestor, "resolvedSHAs": { "0": base, "1": head }}),
@@ -1913,10 +1918,16 @@ mod revision_tests {
             json!({"mergeBaseSHA": "c".repeat(64), "resolvedSHAs": [base, head]}),
             json!({"mergeBaseSHA": "z".repeat(40), "resolvedSHAs": [base, head]}),
         ] {
+            let mut called = false;
             assert!(
-                Revisions::read(&detail, |_, _| Ok(response.clone())).is_err(),
+                Revisions::read(&detail, |_, _| {
+                    called = true;
+                    Ok(response.clone())
+                })
+                .is_err(),
                 "{response}"
             );
+            assert!(called, "resolver was not invoked for {response}");
         }
     }
 }
