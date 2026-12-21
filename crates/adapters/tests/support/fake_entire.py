@@ -468,6 +468,18 @@ if path == CHANGE_PATH:
                    "identity": {"kind": "account", "account_id": None, "display_name": None,
                                 "avatar_url": None, "handles": None}},
               ]}
+    if SCENARIO.startswith("resolve-"):
+        detail.update(base_sha=None, merge_base_sha=None, base="release/work+test&more")
+        if SCENARIO == "resolve-missing":
+            detail["base_missing"] = True
+        if SCENARIO == "resolve-empty":
+            detail["base"] = ""
+        if SCENARIO == "resolve-bad-head":
+            detail["head_sha"] = "HEAD"
+        if SCENARIO == "resolve-base-conflict":
+            detail["base_sha"] = MOVED
+        if SCENARIO == "resolve-merge-conflict":
+            detail["merge_base_sha"] = MOVED
     if SCENARIO == "missing-branch":
         del detail["branch"]
     if SCENARIO == "bad-branch":
@@ -476,6 +488,28 @@ if path == CHANGE_PATH:
         del detail["branch"]
         detail["headBranch"] = "feature/head"
     response(detail)
+
+if path == "/api/v1/git/repos/" + REPO + "/merge-base":
+    if backend != "cell" or not SCENARIO.startswith("resolve-"):
+        die("unexpected merge-base request")
+    if query != {"commitA": ["release/work+test&more"], "commitB": [HEAD]}:
+        die("merge-base did not resolve the base branch against the exact head")
+    count = nth("merge-base")
+    if SCENARIO == "resolve-lag" and count == 1:
+        problem(404, "object-missing")
+    if SCENARIO == "resolve-lag" and count == 2:
+        problem(503, headers={"Retry-After": "0"})
+    tip = MOVED if SCENARIO == "resolve-moving-base" and count % 2 == 0 else BASE
+    if SCENARIO == "resolve-move-before-retry" and count > 1:
+        tip = MOVED
+    ancestor = MOVED if SCENARIO == "resolve-moving-merge" and count % 2 == 0 else MERGE
+    resolved = [tip, HEAD]
+    if SCENARIO == "resolve-wrong-head":
+        resolved[1] = MOVED
+    if SCENARIO == "resolve-short":
+        resolved.pop()
+    response({"mergeBaseSHA": ancestor, "resolvedSHAs": resolved})
+
 
 # A Change that moves while a replica lags is read again at its new head.
 HEADS = [HEAD, MOVED] if SCENARIO == "diff-lag-moving" else [HEAD]
@@ -633,6 +667,8 @@ if path == "/api/v1/git/repos/" + REPO + "/diff":
     if query.get("head", [None])[0] not in HEADS or dict(query, head=[HEAD]) != {"base": [MERGE], "head": [HEAD]}:
         die("diff did not use immutable comparison pins")
     count = nth("diff")
+    if SCENARIO == "resolve-move-before-retry" and count == 1:
+        problem(429, headers={"Retry-After": "0"})
     if SCENARIO == "diff-lag-once" and count == 1:
         problem(404, "object-missing")
     if SCENARIO == "diff-lag-moving" and query["head"] == [HEAD]:

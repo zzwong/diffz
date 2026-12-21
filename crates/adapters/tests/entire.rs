@@ -197,6 +197,7 @@ fn entire_capture_uses_processing_primary_and_frozen_refs_without_writes() {
     assert!(snapshot.verify_identity());
     let calls = std::fs::read_to_string(dir.path().join("calls.jsonl")).unwrap();
     assert!(!calls.contains("signature"));
+    assert!(!calls.contains("/merge-base"));
     let api: Vec<serde_json::Value> = calls
         .lines()
         .map(|s| serde_json::from_str(s).unwrap())
@@ -214,6 +215,115 @@ fn entire_capture_uses_processing_primary_and_frozen_refs_without_writes() {
         api.iter()
             .any(|v| v["api_origin"] == "https://aws-eu-west-1.api.entire.io")
     );
+}
+
+#[test]
+#[cfg(unix)]
+fn null_change_bases_pin_the_diff_sessions_and_raw_source() {
+    let (dir, reader) = fixture("resolve-open");
+    let snapshot = capture(&reader, CHANGE).unwrap();
+    assert!(snapshot.verify_identity());
+    assert_eq!(snapshot.patch.files.len(), 5);
+    assert_eq!(snapshot.overview.sessions.unwrap().rows.len(), 1);
+    let target = snapshot.remote.unwrap();
+    assert!(target.open);
+    assert_eq!(target.target_tip, "a".repeat(40));
+    assert_eq!(target.comparison_base, "c".repeat(40));
+    assert_eq!(target.head, "b".repeat(40));
+    for revision in [&target.head, &target.comparison_base] {
+        assert_eq!(
+            reader
+                .source(&target, "data.json", revision, Cancellation::default())
+                .unwrap(),
+            br#"{"value":2,"nested":{"x":3}}"#
+        );
+    }
+    let calls = calls_to(&dir, "/merge-base");
+    assert_eq!(calls.len(), 2);
+    for call in calls {
+        assert_eq!(
+            call["api_origin"],
+            target.entire.as_ref().unwrap().api_origin
+        );
+        assert!(call["args"][6].as_str().unwrap().ends_with(&format!(
+            "/merge-base?commitA=release%2Fwork%2Btest%26more&commitB={}",
+            target.head
+        )));
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn merge_base_retries_transient_failures_before_comparing() {
+    let (dir, reader) = fixture("resolve-lag");
+    capture(&reader, CHANGE).unwrap();
+    assert_eq!(calls_to(&dir, "/merge-base").len(), 4);
+    assert_eq!(calls_to(&dir, "/compare").len(), 1);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_resolved_base_move_before_a_diff_retry_restarts_capture() {
+    let (dir, reader) = fixture("resolve-move-before-retry");
+    let target = capture(&reader, CHANGE).unwrap().remote.unwrap();
+    assert_eq!(target.target_tip, "d".repeat(40));
+    assert_eq!(calls_to(&dir, "/compare").len(), 2);
+    assert_eq!(calls_to(&dir, "/diff?").len(), 2);
+}
+
+#[test]
+#[cfg(unix)]
+fn unresolved_or_conflicting_change_pins_stop_before_compare() {
+    for scenario in ["resolve-missing", "resolve-empty", "resolve-bad-head"] {
+        let (dir, reader) = fixture(scenario);
+        assert!(capture(&reader, CHANGE).is_err(), "{scenario}");
+        assert!(calls_to(&dir, "/merge-base").is_empty(), "{scenario}");
+        assert!(calls_to(&dir, "/compare").is_empty(), "{scenario}");
+    }
+    for scenario in [
+        "resolve-short",
+        "resolve-wrong-head",
+        "resolve-base-conflict",
+        "resolve-merge-conflict",
+    ] {
+        let (dir, reader) = fixture(scenario);
+        let error = capture(&reader, CHANGE).unwrap_err().to_string();
+        assert!(error.contains("merge-base"), "{scenario}: {error}");
+        assert_eq!(calls_to(&dir, "/merge-base").len(), 1);
+        assert!(calls_to(&dir, "/compare").is_empty(), "{scenario}");
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn on_demand_reads_recheck_both_resolved_bases() {
+    let (dir, reader) = fixture("resolve-open");
+    let target = capture(&reader, CHANGE).unwrap().remote.unwrap();
+    let cancel = Cancellation::default();
+    let findings = reader.findings(&target, cancel.clone()).unwrap();
+    let discussions = reader.discussions(&target, cancel.clone()).unwrap();
+    let approvals = reader.approvals(&target, cancel.clone()).unwrap();
+    let checkpoints = reader.checkpoints(&target, cancel.clone()).unwrap();
+    assert_eq!(findings.items.len(), 2);
+    assert_eq!(discussions.items.len(), 2);
+    assert_eq!(approvals.len(), 3);
+    assert_eq!(checkpoints.rows.len(), 2);
+    assert_eq!(calls_to(&dir, "/merge-base").len(), 10);
+
+    for scenario in ["resolve-moving-base", "resolve-moving-merge"] {
+        std::fs::write(dir.path().join("scenario"), scenario).unwrap();
+        for error in [
+            reader.findings(&target, cancel.clone()).unwrap_err(),
+            reader.discussions(&target, cancel.clone()).unwrap_err(),
+            reader.approvals(&target, cancel.clone()).unwrap_err(),
+            reader.checkpoints(&target, cancel.clone()).unwrap_err(),
+        ] {
+            assert!(
+                error.to_string().contains("Entire Change moved"),
+                "{scenario}: {error}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -656,6 +766,8 @@ fn whole_capture_rejects_identity_races_missing_pins_and_untrusted_placements() 
     for (scenario, fragment) in [
         ("moving", "moved throughout capture"),
         ("moving-base", "moved throughout capture"),
+        ("resolve-moving-base", "moved throughout capture"),
+        ("resolve-moving-merge", "moved throughout capture"),
         ("moving-parent", "moved throughout capture"),
         ("missing-pin", "/head_sha"),
         ("unknown-status", "lifecycle"),

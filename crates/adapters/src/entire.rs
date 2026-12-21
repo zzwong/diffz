@@ -847,16 +847,12 @@ impl EntireReader {
         {
             return Err("Entire's project Change and repository directory disagree on the repository placement".into());
         }
-        let endpoint = change_endpoint(&repository.placement, selected.number);
+        let read_change = || self.change_pins(login, &repository, &selected, a, cancel.clone());
         for _ in 0..3 {
-            let before = self.json(login, Some(&repository.origin), &endpoint, cancel.clone())?;
-            let pins = Pins::read(&before, &selected, a)?;
+            let (pins, _) = read_change()?;
             // A read that a lagging replica delays is sent again only while the
             // Change still has these pins; otherwise capture starts over.
-            let mut current = || -> Result<bool> {
-                let now = self.json(login, Some(&repository.origin), &endpoint, cancel.clone())?;
-                Ok(Pins::read(&now, &selected, a)? == pins)
-            };
+            let mut current = || Ok(read_change()?.0 == pins);
             let compare_endpoint = query(
                 &format!("/api/v1/git/repos/{}/compare", repository.placement),
                 &[
@@ -934,8 +930,8 @@ impl EntireReader {
             if cancel.cancelled() {
                 return Err("Entire capture was cancelled".into());
             }
-            let after = self.json(login, Some(&repository.origin), &endpoint, cancel.clone())?;
-            if Pins::read(&after, &selected, a)? != pins {
+            let (final_pins, after) = read_change()?;
+            if final_pins != pins {
                 continue;
             }
             if self.repository(login, a, &selected.repo, cancel.clone())? != repository {
@@ -1408,11 +1404,20 @@ struct Pins {
     status: String,
     parent: Option<Parent>,
 }
-impl Pins {
-    fn read(v: &Value, selected: &Selected, address: &TrailAddress) -> Result<Self> {
-        let id = text(v, "/id")?;
+impl EntireReader {
+    fn change_pins(
+        &self,
+        login: &Login,
+        repo: &Repository,
+        selected: &Selected,
+        address: &TrailAddress,
+        cancel: Cancellation,
+    ) -> Result<(Pins, Value)> {
+        let endpoint = change_endpoint(&repo.placement, selected.number);
+        let detail = self.json(login, Some(&repo.origin), &endpoint, cancel.clone())?;
+        let id = text(&detail, "/id")?;
         if !opaque_id(id)
-            || v["number"].as_u64() != Some(selected.number)
+            || detail["number"].as_u64() != Some(selected.number)
             || selected
                 .change_id
                 .as_ref()
@@ -1420,27 +1425,99 @@ impl Pins {
         {
             return Err("Entire returned a different Change identity".into());
         }
-        let parent = Parent::read(v, selected, address)?;
-        let base = text(v, "/base_sha")?;
-        let head = text(v, "/head_sha")?;
-        let merge_base = text(v, "/merge_base_sha")?;
-        if ![base, head, merge_base].into_iter().all(commit_id)
-            || base.len() != head.len()
-            || base.len() != merge_base.len()
-        {
-            return Err("Entire has not supplied a complete immutable Change snapshot; retry after indexing completes".into());
-        }
-        let status = text(v, "/status")?;
+        let parent = Parent::read(&detail, selected, address)?;
+        let status = text(&detail, "/status")?;
         if !matches!(status, "open" | "draft" | "closed" | "merged") {
             return Err("Entire returned an unsupported Change lifecycle status".into());
         }
-        Ok(Self {
+        let revisions =
+            self.change_revisions(login, &repo.origin, &repo.placement, &detail, cancel)?;
+        let pins = Pins {
             id: id.into(),
-            base: base.into(),
-            head: head.into(),
-            merge_base: merge_base.into(),
+            base: revisions.base,
+            head: revisions.head,
+            merge_base: revisions.merge_base,
             status: status.into(),
             parent,
+        };
+        Ok((pins, detail))
+    }
+
+    fn change_revisions(
+        &self,
+        login: &Login,
+        origin: &str,
+        placement: &str,
+        detail: &Value,
+        cancel: Cancellation,
+    ) -> Result<Revisions> {
+        Revisions::read(detail, |base, head| {
+            let endpoint = query(
+                &format!("/api/v1/git/repos/{placement}/merge-base"),
+                &[("commitA", base), ("commitB", head)],
+            );
+            self.json(login, Some(origin), &endpoint, cancel)
+        })
+    }
+}
+
+struct Revisions {
+    base: String,
+    head: String,
+    merge_base: String,
+}
+
+impl Revisions {
+    // Open Changes can name the base branch without pinning its tip or merge
+    // base. Resolve both together on each read so base-only movement is visible.
+    fn read(detail: &Value, resolve: impl FnOnce(&str, &str) -> Result<Value>) -> Result<Self> {
+        const INCOMPLETE: &str = "Entire has not supplied a complete immutable Change snapshot; retry after indexing completes";
+        let head = text(detail, "/head_sha")?;
+        if !commit_id(head) {
+            return Err(INCOMPLETE.into());
+        }
+        let valid = |sha: &str| sha.len() == head.len() && commit_id(sha);
+        let pin = |field: &str| match &detail[field] {
+            Value::Null => Ok(None),
+            Value::String(sha) if valid(sha) => Ok(Some(sha.as_str())),
+            _ => Err(INCOMPLETE),
+        };
+        let base = pin("base_sha")?;
+        let merge_base = pin("merge_base_sha")?;
+        if let (Some(base), Some(merge_base)) = (base, merge_base) {
+            return Ok(Self {
+                base: base.into(),
+                head: head.into(),
+                merge_base: merge_base.into(),
+            });
+        }
+
+        let branch = text(detail, "/base")?;
+        if detail["base_missing"] == true
+            || branch.trim().is_empty()
+            || branch.chars().any(char::is_control)
+        {
+            return Err(INCOMPLETE.into());
+        }
+        let response = resolve(branch, head)?;
+        let Some([Value::String(tip), Value::String(resolved_head)]) =
+            response["resolvedSHAs"].as_array().map(Vec::as_slice)
+        else {
+            return Err("Entire returned an invalid merge-base response".into());
+        };
+        let ancestor = text(&response, "/mergeBaseSHA")?;
+        if !valid(tip)
+            || !valid(ancestor)
+            || resolved_head != head
+            || base.is_some_and(|sha| sha != tip)
+            || merge_base.is_some_and(|sha| sha != ancestor)
+        {
+            return Err("Entire returned inconsistent merge-base revisions".into());
+        }
+        Ok(Self {
+            base: tip.clone(),
+            head: head.into(),
+            merge_base: ancestor.into(),
         })
     }
 }
@@ -1764,6 +1841,75 @@ impl ReviewChoices for EntireChoices {
     }
     fn open(&self, index: usize, cancel: Cancellation) -> Result<Snapshot> {
         self.reader.snapshot_choice(&self.choices, index, cancel)
+    }
+}
+
+#[cfg(test)]
+mod revision_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn missing_and_partial_pins_resolve_against_the_exact_head() {
+        for length in [40, 64] {
+            let (base, head, ancestor) =
+                ("a".repeat(length), "b".repeat(length), "c".repeat(length));
+            for mut detail in [
+                json!({}),
+                json!({"base_sha": base, "merge_base_sha": null}),
+                json!({"merge_base_sha": ancestor}),
+            ] {
+                detail["base"] = json!("main");
+                detail["head_sha"] = json!(head);
+                let revisions = Revisions::read(&detail, |a, b| {
+                    assert_eq!((a, b), ("main", head.as_str()));
+                    Ok(json!({"mergeBaseSHA": ancestor, "resolvedSHAs": [base, head]}))
+                })
+                .unwrap();
+                assert_eq!(revisions.head, head);
+                assert_eq!(revisions.base, base);
+                assert_eq!(revisions.merge_base, ancestor);
+            }
+        }
+    }
+
+    #[test]
+    fn malformed_detail_pins_are_never_treated_as_absent() {
+        for field in ["base_sha", "head_sha", "merge_base_sha"] {
+            for invalid in [
+                json!(""),
+                json!(42),
+                json!("g".repeat(40)),
+                json!("f".repeat(64)),
+            ] {
+                let mut detail =
+                    json!({"head_sha": "b".repeat(40), "base": "main", "base_sha": "a".repeat(40)});
+                detail[field] = invalid;
+                assert!(Revisions::read(&detail, |_, _| panic!("unexpected lookup")).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn merge_base_requires_two_resolved_commits_and_a_matching_hash_format() {
+        let (base, head, ancestor) = ("a".repeat(40), "b".repeat(40), "c".repeat(40));
+        let detail = json!({"head_sha": head, "base": "main"});
+        for response in [
+            json!({"mergeBaseSHA": ancestor}),
+            json!({"mergeBaseSHA": ancestor, "resolvedSHAs": { "0": base, "1": head }}),
+            json!({"mergeBaseSHA": ancestor, "resolvedSHAs": [base, head, head]}),
+            json!({"mergeBaseSHA": ancestor, "resolvedSHAs": [null, head]}),
+            json!({"mergeBaseSHA": ancestor, "resolvedSHAs": ["z".repeat(40), head]}),
+            json!({"mergeBaseSHA": ancestor, "resolvedSHAs": ["a".repeat(64), head]}),
+            json!({"resolvedSHAs": [base, head]}),
+            json!({"mergeBaseSHA": "c".repeat(64), "resolvedSHAs": [base, head]}),
+            json!({"mergeBaseSHA": "z".repeat(40), "resolvedSHAs": [base, head]}),
+        ] {
+            assert!(
+                Revisions::read(&detail, |_, _| Ok(response.clone())).is_err(),
+                "{response}"
+            );
+        }
     }
 }
 
