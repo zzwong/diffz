@@ -49,6 +49,8 @@ const LOG_LIMIT: u64 = 1024 * 1024;
 pub struct Writes {
     pub github: bool,
     pub gitlab: bool,
+    #[serde(default)]
+    pub allow_entire_writes: bool,
 }
 /// `request` is `None` when the invocation named no source; the window then only comes forward.
 #[derive(Serialize, Deserialize)]
@@ -456,6 +458,8 @@ fn missing_write_flag(asked: Writes, granted: Writes) -> Option<&'static str> {
         Some("--allow-github-writes")
     } else if asked.gitlab && !granted.gitlab {
         Some("--allow-gitlab-writes")
+    } else if asked.allow_entire_writes && !granted.allow_entire_writes {
+        Some("--allow-entire-writes")
     } else {
         None
     }
@@ -1039,15 +1043,28 @@ mod tests {
     #[test]
     fn requests_needing_writes_the_window_lacks_are_refused() {
         let dir = tempfile::tempdir().unwrap();
+        let legacy: Writes = serde_json::from_str(r#"{"github":true,"gitlab":true}"#).unwrap();
+        assert_eq!(
+            missing_write_flag(
+                Writes {
+                    allow_entire_writes: true,
+                    ..legacy
+                },
+                legacy
+            ),
+            Some("--allow-entire-writes")
+        );
         let granted = Writes {
             github: true,
             gitlab: false,
+            ..Writes::default()
         };
         let listener = Listener::bind(dir.path(), granted).unwrap();
         let server = serve(listener, vec![Ok(())]);
         let gitlab = Writes {
             github: false,
             gitlab: true,
+            ..Writes::default()
         };
         let Outcome::Refused(error) =
             send(dir.path(), Some(&request()), gitlab, &mut None).unwrap()

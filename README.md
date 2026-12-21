@@ -85,7 +85,7 @@ steps, CMake requirements, and macOS app bundle instructions.
 diffz                                  # open Home
 diffz owner/repo#123                   # GitHub pull request (or full URL)
 diffz group/project!123                # GitLab merge request (or full URL)
-diffz https://entire.com/et/acme/-/trails/42/changes/widget/7  # Entire Change (read-only)
+diffz https://entire.com/et/acme/-/trails/42/changes/widget/7  # Entire Change
 diffz https://github.com/owner/repo/compare/v1.0...v2.0        # ref compare (read-only)
 diffz change.patch                     # unified diff file
 diffz --git /repo --base main --head HEAD  # base...head between any two revisions
@@ -162,10 +162,10 @@ table.
 ## Publishing reviews
 
 Comments and review summaries stay local drafts until you publish them. Start
-diffz with `--allow-github-writes` for GitHub or `--allow-gitlab-writes` for
-GitLab, then open **Review** (**Preview Review** in the File menu) and confirm
-the **Review preview** panel before anything leaves the machine. Entire Changes
-and ref comparisons are read-only; local drafts can still be exported.
+diffz with `--allow-github-writes` for GitHub, `--allow-gitlab-writes` for
+GitLab, or `--allow-entire-writes` for [Entire](docs/entire.md#publishing).
+Open **Review** (**Preview Review** in the File menu) and confirm the preview
+to send it. Ref comparisons remain read-only. You can export local drafts.
 
 Click `+` in the gutter or press `C` to draft a comment on selected lines (or
 the whole file when none are selected). The Markdown composer includes a

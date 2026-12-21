@@ -184,6 +184,7 @@ fn outbox_entry(state: OutboxState) -> OutboxEntry {
             verdict: Verdict::Approve,
             summary: String::new(),
             comments: Vec::new(),
+            local_only: Vec::new(),
             fingerprint: "fp".into(),
         },
         state,

@@ -269,6 +269,14 @@ fn entire_v0_4_2_snapshot_resumes_and_reopens_with_the_same_id() {
         !dir.path().join("calls.jsonl").exists(),
         "resume is offline"
     );
+    assert!(
+        !resumed
+            .snapshot
+            .overview
+            .notices
+            .iter()
+            .any(|n| n.text().contains("read-only in Diffz"))
+    );
     // The saved session lines stay where v0.4.2 put them, and no Sessions tab repeats them.
     assert!(resumed.snapshot.verify_identity());
     assert!(resumed.snapshot.overview.sessions.is_none());

@@ -86,7 +86,7 @@ fn malformed_or_ambiguous_entire_urls_never_become_remote_commands() {
 }
 
 #[test]
-fn entire_provider_has_no_publication_transport() {
+fn entire_review_rules_require_a_reader_and_never_offer_request_changes() {
     let provider = EntireProvider::new(None);
     assert!(provider.accepts(CHANGE));
     assert!(provider.remote().is_err());
@@ -99,14 +99,14 @@ fn entire_provider_has_no_publication_transport() {
     );
     let rules = provider.rules();
     assert_eq!(rules.id(), ProviderId::ENTIRE);
-    assert_eq!(rules.write_flag(), "");
+    assert_eq!(rules.write_flag(), "--allow-entire-writes");
+    assert!(rules.supports(Verdict::Approve));
+    assert!(rules.supports(Verdict::Comment));
     assert!(
         rules
-            .read_only_reason()
-            .unwrap()
-            .contains("Local drafts and exports")
+            .check(Verdict::RequestChanges, "summary", &[])
+            .is_err()
     );
-    assert!(!rules.supports(Verdict::Approve));
     assert!(!rules.supports(Verdict::RequestChanges));
 }
 

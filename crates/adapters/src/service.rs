@@ -66,6 +66,14 @@ impl Services {
         Self::new_with_providers(state, writes, false)
     }
     pub fn new_with_providers(state: &Path, writes: bool, gitlab_writes: bool) -> Result<Self> {
+        Self::with_write_permissions(state, writes, gitlab_writes, false)
+    }
+    pub fn with_write_permissions(
+        state: &Path,
+        writes: bool,
+        gitlab_writes: bool,
+        allow_entire_writes: bool,
+    ) -> Result<Self> {
         let store = Arc::new(Store::open(state)?);
         let nonce = format!(
             "{}-{}",
@@ -102,7 +110,7 @@ impl Services {
             writes,
         );
         services.register(Arc::new(GitlabProvider::new(glab)), gitlab_writes);
-        services.register(Arc::new(EntireProvider::new(entire)), false);
+        services.register(Arc::new(EntireProvider::new(entire)), allow_entire_writes);
         Ok(services)
     }
     /// Adds a provider; one registered later for the same id takes the place of the first.
@@ -111,10 +119,9 @@ impl Services {
         self.outboxes.remove(&rules.id());
         if writes
             && rules.read_only_reason().is_none()
-            && let Ok(remote) = provider.remote()
+            && let Ok(outbox) = provider.outbox(self.store.clone())
         {
-            self.outboxes
-                .insert(rules.id(), Outbox::new(self.store.clone(), rules, remote));
+            self.outboxes.insert(rules.id(), outbox);
         }
         self.providers.push(provider);
     }
@@ -157,7 +164,21 @@ impl Services {
             return Err("read cancelled".into());
         }
         let snapshot = match request {
-            OpenRequest::Resume(id) => self.store.snapshot(&id)?,
+            OpenRequest::Resume(id) => {
+                let mut snapshot = self.store.snapshot(&id)?;
+                if snapshot
+                    .remote
+                    .as_ref()
+                    .is_some_and(|t| t.provider == ProviderId::ENTIRE)
+                {
+                    // Older snapshots saved a launch-independent publication notice.
+                    snapshot.overview.notices.retain(|n| {
+                        !n.text()
+                            .starts_with("Entire Trails are read-only in Diffz.")
+                    });
+                }
+                snapshot
+            }
             OpenRequest::Fixture(id) => {
                 let mut snapshot = Snapshot::with_origin(
                     format!("Fixture {id} · offline"),
@@ -924,8 +945,10 @@ impl WorkbenchServices for Services {
             summary,
         )
         .map_err(|e| ServiceError::from(e.to_string()))?;
+        let phase =
+            (target.provider == ProviderId::ENTIRE).then(|| crate::entire::publish::phase(&p));
         self.store
-            .insert_prepared(&p, &*rules)
+            .insert_prepared_with_phase(&p, &*rules, phase)
             .map_err(ServiceError::from)?;
         Ok(p)
     }
@@ -951,7 +974,8 @@ impl WorkbenchServices for Services {
         let entry = self.store.operation(&id).map_err(ServiceError::from)?;
         // Reconciliation only reads, so it remains available when publication is disabled.
         let provider = self.provider_for(&entry.prepared.target.provider)?;
-        Outbox::new(self.store.clone(), provider.rules(), provider.remote()?)
+        provider
+            .outbox(self.store.clone())?
             .reconcile(&id)
             .map_err(Into::into)
     }
@@ -1558,7 +1582,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let mut services = Services::new(directory.path(), false).unwrap();
         let rules = services.provider(&ProviderId::ENTIRE).unwrap();
-        assert!(rules.read_only_reason().is_some());
+        assert_eq!(rules.write_flag(), "--allow-entire-writes");
         assert!(!services.writes_enabled_for(&ProviderId::ENTIRE));
         // Pin the missing-helper case without mutating PATH in a parallel test process.
         services.register(Arc::new(EntireProvider::new(None)), true);

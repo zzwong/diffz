@@ -111,6 +111,13 @@ pub trait ReviewProvider: Send + Sync {
         BlobRead::Unavailable("Hosted reviews do not provide file bytes.".into())
     }
     fn remote(&self) -> Result<Arc<dyn ReviewRemote>>;
+    fn outbox(&self, store: Arc<crate::store::Store>) -> Result<crate::outbox::Outbox> {
+        Ok(crate::outbox::Outbox::new(
+            store,
+            self.rules(),
+            self.remote()?,
+        ))
+    }
     /// A compare's releases and the warnings reading them raised; nothing for other targets.
     fn releases(
         &self,

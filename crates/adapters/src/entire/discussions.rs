@@ -164,6 +164,16 @@ impl EntireReader {
         target: &RemoteTarget,
         cancel: Cancellation,
     ) -> Result<Scope> {
+        let mut scope = self.routed_scope(target, cancel.clone())?;
+        let detail = self.validated_change(&scope, target, cancel)?;
+        scope.branch = change_branch(&detail);
+        Ok(scope)
+    }
+    pub(super) fn routed_scope(
+        &self,
+        target: &RemoteTarget,
+        cancel: Cancellation,
+    ) -> Result<Scope> {
         if target.provider != ProviderId::ENTIRE {
             return Err("This review is not an Entire Change".into());
         }
@@ -186,17 +196,14 @@ impl EntireReader {
         {
             return Err("Entire repository placement changed; reopen the Trail".into());
         }
-        let mut scope = Scope {
+        Ok(Scope {
             login,
             origin: repo.origin,
             endpoint: change_endpoint(&repo.placement, target.pr),
             placement: repo.placement,
             change: entire.change_id.clone(),
             branch: None,
-        };
-        let detail = self.validated_change(&scope, target, cancel)?;
-        scope.branch = change_branch(&detail);
-        Ok(scope)
+        })
     }
     pub(super) fn finish_change_read(
         &self,
@@ -207,7 +214,7 @@ impl EntireReader {
         self.validated_change(scope, target, cancel)?;
         Ok(())
     }
-    fn validated_change(
+    pub(super) fn validated_change(
         &self,
         scope: &Scope,
         target: &RemoteTarget,
@@ -222,8 +229,7 @@ impl EntireReader {
             &scope.endpoint,
             cancel.clone(),
         )?;
-        const MOVED: &str =
-            "Entire Change moved; refresh the snapshot before reading more about it";
+        const MOVED: &str = "Entire Change moved. Refresh to verify the Change, base and head.";
         if value["id"].as_str() != Some(&scope.change)
             || value["number"].as_u64() != Some(target.pr)
             || value["head_sha"].as_str() != Some(&target.head)
@@ -257,7 +263,7 @@ pub(super) struct Scope {
     pub(super) login: Login,
     pub(super) origin: String,
     pub(super) endpoint: String,
-    placement: String,
+    pub(super) placement: String,
     pub(super) change: String,
     pub(super) branch: Option<String>,
 }

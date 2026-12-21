@@ -536,8 +536,18 @@ impl Workbench {
         let Some(a) = &self.active else { return };
         let services = self.services.clone();
         let id = a.snapshot.id.clone();
-        let drafts = a.drafts.iter().filter(|d| !d.published).cloned().collect();
         let verdict = self.verdict_in_force();
+        let standalone = verdict == Verdict::Approve
+            && a.snapshot
+                .remote
+                .as_ref()
+                .is_some_and(|t| t.provider == ProviderId::ENTIRE);
+        let drafts = a
+            .drafts
+            .iter()
+            .filter(|d| !standalone && !d.published)
+            .cloned()
+            .collect();
         let summary = self.summary_input.read(cx).value().to_string();
         self.prepared = None;
         self.busy = true;
@@ -548,11 +558,20 @@ impl Workbench {
             let _ = this.update(cx, |app, cx| {
                 app.busy = false;
                 match result {
-                    Ok(p) => {
+                    Ok(p)
+                        if app.panel == Panel::Preview
+                            && app
+                                .active
+                                .as_ref()
+                                .is_some_and(|a| a.snapshot.id == p.snapshot)
+                            && app.verdict_in_force() == p.verdict
+                            && app.summary_input.read(cx).value().as_str() == p.summary =>
+                    {
                         app.prepared = Some(p);
                         app.status =
                             "Payload frozen. Review each item; nothing has gone out.".into()
                     }
+                    Ok(_) => app.status = "The review changed. Prepare another preview.".into(),
                     Err(e) => app.status = e.message,
                 }
                 cx.notify();
@@ -590,6 +609,17 @@ impl Workbench {
         let Some(p) = self.prepared.clone() else {
             return;
         };
+        if self.panel != Panel::Preview
+            || !self.services.writes_enabled_for(&p.target.provider)
+            || self
+                .active
+                .as_ref()
+                .is_none_or(|a| a.snapshot.id != p.snapshot)
+            || self.verdict_in_force() != p.verdict
+            || self.summary_input.read(cx).value().as_str() != p.summary
+        {
+            return;
+        }
         let services = self.services.clone();
         self.busy = true;
         cx.spawn(async move |this, cx| {
@@ -635,10 +665,20 @@ impl Workbench {
                 app.busy = false;
                 match r {
                     Ok(entry) => {
-                        app.status = format!(
-                            "Reconciliation: {:?}. No resend was attempted.",
-                            entry.state
-                        );
+                        app.status = if entry.state == OutboxState::UnknownOutcome {
+                            format!(
+                                "Result unknown. {}",
+                                entry
+                                    .diagnostic
+                                    .as_deref()
+                                    .unwrap_or("No resend was attempted.")
+                            )
+                        } else {
+                            format!(
+                                "Reconciliation: {:?}. No resend was attempted.",
+                                entry.state
+                            )
+                        };
                         app.mark_confirmed_drafts_published(&entry);
                     }
                     Err(e) => app.status = e.message,
@@ -650,3 +690,6 @@ impl Workbench {
         .detach();
     }
 }
+
+#[cfg(all(test, unix))]
+mod entire_tests;

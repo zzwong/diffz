@@ -47,6 +47,15 @@ pub struct PreparedComment {
     pub line: u32,
     #[serde(default)]
     pub file_level: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_text: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalOnlyDraft {
+    pub draft: DraftId,
+    pub location: String,
+    pub reason: String,
+    pub body: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PreparedReview {
@@ -56,6 +65,8 @@ pub struct PreparedReview {
     pub verdict: Verdict,
     pub summary: String,
     pub comments: Vec<PreparedComment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub local_only: Vec<LocalOnlyDraft>,
     pub fingerprint: String,
 }
 impl PreparedReview {
@@ -98,15 +109,18 @@ impl PreparedReview {
         if target.pending_review {
             return Err(fail("another pending review exists; handle it separately"));
         }
-        if verdict != Verdict::Approve && summary.trim().is_empty() {
+        let entire = target.provider == ProviderId::ENTIRE;
+        if !entire && verdict != Verdict::Approve && summary.trim().is_empty() {
             return Err(fail("this verdict needs a summary"));
         }
-        if summary.len() > 64 * 1024 || drafts.len() > 100 {
+        if summary.len() > 64 * 1024 || (!entire && drafts.len() > 100) {
             return Err(fail("summary or batch is beyond safety limits"));
         }
         let mut comments = vec![];
+        let mut local_only = vec![];
         let mut ids = std::collections::HashSet::new();
-        for d in drafts {
+        let standalone = entire && verdict == Verdict::Approve;
+        for d in drafts.into_iter().filter(|_| !standalone) {
             let is_file_level = d.is_file_level();
             if !ids.insert(d.id.clone()) {
                 return Err(fail("duplicate local draft"));
@@ -119,6 +133,30 @@ impl PreparedReview {
             if !d.is_saved() {
                 return Err(fail("save every selected draft before continuing"));
             }
+            let selected_text = if entire {
+                match finding_text(s, &d) {
+                    Ok(text) => text,
+                    Err(reason) => {
+                        let path = s
+                            .file(&d.file)
+                            .map_or_else(|| d.file.0.clone(), |f| f.display_path());
+                        let span = if is_file_level {
+                            "file".to_owned()
+                        } else {
+                            d.side.span(d.start_line, d.line)
+                        };
+                        local_only.push(LocalOnlyDraft {
+                            draft: d.id,
+                            location: format!("{path} · {span}"),
+                            reason: reason.into(),
+                            body: d.body,
+                        });
+                        continue;
+                    }
+                }
+            } else {
+                None
+            };
             if d.body.trim().is_empty() || d.body.len() > 64 * 1024 {
                 return Err(fail("empty or oversized draft body"));
             }
@@ -132,7 +170,11 @@ impl PreparedReview {
             }
             let path = f.path().utf8().map_err(ReviewError)?.to_owned();
             let position = rules.position(&target, f, &d)?;
+            if comments.len() >= 100 {
+                return Err(fail("a batch can contain at most 100 findings"));
+            }
             comments.push(PreparedComment {
+                selected_text,
                 position,
                 draft: d.id,
                 version: d.version,
@@ -144,6 +186,12 @@ impl PreparedReview {
                 line: d.line,
             });
         }
+        if entire && verdict == Verdict::Comment && comments.is_empty() && summary.trim().is_empty()
+        {
+            return Err(fail(
+                "add a summary or a finding on a file at the reviewed head",
+            ));
+        }
         let mut p = Self {
             id,
             snapshot: s.id.clone(),
@@ -151,6 +199,7 @@ impl PreparedReview {
             verdict,
             summary,
             comments,
+            local_only,
             fingerprint: String::new(),
         };
         p.fingerprint = p.compute_fingerprint(rules);
@@ -174,6 +223,54 @@ impl PreparedReview {
         rules.id() == self.target.provider && self.fingerprint == self.compute_fingerprint(rules)
     }
 }
+/// Only the frozen patch can supply an Entire anchor. Patch rows store the
+/// line ending separately, so joining their text normalizes CRLF without
+/// appending a terminator after the selection.
+fn finding_text(snapshot: &Snapshot, draft: &Draft) -> Result<Option<String>, &'static str> {
+    let file = snapshot
+        .file(&draft.file)
+        .ok_or("file absent from the snapshot")?;
+    if file.kind == crate::patch::ChangeKind::Deleted {
+        return Err("file absent at the reviewed head");
+    }
+    let path = file
+        .new_path
+        .as_ref()
+        .ok_or("file absent at the reviewed head")?;
+    path.utf8().map_err(|_| "file path is not UTF-8")?;
+    if draft.side == Side::Left {
+        return Err("removed line or base-side selection");
+    }
+    if draft.body.trim().is_empty() || draft.body.len() > 64 * 1024 {
+        return Err("empty or oversized finding");
+    }
+    if draft.is_file_level() {
+        return Ok(None);
+    }
+    if !file.eligible(Side::Right, draft.start_line, draft.line) {
+        return Err("range is outside a single reviewed hunk");
+    }
+    let mut text = String::new();
+    let mut expected = draft.start_line;
+    for row in file.hunks.iter().flat_map(|h| h.rows.iter()) {
+        if row.number(Side::Right) != Some(expected) {
+            continue;
+        }
+        if expected != draft.start_line {
+            text.push('\n');
+        }
+        text.push_str(row.text());
+        if text.len() > 65536 {
+            return Err("selected text exceeds 64 KiB");
+        }
+        if expected == draft.line {
+            return Ok(Some(text));
+        }
+        expected += 1;
+    }
+    Err("selected text missing from the reviewed head")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OutboxState {
     Prepared,

@@ -7,7 +7,10 @@ use crate::{
     },
     theme::{Ground, Ink, Skin},
 };
-use diffz_core::review::{OutboxState, Verdict};
+use diffz_core::{
+    domain::ProviderId,
+    review::{OutboxState, PreparedReview, Verdict},
+};
 use gpui_kit::component::input::{IndentInline, OutdentInline};
 use gpui_kit::{prelude::*, *};
 
@@ -16,12 +19,18 @@ const ON: Ground = Ground::Raised;
 impl Workbench {
     /// The verdicts the review's provider takes. A choice it cannot take is left out rather
     /// than drawn dead.
-    fn offered_verdicts(&self) -> Vec<(Verdict, &'static str)> {
-        let provider = self
+    pub(crate) fn offered_verdicts(&self) -> Vec<(Verdict, &'static str)> {
+        let target = self
             .active
             .as_ref()
-            .and_then(|a| a.snapshot.remote.as_ref())
-            .and_then(|t| self.services.provider(&t.provider));
+            .and_then(|a| a.snapshot.remote.as_ref());
+        if target.is_some_and(|t| t.provider == ProviderId::ENTIRE) {
+            return vec![
+                (Verdict::Comment, "Publish findings"),
+                (Verdict::Approve, "Approve"),
+            ];
+        }
+        let provider = target.and_then(|t| self.services.provider(&t.provider));
         [
             (Verdict::Comment, "Comment"),
             (Verdict::Approve, "Approve"),
@@ -89,12 +98,21 @@ impl Workbench {
             .as_ref()
             .and_then(|a| a.snapshot.remote.as_ref())
             .and_then(|t| self.services.provider(&t.provider));
+        let entire = self
+            .active
+            .as_ref()
+            .and_then(|a| a.snapshot.remote.as_ref())
+            .is_some_and(|t| t.provider == ProviderId::ENTIRE);
+        let off = entire && !self.services.writes_enabled_for(&ProviderId::ENTIRE);
         if let Some(reason) = provider
             .as_ref()
             .and_then(|p| p.read_only_reason().map(str::to_owned))
+            .or_else(|| off.then(|| {
+                "Entire publishing is unavailable. Relaunch with --allow-entire-writes and make sure entire and curl are installed. Local drafts and export remain available.".to_owned()
+            }))
         {
             body.push(
-                notice("preview-read-only", NoticeTone::Neutral, reason, skin)
+                notice("preview-read-only", NoticeTone::Neutral, reason, skin).test_support()
                     .on(ON)
                     .into_any_element(),
             );
@@ -133,7 +151,11 @@ impl Workbench {
             div()
                 .ty(Ty::Body)
                 .text_color(skin.ink(Ink::Muted, skin.ground(ON)))
-                .child("Write a review summary. Inspect all comments before you publish.")
+                .child(if entire {
+                    "Choose an action and review exactly what will go to Entire."
+                } else {
+                    "Write a review summary. Inspect all comments before you publish."
+                })
                 .into_any_element(),
         );
         let pending = self
@@ -211,6 +233,13 @@ impl Workbench {
                         .ty(Ty::Caption)
                         .text_color(skin.ink(Ink::Muted, skin.ground(ON)))
                         .child(match pending {
+                            _ if entire && self.verdict_in_force() == Verdict::Approve => {
+                                "Approval leaves all draft findings local.".to_owned()
+                            }
+                            _ if entire => {
+                                "Add a summary, findings, or both. Check which drafts stay local."
+                                    .to_owned()
+                            }
                             0 => "Nothing local yet; only the summary forms the review".to_owned(),
                             1 => "1 local comment is part of the review".to_owned(),
                             n => format!("{n} local comments join the review"),
@@ -220,62 +249,66 @@ impl Workbench {
                 .into_any_element(),
         );
         if let Some(p) = &self.prepared {
-            body.push(
-                card("prepared-review", "Prepared review", skin)
-                    .row(facts(
-                        "prepared-repository",
-                        "Repository",
-                        format!(
-                            "{} / {} · Review #{}",
-                            p.target.repository.owner, p.target.repository.name, p.target.pr
-                        ),
-                        skin,
-                    ))
-                    .row(facts(
-                        "prepared-account",
-                        "Account",
-                        format!("{} @ {}", p.target.account, p.target.repository.host),
-                        skin,
-                    ))
-                    .row(facts(
-                        "prepared-commit",
-                        "Reviewed commit",
-                        p.target.head.to_string(),
-                        skin,
-                    ))
-                    .row(facts(
-                        "prepared-verdict",
-                        "Verdict",
-                        format!("{:?}", p.verdict),
-                        skin,
-                    ))
-                    .row(facts(
-                        "prepared-fingerprint",
-                        "Fingerprint",
-                        p.fingerprint.to_string(),
-                        skin,
-                    ))
-                    .row(row("prepared-summary", "Summary", skin).subtitle(p.summary.clone()))
-                    .into_any_element(),
-            );
-            if !p.comments.is_empty() {
+            if p.target.provider == ProviderId::ENTIRE {
+                entire_preview(p, body, skin);
+            } else {
                 body.push(
-                    card("prepared-comments", "Local comments", skin)
-                        .rows(p.comments.iter().enumerate().map(|(ix, c)| {
-                            row(
-                                ("prepared-comment", ix),
-                                format!(
-                                    "{} · {} · {}",
-                                    ix + 1,
-                                    c.path,
-                                    c.side.span(c.start_line, c.line)
-                                ),
-                                skin,
-                            )
-                            .subtitle(c.body.clone())
-                        }))
+                    card("prepared-review", "Prepared review", skin)
+                        .row(facts(
+                            "prepared-repository",
+                            "Repository",
+                            format!(
+                                "{} / {} · Review #{}",
+                                p.target.repository.owner, p.target.repository.name, p.target.pr
+                            ),
+                            skin,
+                        ))
+                        .row(facts(
+                            "prepared-account",
+                            "Account",
+                            format!("{} @ {}", p.target.account, p.target.repository.host),
+                            skin,
+                        ))
+                        .row(facts(
+                            "prepared-commit",
+                            "Reviewed commit",
+                            p.target.head.to_string(),
+                            skin,
+                        ))
+                        .row(facts(
+                            "prepared-verdict",
+                            "Verdict",
+                            format!("{:?}", p.verdict),
+                            skin,
+                        ))
+                        .row(facts(
+                            "prepared-fingerprint",
+                            "Fingerprint",
+                            p.fingerprint.to_string(),
+                            skin,
+                        ))
+                        .row(row("prepared-summary", "Summary", skin).subtitle(p.summary.clone()))
                         .into_any_element(),
                 );
+                if !p.comments.is_empty() {
+                    body.push(
+                        card("prepared-comments", "Local comments", skin)
+                            .rows(p.comments.iter().enumerate().map(|(ix, c)| {
+                                row(
+                                    ("prepared-comment", ix),
+                                    format!(
+                                        "{} · {} · {}",
+                                        ix + 1,
+                                        c.path,
+                                        c.side.span(c.start_line, c.line)
+                                    ),
+                                    skin,
+                                )
+                                .subtitle(c.body.clone())
+                            }))
+                            .into_any_element(),
+                    );
+                }
             }
             let provider = self.services.provider(&p.target.provider);
             let host = provider
@@ -302,7 +335,16 @@ impl Workbench {
             }
             let send = button(
                 "publish-exact",
-                format!("Send This Review Unchanged to {host}"),
+                if entire {
+                    if p.verdict == Verdict::Approve {
+                        "Confirm approval on Entire"
+                    } else {
+                        "Confirm and publish findings on Entire"
+                    }
+                    .to_owned()
+                } else {
+                    format!("Send This Review Unchanged to {host}")
+                },
                 skin,
             )
             .style(ButtonStyle::Primary)
@@ -454,9 +496,10 @@ impl Workbench {
             notice(
                 "outbox-note",
                 NoticeTone::Neutral,
-                "Unknown outcomes need reconciliation before any retry. Reconciliation reads only the original provider. Zero or multiple matches leave the result unknown.",
+                "Reconcile checks the original provider without resending. Zero or multiple matches leave the result unknown.",
                 skin,
             )
+            .test_support()
             .on(ON)
             .into_any_element(),
         );
@@ -467,7 +510,7 @@ impl Workbench {
                 OutboxState::Confirmed => (Status::Done, NoticeTone::Ok, "Confirmed"),
                 OutboxState::Rejected => (Status::Failed, NoticeTone::Danger, "Rejected"),
                 OutboxState::UnknownOutcome => {
-                    (Status::Stale, NoticeTone::Warning, "Unknown outcome")
+                    (Status::Stale, NoticeTone::Warning, "Result unknown")
                 }
             };
             let target = &e.prepared.target;
@@ -501,9 +544,28 @@ impl Workbench {
                 });
             }
             body.push(line.into_any_element());
+            if e.state == OutboxState::Rejected
+                && target.provider == ProviderId::ENTIRE
+                && self
+                    .active
+                    .as_ref()
+                    .is_some_and(|a| a.snapshot.id == e.prepared.snapshot)
+                && let Some(provider) = self.services.provider(&target.provider)
+            {
+                let request = provider.reopen(target);
+                let refresh = button(("refresh-change", ix), "Refresh", skin).on(ON);
+                let refresh = if self.busy {
+                    refresh.disabled("Working…")
+                } else {
+                    refresh
+                        .on_click(cx.listener(move |a, _, _, c| a.open(request.clone(), true, c)))
+                };
+                body.push(refresh.into_any_element());
+            }
             if let Some(d) = &e.diagnostic {
                 body.push(
                     notice(("outbox-diagnostic", ix), tone, d.clone(), skin)
+                        .test_support()
                         .on(ON)
                         .into_any_element(),
                 );
@@ -547,4 +609,114 @@ fn facts(id: &'static str, label: &'static str, value: String, skin: Skin) -> de
             .text_color(skin.ink(Ink::Text, fill))
             .child(value),
     )
+}
+
+fn entire_preview(p: &PreparedReview, body: &mut Vec<AnyElement>, skin: Skin) {
+    let t = &p.target;
+    let findings = p.verdict == Verdict::Comment;
+    let title = if findings {
+        "Publish findings"
+    } else {
+        "Approve"
+    };
+    let item = |id: ElementId, label: String, value: String| {
+        row(id, label, skin).subtitle(value).frame().test_support()
+    };
+    body.push(section_label("entire-review-title", title, skin, ON).into_any_element());
+    let mut review = card("prepared-review", title, skin)
+        .row(item(
+            "prepared-repository".into(),
+            "Repository".into(),
+            format!(
+                "{}/{} · Change #{}",
+                t.repository.owner, t.repository.name, t.pr
+            ),
+        ))
+        .row(item(
+            "prepared-account".into(),
+            "Entire account".into(),
+            t.account.clone(),
+        ));
+    if findings {
+        review = review.row(item(
+            "prepared-base".into(),
+            "Comparison base".into(),
+            t.comparison_base.clone(),
+        ));
+    }
+    review = review.row(item(
+        "prepared-commit".into(),
+        "Reviewed head".into(),
+        t.head.clone(),
+    ));
+    if !p.summary.trim().is_empty() {
+        review = review.row(item(
+            "prepared-summary".into(),
+            "Summary".into(),
+            p.summary.clone(),
+        ));
+    }
+    body.push(review.into_any_element());
+    if !findings {
+        return;
+    }
+    body.push(
+        notice(
+            "findings-gate",
+            NoticeTone::Warning,
+            "Each published comment becomes an Entire finding under your account and counts toward the repository’s Findings gate.",
+            skin,
+        ).test_support().on(ON).into_any_element()
+    );
+    if t.entire
+        .as_ref()
+        .is_some_and(|e| matches!(e.forge.as_str(), "github" | "gh"))
+    {
+        body.push(
+            notice(
+                "findings-mirror",
+                NoticeTone::Neutral,
+                "Findings go to Entire only. They do not appear on the GitHub pull request.",
+                skin,
+            )
+            .test_support()
+            .on(ON)
+            .into_any_element(),
+        );
+    }
+    if !p.comments.is_empty() {
+        body.push(
+            card("prepared-comments", "Findings", skin)
+                .rows(p.comments.iter().enumerate().map(|(i, c)| {
+                    let location = if c.file_level {
+                        "file".into()
+                    } else {
+                        c.side.span(c.start_line, c.line)
+                    };
+                    item(
+                        ("prepared-comment", i).into(),
+                        format!("{} · {location} · low", c.path),
+                        c.body.clone(),
+                    )
+                }))
+                .into_any_element(),
+        );
+    }
+    if !p.local_only.is_empty() {
+        body.push(
+            section_label("local-drafts-title", "Drafts that stay local", skin, ON)
+                .into_any_element(),
+        );
+        body.push(
+            card("local-only", "Drafts that stay local", skin)
+                .rows(p.local_only.iter().enumerate().map(|(i, d)| {
+                    item(
+                        ("skipped-draft", i).into(),
+                        format!("{} · {}", d.location, d.reason),
+                        d.body.clone(),
+                    )
+                }))
+                .into_any_element(),
+        );
+    }
 }

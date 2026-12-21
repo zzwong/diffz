@@ -162,7 +162,7 @@ if path == "/api/v1/me":
     claims += "=" * (-len(claims) % 4)
     sub = json.loads(base64.urlsafe_b64decode(claims))["sub"]
     me = template("me")
-    me["global"]["accountId"] = sub
+    me["global"]["accountId"] = "other" if SCENARIO == "write-account" else sub
     response(me)
 
 if path == "/api/v1/repos":
@@ -201,7 +201,7 @@ if path == "/api/v1/repos":
             placements[-1]["cell"] = "aws-us-east-2"
         if ROUTING_SCENARIO == "catalog-reordered":
             placements.reverse()
-    row.update(id=GROUP, provider=PROVIDER)
+    row.update(id="other" if SCENARIO == "write-repository" else GROUP, provider=PROVIDER)
     row["primaries"].update(processing=REPO, git_data=PROVIDER + ":" + REPO,
                             data_primary=dict(forge=PROVIDER, repo_id=REPO),
                             processing_primary=dict(forge=PROVIDER, repo_id=REPO))
@@ -440,6 +440,34 @@ if path == CHANGE_PATH + "/reviews/comments":
     findings.update(comments=[finding(1) if SCENARIO == "findings-duplicate" else finding(2)], event_cursor="43")
     response(findings)
 
+if path == CHANGE_PATH + "/reviews/rev_1" and SCENARIO.startswith("write-"):
+    second = "cursor" in query
+    assert query == dict(stale=["any"], include_dismissed=["true"], **({"cursor": ["next+/"]} if second else {}))
+    detail = load("review_detail")
+    batch = dict(summary=None, comments=[])
+    if (ROOT / "posts").exists():
+        batch = json.loads((ROOT / "posts").read_text().splitlines()[-1])["body"]
+    detail["review"].update(id="rev_1", trail_id=CHANGE, code_version_id="v1", actor_id="account_1",
+                            summary=batch["summary"])
+    detail["code_version"].update(id="v1", trail_id=CHANGE, repo_id=REPO, base_sha=MERGE, head_sha=HEAD)
+    items = [dict(c, id=f"item{i}", trail_id=CHANGE, review_id="rev_1", repo_id=REPO,
+                  code_version_id="v1", actor_id="account_1") for i, c in enumerate(batch["comments"])]
+    detail["counts"]["total"] = len(items)
+    if SCENARIO == "write-incomplete":
+        items.pop()
+    if SCENARIO == "write-repeat":
+        items[-1] = items[0]
+    if SCENARIO == "write-wrong-anchor":
+        items[-1]["location"]["file_path"] = "other"
+    if SCENARIO == "write-wrong-summary":
+        detail["review"]["summary"] = "other"
+    if SCENARIO.startswith("write-mismatch-"):
+        items[-1][SCENARIO.removeprefix("write-mismatch-")] = "other"
+    detail["comments"] = items[1:] if second else items[:1]
+    if (not second and items) or SCENARIO == "write-loop":
+        detail["next_cursor"] = "next+/"
+    response(detail)
+
 if path.startswith(CHANGE_PATH + "/reviews/"):
     review = path[len(CHANGE_PATH + "/reviews/"):]
     if query != {"per_page": ["1"]}:
@@ -492,6 +520,12 @@ if path == CHANGE_PATH:
     detail.update(id=CHANGE, number=7, base_sha=base, head_sha=None if SCENARIO == "missing-pin" else head,
                   merge_base_sha=MERGE, title="Capture reasoning alongside code", parent=parent,
                   mergeability=None)
+    if SCENARIO == "write-head":
+        detail["head_sha"] = MOVED
+    if SCENARIO == "write-base":
+        detail["merge_base_sha"] = MOVED
+    if SCENARIO == "write-change":
+        detail["id"] = DECOY
     if SCENARIO != "merged":
         detail.update(branch="feature/work", ready_for_review=True)
     if SCENARIO == "unknown-status":
@@ -577,6 +611,14 @@ HEADS = [HEAD, MOVED] if SCENARIO == "diff-lag-moving" else [HEAD]
 if path == CHANGE_PATH + "/approvals":
     if query:
         die("approval history takes no query")
+    if SCENARIO.startswith("write-"):
+        previous = dict(id="previous", author="reviewer", event="approve", commit_sha=HEAD)
+        rows = [previous]
+        if (ROOT / "posts").exists() and SCENARIO != "write-baseline":
+            rows.append(dict(previous, id="new", author="other" if SCENARIO == "write-other" else "reviewer"))
+            if SCENARIO == "write-many":
+                rows.append(dict(previous, id="another"))
+        response(dict(approvals=rows))
     if SCENARIO == "approvals-absent":
         response({"detail": "approval route not available"}, status=404)
     if SCENARIO == "approvals-empty":
@@ -739,6 +781,8 @@ if path == "/api/v1/git/repos/" + REPO + "/compare":
         {"path": "empty.txt", "status": "added"},
         {"path": "run.sh", "status": "modified"},
     ]
+    if SCENARIO.startswith("write-"):
+        files = [{"path": "data.json", "status": "modified"}, {"path": "gone", "status": "removed"}]
     if SCENARIO == "large":
         files[0]["tooLarge"] = True
     if SCENARIO == "coverage":
@@ -751,6 +795,21 @@ if path == "/api/v1/git/repos/" + REPO + "/diff":
         die("diff did not use immutable comparison pins")
     if CAPTURED:
         response((FIXTURES / "diff.patch").read_bytes())
+    if SCENARIO.startswith("write-"):
+        response(b"""diff --git a/data.json b/data.json
+--- a/data.json
++++ b/data.json
+@@ -1 +1,2 @@
+-old
++first\r
++second\r
+diff --git a/gone b/gone
+deleted file mode 100644
+--- a/gone
++++ /dev/null
+@@ -1 +0,0 @@
+-removed
+""")
     count = nth("diff")
     if SCENARIO == "resolve-move-before-retry" and count == 1:
         problem(429, headers={"Retry-After": "0"})
