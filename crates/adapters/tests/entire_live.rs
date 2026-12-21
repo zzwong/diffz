@@ -524,6 +524,7 @@ fn route_template(raw: &str) -> String {
         "changes",
         "trails",
         "git",
+        "merge-base",
         "compare",
         "diff",
         "raw",
@@ -549,6 +550,15 @@ fn route_template(raw: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("/")
+}
+
+#[test]
+#[cfg(unix)]
+fn merge_base_header_warnings_hide_the_placement_and_refs() {
+    assert_eq!(
+        route_template("/api/v1/git/repos/placement/merge-base?commitA=main&commitB=head"),
+        "/api/v1/git/repos/{}/merge-base"
+    );
 }
 
 #[test]
