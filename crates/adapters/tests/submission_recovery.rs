@@ -172,22 +172,51 @@ fn legacy_row(provider: &ProviderId, state: &str) -> Value {
         target["repository"]["host"] = json!("gitlab.com");
         "e41a6083ac12c6616fd69441bf1024eb6feecd0a44fa3f1f8e74192e255bcd0c"
     };
+    let (baseline, remote_id): (Value, Value) = match state {
+        "Prepared" => (json!([]), Value::Null),
+        "InFlight" | "Rejected" => (json!([10, 20]), Value::Null),
+        _ => (json!([10, 20]), json!(444)),
+    };
     json!({
         "prepared": {"id":provider,"snapshot":"snapshot","target":target,"verdict":"Comment",
             "summary":"review","comments":[],"fingerprint":fingerprint},
-        "state":state,"baseline_review_ids":[10,20],"remote_id":444,"diagnostic":null
+        "state":state,"baseline_review_ids":baseline,"remote_id":remote_id,"diagnostic":null
     })
 }
 
 #[test]
 fn v042_numeric_outbox_survives_history_migration_recovery_and_reconciliation() {
     let rules: [Arc<dyn ReviewRules>; 2] = [Arc::new(GithubRules), Arc::new(GitlabRules)];
-    for (sql, state, recovered) in [
-        ("prepared", "Prepared", OutboxState::Prepared),
-        ("in_flight", "InFlight", OutboxState::UnknownOutcome),
-        ("confirmed", "Confirmed", OutboxState::Confirmed),
-        ("rejected", "Rejected", OutboxState::Rejected),
-        ("unknown", "UnknownOutcome", OutboxState::UnknownOutcome),
+    for (sql, state, recovered, expected_baseline, expected_remote) in [
+        ("prepared", "Prepared", OutboxState::Prepared, &[][..], None),
+        (
+            "in_flight",
+            "InFlight",
+            OutboxState::UnknownOutcome,
+            &["10", "20"][..],
+            None,
+        ),
+        (
+            "confirmed",
+            "Confirmed",
+            OutboxState::Confirmed,
+            &["10", "20"][..],
+            Some("444"),
+        ),
+        (
+            "rejected",
+            "Rejected",
+            OutboxState::Rejected,
+            &["10", "20"][..],
+            None,
+        ),
+        (
+            "unknown",
+            "UnknownOutcome",
+            OutboxState::UnknownOutcome,
+            &["10", "20"][..],
+            Some("444"),
+        ),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("review.sqlite3");
@@ -230,8 +259,8 @@ fn v042_numeric_outbox_survives_history_migration_recovery_and_reconciliation() 
                 let id = OperationId(rule.id().to_string());
                 let entry = store.operation(&id).unwrap();
                 assert_eq!(entry.state, recovered);
-                assert_eq!(entry.baseline_review_ids, ["10", "20"]);
-                assert_eq!(entry.remote_id.as_deref(), Some("444"));
+                assert_eq!(entry.baseline_review_ids, expected_baseline);
+                assert_eq!(entry.remote_id.as_deref(), expected_remote);
                 assert_eq!(entry.phase, None);
                 let p = &entry.prepared;
                 assert_eq!(
@@ -245,9 +274,15 @@ fn v042_numeric_outbox_survives_history_migration_recovery_and_reconciliation() 
                         "state":"COMMENTED","body":"review","user":{"login":"me"},
                         "fingerprint":p.fingerprint})
                     };
+                    let (rows, expected_confirmed) = if expected_remote.is_some() {
+                        (vec![row(json!(445)), row(json!("444"))], "444")
+                    } else {
+                        // Baseline ID 20 matches metadata and must be excluded; 445 is the new review.
+                        (vec![row(json!(20)), row(json!(445))], "445")
+                    };
                     let remote = Arc::new(Fake {
                         target: p.target.clone(),
-                        rows: Mutex::new(vec![row(json!(445)), row(json!("444"))]),
+                        rows: Mutex::new(rows),
                         sends: Mutex::new(0),
                     });
                     let outbox = Outbox::new(store.clone(), rule.clone(), remote.clone());
@@ -255,7 +290,7 @@ fn v042_numeric_outbox_survives_history_migration_recovery_and_reconciliation() 
                     assert_eq!(*remote.sends.lock().unwrap(), 0);
                     let saved = store.operation(&id).unwrap();
                     assert_eq!(saved.state, OutboxState::Confirmed);
-                    assert_eq!(saved.remote_id.as_deref(), Some("444"));
+                    assert_eq!(saved.remote_id.as_deref(), Some(expected_confirmed));
                     assert_eq!(saved.baseline_review_ids, ["10", "20"]);
                     assert!(saved.prepared.verify(&**rule));
                 }
@@ -266,7 +301,7 @@ fn v042_numeric_outbox_survives_history_migration_recovery_and_reconciliation() 
 
 #[test]
 fn stored_review_ids_accept_mixed_formats_and_serialize_only_strings() {
-    let mut row = legacy_row(&ProviderId::GITHUB, "Prepared");
+    let mut row = legacy_row(&ProviderId::GITHUB, "Confirmed");
     row["baseline_review_ids"] = json!([10, "20", u64::MAX]);
     let entry: OutboxEntry = serde_json::from_value(row.clone()).unwrap();
     let encoded = serde_json::to_value(entry).unwrap();
@@ -340,18 +375,39 @@ fn checkpoint_is_monotonic_and_survives_an_interrupted_send() {
         publish_idempotency_key: "publish".into(),
         client_ids: vec![(DraftId("draft".into()), "client".into())],
     };
-    let mut entry = store
-        .insert_prepared_with_requests(&p, &GithubRules, Some(requests.clone()))
-        .unwrap();
-    let initial = entry.phase.clone().unwrap();
-    let started = OutboxPhase {
-        requests,
+    let started = OutboxPhase::Review {
+        requests: requests.clone(),
         started: Some(StartedReview {
             review_id: "01J05FFFFFFFFFFFFFFFFFFFFF".into(),
             code_version_id: "version".into(),
             max_comments_per_batch: Some(20),
         }),
     };
+    assert!(
+        store
+            .insert_prepared_with_phase(&p, &GithubRules, Some(started.clone()))
+            .is_err()
+    );
+    let mut entry = store
+        .insert_prepared_with_phase(
+            &p,
+            &GithubRules,
+            Some(OutboxPhase::Review {
+                requests: requests.clone(),
+                started: None,
+            }),
+        )
+        .unwrap();
+    let initial = entry.phase.clone().unwrap();
+    // Opaque non-empty IDs including "0" are valid checkpoint review IDs.
+    assert!(initial.can_advance_to(&OutboxPhase::Review {
+        requests: requests.clone(),
+        started: Some(StartedReview {
+            review_id: "0".into(),
+            code_version_id: "version".into(),
+            max_comments_per_batch: None,
+        }),
+    }));
     let advance = |p: &PreparedReview, phase| store.update_outbox_phase(p, phase, &GithubRules);
     assert!(advance(&p, started.clone()).is_err());
     entry.state = OutboxState::InFlight;
@@ -364,9 +420,22 @@ fn checkpoint_is_monotonic_and_survives_an_interrupted_send() {
     assert!(advance(&changed, started.clone()).is_err());
     changed.id = OperationId("other".into());
     assert!(advance(&changed, started.clone()).is_err());
-    let mut altered = started.clone();
-    altered.requests.start_idempotency_key.push('!');
-    assert!(advance(&p, altered).is_err());
+    let mut altered_requests = requests.clone();
+    altered_requests.start_idempotency_key.push('!');
+    assert!(
+        advance(
+            &p,
+            OutboxPhase::Review {
+                requests: altered_requests,
+                started: Some(StartedReview {
+                    review_id: "01J05FFFFFFFFFFFFFFFFFFFFF".into(),
+                    code_version_id: "version".into(),
+                    max_comments_per_batch: Some(20),
+                }),
+            }
+        )
+        .is_err()
+    );
     assert!(advance(&p, initial.clone()).is_err());
     let checkpoint = advance(&p, started.clone()).unwrap();
     assert_eq!(checkpoint.state, OutboxState::InFlight);
@@ -400,15 +469,82 @@ fn checkpoint_is_monotonic_and_survives_an_interrupted_send() {
 }
 
 #[test]
+fn standalone_approval_phase_persists_without_review_fields_and_survives_recovery() {
+    let (dir, store, _, mut p) = setup();
+    p.id = OperationId("approval".into());
+    p.verdict = Verdict::Approve;
+    p.summary.clear();
+    p.fingerprint = p.compute_fingerprint(&GithubRules);
+
+    assert!(
+        store
+            .insert_prepared_with_phase(
+                &p,
+                &GithubRules,
+                Some(OutboxPhase::Approval {
+                    request: ApprovalRequest {
+                        payload: " ".into(),
+                        expected_head_sha: p.target.head.clone(),
+                    },
+                }),
+            )
+            .is_err()
+    );
+    assert!(
+        store
+            .insert_prepared_with_phase(
+                &p,
+                &GithubRules,
+                Some(OutboxPhase::Approval {
+                    request: ApprovalRequest {
+                        payload: r#"{"event":"approve"}"#.into(),
+                        expected_head_sha: String::new(),
+                    },
+                }),
+            )
+            .is_err()
+    );
+
+    let approval_phase = OutboxPhase::Approval {
+        request: ApprovalRequest {
+            payload: format!(
+                r#"{{"event":"approve","expected_head_sha":"{}"}}"#,
+                p.target.head
+            ),
+            expected_head_sha: p.target.head.clone(),
+        },
+    };
+    let mut entry = store
+        .insert_prepared_with_phase(&p, &GithubRules, Some(approval_phase.clone()))
+        .unwrap();
+    assert_eq!(entry.phase.as_ref(), Some(&approval_phase));
+    entry.state = OutboxState::InFlight;
+    store.transition(&entry, &GithubRules).unwrap();
+    // Standalone approval cannot advance into another phase.
+    assert!(
+        store
+            .update_outbox_phase(&p, approval_phase.clone(), &GithubRules)
+            .is_err()
+    );
+    drop(store);
+    let store = Store::open(dir.path()).unwrap();
+    let recovered = store.operation(&p.id).unwrap();
+    assert_eq!(recovered.state, OutboxState::UnknownOutcome);
+    assert_eq!(recovered.phase.as_ref(), Some(&approval_phase));
+    assert!(recovered.prepared.verify(&GithubRules));
+}
+
+#[test]
 fn opaque_ids_survive_store_recovery_without_a_transport() {
     let dir = tempfile::tempdir().unwrap();
     drop(Store::open(dir.path()).unwrap());
     let db = Connection::open(dir.path().join("review.sqlite3")).unwrap();
-    let mut row = legacy_row(&ProviderId::GITHUB, "InFlight");
-    let id = "01J05FFFFFFFFFFFFFFFFFFFFF";
+    let mut row = legacy_row(&ProviderId::GITHUB, "Confirmed");
+    let id = "0";
     let baseline = "01J05AAAAAAAAAAAAAAAAAAAAA";
     row["prepared"]["target"]["provider"] = json!("Entire");
     row["prepared"]["target"]["repository"]["id"] = json!(0);
+    row["state"] = json!("InFlight");
     row["remote_id"] = json!(id);
     row["baseline_review_ids"] = json!([baseline]);
     let mut entry: OutboxEntry = serde_json::from_value(row).unwrap();

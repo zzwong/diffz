@@ -233,21 +233,42 @@ pub struct StartedReview {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OutboxPhase {
-    pub requests: ReviewRequests,
-    pub started: Option<StartedReview>,
+pub struct ApprovalRequest {
+    pub payload: String,
+    pub expected_head_sha: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OutboxPhase {
+    Review {
+        requests: ReviewRequests,
+        started: Option<StartedReview>,
+    },
+    Approval {
+        request: ApprovalRequest,
+    },
 }
 
 impl OutboxPhase {
     /// Checkpoint the start response exactly once, before publishing.
     pub fn can_advance_to(&self, next: &Self) -> bool {
-        self.requests == next.requests
-            && self.started.is_none()
-            && next.started.as_ref().is_some_and(|started| {
-                !started.review_id.trim().is_empty()
-                    && started.review_id != "0"
+        match (self, next) {
+            (
+                Self::Review {
+                    requests,
+                    started: None,
+                },
+                Self::Review {
+                    requests: next_requests,
+                    started: Some(started),
+                },
+            ) => {
+                requests == next_requests
+                    && !started.review_id.trim().is_empty()
                     && !started.code_version_id.trim().is_empty()
-            })
+            }
+            _ => false,
+        }
     }
 }
 

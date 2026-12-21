@@ -851,26 +851,37 @@ impl Store {
         p: &PreparedReview,
         rules: &dyn ReviewRules,
     ) -> Result<OutboxEntry> {
-        self.insert_prepared_with_requests(p, rules, None)
+        self.insert_prepared_with_phase(p, rules, None)
     }
-    pub fn insert_prepared_with_requests(
+    pub fn insert_prepared_with_phase(
         &self,
         p: &PreparedReview,
         rules: &dyn ReviewRules,
-        requests: Option<ReviewRequests>,
+        phase: Option<OutboxPhase>,
     ) -> Result<OutboxEntry> {
         if !p.verify(rules) {
             return Err("prepared review fingerprint mismatch".into());
+        }
+        if let Some(phase) = &phase {
+            match phase {
+                OutboxPhase::Review {
+                    started: Some(_), ..
+                } => return Err("prepared review cannot start with a checkpoint".into()),
+                OutboxPhase::Approval { request }
+                    if request.payload.trim().is_empty()
+                        || request.expected_head_sha.trim().is_empty() =>
+                {
+                    return Err("prepared approval requires a payload and expected head".into());
+                }
+                _ => {}
+            }
         }
         let e = OutboxEntry {
             prepared: p.clone(),
             state: OutboxState::Prepared,
             baseline_review_ids: vec![],
             remote_id: None,
-            phase: requests.map(|requests| OutboxPhase {
-                requests,
-                started: None,
-            }),
+            phase,
             diagnostic: None,
         };
         self.db()?.execute(

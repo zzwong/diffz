@@ -154,7 +154,7 @@ pub(crate) fn valid_review_id(provider: &ProviderId, id: &str) -> bool {
     if provider.is_github() || *provider == ProviderId::GITLAB {
         numeric_review_id(id).is_ok()
     } else {
-        !id.trim().is_empty() && id != "0"
+        !id.trim().is_empty()
     }
 }
 

@@ -360,11 +360,14 @@ mod tests {
     fn provider_review_evidence_requires_an_exact_id() {
         let opaque = "01J05FFFFFFFFFFFFFFFFFFFFF";
         for provider in [ProviderId::GITHUB, ProviderId::GITLAB, ProviderId::ENTIRE] {
-            for invalid in json!([0, "0", "", " ", -1, 1.0, true, {}, []])
-                .as_array()
-                .unwrap()
-            {
+            for invalid in json!(["", " ", -1, 1.0, true, {}, []]).as_array().unwrap() {
                 assert_eq!(review_id(&provider, &json!({"id":invalid})), None);
+            }
+            for zero in [json!(0), json!("0")] {
+                assert_eq!(
+                    review_id(&provider, &json!({"id":zero})).as_deref(),
+                    (provider == ProviderId::ENTIRE).then_some("0")
+                );
             }
             for id in [json!(444), json!("444")] {
                 assert_eq!(
