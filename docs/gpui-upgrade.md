@@ -157,8 +157,47 @@ Checked on a release build of commit `ea0233b1` on `main` on x86_64 Linux
   attached, and the Wayland launcher was a test client rather than GNOME
   Shell's own launcher. Optional #248 items (Wayland touchpad pinch with
   `DIFFZ_PINCH_MAGNIFY=1` and a second Wayland compositor) were not run.
-  macOS 15+ Apple Silicon idle display-link verification (#247) remains
-  pending.
+
+#### Native Apple Silicon macOS validation (#247, #248)
+
+Checked on an Apple Silicon Mac (macOS `26.2`, `1920x1080 @ 60.00 Hz`, display
+scale `1`, Low Power Mode `0`, thermal state nominal, unlocked console
+session), comparing the official `v0.4.2` release binary
+(`diffz-0.4.2-macos-arm64.dmg`) against a release build of `main` (GPUI
+`0.3.0`, no `gpui-pre-macos` fork) via
+`scripts/profile-macos.sh --scenarios open-panel,f01,handoff-to-f01 --repeat 3`
+(30 s settled idle window per run; medians with min–max across 3 runs):
+
+- **`open-panel`:** `v0.4.2` measured `0.00%` CPU (`0.00–0.00`) and `0.9` csw/s
+  (`0.8–0.9`), `61.3 MB` `phys_footprint` (`20.1 MB` `IOSurface`, 4 frame
+  buffers); GPUI `0.3.0` measured `0.00%` CPU (`0.00–0.00`) and `0.8` csw/s
+  (`0.8–0.9`), `55.6 MB` `phys_footprint` (`-5.7 MB`, `-9%`; `15.1 MB`
+  `IOSurface`, 3 frame buffers).
+- **`f01`:** `v0.4.2` measured `0.00%` CPU (`0.00–0.00`) and `0.9` csw/s
+  (`0.9–0.9`), `54.8 MB` `phys_footprint` (`20.1 MB` `IOSurface`, 4 frame
+  buffers); GPUI `0.3.0` measured `0.00%` CPU (`0.00–0.00`) and `0.8` csw/s
+  (`0.8–0.9`, `-14%`), `56.2 MB` `phys_footprint` (`+1.5 MB`, within `v0.4.2`'s
+  `54.5–57.4 MB` spread; `15.1 MB` `IOSurface`, 3 frame buffers).
+- **`handoff-to-f01`:** `v0.4.2` measured `0.00%` CPU (`0.00–0.00`), `0.8`
+  csw/s (`0.7–0.8`), `88.0 MB` `phys_footprint` (`20.1 MB` `IOSurface`,
+  `56.4 MB` `MALLOC dirty`, `20.2 MB` live heap); GPUI `0.3.0` measured `0.00%`
+  CPU (`0.00–0.00`), `0.7` csw/s (`0.7–0.8`), `65.1 MB` `phys_footprint`
+  (`-22.9 MB`, `-26%`; `15.1 MB` `IOSurface`, `-17.9 MB` non-`IOSurface`,
+  `34.1 MB` `MALLOC dirty`, `-40%`; `19.5 MB` live heap).
+- **Repeated Cargo `0.80.0...0.81.0` -> `F01` x 4 cycles (GPUI `0.3.0`, #71):**
+  settled `F01` live heap stayed flat from cycle 2 (`18.60 -> 19.74 -> 19.72 ->
+  19.73 MB`; `41,243 -> 41,051 -> 40,819 -> 40,841` nodes), Cargo live heap
+  stayed flat from cycle 2 (`21.06 -> 23.68 -> 23.67 -> 23.68 MB`), `peak`
+  stayed flat at `136.20 MB`, and `F01` `phys_footprint` settled at `55.18 MB`
+  (`29.88 MB` `MALLOC dirty`) on cycle 4.
+- **Known limits and pending manual checks:** `v0.4.2` runs flagged `IOSurface
+  size unexpected` because `v0.4.2` held 4 frame buffers (`20.1 MB`) whereas
+  current `profile-macos.sh` expects 3 (`15.1 MB`, which GPUI `0.3.0` matched
+  with zero flags). Automated `osascript` / `screencapture` over SSH was
+  blocked by macOS TCC, so the two interactive #247 checks (first key press in
+  a text field after 1 minute idle, and window redraw after full cover and
+  display sleep) and the optional macOS trackpad pinch check in #248 were not
+  run over SSH.
 
 ## Historical 0.3.14 upgrade
 
