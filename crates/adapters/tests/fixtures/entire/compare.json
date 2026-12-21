@@ -1,0 +1,39 @@
+{
+  "$schema": "https://aws-us-east-2.api.entire.io/api/v1/schemas/CompareResponse.json",
+  "files": [
+    {
+      "path": "config.json",
+      "status": "modified",
+      "additions": 2,
+      "deletions": 1,
+      "binary": false,
+      "tooLarge": false
+    },
+    {
+      "path": "notes.rs",
+      "status": "modified",
+      "additions": 3,
+      "deletions": 1,
+      "binary": false,
+      "tooLarge": false
+    },
+    {
+      "path": "remove_me.txt",
+      "status": "removed",
+      "additions": 0,
+      "deletions": 2,
+      "binary": false,
+      "tooLarge": false
+    },
+    {
+      "path": "renamed_name.txt",
+      "status": "renamed",
+      "previousPath": "old_name.txt",
+      "additions": 1,
+      "deletions": 0,
+      "binary": false,
+      "tooLarge": false
+    }
+  ],
+  "truncated": false
+}

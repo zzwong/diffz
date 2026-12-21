@@ -1,0 +1,54 @@
+{
+  "$schema": "https://us.auth.entire.io/api/v1/schemas/ListClustersOutputBody.json",
+  "clusters": [
+    {
+      "slug": "aws-ap-southeast-2",
+      "jurisdiction": "au",
+      "publicUrl": "https://aws-ap-southeast-2.entire.io",
+      "isDefault": true,
+      "apiUrl": "https://aws-ap-southeast-2.api.entire.io"
+    },
+    {
+      "slug": "aws-sa-east-1",
+      "jurisdiction": "br",
+      "publicUrl": "https://aws-sa-east-1.entire.io",
+      "isDefault": true,
+      "apiUrl": "https://aws-sa-east-1.api.entire.io"
+    },
+    {
+      "slug": "aws-eu-central-1",
+      "jurisdiction": "eu",
+      "publicUrl": "https://aws-eu-central-1.entire.io",
+      "isDefault": true,
+      "apiUrl": "https://aws-eu-central-1.api.entire.io"
+    },
+    {
+      "slug": "aws-ap-south-1",
+      "jurisdiction": "in",
+      "publicUrl": "https://aws-ap-south-1.entire.io",
+      "isDefault": true,
+      "apiUrl": "https://aws-ap-south-1.api.entire.io"
+    },
+    {
+      "slug": "aws-ap-southeast-1",
+      "jurisdiction": "sg",
+      "publicUrl": "https://aws-ap-southeast-1.entire.io",
+      "isDefault": true,
+      "apiUrl": "https://aws-ap-southeast-1.api.entire.io"
+    },
+    {
+      "slug": "aws-eu-west-2",
+      "jurisdiction": "uk",
+      "publicUrl": "https://aws-eu-west-2.entire.io",
+      "isDefault": true,
+      "apiUrl": "https://aws-eu-west-2.api.entire.io"
+    },
+    {
+      "slug": "aws-us-east-2",
+      "jurisdiction": "us",
+      "publicUrl": "https://aws-us-east-2.entire.io",
+      "isDefault": true,
+      "apiUrl": "https://aws-us-east-2.api.entire.io"
+    }
+  ]
+}

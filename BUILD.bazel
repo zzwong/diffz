@@ -18,6 +18,7 @@ CORE_TESTS = diffz_crate(
 ADAPTER_TESTS = diffz_crate(
     name = "adapters", package = "crates/adapters", crate_name = "diffz_adapters",
     features = [], deps = [":core"],
+    unit_compile_data = glob(["crates/adapters/tests/support/fake_entire*.py"]),
     compile_data = [":fixture_patches"] + glob(["crates/adapters/src/**/*.sql"]),
 )
 UI_TESTS = diffz_crate(
@@ -27,7 +28,10 @@ UI_TESTS = diffz_crate(
     unit_compile_data = [
         "fixtures/split-asymmetric/change.patch",
         "crates/ui/src/app/testdata/release_step_github.py",
+        "crates/adapters/tests/support/entire_fixture.rs",
         "crates/adapters/tests/support/fake_cli.rs",
+        "crates/adapters/tests/support/fake_entire.py",
+        "crates/adapters/tests/support/fake_entire_curl.py",
         "crates/adapters/tests/support/fake_scope.py",
     ],
     unit_deps = [":adapters"],

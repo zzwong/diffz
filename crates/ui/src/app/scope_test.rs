@@ -15,9 +15,6 @@ use gpui_kit::{
 };
 use std::fs;
 
-#[path = "../../../adapters/tests/support/fake_cli.rs"]
-mod fake_cli;
-
 struct History {
     dir: tempfile::TempDir,
     services: Arc<Services>,

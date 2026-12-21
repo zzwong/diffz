@@ -1,0 +1,26 @@
+{
+  "cli_version": "0.13.7",
+  "captured_at": "2026-12-20",
+  "files": [
+    "approvals.json",
+    "change_merged.json",
+    "change_open.json",
+    "checkpoint_status.json",
+    "checkpoints.json",
+    "clusters.json",
+    "commits.json",
+    "compare.json",
+    "diff.patch",
+    "discussion_detail.json",
+    "discussions.json",
+    "findings.json",
+    "me.json",
+    "merge_base.json",
+    "project_resolver.json",
+    "project_trail.json",
+    "raw_config.json",
+    "repos.json",
+    "review_detail.json",
+    "sessions.json"
+  ]
+}

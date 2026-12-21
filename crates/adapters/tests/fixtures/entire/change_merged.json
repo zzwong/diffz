@@ -1,0 +1,220 @@
+{
+  "$schema": "https://aws-us-east-2.api.entire.io/api/v1/schemas/TrailDetailResponse.json",
+  "id": "01J01BBBBBBBBBBBBBBBBBBBBB",
+  "number": 2,
+  "url": "https://entire.com/et/acme/-/trails/1/changes/widget/2",
+  "title": "change-two",
+  "status": "merged",
+  "branch": null,
+  "original_branch": "change-two",
+  "base": "main",
+  "author": {
+    "id": "01J02CCCCCCCCCCCCCCCCCCCCC",
+    "login": "reviewer",
+    "identity": {
+      "kind": "account",
+      "account_id": "01J02CCCCCCCCCCCCCCCCCCCCC",
+      "display_name": "reviewer",
+      "avatar_url": "https://example.invalid/avatar.png",
+      "handles": [
+        {
+          "provider": "github",
+          "handle": "reviewer",
+          "is_primary": true
+        },
+        {
+          "provider": "google",
+          "handle": ""
+        }
+      ]
+    }
+  },
+  "reviewers": [],
+  "ready_for_review": false,
+  "has_code_changes": false,
+  "created_at": "2026-12-21T01:30:57.917Z",
+  "updated_at": "2026-12-21T01:44:06.463Z",
+  "merged_at": "2026-12-21T01:44:06.415Z",
+  "merged_base": "main",
+  "last_activity_at": "2026-12-21T01:44:06.415Z",
+  "auto_merge": {
+    "enabled": false,
+    "enabled_by": null,
+    "enabled_at": null,
+    "source": null,
+    "available": false,
+    "unavailable_reason": "policy_disabled"
+  },
+  "parent": {
+    "id": "01J03DDDDDDDDDDDDDDDDDDDDD",
+    "number": 1,
+    "project_id": "01J04EEEEEEEEEEEEEEEEEEEEE",
+    "host": "et",
+    "project": "acme",
+    "path": "/api/v1/et/acme/trails/01J03DDDDDDDDDDDDDDDDDDDDD",
+    "jurisdiction": "us",
+    "primary_processing_cell": "aws-us-east-2",
+    "url": "https://entire.com/et/acme/-/trails/1"
+  },
+  "branch_state": "deleted",
+  "code_changes": "not_applicable",
+  "lifecycle_sync": "settled",
+  "base_missing": false,
+  "body_document": {
+    "id": "",
+    "document_key": "trail:01J01BBBBBBBBBBBBBBBBBBBBB:body",
+    "schema_version": 1,
+    "content_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph"
+        }
+      ]
+    },
+    "text_snapshot": "",
+    "updated_at": "2026-12-21T01:44:06.463Z",
+    "etag": ""
+  },
+  "monitors": [],
+  "agents": [],
+  "workflows": [],
+  "runners": [],
+  "actions": {
+    "approve": {
+      "state": "unavailable",
+      "reason": "trail_not_open"
+    },
+    "withdraw_approval": {
+      "state": "unavailable",
+      "reason": "trail_not_open"
+    },
+    "create_ci_pr": {
+      "state": "unavailable",
+      "reason": "trail_not_open"
+    },
+    "merge": {
+      "state": "unavailable",
+      "reason": "trail_not_open"
+    },
+    "merge_with_bypass": {
+      "state": "unavailable",
+      "reason": "trail_not_open"
+    },
+    "update_branch": {
+      "state": "unavailable",
+      "reason": "trail_not_open"
+    },
+    "restore_branch": {
+      "state": "enabled",
+      "reason": null
+    },
+    "delete_branch": {
+      "state": "unavailable",
+      "reason": "branch_absent"
+    },
+    "set_auto_merge": {
+      "state": "unavailable",
+      "reason": "trail_not_open"
+    },
+    "edit_memories": {
+      "state": "enabled",
+      "reason": null
+    }
+  },
+  "mergeability": {
+    "delete_branch_on_merge": false,
+    "bypass_policy": "nobody",
+    "auto_merge_policy": "disabled",
+    "mergeable": false,
+    "behind_by": 0,
+    "comparison_status": "unknown",
+    "conflict_status": "unknown",
+    "head_sha": "0001aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "gates": [
+      {
+        "reviewers": [],
+        "runner_ids": [],
+        "id": "",
+        "gate_definition_id": "01J05FFFFFFFFFFFFFFFFFFFFF",
+        "gate_key": "approvals",
+        "gate_type": "approvals",
+        "blocking": true,
+        "status": "skipped",
+        "head_sha": "0001aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "value": null,
+        "rationale": null,
+        "created_at": "2026-12-21T01:44:06.43671Z",
+        "completed_at": null,
+        "state": "disabled",
+        "outcome": null,
+        "stale_reason": null,
+        "evaluated_at_sha": null,
+        "finding_count": null
+      },
+      {
+        "reviewers": [],
+        "runner_ids": [],
+        "id": "",
+        "gate_definition_id": "01J06GGGGGGGGGGGGGGGGGGGGG",
+        "gate_key": "findings",
+        "gate_type": "findings",
+        "blocking": true,
+        "status": "skipped",
+        "head_sha": "0001aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "value": null,
+        "rationale": null,
+        "created_at": "2026-12-21T01:44:06.43671Z",
+        "completed_at": null,
+        "state": "disabled",
+        "outcome": null,
+        "stale_reason": null,
+        "evaluated_at_sha": null,
+        "finding_count": null
+      },
+      {
+        "reviewers": [],
+        "runner_ids": [],
+        "id": "01J07HHHHHHHHHHHHHHHHHHHHH",
+        "gate_definition_id": "01J08888888888888888888888",
+        "gate_key": "up_to_date",
+        "gate_type": "up_to_date",
+        "blocking": true,
+        "status": "skipped",
+        "head_sha": "0001aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "value": {
+          "config": {
+            "version": 1
+          },
+          "behind_by": 0,
+          "compare_status": "ahead",
+          "comparison_status": "available",
+          "resolved_head_sha": "0001aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "rationale": "Up to date",
+        "created_at": "2026-12-21T01:30:57.97967Z",
+        "completed_at": "2026-12-21T01:30:57.97967Z",
+        "state": "disabled",
+        "outcome": null,
+        "stale_reason": null,
+        "evaluated_at_sha": "0001aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "finding_count": null
+      }
+    ],
+    "checks": {
+      "availability": "not_applicable",
+      "runs": []
+    },
+    "forge_merge_block": null
+  },
+  "deployments": {
+    "availability": "available",
+    "ready": 0,
+    "total": 0,
+    "items": []
+  },
+  "config_source": "snapshot",
+  "merge_base_sha": "0002bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "base_sha": "0002bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "head_sha": "0001aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+}

@@ -1,0 +1,8 @@
+{
+  "$schema": "https://aws-us-east-2.api.entire.io/api/v1/schemas/MergeBaseResponse.json",
+  "mergeBaseSHA": "0002bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "resolvedSHAs": [
+    "0001aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "0003cccccccccccccccccccccccccccccccccccc"
+  ]
+}

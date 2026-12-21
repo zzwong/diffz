@@ -94,6 +94,11 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Entire reviews report inaccessible checkpoint storage when the viewer
+  lacks access or the app loses access while loading the list.
+- The Entire Change picker shows “branch unavailable” for a deleted branch.
+  Closed and merged Changes no longer count as drafts when Entire reports
+  that they are not ready for review.
 - Open Entire Changes now load when Entire omits the base commit or merge
   base. Diffz resolves both against the Change's head and checks them again
   before showing the review.

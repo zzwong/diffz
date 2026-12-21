@@ -1,0 +1,4 @@
+{
+  "$schema": "https://aws-us-east-2.api.entire.io/api/v1/schemas/TrailApprovalsResponse.json",
+  "approvals": []
+}

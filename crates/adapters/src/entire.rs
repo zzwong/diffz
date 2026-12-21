@@ -1013,7 +1013,8 @@ impl EntireReader {
                 comparison_base: pins.merge_base.clone(),
                 head: pins.head.clone(),
                 open: matches!(pins.status.as_str(), "open" | "draft"),
-                draft: pins.status == "draft" || after["ready_for_review"] == false,
+                draft: pins.status == "draft"
+                    || (pins.status == "open" && after["ready_for_review"] == false),
                 merged: pins.status == "merged",
                 pending_review: false,
                 compare: None,
@@ -1939,8 +1940,7 @@ mod tests {
     #[test]
     fn a_source_read_without_curl_asks_for_it_before_any_login() {
         let dir = tempfile::tempdir().unwrap();
-        let entire = dir.path().join("entire");
-        crate::fake_cli::write_executable(&entire, include_str!("../tests/support/fake_entire.py"));
+        let (entire, _) = crate::entire_fixture::install(dir.path(), "normal");
         let reader = EntireReader {
             program: entire.clone(),
             curl: None,

@@ -2,5 +2,7 @@
 *.toml text eol=lf
 *.sh text eol=lf
 fixtures/** -text
+crates/adapters/tests/fixtures/entire/diff.patch -text
+crates/adapters/tests/fixtures/entire/raw_config.json -text
 *.wasm binary
 patches/*.patch whitespace=-blank-at-eol,-blank-at-eof
