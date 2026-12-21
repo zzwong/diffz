@@ -73,7 +73,10 @@ impl TrailChoices {
                 address: address.change_url(repository, number),
                 branch: match row.get("branch") {
                     None | Some(Value::Null) => None,
-                    Some(Value::String(branch)) => (!branch.is_empty()).then(|| branch.clone()),
+                    Some(Value::String(branch)) if branch.is_empty() => None,
+                    Some(Value::String(branch)) if super::valid_branch_name(branch) => {
+                        Some(branch.clone())
+                    }
                     Some(_) => return Err("Entire Change has an invalid branch label".into()),
                 },
             });
@@ -211,5 +214,25 @@ mod tests {
     #[test]
     fn excessive_membership_is_rejected_before_selection() {
         assert!(read(json!({"changes":vec![row();10_001]})).is_err());
+    }
+    #[test]
+    fn branch_labels_normalize_empty_and_reject_invalid_refs() {
+        let with_branch = |branch: Value| {
+            let mut item = row();
+            item["branch"] = branch;
+            read(json!({"changes": [item]}))
+        };
+        assert_eq!(with_branch(json!("")).unwrap().changes()[0].branch(), None);
+        assert_eq!(
+            with_branch(json!("feature/work")).unwrap().changes()[0].branch(),
+            Some("feature/work")
+        );
+        for bad in ["main~1", "main..x", "release//foo", "HEAD", "bad\nbranch"] {
+            let err = with_branch(json!(bad)).unwrap_err();
+            assert!(
+                err.to_string().contains("invalid branch label"),
+                "{bad}: {err}"
+            );
+        }
     }
 }

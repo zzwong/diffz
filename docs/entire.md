@@ -410,9 +410,9 @@ including the diff and the raw JSON file read through the fake curl. Other
 scenarios add cases such as pagination, indexed sessions and access failures.
 
 The capture date and CLI version in
-`crates/adapters/tests/fixtures/entire/manifest.json` apply to every listed file.
-Run `cargo test -p diffz-adapters --test entire --locked` to check the inventory,
-redaction and reader. To check private names too, set
+`crates/adapters/tests/fixtures/entire/manifest.json` apply to every listed
+file. Run `cargo test -p diffz-adapters --test entire --locked` to check the
+inventory, redaction and reader. To check private names too, set
 `DIFFZ_FIXTURE_DENYLIST_FILE` to a file outside the repository with one literal
 name per line. Matching ignores case.
 

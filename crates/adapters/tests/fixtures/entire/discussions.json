@@ -2,7 +2,7 @@
   "$schema": "https://aws-us-east-2.api.entire.io/api/v1/schemas/TrailDiscussionsListResponseBody.json",
   "items": [
     {
-      "id": "01J11LLLLLLLLLLLLLLLLLLLLL",
+      "id": "01J11111111111111111111111",
       "trail_id": "01J09JJJJJJJJJJJJJJJJJJJJJ",
       "title": "Check the updated constant value in notes.rs.",
       "kind": "code_review",
@@ -42,12 +42,12 @@
       "participants": [],
       "review_comment_id": "01J12MMMMMMMMMMMMMMMMMMMMM",
       "review_comment": {
-        "discussion_id": "01J11LLLLLLLLLLLLLLLLLLLLL",
+        "discussion_id": "01J11111111111111111111111",
         "discussion_message_count": 0,
         "id": "01J12MMMMMMMMMMMMMMMMMMMMM",
         "trail_id": "01J09JJJJJJJJJJJJJJJJJJJJJ",
         "repo_id": "01J13NNNNNNNNNNNNNNNNNNNNN",
-        "review_id": "01J14OOOOOOOOOOOOOOOOOOOOO",
+        "review_id": "01J14444444444444444444444",
         "code_version_id": "01J15PPPPPPPPPPPPPPPPPPPPP",
         "actor_id": "01J02CCCCCCCCCCCCCCCCCCCCC",
         "actor_display_name": "reviewer",

@@ -198,7 +198,9 @@ fn read_status(raw: &[u8]) -> std::result::Result<StatusAccess, String> {
     let value: Value = serde_json::from_slice(raw).map_err(|_| UNSUPPORTED_STATUS.to_string())?;
     let object = value.as_object().ok_or(UNSUPPORTED_STATUS)?;
     // An app may have storage access while the viewer cannot read its data.
+    // Check explicit denials across all fields before rejecting malformed ones.
     let mut known = false;
+    let mut malformed = false;
     for key in [
         "viewer_can_see_checkpoint_data",
         "accessible",
@@ -211,22 +213,28 @@ fn read_status(raw: &[u8]) -> std::result::Result<StatusAccess, String> {
             && !value.is_null()
         {
             known = true;
-            let accessible = value.as_bool().ok_or(UNSUPPORTED_STATUS)?;
-            if !accessible {
-                return Ok(StatusAccess::Inaccessible);
+            match value.as_bool() {
+                Some(false) => return Ok(StatusAccess::Inaccessible),
+                Some(true) => {}
+                None => malformed = true,
             }
         }
     }
     if let Some(value) = object.get("status")
         && !value.is_null()
     {
-        let status = value.as_str().ok_or(UNSUPPORTED_STATUS)?;
-        let status = status.trim().to_ascii_lowercase();
+        let Some(raw_status) = value.as_str() else {
+            return Err(UNSUPPORTED_STATUS.into());
+        };
+        let status = raw_status.trim().to_ascii_lowercase();
         if matches!(
             status.as_str(),
             "inaccessible" | "forbidden" | "denied" | "no_access" | "permission_denied"
         ) {
             return Ok(StatusAccess::Inaccessible);
+        }
+        if malformed {
+            return Err(UNSUPPORTED_STATUS.into());
         }
         if matches!(status.as_str(), "available" | "accessible" | "ok" | "ready") {
             return Ok(StatusAccess::Accessible);
@@ -235,6 +243,9 @@ fn read_status(raw: &[u8]) -> std::result::Result<StatusAccess, String> {
         return Ok(StatusAccess::Unavailable(format!(
             "Entire checkpoint status is {bounded}"
         )));
+    }
+    if malformed {
+        return Err(UNSUPPORTED_STATUS.into());
     }
     if known {
         Ok(StatusAccess::Accessible)
@@ -487,6 +498,22 @@ mod tests {
         ));
         assert!(
             read_status(br#"{"app_has_access":true,"viewer_can_see_checkpoint_data":"false"}"#)
+                .is_err()
+        );
+        assert!(matches!(
+            read_status(br#"{"viewer_can_see_checkpoint_data":"false","app_has_access":false}"#),
+            Ok(StatusAccess::Inaccessible)
+        ));
+        assert!(matches!(
+            read_status(br#"{"viewer_can_see_checkpoint_data":1,"hasAccess":false}"#),
+            Ok(StatusAccess::Inaccessible)
+        ));
+        assert!(matches!(
+            read_status(br#"{"viewer_can_see_checkpoint_data":"bad","status":"forbidden"}"#),
+            Ok(StatusAccess::Inaccessible)
+        ));
+        assert!(
+            read_status(br#"{"viewer_can_see_checkpoint_data":"bad","status":"available"}"#)
                 .is_err()
         );
         assert!(read_status(br#"not json"#).is_err());

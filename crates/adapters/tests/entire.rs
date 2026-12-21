@@ -152,8 +152,9 @@ fn project_trail_read(call: &serde_json::Value) -> bool {
 #[test]
 #[cfg(unix)]
 fn entire_captures_are_redacted_and_have_provenance() {
+    let script = include_str!("support/check_entire_fixtures.py");
     let status = std::process::Command::new("python3")
-        .args(["-I", "-c", include_str!("support/check_entire_fixtures.py")])
+        .args(["-I", "-c", script])
         .arg(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/entire"
@@ -161,6 +162,33 @@ fn entire_captures_are_redacted_and_have_provenance() {
         .status()
         .unwrap();
     assert!(status.success(), "Entire fixture hygiene check failed");
+
+    // Verify JWT detection covers unsigned empty-signature tokens and
+    // whitespace after '{' in the Base64URL-encoded header.
+    let unsigned_jwt = "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiIxMjM0NTY3ODkwIn0.";
+    let spaced_header_jwt = "eyAiYWxnIjogIkhTMjU2IiB9.eyAic3ViIjogIjEyMzQ1Njc4OTAiIH0.sig";
+    for sample in [unsigned_jwt, spaced_header_jwt] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("manifest.json"),
+            r#"{"cli_version":"0.13.7","captured_at":"2026-12-20","files":["bad.json"]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("bad.json"),
+            format!(r#"{{"note":"{sample}"}}"#),
+        )
+        .unwrap();
+        let out = std::process::Command::new("python3")
+            .args(["-I", "-c", script])
+            .arg(dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success(),
+            "hygiene check should reject JWT variant: {sample}"
+        );
+    }
 }
 
 #[test]
