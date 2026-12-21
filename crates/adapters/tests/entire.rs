@@ -274,7 +274,17 @@ fn a_resolved_base_move_before_a_diff_retry_restarts_capture() {
 #[test]
 #[cfg(unix)]
 fn unresolved_or_conflicting_change_pins_stop_before_compare() {
-    for scenario in ["resolve-missing", "resolve-empty", "resolve-bad-head"] {
+    for scenario in [
+        "resolve-missing",
+        "resolve-empty",
+        "resolve-bad-head",
+        "resolve-merged",
+        "resolve-closed",
+        "resolve-branch-tilde",
+        "resolve-branch-dotdot",
+        "resolve-branch-double-slash",
+        "resolve-branch-head",
+    ] {
         let (dir, reader) = fixture(scenario);
         assert!(capture(&reader, CHANGE).is_err(), "{scenario}");
         assert!(calls_to(&dir, "/merge-base").is_empty(), "{scenario}");
@@ -302,19 +312,31 @@ fn on_demand_reads_recheck_both_resolved_bases() {
     let cancel = Cancellation::default();
     let findings = reader.findings(&target, cancel.clone()).unwrap();
     let discussions = reader.discussions(&target, cancel.clone()).unwrap();
+    let thread = reader
+        .discussion(&target, "discussion_1", cancel.clone())
+        .unwrap();
     let approvals = reader.approvals(&target, cancel.clone()).unwrap();
     let checkpoints = reader.checkpoints(&target, cancel.clone()).unwrap();
     assert_eq!(findings.items.len(), 2);
     assert_eq!(discussions.items.len(), 2);
+    assert_eq!(thread.discussion.id, "discussion_1");
     assert_eq!(approvals.len(), 3);
     assert_eq!(checkpoints.rows.len(), 2);
-    assert_eq!(calls_to(&dir, "/merge-base").len(), 10);
+    assert_eq!(calls_to(&dir, "/merge-base").len(), 12);
 
-    for scenario in ["resolve-moving-base", "resolve-moving-merge"] {
+    for scenario in [
+        "resolve-moving-base",
+        "resolve-moving-merge",
+        "resolve-supplied-base-moved",
+    ] {
         std::fs::write(dir.path().join("scenario"), scenario).unwrap();
+        let before_calls = calls_to(&dir, "/merge-base").len();
         for error in [
             reader.findings(&target, cancel.clone()).unwrap_err(),
             reader.discussions(&target, cancel.clone()).unwrap_err(),
+            reader
+                .discussion(&target, "discussion_1", cancel.clone())
+                .unwrap_err(),
             reader.approvals(&target, cancel.clone()).unwrap_err(),
             reader.checkpoints(&target, cancel.clone()).unwrap_err(),
         ] {
@@ -322,6 +344,9 @@ fn on_demand_reads_recheck_both_resolved_bases() {
                 error.to_string().contains("Entire Change moved"),
                 "{scenario}: {error}"
             );
+        }
+        if scenario == "resolve-supplied-base-moved" {
+            assert_eq!(calls_to(&dir, "/merge-base").len(), before_calls);
         }
     }
 }

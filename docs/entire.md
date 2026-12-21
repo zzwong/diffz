@@ -255,12 +255,13 @@ Diffz encodes each query value and the raw-file path. When Change detail
 supplies `base_sha`, `head_sha`, and `merge_base_sha`, Diffz uses those commits
 directly, even if the branch has since disappeared.
 
-On open Changes, `base_sha` or `merge_base_sha` can be null or absent. Diffz
-then asks the regional `merge-base` endpoint to resolve the `base` branch
-against `head_sha`. The first entry in `resolvedSHAs` pins the base tip and
-the second must match the head. Diffz uses `mergeBaseSHA` as the comparison
-base. Any supplied pins must agree. Diffz rechecks all three commits before
-installing the snapshot and around on-demand reads.
+On open and draft Changes, `base_sha` or `merge_base_sha` can be null or
+absent. Diffz then asks the regional `merge-base` endpoint to resolve the
+`base` branch against `head_sha`. The first entry in `resolvedSHAs` pins the
+base tip and the second must match the head. Diffz uses `mergeBaseSHA` as the
+comparison base. Any supplied pins must agree. Terminal (`closed` or `merged`)
+Changes must supply pinned commits directly. Diffz rechecks all three commits
+before installing the snapshot and around on-demand reads.
 
 A `compare` response with `truncated: true` cannot be presented as an exhaustive
 changed-file list.

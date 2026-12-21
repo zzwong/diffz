@@ -476,10 +476,24 @@ if path == CHANGE_PATH:
             detail["base"] = ""
         if SCENARIO == "resolve-bad-head":
             detail["head_sha"] = "HEAD"
+        if SCENARIO == "resolve-merged":
+            detail["status"] = "merged"
+        if SCENARIO == "resolve-closed":
+            detail["status"] = "closed"
+        if SCENARIO == "resolve-branch-tilde":
+            detail["base"] = "main~1"
+        if SCENARIO == "resolve-branch-dotdot":
+            detail["base"] = "main..x"
+        if SCENARIO == "resolve-branch-double-slash":
+            detail["base"] = "release//foo"
+        if SCENARIO == "resolve-branch-head":
+            detail["base"] = "HEAD"
         if SCENARIO == "resolve-base-conflict":
             detail["base_sha"] = MOVED
         if SCENARIO == "resolve-merge-conflict":
             detail["merge_base_sha"] = MOVED
+        if SCENARIO == "resolve-supplied-base-moved":
+            detail["base_sha"] = MOVED
     if SCENARIO == "missing-branch":
         del detail["branch"]
     if SCENARIO == "bad-branch":
@@ -492,6 +506,8 @@ if path == CHANGE_PATH:
 if path == "/api/v1/git/repos/" + REPO + "/merge-base":
     if backend != "cell" or not SCENARIO.startswith("resolve-"):
         die("unexpected merge-base request")
+    if SCENARIO == "resolve-supplied-base-moved":
+        problem(500)
     if query != {"commitA": ["release/work+test&more"], "commitB": [HEAD]}:
         die("merge-base did not resolve the base branch against the exact head")
     count = nth("merge-base")

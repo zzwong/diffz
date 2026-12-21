@@ -1461,6 +1461,13 @@ impl EntireReader {
     }
 }
 
+fn valid_branch_name(s: &str) -> bool {
+    crate::github::ref_name(s)
+        && s != "HEAD"
+        && s != "@"
+        && !s.split('/').any(|segment| segment.ends_with(".lock"))
+}
+
 struct Revisions {
     base: String,
     head: String,
@@ -1468,8 +1475,9 @@ struct Revisions {
 }
 
 impl Revisions {
-    // Open Changes can name the base branch without pinning its tip or merge
-    // base. Resolve both together on each read so base-only movement is visible.
+    // Open and draft Changes can name the base branch without pinning its tip
+    // or merge base. Resolve both together on each read so base-only movement
+    // is visible; terminal Changes must supply pinned commits.
     fn read(detail: &Value, resolve: impl FnOnce(&str, &str) -> Result<Value>) -> Result<Self> {
         const INCOMPLETE: &str = "Entire has not supplied a complete immutable Change snapshot; retry after indexing completes";
         let head = text(detail, "/head_sha")?;
@@ -1492,11 +1500,11 @@ impl Revisions {
             });
         }
 
+        if !matches!(detail["status"].as_str(), Some("open" | "draft")) {
+            return Err(INCOMPLETE.into());
+        }
         let branch = text(detail, "/base")?;
-        if detail["base_missing"] == true
-            || branch.trim().is_empty()
-            || branch.chars().any(char::is_control)
-        {
+        if detail["base_missing"] == true || !valid_branch_name(branch) {
             return Err(INCOMPLETE.into());
         }
         let response = resolve(branch, head)?;
