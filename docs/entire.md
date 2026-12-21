@@ -403,10 +403,23 @@ the tab.
 
 Automated contract tests verify URL parsing, subprocess arguments, routing
 responses, diff loading, raw-file preservation, and write refusal without a
-real account. Live Linux verification against a private Entire-hosted
-two-Change Trail ran on Entire CLI **0.13.7** (#182); the first pass caught
-null `base_sha`/`merge_base_sha` on live open Changes (fixed in #407 / #409)
-and offline errors being reported as authentication failures (#408).
+real account. The fake CLI in `crates/adapters/tests/support/fake_entire.py`
+uses redacted responses from a private two-Change Trail on Linux with Entire
+CLI **0.13.7** (#182). The captured scenario replays the responses unchanged,
+including the diff and the raw JSON file read through the fake curl. Other
+scenarios add cases such as pagination, indexed sessions and access failures.
+
+The capture date and CLI version in
+`crates/adapters/tests/fixtures/entire/manifest.json` apply to every listed file.
+Run `cargo test -p diffz-adapters --test entire --locked` to check the inventory,
+redaction and reader. To check private names too, set
+`DIFFZ_FIXTURE_DENYLIST_FILE` to a file outside the repository with one literal
+name per line. Matching ignores case.
+
+The first live pass caught null `base_sha` and `merge_base_sha` on open
+Changes (fixed in #407 / #409). The initial offline test mapped the user to
+root with `unshare -Urn`, so Entire could not read the user's login. The
+follow-up preserved the user's ID and isolated only network access.
 
 Cases still **not qualified** live are:
 
@@ -416,11 +429,10 @@ Cases still **not qualified** live are:
   repository, agent-authored findings, and indexed session rows with capture
   enabled.
 - Naturally expired tokens, revoked access mid-session, unavailable processing
-  placements, retryable replica lag, and offline error wording (#408).
-- Local draft export on a live Entire review, macOS desktop GUI sessions, and
-  Entire web UI browser observations (human finding display, add-finding diff
-  controls, Timeline/Sessions views, and commit/file-line URL forms for #180
-  and #182).
+  placements, and retryable replica lag.
+- macOS desktop GUI sessions and Entire web UI browser observations (human
+  finding display, add-finding diff controls, Timeline/Sessions views, and
+  commit/file-line URL forms for #180 and #182).
 
 ### Tested with
 
@@ -437,7 +449,8 @@ Cases still **not qualified** live are:
 | `0.13.7` | `92473d19` | 2026-12-20 | Linux (Xvfb) | Failure: `curl` missing from `PATH` during context expansion | Passed: `Install curl to read byte-exact Entire source context` |
 | `0.13.7` | `f1081127` | 2026-12-20 | Linux | Failure: signed out (`ENTIRE_CONTEXT` set to unused context) | Passed: `Entire authentication failed. Install Entire CLI 0.12.2 or newer and run entire login.` |
 | `0.13.7` | `f1081127` | 2026-12-20 | Linux | Failure: unreadable / nonexistent repository Change URL | Passed: `Entire could not resolve one accessible repository with this forge-qualified name` |
-| `0.13.7` | `f1081127` / `92473d19` | 2026-12-20 | Linux | Failure: offline (`unshare -Urn`) opening Change and expanding context | Failed (#408): reported `Entire authentication failed. Install Entire CLI 0.12.2 or newer and run entire login.` instead of a connectivity error |
+| `0.13.7` | `82983d92` | 2026-12-20 | Linux | Open a Change and expand source context offline (`unshare --user --map-current-user --net`) | Passed. Both reported `Entire API read failed. Check entire login, CLI 0.12.2 or newer, and network access.` |
+| `0.13.7` | `82983d92` | 2026-12-20 | Linux | Select diff lines on a live Change and choose **Export selected context** | Passed. The export dialog showed the selected range and created a private JSON file. |
 
 ### Live contract test
 
@@ -611,12 +624,6 @@ note. Nothing is remapped across versions or renames, and base-side
 coordinates are never assumed. "Hide from diff" in the Comments tab removes
 the marks; the rows then end their placement with "(hidden)".
 
-No captured Entire response shows a finding location yet. That the
-coordinates refer to the head version of the reviewed code is an assumption
-taken from the published schema; [#237](https://github.com/zzwong/diffz/issues/237)
-replaces the fixtures with captured responses.
-
-Project-wide discussions, approval history and native
-interaction qualification remain separate work. Contract fixtures follow the
-published regional OpenAPI shapes and the fields the Entire CLI decodes, not
-captured responses.
+The captured human finding on `notes.rs` has a start line and a null end
+line. Its review names the previous head even though `stale_outcome` is
+`current`. Diffz keeps it in Comments without placing it on the newer diff.

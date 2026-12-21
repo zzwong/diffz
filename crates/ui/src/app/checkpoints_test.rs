@@ -831,23 +831,8 @@ fn real_entire_fixture_checkpoints_render_without_transcripts(cx: &mut TestAppCo
         entire::{EntireProvider, EntireReader, TrailAddress},
         service::Services,
     };
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
-    let entire = dir.path().join("entire");
-    let curl = dir.path().join("curl");
-    let write = |path: &std::path::Path, text: &str| {
-        std::fs::write(path, text).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    };
-    write(
-        &entire,
-        include_str!("../../../adapters/tests/support/fake_entire.py"),
-    );
-    write(
-        &curl,
-        include_str!("../../../adapters/tests/support/fake_entire_curl.py"),
-    );
-    std::fs::write(dir.path().join("scenario"), "normal").unwrap();
+    let (entire, curl) = super::entire_fixture::install(dir.path(), "normal");
     let reader = EntireReader::with_curl(entire, curl);
     let snapshot = reader
         .snapshot(

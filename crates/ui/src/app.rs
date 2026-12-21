@@ -1423,6 +1423,12 @@ mod commits_test;
 mod composer_test;
 #[cfg(test)]
 mod context_panel_test;
+#[cfg(all(test, unix))]
+#[path = "../../adapters/tests/support/entire_fixture.rs"]
+mod entire_fixture;
+#[cfg(all(test, unix))]
+#[path = "../../adapters/tests/support/fake_cli.rs"]
+mod fake_cli;
 #[cfg(test)]
 mod lens_test;
 #[cfg(test)]

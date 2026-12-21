@@ -142,7 +142,8 @@ impl EntireReader {
                 HttpOutcome::Ok(raw) => raw,
             };
         let (rows, capped) = match read_checkpoints(&raw) {
-            Ok(rows) => rows,
+            Ok(Some(rows)) => rows,
+            Ok(None) => return Ok(CheckpointReport::inaccessible()),
             Err(reason) => return Ok(CheckpointReport::unavailable(reason)),
         };
         let rows: Vec<CheckpointRow> = rows
@@ -196,7 +197,10 @@ enum StatusAccess {
 fn read_status(raw: &[u8]) -> std::result::Result<StatusAccess, String> {
     let value: Value = serde_json::from_slice(raw).map_err(|_| UNSUPPORTED_STATUS.to_string())?;
     let object = value.as_object().ok_or(UNSUPPORTED_STATUS)?;
+    // An app may have storage access while the viewer cannot read its data.
+    let mut known = false;
     for key in [
+        "viewer_can_see_checkpoint_data",
         "accessible",
         "hasAccess",
         "has_access",
@@ -206,6 +210,7 @@ fn read_status(raw: &[u8]) -> std::result::Result<StatusAccess, String> {
         if let Some(value) = object.get(key)
             && !value.is_null()
         {
+            known = true;
             let accessible = value.as_bool().ok_or(UNSUPPORTED_STATUS)?;
             if !accessible {
                 return Ok(StatusAccess::Inaccessible);
@@ -231,15 +236,6 @@ fn read_status(raw: &[u8]) -> std::result::Result<StatusAccess, String> {
             "Entire checkpoint status is {bounded}"
         )));
     }
-    let known = [
-        "accessible",
-        "hasAccess",
-        "has_access",
-        "appHasAccess",
-        "app_has_access",
-    ]
-    .iter()
-    .any(|key| object.get(*key).and_then(Value::as_bool) == Some(true));
     if known {
         Ok(StatusAccess::Accessible)
     } else {
@@ -286,10 +282,16 @@ fn read_commit_page(raw: &[u8]) -> std::result::Result<(Vec<String>, Option<Stri
     Ok((shas, next))
 }
 
-fn read_checkpoints(raw: &[u8]) -> std::result::Result<(Vec<CheckpointRow>, bool), String> {
+// None means the list itself reported a loss of access after the status read.
+fn read_checkpoints(raw: &[u8]) -> std::result::Result<Option<(Vec<CheckpointRow>, bool)>, String> {
     let value: Value =
         serde_json::from_slice(raw).map_err(|_| UNSUPPORTED_CHECKPOINTS.to_string())?;
     let object = value.as_object().ok_or(UNSUPPORTED_CHECKPOINTS)?;
+    match object.get("app_has_access") {
+        Some(Value::Bool(false)) => return Ok(None),
+        Some(Value::Bool(true)) | None => {}
+        _ => return Err(UNSUPPORTED_CHECKPOINTS.into()),
+    }
     let rows = match object.get("checkpoints") {
         Some(Value::Array(rows)) => rows.as_slice(),
         Some(Value::Null) => &[],
@@ -363,7 +365,7 @@ fn read_checkpoints(raw: &[u8]) -> std::result::Result<(Vec<CheckpointRow>, bool
             session_count,
         });
     }
-    Ok((out, capped))
+    Ok(Some((out, capped)))
 }
 
 fn checkpoint_id(raw: &str) -> Option<String> {
@@ -401,7 +403,7 @@ mod tests {
 
     fn report(rows: Value) -> CheckpointReport {
         let raw = serde_json::to_vec(&json!({"checkpoints": rows})).unwrap();
-        let (rows, capped) = read_checkpoints(&raw).unwrap();
+        let (rows, capped) = read_checkpoints(&raw).unwrap().unwrap();
         CheckpointReport {
             status: CheckpointStatus::Available {
                 capped_at: capped.then_some(CHECKPOINT_LIMIT),
@@ -425,7 +427,7 @@ mod tests {
             "transcript": "PRIVATE TRANSCRIPT"
         }]}))
         .unwrap();
-        let (rows, capped) = read_checkpoints(&raw).unwrap();
+        let (rows, capped) = read_checkpoints(&raw).unwrap().unwrap();
         assert!(!capped);
         assert_eq!(rows.len(), 1);
         let row = &rows[0];
@@ -447,7 +449,7 @@ mod tests {
             {"id": "cp_current_01", "commit": "a".repeat(40), "files_touched": ["a.rs"], "session_count": 1},
             {"id": "old-style:2026/42", "commit": "c".repeat(40), "files": null}
         ]})).unwrap();
-        let (rows, capped) = read_checkpoints(&raw).unwrap();
+        let (rows, capped) = read_checkpoints(&raw).unwrap().unwrap();
         assert!(!capped);
         let ids: Vec<_> = rows.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["cp_current_01", "old-style:2026/42"]);
@@ -483,6 +485,10 @@ mod tests {
             read_status(br#"{"status":"forbidden"}"#),
             Ok(StatusAccess::Inaccessible)
         ));
+        assert!(
+            read_status(br#"{"app_has_access":true,"viewer_can_see_checkpoint_data":"false"}"#)
+                .is_err()
+        );
         assert!(read_status(br#"not json"#).is_err());
         assert!(read_status(br#"{}"#).is_err());
         let long = format!(r#"{{"status":"{}"}}"#, "x".repeat(500));

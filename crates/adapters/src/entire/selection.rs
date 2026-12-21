@@ -73,7 +73,7 @@ impl TrailChoices {
                 address: address.change_url(repository, number),
                 branch: match row.get("branch") {
                     None | Some(Value::Null) => None,
-                    Some(Value::String(branch)) => Some(branch.clone()),
+                    Some(Value::String(branch)) => (!branch.is_empty()).then(|| branch.clone()),
                     Some(_) => return Err("Entire Change has an invalid branch label".into()),
                 },
             });

@@ -1,0 +1,43 @@
+{
+  "$schema": "https://us.auth.entire.io/api/v1/schemas/GetMeOutputBody.json",
+  "global": {
+    "accountId": "01J02CCCCCCCCCCCCCCCCCCCCC",
+    "kind": "user",
+    "handle": "reviewer",
+    "email": "redacted-email",
+    "provider_emails": {
+      "google": "redacted-email"
+    },
+    "homeJurisdiction": "us",
+    "createdAt": "2026-01-01T00:00:00Z",
+    "avatarUrl": "https://example.invalid/avatar.png",
+    "displayName": "reviewer",
+    "handles": [
+      {
+        "provider": "github",
+        "handle": "reviewer",
+        "providerUserId": "100001",
+        "signs_in": true
+      },
+      {
+        "provider": "google",
+        "handle": "reviewer",
+        "providerUserId": "100001",
+        "signs_in": true
+      }
+    ],
+    "sso_managed": false
+  },
+  "regional": {
+    "email": "redacted-email",
+    "providerEmails": {
+      "google": "redacted-email"
+    }
+  },
+  "auth": {
+    "provider": "github",
+    "providerUserId": "100001"
+  },
+  "mode": "regional",
+  "jurisdiction": "us"
+}

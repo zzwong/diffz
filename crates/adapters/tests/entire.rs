@@ -111,17 +111,16 @@ fn entire_provider_has_no_publication_transport() {
 }
 
 #[cfg(unix)]
+#[path = "support/entire_fixture.rs"]
+mod entire_fixture;
+#[cfg(unix)]
 #[path = "support/fake_cli.rs"]
 mod fake_cli;
 
 #[cfg(unix)]
 fn fixture(scenario: &str) -> (tempfile::TempDir, EntireReader) {
     let dir = tempfile::tempdir().unwrap();
-    let entire = dir.path().join("entire");
-    let curl = dir.path().join("curl");
-    fake_cli::write_executable(&entire, include_str!("support/fake_entire.py"));
-    fake_cli::write_executable(&curl, include_str!("support/fake_entire_curl.py"));
-    std::fs::write(dir.path().join("scenario"), scenario).unwrap();
+    let (entire, curl) = entire_fixture::install(dir.path(), scenario);
     (dir, EntireReader::with_curl(entire, curl))
 }
 
@@ -148,6 +147,135 @@ fn project_trail_read(call: &serde_json::Value) -> bool {
     call["args"][6]
         .as_str()
         .is_some_and(|path| path.contains("/acme/trails/"))
+}
+
+#[test]
+#[cfg(unix)]
+fn entire_captures_are_redacted_and_have_provenance() {
+    let status = std::process::Command::new("python3")
+        .args(["-I", "-c", include_str!("support/check_entire_fixtures.py")])
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/entire"
+        ))
+        .status()
+        .unwrap();
+    assert!(status.success(), "Entire fixture hygiene check failed");
+}
+
+#[test]
+#[cfg(unix)]
+fn captured_entire_responses_replay_through_the_reader() {
+    use diffz_adapters::entire::contract;
+    use diffz_core::{
+        discussion::{Placement, Unplaced, conversation, place},
+        review_details::SessionCoverage,
+    };
+
+    let (dir, reader) = fixture("captured");
+    let cancel = Cancellation::default();
+    // The directory includes its inline origin, so exercise the catalog separately.
+    assert_eq!(contract::check_cluster_catalog(&reader).unwrap(), 7);
+    let trail = TrailAddress::parse("https://entire.com/et/acme/-/trails/1").unwrap();
+    let choices = reader.choices(&trail, cancel.clone()).unwrap();
+    assert!(choices.possibly_partial());
+    assert_eq!(choices.changes().len(), 2);
+    assert_eq!(choices.changes()[0].branch(), Some("change-one"));
+    assert_eq!(choices.changes()[1].branch(), None);
+    let snapshot = reader.snapshot_choice(&choices, 0, cancel.clone()).unwrap();
+    assert!(snapshot.verify_identity());
+    assert!(snapshot.warnings.is_empty());
+    let target = snapshot.remote.as_ref().unwrap();
+    assert!(target.open && target.draft && !target.merged);
+    assert_eq!(target.account, "01J02CCCCCCCCCCCCCCCCCCCCC");
+    assert_eq!(
+        target.target_tip,
+        "0001aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    );
+    assert_eq!(
+        target.comparison_base,
+        "0002bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    );
+    assert_eq!(target.head, "0003cccccccccccccccccccccccccccccccccccc");
+    assert_eq!(
+        snapshot.overview.trail.as_ref().unwrap().title,
+        choices.title()
+    );
+    assert_eq!(snapshot.overview.checks.len(), 3);
+    assert!(
+        snapshot
+            .overview
+            .checks
+            .iter()
+            .all(|c| c.conclusion.as_deref() == Some("skipped"))
+    );
+    let sessions = snapshot.overview.sessions.as_ref().unwrap();
+    assert!(sessions.rows.is_empty());
+    assert_eq!(sessions.coverage, SessionCoverage::Incomplete);
+    assert_eq!(
+        sessions.url.as_deref(),
+        Some(choices.changes()[0].address())
+    );
+    assert_eq!(snapshot.patch.files.len(), 4);
+    assert_eq!(
+        snapshot.patch.files[2].kind,
+        diffz_core::patch::ChangeKind::Deleted
+    );
+    assert_eq!(
+        snapshot.patch.files[3].old_path.as_ref().unwrap().display(),
+        "old_name.txt"
+    );
+    assert_eq!(
+        reader
+            .source(target, "config.json", &target.head, cancel.clone())
+            .unwrap(),
+        include_bytes!("fixtures/entire/raw_config.json")
+    );
+
+    let findings = reader.findings(target, cancel.clone()).unwrap();
+    let discussions = reader.discussions(target, cancel.clone()).unwrap();
+    assert_eq!(findings.event_cursors, ["8"]);
+    assert_eq!(discussions.event_cursors, ["0"]);
+    assert_eq!(conversation(&findings, &discussions).len(), 1);
+    let finding = &findings.items[0];
+    assert_eq!(finding.location.file_path.as_deref(), Some("notes.rs"));
+    assert_eq!(finding.location.start_line, Some(12));
+    assert_eq!(finding.location.end_line, None);
+    assert_eq!(finding.stale_outcome, "current");
+    assert_eq!(
+        place(finding, &findings.versions, &snapshot, &target.head),
+        Placement::Unplaced(Unplaced::OtherVersion(
+            "0004dddddddddddddddddddddddddddddddddddd".into()
+        ))
+    );
+    let summary = &discussions.items[0];
+    assert_eq!(summary.kind, "code_review");
+    assert_eq!(summary.review_comment_id.as_ref(), Some(&finding.id));
+    let detail = reader
+        .discussion(target, &summary.id, cancel.clone())
+        .unwrap();
+    assert_eq!(detail.discussion.review_comment["id"], finding.id);
+    assert!(detail.messages.is_empty());
+    assert!(reader.approvals(target, cancel.clone()).unwrap().is_empty());
+    let checkpoints = reader.checkpoints(target, cancel.clone()).unwrap();
+    assert!(checkpoints.is_complete() && checkpoints.rows.is_empty());
+
+    // The second capture ends at Change detail. Check the exact pinned request
+    // and stop at the missing comparison instead of borrowing Change 1's diff.
+    let resolutions = calls_to(&dir, "/merge-base").len();
+    let err = reader.snapshot_choice(&choices, 1, cancel).unwrap_err();
+    assert!(
+        err.to_string().contains("cannot find a branch or commit"),
+        "{err}"
+    );
+    assert_eq!(calls_to(&dir, "/merge-base").len(), resolutions);
+    let comparisons = calls_to(&dir, "/compare?");
+    assert_eq!(comparisons.len(), 2);
+    let request = comparisons[1]["args"][6].as_str().unwrap();
+    assert!(request.ends_with(&format!(
+        "/compare?base={}&head={}&includeStats=true",
+        target.comparison_base, target.target_tip
+    )));
 }
 
 #[test]
@@ -832,6 +960,7 @@ fn terminal_changes_use_the_frozen_snapshot_even_without_a_branch() {
     let snapshot = capture(&reader, CHANGE).unwrap();
     let target = snapshot.remote.as_ref().unwrap();
     assert!(target.merged);
+    assert!(!target.draft);
     assert!(!target.open);
     assert_eq!(target.target_tip, "a".repeat(40));
     assert_eq!(target.head, "b".repeat(40));
@@ -2585,7 +2714,9 @@ fn checkpoint_status_and_permission_404_are_inaccessible_while_other_failures_ar
     let (dir, reader) = fixture("normal");
     let target = capture(&reader, CHANGE).unwrap().remote.unwrap();
     for scenario in [
+        "checkpoint-viewer-denied",
         "checkpoint-status-no-access",
+        "checkpoints-lost-access",
         "checkpoint-status-denied",
         "checkpoint-status-permission-404",
         "checkpoints-denied",
@@ -2596,6 +2727,10 @@ fn checkpoint_status_and_permission_404_are_inaccessible_while_other_failures_ar
             .checkpoints(&target, Cancellation::default())
             .unwrap();
         assert_eq!(report.status, CheckpointStatus::Inaccessible, "{scenario}");
+        if scenario == "checkpoint-viewer-denied" {
+            assert!(calls_to(&dir, "/commits").is_empty());
+            assert!(calls_to(&dir, "/checkpoints").is_empty());
+        }
         assert!(report.rows.is_empty(), "{scenario}");
         assert!(!report.is_complete(), "{scenario}");
         assert_eq!(

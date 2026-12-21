@@ -1,0 +1,188 @@
+{
+  "$schema": "https://aws-us-east-2.api.entire.io/api/v1/schemas/TrailResponse.json",
+  "capabilities": {
+    "canEdit": true,
+    "canManageScope": true,
+    "canChangeStatus": false
+  },
+  "project": {
+    "primaryProcessingCell": "aws-us-east-2",
+    "id": "01J04EEEEEEEEEEEEEEEEEEEEE",
+    "name": "acme",
+    "provider": "entire",
+    "reference": {
+      "forge": "et",
+      "project": "acme"
+    },
+    "jurisdiction": "us",
+    "capabilities": {
+      "canManageTrails": true
+    }
+  },
+  "author": {
+    "accountId": "01J02CCCCCCCCCCCCCCCCCCCCC",
+    "login": "reviewer",
+    "displayName": "reviewer",
+    "avatarUrl": "https://example.invalid/avatar.png",
+    "identity": {
+      "kind": "account",
+      "account_id": "01J02CCCCCCCCCCCCCCCCCCCCC",
+      "display_name": "reviewer",
+      "avatar_url": "https://example.invalid/avatar.png",
+      "handles": [
+        {
+          "provider": "github",
+          "handle": "reviewer",
+          "is_primary": true
+        },
+        {
+          "provider": "google",
+          "handle": ""
+        }
+      ]
+    }
+  },
+  "assigneeProfiles": [
+    {
+      "accountId": "01J02CCCCCCCCCCCCCCCCCCCCC",
+      "login": "reviewer",
+      "displayName": "reviewer",
+      "avatarUrl": "https://example.invalid/avatar.png",
+      "identity": {
+        "kind": "account",
+        "account_id": "01J02CCCCCCCCCCCCCCCCCCCCC",
+        "display_name": "reviewer",
+        "avatar_url": "https://example.invalid/avatar.png",
+        "handles": [
+          {
+            "provider": "github",
+            "handle": "reviewer",
+            "is_primary": true
+          },
+          {
+            "provider": "google",
+            "handle": ""
+          }
+        ]
+      }
+    }
+  ],
+  "id": "01J03DDDDDDDDDDDDDDDDDDDDD",
+  "projectId": "01J04EEEEEEEEEEEEEEEEEEEEE",
+  "number": 1,
+  "url": "https://entire.com/et/acme/-/trails/1",
+  "title": "Live QA multi-change trail",
+  "intent": "Verify diffz Entire adapter against a live Trail with two Changes.",
+  "intentDocument": {
+    "id": "",
+    "document_key": "project-trail:01J03DDDDDDDDDDDDDDDDDDDDD:body",
+    "schema_version": 1,
+    "content_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Verify diffz Entire adapter against a live Trail with two Changes."
+            }
+          ]
+        }
+      ]
+    },
+    "text_snapshot": "Verify diffz Entire adapter against a live Trail with two Changes.",
+    "updated_at": "2026-12-21T01:30:57.927Z",
+    "etag": ""
+  },
+  "body": "Verify diffz Entire adapter against a live Trail with two Changes.",
+  "status": "open",
+  "phase": "building",
+  "metadata": {},
+  "type": "task",
+  "priority": "none",
+  "assignees": [
+    "ulid:01J02CCCCCCCCCCCCCCCCCCCCC"
+  ],
+  "assigneeAccountIds": [
+    "01J02CCCCCCCCCCCCCCCCCCCCC"
+  ],
+  "repoIds": [
+    "01J13NNNNNNNNNNNNNNNNNNNNN"
+  ],
+  "authorAccountId": "01J02CCCCCCCCCCCCCCCCCCCCC",
+  "createdAt": "2026-12-21T01:30:41.324Z",
+  "metadataUpdatedAt": "2026-12-21T01:30:57.927Z",
+  "closedAt": null,
+  "lastVisitedAt": null,
+  "lastActivityAt": "2026-12-21T01:46:02.946Z",
+  "changes": [
+    {
+      "id": "01J09JJJJJJJJJJJJJJJJJJJJJ",
+      "repositoryId": "01J13NNNNNNNNNNNNNNNNNNNNN",
+      "repository": "widget",
+      "branch": "change-one",
+      "originalBranch": "change-one",
+      "base": "main",
+      "number": 1,
+      "title": "change-one",
+      "status": "open",
+      "hasCodeChanges": true,
+      "createdAt": "2026-12-21T01:30:41.438Z",
+      "updatedAt": "2026-12-21T01:46:02.943Z",
+      "lastActivityAt": "2026-12-21T01:46:02.946Z",
+      "autoMerge": {
+        "enabled": false,
+        "enabledBy": null,
+        "enabledAt": null,
+        "source": null,
+        "available": false,
+        "unavailableReason": "policy_disabled"
+      },
+      "deployments": {
+        "availability": "available",
+        "ready": 0,
+        "total": 0
+      },
+      "readiness": "ready",
+      "mergeability": {
+        "conflict_status": "clean",
+        "head_sha": "0003cccccccccccccccccccccccccccccccccccc",
+        "refreshed_at": "2026-12-21T03:04:59.895332Z",
+        "forge_merge_block": null
+      }
+    },
+    {
+      "id": "01J01BBBBBBBBBBBBBBBBBBBBB",
+      "repositoryId": "01J13NNNNNNNNNNNNNNNNNNNNN",
+      "repository": "widget",
+      "branch": "",
+      "originalBranch": "change-two",
+      "base": "main",
+      "number": 2,
+      "title": "change-two",
+      "status": "merged",
+      "mergedBase": "main",
+      "hasCodeChanges": false,
+      "createdAt": "2026-12-21T01:30:57.917Z",
+      "updatedAt": "2026-12-21T01:44:06.463Z",
+      "lastActivityAt": "2026-12-21T01:44:06.415Z",
+      "autoMerge": {
+        "enabled": false,
+        "enabledBy": null,
+        "enabledAt": null,
+        "source": null,
+        "available": false,
+        "unavailableReason": "policy_disabled"
+      },
+      "deployments": {
+        "availability": "available",
+        "ready": 0,
+        "total": 0
+      },
+      "readiness": "none",
+      "mergeability": null
+    }
+  ],
+  "isPossiblyPartial": true
+}

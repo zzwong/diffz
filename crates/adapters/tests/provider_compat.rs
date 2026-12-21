@@ -8,6 +8,9 @@ use diffz_core::review::*;
 use diffz_core::review_details::{CheckCollection, ReviewNotice};
 
 #[cfg(unix)]
+#[path = "support/entire_fixture.rs"]
+mod entire_fixture;
+#[cfg(unix)]
 #[path = "support/fake_cli.rs"]
 mod fake_cli;
 
@@ -236,8 +239,7 @@ fn entire_v0_4_2_snapshot_resumes_and_reopens_with_the_same_id() {
     const SAVED_ID: &str = "fb1c0e43c08e01baf70616892f60b7e5dbf6e2107ea7027b2645c0087de203ad";
     const SAVED_URL: &str = "https://entire.com/et/acme/-/trails/42/changes/widget/7";
     let dir = tempfile::tempdir().unwrap();
-    let cli = dir.path().join("entire");
-    fake_cli::write_executable(&cli, include_str!("support/fake_entire.py"));
+    let (cli, _) = entire_fixture::install(dir.path(), "normal");
     let state = dir.path().join("state");
     let mut services = Services::new(&state, false).unwrap();
     services.register(

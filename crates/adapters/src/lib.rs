@@ -2,6 +2,9 @@
 mod check_collection;
 pub mod entire;
 mod entire_context;
+#[cfg(all(test, unix))]
+#[path = "../tests/support/entire_fixture.rs"]
+mod entire_fixture;
 mod entire_sessions;
 pub mod error;
 pub mod export;

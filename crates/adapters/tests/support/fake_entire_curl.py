@@ -21,14 +21,20 @@ assert config.startswith('header = "Authorization: Bearer ')
 assert config.endswith('"\n') and config.count("\n") == 1
 assert not any("Bearer" in a or "signature" in a for a in args), "credential leaked into argv"
 url = urlsplit(args[args.index("--url") + 1])
-assert url.scheme == "https" and url.netloc == "aws-eu-west-1.api.entire.io"
-assert url.path.startswith("/api/v1/git/repos/01JBBBBBBBBBBBBBBBBBBBBBBB/raw/")
-assert parse_qs(url.query) in ({"ref": ["b" * 40]}, {"ref": ["c" * 40]})
+scenario = (root / "scenario").read_text().strip()
+if scenario == "captured":
+    fixtures = root / "fixtures"
+    repo = json.loads((fixtures / "repos.json").read_bytes())["repos"][0]
+    assert url.scheme == "https" and url.netloc == "aws-us-east-2.api.entire.io"
+    assert url.path == "/api/v1/git/repos/" + repo["primaries"]["processing"] + "/raw/config.json"
+    assert parse_qs(url.query) == {"ref": [json.loads((fixtures / "change_open.json").read_bytes())["head_sha"]]}
+else:
+    assert url.scheme == "https" and url.netloc == "aws-eu-west-1.api.entire.io"
+    assert url.path.startswith("/api/v1/git/repos/01JBBBBBBBBBBBBBBBBBBBBBBB/raw/")
+    assert parse_qs(url.query) in ({"ref": ["b" * 40]}, {"ref": ["c" * 40]})
 with (root / "curl-calls.jsonl").open("a") as out:
     out.write(json.dumps({"args": args, "header_in_stdin": True}) + "\n")
 
-scenario_path = root / "scenario"
-scenario = scenario_path.read_text().strip() if scenario_path.exists() else "normal"
 BODY_TEXT = "BODY TEXT MUST NOT APPEAR"
 
 
@@ -56,6 +62,8 @@ def problem(status, kind=None, headers=None):
     reply(json.dumps(body).encode(), status, headers)
 
 
+if scenario == "captured":
+    reply((fixtures / "raw_config.json").read_bytes())
 count = nth("curl")
 if scenario == "source-sleep":
     (root / "curl-sleeping").write_text("ready")

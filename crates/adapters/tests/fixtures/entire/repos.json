@@ -1,0 +1,44 @@
+{
+  "$schema": "https://us.auth.entire.io/api/v1/schemas/ListReposOutputBody.json",
+  "repos": [
+    {
+      "id": "01J13NNNNNNNNNNNNNNNNNNNNN",
+      "repoGroupId": "01J17RRRRRRRRRRRRRRRRRRRRR",
+      "jurisdiction": "us",
+      "cell": "aws-us-east-2",
+      "clusterSlug": "aws-us-east-2",
+      "name": "widget",
+      "full_name": "acme/widget",
+      "org": "acme",
+      "provider": "entire",
+      "visibility": "private",
+      "permission": "admin",
+      "placements": [
+        {
+          "id": "01J13NNNNNNNNNNNNNNNNNNNNN",
+          "jurisdiction": "us",
+          "cell": "aws-us-east-2",
+          "apiBaseUrl": "https://aws-us-east-2.api.entire.io",
+          "clusterSlug": "aws-us-east-2",
+          "mirror": false,
+          "status": "ready"
+        }
+      ],
+      "primaries": {
+        "git_data": "entire:01J13NNNNNNNNNNNNNNNNNNNNN",
+        "processing": "01J13NNNNNNNNNNNNNNNNNNNNN",
+        "data_primary": {
+          "forge": "entire",
+          "repo_id": "01J13NNNNNNNNNNNNNNNNNNNNN"
+        },
+        "processing_primary": {
+          "forge": "entire",
+          "repo_id": "01J13NNNNNNNNNNNNNNNNNNNNN"
+        }
+      },
+      "lastPushedAt": "2026-12-21T01:46:02.923545Z"
+    }
+  ],
+  "truncated": false,
+  "candidatesIncomplete": false
+}

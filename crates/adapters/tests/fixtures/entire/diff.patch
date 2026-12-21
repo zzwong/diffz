@@ -1,0 +1,49 @@
+diff --git a/config.json b/config.json
+index 0005eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee..0006ffffffffffffffffffffffffffffffffffff 100644
+--- a/config.json
++++ b/config.json
+@@ -1,4 +1,5 @@
+ {
+    "kept":  [1,  2,  3],
+-   "mode":   "before"
++   "mode":   "after",
++   "flags": [true,   false]
+ }
+diff --git a/notes.rs b/notes.rs
+index 0007111111111111111111111111111111111111..0008222222222222222222222222222222222222 100644
+--- a/notes.rs
++++ b/notes.rs
+@@ -9,7 +9,8 @@ pub const LINE_08: u32 = 8;
+ pub const LINE_09: u32 = 9;
+ pub const LINE_10: u32 = 10;
+ pub const LINE_11: u32 = 11;
+-pub const LINE_12: u32 = 12;
++pub const LINE_12: u32 = 120; // updated for finding
++pub const LINE_12B: u32 = 121;
+ pub const LINE_13: u32 = 13;
+ pub const LINE_14: u32 = 14;
+ pub const LINE_15: u32 = 15;
+@@ -22,3 +23,4 @@ pub const LINE_21: u32 = 21;
+ pub const LINE_22: u32 = 22;
+ pub const LINE_23: u32 = 23;
+ pub const LINE_24: u32 = 24;
++pub const LINE_25: u32 = 25; // pushed for refresh
+diff --git a/remove_me.txt b/remove_me.txt
+deleted file mode 100644
+index 0009333333333333333333333333333333333333..000a444444444444444444444444444444444444
+--- a/remove_me.txt
++++ /dev/null
+@@ -1,2 +0,0 @@
+-line one
+-line two
+diff --git a/old_name.txt b/renamed_name.txt
+rename from old_name.txt
+rename to renamed_name.txt
+index 000b555555555555555555555555555555555555..000c666666666666666666666666666666666666 100644
+--- a/old_name.txt
++++ b/renamed_name.txt
+@@ -3,3 +3,4 @@ beta
+ gamma
+ delta
+ epsilon
++zeta

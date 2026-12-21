@@ -1,0 +1,11 @@
+{
+  "$schema": "https://aws-us-east-2.api.entire.io/api/v1/schemas/RepoCheckpointsOutputBody.json",
+  "checkpoints": [],
+  "repo_full_name": "acme/widget",
+  "updated_at": "2026-12-21T03:05:03.836Z",
+  "source": "db",
+  "app_has_access": true,
+  "session_branch_exists": false,
+  "history_status": "complete",
+  "history_complete": true
+}

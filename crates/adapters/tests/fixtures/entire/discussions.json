@@ -1,0 +1,109 @@
+{
+  "$schema": "https://aws-us-east-2.api.entire.io/api/v1/schemas/TrailDiscussionsListResponseBody.json",
+  "items": [
+    {
+      "id": "01J11LLLLLLLLLLLLLLLLLLLLL",
+      "trail_id": "01J09JJJJJJJJJJJJJJJJJJJJJ",
+      "title": "Check the updated constant value in notes.rs.",
+      "kind": "code_review",
+      "resolved": false,
+      "resolved_by": null,
+      "resolved_by_identity": {
+        "kind": "unknown",
+        "account_id": null,
+        "display_name": null,
+        "avatar_url": null,
+        "handles": []
+      },
+      "resolved_at": null,
+      "created_by": "01J02CCCCCCCCCCCCCCCCCCCCC",
+      "created_by_identity": {
+        "kind": "account",
+        "account_id": "01J02CCCCCCCCCCCCCCCCCCCCC",
+        "display_name": "reviewer",
+        "avatar_url": "https://example.invalid/avatar.png",
+        "handles": [
+          {
+            "provider": "github",
+            "handle": "reviewer",
+            "is_primary": true
+          },
+          {
+            "provider": "google",
+            "handle": ""
+          }
+        ]
+      },
+      "created_at": "2026-12-21T01:31:05.667Z",
+      "updated_at": "2026-12-21T01:31:05.667Z",
+      "last_message_at": null,
+      "last_message_author": null,
+      "message_count": 0,
+      "participants": [],
+      "review_comment_id": "01J12MMMMMMMMMMMMMMMMMMMMM",
+      "review_comment": {
+        "discussion_id": "01J11LLLLLLLLLLLLLLLLLLLLL",
+        "discussion_message_count": 0,
+        "id": "01J12MMMMMMMMMMMMMMMMMMMMM",
+        "trail_id": "01J09JJJJJJJJJJJJJJJJJJJJJ",
+        "repo_id": "01J13NNNNNNNNNNNNNNNNNNNNN",
+        "review_id": "01J14OOOOOOOOOOOOOOOOOOOOO",
+        "code_version_id": "01J15PPPPPPPPPPPPPPPPPPPPP",
+        "actor_id": "01J02CCCCCCCCCCCCCCCCCCCCC",
+        "actor_display_name": "reviewer",
+        "actor_identity": {
+          "kind": "account",
+          "account_id": "01J02CCCCCCCCCCCCCCCCCCCCC",
+          "display_name": "reviewer",
+          "avatar_url": "https://example.invalid/avatar.png",
+          "handles": [
+            {
+              "provider": "github",
+              "handle": "reviewer",
+              "is_primary": true
+            }
+          ]
+        },
+        "body": "Check the updated constant value in notes.rs.",
+        "severity": "medium",
+        "confidence": null,
+        "status": "open",
+        "status_reason": null,
+        "status_actor_id": null,
+        "status_actor_display_name": null,
+        "status_actor_identity": {
+          "kind": "unknown",
+          "account_id": null,
+          "display_name": null,
+          "avatar_url": null,
+          "handles": []
+        },
+        "status_changed_at": null,
+        "status_source": null,
+        "status_actor_kind": null,
+        "stale_outcome": "current",
+        "stale_checked_at": null,
+        "stale_checked_code_version_id": null,
+        "client_id": "entire-cli:00000000-0000-0000-0000-000000000001",
+        "client_id_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+        "created_at": "2026-12-21T01:31:05.667Z",
+        "updated_at": "2026-12-21T01:31:05.667Z",
+        "location": {
+          "id": "01J16QQQQQQQQQQQQQQQQQQQQQ",
+          "review_comment_id": "01J12MMMMMMMMMMMMMMMMMMMMM",
+          "code_version_id": "01J15PPPPPPPPPPPPPPPPPPPPP",
+          "granularity": "line",
+          "file_path": "notes.rs",
+          "start_line": 12,
+          "start_column": null,
+          "end_line": null,
+          "end_column": null,
+          "selected_text": "pub const LINE_12: u32 = 120; // updated for finding",
+          "nearby_text": null,
+          "language": null
+        }
+      }
+    }
+  ],
+  "event_cursor": "0"
+}
