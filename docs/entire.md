@@ -246,17 +246,25 @@ The adapter uses these published Git operations on the selected region:
 
 | Operation | Path and query |
 | --- | --- |
+| Resolve missing base revisions | `/api/v1/git/repos/{repoId}/merge-base?commitA=BASE_REF&commitB=HEAD` |
 | List changed files | `/api/v1/git/repos/{repoId}/compare?base=BASE&head=HEAD&includeStats=true` |
 | Read the unified diff | `/api/v1/git/repos/{repoId}/diff?base=BASE&head=HEAD` |
 | Read a source file | `/api/v1/git/repos/{repoId}/raw/{PATH}?ref=REVISION` |
 
-Encode each query value and the raw-file path. Resolve the revisions used by a
-review and retain their immutable identity so later branch movement does not change source
-context underneath the snapshot. The Change detail exposes `base_sha`,
-`head_sha`, and `merge_base_sha`; preserve those pins and recheck the Change's
-identity around loading. Historical Changes can retain pinned revisions after
-their branch has disappeared. A `compare` response with `truncated: true` cannot
-be presented as an exhaustive changed-file list.
+Diffz encodes each query value and the raw-file path. When Change detail
+supplies `base_sha`, `head_sha`, and `merge_base_sha`, Diffz uses those commits
+directly, even if the branch has since disappeared.
+
+On open and draft Changes, `base_sha` or `merge_base_sha` can be null or
+absent. Diffz then asks the regional `merge-base` endpoint to resolve the
+`base` branch against `head_sha`. The first entry in `resolvedSHAs` pins the
+base tip and the second must match the head. Diffz uses `mergeBaseSHA` as the
+comparison base. Any supplied pins must agree. Terminal (`closed` or `merged`)
+Changes must supply pinned commits directly. Diffz rechecks all three commits
+before installing the snapshot and around on-demand reads.
+
+A `compare` response with `truncated: true` cannot be presented as an exhaustive
+changed-file list.
 
 Metadata and unified diff text can pass through `entire api`. Source files
 need a different path: in v0.12.2, `entire api` pretty-prints every response
@@ -418,9 +426,9 @@ full support. Useful live cases are:
 ### Live contract test
 
 `crates/adapters/tests/entire_live.rs` checks that the installed Entire CLI and
-Entire's API still have the shapes the adapter reads. It needs a signed-in CLI
-and network access, so it does not run in CI. Every test is ignored and does
-nothing unless `DIFFZ_ENTIRE_LIVE=1` is set:
+Entire's API still have the shapes the adapter reads. The eight live checks
+need a signed-in CLI and network access. They run only with `--ignored` and
+`DIFFZ_ENTIRE_LIVE=1` set.
 
 ```sh
 DIFFZ_ENTIRE_LIVE=1 cargo test -p diffz-adapters --test entire_live -- --ignored
@@ -437,7 +445,8 @@ cluster catalog routing, and looks for `Deprecation` or `Sunset` headers on
 | `DIFFZ_ENTIRE_LIVE_CLONE` | A local clone that has the Change's base and head commits. The Change's file list and statuses must equal `git diff --name-status`, and each text file's source must equal the clone's blob. |
 | `DIFFZ_ENTIRE_LIVE_TRAIL` | A project Trail URL whose discovery must list at least two Changes. |
 
-The header check covers every route these reads use, including raw source.
+The header check covers every route these reads use, including `merge-base`
+and raw source when needed.
 A check whose variables are unset returns early and reports as passed. Add
 `--nocapture` after `--ignored` to see which checks were skipped.
 A failure names the check and the CLI version. It never prints a response

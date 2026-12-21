@@ -190,6 +190,7 @@ impl EntireReader {
             login,
             origin: repo.origin,
             endpoint: change_endpoint(&repo.placement, target.pr),
+            placement: repo.placement,
             change: entire.change_id.clone(),
             branch: None,
         };
@@ -221,15 +222,29 @@ impl EntireReader {
             &scope.endpoint,
             cancel.clone(),
         )?;
+        const MOVED: &str =
+            "Entire Change moved; refresh the snapshot before reading more about it";
         if value["id"].as_str() != Some(&scope.change)
             || value["number"].as_u64() != Some(target.pr)
             || value["head_sha"].as_str() != Some(&target.head)
-            || value["base_sha"].as_str() != Some(&target.target_tip)
-            || value["merge_base_sha"].as_str() != Some(&target.comparison_base)
+            || value["base_sha"]
+                .as_str()
+                .is_some_and(|sha| sha != target.target_tip)
+            || value["merge_base_sha"]
+                .as_str()
+                .is_some_and(|sha| sha != target.comparison_base)
         {
-            return Err(
-                "Entire Change moved; refresh the snapshot before reading more about it".into(),
-            );
+            return Err(MOVED.into());
+        }
+        let revisions = self.change_revisions(
+            &scope.login,
+            &scope.origin,
+            &scope.placement,
+            &value,
+            cancel.clone(),
+        )?;
+        if revisions.base != target.target_tip || revisions.merge_base != target.comparison_base {
+            return Err(MOVED.into());
         }
         let current = self.login(cancel.clone())?;
         if self.account(&current, cancel)? != target.account {
@@ -242,6 +257,7 @@ pub(super) struct Scope {
     pub(super) login: Login,
     pub(super) origin: String,
     pub(super) endpoint: String,
+    placement: String,
     pub(super) change: String,
     pub(super) branch: Option<String>,
 }

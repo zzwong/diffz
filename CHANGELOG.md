@@ -94,6 +94,9 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Open Entire Changes now load when Entire omits the base commit or merge
+  base. Diffz resolves both against the Change's head and checks them again
+  before showing the review.
 - `make check` and `make check-native` now honor `KACHE=0` and run with
   plain Cargo without installing or starting Kache.
 - The shared-cache benchmark records failed upload cleanup and rejects the
